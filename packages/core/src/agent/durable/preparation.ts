@@ -902,7 +902,14 @@ async function prepareInScope<OUTPUT>(
 
   // 12. Resolve memory persistence flags
   const savePerStep = execOptions?.savePerStep;
-  const observationalMemory = isObservationalMemoryEnabled(memoryConfig?.observationalMemory);
+  // A call-level OM setting only counts when the Memory instance can run it: the merged config turns
+  // an opt-in OM cannot run back to off, so the run saves through finalize like any other. Instance-only
+  // OM (#28886) still reads as off here; durable relies on the finalize flush for output-processor edits.
+  const observationalMemory =
+    isObservationalMemoryEnabled(memoryConfig?.observationalMemory) &&
+    isObservationalMemoryEnabled(
+      (memory ? memory.getMergedThreadConfig(memoryConfig) : memoryConfig)?.observationalMemory,
+    );
   if (execOptions.isTaskComplete) await loadDefaultOptions();
 
   // 12b. Open MODEL_GENERATION under the AGENT_RUN opened in step 6, and export both
