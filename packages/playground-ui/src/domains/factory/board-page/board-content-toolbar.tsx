@@ -1,5 +1,5 @@
-import type { InstalledBoardInfo, ProviderPerson } from '@mastra/client-js';
-import { ConfigureBoardButton, RunQueueIndicator, boardLoop } from '..';
+import type { InstalledBoardInfo, IntakeRefreshResponse, ProviderPerson } from '@mastra/client-js';
+import { ConfigureBoardButton, RefreshIntakeButton, RunQueueIndicator, boardLoop } from '..';
 
 import type { BoardChromeData, BoardHost } from './board-content-types';
 import { boardParticipants } from './board-people';
@@ -9,17 +9,20 @@ import type { BoardRequest } from './use-board-request';
 const NO_PEOPLE: readonly ProviderPerson[] = [];
 const NO_LABELS: readonly string[] = [];
 
-/** The board's filters, sort, layout and saved views, with the run queue and the board's settings beside them. */
+/** The board's filters, sort, layout and saved views, with the run queue, intake refresh and the board's settings beside them. */
 export function BoardContentToolbar({
   definition,
   request,
   host,
   data,
+  refreshIntake,
 }: {
   definition: InstalledBoardInfo;
   request: BoardRequest;
   host: BoardHost;
   data: BoardChromeData;
+  /** Absent while the board's first view loads. */
+  refreshIntake?: () => Promise<IntakeRefreshResponse>;
 }) {
   const participants = boardParticipants({
     people: data.filterOptions?.people ?? NO_PEOPLE,
@@ -38,6 +41,7 @@ export function BoardContentToolbar({
       aside={
         <div className="flex items-center gap-2">
           {data.runQueue && <RunQueueIndicator boards={data.boards} queue={data.runQueue} />}
+          <RefreshIntakeButton refresh={refreshIntake} />
           <ConfigureBoardButton boardId={definition.id} />
         </div>
       }

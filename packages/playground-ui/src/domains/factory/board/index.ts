@@ -46,6 +46,7 @@ export * from './board-navigation';
 export * from './board-navigation-provider';
 export * from './board-empty-state-actions';
 export * from './configure-board-button';
+export * from './refresh-intake-button';
 export * from './relative-time';
 export * from './run-queue-indicator';
 export * from './board-phase-setup';

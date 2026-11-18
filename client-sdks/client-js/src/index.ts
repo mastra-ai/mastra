@@ -204,6 +204,7 @@ export type {
   IntakeNotRoutedResponse,
   IntakeSkippedResponse,
   IntakeRouteAgainResponse,
+  IntakeRefreshResponse,
   IntakeDryRunBody,
   IntakeDryRunResponse,
   IntakeTestBody,
