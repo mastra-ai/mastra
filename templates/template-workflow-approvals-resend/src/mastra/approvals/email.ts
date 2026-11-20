@@ -1,6 +1,6 @@
 import { createElement as h } from 'react';
-import { Body, Button, Container, Head, Heading, Html, Preview, Section, Text } from '@react-email/components';
 import { render } from '@react-email/render';
+import { Body, Button, Container, Head, Heading, Html, Preview, Section, Text } from 'react-email';
 
 /** Explicit safe projection. Operation JSON is never passed to the email component. */
 export interface ApprovalRequestEmailProps {

@@ -20,10 +20,10 @@
   "dependencies": {
     "@mastra/core": "latest",
     "@mastra/libsql": "latest",
-    "@react-email/components": "1.0.12",
     "@react-email/render": "2.3.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "react-email": "6.11.16",
     "resend": "6.39.0",
     "zod": "^4.0.0"
   },
