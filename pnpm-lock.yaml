@@ -1012,7 +1012,7 @@ importers:
     dependencies:
       firecrawl:
         specifier: ^4.54.0
-        version: 4.54.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
+        version: 4.57.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -25836,8 +25836,8 @@ packages:
     resolution: {integrity: sha512-DElmgmaH9aPXu2dWXGQiDoan33UfTnbfAAKaue4fwEZxmpdaNrTk5DmuFn+vVDki2KZ6TiaC0IHRWcEzcDxB3Q==}
     engines: {node: '>=22'}
 
-  firecrawl@4.54.0:
-    resolution: {integrity: sha512-r5Jc8ustGrZJQ+plOFJ+X9c7KHXHCMUqoH0j8oWpfeYHoiuZDctXq0U4nx0JnscHGCfIyFd9aj8BJ5B2CKbpFQ==}
+  firecrawl@4.57.0:
+    resolution: {integrity: sha512-j2TtU2XuNHltmRFZmlQ3U0+ni2+lgZs6fUW+lQ5ZNyclEgy+LUimRuBRWmDPKDQKvKJcxrGkzn6Q17Vr9msPJA==}
     engines: {node: '>=18.0.0'}
 
   flat-cache@6.1.23:
@@ -50302,7 +50302,7 @@ snapshots:
       - '@firebase/app-compat'
       - supports-color
 
-  firecrawl@4.54.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2):
+  firecrawl@4.57.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2):
     dependencies:
       axios: 1.20.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       zod: 4.6.7
