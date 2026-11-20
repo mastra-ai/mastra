@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Mastra } from '@mastra/core/mastra';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
+import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { z } from 'zod';
-import { ApprovalCheckpoints, type ApprovalCheckpoint } from '../../src/mastra/approval-checkpoints.ts';
-import { createRuntime } from '../../src/mastra/runtime.ts';
+import { ApprovalCheckpoints, type ApprovalCheckpoint } from '../../src/mastra/approvals/approval-checkpoints.ts';
+import { RecoveryWorker, RECOVERY_WORKER_NAME } from '../../src/mastra/recovery-worker.ts';
 
 export const WORKFLOW_ID = 'persisted-approval-proof';
 export const APPROVAL_STEP_ID = 'approve-operation';
@@ -95,14 +97,23 @@ export function fixtureRuntime(root: string, barrier?: () => Promise<void>) {
     .then(approvalStep)
     .then(protectedStep)
     .commit();
-  const runtime = createRuntime({
-    storageUrl: `file:${join(root, 'mastra.db')}`,
+  const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
+  const recoveryWorker = new RecoveryWorker(50);
+  const mastra = new Mastra({
+    storage: storage.getMastraStorage(),
     workflows: { proof: workflow },
-    recoveryIntervalMs: 50,
-    recoveryGraceMs: 0,
     logger: false,
+    workers: [recoveryWorker],
+    recovery: { workflows: 'off', workflowGraceMs: 0 },
   });
-  return { ...runtime, workflow, checkpoints: new ApprovalCheckpoints(runtime.mastra) };
+  return {
+    mastra,
+    storage,
+    recoveryWorker,
+    start: () => mastra.startWorkers(RECOVERY_WORKER_NAME),
+    workflow,
+    checkpoints: new ApprovalCheckpoints(mastra),
+  };
 }
 
 export async function snapshotAt(runtime: ReturnType<typeof fixtureRuntime>, runId: string) {

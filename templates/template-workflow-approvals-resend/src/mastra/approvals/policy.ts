@@ -1,0 +1,123 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+
+const identifier = z.string().min(1).max(200);
+/** Validates the exact native workflow, run and top-level step identifiers. */
+export const correlationSchema = z.strictObject({ workflowId: identifier, runId: identifier, stepId: identifier });
+/** Validates interaction behavior. Automatic submission requires explicit permission from the trusted workflow. */
+export const policySchema = z
+  .strictObject({
+    mode: z.enum(['confirmation', 'one-click-demo']).default('confirmation'),
+    allowAutomaticSubmission: z.boolean().default(false),
+    expiresInMs: z
+      .number()
+      .int()
+      .positive()
+      .max(Number.MAX_SAFE_INTEGER)
+      .default(60 * 60 * 1000),
+  })
+  .refine(policy => policy.mode !== 'one-click-demo' || policy.allowAutomaticSubmission, {
+    message: 'One-click mode requires explicit automatic submission permission',
+  });
+/** Validates reviewer, display content, JSON operation and immutable approval policy. */
+export const proposalSchema = z.strictObject({
+  reviewerEmail: z.email(),
+  title: z.string().min(1).max(200),
+  description: z.string().max(4000),
+  operation: z.json(),
+  policy: policySchema,
+});
+/**
+ * Immutable interaction settings supplied by the trusted workflow composition.
+ * @property mode Explicit confirmation by default. The one-click-demo mode is for example compositions only.
+ * @property allowAutomaticSubmission Explicit permission for automatic browser submission. Defaults to false.
+ * @property expiresInMs Positive lifetime in milliseconds, fixed when staged. Defaults to one hour.
+ */
+export type ApprovalPolicy = z.output<typeof policySchema>;
+
+/**
+ * Domain-independent proposal frozen when staged.
+ * @property reviewerEmail Destination for action links. A bearer link does not verify reviewer identity.
+ * @property title Short reviewer-facing operation title.
+ * @property description Reviewer-facing explanation of the proposed operation.
+ * @property operation JSON parameters or stable references describing the exact operation to authorize.
+ * @property policy Validated settings included in proposal and signed policy digests.
+ */
+export type ApprovalProposal = z.output<typeof proposalSchema>;
+
+/**
+ * Exact native workflow checkpoint owning one approval.
+ * @property workflowId Registered Mastra workflow ID.
+ * @property runId Persisted native run ID.
+ * @property stepId Plain top-level approval step ID within that run.
+ */
+export type ApprovalCorrelation = z.output<typeof correlationSchema>;
+
+/**
+ * Serializes JSON deterministically so object insertion order cannot change signatures or digests.
+ * Version 1 sorts object keys by UTF-16 code units, preserves array order and uses JSON string and number
+ * encoding (-0 becomes 0). Unicode is preserved without normalization.
+ * @param value JSON primitives, dense arrays or plain objects. Cycles, accessors and lossy values throw.
+ * @returns The canonical JSON text used by persisted proposal comparisons and signed claims.
+ */
+export function canonicalJson(value: unknown): string {
+  const ancestors = new Set<object>();
+  function encode(item: unknown): string {
+    if (item === null || typeof item === 'boolean' || typeof item === 'string') return JSON.stringify(item);
+    if (typeof item === 'number' && Number.isFinite(item)) return JSON.stringify(item);
+    if (typeof item !== 'object' || item === null || ancestors.has(item)) throw new Error('Invalid JSON proposal');
+    const proto = Object.getPrototypeOf(item);
+    if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) throw new Error('Invalid JSON proposal');
+    ancestors.add(item);
+    try {
+      const keys = Reflect.ownKeys(item);
+      if (keys.some(key => typeof key !== 'string')) throw new Error('Invalid JSON proposal');
+      for (const key of keys) {
+        const descriptor = Object.getOwnPropertyDescriptor(item, key)!;
+        if (!('value' in descriptor) || (!descriptor.enumerable && !(Array.isArray(item) && key === 'length')))
+          throw new Error('Invalid JSON proposal');
+      }
+      if (Array.isArray(item)) {
+        if (keys.length !== item.length + 1) throw new Error('Invalid JSON proposal');
+        return '[' + Array.from({ length: item.length }, (_, index) => encode(item[index])).join(',') + ']';
+      }
+      return (
+        '{' +
+        (keys as string[])
+          .sort()
+          .map(key => JSON.stringify(key) + ':' + encode((item as Record<string, unknown>)[key]))
+          .join(',') +
+        '}'
+      );
+    } finally {
+      ancestors.delete(item);
+    }
+  }
+  return encode(value);
+}
+
+/**
+ * Computes SHA-256 over the UTF-8 prefix `approval-json-v1\n` followed by canonicalJson(value).
+ * Object key order is ignored. Array order and JSON content remain significant.
+ * The token HMAC authenticates the digest. Encoding changes require a versioned migration.
+ * @param value JSON operation, proposal or policy to bind immutably.
+ * @returns A lowercase 64-character hexadecimal digest.
+ */
+export function digest(value: unknown): string {
+  return createHash('sha256').update('approval-json-v1\n').update(canonicalJson(value)).digest('hex');
+}
+
+/**
+ * Validates a proposal, applies policy defaults and rejects JSON that validation would silently lose.
+ * @param value Untrusted proposal. The workflow validates business-specific operation requirements.
+ * @returns A validated proposal ready to freeze and digest.
+ */
+export function parseProposal(value: unknown): ApprovalProposal {
+  // Reject lossy JSON inputs before Zod can clone or transform them.
+  canonicalJson(value);
+  const proposal = proposalSchema.parse(value);
+  if (canonicalJson((value as { operation: unknown }).operation) !== canonicalJson(proposal.operation)) {
+    throw new Error('Lossy JSON proposal');
+  }
+  return proposal;
+}

@@ -1,0 +1,157 @@
+import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
+import type { LibSQLFactoryStorage } from '@mastra/libsql';
+import type { ApprovalCorrelation, ApprovalProposal } from './policy.ts';
+
+/** Template-owned immutable proposals and approval lifecycle rows. */
+export const REQUESTS = 'approval_requests';
+/** Template-owned notification eligibility rows. Delivery is handled separately. */
+export const NOTIFICATIONS = 'approval_notifications';
+/** Template-owned durable resume queue. Recording a decision does not execute work. */
+export const DISPATCHES = 'approval_dispatches';
+/** Terminal reviewer decision. Distinct from native workflow completion. */
+export type Resolution = 'approved' | 'declined';
+/** Approval lifecycle. Expiry and revocation cannot authorize public decisions. */
+export type ApprovalState = 'awaiting_suspension' | 'pending' | Resolution | 'expired' | 'revoked';
+/** Persisted immutable proposal, token bindings and mutable approval lifecycle. */
+export interface ApprovalRequest extends ApprovalCorrelation, Record<string, unknown> {
+  /** Stable approval UUID, unique across workflow checkpoints. */
+  id: string;
+  /** Validated frozen reviewer, content, operation and policy. */
+  proposal: ApprovalProposal;
+  /** Versioned canonical digest of the complete validated proposal. */
+  proposalDigest: string;
+  /** Versioned canonical digest of proposal.operation, also stored by the workflow step. */
+  operationDigest: string;
+  /** Original staging time in epoch milliseconds. */
+  createdAt: number;
+  /** Fixed exclusive deadline in epoch milliseconds. Equality is expired. */
+  expiresAt: number;
+  /** Current approval lifecycle, independent of workflow and dispatch state. */
+  state: ApprovalState;
+  /** Decision commit time in epoch milliseconds, or null before a decision. */
+  decidedAt: number | null;
+  /** Email bearer-link decision source, or null while unresolved. */
+  decisionSource: 'email' | null;
+  /** Signed claim format version. Currently 1. */
+  tokenVersion: number;
+  /** Secret random seed used to reproduce both action-specific identifiers. */
+  nonce: string;
+  /** SHA-256 hash of the deterministic approve token identifier. */
+  approveIdHash: string;
+  /** SHA-256 hash of the deterministic decline token identifier. */
+  declineIdHash: string;
+  /** HTTPS public origin frozen for reproducible action links. */
+  origin: string;
+}
+/** Resume work persisted in the same transaction as its winning decision. */
+export interface ResumeDispatch extends Record<string, unknown> {
+  /** Approval request ID and unique dispatch key. */
+  approvalId: string;
+  /** Original registered workflow ID. */
+  workflowId: string;
+  /** Original persisted run ID. */
+  runId: string;
+  /** Original top-level approval step ID. */
+  stepId: string;
+  /** Native operation to dispatch. This delivery only enqueues resume. */
+  action: 'resume';
+  /** Queued work awaiting the workflow coordinator. */
+  state: 'queued';
+  /** Decision transaction time in epoch milliseconds. */
+  createdAt: number;
+}
+const schemas: CollectionSchema[] = [
+  {
+    name: REQUESTS,
+    columns: {
+      id: { type: 'text', primaryKey: true },
+      workflowId: { type: 'text' },
+      runId: { type: 'text' },
+      stepId: { type: 'text' },
+      proposal: { type: 'json' },
+      proposalDigest: { type: 'text' },
+      operationDigest: { type: 'text' },
+      createdAt: { type: 'bigint' },
+      expiresAt: { type: 'bigint' },
+      state: { type: 'text' },
+      decidedAt: { type: 'bigint', nullable: true },
+      decisionSource: { type: 'text', nullable: true },
+      tokenVersion: { type: 'integer' },
+      nonce: { type: 'text' },
+      approveIdHash: { type: 'text' },
+      declineIdHash: { type: 'text' },
+      origin: { type: 'text' },
+    },
+    uniqueIndexes: [{ name: 'approval_correlation', columns: ['workflowId', 'runId', 'stepId'] }],
+  },
+  {
+    name: NOTIFICATIONS,
+    columns: { approvalId: { type: 'text', primaryKey: true }, state: { type: 'text' } },
+  },
+  {
+    name: DISPATCHES,
+    columns: {
+      approvalId: { type: 'text', primaryKey: true },
+      workflowId: { type: 'text' },
+      runId: { type: 'text' },
+      stepId: { type: 'text' },
+      action: { type: 'text' },
+      state: { type: 'text' },
+      createdAt: { type: 'bigint' },
+    },
+  },
+];
+
+/** Owns only template tables. Transaction callbacks must use the supplied operations. */
+export class ApprovalRepository {
+  private readonly storage: LibSQLFactoryStorage;
+  private ready?: Promise<void>;
+
+  /** @param storage Shared factory storage backing both template tables and native Mastra storage. */
+  constructor(storage: LibSQLFactoryStorage) {
+    this.storage = storage;
+  }
+
+  private ensureReady(): Promise<void> {
+    return (this.ready ??= this.storage.ensureCollections(schemas).catch(error => {
+      this.ready = undefined;
+      throw error;
+    }));
+  }
+
+  /**
+   * Runs work atomically after initializing template tables.
+   * @param work Callback using only the supplied transaction-bound operations. Failures roll back all writes.
+   */
+  async transaction<T>(work: (ops: FactoryStorageOps) => Promise<T>): Promise<T> {
+    await this.ensureReady();
+    return this.storage.withTransaction(work);
+  }
+
+  /**
+   * Reads an approval without changing lifecycle state.
+   * @param id Approval request ID.
+   */
+  async get(id: string): Promise<ApprovalRequest | null> {
+    await this.ensureReady();
+    return this.storage.ops.findOne<ApprovalRequest>(REQUESTS, { id });
+  }
+
+  /**
+   * Reads queued resume work without executing it.
+   * @param id Approval request ID used as the unique dispatch key.
+   */
+  async dispatch(id: string): Promise<ResumeDispatch | null> {
+    await this.ensureReady();
+    return this.storage.ops.findOne<ResumeDispatch>(DISPATCHES, { approvalId: id });
+  }
+
+  /**
+   * Reads notification eligibility without sending email.
+   * @param id Approval request ID used as the notification key.
+   */
+  async notification(id: string): Promise<{ state: string } | null> {
+    await this.ensureReady();
+    return this.storage.ops.findOne(NOTIFICATIONS, { approvalId: id });
+  }
+}

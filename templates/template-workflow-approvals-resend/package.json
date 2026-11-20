@@ -10,6 +10,8 @@
   "scripts": {
     "dev": "mastra dev",
     "test:workflow-persistence": "node --experimental-strip-types --test tests/workflow-persistence.test.ts",
+    "test:approval-policy": "node --experimental-strip-types --test tests/approval-policy.test.ts",
+    "test:approval-persistence": "node --experimental-strip-types --test tests/approval-persistence.test.ts",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt .",
     "format:check": "oxfmt --check ."

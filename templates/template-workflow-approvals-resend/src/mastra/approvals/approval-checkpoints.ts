@@ -1,21 +1,32 @@
 import type { Mastra } from '@mastra/core/mastra';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 
+/** Correlation evidence persisted by the native approval step. */
 export interface ApprovalCheckpoint {
+  /** Registered Mastra workflow ID. */
   workflowId: string;
+  /** Original persisted run ID. */
   runId: string;
+  /** Plain top-level approval step ID. */
   stepId: string;
+  /** Durable approval request ID, also used as the plain resume reference. */
   approvalId: string;
+  /** Digest of the immutable operation, retained in suspension and step output. */
   operationDigest: string;
 }
 
+/** Durable snapshot classification. Consumed checkpoints must never be dispatched again. */
 export type CheckpointState = 'missing' | 'suspended' | 'consumed' | 'incompatible';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Shared evidence shape for suspension and the successful approval-step output. */
+/**
+ * Matches the evidence shared by native suspension and successful approval-step output.
+ * @param value Persisted step payload or output to inspect.
+ * @param checkpoint Expected approval identity and immutable operation digest.
+ */
 export function matchesApprovalEvidence(value: unknown, checkpoint: ApprovalCheckpoint): boolean {
   return (
     isRecord(value) &&
@@ -37,7 +48,7 @@ function isValidCheckpoint(checkpoint: ApprovalCheckpoint): boolean {
 function classify(snapshot: WorkflowRunState, checkpoint: ApprovalCheckpoint): CheckpointState {
   if (snapshot.runId !== checkpoint.runId || snapshot.parentWorkflow) return 'incompatible';
 
-  // F1 supports a plain top-level native step; nested/foreach paths require their own contract.
+  // Only plain top-level native steps are supported. Nested/foreach paths require their own contract.
   const topLevelIndex = snapshot.serializedStepGraph.findIndex(
     entry => entry.type === 'step' && entry.step.id === checkpoint.stepId,
   );
@@ -70,7 +81,7 @@ function classify(snapshot: WorkflowRunState, checkpoint: ApprovalCheckpoint): C
   ) {
     return 'consumed';
   }
-  // Mastra removes suspendPayload on completion; the step's output retains correlation.
+  // Mastra removes suspendPayload on completion. The step's output retains correlation.
   if (step.status === 'success' && matchesApprovalEvidence(step.output, checkpoint)) {
     return 'consumed';
   }
@@ -81,10 +92,15 @@ function classify(snapshot: WorkflowRunState, checkpoint: ApprovalCheckpoint): C
 export class ApprovalCheckpoints {
   private readonly mastra: Mastra;
 
+  /** @param mastra Runtime registering the original workflows and durable workflow storage. */
   constructor(mastra: Mastra) {
     this.mastra = mastra;
   }
 
+  /**
+   * Classifies a checkpoint from durable storage without using an in-memory run fallback.
+   * @param checkpoint Exact workflow, run, step and approval evidence to verify.
+   */
   async read(checkpoint: ApprovalCheckpoint): Promise<CheckpointState> {
     if (!isValidCheckpoint(checkpoint)) return 'incompatible';
     const workflow = Object.values(this.mastra.listWorkflows()).find(
@@ -100,7 +116,11 @@ export class ApprovalCheckpoints {
     return snapshot ? classify(snapshot, checkpoint) : 'missing';
   }
 
-  /** The reference is a plain string; decision authorization belongs to the approval step. */
+  /**
+   * Resumes only a matching durable suspension. Decision authorization belongs to the approval step.
+   * @param checkpoint Exact original checkpoint. Consumed work is never dispatched again.
+   * @param reference Plain approval ID string, not a decision payload or signed token.
+   */
   async resume(checkpoint: ApprovalCheckpoint, reference: string): Promise<CheckpointState> {
     if (typeof reference !== 'string' || reference !== checkpoint.approvalId) return 'incompatible';
     const before = await this.read(checkpoint);

@@ -1,0 +1,308 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
+import { canonicalJson, correlationSchema, digest, parseProposal, type ApprovalCorrelation } from './policy.ts';
+import {
+  ApprovalRepository,
+  DISPATCHES,
+  NOTIFICATIONS,
+  REQUESTS,
+  type ApprovalRequest,
+  type Resolution,
+} from './repository.ts';
+import { actionSchema, ApprovalTokens, tokenIdHash, type ActionClaims, type ApprovalAction } from './tokens.ts';
+
+/** Route-selected request and action plus the original bearer credential. */
+export interface LinkInput {
+  /** Approval ID from the route. Must match the signed claim. */
+  requestId: string;
+  /** Selected route action. Cannot be swapped between tokens. */
+  action: ApprovalAction;
+  /** Signed bearer credential. Never log or expose beyond the intended reviewer link. */
+  token: string;
+}
+/**
+ * Link eligibility or durable decision outcome.
+ * @property status Recorded means the decision and resume work committed. Resolved reports an earlier winner.
+ * @property request Intact pending request, available only while the link is eligible.
+ * @property decision Durable winning resolution, independent of native workflow completion.
+ */
+export type LinkResult =
+  | { status: 'invalid' | 'expired' | 'revoked' }
+  | { status: 'pending'; request: ApprovalRequest }
+  | { status: 'resolved' | 'recorded'; decision: Resolution };
+
+/** Stages immutable proposals, verifies links and atomically records one decision with resume work. */
+export class ApprovalService {
+  private readonly repository: ApprovalRepository;
+  private readonly checkpoints: ApprovalCheckpoints;
+  private readonly tokens: ApprovalTokens;
+  private readonly now: () => number;
+
+  /**
+   * @param options Dependencies sharing the same durable approval and workflow persistence.
+   * @param options.repository Transactional approval tables.
+   * @param options.checkpoints Reader for the registered workflows' durable suspension evidence.
+   * @param options.tokens Signer configured with a stable secret and public HTTPS origin.
+   * @param options.now Clock returning nonnegative epoch milliseconds. Defaults to Date.now.
+   */
+  constructor(options: {
+    repository: ApprovalRepository;
+    checkpoints: ApprovalCheckpoints;
+    tokens: ApprovalTokens;
+    now?: () => number;
+  }) {
+    this.repository = options.repository;
+    this.checkpoints = options.checkpoints;
+    this.tokens = options.tokens;
+    this.now = options.now ?? Date.now;
+  }
+
+  private time(): number {
+    const now = this.now();
+    if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid approval clock');
+    return now;
+  }
+
+  /**
+   * Stages one immutable proposal per checkpoint, preserving its original expiry on retries.
+   * @param correlation Exact workflow, run and plain top-level approval step identifiers.
+   * @param input Proposal to validate and freeze. Changed content at the same checkpoint is rejected.
+   */
+  async stage(correlation: ApprovalCorrelation, input: unknown): Promise<ApprovalRequest> {
+    const binding = correlationSchema.parse(correlation);
+    const proposal = parseProposal(input);
+    const proposalDigest = digest(proposal);
+    const createdAt = this.time();
+    const expiresAt = createdAt + proposal.policy.expiresInMs;
+    if (!Number.isSafeInteger(expiresAt)) throw new Error('Invalid approval deadline');
+    const nonce = randomBytes(32).toString('base64url');
+    return this.repository.transaction(async ops => {
+      const existing = await ops.findOne<ApprovalRequest>(REQUESTS, binding);
+      if (existing) {
+        if (
+          !this.intact(existing) ||
+          existing.proposalDigest !== proposalDigest ||
+          canonicalJson(existing.proposal) !== canonicalJson(proposal)
+        ) {
+          throw new Error('Approval proposal conflicts with the existing checkpoint');
+        }
+        return existing;
+      }
+      const request: ApprovalRequest = {
+        ...binding,
+        id: randomUUID(),
+        proposal,
+        proposalDigest,
+        operationDigest: digest(proposal.operation),
+        createdAt,
+        expiresAt,
+        state: 'awaiting_suspension',
+        decidedAt: null,
+        decisionSource: null,
+        tokenVersion: 1,
+        nonce,
+        origin: this.tokens.origin,
+        approveIdHash: tokenIdHash(this.tokens.identifier(nonce, 'approve')),
+        declineIdHash: tokenIdHash(this.tokens.identifier(nonce, 'decline')),
+      };
+      await ops.insertOne(REQUESTS, request);
+      await ops.insertOne(NOTIFICATIONS, { approvalId: request.id, state: 'blocked' });
+      return request;
+    });
+  }
+
+  private intact(request: ApprovalRequest, checkSigningConfig = true): boolean {
+    try {
+      const proposal = parseProposal(request.proposal);
+      return (
+        digest(proposal) === request.proposalDigest &&
+        digest(proposal.operation) === request.operationDigest &&
+        request.tokenVersion === 1 &&
+        /^[A-Za-z0-9_-]{43}$/.test(request.nonce) &&
+        (!checkSigningConfig ||
+          (request.origin === this.tokens.origin &&
+            tokenIdHash(this.tokens.identifier(request.nonce, 'approve')) === request.approveIdHash &&
+            tokenIdHash(this.tokens.identifier(request.nonce, 'decline')) === request.declineIdHash)) &&
+        Number.isSafeInteger(request.createdAt) &&
+        Number.isSafeInteger(request.expiresAt) &&
+        request.createdAt >= 0 &&
+        request.expiresAt === request.createdAt + proposal.policy.expiresInMs
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Makes a staged request eligible only after its matching native suspension is durable.
+   * @param id Approval request ID. Expiry closes notification work instead of activating it.
+   */
+  async activate(id: string): Promise<boolean> {
+    const request = await this.repository.get(id);
+    if (!request || !this.intact(request)) return false;
+    // Mastra storage is independent: never put a native snapshot read inside our write transaction.
+    const suspended = (await this.checkpoints.read({ ...request, approvalId: request.id })) === 'suspended';
+    return this.repository.transaction(async ops => {
+      const current = await ops.findOne<ApprovalRequest>(REQUESTS, { id });
+      if (!current || !this.intact(current)) return false;
+      if (
+        current.workflowId !== request.workflowId ||
+        current.runId !== request.runId ||
+        current.stepId !== request.stepId ||
+        current.operationDigest !== request.operationDigest
+      )
+        return false;
+      const now = this.time();
+      if (now >= current.expiresAt) {
+        if (current.state === 'awaiting_suspension' || current.state === 'pending') {
+          await ops.updateMany(REQUESTS, { id, state: current.state }, { state: 'expired' });
+          await ops.updateMany(NOTIFICATIONS, { approvalId: id }, { state: 'closed' });
+        }
+        return false;
+      }
+      if (!suspended) return false;
+      if (current.state === 'pending') return true;
+      if (current.state !== 'awaiting_suspension') return false;
+      const updated = await ops.updateMany(REQUESTS, { id, state: 'awaiting_suspension' }, { state: 'pending' });
+      if (!updated) return false;
+      const notification = await ops.updateMany(
+        NOTIFICATIONS,
+        { approvalId: id, state: 'blocked' },
+        { state: 'queued' },
+      );
+      if (notification !== 1) throw new Error('Approval notification is inconsistent');
+      return true;
+    });
+  }
+
+  /**
+   * Reconstructs both action links for an intact, pending and unexpired approval.
+   * @param id Approval request ID. Unavailable requests throw without changing state.
+   */
+  async links(id: string): Promise<Record<ApprovalAction, string>> {
+    const request = await this.repository.get(id);
+    if (!request || !this.intact(request) || request.state !== 'pending' || this.time() >= request.expiresAt)
+      throw new Error('Approval links unavailable');
+    const url = (action: ApprovalAction) => this.tokens.url(this.claims(request, action));
+    return { approve: url('approve'), decline: url('decline') };
+  }
+
+  private claims(request: ApprovalRequest, action: ApprovalAction): ActionClaims {
+    return {
+      version: 1,
+      requestId: request.id,
+      action,
+      workflowId: request.workflowId,
+      runId: request.runId,
+      stepId: request.stepId,
+      operationDigest: request.operationDigest,
+      policyDigest: digest(request.proposal.policy),
+      expiresAt: request.expiresAt,
+      tokenId: this.tokens.identifier(request.nonce, action),
+    };
+  }
+
+  private validate(request: ApprovalRequest | null, claims: ActionClaims, now: number): LinkResult {
+    if (
+      !request ||
+      !this.intact(request) ||
+      canonicalJson(claims) !== canonicalJson(this.claims(request, claims.action))
+    )
+      return { status: 'invalid' };
+    // Deadline always wins, including a revisit after a decision committed before expiry.
+    if (now >= claims.expiresAt) return { status: 'expired' };
+    if (request.state === 'revoked') return { status: 'revoked' };
+    if (request.state === 'approved' || request.state === 'declined')
+      return { status: 'resolved', decision: request.state };
+    if (request.state === 'expired') return { status: 'expired' };
+    if (request.state !== 'pending') return { status: 'invalid' };
+    return { status: 'pending', request };
+  }
+
+  private verified(input: LinkInput): ActionClaims | null {
+    const claims = this.tokens.verify(input.token);
+    if (
+      !actionSchema.safeParse(input.action).success ||
+      !claims ||
+      claims.requestId !== input.requestId ||
+      claims.action !== input.action
+    )
+      return null;
+    return claims;
+  }
+
+  /**
+   * Checks link eligibility without changing approval, notification or dispatch state.
+   * @param input Route binding and signed bearer credential to validate.
+   */
+  async inspect(input: LinkInput): Promise<LinkResult> {
+    const claims = this.verified(input);
+    return claims
+      ? this.validate(await this.repository.get(claims.requestId), claims, this.time())
+      : { status: 'invalid' };
+  }
+
+  /**
+   * Atomically records one eligible decision and enqueues one native resume. Replays return the winner.
+   * @param input Route binding and signed bearer credential. Invalid or ineligible links never enqueue work.
+   */
+  async decide(input: LinkInput): Promise<LinkResult> {
+    const claims = this.verified(input);
+    if (!claims) return { status: 'invalid' };
+    return this.repository.transaction(async ops => {
+      const request = await ops.findOne<ApprovalRequest>(REQUESTS, { id: claims.requestId });
+      const result = this.validate(request, claims, this.time());
+      if (result.status !== 'pending') return result;
+      const decision: Resolution = claims.action === 'approve' ? 'approved' : 'declined';
+      // Integrity validation can be expensive. Sample the deadline again at the write boundary.
+      const now = this.time();
+      if (now >= claims.expiresAt) return { status: 'expired' };
+      const updated = await ops.updateMany(
+        REQUESTS,
+        {
+          id: claims.requestId,
+          state: 'pending',
+          expiresAt: claims.expiresAt,
+          proposalDigest: result.request.proposalDigest,
+        },
+        { state: decision, decidedAt: now, decisionSource: 'email' },
+      );
+      if (updated !== 1) throw new Error('Approval decision conflict');
+      await ops.insertOne(DISPATCHES, {
+        approvalId: claims.requestId,
+        workflowId: claims.workflowId,
+        runId: claims.runId,
+        stepId: claims.stepId,
+        action: 'resume',
+        state: 'queued',
+        createdAt: now,
+      });
+      await ops.updateMany(NOTIFICATIONS, { approvalId: claims.requestId }, { state: 'closed' });
+      return { status: 'recorded', decision };
+    });
+  }
+
+  /**
+   * Closes an unresolved approval and its notification eligibility without authorizing a resume.
+   * @param id Approval request ID.
+   * @param reason Revoke immediately or expire only at/past the stored deadline. Expiry takes precedence.
+   */
+  async close(id: string, reason: 'expired' | 'revoked'): Promise<boolean> {
+    if (reason !== 'expired' && reason !== 'revoked') throw new Error('Invalid approval closure');
+    return this.repository.transaction(async ops => {
+      const request = await ops.findOne<ApprovalRequest>(REQUESTS, { id });
+      // Closure requires no old bearer credential, so key/origin rotation cannot strand a request.
+      if (
+        !request ||
+        !this.intact(request, false) ||
+        (request.state !== 'awaiting_suspension' && request.state !== 'pending')
+      )
+        return false;
+      const expired = this.time() >= request.expiresAt;
+      if (reason === 'expired' && !expired) return false;
+      await ops.updateMany(REQUESTS, { id, state: request.state }, { state: expired ? 'expired' : reason });
+      await ops.updateMany(NOTIFICATIONS, { approvalId: id }, { state: 'closed' });
+      return true;
+    });
+  }
+}

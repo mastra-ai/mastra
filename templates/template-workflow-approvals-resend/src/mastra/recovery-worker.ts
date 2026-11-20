@@ -1,12 +1,19 @@
 import { MastraWorker, type WorkerStopOptions } from '@mastra/core/worker';
 
+/** Stable Mastra worker registration name for approval reconciliation. */
 export const RECOVERY_WORKER_NAME = 'approval-reconciliation';
 
+/** Safe lifecycle counters without workflow payloads or approval credentials. */
 export interface RecoveryWorkerState {
+  /** Whether scheduling is enabled. */
   running: boolean;
+  /** Whether one reconciliation pass is unsettled. */
   inFlight: boolean;
+  /** Number of transitions from stopped to running. */
   starts: number;
+  /** Number of reconciliation passes started. */
   passes: number;
+  /** Number of passes that failed native recovery. */
   failures: number;
 }
 
@@ -21,6 +28,7 @@ export class RecoveryWorker extends MastraWorker {
   private failures = 0;
   private readonly intervalMs: number;
 
+  /** @param intervalMs Positive delay between settled passes in milliseconds. Defaults to one second. */
   constructor(intervalMs = 1_000) {
     super();
     if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
@@ -85,6 +93,11 @@ export class RecoveryWorker extends MastraWorker {
     return this.inFlight;
   }
 
+  /**
+   * Stops scheduling and waits for an active pass within the configured drain deadline.
+   * @param options Mastra worker shutdown options.
+   * @param options.drainTimeout Maximum milliseconds to await the active pass. Defaults to five seconds.
+   */
   async stop({ drainTimeout = 5_000 }: WorkerStopOptions = {}): Promise<void> {
     if (!this.running && !this.inFlight) return;
     this.running = false;

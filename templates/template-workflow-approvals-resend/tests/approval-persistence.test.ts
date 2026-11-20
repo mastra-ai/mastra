@@ -1,0 +1,337 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { DISPATCHES, NOTIFICATIONS, REQUESTS } from '../src/mastra/approvals/repository.ts';
+import { digest } from '../src/mastra/approvals/policy.ts';
+import { ApprovalService } from '../src/mastra/approvals/service.ts';
+import { ApprovalTokens } from '../src/mastra/approvals/tokens.ts';
+import {
+  linkInput,
+  ORIGIN,
+  proposal,
+  serviceRuntime,
+  SIGNING_KEY,
+  STEP_ID,
+  WORKFLOW_ID,
+} from './fixtures/approval-service.ts';
+
+async function setup(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'approval-service-proof-'));
+  let now = 1_800_000_000_000;
+  const runtimes: ReturnType<typeof serviceRuntime>[] = [];
+  t.after(async () => {
+    for (const runtime of runtimes.reverse()) await runtime.mastra.shutdown();
+    await rm(root, { recursive: true, force: true });
+  });
+  const open = () => {
+    const runtime = serviceRuntime(root, () => now);
+    runtimes.push(runtime);
+    return runtime;
+  };
+  const runtime = open();
+  const pending = async () => {
+    const request = await runtime.stage();
+    assert.equal((await runtime.suspend(request)).status, 'suspended');
+    assert.equal(await runtime.service.activate(request.id), true);
+    const links = await runtime.service.links(request.id);
+    return { request, approve: linkInput(links.approve, 'approve'), decline: linkInput(links.decline, 'decline') };
+  };
+  return {
+    root,
+    runtime,
+    open,
+    pending,
+    time: () => now,
+    setTime: (value: number) => {
+      now = value;
+    },
+  };
+}
+
+test('staging is idempotent and activation requires persisted suspension', async t => {
+  const fixture = await setup(t);
+  const { runtime } = fixture;
+  for (const policy of [{ mode: 'one-click-demo' }, { mode: 'one-click-demo', allowAutomaticSubmission: false }]) {
+    await assert.rejects(runtime.stage({ ...proposal, policy }));
+  }
+  const request = await runtime.stage({ ...proposal, policy: {} });
+  assert.equal(request.proposal.policy.mode, 'confirmation');
+  assert.equal(request.proposal.policy.allowAutomaticSubmission, false);
+  assert.equal(request.proposal.policy.expiresInMs, 60 * 60 * 1000);
+  fixture.setTime(fixture.time() + 1000);
+  const retry = await runtime.service.stage(
+    { workflowId: WORKFLOW_ID, runId: request.runId, stepId: STEP_ID },
+    {
+      ...proposal,
+      operation: { revision: 2, draftId: 'synthetic-draft', kind: 'publication' },
+      policy: request.proposal.policy,
+    },
+  );
+  assert.equal(retry.id, request.id);
+  assert.equal(retry.expiresAt, request.expiresAt);
+  assert.equal(await runtime.storage.ops.count!(REQUESTS, {}), 1);
+  for (const input of [
+    { ...request.proposal, operation: { ...proposal.operation, revision: 3 } },
+    { ...request.proposal, reviewerEmail: 'other@example.test' },
+    { ...proposal, policy: { ...proposal.policy, expiresInMs: 120_000 } },
+    { ...request.proposal, title: 'Changed summary' },
+  ])
+    await assert.rejects(
+      runtime.service.stage({ workflowId: WORKFLOW_ID, runId: request.runId, stepId: STEP_ID }, input),
+      /conflicts/,
+    );
+  assert.equal(await runtime.service.activate(request.id), false);
+  assert.equal((await runtime.repository.get(request.id))!.state, 'awaiting_suspension');
+  assert.equal((await runtime.repository.notification(request.id))!.state, 'blocked');
+  await assert.rejects(runtime.service.links(request.id), /unavailable/);
+  const premature = {
+    requestId: request.id,
+    action: 'approve' as const,
+    token: runtime.tokens.sign({
+      version: 1,
+      requestId: request.id,
+      action: 'approve',
+      workflowId: request.workflowId,
+      runId: request.runId,
+      stepId: request.stepId,
+      operationDigest: request.operationDigest,
+      policyDigest: digest(request.proposal.policy),
+      expiresAt: request.expiresAt,
+      tokenId: runtime.tokens.identifier(request.nonce, 'approve'),
+    }),
+  };
+  assert.equal((await runtime.service.decide(premature)).status, 'invalid');
+  assert.equal((await runtime.suspend(request)).status, 'suspended');
+  assert.equal(await runtime.service.activate(request.id), true);
+  assert.equal(await runtime.service.activate(request.id), true);
+  assert.equal((await runtime.repository.notification(request.id))!.state, 'queued');
+
+  const broken = await runtime.stage();
+  await runtime.suspend(broken);
+  await runtime.storage.ops.deleteMany(NOTIFICATIONS, { approvalId: broken.id });
+  await assert.rejects(runtime.service.activate(broken.id), /inconsistent/);
+  assert.equal((await runtime.repository.get(broken.id))!.state, 'awaiting_suspension');
+
+  for (const changes of [{ approvalId: randomUUID() }, { operationDigest: digest('wrong-operation') }]) {
+    const wrong = await runtime.stage();
+    await runtime.suspend(wrong, changes);
+    assert.equal(await runtime.service.activate(wrong.id), false);
+    assert.equal((await runtime.repository.get(wrong.id))!.state, 'awaiting_suspension');
+  }
+  const originalBinding = { workflowId: WORKFLOW_ID, runId: request.runId, stepId: STEP_ID };
+  for (const correlation of [
+    { ...originalBinding, workflowId: 'other-workflow' },
+    { ...originalBinding, stepId: 'other-step' },
+    { ...originalBinding, runId: 'other-run' },
+  ]) {
+    const wrong = await runtime.service.stage(correlation, proposal);
+    assert.equal(await runtime.service.activate(wrong.id), false);
+  }
+  const unsent = await runtime.stage();
+  fixture.setTime(unsent.expiresAt);
+  assert.equal(await runtime.service.activate(unsent.id), false);
+  assert.equal((await runtime.repository.get(unsent.id))!.state, 'expired');
+  assert.equal((await runtime.repository.notification(unsent.id))!.state, 'closed');
+});
+
+test('action links remain reproducible and distinct across restart', async t => {
+  const { runtime, open, pending } = await setup(t);
+  const { request } = await pending();
+  const before = await runtime.service.links(request.id);
+  assert.equal(before.approve !== before.decline, true);
+  assert.equal(new URL(before.approve).pathname, `/approvals/${request.id}/approve`);
+  assert.equal(new URL(before.decline).pathname, `/approvals/${request.id}/decline`);
+  assert.equal(
+    Buffer.from(linkInput(before.approve, 'approve').token.split('.')[0], 'base64url')
+      .toString()
+      .includes(proposal.reviewerEmail),
+    false,
+  );
+  await runtime.mastra.shutdown();
+  const restarted = open();
+  const after = await restarted.service.links(request.id);
+  assert.equal(before.approve === after.approve, true, 'Approve link changed after restart');
+  assert.equal(before.decline === after.decline, true, 'Decline link changed after restart');
+  assert.equal((await restarted.service.inspect(linkInput(after.approve, 'approve'))).status, 'pending');
+  assert.equal((await restarted.service.inspect(linkInput(after.decline, 'decline'))).status, 'pending');
+  assert.equal((await restarted.repository.get(request.id))!.expiresAt, request.expiresAt);
+  assert.equal(await restarted.repository.dispatch(request.id), null);
+});
+
+test('invalid expired revoked or mismatched links cannot resolve a request', async t => {
+  const fixture = await setup(t);
+  const { runtime } = fixture;
+  const { request, approve, decline } = await fixture.pending();
+  const claims = runtime.tokens.verify(approve.token)!;
+  const invalid = [
+    { ...approve, token: 'invalid' },
+    { ...approve, requestId: randomUUID() },
+    { ...approve, action: 'decline' as const },
+    { ...decline, token: approve.token },
+    ...[
+      { requestId: randomUUID() },
+      { workflowId: 'different' },
+      { runId: 'different' },
+      { stepId: 'different' },
+      { operationDigest: digest('changed') },
+      { policyDigest: digest('wrong-policy') },
+      { expiresAt: claims.expiresAt + 1 },
+      { tokenId: 'B'.repeat(43) },
+    ].map(changes => {
+      const changed = { ...claims, ...changes };
+      return { ...approve, requestId: changed.requestId, token: runtime.tokens.sign(changed) };
+    }),
+  ];
+  for (const input of invalid) {
+    assert.equal((await runtime.service.inspect(input)).status, 'invalid');
+    assert.equal((await runtime.service.decide(input)).status, 'invalid');
+  }
+  assert.equal((await runtime.repository.get(request.id))!.state, 'pending');
+  assert.equal(await runtime.repository.dispatch(request.id), null);
+  await runtime.storage.ops.updateMany(
+    REQUESTS,
+    { id: request.id },
+    { proposal: { ...proposal, operation: { ...proposal.operation, revision: 999 } } },
+  );
+  assert.equal((await runtime.service.decide(approve)).status, 'invalid');
+  await runtime.storage.ops.updateMany(
+    REQUESTS,
+    { id: request.id },
+    { proposal: { ...proposal, policy: { ...proposal.policy, allowAutomaticSubmission: true } } },
+  );
+  assert.equal((await runtime.service.decide(approve)).status, 'invalid');
+  const changedPolicyProposal = { ...proposal, policy: { ...proposal.policy, allowAutomaticSubmission: true } };
+  await runtime.storage.ops.updateMany(
+    REQUESTS,
+    { id: request.id },
+    { proposal: changedPolicyProposal, proposalDigest: digest(changedPolicyProposal) },
+  );
+  assert.equal((await runtime.service.decide(approve)).status, 'invalid');
+  assert.equal((await runtime.repository.get(request.id))!.state, 'pending');
+  assert.equal(await runtime.repository.dispatch(request.id), null);
+  await runtime.storage.ops.updateMany(REQUESTS, { id: request.id }, { proposal, proposalDigest: digest(proposal) });
+  const changedKey = new ApprovalService({
+    repository: runtime.repository,
+    checkpoints: runtime.checkpoints,
+    tokens: new ApprovalTokens(Buffer.alloc(32, 9), ORIGIN),
+    now: fixture.time,
+  });
+  assert.equal((await changedKey.decide(approve)).status, 'invalid');
+  const closedAfterRotation = await fixture.pending();
+  assert.equal(await changedKey.close(closedAfterRotation.request.id, 'revoked'), true);
+  assert.equal((await runtime.service.decide(closedAfterRotation.approve)).status, 'revoked');
+  assert.equal(await runtime.service.close(request.id, 'expired'), false);
+  assert.equal(await runtime.service.close(request.id, 'revoked'), true);
+  assert.equal(await runtime.service.close(request.id, 'revoked'), false);
+  assert.equal((await runtime.service.decide(approve)).status, 'revoked');
+  assert.equal((await runtime.service.decide(decline)).status, 'revoked');
+  await assert.rejects(runtime.service.links(request.id), /unavailable/);
+  assert.equal(await runtime.repository.dispatch(request.id), null);
+
+  const expiresDuringValidation = await fixture.pending();
+  let timeReads = 0;
+  const deadlineService = new ApprovalService({
+    repository: runtime.repository,
+    checkpoints: runtime.checkpoints,
+    tokens: runtime.tokens,
+    now: () => expiresDuringValidation.request.expiresAt - (timeReads++ === 0 ? 1 : 0),
+  });
+  assert.equal((await deadlineService.decide(expiresDuringValidation.approve)).status, 'expired');
+  assert.equal((await runtime.repository.get(expiresDuringValidation.request.id))!.state, 'pending');
+  assert.equal(await runtime.repository.dispatch(expiresDuringValidation.request.id), null);
+
+  const expired = await fixture.pending();
+  fixture.setTime(expired.request.expiresAt - 1);
+  assert.equal((await runtime.service.inspect(expired.approve)).status, 'pending');
+  fixture.setTime(expired.request.expiresAt);
+  assert.equal((await runtime.service.inspect(expired.approve)).status, 'expired');
+  assert.equal(
+    (await runtime.repository.get(expired.request.id))!.state,
+    'pending',
+    'Inspection must not mutate expiry',
+  );
+  assert.equal((await runtime.service.decide(expired.approve)).status, 'expired');
+  assert.equal((await runtime.service.decide(expired.decline)).status, 'expired');
+  assert.equal(await runtime.repository.dispatch(expired.request.id), null);
+  assert.equal(await runtime.service.close(expired.request.id, 'expired'), true);
+  assert.equal((await runtime.repository.get(expired.request.id))!.state, 'expired');
+  assert.equal((await runtime.repository.notification(expired.request.id))!.state, 'closed');
+});
+
+test('competing decisions yield one durable winner and one queued resume', async t => {
+  const fixture = await setup(t);
+  const { runtime } = fixture;
+  const other = fixture.open();
+  // Independent LibSQL connections contend on the same file, rather than a process-local promise lock.
+  assert.equal(runtime.storage !== other.storage, true);
+  for (let round = 0; round < 24; round++) {
+    const { request, approve, decline } = await fixture.pending();
+    const calls =
+      round % 2 === 0
+        ? [runtime.service.decide(approve), other.service.decide(decline)]
+        : [other.service.decide(decline), runtime.service.decide(approve)];
+    const results = await Promise.all(calls);
+    assert.equal(results.filter(result => result.status === 'recorded').length, 1);
+    assert.equal(results.filter(result => result.status === 'resolved').length, 1);
+    const stored = (await other.repository.get(request.id))!;
+    assert.equal(stored.state === 'approved' || stored.state === 'declined', true);
+    for (const result of results) {
+      assert.equal('decision' in result && result.decision === stored.state, true);
+    }
+    assert.equal(stored.decidedAt, fixture.time());
+    assert.equal(stored.decisionSource, 'email');
+    const dispatch = (await other.repository.dispatch(request.id))!;
+    assert.deepEqual(dispatch, {
+      approvalId: request.id,
+      workflowId: WORKFLOW_ID,
+      runId: request.runId,
+      stepId: STEP_ID,
+      action: 'resume',
+      state: 'queued',
+      createdAt: fixture.time(),
+    });
+    assert.equal(await runtime.storage.ops.count!(DISPATCHES, { approvalId: request.id }), 1);
+    assert.equal((await runtime.service.decide(approve)).status, 'resolved');
+    assert.equal((await other.service.decide(decline)).status, 'resolved');
+  }
+  // Prove each action maps to its correct durable resolution, regardless of race scheduling.
+  for (const action of ['approve', 'decline'] as const) {
+    const pending = await fixture.pending();
+    const result = await runtime.service.decide(pending[action]);
+    assert.equal('decision' in result && result.decision === (action === 'approve' ? 'approved' : 'declined'), true);
+    assert.equal((await runtime.repository.notification(pending.request.id))!.state, 'closed');
+    fixture.setTime(pending.request.expiresAt);
+    assert.equal((await runtime.service.inspect(pending[action])).status, 'expired');
+    assert.equal((await runtime.service.decide(pending[action])).status, 'expired');
+    assert.equal(await runtime.service.close(pending.request.id, 'expired'), false);
+    assert.equal((await runtime.repository.dispatch(pending.request.id))!.state, 'queued');
+  }
+});
+
+test('failed decision transaction leaves the approval pending', async t => {
+  const { runtime, pending, open } = await setup(t);
+  const { request, approve } = await pending();
+  const database = runtime.storage.authDatabase();
+  assert.equal(database.dialect, 'libsql');
+  if (database.dialect !== 'libsql') throw new Error('Expected LibSQL');
+  const client = database.client as { execute(sql: string): Promise<unknown> };
+  // Force a real database error after the decision UPDATE and before the transaction can commit.
+  await client.execute(
+    `CREATE TRIGGER fail_resume_insert BEFORE INSERT ON ${DISPATCHES} BEGIN SELECT RAISE(ABORT, 'forced resume enqueue fault'); END`,
+  );
+  await assert.rejects(runtime.service.decide(approve), /forced resume enqueue fault/);
+  const reader = open();
+  const stored = (await reader.repository.get(request.id))!;
+  assert.equal(stored.state, 'pending');
+  assert.equal(stored.decidedAt, null);
+  assert.equal(stored.decisionSource, null);
+  assert.equal(await reader.repository.dispatch(request.id), null);
+  assert.equal((await reader.repository.notification(request.id))!.state, 'queued');
+  await client.execute('DROP TRIGGER fail_resume_insert');
+  assert.equal((await reader.service.decide(approve)).status, 'recorded');
+  assert.equal((await runtime.repository.get(request.id))!.state, 'approved');
+  assert.equal(await runtime.storage.ops.count!(DISPATCHES, { approvalId: request.id }), 1);
+});
