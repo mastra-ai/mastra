@@ -1,0 +1,71 @@
+import { checkpointAt, fixtureRuntime, record, snapshotAt, until } from './workflow-runtime.ts';
+
+const [mode, root] = process.argv.slice(2);
+if (!root) throw new Error('Fixture directory is required');
+
+function report(value: unknown): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!process.send) return reject(new Error('IPC is required'));
+    process.send(value, error => (error ? reject(error) : resolve()));
+  });
+}
+
+const runtime = fixtureRuntime(
+  root,
+  mode === 'interrupt' || mode === 'recover'
+    ? async () => {
+        const release = new Promise<void>(resolve => {
+          const onMessage = (message: unknown) => {
+            if (message === 'state') {
+              void report({ event: 'blocked-state', state: runtime.recoveryWorker.state });
+            } else if (message === 'release') {
+              process.off('message', onMessage);
+              resolve();
+            }
+          };
+          process.on('message', onMessage);
+        });
+        await report({ event: 'barrier', state: runtime.recoveryWorker.state });
+        await release;
+      }
+    : undefined,
+);
+
+async function main() {
+  if (mode === 'suspend') {
+    const run = await runtime.workflow.createRun();
+    const result = await run.start({ inputData: { operation: 'approve a simulated refund' } });
+    if (result.status !== 'suspended') throw new Error('Fixture did not suspend');
+  } else {
+    const checkpoint = await checkpointAt(root);
+    if (mode === 'recover') {
+      await runtime.start();
+      await report({ event: 'worker-started', state: runtime.recoveryWorker.state });
+      await until(
+        () => snapshotAt(runtime, checkpoint.runId),
+        snapshot => snapshot?.status === 'success',
+      );
+    } else if (mode === 'resume' || mode === 'interrupt') {
+      await record(root, 'resume-dispatch', checkpoint.runId);
+      const outcome = await runtime.checkpoints.resume(checkpoint, checkpoint.approvalId);
+      if (outcome !== 'consumed') throw new Error('Fixture resume was not durably consumed');
+    } else {
+      throw new Error('Unknown fixture mode');
+    }
+  }
+
+  const checkpoint = await checkpointAt(root);
+  const state = await runtime.checkpoints.read(checkpoint);
+  const replay = state === 'consumed' ? await runtime.checkpoints.resume(checkpoint, checkpoint.approvalId) : state;
+  const snapshot = await snapshotAt(runtime, checkpoint.runId);
+  await runtime.mastra.shutdown();
+  await report({ event: 'done', checkpoint, state, replay, snapshot, worker: runtime.recoveryWorker.state });
+  process.disconnect();
+}
+
+main().catch(async error => {
+  await report({ event: 'error', message: error instanceof Error ? error.message : 'Fixture failed' });
+  await runtime.mastra.shutdown({ drainTimeout: 100 });
+  process.exitCode = 1;
+  process.disconnect();
+});

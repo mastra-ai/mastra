@@ -1,0 +1,121 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createStep, createWorkflow } from '@mastra/core/workflows';
+import { z } from 'zod';
+import { ApprovalCheckpoints, type ApprovalCheckpoint } from '../../src/mastra/approval-checkpoints.ts';
+import { createRuntime } from '../../src/mastra/runtime.ts';
+
+export const WORKFLOW_ID = 'persisted-approval-proof';
+export const APPROVAL_STEP_ID = 'approve-operation';
+const operationSchema = z.object({ operation: z.string() });
+const evidenceSchema = z.object({ approvalId: z.string(), operationDigest: z.string() });
+const resultSchema = evidenceSchema.extend({ completed: z.boolean() });
+
+export async function checkpointAt(root: string): Promise<ApprovalCheckpoint> {
+  return JSON.parse(await readFile(join(root, 'checkpoint.json'), 'utf8'));
+}
+
+export async function record(root: string, event: string, runId: string): Promise<void> {
+  await appendFile(join(root, 'events.jsonl'), JSON.stringify({ event, runId }) + '\n');
+}
+
+export async function eventsAt(root: string): Promise<Array<{ event: string; runId: string }>> {
+  try {
+    return (await readFile(join(root, 'events.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+export async function approve(root: string): Promise<void> {
+  await writeFile(join(root, 'decision.json'), JSON.stringify({ ...(await checkpointAt(root)), decision: 'approved' }));
+}
+
+export function fixtureRuntime(root: string, barrier?: () => Promise<void>) {
+  const approvalStep = createStep({
+    id: APPROVAL_STEP_ID,
+    inputSchema: operationSchema,
+    outputSchema: evidenceSchema,
+    suspendSchema: evidenceSchema,
+    resumeSchema: z.string(),
+    execute: async ({ inputData, resumeData, suspendData, suspend, runId }) => {
+      const operationDigest = createHash('sha256').update(inputData.operation).digest('hex');
+      if (resumeData === undefined) {
+        const checkpoint: ApprovalCheckpoint = {
+          workflowId: WORKFLOW_ID,
+          runId,
+          stepId: APPROVAL_STEP_ID,
+          approvalId: randomUUID(),
+          operationDigest,
+        };
+        await writeFile(join(root, 'checkpoint.json'), JSON.stringify(checkpoint));
+        return suspend({ approvalId: checkpoint.approvalId, operationDigest });
+      }
+
+      const decision = JSON.parse(await readFile(join(root, 'decision.json'), 'utf8'));
+      if (
+        !suspendData ||
+        resumeData !== suspendData.approvalId ||
+        decision.approvalId !== resumeData ||
+        decision.operationDigest !== operationDigest ||
+        suspendData.operationDigest !== operationDigest ||
+        decision.workflowId !== WORKFLOW_ID ||
+        decision.runId !== runId ||
+        decision.stepId !== APPROVAL_STEP_ID ||
+        decision.decision !== 'approved'
+      ) {
+        throw new Error('Approval correlation rejected');
+      }
+      await record(root, 'approval-entered', runId);
+      if (barrier) await barrier();
+      return { approvalId: resumeData, operationDigest };
+    },
+  });
+  const protectedStep = createStep({
+    id: 'perform-protected-operation',
+    inputSchema: evidenceSchema,
+    outputSchema: resultSchema,
+    execute: async ({ inputData, runId }) => {
+      // Every execution is recorded; no deduplication can hide duplicate effects.
+      await record(root, 'protected-effect', runId);
+      return { ...inputData, completed: true };
+    },
+  });
+  const workflow = createWorkflow({
+    id: WORKFLOW_ID,
+    inputSchema: operationSchema,
+    outputSchema: resultSchema,
+  })
+    .then(approvalStep)
+    .then(protectedStep)
+    .commit();
+  const runtime = createRuntime({
+    storageUrl: `file:${join(root, 'mastra.db')}`,
+    workflows: { proof: workflow },
+    recoveryIntervalMs: 50,
+    recoveryGraceMs: 0,
+    logger: false,
+  });
+  return { ...runtime, workflow, checkpoints: new ApprovalCheckpoints(runtime.mastra) };
+}
+
+export async function snapshotAt(runtime: ReturnType<typeof fixtureRuntime>, runId: string) {
+  const store = await runtime.mastra.getStorage()!.getStore('workflows');
+  return store!.loadWorkflowSnapshot({ workflowName: WORKFLOW_ID, runId });
+}
+
+export async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean, timeoutMs = 15_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (ready(value)) return value;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error('Timed out waiting for persisted workflow progress');
+}

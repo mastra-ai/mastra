@@ -1,9 +1,7 @@
-import { Mastra } from '@mastra/core/mastra';
-import { LibSQLStore } from '@mastra/libsql';
+import { createRuntime, isDevelopmentServerChild } from './runtime.ts';
 
-export const mastra = new Mastra({
-  storage: new LibSQLStore({
-    id: 'mastra-storage',
-    url: process.env.MASTRA_STORAGE_URL || 'file:./mastra.db',
-  }),
-});
+const runtime = createRuntime();
+export const mastra = runtime.mastra;
+
+// The real CLI server imports this module before it binds its HTTP listener.
+if (isDevelopmentServerChild()) await runtime.start();

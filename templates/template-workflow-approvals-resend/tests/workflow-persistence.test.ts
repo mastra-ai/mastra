@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { cp, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  APPROVAL_STEP_ID,
+  approve,
+  checkpointAt,
+  eventsAt,
+  fixtureRuntime,
+  snapshotAt,
+  until,
+} from './fixtures/workflow-runtime.ts';
+
+const templateRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const childPath = join(templateRoot, 'tests/fixtures/runtime-child.ts');
+
+function localEnvironment(): NodeJS.ProcessEnv {
+  const { PATH, HOME, TMPDIR, LANG } = process.env;
+  return { PATH, HOME, TMPDIR, LANG, DO_NOT_TRACK: '1', MASTRA_TELEMETRY_DISABLED: 'true' };
+}
+const cleanups = new WeakMap<TestContext, Array<() => Promise<unknown>>>();
+
+function cleanup(t: TestContext, action: () => Promise<unknown>): void {
+  let actions = cleanups.get(t);
+  if (!actions) {
+    actions = [];
+    cleanups.set(t, actions);
+    t.after(async () => {
+      for (const close of actions!.reverse()) await close();
+    });
+  }
+  actions.push(action);
+}
+
+async function temporaryRoot(t: TestContext): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'mastra-approval-proof-'));
+  cleanup(t, () => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+function childFixture(t: TestContext, root: string, mode: string) {
+  const child = spawn(process.execPath, ['--experimental-strip-types', childPath, mode, root], {
+    cwd: templateRoot,
+    env: {
+      ...localEnvironment(),
+      MASTRA_AGENT_THREAD_LEASE_TTL_MS: '600',
+      MASTRA_AGENT_THREAD_LEASE_RENEW_INTERVAL_MS: '100',
+    },
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
+  let output = '';
+  child.stdout!.on('data', data => (output += data));
+  child.stderr!.on('data', data => (output += data));
+  const messages: Array<Record<string, any>> = [];
+  child.on('message', value => messages.push(value as Record<string, any>));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+  });
+  cleanup(t, async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  });
+  async function message(event: string) {
+    return until(
+      async () => {
+        const error = messages.find(value => value.event === 'error');
+        assert.equal(error, undefined, `${JSON.stringify(error)}\n${output}`);
+        const found = messages.find(value => value.event === event);
+        if (!found && (child.exitCode !== null || child.signalCode !== null)) {
+          assert.fail(`Fixture exited before ${event}: ${output}`);
+        }
+        return found;
+      },
+      value => value !== undefined,
+    ).then(value => value!);
+  }
+  return { child, exited, message };
+}
+
+async function completeFixture(t: TestContext, root: string, mode: string) {
+  const fixture = childFixture(t, root, mode);
+  const done = await fixture.message('done');
+  assert.deepEqual(await fixture.exited, { code: 0, signal: null });
+  return done;
+}
+
+test('persisted approval checkpoint resumes in a fresh Mastra runtime', async t => {
+  const root = await temporaryRoot(t);
+  const suspended = await completeFixture(t, root, 'suspend');
+  const checkpoint = await checkpointAt(root);
+  assert.equal(suspended.state, 'suspended');
+  assert.equal(suspended.snapshot.runId, checkpoint.runId);
+  assert.equal(suspended.snapshot.context[APPROVAL_STEP_ID].suspendPayload.approvalId, checkpoint.approvalId);
+  assert.deepEqual(await eventsAt(root), []);
+
+  await approve(root);
+  const resumed = await completeFixture(t, root, 'resume');
+  assert.equal(resumed.checkpoint.runId, checkpoint.runId);
+  assert.equal(resumed.snapshot.status, 'success');
+  assert.equal(resumed.snapshot.result.completed, true);
+  assert.equal(resumed.state, 'consumed');
+  assert.equal(resumed.replay, 'consumed');
+  assert.deepEqual(await eventsAt(root), [
+    { event: 'resume-dispatch', runId: checkpoint.runId },
+    { event: 'approval-entered', runId: checkpoint.runId },
+    { event: 'protected-effect', runId: checkpoint.runId },
+  ]);
+});
+
+test('mismatched resume reference cannot reach the protected branch', async t => {
+  const root = await temporaryRoot(t);
+  await completeFixture(t, root, 'suspend');
+  await approve(root);
+  const checkpoint = await checkpointAt(root);
+  const runtime = fixtureRuntime(root);
+  cleanup(t, () => runtime.mastra.shutdown());
+
+  assert.equal(await runtime.checkpoints.resume(checkpoint, 'fabricated-reference'), 'incompatible');
+  assert.equal(await runtime.checkpoints.resume(checkpoint, undefined as unknown as string), 'incompatible');
+  for (const invalid of [
+    { ...checkpoint, workflowId: 'another-workflow' },
+    { ...checkpoint, runId: 'another-run' },
+    { ...checkpoint, stepId: 'another-step' },
+    { ...checkpoint, operationDigest: 'altered-operation' },
+    { ...checkpoint, approvalId: 'another-approval' },
+    { ...checkpoint, operationDigest: undefined as unknown as string },
+  ]) {
+    assert.notEqual(await runtime.checkpoints.resume(invalid, invalid.approvalId), 'consumed');
+  }
+  assert.equal(await runtime.checkpoints.read(checkpoint), 'suspended');
+  assert.deepEqual(await eventsAt(root), []);
+  assert.equal((await snapshotAt(runtime, checkpoint.runId))!.status, 'suspended');
+
+  // Even a direct native call must pass the approval step's stored decision boundary.
+  const run = await runtime.workflow.createRun({ runId: checkpoint.runId });
+  const rejected = await run.resume({ step: APPROVAL_STEP_ID, resumeData: 'fabricated-reference' });
+  assert.equal(rejected.status, 'failed');
+  assert.equal((await snapshotAt(runtime, checkpoint.runId))!.status, 'failed');
+  assert.deepEqual(await eventsAt(root), []);
+  assert.equal(await runtime.checkpoints.read(checkpoint), 'incompatible');
+});
+
+async function unusedPort(): Promise<number> {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
+  return address.port;
+}
+
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid && child.exitCode === null && child.signalCode === null) {
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+  }
+}
+
+test('launcher runs one recovery loop before traffic and stops it on exit', { timeout: 90_000 }, async t => {
+  const root = await temporaryRoot(t);
+  await completeFixture(t, root, 'suspend');
+  const runtime = fixtureRuntime(root);
+  cleanup(t, () => runtime.mastra.shutdown());
+  await runtime.start();
+  await runtime.mastra.startWorkers();
+  await until(
+    async () => runtime.recoveryWorker.state,
+    state => state.passes >= 3 && !state.inFlight,
+  );
+  assert.equal(runtime.recoveryWorker.state.starts, 1);
+  assert.equal(runtime.recoveryWorker.state.failures, 0);
+  await runtime.mastra.shutdown();
+  const stopped = runtime.recoveryWorker.state;
+  await new Promise(resolve => setTimeout(resolve, 175));
+  assert.deepEqual(runtime.recoveryWorker.state, stopped);
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.inFlight, false);
+
+  const app = join(root, 'launcher');
+  await cp(join(templateRoot, 'src'), join(app, 'src'), { recursive: true });
+  await cp(join(templateRoot, 'package.json'), join(app, 'package.json'));
+  await cp(join(templateRoot, 'tsconfig.json'), join(app, 'tsconfig.json'));
+  await symlink(join(templateRoot, 'node_modules'), join(app, 'node_modules'), 'dir');
+  const port = await unusedPort();
+  const child = spawn('npm', ['run', 'dev'], {
+    cwd: app,
+    detached: true,
+    env: {
+      ...localEnvironment(),
+      HOST: '127.0.0.1',
+      MASTRA_HOST: '127.0.0.1',
+      PORT: String(port),
+      MASTRA_STORAGE_URL: `file:${join(root, 'launcher.db')}`,
+      NO_COLOR: '1',
+      FORCE_COLOR: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout!.on('data', value => (output += value));
+  child.stderr!.on('data', value => (output += value));
+  const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+  cleanup(t, async () => {
+    signalGroup(child, 'SIGKILL');
+    await exited;
+  });
+  const base = `http://127.0.0.1:${port}`;
+  await until(
+    async () => {
+      assert.equal(child.exitCode, null, output);
+      try {
+        return await fetch(`${base}/health`, { signal: AbortSignal.timeout(500) });
+      } catch {
+        return undefined;
+      }
+    },
+    response => response?.status === 200,
+    60_000,
+  );
+  const lifecycleCount = (event: string) =>
+    [...output.matchAll(new RegExp(`event['"]?:\\s*['"]${event}['"]`, 'g'))].length;
+  await until(
+    async () => output,
+    value => /Mastra dev server started|ready in/.test(value),
+  );
+  assert.equal(lifecycleCount('started'), 1, output);
+  assert.equal(lifecycleCount('stopped'), 0, output);
+  assert.ok(
+    output.indexOf('Approval recovery lifecycle') < output.search(/Mastra dev server started|ready in/),
+    output,
+  );
+  assert.deepEqual(await (await fetch(`${base}/health`)).json(), { success: true });
+  const studio = await fetch(base);
+  assert.equal(studio.status, 200, output);
+  assert.match(await studio.text(), /<html/i);
+  signalGroup(child, 'SIGTERM');
+  await until(
+    async () => lifecycleCount('stopped'),
+    count => count === 1,
+    10_000,
+  );
+  await exited;
+  assert.equal(lifecycleCount('started'), 1, output);
+  assert.equal(lifecycleCount('stopped'), 1, output);
+  await assert.rejects(fetch(`${base}/health`, { signal: AbortSignal.timeout(500) }));
+});
+
+test('interrupted accepted resume is recovered from durable Mastra progress', { timeout: 45_000 }, async t => {
+  const root = await temporaryRoot(t);
+  await completeFixture(t, root, 'suspend');
+  await approve(root);
+  const checkpoint = await checkpointAt(root);
+  const interrupted = childFixture(t, root, 'interrupt');
+  await interrupted.message('barrier');
+
+  const reader = fixtureRuntime(root);
+  cleanup(t, () => reader.mastra.shutdown());
+  const accepted = await until(
+    () => snapshotAt(reader, checkpoint.runId),
+    snapshot => snapshot?.status === 'running' && snapshot.context[APPROVAL_STEP_ID]?.status === 'running',
+  );
+  assert.equal(
+    (accepted!.context[APPROVAL_STEP_ID] as { resumePayload?: unknown }).resumePayload,
+    checkpoint.approvalId,
+  );
+  assert.equal(await reader.checkpoints.read(checkpoint), 'consumed');
+  assert.equal((await eventsAt(root)).filter(value => value.event === 'protected-effect').length, 0);
+  interrupted.child.kill('SIGKILL');
+  assert.deepEqual(await interrupted.exited, { code: null, signal: 'SIGKILL' });
+  await reader.mastra.shutdown();
+
+  const recovered = childFixture(t, root, 'recover');
+  await recovered.message('worker-started');
+  const barrier = await recovered.message('barrier');
+  assert.equal(barrier.state.starts, 1);
+  assert.ok(barrier.state.passes >= 1);
+  assert.equal(barrier.state.inFlight, true);
+  // A blocked real recovery pass must not overlap periodic ticks.
+  await new Promise(resolve => setTimeout(resolve, 175));
+  recovered.child.send('state');
+  const blocked = await recovered.message('blocked-state');
+  assert.equal(blocked.state.passes, barrier.state.passes);
+  assert.equal(blocked.state.inFlight, true);
+  recovered.child.send('release');
+  const done = await recovered.message('done');
+  assert.deepEqual(await recovered.exited, { code: 0, signal: null });
+  assert.equal(done.snapshot.runId, checkpoint.runId);
+  assert.equal(done.snapshot.status, 'success');
+  assert.equal(done.snapshot.result.completed, true);
+  assert.equal(done.state, 'consumed');
+  assert.equal(done.replay, 'consumed');
+  assert.equal(done.worker.starts, 1);
+  assert.equal(done.worker.failures, 0);
+  assert.equal(done.worker.running, false);
+  const events = await eventsAt(root);
+  assert.equal(events.filter(value => value.event === 'resume-dispatch').length, 1);
+  assert.equal(events.filter(value => value.event === 'approval-entered').length, 2);
+  assert.equal(events.filter(value => value.event === 'protected-effect').length, 1);
+  assert.ok(events.every(value => value.runId === checkpoint.runId));
+});

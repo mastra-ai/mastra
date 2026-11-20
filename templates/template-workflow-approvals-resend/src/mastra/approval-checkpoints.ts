@@ -1,0 +1,120 @@
+import type { Mastra } from '@mastra/core/mastra';
+import type { WorkflowRunState } from '@mastra/core/workflows';
+
+export interface ApprovalCheckpoint {
+  workflowId: string;
+  runId: string;
+  stepId: string;
+  approvalId: string;
+  operationDigest: string;
+}
+
+export type CheckpointState = 'missing' | 'suspended' | 'consumed' | 'incompatible';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Shared evidence shape for suspension and the successful approval-step output. */
+export function matchesApprovalEvidence(value: unknown, checkpoint: ApprovalCheckpoint): boolean {
+  return (
+    isRecord(value) &&
+    value.approvalId === checkpoint.approvalId &&
+    value.operationDigest === checkpoint.operationDigest
+  );
+}
+
+function isValidCheckpoint(checkpoint: ApprovalCheckpoint): boolean {
+  return [
+    checkpoint.workflowId,
+    checkpoint.runId,
+    checkpoint.stepId,
+    checkpoint.approvalId,
+    checkpoint.operationDigest,
+  ].every(value => typeof value === 'string' && value.length > 0);
+}
+
+function classify(snapshot: WorkflowRunState, checkpoint: ApprovalCheckpoint): CheckpointState {
+  if (snapshot.runId !== checkpoint.runId || snapshot.parentWorkflow) return 'incompatible';
+
+  // F1 supports a plain top-level native step; nested/foreach paths require their own contract.
+  const topLevelIndex = snapshot.serializedStepGraph.findIndex(
+    entry => entry.type === 'step' && entry.step.id === checkpoint.stepId,
+  );
+  const topLevelStep = snapshot.serializedStepGraph[topLevelIndex];
+  if (!topLevelStep || topLevelStep.type !== 'step' || topLevelStep.step.component === 'WORKFLOW') {
+    return 'incompatible';
+  }
+  const step: unknown = snapshot.context[checkpoint.stepId];
+  if (!isRecord(step)) return 'incompatible';
+
+  if (
+    snapshot.status === 'suspended' &&
+    step.status === 'suspended' &&
+    step.resumePayload === undefined &&
+    matchesApprovalEvidence(step.suspendPayload, checkpoint) &&
+    snapshot.suspendedPaths[checkpoint.stepId]?.length === 1 &&
+    snapshot.suspendedPaths[checkpoint.stepId][0] === topLevelIndex
+  ) {
+    return 'suspended';
+  }
+
+  // Native accepted resume data survives a crash. Never dispatch that step again.
+  if (step.resumePayload !== checkpoint.approvalId) return 'incompatible';
+  if (
+    snapshot.status === 'running' &&
+    step.status === 'running' &&
+    matchesApprovalEvidence(step.suspendPayload, checkpoint) &&
+    snapshot.activeStepsPath[checkpoint.stepId]?.length === 1 &&
+    snapshot.activeStepsPath[checkpoint.stepId][0] === topLevelIndex
+  ) {
+    return 'consumed';
+  }
+  // Mastra removes suspendPayload on completion; the step's output retains correlation.
+  if (step.status === 'success' && matchesApprovalEvidence(step.output, checkpoint)) {
+    return 'consumed';
+  }
+  return 'incompatible';
+}
+
+/** Reads only persisted Mastra state, never the in-memory run fallback. */
+export class ApprovalCheckpoints {
+  private readonly mastra: Mastra;
+
+  constructor(mastra: Mastra) {
+    this.mastra = mastra;
+  }
+
+  async read(checkpoint: ApprovalCheckpoint): Promise<CheckpointState> {
+    if (!isValidCheckpoint(checkpoint)) return 'incompatible';
+    const workflow = Object.values(this.mastra.listWorkflows()).find(
+      candidate => candidate.id === checkpoint.workflowId,
+    );
+    if (!workflow || workflow.id !== checkpoint.workflowId) return 'incompatible';
+    const store = await this.mastra.getStorage()?.getStore('workflows');
+    if (!store) throw new Error('Durable workflow storage is required');
+    const snapshot = await store.loadWorkflowSnapshot({
+      workflowName: checkpoint.workflowId,
+      runId: checkpoint.runId,
+    });
+    return snapshot ? classify(snapshot, checkpoint) : 'missing';
+  }
+
+  /** The reference is a plain string; decision authorization belongs to the approval step. */
+  async resume(checkpoint: ApprovalCheckpoint, reference: string): Promise<CheckpointState> {
+    if (typeof reference !== 'string' || reference !== checkpoint.approvalId) return 'incompatible';
+    const before = await this.read(checkpoint);
+    if (before !== 'suspended') return before;
+    const workflow = this.mastra.getWorkflowById(checkpoint.workflowId);
+    const run = await workflow.createRun({ runId: checkpoint.runId });
+    try {
+      await run.resume({ step: checkpoint.stepId, resumeData: reference });
+    } catch {
+      // The caller may have missed an accepted handoff. Inspect durable progress first.
+      const after = await this.read(checkpoint);
+      if (after === 'consumed') return after;
+      throw new Error('Native approval resume failed');
+    }
+    return this.read(checkpoint);
+  }
+}

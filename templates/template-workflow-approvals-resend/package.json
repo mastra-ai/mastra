@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "mastra dev",
+    "test:workflow-persistence": "node --experimental-strip-types --test tests/workflow-persistence.test.ts",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt .",
     "format:check": "oxfmt --check ."
