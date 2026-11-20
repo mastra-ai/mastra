@@ -1,0 +1,337 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, request, type Server, type IncomingHttpHeaders } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { TestContext } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { run, isCelError } from '@bufbuild/cel';
+import { MastraLogger } from '@mastra/core/logger';
+import { createNodeServer } from '@mastra/deployer/server';
+import { LibSQLFactoryStorage } from '@mastra/libsql';
+import { parseHTML } from 'linkedom';
+import { z } from 'zod';
+import { REQUESTS, type ApprovalRequest } from '../../src/mastra/approvals/repository.ts';
+import { SIMULATION_WORKFLOW_ID, SIMULATION_APPROVAL_STEP_ID } from '../../src/mastra/workflows/simulation.ts';
+import { notificationProvider } from './notification-provider.ts';
+
+// Import the canonical composition without leaving its idle default instance or a file database behind.
+const createApprovalRuntime = await (async () => {
+  const previousStorageUrl = process.env.MASTRA_STORAGE_URL;
+  process.env.MASTRA_STORAGE_URL = ':memory:';
+  try {
+    const entry = await import('../../src/mastra/index.ts');
+    await entry.mastra.shutdown();
+    return entry.createApprovalRuntime;
+  } finally {
+    if (previousStorageUrl === undefined) delete process.env.MASTRA_STORAGE_URL;
+    else process.env.MASTRA_STORAGE_URL = previousStorageUrl;
+  }
+})();
+
+export const ORIGIN = 'https://approvals.example.test';
+export const CANARY = 'SYNTHETIC_BEARER_CANARY_NEVER_LOG';
+export const STEP = SIMULATION_APPROVAL_STEP_ID;
+export const WORKFLOW = SIMULATION_WORKFLOW_ID;
+export const CONTROL = '/api/workflows/simulation';
+
+class CapturedLogger extends MastraLogger {
+  readonly entries: unknown[] = [];
+  debug(message: string, ...args: unknown[]) {
+    this.entries.push({ level: 'debug', message, args });
+  }
+  info(message: string, ...args: unknown[]) {
+    this.entries.push({ level: 'info', message, args });
+  }
+  warn(message: string, ...args: unknown[]) {
+    this.entries.push({ level: 'warn', message, args });
+  }
+  error(message: string, ...args: unknown[]) {
+    this.entries.push({ level: 'error', message, args });
+  }
+}
+
+async function close(server: Server) {
+  server.closeAllConnections();
+  await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
+}
+function address(server: Server) {
+  const value = server.address();
+  assert.ok(value && typeof value !== 'string');
+  assert.equal(value.address, '127.0.0.1');
+  return `http://127.0.0.1:${value.port}`;
+}
+
+// Validate the official custom-response body field rather than silently accepting an obsolete content field.
+const policySchema = z.strictObject({
+  on_http_request: z
+    .array(
+      z.strictObject({
+        expressions: z.array(z.string()).min(1),
+        actions: z
+          .array(
+            z.strictObject({
+              type: z.literal('custom-response'),
+              config: z.strictObject({
+                status_code: z.number().int().min(100).max(599),
+                body: z.string(),
+                headers: z.record(z.string(), z.string()),
+              }),
+            }),
+          )
+          .min(1),
+      }),
+    )
+    .min(1),
+});
+
+/** Unmodified packaged CEL runs at a real local forwarding boundary; TLS scheme is synthetic edge input. */
+async function gateway(upstream: string) {
+  const policy = policySchema.parse(
+    JSON.parse(await readFile(new URL('../../config/ngrok-traffic-policy.json', import.meta.url), 'utf8')),
+  );
+  const forwarded: Array<{ method: string; path: string }> = [];
+  const server = createServer(async (incoming, outgoing) => {
+    try {
+      const rawPath = incoming.url!.split('?')[0];
+      let path: string;
+      try {
+        path = decodeURIComponent(new URL(incoming.url!, ORIGIN).pathname);
+      } catch {
+        path = '\u0000';
+      }
+      const req = new Map<string, unknown>([
+        ['method', incoming.method!],
+        [
+          'url',
+          new Map([
+            ['scheme', String(incoming.headers['x-fixture-scheme'] ?? 'https')],
+            ['raw_path', rawPath],
+            ['path', path],
+          ]),
+        ],
+      ]);
+      for (const rule of policy.on_http_request) {
+        const matches = rule.expressions.map(expression => {
+          const result = run(expression, { req: req as never });
+          if (isCelError(result) || typeof result !== 'boolean') throw new Error('Traffic Policy evaluation failed');
+          return result;
+        });
+        if (matches.every(Boolean)) {
+          const { config } = rule.actions[0];
+          outgoing.writeHead(config.status_code, config.headers);
+          outgoing.end(config.body);
+          return;
+        }
+      }
+      forwarded.push({ method: incoming.method!, path });
+      const headers: IncomingHttpHeaders = { ...incoming.headers, host: new URL(upstream).host };
+      delete headers['x-fixture-scheme'];
+      const proxy = request(new URL(incoming.url!, upstream), { method: incoming.method, headers }, response => {
+        outgoing.writeHead(response.statusCode!, response.headers);
+        response.pipe(outgoing);
+      });
+      proxy.on('error', () => {
+        outgoing.writeHead(502);
+        outgoing.end('Fixture upstream failed');
+      });
+      incoming.pipe(proxy);
+    } catch {
+      outgoing.writeHead(500);
+      outgoing.end('Fixture policy failed');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, base: address(server), forwarded, policy };
+}
+
+export function route(link: string) {
+  const url = new URL(link);
+  return url.pathname + url.search;
+}
+export function form(html: string): { token: string; proof: string } {
+  const { document } = parseHTML(html);
+  const script = document.querySelector('script')?.textContent;
+  assert.ok(script);
+  const match = /const body = (.+);/.exec(script);
+  assert.ok(match);
+  return JSON.parse(match[1]);
+}
+
+export async function httpFixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'approval-http-proof-'));
+  const provider = await notificationProvider();
+  const logger = new CapturedLogger();
+  const events: unknown[] = [];
+  let now = 1_800_000_000_000;
+  const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
+  const runtime = createApprovalRuntime({
+    storage,
+    configuration: () => ({
+      origin: ORIGIN,
+      signingSecret: Buffer.alloc(32, 29),
+      sender: 'Review Team <approvals@example.test>',
+    }),
+    email: provider.adapter(),
+    now: () => now,
+    intervalMs: 25,
+    logger,
+    log: event => events.push(event),
+  });
+  // Keep production composition and registered routes; choose a disposable socket and avoid process signal handlers.
+  Object.assign(runtime.mastra.getServer()!, { port: 0, handleShutdownSignals: false });
+  const previousStudioPath = process.env.MASTRA_STUDIO_PATH;
+  // The CLI packages the real Studio assets; deployer's standalone module intentionally does not.
+  process.env.MASTRA_STUDIO_PATH = fileURLToPath(new URL('./studio', import.meta.resolve('mastra')));
+  const server = await createNodeServer(runtime.mastra, { tools: {}, studio: true });
+  if (!server.listening) await once(server, 'listening');
+  await runtime.mastra.stopWorkers();
+  const local = address(server as Server);
+  const ingress = await gateway(local);
+  const approvals = runtime.getApprovals();
+  t.after(async () => {
+    await runtime.mastra.stopWorkers();
+    await close(ingress.server);
+    await close(server as Server);
+    await runtime.mastra.shutdown();
+    await provider.close();
+    if (previousStudioPath === undefined) delete process.env.MASTRA_STUDIO_PATH;
+    else process.env.MASTRA_STUDIO_PATH = previousStudioPath;
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = async (runId: string) => {
+    const store = await runtime.mastra.getStorage()!.getStore('workflows');
+    return store!.loadWorkflowSnapshot({ workflowName: WORKFLOW, runId });
+  };
+  const durable = async (approval: ApprovalRequest) => ({
+    request: await approvals.repository.get(approval.id),
+    notification: await approvals.repository.notification(approval.id),
+    dispatch: await approvals.repository.dispatch(approval.id),
+    outcome: await approvals.repository.outcome(approval.id),
+    snapshot: await snapshot(approval.runId),
+  });
+  const pending = async (draftId = 'synthetic-draft') => {
+    const response = await fetch(local + CONTROL + '/start-async', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inputData: { reviewerEmail: 'reviewer@example.test', draftId, revision: 2 } }),
+    });
+    assert.equal(response.status, 200);
+    const result = (await response.json()) as { status: string; runId: string };
+    assert.equal(result.status, 'suspended');
+    const approval = await storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId: result.runId });
+    assert.ok(approval);
+    await approvals.coordinator.reconcile();
+    assert.equal((await approvals.repository.get(approval.id))!.state, 'pending');
+    const delivered = provider.requests
+      .map(entry => JSON.parse(entry.body) as { html: string })
+      .find(entry => entry.html.includes(approval.id));
+    assert.ok(delivered, 'Reviewer did not receive the synthetic approval email');
+    const { document } = parseHTML(delivered.html);
+    const hrefs = [...document.querySelectorAll('a[href]')].map(anchor => anchor.getAttribute('href')!);
+    const approve = hrefs.find(href => new URL(href).pathname === `/approvals/${approval.id}/approve`);
+    const decline = hrefs.find(href => new URL(href).pathname === `/approvals/${approval.id}/decline`);
+    assert.ok(approve && decline, 'Delivered email omitted an approval action');
+    const links = { approve, decline };
+    return { request: approval, links };
+  };
+  const get = (link: string) => fetch(ingress.base + route(link));
+  const submit = (link: string, payload: unknown, headers: Record<string, string> = {}) =>
+    fetch(ingress.base + new URL(link).pathname, {
+      method: 'POST',
+      headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin', ...headers },
+      body: JSON.stringify(payload),
+    });
+  const browser = async (link: string) => {
+    const response = await get(link);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    const { document } = parseHTML(html);
+    const script = document.querySelector('script');
+    assert.ok(script);
+    const nonce = script.getAttribute('nonce');
+    assert.ok(nonce);
+    assert.match(response.headers.get('content-security-policy')!, new RegExp(`script-src 'nonce-${nonce}'`));
+    let current = new URL(link);
+    const calls: Array<{ url: string; method: string; mode: string; credentials: string; payload: unknown }> = [];
+    await runInNewContext(
+      script.textContent!,
+      {
+        document,
+        location: {
+          get pathname() {
+            return current.pathname;
+          },
+        },
+        history: {
+          replaceState(_state: unknown, _unused: string, value: string) {
+            current = new URL(value, current);
+          },
+        },
+        fetch: async (target: string, init: RequestInit & { mode: string; credentials: string }) => {
+          const destination = new URL(target, current);
+          assert.equal(destination.origin, ORIGIN);
+          calls.push({
+            url: destination.href,
+            method: init.method!,
+            mode: init.mode,
+            credentials: init.credentials,
+            payload: JSON.parse(String(init.body)),
+          });
+          // DOM driver supplies the browser's Origin header; the actual request crosses both real HTTP listeners.
+          return fetch(ingress.base + destination.pathname, {
+            ...init,
+            headers: { ...init.headers, Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
+          });
+        },
+      },
+      { timeout: 1_000 },
+    );
+    return { document, calls, current, html };
+  };
+  const assertSafeLogs = (...tokens: string[]) => {
+    const logs = JSON.stringify({ logs: logger.entries, events });
+    for (const value of [CANARY, ...tokens])
+      assert.equal(logs.includes(value), false, 'Application logs leaked a synthetic credential');
+  };
+  return {
+    root,
+    runtime,
+    approvals,
+    storage,
+    provider,
+    logger,
+    events,
+    local,
+    ingress,
+    pending,
+    snapshot,
+    durable,
+    get,
+    submit,
+    browser,
+    assertSafeLogs,
+    time: () => now,
+    setTime: (value: number) => {
+      now = value;
+    },
+  };
+}
+
+/** Preserve the exact raw request target, including dot segments that fetch would normalize before sending. */
+export async function rawRequest(base: string, path: string, method = 'GET', headers: Record<string, string> = {}) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const outgoing = request(base, { path, method, headers }, response => {
+      let body = '';
+      response.on('data', chunk => {
+        body += chunk;
+      });
+      response.on('end', () => resolve({ status: response.statusCode!, body }));
+    });
+    outgoing.on('error', reject);
+    outgoing.end();
+  });
+}

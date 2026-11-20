@@ -4,6 +4,8 @@ import { ApprovalCheckpoints } from './approval-checkpoints.ts';
 import { NotificationCoordinator, type NotificationEvent } from './notifications.ts';
 import { ApprovalRepository } from './repository.ts';
 import { ResendApprovalAdapter, type ApprovalEmailAdapter } from './resend.ts';
+import { ApprovalForms } from './forms.ts';
+import { ResumeCoordinator } from './dispatch.ts';
 import { ApprovalService } from './service.ts';
 import { ApprovalTokens } from './tokens.ts';
 
@@ -31,7 +33,9 @@ export function createEmailApproval(options: {
   const service = new ApprovalService({ repository, checkpoints, tokens, now: options.now });
   const email = options.email ?? new ResendApprovalAdapter({ apiKey: options.resendApiKey ?? '' });
   const coordinator = new NotificationCoordinator({ ...options, repository, checkpoints, service, email });
-  return { repository, checkpoints, tokens, service, coordinator };
+  const forms = new ApprovalForms(options.signingSecret, tokens.origin, options.now);
+  const dispatch = new ResumeCoordinator({ repository, checkpoints, service, now: options.now });
+  return { repository, checkpoints, tokens, service, coordinator, forms, dispatch };
 }
 
 /** Decodes only canonical base64url from the local environment; ApprovalTokens enforces the byte length. */
@@ -41,3 +45,5 @@ export function decodeApprovalSigningSecret(value: string): Uint8Array {
     throw new Error('Invalid approval email configuration');
   return bytes;
 }
+
+export { createApprovalStep } from './step.ts';

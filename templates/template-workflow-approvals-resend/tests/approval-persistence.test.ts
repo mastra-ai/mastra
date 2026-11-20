@@ -292,6 +292,11 @@ test('competing decisions yield one durable winner and one queued resume', async
       action: 'resume',
       state: 'queued',
       createdAt: fixture.time(),
+      attempts: 0,
+      claimVersion: 0,
+      claimExpiresAt: null,
+      nextAttemptAt: null,
+      errorCategory: null,
     });
     assert.equal(await runtime.storage.ops.count!(DISPATCHES, { approvalId: request.id }), 1);
     assert.equal((await runtime.service.decide(approve)).status, 'resolved');

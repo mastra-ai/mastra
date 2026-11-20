@@ -8,6 +8,8 @@ export const REQUESTS = 'approval_requests';
 export const NOTIFICATIONS = 'approval_notifications';
 /** Template-owned durable resume queue. Recording a decision does not execute work. */
 export const DISPATCHES = 'approval_dispatches';
+/** One logical simulated result per immutable approval. */
+export const OUTCOMES = 'approval_outcomes';
 /** Terminal reviewer decision. Distinct from native workflow completion. */
 export type Resolution = 'approved' | 'declined';
 /** Approval lifecycle. Expiry and revocation cannot authorize public decisions. */
@@ -72,11 +74,31 @@ export interface ResumeDispatch extends Record<string, unknown> {
   /** Native operation to dispatch. This delivery only enqueues resume. */
   action: 'resume';
   /** Queued work awaiting the workflow coordinator. */
-  state: 'queued';
+  state: 'queued' | 'dispatching' | 'resumed' | 'retry_due' | 'attention_required';
+  attempts: number;
+  claimVersion: number;
+  claimExpiresAt: number | null;
+  nextAttemptAt: number | null;
+  errorCategory: string | null;
   /** Decision transaction time in epoch milliseconds. */
   createdAt: number;
 }
+export interface ApprovalOutcome extends Record<string, unknown> {
+  approvalId: string;
+  operationDigest: string;
+  decision: Resolution;
+  protectedEffect: boolean;
+}
 const schemas: CollectionSchema[] = [
+  {
+    name: OUTCOMES,
+    columns: {
+      approvalId: { type: 'text', primaryKey: true },
+      operationDigest: { type: 'text' },
+      decision: { type: 'text' },
+      protectedEffect: { type: 'boolean' },
+    },
+  },
   {
     name: REQUESTS,
     columns: {
@@ -128,6 +150,11 @@ const schemas: CollectionSchema[] = [
       action: { type: 'text' },
       state: { type: 'text' },
       createdAt: { type: 'bigint' },
+      attempts: { type: 'integer', default: 0 },
+      claimVersion: { type: 'integer', default: 0 },
+      claimExpiresAt: { type: 'bigint', nullable: true },
+      nextAttemptAt: { type: 'bigint', nullable: true },
+      errorCategory: { type: 'text', nullable: true },
     },
   },
 ];
@@ -183,6 +210,18 @@ export class ApprovalRepository {
   async notification(id: string): Promise<ApprovalNotification | null> {
     await this.ensureReady();
     return this.storage.ops.findOne(NOTIFICATIONS, { approvalId: id });
+  }
+
+  /** Reads a durable logical result without performing work. */
+  async outcome(id: string): Promise<ApprovalOutcome | null> {
+    await this.ensureReady();
+    return this.storage.ops.findOne(OUTCOMES, { approvalId: id });
+  }
+
+  /** Lists dispatches requiring recovery, including expired leases. */
+  async dispatches(): Promise<ResumeDispatch[]> {
+    await this.ensureReady();
+    return this.storage.ops.findMany(DISPATCHES, { state: { in: ['queued', 'retry_due', 'dispatching'] } });
   }
 
   /** Lists unresolved requests for traffic-independent suspension and expiry reconciliation. */

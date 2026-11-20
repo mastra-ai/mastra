@@ -1,0 +1,110 @@
+import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
+import type { ApprovalService } from './service.ts';
+import { ApprovalRepository, DISPATCHES, type ResumeDispatch } from './repository.ts';
+
+/** Claims durable decisions and reconciles native handoff before any retry. */
+export class ResumeCoordinator {
+  private readonly options: {
+    repository: ApprovalRepository;
+    checkpoints: ApprovalCheckpoints;
+    service: ApprovalService;
+    now?: () => number;
+  };
+  constructor(options: {
+    repository: ApprovalRepository;
+    checkpoints: ApprovalCheckpoints;
+    service: ApprovalService;
+    now?: () => number;
+  }) {
+    this.options = options;
+  }
+
+  private time(): number {
+    const now = (this.options.now ?? Date.now)();
+    if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid approval clock');
+    return now;
+  }
+
+  /** Called by the same serialized worker that owns notifications and native recovery. */
+  async reconcile(): Promise<void> {
+    for (const row of await this.options.repository.dispatches()) await this.dispatch(row);
+  }
+
+  private async dispatch(previous: ResumeDispatch): Promise<void> {
+    const { repository, checkpoints } = this.options;
+    const claim = await repository.transaction(async ops => {
+      const row = await ops.findOne<ResumeDispatch>(DISPATCHES, { approvalId: previous.approvalId });
+      const now = this.time();
+      if (
+        !row ||
+        !['queued', 'dispatching', 'retry_due'].includes(row.state) ||
+        (row.state === 'dispatching' && (row.claimExpiresAt ?? 0) > now) ||
+        (row.state === 'retry_due' && (row.nextAttemptAt ?? 0) > now)
+      )
+        return null;
+      const next: ResumeDispatch = {
+        ...row,
+        state: 'dispatching',
+        attempts: row.attempts + 1,
+        claimVersion: row.claimVersion + 1,
+        claimExpiresAt: now + 30_000,
+        nextAttemptAt: null,
+        errorCategory: null,
+      };
+      return (await ops.updateMany(
+        DISPATCHES,
+        { approvalId: row.approvalId, state: row.state, claimVersion: row.claimVersion },
+        next,
+      )) === 1
+        ? next
+        : null;
+    });
+    if (!claim) return;
+    let request;
+    try {
+      request = await this.options.service.recorded(claim, claim.approvalId);
+    } catch {
+      await this.finish(claim, 'attention_required', 'decision-incompatible');
+      return;
+    }
+    const checkpoint = { ...request, approvalId: request.id };
+    try {
+      let state = await checkpoints.read(checkpoint);
+      if (state === 'suspended') state = await checkpoints.resume(checkpoint, request.id);
+      if (state === 'consumed') await this.finish(claim, 'resumed', null);
+      else await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
+    } catch {
+      // A thrown response can hide an accepted native handoff. Storage evidence wins.
+      try {
+        const state = await checkpoints.read(checkpoint);
+        if (state === 'consumed') {
+          await this.finish(claim, 'resumed', null);
+          return;
+        }
+        if (state !== 'suspended') {
+          await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
+          return;
+        }
+      } catch {
+        /* Retry bounded storage/native uncertainty, retaining the committed decision. */
+      }
+      await this.finish(claim, claim.attempts >= 8 ? 'attention_required' : 'retry_due', 'native-resume-failed');
+    }
+  }
+
+  private async finish(claim: ResumeDispatch, state: ResumeDispatch['state'], category: string | null): Promise<void> {
+    await this.options.repository.transaction(async ops => {
+      await ops.updateMany(
+        DISPATCHES,
+        { approvalId: claim.approvalId, state: 'dispatching', claimVersion: claim.claimVersion },
+        {
+          state,
+          claimExpiresAt: null,
+          errorCategory: category,
+          nextAttemptAt:
+            state === 'retry_due' ? this.time() + Math.min(60_000, 1_000 * 2 ** Math.min(claim.attempts - 1, 6)) : null,
+        },
+      );
+    });
+  }
+}

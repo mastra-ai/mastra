@@ -15,7 +15,9 @@
     "test:approval-notifications": "node --experimental-strip-types --test tests/approval-notifications.test.ts",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt .",
-    "format:check": "oxfmt --check ."
+    "format:check": "oxfmt --check .",
+    "test:approval-routes": "node --experimental-strip-types --test tests/approval-routes.test.ts",
+    "tunnel:approvals": "node --env-file-if-exists=.env scripts/approval-tunnel.mjs"
   },
   "dependencies": {
     "@mastra/core": "latest",
@@ -28,8 +30,11 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@bufbuild/cel": "0.6.2",
+    "@mastra/deployer": "latest",
     "@types/node": "^22.0.0",
     "@types/react": "19.3.0",
+    "linkedom": "0.18.15",
     "mastra": "latest",
     "oxfmt": "latest",
     "typescript": "^5.9.0"

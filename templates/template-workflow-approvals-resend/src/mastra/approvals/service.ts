@@ -6,6 +6,8 @@ import {
   DISPATCHES,
   NOTIFICATIONS,
   REQUESTS,
+  OUTCOMES,
+  type ApprovalOutcome,
   type ApprovalRequest,
   type Resolution,
 } from './repository.ts';
@@ -276,9 +278,84 @@ export class ApprovalService {
         action: 'resume',
         state: 'queued',
         createdAt: now,
+        attempts: 0,
+        claimVersion: 0,
+        claimExpiresAt: null,
+        nextAttemptAt: null,
+        errorCategory: null,
       });
       await ops.updateMany(NOTIFICATIONS, { approvalId: claims.requestId }, { state: 'closed' });
       return { status: 'recorded', decision };
+    });
+  }
+
+  private committed(
+    request: ApprovalRequest | null,
+    binding: ApprovalCorrelation,
+  ): request is ApprovalRequest & { state: Resolution } {
+    return (
+      !!request &&
+      this.intact(request, false) &&
+      (request.state === 'approved' || request.state === 'declined') &&
+      request.decisionSource === 'email' &&
+      Number.isSafeInteger(request.decidedAt) &&
+      request.decidedAt! >= request.createdAt &&
+      request.decidedAt! < request.expiresAt &&
+      request.workflowId === binding.workflowId &&
+      request.runId === binding.runId &&
+      request.stepId === binding.stepId
+    );
+  }
+
+  /** Reads an intact committed decision without requiring the old signing configuration or current link eligibility. */
+  async recorded(binding: ApprovalCorrelation, reference: string): Promise<ApprovalRequest & { state: Resolution }> {
+    const request = await this.repository.get(reference);
+    if (!this.committed(request, binding)) throw new Error('Approval correlation rejected');
+    return request;
+  }
+
+  /** Verifies native resume against the recorded decision and original immutable proposal. */
+  async authorizeResume(
+    binding: ApprovalCorrelation,
+    reference: string,
+    input: unknown,
+    evidence: unknown,
+  ): Promise<ApprovalRequest & { state: Resolution }> {
+    const request = await this.recorded(binding, reference);
+    const proposal = parseProposal(input);
+    if (
+      canonicalJson(request.proposal) !== canonicalJson(proposal) ||
+      !evidence ||
+      typeof evidence !== 'object' ||
+      (evidence as Record<string, unknown>).approvalId !== reference ||
+      (evidence as Record<string, unknown>).operationDigest !== request.operationDigest
+    )
+      throw new Error('Approval correlation rejected');
+    return request;
+  }
+
+  /** Applies the simulated operation at a durable, approval-ID-idempotent effect boundary. */
+  async simulate(binding: ApprovalCorrelation, reference: string, operationDigest: string): Promise<ApprovalOutcome> {
+    return this.repository.transaction(async ops => {
+      const request = await ops.findOne<ApprovalRequest>(REQUESTS, { id: reference });
+      if (
+        !this.committed(request, binding) ||
+        request.operationDigest !== operationDigest ||
+        request.proposal.policy.mode !== 'one-click-demo' ||
+        !request.proposal.policy.allowAutomaticSubmission
+      )
+        throw new Error('Simulated operation rejected');
+      const outcome: ApprovalOutcome = {
+        approvalId: reference,
+        operationDigest: request.operationDigest,
+        decision: request.state,
+        protectedEffect: request.state === 'approved',
+      };
+      const existing = await ops.findOne<ApprovalOutcome>(OUTCOMES, { approvalId: reference });
+      if (existing && canonicalJson(existing) !== canonicalJson(outcome))
+        throw new Error('Simulated outcome conflicts');
+      if (!existing) await ops.insertOne(OUTCOMES, outcome);
+      return existing ?? outcome;
     });
   }
 
