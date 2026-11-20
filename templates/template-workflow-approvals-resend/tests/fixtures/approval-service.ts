@@ -8,6 +8,7 @@ import { ApprovalCheckpoints } from '../../src/mastra/approvals/approval-checkpo
 import { ApprovalRepository } from '../../src/mastra/approvals/repository.ts';
 import { ApprovalService, type LinkInput } from '../../src/mastra/approvals/service.ts';
 import { ApprovalTokens, type ApprovalAction } from '../../src/mastra/approvals/tokens.ts';
+import { RecoveryWorker } from '../../src/mastra/recovery-worker.ts';
 
 export const SIGNING_KEY = Buffer.alloc(32, 42);
 export const ORIGIN = 'https://approvals.example.test';
@@ -21,7 +22,7 @@ export const proposal = {
   policy: { mode: 'confirmation' as const, allowAutomaticSubmission: false, expiresInMs: 60_000 },
 };
 
-export function serviceRuntime(root: string, now: () => number) {
+export function serviceRuntime(root: string, now: () => number, reconcileApprovals?: () => Promise<void>) {
   const evidenceSchema = z.strictObject({ approvalId: z.string(), operationDigest: z.string() });
   const step = createStep({
     id: STEP_ID,
@@ -35,10 +36,13 @@ export function serviceRuntime(root: string, now: () => number) {
     .then(step)
     .commit();
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
+  const recoveryWorker = new RecoveryWorker(60_000, reconcileApprovals);
   const mastra = new Mastra({
     storage: storage.getMastraStorage(),
     workflows: { proof: workflow },
     logger: false,
+    workers: [recoveryWorker],
+    recovery: { workflows: 'off' },
   });
   const repository = new ApprovalRepository(storage);
   const tokens = new ApprovalTokens(SIGNING_KEY, ORIGIN);
@@ -52,6 +56,7 @@ export function serviceRuntime(root: string, now: () => number) {
     service,
     workflow,
     checkpoints,
+    recoveryWorker,
     stage: (input: unknown = proposal, runId = randomUUID()) =>
       service.stage({ workflowId: WORKFLOW_ID, runId, stepId: STEP_ID }, input),
     suspend: async (request: { id: string; runId: string; operationDigest: string }, changes = {}) => {

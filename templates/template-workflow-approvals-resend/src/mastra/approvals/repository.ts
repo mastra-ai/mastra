@@ -12,6 +12,22 @@ export const DISPATCHES = 'approval_dispatches';
 export type Resolution = 'approved' | 'declined';
 /** Approval lifecycle. Expiry and revocation cannot authorize public decisions. */
 export type ApprovalState = 'awaiting_suspension' | 'pending' | Resolution | 'expired' | 'revoked';
+/** Durable notification delivery state, independent of the approval decision. */
+export interface ApprovalNotification extends Record<string, unknown> {
+  approvalId: string;
+  state: 'blocked' | 'queued' | 'sending' | 'accepted' | 'retry_due' | 'attention_required' | 'closed';
+  firstAttemptAt: number | null;
+  nextAttemptAt: number | null;
+  claimExpiresAt: number | null;
+  claimVersion: number;
+  attempts: number;
+  providerKey: string | null;
+  providerIdentity: string | null;
+  payloadFingerprint: string | null;
+  frozenInputs: { version: 1; sender: string } | null;
+  acceptedId: string | null;
+  errorCategory: string | null;
+}
 /** Persisted immutable proposal, token bindings and mutable approval lifecycle. */
 export interface ApprovalRequest extends ApprovalCorrelation, Record<string, unknown> {
   /** Stable approval UUID, unique across workflow checkpoints. */
@@ -86,7 +102,21 @@ const schemas: CollectionSchema[] = [
   },
   {
     name: NOTIFICATIONS,
-    columns: { approvalId: { type: 'text', primaryKey: true }, state: { type: 'text' } },
+    columns: {
+      approvalId: { type: 'text', primaryKey: true },
+      state: { type: 'text' },
+      firstAttemptAt: { type: 'bigint', nullable: true },
+      nextAttemptAt: { type: 'bigint', nullable: true },
+      claimExpiresAt: { type: 'bigint', nullable: true },
+      claimVersion: { type: 'integer', default: 0 },
+      attempts: { type: 'integer', default: 0 },
+      providerKey: { type: 'text', nullable: true },
+      providerIdentity: { type: 'text', nullable: true },
+      payloadFingerprint: { type: 'text', nullable: true },
+      frozenInputs: { type: 'json', nullable: true },
+      acceptedId: { type: 'text', nullable: true },
+      errorCategory: { type: 'text', nullable: true },
+    },
   },
   {
     name: DISPATCHES,
@@ -150,8 +180,14 @@ export class ApprovalRepository {
    * Reads notification eligibility without sending email.
    * @param id Approval request ID used as the notification key.
    */
-  async notification(id: string): Promise<{ state: string } | null> {
+  async notification(id: string): Promise<ApprovalNotification | null> {
     await this.ensureReady();
     return this.storage.ops.findOne(NOTIFICATIONS, { approvalId: id });
+  }
+
+  /** Lists unresolved requests for traffic-independent suspension and expiry reconciliation. */
+  async unresolved(): Promise<ApprovalRequest[]> {
+    await this.ensureReady();
+    return this.storage.ops.findMany<ApprovalRequest>(REQUESTS, { state: { in: ['awaiting_suspension', 'pending'] } });
   }
 }

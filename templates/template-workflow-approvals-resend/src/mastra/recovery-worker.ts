@@ -27,14 +27,16 @@ export class RecoveryWorker extends MastraWorker {
   private passes = 0;
   private failures = 0;
   private readonly intervalMs: number;
+  private readonly reconcileApprovals?: () => Promise<void>;
 
   /** @param intervalMs Positive delay between settled passes in milliseconds. Defaults to one second. */
-  constructor(intervalMs = 1_000) {
+  constructor(intervalMs = 1_000, reconcileApprovals?: () => Promise<void>) {
     super();
     if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
       throw new Error('Recovery interval must be positive');
     }
     this.intervalMs = intervalMs;
+    this.reconcileApprovals = reconcileApprovals;
   }
 
   get isRunning(): boolean {
@@ -72,6 +74,7 @@ export class RecoveryWorker extends MastraWorker {
         this.passes += 1;
         this.log('pass-started', true);
         await this.mastra!.restartAllActiveWorkflowRuns();
+        await this.reconcileApprovals?.();
         this.log('pass-completed', true);
       })
       .catch(() => {

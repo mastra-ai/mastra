@@ -24,6 +24,10 @@ export const proposalSchema = z.strictObject({
   reviewerEmail: z.email(),
   title: z.string().min(1).max(200),
   description: z.string().max(4000),
+  details: z
+    .array(z.strictObject({ label: z.string().min(1).max(100), value: z.string().max(1000) }))
+    .max(20)
+    .optional(),
   operation: z.json(),
   policy: policySchema,
 });

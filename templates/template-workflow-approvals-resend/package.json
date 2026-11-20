@@ -12,6 +12,7 @@
     "test:workflow-persistence": "node --experimental-strip-types --test tests/workflow-persistence.test.ts",
     "test:approval-policy": "node --experimental-strip-types --test tests/approval-policy.test.ts",
     "test:approval-persistence": "node --experimental-strip-types --test tests/approval-persistence.test.ts",
+    "test:approval-notifications": "node --experimental-strip-types --test tests/approval-notifications.test.ts",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt .",
     "format:check": "oxfmt --check ."
@@ -19,10 +20,16 @@
   "dependencies": {
     "@mastra/core": "latest",
     "@mastra/libsql": "latest",
+    "@react-email/components": "1.0.12",
+    "@react-email/render": "2.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "resend": "6.39.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/react": "19.3.0",
     "mastra": "latest",
     "oxfmt": "latest",
     "typescript": "^5.9.0"

@@ -1,0 +1,451 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { renderApprovalEmail } from '../src/mastra/approvals/email.ts';
+import {
+  NotificationCoordinator,
+  PROVIDER_WINDOW_MS,
+  type NotificationEvent,
+} from '../src/mastra/approvals/notifications.ts';
+import { NOTIFICATIONS } from '../src/mastra/approvals/repository.ts';
+import { ResendApprovalAdapter } from '../src/mastra/approvals/resend.ts';
+import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
+import { linkInput, proposal, serviceRuntime } from './fixtures/approval-service.ts';
+import { notificationProvider } from './fixtures/notification-provider.ts';
+import { until } from './fixtures/workflow-runtime.ts';
+
+const SENDER = 'Review Team <approvals@example.test>';
+const OPERATION_CANARY = 'PRIVATE_OPERATION_CANARY_NEVER_PROJECT';
+const ERROR_CANARY = 'RAW_PROVIDER_ERROR_CANARY_NEVER_LOG';
+type Runtime = ReturnType<typeof serviceRuntime>;
+
+async function setup(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'approval-notification-proof-'));
+  const provider = await notificationProvider();
+  const events: NotificationEvent[] = [];
+  let now = 1_800_000_000_000;
+  const runtimes: Runtime[] = [];
+  t.after(async () => {
+    await provider.close();
+    for (const runtime of runtimes.reverse()) await runtime.mastra.shutdown();
+    await rm(root, { recursive: true, force: true });
+  });
+  const coordinator = (
+    runtime: Runtime,
+    changes: Partial<ConstructorParameters<typeof NotificationCoordinator>[0]> = {},
+  ) =>
+    new NotificationCoordinator({
+      repository: runtime.repository,
+      service: runtime.service,
+      checkpoints: runtime.checkpoints,
+      email: provider.adapter(),
+      sender: SENDER,
+      now: () => now,
+      timeoutMs: 500,
+      leaseMs: 1_000,
+      log: event => events.push(event),
+      ...changes,
+    });
+  const open = () => {
+    let delivery: NotificationCoordinator;
+    const runtime = serviceRuntime(
+      root,
+      () => now,
+      () => delivery.reconcile(),
+    );
+    delivery = coordinator(runtime);
+    runtimes.push(runtime);
+    return { runtime, delivery };
+  };
+  const current = open();
+  const staged = async (runtime = current.runtime, expiresInMs = 3 * PROVIDER_WINDOW_MS) =>
+    runtime.stage({
+      ...proposal,
+      title: 'Review <synthetic> publication',
+      description: 'Approve the safe summary after checking the proposed revision.',
+      details: [{ label: 'Draft', value: 'Synthetic <draft> & revision 2' }],
+      operation: { ...proposal.operation, secret: OPERATION_CANARY },
+      policy: { ...proposal.policy, expiresInMs },
+    });
+  const pending = async (runtime = current.runtime, expiresInMs?: number) => {
+    const request = await staged(runtime, expiresInMs);
+    assert.equal((await runtime.suspend(request)).status, 'suspended');
+    return request;
+  };
+  return {
+    ...current,
+    root,
+    provider,
+    events,
+    open,
+    coordinator,
+    staged,
+    pending,
+    time: () => now,
+    setTime: (value: number) => {
+      now = value;
+    },
+  };
+}
+
+test('email renders both action links and persists provider acceptance', async t => {
+  const fixture = await setup(t);
+  const { runtime, provider } = fixture;
+  const premature = await fixture.staged();
+  await fixture.delivery.reconcile();
+  assert.equal(provider.requests.length, 0, 'Staging alone must not notify the reviewer');
+  assert.equal((await runtime.repository.notification(premature.id))!.state, 'blocked');
+  const wrong = await fixture.staged();
+  await runtime.suspend(wrong, { operationDigest: 'wrong-operation-digest' });
+  await fixture.delivery.reconcile();
+  assert.equal(provider.requests.length, 0, 'A conflicting durable checkpoint must not notify');
+  await runtime.service.close(wrong.id, 'revoked');
+  await runtime.service.close(premature.id, 'revoked');
+
+  const request = await fixture.pending();
+  // The explicit serialized worker recovers the staged suspension with no application HTTP traffic.
+  await runtime.mastra.startWorkers(RECOVERY_WORKER_NAME);
+  const notification = await until(
+    () => runtime.repository.notification(request.id),
+    row => row?.state === 'accepted',
+  );
+  await runtime.mastra.stopWorkers();
+  assert.equal(notification!.acceptedId, 'email-fixture-1');
+  assert.equal(notification!.attempts, 1);
+  assert.equal(notification!.firstAttemptAt, fixture.time());
+  assert.equal(notification!.providerKey, `approval/${request.id}/notification/v1`);
+  assert.equal((await runtime.repository.get(request.id))!.state, 'pending');
+  assert.equal(await runtime.checkpoints.read({ ...request, approvalId: request.id }), 'suspended');
+  const wire = provider.requests[0];
+  const email = JSON.parse(wire.body) as { from: string; to: string; html: string; text: string; subject: string };
+  const links = await runtime.service.links(request.id);
+  assert.equal(email.from, SENDER);
+  assert.equal(email.to, proposal.reviewerEmail);
+  for (const body of [email.html, email.text]) {
+    assert.equal(body.includes(links.approve), true, 'Approve URL must remain usable');
+    assert.equal(body.includes(links.decline), true, 'Decline URL must remain usable');
+    assert.equal(body.includes(new Date(request.expiresAt).toISOString()), true);
+    assert.equal(body.includes('Approve'), true);
+    assert.equal(body.includes('Decline'), true);
+    assert.equal(body.includes('workflow is paused'), true);
+    assert.equal(body.includes(OPERATION_CANARY), false);
+  }
+  assert.equal(email.html.includes('&lt;synthetic&gt;'), true);
+  assert.equal(email.html.includes('width:100%'), true);
+  assert.equal(email.text.includes('Draft: Synthetic <draft> & revision 2'), true);
+  assert.equal(email.html.includes('Draft: Synthetic &lt;draft&gt; &amp; revision 2'), true);
+  assert.equal(notification!.payloadFingerprint!.startsWith('approval-email-v1:'), true);
+  const safeSurfaces = JSON.stringify({ notification, events: fixture.events });
+  for (const secret of [
+    proposal.reviewerEmail,
+    OPERATION_CANARY,
+    ERROR_CANARY,
+    linkInput(links.approve, 'approve').token,
+    're_synthetic_fixture_key',
+  ]) {
+    assert.equal(safeSurfaces.includes(secret), false, 'Notification diagnostics persisted a private canary');
+  }
+  assert.equal(
+    fixture.events.some(event => event.event === 'provider-accepted'),
+    true,
+  );
+});
+
+test('notification survives both sides of a lost provider response without duplicate send', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  assert.equal((await fixture.runtime.repository.get(request.id))!.state, 'awaiting_suspension');
+  await fixture.runtime.mastra.shutdown();
+  const restarted = fixture.open();
+  fixture.provider.replies.push('reset');
+  await restarted.delivery.reconcile();
+  const first = (await restarted.runtime.repository.notification(request.id))!;
+  assert.equal(first.state, 'retry_due');
+  assert.equal(first.errorCategory, 'transport-ambiguous');
+  assert.equal(first.acceptedId, null);
+  assert.equal(fixture.provider.logicalSends(), 1, 'Provider accepted despite the lost response');
+  assert.equal(fixture.provider.requests.length, 1);
+  await restarted.runtime.mastra.shutdown();
+  fixture.setTime(first.nextAttemptAt!);
+  const recovered = fixture.open();
+  // The frozen sender survives a local configuration change, alongside the identical rendered body.
+  await fixture.coordinator(recovered.runtime, { sender: 'Changed Sender <other@example.test>' }).reconcile();
+  const accepted = (await recovered.runtime.repository.notification(request.id))!;
+  assert.equal(accepted.state, 'accepted');
+  assert.equal(accepted.acceptedId, 'email-fixture-1');
+  assert.equal(accepted.firstAttemptAt, first.firstAttemptAt);
+  assert.equal(accepted.providerKey, first.providerKey);
+  assert.equal(accepted.payloadFingerprint, first.payloadFingerprint);
+  assert.equal(accepted.attempts, 2);
+  assert.equal(fixture.provider.logicalSends(), 1);
+  assert.equal(fixture.provider.requests.length, 2);
+  const [before, after] = fixture.provider.requests;
+  assert.equal(before.body === after.body, true, 'Full provider body changed after restart');
+  assert.equal(before.headers['idempotency-key'] === after.headers['idempotency-key'], true);
+  assert.equal(before.headers.authorization === after.headers.authorization, true);
+  await recovered.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 2, 'Accepted notification must not send again');
+});
+
+test('notification retry stops on permanent failure expiry changed payload or deduplication deadline', async t => {
+  await t.test(
+    'permanent provider rejection and conflicting payload stop, while only temporary quota errors retry',
+    async t => {
+      const cases = [
+        { status: 401, name: 'invalid_api_key', state: 'attention_required', category: 'configuration' },
+        { status: 422, name: 'validation_error', state: 'attention_required', category: 'provider-rejected' },
+        { status: 409, name: 'invalid_idempotent_request', state: 'attention_required', category: 'payload-conflict' },
+        { status: 429, name: 'daily_quota_exceeded', state: 'attention_required', category: 'provider-rejected' },
+        { status: 429, name: 'monthly_quota_exceeded', state: 'attention_required', category: 'provider-rejected' },
+        { status: 429, name: 'rate_limit_exceeded', state: 'retry_due', category: 'rate-limit' },
+        { status: 409, name: 'concurrent_idempotent_requests', state: 'retry_due', category: 'concurrent-request' },
+        { status: 503, name: 'internal_server_error', state: 'retry_due', category: 'provider-unavailable' },
+      ];
+      for (const scenario of cases)
+        await t.test(scenario.name, async t => {
+          const output: unknown[][] = [];
+          t.mock.method(console, 'error', (...args: unknown[]) => output.push(args));
+          const fixture = await setup(t);
+          const request = await fixture.pending();
+          fixture.provider.replies.push({ ...scenario, message: ERROR_CANARY });
+          await fixture.delivery.reconcile();
+          const row = (await fixture.runtime.repository.notification(request.id))!;
+          assert.equal(row.state, scenario.state);
+          assert.equal(row.errorCategory, scenario.category);
+          assert.equal(JSON.stringify({ row, events: fixture.events }).includes(ERROR_CANARY), false);
+          assert.equal(
+            JSON.stringify(output).includes(ERROR_CANARY),
+            false,
+            'SDK diagnostic output leaked the raw provider body',
+          );
+          await fixture.delivery.reconcile();
+          assert.equal(fixture.provider.requests.length, 1);
+          if (scenario.state === 'retry_due') {
+            fixture.setTime(row.nextAttemptAt!);
+            await fixture.delivery.reconcile();
+            assert.equal((await fixture.runtime.repository.notification(request.id))!.state, 'accepted');
+            assert.equal(fixture.provider.requests[0].body === fixture.provider.requests[1].body, true);
+            assert.equal(
+              fixture.provider.requests[0].headers['idempotency-key'] ===
+                fixture.provider.requests[1].headers['idempotency-key'],
+              true,
+            );
+          } else {
+            fixture.setTime(fixture.time() + 60_000);
+            await fixture.delivery.reconcile();
+            assert.equal(fixture.provider.requests.length, 1);
+          }
+        });
+    },
+  );
+
+  await t.test('expired requests close before any provider I/O, including expiration during rendering', async t => {
+    const fixture = await setup(t);
+    const request = await fixture.pending();
+    fixture.setTime(request.expiresAt);
+    await fixture.delivery.reconcile();
+    assert.equal((await fixture.runtime.repository.get(request.id))!.state, 'expired');
+    assert.equal((await fixture.runtime.repository.notification(request.id))!.state, 'closed');
+    assert.equal(fixture.provider.requests.length, 0);
+    const late = await fixture.pending();
+    await fixture
+      .coordinator(fixture.runtime, {
+        render: async props => {
+          const email = await renderApprovalEmail(props);
+          fixture.setTime(late.expiresAt);
+          return email;
+        },
+      })
+      .reconcile();
+    assert.equal((await fixture.runtime.repository.get(late.id))!.state, 'expired');
+    assert.equal((await fixture.runtime.repository.notification(late.id))!.state, 'closed');
+    assert.equal(fixture.provider.requests.length, 0);
+  });
+
+  await t.test('changed rendering or provider credentials prohibit ambiguous replay', async t => {
+    for (const change of ['render', 'provider'] as const)
+      await t.test(change, async t => {
+        const fixture = await setup(t);
+        const request = await fixture.pending();
+        fixture.provider.replies.push('reset');
+        await fixture.delivery.reconcile();
+        const first = (await fixture.runtime.repository.notification(request.id))!;
+        fixture.setTime(first.nextAttemptAt!);
+        const changes =
+          change === 'provider'
+            ? { email: fixture.provider.adapter('re_changed_synthetic_key') }
+            : {
+                render: async (props: Parameters<typeof renderApprovalEmail>[0]) => ({
+                  ...(await renderApprovalEmail(props)),
+                  text: 'Changed template body',
+                }),
+              };
+        await fixture.coordinator(fixture.runtime, changes).reconcile();
+        const row = (await fixture.runtime.repository.notification(request.id))!;
+        assert.equal(row.state, 'attention_required');
+        assert.equal(row.errorCategory, 'payload-or-provider-changed');
+        assert.equal(row.firstAttemptAt, first.firstAttemptAt);
+        assert.equal(fixture.provider.requests.length, 1);
+        assert.equal(fixture.provider.logicalSends(), 1);
+      });
+  });
+
+  await t.test('retry must fit strictly inside the first attempt 24 hour provider window', async t => {
+    for (const offset of [-500, -499, 0, 1])
+      await t.test(`cutoff offset ${offset}`, async t => {
+        const fixture = await setup(t);
+        const request = await fixture.pending();
+        fixture.provider.replies.push('reset');
+        await fixture.delivery.reconcile();
+        const first = (await fixture.runtime.repository.notification(request.id))!;
+        fixture.setTime(first.firstAttemptAt! + PROVIDER_WINDOW_MS + offset);
+        await fixture.delivery.reconcile();
+        const row = (await fixture.runtime.repository.notification(request.id))!;
+        assert.equal(row.state, 'attention_required');
+        assert.equal(row.errorCategory, 'retry-window-ended');
+        assert.equal(fixture.provider.requests.length, 1);
+        assert.equal(
+          fixture.events.some(event => event.event === 'attention-required' && event.category === 'retry-window-ended'),
+          true,
+        );
+      });
+  });
+});
+
+test('an in-flight send cannot overwrite a winning decision and retains late provider acceptance', async t => {
+  const fixture = await setup(t);
+  // Repeat the real socket handoff: closure always commits before the held response is released.
+  for (let round = 0; round < 20; round++) {
+    const request = await fixture.pending();
+    fixture.provider.replies.push('hold');
+    const sending = fixture.delivery.reconcile();
+    await until(
+      async () => fixture.provider.held.length,
+      length => length === round + 1,
+    );
+    const links = await fixture.runtime.service.links(request.id);
+    assert.equal((await fixture.runtime.service.decide(linkInput(links.approve, 'approve'))).status, 'recorded');
+    fixture.provider.held[round]();
+    await sending;
+    const row = (await fixture.runtime.repository.notification(request.id))!;
+    assert.equal(row.state, 'closed');
+    assert.equal(row.acceptedId, `email-fixture-${round + 1}`);
+    assert.equal((await fixture.runtime.repository.get(request.id))!.state, 'approved');
+    assert.equal((await fixture.runtime.repository.dispatch(request.id))!.state, 'queued');
+  }
+  assert.equal(fixture.provider.logicalSends(), 20);
+});
+
+test('bounded requests and durable claim ownership prevent concurrent or abandoned sends', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  fixture.provider.replies.push('hold');
+  const other = fixture.open();
+  const sending = fixture.coordinator(fixture.runtime, { timeoutMs: 150, leaseMs: 300 }).reconcile();
+  await until(
+    async () => fixture.provider.held.length,
+    length => length === 1,
+  );
+  await other.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 1, 'The active claim must exclude another connection');
+  await sending;
+  const row = (await fixture.runtime.repository.notification(request.id))!;
+  assert.equal(row.state, 'retry_due');
+  assert.equal(row.errorCategory, 'transport-ambiguous');
+  assert.equal(row.claimExpiresAt, null);
+  assert.equal(fixture.events.filter(event => event.event === 'send-started').length, 1);
+});
+
+test('provider acceptance survives a lost local commit and an expired worker claim', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  // Initialize the schema before installing a one-use failure at the exact local acceptance write.
+  await fixture.runtime.repository.notification(request.id);
+  const database = fixture.runtime.storage.authDatabase();
+  if (database.dialect !== 'libsql') throw new Error('Expected LibSQL');
+  const client = database.client as { execute(sql: string): Promise<unknown> };
+  await client.execute(
+    `CREATE TRIGGER fail_acceptance_update BEFORE UPDATE OF acceptedId ON ${NOTIFICATIONS} WHEN NEW.acceptedId IS NOT NULL BEGIN SELECT RAISE(ABORT, 'synthetic acceptance persistence failure'); END`,
+  );
+  await fixture.delivery.reconcile();
+  const first = (await fixture.runtime.repository.notification(request.id))!;
+  assert.equal(first.state, 'sending');
+  assert.equal(first.acceptedId, null);
+  assert.equal(fixture.provider.logicalSends(), 1);
+  assert.equal(
+    fixture.events.some(event => event.event === 'provider-accepted'),
+    false,
+    'Uncommitted acceptance must not be logged as durable',
+  );
+  assert.equal(
+    fixture.events.some(event => event.event === 'reconciliation-failed'),
+    true,
+  );
+  await client.execute('DROP TRIGGER fail_acceptance_update');
+  await fixture.runtime.mastra.shutdown();
+  fixture.setTime(first.claimExpiresAt!);
+  const recovered = fixture.open();
+  await recovered.delivery.reconcile();
+  const row = (await recovered.runtime.repository.notification(request.id))!;
+  assert.equal(row.state, 'accepted');
+  assert.equal(row.acceptedId, 'email-fixture-1');
+  assert.equal(row.claimVersion, first.claimVersion + 1);
+  assert.equal(row.firstAttemptAt, first.firstAttemptAt);
+  assert.equal(fixture.provider.logicalSends(), 1);
+  assert.equal(fixture.provider.requests.length, 2);
+  assert.equal(fixture.provider.requests[0].body === fixture.provider.requests[1].body, true);
+  assert.equal(
+    fixture.provider.requests[0].headers['idempotency-key'] === fixture.provider.requests[1].headers['idempotency-key'],
+    true,
+  );
+});
+
+test('former notification rows migrate additively and retain proposal and action token digests', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  const database = fixture.runtime.storage.authDatabase();
+  assert.equal(database.dialect, 'libsql');
+  if (database.dialect !== 'libsql') throw new Error('Expected LibSQL');
+  const client = database.client as { execute(input: string | { sql: string; args: string[] }): Promise<unknown> };
+  // Recreate the exact F2 table shape, preserving a staged legacy row that has never attempted I/O.
+  await client.execute(`DROP TABLE ${NOTIFICATIONS}`);
+  await client.execute(`CREATE TABLE ${NOTIFICATIONS} (approvalId TEXT PRIMARY KEY NOT NULL, state TEXT NOT NULL)`);
+  await client.execute({
+    sql: `INSERT INTO ${NOTIFICATIONS} (approvalId,state) VALUES (?,?)`,
+    args: [request.id, 'blocked'],
+  });
+  await fixture.runtime.mastra.shutdown();
+  const restarted = fixture.open();
+  await restarted.delivery.reconcile();
+  const after = (await restarted.runtime.repository.get(request.id))!;
+  assert.equal(after.proposalDigest, request.proposalDigest);
+  assert.equal(after.operationDigest, request.operationDigest);
+  assert.equal(after.approveIdHash, request.approveIdHash);
+  assert.equal(after.declineIdHash, request.declineIdHash);
+  const row = (await restarted.runtime.repository.notification(request.id))!;
+  assert.equal(row.state, 'accepted');
+  assert.equal(row.attempts, 1);
+  assert.equal(row.claimVersion, 1);
+  assert.equal(row.acceptedId, 'email-fixture-1');
+});
+
+test('unsafe SDK diagnostics and incomplete provider configuration fail with generic errors', async () => {
+  const previous = process.env.RESEND_DEBUG;
+  try {
+    process.env.RESEND_DEBUG = 'true';
+    assert.throws(
+      () => new ResendApprovalAdapter({ apiKey: 're_synthetic_fixture_key' }),
+      /^Error: Unsafe or invalid approval email configuration$/,
+    );
+    delete process.env.RESEND_DEBUG;
+    assert.throws(
+      () => new ResendApprovalAdapter({ apiKey: '' }),
+      /^Error: Unsafe or invalid approval email configuration$/,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.RESEND_DEBUG;
+    else process.env.RESEND_DEBUG = previous;
+  }
+});
