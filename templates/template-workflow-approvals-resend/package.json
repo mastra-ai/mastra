@@ -1,0 +1,28 @@
+{
+  "name": "template-workflow-approvals-resend",
+  "version": "1.0.0",
+  "description": "Request human approval by email and resume Mastra workflows with Resend.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.13.0 || ^24.0.0"
+  },
+  "scripts": {
+    "dev": "mastra dev",
+    "typecheck": "tsc --noEmit",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "dependencies": {
+    "@mastra/core": "latest",
+    "@mastra/libsql": "latest",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "mastra": "latest",
+    "oxfmt": "latest",
+    "typescript": "^5.9.0"
+  },
+  "license": "Apache-2.0"
+}
