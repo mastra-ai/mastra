@@ -5,7 +5,10 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { createEmailApproval, decodeApprovalSigningSecret } from './approvals/index.ts';
 import type { NotificationEvent } from './approvals/notifications.ts';
 import type { ApprovalEmailAdapter } from './approvals/resend.ts';
+import type { SimulatedApprovalProfile } from './approvals/service.ts';
 import { RecoveryWorker, RECOVERY_WORKER_NAME } from './recovery-worker.ts';
+import type { ProposalProvider } from './workflows/proposals.ts';
+import type { UseCaseConfiguration } from './workflows/use-cases.ts';
 
 export interface ApprovalRuntimeOptions {
   storage: LibSQLFactoryStorage;
@@ -22,6 +25,8 @@ export interface ApprovalRuntimeOptions {
   intervalMs?: number;
   logger?: MastraLogger | false;
   log?: (event: NotificationEvent) => void;
+  proposalProvider?: ProposalProvider;
+  useCaseConfiguration?: () => UseCaseConfiguration;
 }
 
 export function approvalRuntimeOptions(): ApprovalRuntimeOptions {
@@ -59,7 +64,11 @@ export function approvalRuntimeOptions(): ApprovalRuntimeOptions {
 }
 
 /** Keeps provider configuration lazy so importing the entry point does not start provider work. */
-export function createApprovalServices(options: ApprovalRuntimeOptions, getMastra: () => Mastra) {
+export function createApprovalServices(
+  options: ApprovalRuntimeOptions,
+  getMastra: () => Mastra,
+  simulatedProfiles: readonly SimulatedApprovalProfile[] = [],
+) {
   let approvals: ReturnType<typeof createEmailApproval> | undefined;
   const getApprovals = () => {
     if (!approvals) {
@@ -72,6 +81,7 @@ export function createApprovalServices(options: ApprovalRuntimeOptions, getMastr
         email: options.email,
         now: options.now,
         log: options.log,
+        simulatedProfiles,
       });
     }
     return approvals;

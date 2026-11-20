@@ -13,6 +13,9 @@ import { createNodeServer } from '@mastra/deployer/server';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { parseHTML } from 'linkedom';
 import { z } from 'zod';
+import type { ApprovalRuntimeOptions } from '../../src/mastra/runtime.ts';
+import type { ProposalProfile } from '../../src/mastra/workflows/proposals.ts';
+import { until } from './workflow-runtime.ts';
 import { REQUESTS, type ApprovalRequest } from '../../src/mastra/approvals/repository.ts';
 import { SIMULATION_WORKFLOW_ID, SIMULATION_APPROVAL_STEP_ID } from '../../src/mastra/workflows/simulation.ts';
 import { notificationProvider } from './notification-provider.ts';
@@ -161,7 +164,10 @@ export function form(html: string): { token: string; proof: string } {
   return JSON.parse(match[1]);
 }
 
-export async function httpFixture(t: TestContext) {
+export async function httpFixture(
+  t: TestContext,
+  options: Pick<ApprovalRuntimeOptions, 'proposalProvider' | 'useCaseConfiguration'> = {},
+) {
   const root = await mkdtemp(join(tmpdir(), 'approval-http-proof-'));
   const provider = await notificationProvider();
   const logger = new CapturedLogger();
@@ -169,6 +175,7 @@ export async function httpFixture(t: TestContext) {
   let now = 1_800_000_000_000;
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
   const runtime = createApprovalRuntime({
+    ...options,
     storage,
     configuration: () => ({
       origin: ORIGIN,
@@ -202,25 +209,27 @@ export async function httpFixture(t: TestContext) {
     else process.env.MASTRA_STUDIO_PATH = previousStudioPath;
     await rm(root, { recursive: true, force: true });
   });
-  const snapshot = async (runId: string) => {
+  const snapshot = async (runId: string, workflowName = WORKFLOW) => {
     const store = await runtime.mastra.getStorage()!.getStore('workflows');
-    return store!.loadWorkflowSnapshot({ workflowName: WORKFLOW, runId });
+    return store!.loadWorkflowSnapshot({ workflowName, runId });
   };
   const durable = async (approval: ApprovalRequest) => ({
     request: await approvals.repository.get(approval.id),
     notification: await approvals.repository.notification(approval.id),
     dispatch: await approvals.repository.dispatch(approval.id),
     outcome: await approvals.repository.outcome(approval.id),
-    snapshot: await snapshot(approval.runId),
+    snapshot: await snapshot(approval.runId, approval.workflowId),
   });
-  const pending = async (draftId = 'synthetic-draft') => {
-    const response = await fetch(local + CONTROL + '/start-async', {
+  const start = async (alias: string, inputData: unknown) => {
+    const response = await fetch(local + '/api/workflows/' + alias + '/start-async', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ inputData: { reviewerEmail: 'reviewer@example.test', draftId, revision: 2 } }),
+      body: JSON.stringify({ inputData }),
     });
     assert.equal(response.status, 200);
-    const result = (await response.json()) as { status: string; runId: string };
+    return (await response.json()) as { status: string; runId: string };
+  };
+  const deliveredApproval = async (result: { status: string; runId: string }) => {
     assert.equal(result.status, 'suspended');
     const approval = await storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId: result.runId });
     assert.ok(approval);
@@ -238,6 +247,10 @@ export async function httpFixture(t: TestContext) {
     const links = { approve, decline };
     return { request: approval, links };
   };
+  const pending = async (draftId = 'synthetic-draft') =>
+    deliveredApproval(await start('simulation', { reviewerEmail: 'reviewer@example.test', draftId, revision: 2 }));
+  const useCase = async (profile: ProposalProfile, request = 'Prepare the synthetic ' + profile) =>
+    deliveredApproval(await start(profile, { request }));
   const get = (link: string) => fetch(ingress.base + route(link));
   const submit = (link: string, payload: unknown, headers: Record<string, string> = {}) =>
     fetch(ingress.base + new URL(link).pathname, {
@@ -290,7 +303,24 @@ export async function httpFixture(t: TestContext) {
       },
       { timeout: 1_000 },
     );
-    return { document, calls, current, html };
+    const click = async () => {
+      const button = document.getElementById('confirm-decision');
+      assert.ok(button, 'Confirmation page omitted its selected-action control');
+      button.click();
+      await until(
+        async () => document.getElementById('status')!.textContent,
+        value => !!value && !value.startsWith('Confirm that') && value !== 'Processing your decision…',
+      );
+    };
+    return {
+      document,
+      calls,
+      get current() {
+        return current;
+      },
+      html,
+      click,
+    };
   };
   const assertSafeLogs = (...tokens: string[]) => {
     const logs = JSON.stringify({ logs: logger.entries, events });
@@ -308,6 +338,8 @@ export async function httpFixture(t: TestContext) {
     local,
     ingress,
     pending,
+    start,
+    useCase,
     snapshot,
     durable,
     get,

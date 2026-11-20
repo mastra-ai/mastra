@@ -17,7 +17,8 @@
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "test:approval-routes": "node --experimental-strip-types --test tests/approval-routes.test.ts",
-    "tunnel:approvals": "node --env-file-if-exists=.env scripts/approval-tunnel.mjs"
+    "tunnel:approvals": "node --env-file-if-exists=.env scripts/approval-tunnel.mjs",
+    "test:approval-use-cases": "node --experimental-strip-types --test tests/approval-use-cases.test.ts"
   },
   "dependencies": {
     "@mastra/core": "latest",

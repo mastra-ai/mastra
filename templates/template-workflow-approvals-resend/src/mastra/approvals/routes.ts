@@ -23,7 +23,11 @@ function escapeHtml(value: string): string {
     char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!,
   );
 }
-function page(message: string, script?: { token: string; proof: string }): Response {
+function page(
+  message: string,
+  script?: { token: string; proof: string },
+  confirmation?: 'approve' | 'decline',
+): Response {
   const nonce = randomBytes(18).toString('base64url');
   const code = script
     ? `<script nonce="${nonce}">
@@ -32,16 +36,22 @@ function page(message: string, script?: { token: string; proof: string }): Respo
   const body = ${JSON.stringify(script).replace(/</g, '\\u003c')};
   const target = location.pathname;
   history.replaceState(null, '', target);
-  try {
-    const response = await fetch(target, { method: 'POST', mode: 'same-origin', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const result = await response.json();
-    status.textContent = typeof result.message === 'string' ? result.message : ${JSON.stringify(FAILED)};
-  } catch { status.textContent = ${JSON.stringify(FAILED)}; }
+  const button = document.getElementById('confirm-decision');
+  const submit = async () => {
+    if (button) button.disabled = true;
+    status.textContent = 'Processing your decision…';
+    try {
+      const response = await fetch(target, { method: 'POST', mode: 'same-origin', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const result = await response.json();
+      status.textContent = typeof result.message === 'string' ? result.message : ${JSON.stringify(FAILED)};
+    } catch { status.textContent = ${JSON.stringify(FAILED)}; }
+  };
+  ${confirmation ? "button.addEventListener('click', submit, { once: true });" : 'await submit();'}
 })();
 </script>`
     : '';
   return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Approval status</title></head><body><main><h1>Approval status</h1><p id="status" role="status" aria-live="polite">${escapeHtml(message)}</p>${script ? '<noscript>JavaScript is required to submit this simulated decision. No decision has been recorded by this page.</noscript>' : ''}</main>${code}</body></html>`,
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Approval status</title></head><body><main><h1>Approval status</h1><p id="status" role="status" aria-live="polite">${escapeHtml(message)}</p>${confirmation ? `<button id="confirm-decision" type="button">${confirmation === 'approve' ? 'Confirm approval' : 'Confirm decline'}</button>` : ''}${script ? '<noscript>JavaScript is required to submit this decision. No decision has been recorded by this page.</noscript>' : ''}</main>${code}</body></html>`,
     {
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
@@ -136,15 +146,14 @@ export function createApprovalRoutes(services: () => RouteServices) {
           const current = services();
           const result = await current.service.inspect(link);
           if (result.status !== 'pending') return html(await resultFor(result, current, link.requestId));
-          if (
-            result.request.proposal.policy.mode !== 'one-click-demo' ||
-            !result.request.proposal.policy.allowAutomaticSubmission
-          )
-            return html({ status: 400, message: INVALID });
-          return page('Processing your decision…', {
-            token: link.token,
-            proof: current.forms.mint(link),
-          });
+          const confirmation = result.request.proposal.policy.mode === 'confirmation' ? link.action : undefined;
+          return page(
+            confirmation
+              ? `Confirm that you want to ${link.action} this request. No decision has been recorded.`
+              : 'Processing your decision…',
+            { token: link.token, proof: current.forms.mint(link) },
+            confirmation,
+          );
         } catch {
           return html({
             status: 503,

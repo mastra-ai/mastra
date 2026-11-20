@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { TestContext } from 'node:test';
+import type { ProposalGenerationInput, ProposalProvider } from '../../src/mastra/workflows/proposals.ts';
+
+export function proposalContent({ profile, request }: ProposalGenerationInput) {
+  return {
+    title: profile === 'deployment' ? 'Review the deployment plan' : 'Review the publishing draft',
+    description: 'Synthetic proposal for ' + request,
+    content: [
+      profile === 'deployment' ? 'Deploy the reviewed build to a simulated environment.' : 'A synthetic article draft.',
+      '  Preserve this indented line and <script>alert("review")</script> & quoted text.',
+      '',
+      'Review the complete proposed content. '.repeat(40),
+      'Final line of the immutable proposal.',
+    ].join('\n'),
+  };
+}
+
+/** Replaces only the paid proposal boundary; workflow execution, validation and persistence remain real. */
+export async function proposalProvider(
+  t: TestContext,
+  generate: (input: ProposalGenerationInput) => unknown = proposalContent,
+) {
+  const requests: ProposalGenerationInput[] = [];
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    assert.equal(request.url, '/proposals');
+    assert.equal(request.method, 'POST');
+    const input = JSON.parse(body) as ProposalGenerationInput;
+    requests.push(input);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(generate(input)));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const endpoint = `http://127.0.0.1:${address.port}/proposals`;
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
+  });
+  const adapter: ProposalProvider = {
+    async generate(input) {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    },
+  };
+  return { adapter, requests };
+}

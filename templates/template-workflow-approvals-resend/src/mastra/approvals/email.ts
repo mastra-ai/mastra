@@ -6,6 +6,7 @@ import { Body, Button, Container, Head, Heading, Html, Preview, Section, Text } 
 export interface ApprovalRequestEmailProps {
   title: string;
   description: string;
+  proposedContent?: string;
   details?: { label: string; value: string }[];
   workflowName: string;
   expiresAt: number;
@@ -37,6 +38,15 @@ export function ApprovalRequestEmail(props: ApprovalRequestEmailProps) {
         h(Text, null, props.description),
         h(Text, null, `Workflow: ${props.workflowName}`),
         ...(props.details ?? []).map((detail, index) => h(Text, { key: index }, `${detail.label}: ${detail.value}`)),
+        ...(props.proposedContent === undefined
+          ? []
+          : [
+              h(
+                'pre',
+                { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'Arial, sans-serif' } },
+                props.proposedContent,
+              ),
+            ]),
         h(Text, null, `Expires: ${new Date(props.expiresAt).toISOString()} (UTC)`),
         h(
           Section,

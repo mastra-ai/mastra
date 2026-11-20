@@ -22,6 +22,8 @@ export interface LinkInput {
   /** Signed bearer credential. Never log or expose beyond the intended reviewer link. */
   token: string;
 }
+/** Trusted local composition identifies checkpoints whose protected operation is always simulated. */
+export type SimulatedApprovalProfile = Pick<ApprovalCorrelation, 'workflowId' | 'stepId'>;
 /**
  * Link eligibility or durable decision outcome.
  * @property status Recorded means the decision and resume work committed. Resolved reports an earlier winner.
@@ -39,6 +41,7 @@ export class ApprovalService {
   private readonly checkpoints: ApprovalCheckpoints;
   private readonly tokens: ApprovalTokens;
   private readonly now: () => number;
+  private readonly simulatedProfiles: readonly SimulatedApprovalProfile[];
 
   /**
    * @param options Dependencies sharing the same durable approval and workflow persistence.
@@ -46,17 +49,26 @@ export class ApprovalService {
    * @param options.checkpoints Reader for the registered workflows' durable suspension evidence.
    * @param options.tokens Signer configured with a stable secret and public HTTPS origin.
    * @param options.now Clock returning nonnegative epoch milliseconds. Defaults to Date.now.
+   * @param options.simulatedProfiles Local checkpoint registrations, never derived from a request or generated proposal.
    */
   constructor(options: {
     repository: ApprovalRepository;
     checkpoints: ApprovalCheckpoints;
     tokens: ApprovalTokens;
     now?: () => number;
+    simulatedProfiles?: readonly SimulatedApprovalProfile[];
   }) {
     this.repository = options.repository;
     this.checkpoints = options.checkpoints;
     this.tokens = options.tokens;
     this.now = options.now ?? Date.now;
+    this.simulatedProfiles = (options.simulatedProfiles ?? []).map(profile => ({ ...profile }));
+  }
+
+  private isSimulated(binding: ApprovalCorrelation): boolean {
+    return this.simulatedProfiles.some(
+      profile => profile.workflowId === binding.workflowId && profile.stepId === binding.stepId,
+    );
   }
 
   private time(): number {
@@ -73,6 +85,8 @@ export class ApprovalService {
   async stage(correlation: ApprovalCorrelation, input: unknown): Promise<ApprovalRequest> {
     const binding = correlationSchema.parse(correlation);
     const proposal = parseProposal(input);
+    if (proposal.policy.mode === 'one-click-demo' && !this.isSimulated(binding))
+      throw new Error('One-click mode requires a trusted simulated profile');
     const proposalDigest = digest(proposal);
     const createdAt = this.time();
     const expiresAt = createdAt + proposal.policy.expiresInMs;
@@ -119,6 +133,7 @@ export class ApprovalService {
       return (
         digest(proposal) === request.proposalDigest &&
         digest(proposal.operation) === request.operationDigest &&
+        (proposal.policy.mode !== 'one-click-demo' || this.isSimulated(request)) &&
         request.tokenVersion === 1 &&
         /^[A-Za-z0-9_-]{43}$/.test(request.nonce) &&
         (!checkSigningConfig ||
@@ -341,8 +356,7 @@ export class ApprovalService {
       if (
         !this.committed(request, binding) ||
         request.operationDigest !== operationDigest ||
-        request.proposal.policy.mode !== 'one-click-demo' ||
-        !request.proposal.policy.allowAutomaticSubmission
+        !this.isSimulated(binding)
       )
         throw new Error('Simulated operation rejected');
       const outcome: ApprovalOutcome = {

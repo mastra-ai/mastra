@@ -50,6 +50,15 @@ test('proposal digests preserve JSON meaning across object order and reject loss
   }
   assert.throws(() => parseProposal({ ...proposal, operation: JSON.parse('{"__proto__":{"canary":true},"safe":1}') }));
   assert.equal(digest(parseProposal(proposal).operation), digest(proposal.operation));
+  const legacy = parseProposal(proposal);
+  assert.equal(Object.hasOwn(legacy, 'proposedContent'), false);
+  assert.equal(canonicalJson(legacy), canonicalJson(proposal));
+  assert.equal(digest(legacy), digest(proposal));
+  const proposedContent = 'Complete <proposal> & preserved text.\n'.repeat(40);
+  assert.equal(parseProposal({ ...proposal, proposedContent }).proposedContent, proposedContent);
+  assert.equal(parseProposal({ ...proposal, proposedContent: 'x'.repeat(16000) }).proposedContent?.length, 16000);
+  for (const proposedContent of ['', 'x'.repeat(16001), 42])
+    assert.throws(() => parseProposal({ ...proposal, proposedContent }));
 });
 
 test('approval policies reject unsafe interaction modes and invalid deadlines', () => {

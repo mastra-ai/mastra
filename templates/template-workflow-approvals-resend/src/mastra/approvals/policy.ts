@@ -24,6 +24,7 @@ export const proposalSchema = z.strictObject({
   reviewerEmail: z.email(),
   title: z.string().min(1).max(200),
   description: z.string().max(4000),
+  proposedContent: z.string().min(1).max(16000).optional(),
   details: z
     .array(z.strictObject({ label: z.string().min(1).max(100), value: z.string().max(1000) }))
     .max(20)
@@ -44,6 +45,7 @@ export type ApprovalPolicy = z.output<typeof policySchema>;
  * @property reviewerEmail Destination for action links. A bearer link does not verify reviewer identity.
  * @property title Short reviewer-facing operation title.
  * @property description Reviewer-facing explanation of the proposed operation.
+ * @property proposedContent Optional bounded text projection of the exact proposed content for review.
  * @property operation JSON parameters or stable references describing the exact operation to authorize.
  * @property policy Validated settings included in proposal and signed policy digests.
  */

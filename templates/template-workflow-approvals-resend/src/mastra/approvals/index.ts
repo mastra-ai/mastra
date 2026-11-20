@@ -6,7 +6,7 @@ import { ApprovalRepository } from './repository.ts';
 import { ResendApprovalAdapter, type ApprovalEmailAdapter } from './resend.ts';
 import { ApprovalForms } from './forms.ts';
 import { ResumeCoordinator } from './dispatch.ts';
-import { ApprovalService } from './service.ts';
+import { ApprovalService, type SimulatedApprovalProfile } from './service.ts';
 import { ApprovalTokens } from './tokens.ts';
 
 /** Composes notification recovery with the same storage and Mastra instance as the host. Construction is idle. */
@@ -21,6 +21,7 @@ export function createEmailApproval(options: {
   now?: () => number;
   timeoutMs?: number;
   log?: (event: NotificationEvent) => void;
+  simulatedProfiles?: readonly SimulatedApprovalProfile[];
 }) {
   const repository = new ApprovalRepository(options.storage);
   const checkpoints = new ApprovalCheckpoints(options.mastra);
@@ -30,7 +31,13 @@ export function createEmailApproval(options: {
   } catch {
     throw new Error('Invalid approval email configuration');
   }
-  const service = new ApprovalService({ repository, checkpoints, tokens, now: options.now });
+  const service = new ApprovalService({
+    repository,
+    checkpoints,
+    tokens,
+    now: options.now,
+    simulatedProfiles: options.simulatedProfiles,
+  });
   const email = options.email ?? new ResendApprovalAdapter({ apiKey: options.resendApiKey ?? '' });
   const coordinator = new NotificationCoordinator({ ...options, repository, checkpoints, service, email });
   const forms = new ApprovalForms(options.signingSecret, tokens.origin, options.now);

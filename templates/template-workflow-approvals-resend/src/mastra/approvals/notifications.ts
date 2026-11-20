@@ -136,6 +136,9 @@ export class NotificationCoordinator {
       const content = await (this.options.render ?? renderApprovalEmail)({
         title: request.proposal.title,
         description: request.proposal.description,
+        ...(request.proposal.proposedContent === undefined
+          ? {}
+          : { proposedContent: request.proposal.proposedContent }),
         ...(request.proposal.details ? { details: request.proposal.details } : {}),
         workflowName: request.workflowId,
         expiresAt: request.expiresAt,
