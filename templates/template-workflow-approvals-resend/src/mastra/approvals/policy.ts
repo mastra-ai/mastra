@@ -35,7 +35,13 @@ export const policySchema = z
   );
 
 const operationSchema = z.json();
-const proposalJsonLimits = { depth: 64, nodes: 100_000, size: 1_048_576 };
+type CanonicalJsonLimits = {
+  depth: number;
+  nodes: number;
+  size: number;
+  requirePostgresStrings?: boolean;
+};
+const proposalJsonLimits = { depth: 64, nodes: 100_000, size: 1_048_576, requirePostgresStrings: true };
 const proposalFields = z
   .strictObject({
     reviewerEmail: z.email(),
@@ -55,7 +61,7 @@ const proposalFields = z
     path: ['reviewerId'],
   });
 
-/** Validates the raw proposal before Zod can discard values and then applies the policy defaults. */
+/** Validates the raw proposal for lossless parsing and PostgreSQL JSONB storage, then applies policy defaults. */
 export const proposalSchema = z.preprocess((value: z.input<typeof proposalFields>, ctx) => {
   try {
     canonicalJson(value, proposalJsonLimits);
@@ -110,9 +116,10 @@ export type ApprovalCorrelation = z.output<typeof correlationSchema>;
  * encoding (-0 becomes 0). Unicode is preserved without normalization.
  * @param value JSON primitives, dense arrays or plain objects. Cycles, accessors and lossy values throw.
  * @param limits Optional bounds on depth, expanded nodes and encoded UTF-16 code units.
+ * Set requirePostgresStrings to reject NUL and unpaired surrogates in keys and string values.
  * @returns The canonical JSON text used by persisted proposal comparisons and signed claims.
  */
-export function canonicalJson(value: unknown, limits?: typeof proposalJsonLimits): string {
+export function canonicalJson(value: unknown, limits?: CanonicalJsonLimits): string {
   const ancestors = new Set<object>();
   let remainingNodes = limits?.nodes ?? Infinity;
   let remainingSize = limits?.size ?? Infinity;
@@ -122,6 +129,7 @@ export function canonicalJson(value: unknown, limits?: typeof proposalJsonLimits
   }
   function encodeString(value: string): string {
     if (value.length + 2 > remainingSize) throw new Error('Invalid JSON proposal');
+    if (limits?.requirePostgresStrings && /[\0\p{Cs}]/u.test(value)) throw new Error('Invalid JSON proposal');
     const encoded = JSON.stringify(value);
     spendSize(encoded.length);
     return encoded;

@@ -102,6 +102,20 @@ test('proposal validation bounds depth and expanded JSON while preserving small 
   assert.deepEqual(parseProposal(fits), fits);
 });
 
+test('proposals reject strings that PostgreSQL JSONB cannot store', () => {
+  for (const text of ['a\u0000b', 'a\ud800b', 'a\udc00b']) {
+    assert.throws(() => parseProposal({ ...proposal, description: text }), /Invalid JSON proposal/);
+    assert.throws(() => parseProposal({ ...proposal, operation: { nested: [{ text }] } }), /Invalid JSON proposal/);
+    assert.throws(
+      () => parseProposal({ ...proposal, operation: { nested: [{ [text]: true }] } }),
+      /Invalid JSON proposal/,
+    );
+  }
+  const text = 'Café \u{1f642}\nLiteral \\u0000 and \\ud800';
+  const valid = { ...proposal, description: text, operation: { nested: [{ [text]: text }] } };
+  assert.deepEqual(parseProposal(valid), valid);
+});
+
 test('the approval step input schema rejects a lossy proposal before execution', async () => {
   const step = createApprovalStep({
     id: 'review',
