@@ -1,5 +1,5 @@
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
-import { EventEmitter, once } from 'node:events';
+import { once } from 'node:events';
 import { Resend } from 'resend';
 import { ResendApprovalAdapter } from '../../src/mastra/approvals/resend.ts';
 
@@ -15,7 +15,6 @@ export async function notificationProvider() {
   const accepted = new Map<string, { body: string; id: string }>();
   const replies: ProviderReply[] = [];
   const held: Array<() => void> = [];
-  const handoff = new EventEmitter();
   let logicalSends = 0;
   const accept = (response: ServerResponse, key: string, body: string) => {
     const previous = accepted.get(key);
@@ -36,9 +35,7 @@ export async function notificationProvider() {
     const key = String(request.headers['idempotency-key']);
     const reply = replies.shift();
     if (reply === 'hold') {
-      const release = () => accept(response, key, body);
-      held.push(release);
-      handoff.emit('held', release);
+      held.push(() => accept(response, key, body));
       return;
     }
     if (reply === 'reset') {
@@ -69,7 +66,6 @@ export async function notificationProvider() {
     baseUrl,
     replies,
     held,
-    waitForHold: async () => (await once(handoff, 'held'))[0] as () => void,
     logicalSends: () => logicalSends,
     adapter: (apiKey = 're_synthetic_fixture_key') =>
       new ResendApprovalAdapter({ apiKey, createClient: key => new Resend(key, { baseUrl }) }),

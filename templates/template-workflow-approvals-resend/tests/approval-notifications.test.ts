@@ -413,18 +413,24 @@ test(
   { timeout: 30_000 },
   async t => {
     const fixture = await setup(t);
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    // Repeat the real socket handoff: closure always commits before the held response is released.
+    const delivery = fixture.coordinator(fixture.runtime, { timeoutMs: 5_000, leaseMs: 10_000 });
+    // Wait for each real socket handoff before committing the decision and releasing the response.
     for (let round = 0; round < 20; round++) {
       const request = await fixture.pending();
       fixture.provider.replies.push('hold');
-      const held = fixture.provider.waitForHold();
-      const sending = fixture.delivery.reconcile();
-      const release = await held;
-      const links = await fixture.runtime.service.links(request.id);
-      assert.equal((await fixture.runtime.service.decide(linkInput(links.approve, 'approve'))).status, 'recorded');
-      release();
-      await sending;
+      const sending = delivery.reconcile();
+      try {
+        await until(
+          async () => fixture.provider.held.length,
+          length => length === round + 1,
+          4_000,
+        );
+        const links = await fixture.runtime.service.links(request.id);
+        assert.equal((await fixture.runtime.service.decide(linkInput(links.approve, 'approve'))).status, 'recorded');
+      } finally {
+        fixture.provider.held[round]?.();
+        await sending;
+      }
       const row = (await fixture.runtime.repository.notification(request.id))!;
       assert.equal(row.state, 'closed');
       assert.equal(row.acceptedId, `email-fixture-${round + 1}`);
