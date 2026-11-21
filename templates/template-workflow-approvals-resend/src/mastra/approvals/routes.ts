@@ -6,7 +6,8 @@ import type { ApprovalRepository } from './repository.ts';
 import type { ApprovalService, LinkInput, LinkResult } from './service.ts';
 
 const path = '/approvals/:requestId/:action';
-const submissionSchema = z.strictObject({ token: z.string().max(16384), proof: z.string().max(1024) });
+const tokenSchema = z.string().max(16384);
+const submissionSchema = z.strictObject({ token: tokenSchema, proof: z.string().max(1024) });
 const INVALID = 'This approval link is invalid.';
 const FORBIDDEN = 'This approval submission could not be verified.';
 const REOPEN = `${FORBIDDEN} Reopen the original email link and confirm again.`;
@@ -77,11 +78,9 @@ function json(result: Result): Response {
     },
   );
 }
-function input(requestId: string, action: string, token: string | null): LinkInput | null {
+function input(requestId: string, action: string, token: string): LinkInput | null {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId) &&
-    (action === 'approve' || action === 'decline') &&
-    token !== null &&
-    token.length <= 16384
+    (action === 'approve' || action === 'decline')
     ? { requestId, action, token }
     : null;
 }
@@ -138,12 +137,11 @@ export function createApprovalRoutes(services: () => RouteServices) {
       requiresAuth: false,
       handler: async c => {
         try {
-          const params = new URL(c.req.url).searchParams;
-          const link = input(
-            c.req.param('requestId'),
-            c.req.param('action'),
-            params.getAll('token').length === 1 ? params.get('token') : null,
-          );
+          const tokens = new URL(c.req.url).searchParams.getAll('token');
+          if (tokens.length !== 1) return html({ status: 400, message: INVALID });
+          const token = tokenSchema.safeParse(tokens[0]);
+          if (!token.success) return html({ status: 400, message: INVALID });
+          const link = input(c.req.param('requestId'), c.req.param('action'), token.data);
           if (!link) return html({ status: 400, message: INVALID });
           const current = services();
           const result = await current.service.inspect(link, c.req.raw);

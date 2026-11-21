@@ -134,10 +134,6 @@ export class ApprovalService {
       throw new Error('One-click mode requires a trusted simulated profile');
     const proposalDigest = digest(proposal);
     const operationDigest = digest(proposal.operation);
-    const createdAt = this.time();
-    const expiresAt = createdAt + proposal.policy.expiresInMs;
-    if (!Number.isSafeInteger(expiresAt)) throw new Error('Invalid approval deadline');
-    const nonce = randomBytes(32).toString('base64url');
     let created = false;
     const result = await this.repository.transaction(async ops => {
       const existing = await ops.findOne<ApprovalRequest>(REQUESTS, binding);
@@ -151,6 +147,10 @@ export class ApprovalService {
         }
         return existing;
       }
+      const createdAt = this.time();
+      const expiresAt = createdAt + proposal.policy.expiresInMs;
+      if (!Number.isSafeInteger(expiresAt)) throw new Error('Invalid approval deadline');
+      const nonce = randomBytes(32).toString('base64url');
       const request: ApprovalRequest = {
         ...binding,
         id: randomUUID(),

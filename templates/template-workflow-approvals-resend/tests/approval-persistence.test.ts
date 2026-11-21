@@ -170,6 +170,25 @@ test('staging is idempotent and activation requires persisted suspension', async
   assert.equal((await runtime.repository.notification(unsent.id))!.state, 'closed');
 });
 
+test('staging preserves the original deadline when a retry would overflow', async t => {
+  const { runtime, time, setTime } = await setup(t);
+  const binding = { workflowId: WORKFLOW_ID, stepId: STEP_ID, runId: randomUUID() };
+  const input = {
+    ...proposal,
+    policy: { ...proposal.policy, expiresInMs: Number.MAX_SAFE_INTEGER - time() },
+  };
+  const original = await runtime.service.stage(binding, input);
+  assert.equal(original.expiresAt, Number.MAX_SAFE_INTEGER);
+
+  setTime(time() + 1);
+  const retry = await runtime.service.stage(binding, input);
+  assert.equal(retry.id, original.id);
+  assert.equal(retry.expiresAt, original.expiresAt);
+  await assert.rejects(runtime.service.stage({ ...binding, runId: randomUUID() }, input), /Invalid approval deadline/);
+  assert.equal(await runtime.storage.ops.count!(REQUESTS, {}), 1);
+  assert.equal(await runtime.storage.ops.count!(NOTIFICATIONS, {}), 1);
+});
+
 test('staging preserves the proposal as it was when called, including nested operation data', async t => {
   const { runtime } = await setup(t);
   const binding = { workflowId: WORKFLOW_ID, stepId: STEP_ID, runId: randomUUID() };

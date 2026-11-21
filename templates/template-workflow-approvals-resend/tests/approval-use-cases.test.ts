@@ -208,6 +208,25 @@ test('deployment and publishing scenarios share the approval contract with oppos
   ]);
 });
 
+test('simulated use cases reject identity-required policies before generating a proposal', async t => {
+  const proposals = await proposalProvider(t);
+  const fixture = await httpFixture(t, {
+    proposalProvider: proposals.adapter,
+    useCaseConfiguration: () => {
+      const configured = configuration();
+      return { ...configured, policy: { ...configured.policy, requireReviewerIdentity: true } };
+    },
+  });
+
+  for (const profile of ['deployment', 'publishing'] as const) {
+    const result = await fixture.start(profile, { request: 'Prepare an operation for a verified reviewer' });
+    assert.equal(result.status, 'failed');
+  }
+  assert.equal(proposals.requests.length, 0);
+  assert.equal(await fixture.storage.ops.count!(REQUESTS, {}), 0);
+  assert.equal(await fixture.storage.ops.count!(NOTIFICATIONS, {}), 0);
+});
+
 test('invalid generated content cannot create an approval or override trusted policy', async t => {
   const request = 'Synthetic proposal for review';
   let output: unknown;

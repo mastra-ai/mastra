@@ -16,7 +16,13 @@ export const USE_CASE_SIMULATED_PROFILES: readonly SimulatedApprovalProfile[] = 
 
 /** Local callers supply source material only. Reviewer, lifetime and browser behavior come from local policy. */
 export const useCaseInputSchema = z.strictObject({ request: z.string().trim().min(1).max(4000) });
-export const useCaseConfigurationSchema = z.strictObject({ reviewerEmail: z.email(), policy: policySchema });
+export const useCaseConfigurationSchema = z.strictObject({
+  reviewerEmail: z.email(),
+  policy: policySchema.refine(policy => !policy.requireReviewerIdentity, {
+    message: 'Simulated use cases do not support verified reviewer identity',
+    path: ['requireReviewerIdentity'],
+  }),
+});
 export interface UseCaseConfiguration {
   reviewerEmail: string;
   policy: ApprovalPolicy;

@@ -50,8 +50,21 @@ function signal(child: ChildProcess, value: NodeJS.Signals) {
 /** Copies the shipped app. Only paid-service boundaries and clock are replaced in its entry point. */
 export async function standalone(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'approval-operations-'));
+  const cleanups: Array<() => Promise<void>> = [() => rm(root, { recursive: true, force: true })];
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups.reverse()) {
+      try {
+        await cleanup();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Standalone approval fixture cleanup failed');
+  });
   const app = join(root, 'app');
   const provider = await notificationProvider();
+  cleanups.push(provider.close);
   const proposals = await proposalProvider(t);
   await cp(join(TEMPLATE, 'src'), join(app, 'src'), { recursive: true });
   for (const file of ['package.json', 'tsconfig.json']) await cp(join(TEMPLATE, file), join(app, file));
@@ -93,6 +106,7 @@ await startDevRecoveryWorker(mastra);
   );
   const url = `file:${join(root, 'mastra.db')}`;
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url });
+  cleanups.push(() => storage.close());
   const reader = createApprovalRuntime({
     storage,
     logger: false,
@@ -104,6 +118,7 @@ await startDevRecoveryWorker(mastra);
     email: provider.adapter(),
     now: () => clock,
   });
+  cleanups.push(() => reader.mastra.shutdown());
   let clock = Date.now();
   const env = {
     DATABASE_PROVIDER: 'local',
@@ -118,7 +133,6 @@ await startDevRecoveryWorker(mastra);
     FIXTURE_EMAIL: provider.baseUrl,
     FIXTURE_PROPOSALS: proposals.endpoint,
   };
-  const children: Array<{ child: ChildProcess; exited: Promise<unknown> }> = [];
   const start = async (settings: { interval?: number; interrupt?: 'resume' | 'cancel' } = {}) => {
     const socket = createServer();
     socket.listen(0, '127.0.0.1');
@@ -143,7 +157,10 @@ await startDevRecoveryWorker(mastra);
     child.stdout.on('data', value => (output += value));
     child.stderr.on('data', value => (output += value));
     const exited = new Promise(resolve => child.once('exit', (code, sig) => resolve({ code, signal: sig })));
-    children.push({ child, exited });
+    cleanups.push(async () => {
+      signal(child, 'SIGKILL');
+      await exited;
+    });
     const base = `http://127.0.0.1:${address.port}`;
     await until(
       async () => {
@@ -168,16 +185,6 @@ await startDevRecoveryWorker(mastra);
       },
     };
   };
-  t.after(async () => {
-    for (const item of children) {
-      signal(item.child, 'SIGKILL');
-      await item.exited;
-    }
-    await reader.mastra.shutdown();
-    await storage.close();
-    await provider.close();
-    await rm(root, { recursive: true, force: true });
-  });
   await reader.getApprovals().repository.initialize();
   return {
     app,
