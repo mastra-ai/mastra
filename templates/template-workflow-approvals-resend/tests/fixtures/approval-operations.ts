@@ -34,7 +34,7 @@ export async function command(args: string[], env: NodeJS.ProcessEnv, cwd = TEMP
   let output = '';
   child.stdout.on('data', value => (output += value));
   child.stderr.on('data', value => (output += value));
-  const [code] = await once(child, 'exit');
+  const [code] = await once(child, 'close');
   return { code, output };
 }
 function signal(child: ChildProcess, value: NodeJS.Signals) {

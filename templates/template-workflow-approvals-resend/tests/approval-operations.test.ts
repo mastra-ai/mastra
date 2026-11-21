@@ -244,14 +244,18 @@ test('expired link and competing operator actions cannot create duplicate dispat
     fixture.approvals.service.intervene(expired.request.id, 'approve'),
     fixture.approvals.service.intervene(expired.request.id, 'cancel'),
   ]);
-  assert.equal(results.filter(result => result.status === 'recorded').length, 1);
+  const recorded = results.filter(result => result.status === 'recorded');
+  assert.equal(recorded.length, 1);
+  const [winner] = recorded;
   assert.equal((await fixture.submit(expired.links.approve, payload)).status, 410);
   for (const action of ['approve', 'cancel'] as const)
     assert.equal((await fixture.approvals.service.intervene(expired.request.id, action)).status, 'rejected');
   assert.equal(await fixture.storage.ops.count!(DISPATCHES, { approvalId: expired.request.id }), 1);
   await fixture.approvals.dispatch.reconcile();
   const row = await fixture.approvals.repository.dispatch(expired.request.id);
-  assert.ok(row?.state === 'resumed' || row?.state === 'canceled');
+  const approved = winner.action === 'approve';
+  assert.equal(row?.state, approved ? 'resumed' : 'canceled');
+  assert.equal((await fixture.snapshot(expired.request.runId))?.status, approved ? 'success' : 'canceled');
   assert.equal((await fixture.get(expired.links.decline)).status, 410);
   fixture.setTime(unexpired.request.createdAt);
   assert.equal((await fixture.approvals.service.intervene(unexpired.request.id, 'approve')).status, 'rejected');
