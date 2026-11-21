@@ -427,6 +427,95 @@ test('a short-lived approval gets a first send with the default timeout', async 
   assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
 });
 
+test('a rate limit retry waits for Retry-After and still has to fit before expiry', async t => {
+  const fixture = await setup(t);
+  for (const lifetime of [31_000, 30_500]) {
+    const request = await fixture.pending(fixture.runtime, lifetime);
+    const attempts = fixture.provider.requests.length;
+    const sentAt = fixture.time();
+    fixture.provider.replies.push({ status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '30' } });
+    await fixture.delivery.reconcile();
+    const row = (await fixture.runtime.repository.notification(request.id))!;
+    assert.equal(fixture.provider.requests.length, attempts + 1);
+    if (lifetime === 30_500) {
+      assert.equal(row.state, 'attention_required');
+      assert.equal(row.errorCategory, 'retry-window-ended');
+      assert.equal(row.nextAttemptAt, null);
+      continue;
+    }
+    assert.equal(row.state, 'retry_due');
+    assert.equal(row.nextAttemptAt, sentAt + 30_000);
+    const neighbor = await fixture.pending();
+    fixture.setTime(sentAt + 29_999);
+    await fixture.delivery.reconcile();
+    assert.equal(fixture.provider.requests.length, attempts + 1);
+    assert.equal((await fixture.runtime.repository.notification(neighbor.id))?.attempts, 0);
+    fixture.setTime(sentAt + 30_000);
+    await fixture.delivery.reconcile();
+    assert.equal(fixture.provider.requests.length, attempts + 3);
+    assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+    assert.equal((await fixture.runtime.repository.notification(neighbor.id))?.state, 'accepted');
+  }
+});
+
+test('short deadlines get priority while slow sends occupy a bounded number of provider slots', async t => {
+  const fixture = await setup(t);
+  for (let index = 0; index < 5; index++) await fixture.pending();
+  const urgent = await fixture.pending(fixture.runtime, 90_000);
+  fixture.provider.replies.push('hold', 'hold', 'hold', 'hold');
+  const sendStarts: number[] = [];
+  const delivery = fixture.coordinator(fixture.runtime, {
+    timeoutMs: 5_000,
+    leaseMs: 10_000,
+    log: event => {
+      if (event.event === 'send-started') sendStarts.push(performance.now());
+    },
+  });
+  const sending = delivery.reconcile();
+  try {
+    await until(
+      async () => fixture.provider.held.length,
+      length => length === 4,
+      3_000,
+    );
+    assert.equal(fixture.provider.requests.length, 4);
+    assert.ok(
+      fixture.provider.requests.some(
+        request => request.headers['idempotency-key'] === `approval/${urgent.id}/notification/v1`,
+      ),
+    );
+    assert.equal((await fixture.runtime.repository.notification(urgent.id))?.state, 'sending');
+  } finally {
+    for (const release of fixture.provider.held) release();
+    await sending;
+  }
+  assert.equal(fixture.provider.requests.length, 6);
+  assert.equal((await fixture.runtime.repository.notification(urgent.id))?.state, 'accepted');
+  assert.ok(sendStarts.every((at, index) => index === 0 || at - sendStarts[index - 1] >= 99));
+});
+
+test('a temporary approval read failure leaves the notification eligible for delivery', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  const { repository, service } = fixture.runtime;
+  assert.equal(await service.activate(request.id), true);
+  const get = repository.get.bind(repository);
+  let reads = 0;
+  t.mock.method(repository, 'get', async (id: string) => {
+    if (++reads === 2) throw new Error('Synthetic temporary storage failure');
+    return get(id);
+  });
+  await fixture.delivery.reconcile();
+  assert.equal(reads, 2);
+  assert.equal(fixture.provider.requests.length, 0);
+  assert.equal((await repository.notification(request.id))?.attempts, 0);
+
+  fixture.setTime(fixture.time() + 1_000);
+  await fixture.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 1);
+  assert.equal((await repository.notification(request.id))?.state, 'accepted');
+});
+
 test('an expired claim acknowledged late leaves notification delivery to another worker', async t => {
   const fixture = await setup(t);
   const request = await fixture.pending();
@@ -512,8 +601,25 @@ test('an abandoned provider response releases the claim for retry after the send
   const fixture = await setup(t);
   const request = await fixture.pending();
   fixture.provider.replies.push('hold');
-  await fixture.coordinator(fixture.runtime, { timeoutMs: 150, leaseMs: 300 }).reconcile();
-  assert.equal(fixture.provider.held.length, 1);
+  let expire!: () => void;
+  const sending = fixture
+    .coordinator(fixture.runtime, {
+      scheduleTimeout: onTimeout => {
+        expire = onTimeout;
+        return () => {};
+      },
+    })
+    .reconcile();
+  try {
+    await until(
+      async () => fixture.provider.held.length,
+      length => length === 1,
+      5_000,
+    );
+  } finally {
+    expire?.();
+    await sending;
+  }
   const row = (await fixture.runtime.repository.notification(request.id))!;
   assert.equal(row.state, 'retry_due');
   assert.equal(row.errorCategory, 'transport-ambiguous');

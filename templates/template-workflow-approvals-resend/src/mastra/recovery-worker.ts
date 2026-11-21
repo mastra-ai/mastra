@@ -23,7 +23,7 @@ export class RecoveryWorker extends MastraWorker {
   private running = false;
   private timer?: ReturnType<typeof setTimeout>;
   private inFlight?: Promise<void>;
-  private nativeRecovery?: Promise<void>;
+  private readonly nativeSweeps = new Set<Promise<void>>();
   private starts = 0;
   private passes = 0;
   private failures = 0;
@@ -47,7 +47,7 @@ export class RecoveryWorker extends MastraWorker {
   get state(): RecoveryWorkerState {
     return {
       running: this.running,
-      inFlight: this.inFlight !== undefined || this.nativeRecovery !== undefined,
+      inFlight: this.inFlight !== undefined || this.nativeSweeps.size > 0,
       starts: this.starts,
       passes: this.passes,
       failures: this.failures,
@@ -75,15 +75,15 @@ export class RecoveryWorker extends MastraWorker {
         if (!this.running) return;
         const pass = ++this.passes;
         this.log('pass-started', true);
-        // Native restart waits for recovered runs to settle. Keep its sweep single-flight
-        // while approval reconciliation can keep processing independent checkpoints.
-        const recovery = (this.nativeRecovery ??= this.mastra!.restartAllActiveWorkflowRuns()
+        // Mastra skips runs already queued for restart. A later sweep can discover newly orphaned runs
+        // while earlier restarts are still settling, without taking over native fencing or concurrency.
+        const sweep = this.mastra!.restartAllActiveWorkflowRuns()
           .catch(() => this.recordFailure('native-recovery-failed', pass))
           .finally(() => {
-            this.nativeRecovery = undefined;
-          }));
-        if (this.reconcileApprovals) await this.reconcileApprovals();
-        else await recovery;
+            this.nativeSweeps.delete(sweep);
+          });
+        this.nativeSweeps.add(sweep);
+        await this.reconcileApprovals?.();
         this.log('pass-completed', true);
       })
       .catch(() => this.recordFailure('approval-reconciliation-failed', this.passes))
@@ -103,16 +103,16 @@ export class RecoveryWorker extends MastraWorker {
    * @param options.drainTimeout Maximum milliseconds to await active work. Defaults to five seconds.
    */
   async stop({ drainTimeout = 5_000 }: WorkerStopOptions = {}): Promise<void> {
-    if (!this.running && !this.inFlight && !this.nativeRecovery) return;
+    if (!this.running && !this.inFlight && this.nativeSweeps.size === 0) return;
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
 
-    if (this.inFlight || this.nativeRecovery) {
+    if (this.inFlight || this.nativeSweeps.size > 0) {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          Promise.all([this.inFlight, this.nativeRecovery]),
+          Promise.all([this.inFlight, ...this.nativeSweeps]),
           new Promise<void>(resolve => {
             deadline = setTimeout(resolve, Math.max(0, drainTimeout));
           }),

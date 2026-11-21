@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { emitApprovalEvent, type ApprovalEvent } from './events.ts';
 import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
 import { renderApprovalEmail } from './email.ts';
@@ -10,13 +11,21 @@ import {
   type ApprovalRequest,
 } from './repository.ts';
 import type { ApprovalEmailAdapter, ApprovalEmailPayload, EmailSendResult } from './resend.ts';
-import type { ApprovalService } from './service.ts';
+import { ApprovalLinksUnavailable, type ApprovalService } from './service.ts';
 
 /** Resend retains a key for 24 hours from first acceptance; start conservatively before any I/O. */
 export const PROVIDER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const UTC_DAY_MS = 86_400_000;
+const DELIVERY_CONCURRENCY = 4;
+// Resend's default team limit is 10 requests per second. Pace starts independently of response latency.
+const SEND_INTERVAL_MS = 100;
 /** Token-free notification lifecycle events. */
 export type NotificationEvent = ApprovalEvent;
+
+function scheduleTimeout(expire: () => void, timeoutMs: number): () => void {
+  const timer = setTimeout(expire, timeoutMs);
+  return () => clearTimeout(timer);
+}
 
 /** Recovers durable suspensions and sends bounded, stable notification attempts. Never resumes workflows. */
 export class NotificationCoordinator {
@@ -29,12 +38,16 @@ export class NotificationCoordinator {
     now?: () => number;
     timeoutMs?: number;
     leaseMs?: number;
+    scheduleTimeout?: typeof scheduleTimeout;
     render?: typeof renderApprovalEmail;
     log?: (event: NotificationEvent) => void;
   };
   private readonly timeoutMs: number;
   private readonly leaseMs: number;
   private active?: Promise<void>;
+  private sendSlot = Promise.resolve();
+  private nextSendAt = 0;
+  private providerRetryAt = 0;
 
   constructor(options: NotificationCoordinator['options']) {
     if (!options.sender.trim() || /[\r\n]/.test(options.sender))
@@ -66,13 +79,21 @@ export class NotificationCoordinator {
   }
 
   private async pass(): Promise<void> {
-    for (const request of await this.options.repository.unresolved()) {
-      try {
-        await this.deliver(request);
-      } catch {
-        this.emit(request.id, 'reconciliation-failed', 'storage-or-checkpoint');
-      }
-    }
+    const requests = await this.options.repository.unresolved();
+    requests.sort((a, b) => a.expiresAt - b.expiresAt || a.createdAt - b.createdAt);
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(DELIVERY_CONCURRENCY, requests.length) }, async () => {
+        while (next < requests.length) {
+          const request = requests[next++];
+          try {
+            await this.deliver(request);
+          } catch {
+            this.emit(request.id, 'reconciliation-failed', 'storage-or-checkpoint');
+          }
+        }
+      }),
+    );
   }
 
   private emit(approvalId: string, event: string, category?: string): void {
@@ -114,9 +135,18 @@ export class NotificationCoordinator {
       await service.close(request.id, 'expired');
       return;
     }
+    let links: Awaited<ReturnType<ApprovalService['links']>>;
+    try {
+      links = await service.links(request.id);
+    } catch (error) {
+      // A failed storage read leaves the row eligible for the next reconciliation pass.
+      if (!(error instanceof ApprovalLinksUnavailable)) throw error;
+      if (this.time() >= request.expiresAt) await service.close(request.id, 'expired');
+      else await this.attention(previous, 'payload-unavailable');
+      return;
+    }
     let payload: ApprovalEmailPayload;
     try {
-      const links = await service.links(request.id);
       const content = await (this.options.render ?? renderApprovalEmail)({
         title: request.proposal.title,
         description: request.proposal.description,
@@ -148,7 +178,29 @@ export class NotificationCoordinator {
       await this.attention(previous, 'payload-or-provider-changed');
       return;
     }
-    // Rendering and native snapshot I/O can consume time. Recheck both before the claim transaction.
+
+    // Serialize only the start of each attempt. A claim never waits for a rate slot or an earlier response.
+    const ready = this.sendSlot;
+    let release!: () => void;
+    this.sendSlot = new Promise(resolve => {
+      release = resolve;
+    });
+    let sending: Promise<void> | undefined;
+    try {
+      await ready;
+      while (this.nextSendAt > performance.now()) await delay(Math.ceil(this.nextSendAt - performance.now()));
+      if (this.time() < this.providerRetryAt) return;
+      const claim = await this.claim(request, previous, fingerprint);
+      if (claim) sending = this.send(request, claim, payload);
+    } finally {
+      release();
+    }
+    await sending;
+  }
+
+  private async claim(request: ApprovalRequest, previous: ApprovalNotification, fingerprint: string) {
+    const { repository, checkpoints, email } = this.options;
+    // Rendering and pacing can consume time. Recheck the native checkpoint and deadline before claiming.
     if ((await checkpoints.read({ ...request, approvalId: request.id })) !== 'suspended') {
       await this.attention(previous, 'checkpoint-unavailable');
       return;
@@ -170,6 +222,7 @@ export class NotificationCoordinator {
         return { closed: true };
       }
       if (
+        at < this.providerRetryAt ||
         row.claimVersion !== previous.claimVersion ||
         !['queued', 'retry_due', 'sending'].includes(row.state) ||
         (row.state === 'sending' && (row.claimExpiresAt ?? 0) > at) ||
@@ -218,24 +271,28 @@ export class NotificationCoordinator {
       this.emit(request.id, 'attention-required', claimed.attention);
       return;
     }
-    const { claim } = claimed;
+    return claimed.claim;
+  }
+
+  private async send(request: ApprovalRequest, claim: ApprovalNotification, payload: ApprovalEmailPayload) {
     // The lease already ends at or before the approval and provider cutoffs.
     const attemptAt = this.time();
     const attemptTimeout = Math.min(this.timeoutMs, claim.claimExpiresAt! - attemptAt - 1);
     if (attemptTimeout <= 0) return;
     const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    this.nextSendAt = performance.now() + SEND_INTERVAL_MS;
+    let cancelTimeout: (() => void) | undefined;
     let outcome: EmailSendResult;
     try {
       const deadline = new Promise<EmailSendResult>(resolve => {
-        timer = setTimeout(() => {
+        cancelTimeout = (this.options.scheduleTimeout ?? scheduleTimeout)(() => {
           abort.abort();
           resolve({ status: 'retry', category: 'transport-ambiguous' });
         }, attemptTimeout);
       });
       const sending = (async (): Promise<EmailSendResult> => {
         try {
-          return await email.send(payload, { idempotencyKey: claim.providerKey!, signal: abort.signal });
+          return await this.options.email.send(payload, { idempotencyKey: claim.providerKey!, signal: abort.signal });
         } catch {
           return { status: 'retry', category: 'transport-ambiguous' };
         }
@@ -243,9 +300,12 @@ export class NotificationCoordinator {
       this.emit(request.id, 'send-started');
       outcome = await Promise.race([sending, deadline]);
     } finally {
-      if (timer) clearTimeout(timer);
+      cancelTimeout?.();
     }
-    await this.finish(request, claim, outcome, attemptAt);
+    const outcomeAt = this.time();
+    if (outcome.status === 'retry' && outcome.category === 'rate-limit' && outcome.retryAfterMs !== undefined)
+      this.providerRetryAt = Math.max(this.providerRetryAt, outcomeAt + outcome.retryAfterMs);
+    await this.finish(request, claim, outcome, attemptAt, outcomeAt);
   }
 
   private async finish(
@@ -253,8 +313,8 @@ export class NotificationCoordinator {
     claim: ApprovalNotification,
     outcome: EmailSendResult,
     attemptAt: number,
+    outcomeAt: number,
   ): Promise<void> {
-    const outcomeAt = this.time();
     const event = await this.options.repository.transaction(async ops => {
       const row = await ops.findOne<ApprovalNotification>(NOTIFICATIONS, { approvalId: request.id });
       const current = await ops.findOne<ApprovalRequest>(REQUESTS, { id: request.id });
@@ -294,6 +354,8 @@ export class NotificationCoordinator {
         // A response crossing midnight may report the quota from before the reset.
         const wait = outcome.retryAfterMs ?? (outcomeAt >= resetAt ? backoff : 0);
         next = Math.max(now, resetAt, outcomeAt + wait);
+      } else if (outcome.category === 'rate-limit' && outcome.retryAfterMs !== undefined) {
+        next = Math.max(next, outcomeAt + outcome.retryAfterMs);
       }
       const retry =
         outcome.status === 'retry' &&

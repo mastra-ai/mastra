@@ -57,7 +57,7 @@ async function deniedPage(response: Response) {
 
 async function deniedSubmission(response: Response) {
   assert.equal(response.status, 403);
-  assert.deepEqual(await response.json(), { message: DENIAL });
+  assert.deepEqual(await response.json(), { message: `${DENIAL} Reopen the original email link and confirm again.` });
 }
 
 test('authenticated confirmation binds the intended reviewer on get and post', async t => {

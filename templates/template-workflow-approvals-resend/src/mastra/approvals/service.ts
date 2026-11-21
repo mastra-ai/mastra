@@ -10,6 +10,7 @@ import {
   parseProposal,
   reviewerIdSchema,
   type ApprovalCorrelation,
+  type ApprovalProposal,
 } from './policy.ts';
 import {
   ApprovalRepository,
@@ -53,6 +54,13 @@ export type LinkResult =
   | { status: 'invalid' | 'forbidden' | 'expired' | 'revoked' }
   | { status: 'pending'; request: ApprovalRequest; reviewerBinding?: string }
   | { status: 'resolved' | 'recorded'; decision: Resolution };
+
+/** The stored approval or its signing configuration cannot provide usable links. */
+export class ApprovalLinksUnavailable extends Error {
+  constructor() {
+    super('Approval links unavailable');
+  }
+}
 
 /** Stages immutable proposals, verifies links and atomically records one decision with resume work. */
 export class ApprovalService {
@@ -113,8 +121,12 @@ export class ApprovalService {
    * @param input Proposal to validate and freeze. Changed content at the same checkpoint is rejected.
    */
   async stage(correlation: ApprovalCorrelation, input: unknown): Promise<ApprovalRequest> {
+    return this.stageValidated(correlation, parseProposal(input));
+  }
+
+  /** Stages the proposal already validated by the approval step's input schema. */
+  async stageValidated(correlation: ApprovalCorrelation, proposal: ApprovalProposal): Promise<ApprovalRequest> {
     const binding = correlationSchema.parse(correlation);
-    const proposal = parseProposal(input);
     if (proposal.policy.requireReviewerIdentity && typeof this.resolveReviewerIdentity !== 'function')
       throw new Error('Identity-required approvals need a reviewer identity resolver');
     if (proposal.policy.mode === 'one-click-demo' && !this.isSimulated(binding))
@@ -242,9 +254,13 @@ export class ApprovalService {
   async links(id: string): Promise<Record<ApprovalAction, string>> {
     const request = await this.repository.get(id);
     if (!request || !this.intact(request) || request.state !== 'pending' || this.time() >= request.expiresAt)
-      throw new Error('Approval links unavailable');
+      throw new ApprovalLinksUnavailable();
     const url = (action: ApprovalAction) => this.tokens.url(this.claims(request, action));
-    return { approve: url('approve'), decline: url('decline') };
+    try {
+      return { approve: url('approve'), decline: url('decline') };
+    } catch {
+      throw new ApprovalLinksUnavailable();
+    }
   }
 
   private claims(request: ApprovalRequest, action: ApprovalAction): ActionClaims {
@@ -354,8 +370,8 @@ export class ApprovalService {
       if (result.status !== 'pending') return result;
       const decision: Resolution = claims.action === 'approve' ? 'approved' : 'declined';
       // Integrity validation can be expensive. Sample the deadline again at the write boundary.
-      const now = this.time();
-      if (now >= claims.expiresAt) return { status: 'expired' };
+      const decidedAt = Math.max(this.time(), result.request.createdAt);
+      if (decidedAt >= claims.expiresAt) return { status: 'expired' };
       const updated = await ops.updateMany(
         REQUESTS,
         {
@@ -364,7 +380,7 @@ export class ApprovalService {
           expiresAt: claims.expiresAt,
           proposalDigest: result.request.proposalDigest,
         },
-        { state: decision, decidedAt: now, decisionSource: 'email', verifiedReviewerId: reviewer },
+        { state: decision, decidedAt, decisionSource: 'email', verifiedReviewerId: reviewer },
       );
       if (updated !== 1) throw new Error('Approval decision conflict');
       await ops.insertOne(DISPATCHES, {
@@ -374,7 +390,7 @@ export class ApprovalService {
         stepId: claims.stepId,
         action: 'resume',
         state: 'queued',
-        createdAt: now,
+        createdAt: decidedAt,
         attempts: 0,
         claimVersion: 0,
         claimExpiresAt: null,
@@ -511,8 +527,17 @@ export class ApprovalService {
     input: unknown,
     evidence: unknown,
   ): Promise<ApprovalRequest & { state: Resolution }> {
+    return this.authorizeValidatedResume(binding, reference, parseProposal(input), evidence);
+  }
+
+  /** Checks the restored proposal already validated by the approval step's input schema. */
+  async authorizeValidatedResume(
+    binding: ApprovalCorrelation,
+    reference: string,
+    proposal: ApprovalProposal,
+    evidence: unknown,
+  ): Promise<ApprovalRequest & { state: Resolution }> {
     const request = await this.recorded(binding, reference);
-    const proposal = parseProposal(input);
     const restored = approvalEvidenceSchema.safeParse(evidence);
     if (
       canonicalJson(request.proposal) !== canonicalJson(proposal) ||

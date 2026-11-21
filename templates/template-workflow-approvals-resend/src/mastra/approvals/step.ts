@@ -6,7 +6,7 @@ import type { ApprovalService } from './service.ts';
 export { approvalEvidenceSchema } from './policy.ts';
 export const approvalOutputSchema = approvalEvidenceSchema.extend({ decision: z.enum(['approved', 'declined']) });
 
-/** Native reusable approval boundary. The host supplies a validated proposal and stable top-level IDs. */
+/** Native reusable approval boundary for workflows with schema validation and stable top-level IDs. */
 export function createApprovalStep(options: { id: string; workflowId: string; service: () => ApprovalService }) {
   return createStep({
     id: options.id,
@@ -18,10 +18,10 @@ export function createApprovalStep(options: { id: string; workflowId: string; se
       const service = options.service();
       const binding = { workflowId: options.workflowId, runId, stepId: options.id };
       if (resumeData === undefined) {
-        const request = await service.stage(binding, inputData);
+        const request = await service.stageValidated(binding, inputData);
         return suspend({ approvalId: request.id, operationDigest: request.operationDigest });
       }
-      const request = await service.authorizeResume(binding, resumeData, inputData, suspendData);
+      const request = await service.authorizeValidatedResume(binding, resumeData, inputData, suspendData);
       return {
         approvalId: request.id,
         operationDigest: request.operationDigest,

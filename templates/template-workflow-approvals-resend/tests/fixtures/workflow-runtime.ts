@@ -14,8 +14,8 @@ const operationSchema = z.object({ operation: z.string() });
 const evidenceSchema = z.object({ approvalId: z.string(), operationDigest: z.string() });
 const resultSchema = evidenceSchema.extend({ completed: z.boolean() });
 
-export async function checkpointAt(root: string): Promise<ApprovalCheckpoint> {
-  return JSON.parse(await readFile(join(root, 'checkpoint.json'), 'utf8'));
+export async function checkpointAt(root: string, checkpointName = 'checkpoint'): Promise<ApprovalCheckpoint> {
+  return JSON.parse(await readFile(join(root, `${checkpointName}.json`), 'utf8'));
 }
 
 export async function record(root: string, event: string, runId: string): Promise<void> {
@@ -35,11 +35,20 @@ export async function eventsAt(root: string): Promise<Array<{ event: string; run
   }
 }
 
-export async function approve(root: string): Promise<void> {
-  await writeFile(join(root, 'decision.json'), JSON.stringify({ ...(await checkpointAt(root)), decision: 'approved' }));
+export async function approve(root: string, checkpointName?: string): Promise<void> {
+  const checkpoint = await checkpointAt(root, checkpointName);
+  await writeFile(
+    join(root, `decision-${checkpoint.runId}.json`),
+    JSON.stringify({ ...checkpoint, decision: 'approved' }),
+  );
 }
 
-export function fixtureRuntime(root: string, barrier?: () => Promise<void>, reconcileApprovals?: () => Promise<void>) {
+export function fixtureRuntime(
+  root: string,
+  barrier?: (runId: string) => Promise<void>,
+  reconcileApprovals?: () => Promise<void>,
+  checkpointName = 'checkpoint',
+) {
   const approvalStep = createStep({
     id: APPROVAL_STEP_ID,
     inputSchema: operationSchema,
@@ -56,11 +65,11 @@ export function fixtureRuntime(root: string, barrier?: () => Promise<void>, reco
           approvalId: randomUUID(),
           operationDigest,
         };
-        await writeFile(join(root, 'checkpoint.json'), JSON.stringify(checkpoint));
+        await writeFile(join(root, `${checkpointName}.json`), JSON.stringify(checkpoint));
         return suspend({ approvalId: checkpoint.approvalId, operationDigest });
       }
 
-      const decision = JSON.parse(await readFile(join(root, 'decision.json'), 'utf8'));
+      const decision = JSON.parse(await readFile(join(root, `decision-${runId}.json`), 'utf8'));
       if (
         !suspendData ||
         resumeData !== suspendData.approvalId ||
@@ -75,7 +84,7 @@ export function fixtureRuntime(root: string, barrier?: () => Promise<void>, reco
         throw new Error('Approval correlation rejected');
       }
       await record(root, 'approval-entered', runId);
-      if (barrier) await barrier();
+      if (barrier) await barrier(runId);
       return { approvalId: resumeData, operationDigest };
     },
   });

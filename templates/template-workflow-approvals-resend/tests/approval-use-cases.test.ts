@@ -209,6 +209,7 @@ test('deployment and publishing scenarios share the approval contract with oppos
 });
 
 test('invalid generated content cannot create an approval or override trusted policy', async t => {
+  const request = 'Synthetic proposal for review';
   let output: unknown;
   const proposals = await proposalProvider(t, () => output);
   const fixture = await httpFixture(t, { proposalProvider: proposals.adapter, useCaseConfiguration: configuration });
@@ -226,7 +227,9 @@ test('invalid generated content cannot create an approval or override trusted po
   ]) {
     output = candidate;
     for (const profile of ['deployment', 'publishing'] as const) {
-      const result = await fixture.start(profile, { request: 'Synthetic invalid output' });
+      const before = proposals.requests.length;
+      const result = await fixture.start(profile, { request });
+      assert.deepEqual(proposals.requests.slice(before), [{ profile, request }]);
       assert.equal(result.status, 'failed');
       const workflowId = profile === 'deployment' ? DEPLOYMENT_WORKFLOW_ID : PUBLISHING_WORKFLOW_ID;
       assert.equal((await fixture.snapshot(result.runId, workflowId))!.status, 'failed');
@@ -236,8 +239,12 @@ test('invalid generated content cannot create an approval or override trusted po
     assert.equal(await fixture.storage.ops.count!(table, {}), 0);
   await fixture.approvals.coordinator.reconcile();
   assert.equal(fixture.provider.requests.length, 0);
-  output = proposalContent({ profile: 'deployment', request: 'Valid neighboring proposal' });
-  const valid = await fixture.useCase('deployment', 'Valid neighboring proposal');
-  assert.equal(valid.request.proposal.reviewerEmail, configuration().reviewerEmail);
-  assert.deepEqual(valid.request.proposal.policy, configuration().policy);
+  for (const profile of ['deployment', 'publishing'] as const) {
+    output = proposalContent({ profile, request });
+    const before = proposals.requests.length;
+    const valid = await fixture.useCase(profile, request);
+    assert.deepEqual(proposals.requests.slice(before), [{ profile, request }]);
+    assert.equal(valid.request.proposal.reviewerEmail, configuration().reviewerEmail);
+    assert.deepEqual(valid.request.proposal.policy, configuration().policy);
+  }
 });

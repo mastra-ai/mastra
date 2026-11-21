@@ -194,6 +194,33 @@ test('native resume rejects restored approval evidence with extra fields', async
   assert.equal(await fixture.approvals.repository.outcome(entry.request.id), null);
 });
 
+test('native resume validates the restored proposal against the step input schema', async t => {
+  const fixture = await httpFixture(t);
+  const entry = await fixture.pending('invalid-restored-proposal');
+  await fixture.browser(entry.links.approve);
+  assert.equal((await fixture.approvals.repository.get(entry.request.id))?.state, 'approved');
+
+  const store = await fixture.runtime.mastra.getStorage()!.getStore('workflows');
+  const snapshot = await fixture.snapshot(entry.request.runId);
+  assert.ok(snapshot);
+  const suspended = snapshot.context[STEP];
+  assert.ok(suspended.status === 'suspended');
+  suspended.payload = { ...entry.request.proposal, title: '' };
+  await store!.persistWorkflowSnapshot({
+    workflowName: entry.request.workflowId,
+    runId: entry.request.runId,
+    snapshot,
+  });
+
+  const run = await fixture.runtime.workflow.createRun({ runId: entry.request.runId });
+  const result = await run.resume({ step: STEP, resumeData: entry.request.id });
+  assert.equal(result.status, 'failed');
+  const step = result.steps[STEP];
+  assert.ok(step.status === 'failed');
+  assert.match(step.error.message, /Step input validation failed/);
+  assert.equal(await fixture.approvals.repository.outcome(entry.request.id), null);
+});
+
 test('submission rollback and recorded resume failure have different results', async t => {
   const fixture = await httpFixture(t);
   const pending = await fixture.pending('rollback-then-recover');
@@ -351,12 +378,16 @@ test('cross origin and invalid form proof cannot record a decision', async t => 
   });
   assert.equal(malformed.status, 403);
   fixture.setTime(fixture.time() + 300_000);
-  assert.equal((await fixture.submit(target.links.approve, payload)).status, 403);
+  const stale = await fixture.submit(target.links.approve, payload);
+  assert.equal(stale.status, 403);
+  assert.deepEqual(await stale.json(), {
+    message: 'This approval submission could not be verified. Reopen the original email link and confirm again.',
+  });
   assert.deepEqual(await fixture.durable(target.request), before);
   assert.deepEqual(await fixture.durable(other.request), otherBefore);
   assert.equal(await fixture.storage.ops.count!(DISPATCHES, {}), 0);
   fixture.assertSafeLogs(payload.token, payload.proof, otherPayload.token);
-  // Refreshing a stale form preserves a legitimate reviewer path.
+  // Reopening the original link mints a fresh proof.
   await fixture.browser(target.links.approve);
   assert.equal((await fixture.approvals.repository.get(target.request.id))!.state, 'approved');
   assert.equal(await fixture.storage.ops.count!(REQUESTS, { state: 'approved' }), 1);

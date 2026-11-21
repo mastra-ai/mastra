@@ -349,6 +349,27 @@ test('competing decisions yield one durable winner and one queued resume', async
   }
 });
 
+test('a worker with an earlier clock records a resumable decision', async t => {
+  const fixture = await setup(t);
+  const { request, approve } = await fixture.pending();
+  const binding = { workflowId: request.workflowId, runId: request.runId, stepId: request.stepId };
+  fixture.setTime(request.expiresAt);
+  assert.equal((await fixture.runtime.service.decide(approve)).status, 'expired');
+  fixture.setTime(Number.NaN);
+  await assert.rejects(fixture.runtime.service.decide(approve), /Invalid approval clock/);
+  assert.equal((await fixture.runtime.repository.get(request.id))?.state, 'pending');
+  assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'queued');
+  assert.equal(await fixture.runtime.repository.dispatch(request.id), null);
+
+  fixture.setTime(request.createdAt - 1_000);
+  const decidingWorker = fixture.open();
+  assert.equal((await decidingWorker.service.decide(approve)).status, 'recorded');
+  const recorded = await fixture.runtime.service.recorded(binding, request.id);
+  assert.equal(recorded.decidedAt, request.createdAt);
+  assert.equal((await fixture.runtime.repository.dispatch(request.id))?.createdAt, request.createdAt);
+  assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'closed');
+});
+
 test('failed decision transaction leaves the approval pending', async t => {
   const { runtime, pending, open } = await setup(t);
   const { request, approve } = await pending();

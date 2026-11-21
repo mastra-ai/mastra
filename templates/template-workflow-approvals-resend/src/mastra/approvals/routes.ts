@@ -9,6 +9,7 @@ const path = '/approvals/:requestId/:action';
 const submissionSchema = z.strictObject({ token: z.string().max(16384), proof: z.string().max(1024) });
 const INVALID = 'This approval link is invalid.';
 const FORBIDDEN = 'This approval submission could not be verified.';
+const REOPEN = `${FORBIDDEN} Reopen the original email link and confirm again.`;
 const FAILED = 'Your decision could not be recorded. Reopen the link to check its status.';
 const RECOVERY = 'Your decision was recorded, but workflow resumption is pending recovery.';
 type Result = { status: 200 | 202 | 400 | 403 | 409 | 410 | 503; message: string };
@@ -179,17 +180,18 @@ export function createApprovalRoutes(services: () => RouteServices) {
           request.headers.get('content-type')?.toLowerCase() !== 'application/json' ||
           (request.headers.has('sec-fetch-site') && request.headers.get('sec-fetch-site') !== 'same-origin')
         )
-          return json({ status: 403, message: FORBIDDEN });
+          return json({ status: 403, message: REOPEN });
         let submission: z.infer<typeof submissionSchema>;
         try {
           submission = submissionSchema.parse(await body(request));
         } catch {
-          return json({ status: 403, message: FORBIDDEN });
+          return json({ status: 403, message: REOPEN });
         }
         const link = input(c.req.param('requestId'), c.req.param('action'), submission.token);
         if (!link) return json({ status: 400, message: INVALID });
         try {
           const result = await current.service.decide(link, { request, proof: submission.proof });
+          if (result.status === 'forbidden') return json({ status: 403, message: REOPEN });
           return json(await resultFor(result, current, link.requestId));
         } catch {
           return json({ status: 503, message: FAILED });

@@ -45,8 +45,8 @@ async function temporaryRoot(t: TestContext): Promise<string> {
   return root;
 }
 
-function childFixture(t: TestContext, root: string, mode: string) {
-  const child = spawn(process.execPath, ['--experimental-strip-types', childPath, mode, root], {
+function childFixture(t: TestContext, root: string, mode: string, checkpointName = 'checkpoint') {
+  const child = spawn(process.execPath, ['--experimental-strip-types', childPath, mode, root, checkpointName], {
     cwd: templateRoot,
     env: {
       ...localEnvironment(),
@@ -84,8 +84,8 @@ function childFixture(t: TestContext, root: string, mode: string) {
   return { child, exited, message };
 }
 
-async function completeFixture(t: TestContext, root: string, mode: string) {
-  const fixture = childFixture(t, root, mode);
+async function completeFixture(t: TestContext, root: string, mode: string, checkpointName?: string) {
+  const fixture = childFixture(t, root, mode, checkpointName);
   const done = await fixture.message('done');
   assert.deepEqual(await fixture.exited, { code: 0, signal: null });
   return done;
@@ -299,6 +299,24 @@ test('interrupted accepted resume is recovered from durable Mastra progress', { 
   assert.equal((await approvals.repository.get(unrelated.id))?.state, 'pending');
   assert.equal((await eventsAt(root)).filter(value => value.event === 'approval-entered').length, 2);
   assert.equal((await eventsAt(root)).filter(value => value.event === 'protected-effect').length, 0);
+
+  // Orphan a second run after the first sweep has already started its restart.
+  await completeFixture(t, root, 'suspend', 'later-checkpoint');
+  await approve(root, 'later-checkpoint');
+  const later = await checkpointAt(root, 'later-checkpoint');
+  const laterProcess = childFixture(t, root, 'interrupt', 'later-checkpoint');
+  await laterProcess.message('barrier');
+  laterProcess.child.kill('SIGKILL');
+  assert.deepEqual(await laterProcess.exited, { code: null, signal: 'SIGKILL' });
+  const observer = fixtureRuntime(root);
+  cleanup(t, () => observer.mastra.shutdown());
+  await until(
+    () => snapshotAt(observer, later.runId),
+    snapshot => snapshot?.status === 'success',
+    5_000,
+  );
+  assert.equal((await snapshotAt(observer, checkpoint.runId))?.status, 'running');
+
   recovered.child.send('release');
   const done = await recovered.message('done');
   assert.deepEqual(await recovered.exited, { code: 0, signal: null });
@@ -310,9 +328,12 @@ test('interrupted accepted resume is recovered from durable Mastra progress', { 
   assert.equal(done.worker.starts, 1);
   assert.equal(done.worker.failures, 0);
   assert.equal(done.worker.running, false);
-  const events = await eventsAt(root);
+  const events = (await eventsAt(root)).filter(value => value.runId === checkpoint.runId);
   assert.equal(events.filter(value => value.event === 'resume-dispatch').length, 1);
   assert.equal(events.filter(value => value.event === 'approval-entered').length, 2);
   assert.equal(events.filter(value => value.event === 'protected-effect').length, 1);
-  assert.ok(events.every(value => value.runId === checkpoint.runId));
+  assert.deepEqual(
+    (await eventsAt(root)).filter(value => value.event === 'protected-effect').map(value => value.runId),
+    [later.runId, checkpoint.runId],
+  );
 });

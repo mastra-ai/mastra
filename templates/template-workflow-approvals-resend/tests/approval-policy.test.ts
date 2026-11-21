@@ -84,6 +84,24 @@ test('proposal digests preserve JSON meaning across object order and reject loss
     assert.throws(() => parseProposal({ ...proposal, proposedContent }));
 });
 
+test('proposal validation bounds depth and expanded JSON while preserving small shared values', () => {
+  let deep: unknown = true;
+  for (let i = 0; i < 70; i++) deep = [deep];
+  let wide: unknown = 'x';
+  for (let i = 0; i < 17; i++) wide = [wide, wide];
+  for (const operation of [deep, wide, Array(40).fill('"'.repeat(16_000))])
+    assert.throws(() => parseProposal({ ...proposal, operation }), /Invalid JSON proposal/);
+  const shared = { value: 'shared' };
+  const small = { ...proposal, operation: [shared, shared] };
+  assert.equal(canonicalJson(parseProposal(small)), canonicalJson(small));
+
+  const defaulted = { ...proposal, policy: {}, operation: '' };
+  const remaining = 1_048_576 - canonicalJson(defaulted).length;
+  assert.throws(() => parseProposal({ ...defaulted, operation: 'x'.repeat(remaining) }), /Invalid JSON proposal/);
+  const fits = parseProposal({ ...defaulted, operation: 'x'.repeat(remaining - 128) });
+  assert.deepEqual(parseProposal(fits), fits);
+});
+
 test('the approval step input schema rejects a lossy proposal before execution', async () => {
   const step = createApprovalStep({
     id: 'review',
@@ -133,6 +151,7 @@ test('versioned action signatures enforce canonical encoding and strict bounded 
     return payload + '.' + signature;
   };
   const valid = tokens.sign(claims);
+  assert.equal(rawToken(canonicalJson(claims)), valid);
   const [payload, signature] = valid.split('.');
   for (const invalid of [
     '',

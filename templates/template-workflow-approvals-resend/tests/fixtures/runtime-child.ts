@@ -1,7 +1,7 @@
 import { checkpointAt, fixtureRuntime, record, snapshotAt, until } from './workflow-runtime.ts';
 import { serviceRuntime } from './approval-service.ts';
 
-const [mode, root] = process.argv.slice(2);
+const [mode, root, checkpointName] = process.argv.slice(2);
 if (!root) throw new Error('Fixture directory is required');
 const approvals = mode === 'recover' ? serviceRuntime(root, Date.now) : undefined;
 
@@ -15,7 +15,8 @@ function report(value: unknown): Promise<void> {
 const runtime = fixtureRuntime(
   root,
   mode === 'interrupt' || mode === 'recover'
-    ? async () => {
+    ? async runId => {
+        if (mode === 'recover' && runId !== (await checkpointAt(root, checkpointName)).runId) return;
         const release = new Promise<void>(resolve => {
           const onMessage = (message: unknown) => {
             if (message === 'release') {
@@ -33,6 +34,7 @@ const runtime = fixtureRuntime(
     (async () => {
       for (const request of await approvals.repository.unresolved()) await approvals.service.activate(request.id);
     }),
+  checkpointName,
 );
 
 async function main() {
@@ -41,7 +43,7 @@ async function main() {
     const result = await run.start({ inputData: { operation: 'approve a simulated refund' } });
     if (result.status !== 'suspended') throw new Error('Fixture did not suspend');
   } else {
-    const checkpoint = await checkpointAt(root);
+    const checkpoint = await checkpointAt(root, checkpointName);
     if (mode === 'recover') {
       await runtime.start();
       await report({ event: 'worker-started', state: runtime.recoveryWorker.state });
@@ -58,7 +60,7 @@ async function main() {
     }
   }
 
-  const checkpoint = await checkpointAt(root);
+  const checkpoint = await checkpointAt(root, checkpointName);
   const state = await runtime.checkpoints.read(checkpoint);
   const replay = state === 'consumed' ? await runtime.checkpoints.resume(checkpoint, checkpoint.approvalId) : state;
   const snapshot = await snapshotAt(runtime, checkpoint.runId);

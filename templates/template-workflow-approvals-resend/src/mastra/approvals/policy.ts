@@ -35,6 +35,7 @@ export const policySchema = z
   );
 
 const operationSchema = z.json();
+const proposalJsonLimits = { depth: 64, nodes: 100_000, size: 1_048_576 };
 const proposalFields = z
   .strictObject({
     reviewerEmail: z.email(),
@@ -57,7 +58,11 @@ const proposalFields = z
 /** Validates the raw proposal before Zod can discard values and then applies the policy defaults. */
 export const proposalSchema = z.preprocess((value: z.input<typeof proposalFields>, ctx) => {
   try {
-    canonicalJson(value);
+    canonicalJson(value, proposalJsonLimits);
+    // A proposal must still fit when it is staged, read from storage or restored with defaults applied.
+    const policy = policySchema.safeParse(value?.policy);
+    if (policy.success && Object.keys(policy.data).length > Object.keys(value.policy).length)
+      canonicalJson({ ...value, policy: policy.data }, proposalJsonLimits);
   } catch {
     ctx.addIssue({ code: 'custom', message: 'Invalid JSON proposal' });
     return z.NEVER;
@@ -104,32 +109,55 @@ export type ApprovalCorrelation = z.output<typeof correlationSchema>;
  * Version 1 sorts object keys by UTF-16 code units, preserves array order and uses JSON string and number
  * encoding (-0 becomes 0). Unicode is preserved without normalization.
  * @param value JSON primitives, dense arrays or plain objects. Cycles, accessors and lossy values throw.
+ * @param limits Optional bounds on depth, expanded nodes and encoded UTF-16 code units.
  * @returns The canonical JSON text used by persisted proposal comparisons and signed claims.
  */
-export function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown, limits?: typeof proposalJsonLimits): string {
   const ancestors = new Set<object>();
-  function encode(item: unknown): string {
-    if (item === null || typeof item === 'boolean' || typeof item === 'string') return JSON.stringify(item);
-    if (typeof item === 'number' && Number.isFinite(item)) return JSON.stringify(item);
+  let remainingNodes = limits?.nodes ?? Infinity;
+  let remainingSize = limits?.size ?? Infinity;
+  function spendSize(size: number): void {
+    remainingSize -= size;
+    if (remainingSize < 0) throw new Error('Invalid JSON proposal');
+  }
+  function encodeString(value: string): string {
+    if (value.length + 2 > remainingSize) throw new Error('Invalid JSON proposal');
+    const encoded = JSON.stringify(value);
+    spendSize(encoded.length);
+    return encoded;
+  }
+  function encode(item: unknown, depth: number): string {
+    if (--remainingNodes < 0 || depth > (limits?.depth ?? Infinity)) throw new Error('Invalid JSON proposal');
+    if (typeof item === 'string') return encodeString(item);
+    if (item === null || typeof item === 'boolean' || (typeof item === 'number' && Number.isFinite(item))) {
+      const encoded = JSON.stringify(item);
+      spendSize(encoded.length);
+      return encoded;
+    }
     if (typeof item !== 'object' || item === null || ancestors.has(item)) throw new Error('Invalid JSON proposal');
+    const array = Array.isArray(item);
     const proto = Object.getPrototypeOf(item);
-    if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) throw new Error('Invalid JSON proposal');
+    if (!array && proto !== Object.prototype && proto !== null) throw new Error('Invalid JSON proposal');
+    if (array && item.length > remainingNodes) throw new Error('Invalid JSON proposal');
     ancestors.add(item);
     try {
       const keys = Reflect.ownKeys(item);
-      if (keys.some(key => typeof key !== 'string')) throw new Error('Invalid JSON proposal');
+      const entries = keys.length - (array ? 1 : 0);
+      if (entries > remainingNodes || keys.some(key => typeof key !== 'string'))
+        throw new Error('Invalid JSON proposal');
+      spendSize(2 + Math.max(0, entries - 1) + (array ? 0 : entries));
       for (const key of keys) {
         const descriptor = Object.getOwnPropertyDescriptor(item, key)!;
-        if (!('value' in descriptor) || (!descriptor.enumerable && !(Array.isArray(item) && key === 'length')))
+        if (!('value' in descriptor) || (!descriptor.enumerable && !(array && key === 'length')))
           throw new Error('Invalid JSON proposal');
       }
-      if (Array.isArray(item)) {
-        if (keys.length !== item.length + 1) throw new Error('Invalid JSON proposal');
+      if (array) {
+        if (entries !== item.length) throw new Error('Invalid JSON proposal');
         const elements: string[] = [];
         for (let index = 0; index < item.length; index++) {
           const descriptor = Object.getOwnPropertyDescriptor(item, index);
           if (!descriptor?.enumerable || !('value' in descriptor)) throw new Error('Invalid JSON proposal');
-          elements.push(encode(descriptor.value));
+          elements.push(encode(descriptor.value, depth + 1));
         }
         return '[' + elements.join(',') + ']';
       }
@@ -137,7 +165,7 @@ export function canonicalJson(value: unknown): string {
         '{' +
         (keys as string[])
           .sort()
-          .map(key => JSON.stringify(key) + ':' + encode((item as Record<string, unknown>)[key]))
+          .map(key => encodeString(key) + ':' + encode(Object.getOwnPropertyDescriptor(item, key)!.value, depth + 1))
           .join(',') +
         '}'
       );
@@ -145,7 +173,7 @@ export function canonicalJson(value: unknown): string {
       ancestors.delete(item);
     }
   }
-  return encode(value);
+  return encode(value, 0);
 }
 
 /**
