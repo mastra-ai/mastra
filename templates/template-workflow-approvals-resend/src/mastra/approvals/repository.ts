@@ -9,6 +9,7 @@ export const NOTIFICATIONS = 'approval_notifications';
 export const DISPATCHES = 'approval_dispatches';
 /** One logical simulated result per immutable approval. */
 export const OUTCOMES = 'approval_outcomes';
+const RECONCILIATION_PAGE_SIZE = 32;
 /** Terminal reviewer decision. Distinct from native workflow completion. */
 export type Resolution = 'approved' | 'declined';
 /** Approval lifecycle. Expiry and revocation cannot authorize public decisions. */
@@ -62,6 +63,13 @@ export interface ApprovalRequest extends ApprovalCorrelation, Record<string, unk
   /** HTTPS public origin frozen for reproducible action links. */
   origin: string;
 }
+export type ApprovalRequestMetadata = Pick<ApprovalRequest, 'id' | 'state' | 'expiresAt' | 'createdAt'>;
+
+// PostgreSQL and LibSQL can return BIGINT columns as strings or bigints depending on driver settings.
+type MetadataRow = Pick<ApprovalRequestMetadata, 'id' | 'state'> & {
+  expiresAt: number | string | bigint;
+  createdAt: number | string | bigint;
+};
 /** Native dispatch persisted in the same transaction as its winning decision or intervention. */
 export interface ResumeDispatch extends Record<string, unknown> {
   /** Approval request ID and unique dispatch key. */
@@ -123,6 +131,7 @@ const schemas: CollectionSchema[] = [
       origin: { type: 'text' },
     },
     uniqueIndexes: [{ name: 'approval_correlation', columns: ['workflowId', 'runId', 'stepId'] }],
+    indexes: [{ name: 'approval_reconciliation_deadline', columns: ['expiresAt', 'createdAt', 'id', 'state'] }],
   },
   {
     name: NOTIFICATIONS,
@@ -228,9 +237,45 @@ export class ApprovalRepository {
     return this.storage.ops.findMany(DISPATCHES, { state: { in: ['queued', 'retry_due', 'dispatching'] } });
   }
 
-  /** Lists unresolved requests for traffic-independent suspension and expiry reconciliation. */
-  async unresolved(): Promise<ApprovalRequest[]> {
+  /** Pages unresolved request metadata in deadline order without transferring proposal content. */
+  async *unresolved(): AsyncGenerator<ApprovalRequestMetadata> {
     await this.initialize();
-    return this.storage.ops.findMany<ApprovalRequest>(REQUESTS, { state: { in: ['awaiting_suspension', 'pending'] } });
+    // FactoryStorage list operations read every column. Use the shared database connection for this projection.
+    const database = this.storage.authDatabase?.();
+    if (database?.dialect !== 'postgres' && database?.dialect !== 'libsql')
+      throw new Error('Approval reconciliation requires LibSQL or PostgreSQL storage');
+    const parameter = database.dialect === 'postgres' ? '$' : '?';
+    let after: ApprovalRequestMetadata | undefined;
+    while (true) {
+      const args = after ? [after.expiresAt, after.createdAt, after.id] : [];
+      const cursor = after
+        ? `AND ("expiresAt", "createdAt", "id") > (${parameter}1, ${parameter}2, ${parameter}3)`
+        : '';
+      const sql = `SELECT "id", "state", "expiresAt", "createdAt" FROM "${REQUESTS}"
+        WHERE "state" IN ('awaiting_suspension', 'pending') ${cursor}
+        ORDER BY "expiresAt", "createdAt", "id" LIMIT ${RECONCILIATION_PAGE_SIZE}`;
+      const { rows } =
+        database.dialect === 'postgres'
+          ? await (
+              database.pool as {
+                query(sql: string, args: (number | string)[]): Promise<{ rows: MetadataRow[] }>;
+              }
+            ).query(sql, args)
+          : await (
+              database.client as {
+                execute(input: { sql: string; args: (number | string)[] }): Promise<{ rows: MetadataRow[] }>;
+              }
+            ).execute({ sql, args });
+      const page = rows.map(({ id, state, expiresAt, createdAt }) => ({
+        id,
+        state,
+        expiresAt: Number(expiresAt),
+        createdAt: Number(createdAt),
+      }));
+      if (!page.length) return;
+      after = page.at(-1);
+      yield* page;
+      if (page.length < RECONCILIATION_PAGE_SIZE) return;
+    }
   }
 }

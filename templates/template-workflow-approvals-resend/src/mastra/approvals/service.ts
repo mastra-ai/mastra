@@ -125,13 +125,15 @@ export class ApprovalService {
   }
 
   /** Stages the proposal already validated by the approval step's input schema. */
-  async stageValidated(correlation: ApprovalCorrelation, proposal: ApprovalProposal): Promise<ApprovalRequest> {
+  async stageValidated(correlation: ApprovalCorrelation, input: ApprovalProposal): Promise<ApprovalRequest> {
     const binding = correlationSchema.parse(correlation);
+    const proposal = structuredClone(input);
     if (proposal.policy.requireReviewerIdentity && typeof this.resolveReviewerIdentity !== 'function')
       throw new Error('Identity-required approvals need a reviewer identity resolver');
     if (proposal.policy.mode === 'one-click-demo' && !this.isSimulated(binding))
       throw new Error('One-click mode requires a trusted simulated profile');
     const proposalDigest = digest(proposal);
+    const operationDigest = digest(proposal.operation);
     const createdAt = this.time();
     const expiresAt = createdAt + proposal.policy.expiresInMs;
     if (!Number.isSafeInteger(expiresAt)) throw new Error('Invalid approval deadline');
@@ -154,7 +156,7 @@ export class ApprovalService {
         id: randomUUID(),
         proposal,
         proposalDigest,
-        operationDigest: digest(proposal.operation),
+        operationDigest,
         createdAt,
         expiresAt,
         state: 'awaiting_suspension',
@@ -438,6 +440,7 @@ export class ApprovalService {
       )
         return { status: 'rejected', category: 'ineligible' };
       const at = this.time();
+      if (at < current.expiresAt) return { status: 'rejected', category: 'ineligible' };
       const changed = await ops.updateMany(
         REQUESTS,
         { id, state: current.state, proposalDigest: current.proposalDigest },
@@ -571,6 +574,22 @@ export class ApprovalService {
       if (!existing) await ops.insertOne(OUTCOMES, outcome);
       return existing ?? outcome;
     });
+  }
+
+  /** Expires an unresolved request using its observed deadline, without reading its proposal. */
+  async expire(id: string, expiresAt: number): Promise<void> {
+    const changed = await this.repository.transaction(async ops => {
+      if (this.time() < expiresAt) return false;
+      const updated = await ops.updateMany(
+        REQUESTS,
+        { id, expiresAt, state: { in: ['awaiting_suspension', 'pending'] } },
+        { state: 'expired' },
+      );
+      if (!updated) return false;
+      await ops.updateMany(NOTIFICATIONS, { approvalId: id }, { state: 'closed' });
+      return true;
+    });
+    if (changed) this.emit(id, 'request-closed', { category: 'expired' });
   }
 
   /**

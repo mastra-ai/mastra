@@ -3,13 +3,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { FactoryStorageOps } from '@mastra/core/storage';
 import { renderApprovalEmail } from '../src/mastra/approvals/email.ts';
 import {
   NotificationCoordinator,
   PROVIDER_WINDOW_MS,
   type NotificationEvent,
 } from '../src/mastra/approvals/notifications.ts';
-import { NOTIFICATIONS } from '../src/mastra/approvals/repository.ts';
+import { NOTIFICATIONS, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { ResendApprovalAdapter } from '../src/mastra/approvals/resend.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { linkInput, proposal, serviceRuntime } from './fixtures/approval-service.ts';
@@ -458,6 +459,135 @@ test('a rate limit retry waits for Retry-After and still has to fit before expir
   }
 });
 
+test('a rate limit received during another claim commit defers that send without consuming an attempt', async t => {
+  const fixture = await setup(t);
+  const { repository, service } = fixture.runtime;
+  const first = await fixture.pending(fixture.runtime, 90_000);
+  const second = await fixture.pending();
+  assert.equal(await service.activate(first.id), true);
+  assert.equal(await service.activate(second.id), true);
+  fixture.provider.replies.push('hold');
+
+  const transaction = repository.transaction.bind(repository);
+  let releaseCommit!: () => void;
+  const waitForCommit = new Promise<void>(resolve => {
+    releaseCommit = resolve;
+  });
+  let secondCommitted = false;
+  t.mock.method(repository, 'transaction', async <T>(work: (ops: FactoryStorageOps) => Promise<T>) => {
+    let claiming = false;
+    const result = await transaction(ops => {
+      const updateMany = ops.updateMany.bind(ops);
+      ops.updateMany = async (collection, where, set) => {
+        const changed = await updateMany(collection, where, set);
+        if (changed && collection === NOTIFICATIONS && where.approvalId === second.id && set.state === 'sending')
+          claiming = true;
+        return changed;
+      };
+      return work(ops);
+    });
+    if (claiming && !secondCommitted) {
+      secondCommitted = true;
+      await waitForCommit;
+    }
+    return result;
+  });
+
+  const sentAt = fixture.time();
+  const delivery = fixture.coordinator(fixture.runtime, { timeoutMs: 10_000, leaseMs: 15_000 });
+  const sending = delivery.reconcile();
+  try {
+    await until(
+      async () => fixture.provider.held.length === 1 && secondCommitted,
+      ready => ready,
+      5_000,
+    );
+    assert.equal((await repository.notification(second.id))?.state, 'sending');
+    fixture.provider.held[0]({ status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '30' } });
+    await until(
+      () => repository.notification(first.id),
+      row => row?.state === 'retry_due',
+      5_000,
+    );
+  } finally {
+    releaseCommit();
+    await sending;
+  }
+
+  assert.equal(fixture.provider.requests.length, 1);
+  const deferred = await repository.notification(second.id);
+  assert.equal(deferred?.state, 'retry_due');
+  assert.equal(deferred?.nextAttemptAt, sentAt + 30_000);
+  assert.equal(deferred?.claimExpiresAt, null);
+  assert.equal(deferred?.attempts, 0);
+  assert.equal(deferred?.firstAttemptAt, null);
+  fixture.setTime(sentAt + 30_000);
+  await delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 3);
+  assert.equal((await repository.notification(second.id))?.state, 'accepted');
+  assert.equal((await repository.notification(second.id))?.attempts, 1);
+});
+
+test('accepted notifications expire across bounded metadata pages without loading their proposals', async t => {
+  const fixture = await setup(t);
+  const { storage, repository } = fixture.runtime;
+  const input = { ...proposal, operation: { ...proposal.operation, content: 'x'.repeat(768 * 1024) } };
+  const accepted = await fixture.runtime.stage(input);
+  await fixture.runtime.suspend(accepted);
+  await fixture.delivery.reconcile();
+  assert.equal((await repository.notification(accepted.id))?.state, 'accepted');
+
+  // Seed additional already-delivered approvals with the same expiry and creation times.
+  const additionalIds: string[] = [];
+  for (let index = 0; index < 34; index++) additionalIds.push((await fixture.runtime.stage()).id);
+  await repository.transaction(async ops => {
+    await ops.updateMany(REQUESTS, { id: { in: additionalIds } }, { state: 'pending' });
+    await ops.updateMany(NOTIFICATIONS, { approvalId: { in: additionalIds } }, { state: 'accepted' });
+  });
+  const database = storage.authDatabase();
+  if (database.dialect !== 'libsql') throw new Error('Expected LibSQL');
+  type ReadableDatabase = { execute(input: unknown): Promise<{ rows: Record<string, unknown>[] }> };
+  const client = database.client as ReadableDatabase & { transaction(mode: string): Promise<ReadableDatabase> };
+  const requestReads: number[] = [];
+  let proposalsRead = 0;
+  const observeReads = (database: ReadableDatabase) => {
+    const execute = database.execute.bind(database);
+    t.mock.method(database, 'execute', async (statement: unknown) => {
+      const result = await execute(statement);
+      if (result.rows[0] && 'expiresAt' in result.rows[0]) {
+        requestReads.push(result.rows.length);
+        proposalsRead += result.rows.filter(row => 'proposal' in row).length;
+      }
+      return result;
+    });
+  };
+  observeReads(client);
+  const transaction = client.transaction.bind(client);
+  t.mock.method(client, 'transaction', async (mode: string) => {
+    const tx = await transaction(mode);
+    observeReads(tx);
+    return tx;
+  });
+
+  await fixture.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 1);
+  assert.equal(proposalsRead, 0);
+  assert.ok(requestReads.length > 1);
+  assert.equal(
+    requestReads.reduce((total, count) => total + count, 0),
+    35,
+  );
+  assert.equal((await repository.notification(accepted.id))?.state, 'accepted');
+
+  fixture.setTime(accepted.expiresAt);
+  await fixture.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 1);
+  assert.equal(proposalsRead, 0);
+  assert.equal(await storage.ops.count!(REQUESTS, { state: 'expired' }), 35);
+  assert.equal(await storage.ops.count!(NOTIFICATIONS, { state: 'closed' }), 35);
+  assert.equal((await repository.notification(accepted.id))?.acceptedId, 'email-fixture-1');
+});
+
 test('short deadlines get priority while slow sends occupy a bounded number of provider slots', async t => {
   const fixture = await setup(t);
   for (let index = 0; index < 5; index++) await fixture.pending();
@@ -601,12 +731,23 @@ test('an abandoned provider response releases the claim for retry after the send
   const fixture = await setup(t);
   const request = await fixture.pending();
   fixture.provider.replies.push('hold');
-  let expire!: () => void;
+  let expire: (() => void) | undefined;
   const sending = fixture
     .coordinator(fixture.runtime, {
-      scheduleTimeout: onTimeout => {
-        expire = onTimeout;
-        return () => {};
+      timeoutMs: 6_000,
+      leaseMs: 10_000,
+      scheduleTimeout: (onTimeout, timeoutMs) => {
+        const fire = () => {
+          cancel();
+          onTimeout();
+        };
+        const timer = setTimeout(fire, timeoutMs);
+        const cancel = () => {
+          clearTimeout(timer);
+          expire = undefined;
+        };
+        expire = fire;
+        return cancel;
       },
     })
     .reconcile();
@@ -728,6 +869,27 @@ test('unsafe SDK diagnostics and incomplete provider configuration fail with gen
       () => new ResendApprovalAdapter({ apiKey: '' }),
       /^Error: Unsafe or invalid approval email configuration$/,
     );
+    for (const character of ['\r', '\n', '\0']) {
+      const apiKey = `re_synthetic${character}credential_canary`;
+      assert.throws(
+        () => new ResendApprovalAdapter({ apiKey }),
+        /^Error: Unsafe or invalid approval email configuration$/,
+      );
+    }
+    assert.throws(
+      () =>
+        new ResendApprovalAdapter({
+          apiKey: 're_synthetic_fixture_key',
+          createClient: key => {
+            throw new TypeError(`SDK error containing ${key}`);
+          },
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message === 'Unsafe or invalid approval email configuration' &&
+        error.cause === undefined,
+    );
+    new ResendApprovalAdapter({ apiKey: 're_synthetic \tfixture_key' });
   } finally {
     if (previous === undefined) delete process.env.RESEND_DEBUG;
     else process.env.RESEND_DEBUG = previous;

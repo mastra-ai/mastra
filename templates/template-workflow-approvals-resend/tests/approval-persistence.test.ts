@@ -170,6 +170,23 @@ test('staging is idempotent and activation requires persisted suspension', async
   assert.equal((await runtime.repository.notification(unsent.id))!.state, 'closed');
 });
 
+test('staging preserves the proposal as it was when called, including nested operation data', async t => {
+  const { runtime } = await setup(t);
+  const binding = { workflowId: WORKFLOW_ID, stepId: STEP_ID, runId: randomUUID() };
+  const input = structuredClone(proposal);
+  const staging = runtime.service.stageValidated(binding, input);
+  input.title = 'Changed while staging';
+  input.operation.revision++;
+  input.policy.expiresInMs++;
+
+  const request = await staging;
+  assert.deepEqual((await runtime.repository.get(request.id))?.proposal, proposal);
+  assert.equal(request.operationDigest, digest(proposal.operation));
+  assert.equal((await runtime.service.stageValidated(binding, proposal)).id, request.id);
+  assert.equal((await runtime.suspend(request)).status, 'suspended');
+  assert.equal(await runtime.service.activate(request.id), true);
+});
+
 test('action links remain reproducible and distinct across restart', async t => {
   const { runtime, open, pending } = await setup(t);
   const { request } = await pending();
@@ -368,6 +385,35 @@ test('a worker with an earlier clock records a resumable decision', async t => {
   assert.equal(recorded.decidedAt, request.createdAt);
   assert.equal((await fixture.runtime.repository.dispatch(request.id))?.createdAt, request.createdAt);
   assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'closed');
+});
+
+test('an operator can retry at the deadline after the clock moves backward before recording', async t => {
+  const { runtime, pending, setTime } = await setup(t);
+  for (const action of ['approve', 'cancel'] as const) {
+    const { request } = await pending();
+    const binding = { workflowId: request.workflowId, runId: request.runId, stepId: request.stepId };
+    const before = await runtime.repository.get(request.id);
+    let readings = 0;
+    const operator = new ApprovalService({
+      repository: runtime.repository,
+      checkpoints: runtime.checkpoints,
+      tokens: runtime.tokens,
+      // The initial lookup and transaction both see the deadline. It moves back at the write boundary.
+      now: () => request.expiresAt - (++readings === 3 ? 1 : 0),
+    });
+    assert.deepEqual(await operator.intervene(request.id, action), { status: 'rejected', category: 'ineligible' });
+    assert.deepEqual(await runtime.repository.get(request.id), before);
+    assert.equal(await runtime.repository.dispatch(request.id), null);
+    assert.equal((await runtime.repository.notification(request.id))?.state, 'queued');
+
+    setTime(request.expiresAt);
+    assert.deepEqual(await runtime.service.intervene(request.id, action), { status: 'recorded', action });
+    const recorded = await (action === 'approve'
+      ? runtime.service.recorded(binding, request.id)
+      : runtime.service.recordedCancellation(binding, request.id));
+    assert.equal(recorded.decidedAt, request.expiresAt);
+    assert.equal((await runtime.repository.dispatch(request.id))?.createdAt, request.expiresAt);
+  }
 });
 
 test('failed decision transaction leaves the approval pending', async t => {

@@ -32,7 +32,7 @@ const runtime = fixtureRuntime(
     : undefined,
   approvals &&
     (async () => {
-      for (const request of await approvals.repository.unresolved()) await approvals.service.activate(request.id);
+      for await (const request of approvals.repository.unresolved()) await approvals.service.activate(request.id);
     }),
   checkpointName,
 );

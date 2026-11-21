@@ -9,6 +9,7 @@ import {
   REQUESTS,
   type ApprovalNotification,
   type ApprovalRequest,
+  type ApprovalRequestMetadata,
 } from './repository.ts';
 import type { ApprovalEmailAdapter, ApprovalEmailPayload, EmailSendResult } from './resend.ts';
 import { ApprovalLinksUnavailable, type ApprovalService } from './service.ts';
@@ -79,13 +80,10 @@ export class NotificationCoordinator {
   }
 
   private async pass(): Promise<void> {
-    const requests = await this.options.repository.unresolved();
-    requests.sort((a, b) => a.expiresAt - b.expiresAt || a.createdAt - b.createdAt);
-    let next = 0;
-    await Promise.all(
-      Array.from({ length: Math.min(DELIVERY_CONCURRENCY, requests.length) }, async () => {
-        while (next < requests.length) {
-          const request = requests[next++];
+    const requests = this.options.repository.unresolved();
+    const results = await Promise.allSettled(
+      Array.from({ length: DELIVERY_CONCURRENCY }, async () => {
+        for await (const request of requests) {
           try {
             await this.deliver(request);
           } catch {
@@ -94,6 +92,9 @@ export class NotificationCoordinator {
         }
       }),
     );
+    // Drain work already in progress if reading another page fails.
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
   }
 
   private emit(approvalId: string, event: string, category?: string): void {
@@ -112,27 +113,28 @@ export class NotificationCoordinator {
     if (changed === 1) this.emit(approvalId, 'attention-required', category);
   }
 
-  private async deliver(initial: ApprovalRequest): Promise<void> {
+  private async deliver(initial: ApprovalRequestMetadata): Promise<void> {
     const { repository, service, checkpoints, email } = this.options;
     if (this.time() >= initial.expiresAt) {
-      await service.close(initial.id, 'expired');
+      await service.expire(initial.id, initial.expiresAt);
       return;
     }
     if (initial.state === 'awaiting_suspension') await service.activate(initial.id);
-    const request = await repository.get(initial.id);
-    if (!request || request.state !== 'pending') return;
-    const previous = await repository.notification(request.id);
+    const previous = await repository.notification(initial.id);
     if (!previous || ['accepted', 'attention_required', 'closed', 'blocked'].includes(previous.state)) return;
     const now = this.time();
     if (previous.state === 'sending' && (previous.claimExpiresAt ?? 0) > now) return;
     if (previous.state === 'retry_due' && (previous.nextAttemptAt ?? 0) > now) return;
+    if (now < this.providerRetryAt) return;
+    const request = await repository.get(initial.id);
+    if (!request || request.state !== 'pending') return;
     // A queued row cannot rely on the activation's earlier checkpoint read.
     if ((await checkpoints.read({ ...request, approvalId: request.id })) !== 'suspended') {
       await this.attention(previous, 'checkpoint-unavailable');
       return;
     }
     if (this.time() >= request.expiresAt) {
-      await service.close(request.id, 'expired');
+      await service.expire(request.id, request.expiresAt);
       return;
     }
     let links: Awaited<ReturnType<ApprovalService['links']>>;
@@ -141,7 +143,7 @@ export class NotificationCoordinator {
     } catch (error) {
       // A failed storage read leaves the row eligible for the next reconciliation pass.
       if (!(error instanceof ApprovalLinksUnavailable)) throw error;
-      if (this.time() >= request.expiresAt) await service.close(request.id, 'expired');
+      if (this.time() >= request.expiresAt) await service.expire(request.id, request.expiresAt);
       else await this.attention(previous, 'payload-unavailable');
       return;
     }
@@ -166,7 +168,7 @@ export class NotificationCoordinator {
         ...content,
       };
     } catch {
-      if (this.time() >= request.expiresAt) await service.close(request.id, 'expired');
+      if (this.time() >= request.expiresAt) await service.expire(request.id, request.expiresAt);
       else await this.attention(previous, 'payload-unavailable');
       return;
     }
@@ -190,8 +192,8 @@ export class NotificationCoordinator {
       await ready;
       while (this.nextSendAt > performance.now()) await delay(Math.ceil(this.nextSendAt - performance.now()));
       if (this.time() < this.providerRetryAt) return;
-      const claim = await this.claim(request, previous, fingerprint);
-      if (claim) sending = this.send(request, claim, payload);
+      const claimed = await this.claim(request, previous, fingerprint);
+      if (claimed) sending = this.send(request, claimed.claim, claimed.previous, payload);
     } finally {
       release();
     }
@@ -260,7 +262,7 @@ export class NotificationCoordinator {
         )) !== 1
       )
         return null;
-      return { claim };
+      return { claim, previous: row };
     });
     if (!claimed) return;
     if ('closed' in claimed) {
@@ -271,12 +273,38 @@ export class NotificationCoordinator {
       this.emit(request.id, 'attention-required', claimed.attention);
       return;
     }
-    return claimed.claim;
+    return claimed;
   }
 
-  private async send(request: ApprovalRequest, claim: ApprovalNotification, payload: ApprovalEmailPayload) {
-    // The lease already ends at or before the approval and provider cutoffs.
+  private async deferUnsentClaim(claim: ApprovalNotification, previous: ApprovalNotification, retryAt: number) {
+    // The provider never received this attempt. Restore its prior attempt data while preserving the claim fence.
+    const changed = await this.options.repository.transaction(ops =>
+      ops.updateMany(
+        NOTIFICATIONS,
+        { approvalId: claim.approvalId, state: 'sending', claimVersion: claim.claimVersion },
+        {
+          ...previous,
+          state: 'retry_due',
+          claimVersion: claim.claimVersion,
+          claimExpiresAt: null,
+          nextAttemptAt: retryAt,
+          errorCategory: 'rate-limit',
+        },
+      ),
+    );
+    if (changed === 1) this.emit(claim.approvalId, 'retry-scheduled', 'rate-limit');
+  }
+
+  private async send(
+    request: ApprovalRequest,
+    claim: ApprovalNotification,
+    previous: ApprovalNotification,
+    payload: ApprovalEmailPayload,
+  ) {
     const attemptAt = this.time();
+    const retryAt = this.providerRetryAt;
+    if (attemptAt < retryAt) return this.deferUnsentClaim(claim, previous, retryAt);
+    // The lease already ends at or before the approval and provider cutoffs.
     const attemptTimeout = Math.min(this.timeoutMs, claim.claimExpiresAt! - attemptAt - 1);
     if (attemptTimeout <= 0) return;
     const abort = new AbortController();

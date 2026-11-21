@@ -1,6 +1,8 @@
 import { createHmac } from 'node:crypto';
 import { Resend, type CreateEmailOptions } from 'resend';
 
+const INVALID_CONFIGURATION = 'Unsafe or invalid approval email configuration';
+
 /** Stable provider payload; the worker supplies exact pre-rendered content. SDK react is also supported. */
 export type ApprovalEmailPayload = CreateEmailOptions;
 /** Safe provider outcome. Raw responses and errors never cross this boundary. */
@@ -28,15 +30,18 @@ export class ResendApprovalAdapter implements ApprovalEmailAdapter {
 
   /** The explicit client factory is a test seam; production always targets api.resend.com. */
   constructor(options: { apiKey: string; createClient?: (apiKey: string) => Resend }) {
-    if (!options.apiKey.trim() || process.env.RESEND_DEBUG === 'true') {
-      throw new Error('Unsafe or invalid approval email configuration');
-    }
+    if (!options.apiKey.trim() || /[\r\n\0]/.test(options.apiKey) || process.env.RESEND_DEBUG === 'true')
+      throw new Error(INVALID_CONFIGURATION);
     this.identity =
       'resend-v1:' + createHmac('sha256', options.apiKey).update('approval-provider-identity-v1\n').digest('hex');
-    this.client =
-      options.createClient?.(options.apiKey) ?? new Resend(options.apiKey, { baseUrl: 'https://api.resend.com' });
+    try {
+      this.client =
+        options.createClient?.(options.apiKey) ?? new Resend(options.apiKey, { baseUrl: 'https://api.resend.com' });
+    } catch {
+      throw new Error(INVALID_CONFIGURATION);
+    }
     // The selected SDK snapshots debug at construction. A custom factory must preserve the safe setting.
-    if (Reflect.get(this.client, 'debug') === true) throw new Error('Unsafe or invalid approval email configuration');
+    if (Reflect.get(this.client, 'debug') === true) throw new Error(INVALID_CONFIGURATION);
   }
 
   async send(
