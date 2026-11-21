@@ -30,7 +30,10 @@ test('demo page auto posts while GET-only scans preserve durable state', async t
   assert.equal(browser.calls[0].mode, 'same-origin');
   assert.equal(browser.calls[0].credentials, 'same-origin');
   assert.equal(browser.current.search, '');
-  assert.equal(browser.document.getElementById('status')!.textContent, 'Approval recorded. The workflow is resuming.');
+  assert.equal(
+    browser.document.getElementById('status')!.textContent,
+    'Approval recorded. Workflow resumption was queued.',
+  );
   assert.equal((await fixture.approvals.repository.get(request.id))!.state, 'approved');
   assert.equal((await fixture.approvals.repository.dispatch(request.id))!.state, 'queued');
   assert.equal(await fixture.approvals.repository.outcome(request.id), null);

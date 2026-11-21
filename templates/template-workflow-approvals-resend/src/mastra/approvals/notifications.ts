@@ -80,7 +80,7 @@ export class NotificationCoordinator {
   }
 
   private async pass(): Promise<void> {
-    const requests = this.options.repository.unresolved();
+    const requests = this.options.repository.unresolved(this.time());
     const results = await Promise.allSettled(
       Array.from({ length: DELIVERY_CONCURRENCY }, async () => {
         for await (const request of requests) {
@@ -276,7 +276,7 @@ export class NotificationCoordinator {
     return claimed;
   }
 
-  private async deferUnsentClaim(claim: ApprovalNotification, previous: ApprovalNotification, retryAt: number) {
+  private async restoreUnsentClaim(claim: ApprovalNotification, previous: ApprovalNotification, retryAt?: number) {
     // The provider never received this attempt. Restore its prior attempt data while preserving the claim fence.
     const changed = await this.options.repository.transaction(ops =>
       ops.updateMany(
@@ -284,15 +284,14 @@ export class NotificationCoordinator {
         { approvalId: claim.approvalId, state: 'sending', claimVersion: claim.claimVersion },
         {
           ...previous,
-          state: 'retry_due',
           claimVersion: claim.claimVersion,
-          claimExpiresAt: null,
-          nextAttemptAt: retryAt,
-          errorCategory: 'rate-limit',
+          ...(retryAt === undefined
+            ? {}
+            : { state: 'retry_due', claimExpiresAt: null, nextAttemptAt: retryAt, errorCategory: 'rate-limit' }),
         },
       ),
     );
-    if (changed === 1) this.emit(claim.approvalId, 'retry-scheduled', 'rate-limit');
+    if (changed === 1 && retryAt !== undefined) this.emit(claim.approvalId, 'retry-scheduled', 'rate-limit');
   }
 
   private async send(
@@ -303,10 +302,10 @@ export class NotificationCoordinator {
   ) {
     const attemptAt = this.time();
     const retryAt = this.providerRetryAt;
-    if (attemptAt < retryAt) return this.deferUnsentClaim(claim, previous, retryAt);
+    if (attemptAt < retryAt) return this.restoreUnsentClaim(claim, previous, retryAt);
     // The lease already ends at or before the approval and provider cutoffs.
     const attemptTimeout = Math.min(this.timeoutMs, claim.claimExpiresAt! - attemptAt - 1);
-    if (attemptTimeout <= 0) return;
+    if (attemptTimeout <= 0) return this.restoreUnsentClaim(claim, previous);
     const abort = new AbortController();
     this.nextSendAt = performance.now() + SEND_INTERVAL_MS;
     let cancelTimeout: (() => void) | undefined;

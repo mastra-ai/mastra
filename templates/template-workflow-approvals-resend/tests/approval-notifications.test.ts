@@ -550,13 +550,15 @@ test('accepted notifications expire across bounded metadata pages without loadin
   const client = database.client as ReadableDatabase & { transaction(mode: string): Promise<ReadableDatabase> };
   const requestReads: number[] = [];
   let proposalsRead = 0;
+  let notificationsRead = 0;
   const observeReads = (database: ReadableDatabase) => {
     const execute = database.execute.bind(database);
     t.mock.method(database, 'execute', async (statement: unknown) => {
       const result = await execute(statement);
+      proposalsRead += result.rows.filter(row => 'proposal' in row).length;
+      notificationsRead += result.rows.filter(row => 'firstAttemptAt' in row).length;
       if (result.rows[0] && 'expiresAt' in result.rows[0]) {
         requestReads.push(result.rows.length);
-        proposalsRead += result.rows.filter(row => 'proposal' in row).length;
       }
       return result;
     });
@@ -572,17 +574,20 @@ test('accepted notifications expire across bounded metadata pages without loadin
   await fixture.delivery.reconcile();
   assert.equal(fixture.provider.requests.length, 1);
   assert.equal(proposalsRead, 0);
-  assert.ok(requestReads.length > 1);
-  assert.equal(
-    requestReads.reduce((total, count) => total + count, 0),
-    35,
-  );
+  assert.equal(requestReads.length, 0);
+  assert.equal(notificationsRead, 0);
   assert.equal((await repository.notification(accepted.id))?.state, 'accepted');
 
   fixture.setTime(accepted.expiresAt);
   await fixture.delivery.reconcile();
   assert.equal(fixture.provider.requests.length, 1);
   assert.equal(proposalsRead, 0);
+  assert.ok(requestReads.length > 1);
+  assert.ok(requestReads.every(count => count <= 32));
+  assert.equal(
+    requestReads.reduce((total, count) => total + count, 0),
+    35,
+  );
   assert.equal(await storage.ops.count!(REQUESTS, { state: 'expired' }), 35);
   assert.equal(await storage.ops.count!(NOTIFICATIONS, { state: 'closed' }), 35);
   assert.equal((await repository.notification(accepted.id))?.acceptedId, 'email-fixture-1');
@@ -620,6 +625,7 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
     await sending;
   }
   assert.equal(fixture.provider.requests.length, 6);
+  assert.equal(sendStarts.length, fixture.provider.requests.length);
   assert.equal((await fixture.runtime.repository.notification(urgent.id))?.state, 'accepted');
   assert.ok(sendStarts.every((at, index) => index === 0 || at - sendStarts[index - 1] >= 99));
 });
@@ -646,10 +652,12 @@ test('a temporary approval read failure leaves the notification eligible for del
   assert.equal((await repository.notification(request.id))?.state, 'accepted');
 });
 
-test('an expired claim acknowledged late leaves notification delivery to another worker', async t => {
+test('an expired claim acknowledged late leaves time for another worker to make the first send', async t => {
   const fixture = await setup(t);
-  const request = await fixture.pending();
-  const { repository } = fixture.runtime;
+  const request = await fixture.pending(fixture.runtime, 25_000);
+  const { repository, service } = fixture.runtime;
+  assert.equal(await service.activate(request.id), true);
+  const queued = (await repository.notification(request.id))!;
   const transaction = repository.transaction.bind(repository);
   t.mock.method(repository, 'transaction', async (callback: Parameters<typeof transaction>[0]) => {
     const result = await transaction(callback);
@@ -658,14 +666,15 @@ test('an expired claim acknowledged late leaves notification delivery to another
   });
   await fixture.coordinator(fixture.runtime, { timeoutMs: undefined, leaseMs: undefined }).reconcile();
   assert.equal(fixture.provider.requests.length, 0);
-  const staleClaim = (await repository.notification(request.id))!;
-  assert.equal(staleClaim.state, 'sending');
-  assert.ok(staleClaim.claimExpiresAt! < fixture.time());
   const other = fixture.open();
-  await other.delivery.reconcile();
+  const restored = await repository.notification(request.id);
+  await fixture.coordinator(other.runtime, { timeoutMs: undefined, leaseMs: undefined }).reconcile();
   const delivered = (await other.runtime.repository.notification(request.id))!;
   assert.equal(delivered.state, 'accepted');
-  assert.equal(delivered.claimVersion, staleClaim.claimVersion + 1);
+  assert.deepEqual(restored, { ...queued, claimVersion: queued.claimVersion + 1 });
+  assert.equal(delivered.claimVersion, queued.claimVersion + 2);
+  assert.equal(delivered.firstAttemptAt, fixture.time());
+  assert.equal(delivered.attempts, 1);
   assert.equal(fixture.provider.requests.length, 1);
 });
 

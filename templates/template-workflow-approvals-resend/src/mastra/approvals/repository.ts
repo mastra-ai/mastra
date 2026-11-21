@@ -237,8 +237,8 @@ export class ApprovalRepository {
     return this.storage.ops.findMany(DISPATCHES, { state: { in: ['queued', 'retry_due', 'dispatching'] } });
   }
 
-  /** Pages unresolved request metadata in deadline order without transferring proposal content. */
-  async *unresolved(): AsyncGenerator<ApprovalRequestMetadata> {
+  /** Pages overdue requests and eligible notification work as of the start of the pass, in deadline order. */
+  async *unresolved(now: number): AsyncGenerator<ApprovalRequestMetadata> {
     await this.initialize();
     // FactoryStorage list operations read every column. Use the shared database connection for this projection.
     const database = this.storage.authDatabase?.();
@@ -247,12 +247,21 @@ export class ApprovalRepository {
     const parameter = database.dialect === 'postgres' ? '$' : '?';
     let after: ApprovalRequestMetadata | undefined;
     while (true) {
-      const args = after ? [after.expiresAt, after.createdAt, after.id] : [];
+      const args = after ? [now, after.expiresAt, after.createdAt, after.id] : [now];
       const cursor = after
-        ? `AND ("expiresAt", "createdAt", "id") > (${parameter}1, ${parameter}2, ${parameter}3)`
+        ? `AND ("expiresAt", "createdAt", "id") > (${parameter}2, ${parameter}3, ${parameter}4)`
         : '';
-      const sql = `SELECT "id", "state", "expiresAt", "createdAt" FROM "${REQUESTS}"
-        WHERE "state" IN ('awaiting_suspension', 'pending') ${cursor}
+      const sql = `SELECT "id", "state", "expiresAt", "createdAt" FROM "${REQUESTS}" AS request
+        WHERE "state" IN ('awaiting_suspension', 'pending')
+          AND ("expiresAt" <= ${parameter}1 OR EXISTS (
+            SELECT 1 FROM "${NOTIFICATIONS}" AS notification
+            WHERE notification."approvalId" = request."id" AND (
+              (notification."state" = 'blocked' AND request."state" = 'awaiting_suspension')
+              OR notification."state" = 'queued'
+              OR (notification."state" = 'retry_due' AND COALESCE(notification."nextAttemptAt", 0) <= ${parameter}1)
+              OR (notification."state" = 'sending' AND COALESCE(notification."claimExpiresAt", 0) <= ${parameter}1)
+            )
+          )) ${cursor}
         ORDER BY "expiresAt", "createdAt", "id" LIMIT ${RECONCILIATION_PAGE_SIZE}`;
       const { rows } =
         database.dialect === 'postgres'

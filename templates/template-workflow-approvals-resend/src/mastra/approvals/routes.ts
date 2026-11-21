@@ -104,7 +104,7 @@ async function resultFor(result: LinkResult, services: RouteServices, id: string
     status: 202,
     message:
       'decision' in result && result.decision === 'approved'
-        ? 'Approval recorded. The workflow is resuming.'
+        ? 'Approval recorded. Workflow resumption was queued.'
         : 'Request declined. The workflow will not execute the protected action.',
   };
 }
