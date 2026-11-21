@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { FactoryStorageOps } from '@mastra/core/storage';
 import { renderApprovalEmail } from '../src/mastra/approvals/email.ts';
 import {
@@ -402,8 +403,17 @@ test('a failed render cannot stop a retry scheduled by another worker', { timeou
       },
     })
     .reconcile();
+  const renderDeadline = new AbortController();
+  let renderStarted = false;
   try {
-    await rendering;
+    await Promise.race([
+      rendering,
+      staleWorker.then(() => assert.fail('Stale worker finished before starting to render')),
+      delay(3_000, undefined, { signal: renderDeadline.signal }).then(() =>
+        assert.fail('Timed out waiting for the stale worker to start rendering'),
+      ),
+    ]).finally(() => renderDeadline.abort());
+    renderStarted = true;
     fixture.provider.replies.push({ status: 503, name: 'service_unavailable' });
     await other.delivery.reconcile();
     const retry = (await other.runtime.repository.notification(request.id))!;
@@ -416,7 +426,7 @@ test('a failed render cannot stop a retry scheduled by another worker', { timeou
     assert.equal((await other.runtime.repository.notification(request.id))?.state, 'accepted');
   } finally {
     failRender();
-    await staleWorker;
+    if (renderStarted) await staleWorker;
   }
 });
 
