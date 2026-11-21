@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { ConsoleLogger, type MastraLogger } from '@mastra/core/logger';
 import type { Mastra } from '@mastra/core/mastra';
 import type { FactoryStorage } from '@mastra/core/storage';
-import { createEmailApproval, decodeApprovalSigningSecret } from './approvals/index.ts';
+import { createEmailApproval, decodeApprovalSigningSecret, type ReviewerIdentityResolver } from './approvals/index.ts';
 import type { NotificationEvent } from './approvals/notifications.ts';
 import type { ApprovalEmailAdapter } from './approvals/resend.ts';
 import type { SimulatedApprovalProfile } from './approvals/service.ts';
@@ -22,6 +22,7 @@ export interface ApprovalRuntimeOptions {
       }
     | undefined;
   email?: ApprovalEmailAdapter;
+  resolveReviewerIdentity?: ReviewerIdentityResolver;
   now?: () => number;
   intervalMs?: number;
   logger?: MastraLogger | false;
@@ -77,6 +78,7 @@ export function createApprovalServices(
         storage: options.storage,
         mastra: getMastra(),
         email: options.email,
+        resolveReviewerIdentity: options.resolveReviewerIdentity,
         now: options.now,
         log: options.log,
         simulatedProfiles,

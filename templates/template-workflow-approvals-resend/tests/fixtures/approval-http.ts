@@ -159,7 +159,9 @@ export function form(html: string): { token: string; proof: string } {
 
 export async function httpFixture(
   t: TestContext,
-  options: Pick<ApprovalRuntimeOptions, 'proposalProvider' | 'useCaseConfiguration'> = {},
+  options: Pick<ApprovalRuntimeOptions, 'proposalProvider' | 'useCaseConfiguration' | 'resolveReviewerIdentity'> & {
+    registerWorkflows?: (runtime: ReturnType<typeof createApprovalRuntime>) => void;
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'approval-http-proof-'));
   const cleanups: Array<() => void | Promise<void>> = [() => rm(root, { recursive: true, force: true })];
@@ -186,8 +188,9 @@ export async function httpFixture(
   let now = 1_800_000_000_000;
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
   cleanups.push(() => storage.close());
+  const { registerWorkflows, ...runtimeOptions } = options;
   const runtime = createApprovalRuntime({
-    ...options,
+    ...runtimeOptions,
     storage,
     configuration: () => ({
       origin: ORIGIN,
@@ -201,6 +204,7 @@ export async function httpFixture(
     log: event => events.push(event),
   });
   cleanups.push(() => runtime.mastra.shutdown());
+  registerWorkflows?.(runtime);
   // Keep production composition and registered routes; choose a disposable socket and avoid process signal handlers.
   Object.assign(runtime.mastra.getServer()!, { port: 0, handleShutdownSignals: false });
   // The CLI packages the real Studio assets; deployer's standalone module intentionally does not.
@@ -258,15 +262,15 @@ export async function httpFixture(
     deliveredApproval(await start('simulation', { reviewerEmail: 'reviewer@example.test', draftId, revision: 2 }));
   const useCase = async (profile: ProposalProfile, request = 'Prepare the synthetic ' + profile) =>
     deliveredApproval(await start(profile, { request }));
-  const get = (link: string) => fetch(ingress.base + route(link));
+  const get = (link: string, headers: Record<string, string> = {}) => fetch(ingress.base + route(link), { headers });
   const submit = (link: string, payload: unknown, headers: Record<string, string> = {}) =>
     fetch(ingress.base + new URL(link).pathname, {
       method: 'POST',
       headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin', ...headers },
       body: JSON.stringify(payload),
     });
-  const browser = async (link: string) => {
-    const response = await get(link);
+  const browser = async (link: string, sessionHeaders: Record<string, string> = {}) => {
+    const response = await get(link, sessionHeaders);
     assert.equal(response.status, 200);
     const html = await response.text();
     const { document } = parseHTML(html);
@@ -304,7 +308,7 @@ export async function httpFixture(
           // DOM driver supplies the browser's Origin header; the actual request crosses both real HTTP listeners.
           return fetch(ingress.base + destination.pathname, {
             ...init,
-            headers: { ...init.headers, Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
+            headers: { ...init.headers, ...sessionHeaders, Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
           });
         },
       },
@@ -346,6 +350,7 @@ export async function httpFixture(
     ingress,
     pending,
     start,
+    deliveredApproval,
     useCase,
     snapshot,
     durable,

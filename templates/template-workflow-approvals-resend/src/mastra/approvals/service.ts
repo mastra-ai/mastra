@@ -1,7 +1,15 @@
 import { emitApprovalEvent, type ApprovalEvent } from './events.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
-import { canonicalJson, correlationSchema, digest, parseProposal, type ApprovalCorrelation } from './policy.ts';
+import type { ApprovalForms } from './forms.ts';
+import {
+  canonicalJson,
+  correlationSchema,
+  digest,
+  parseProposal,
+  reviewerIdSchema,
+  type ApprovalCorrelation,
+} from './policy.ts';
 import {
   ApprovalRepository,
   DISPATCHES,
@@ -23,6 +31,9 @@ export interface LinkInput {
   /** Signed bearer credential. Never log or expose beyond the intended reviewer link. */
   token: string;
 }
+/** Resolves the stable reviewer ID of a trusted active session. Unauthenticated sessions return null. */
+export type ReviewerIdentityResolver = (request: Request) => string | null | Promise<string | null>;
+
 /** Plain-text action accepted only by the trusted local operator boundary. */
 export type OperatorAction = 'approve' | 'cancel';
 export type OperatorResult =
@@ -38,8 +49,8 @@ export type SimulatedApprovalProfile = Pick<ApprovalCorrelation, 'workflowId' | 
  * @property decision Durable winning resolution, independent of native workflow completion.
  */
 export type LinkResult =
-  | { status: 'invalid' | 'expired' | 'revoked' }
-  | { status: 'pending'; request: ApprovalRequest }
+  | { status: 'invalid' | 'forbidden' | 'expired' | 'revoked' }
+  | { status: 'pending'; request: ApprovalRequest; reviewerBinding?: string }
   | { status: 'resolved' | 'recorded'; decision: Resolution };
 
 /** Stages immutable proposals, verifies links and atomically records one decision with resume work. */
@@ -47,6 +58,8 @@ export class ApprovalService {
   private readonly repository: ApprovalRepository;
   private readonly checkpoints: ApprovalCheckpoints;
   private readonly tokens: ApprovalTokens;
+  private readonly forms?: ApprovalForms;
+  private readonly resolveReviewerIdentity?: ReviewerIdentityResolver;
   private readonly now: () => number;
   private readonly log?: (event: ApprovalEvent) => void;
   private readonly simulatedProfiles: readonly SimulatedApprovalProfile[];
@@ -56,6 +69,8 @@ export class ApprovalService {
    * @param options.repository Transactional approval tables.
    * @param options.checkpoints Reader for the registered workflows' durable suspension evidence.
    * @param options.tokens Signer configured with a stable secret and public HTTPS origin.
+   * @param options.forms Verifier for the short-lived HTTP confirmation proof.
+   * @param options.resolveReviewerIdentity Optional host adapter for trusted request sessions.
    * @param options.now Clock returning nonnegative epoch milliseconds. Defaults to Date.now.
    * @param options.simulatedProfiles Local checkpoint registrations, never derived from a request or generated proposal.
    */
@@ -63,6 +78,8 @@ export class ApprovalService {
     repository: ApprovalRepository;
     checkpoints: ApprovalCheckpoints;
     tokens: ApprovalTokens;
+    forms?: ApprovalForms;
+    resolveReviewerIdentity?: ReviewerIdentityResolver;
     now?: () => number;
     simulatedProfiles?: readonly SimulatedApprovalProfile[];
     log?: (event: ApprovalEvent) => void;
@@ -71,6 +88,8 @@ export class ApprovalService {
     this.repository = options.repository;
     this.checkpoints = options.checkpoints;
     this.tokens = options.tokens;
+    this.forms = options.forms;
+    this.resolveReviewerIdentity = options.resolveReviewerIdentity;
     this.now = options.now ?? Date.now;
     this.simulatedProfiles = (options.simulatedProfiles ?? []).map(profile => ({ ...profile }));
   }
@@ -95,6 +114,8 @@ export class ApprovalService {
   async stage(correlation: ApprovalCorrelation, input: unknown): Promise<ApprovalRequest> {
     const binding = correlationSchema.parse(correlation);
     const proposal = parseProposal(input);
+    if (proposal.policy.requireReviewerIdentity && typeof this.resolveReviewerIdentity !== 'function')
+      throw new Error('Identity-required approvals need a reviewer identity resolver');
     if (proposal.policy.mode === 'one-click-demo' && !this.isSimulated(binding))
       throw new Error('One-click mode requires a trusted simulated profile');
     const proposalDigest = digest(proposal);
@@ -126,6 +147,7 @@ export class ApprovalService {
         state: 'awaiting_suspension',
         decidedAt: null,
         decisionSource: null,
+        verifiedReviewerId: null,
         tokenVersion: 1,
         nonce,
         origin: this.tokens.origin,
@@ -225,6 +247,7 @@ export class ApprovalService {
   }
 
   private claims(request: ApprovalRequest, action: ApprovalAction): ActionClaims {
+    const reviewerId = request.proposal.reviewerId;
     return {
       version: 1,
       requestId: request.id,
@@ -236,16 +259,23 @@ export class ApprovalService {
       policyDigest: digest(request.proposal.policy),
       expiresAt: request.expiresAt,
       tokenId: this.tokens.identifier(request.nonce, action),
+      ...(reviewerId === undefined ? {} : { reviewerBinding: this.tokens.reviewerBinding(request.id, reviewerId) }),
     };
   }
 
-  private validate(request: ApprovalRequest | null, claims: ActionClaims, now: number): LinkResult {
+  private validate(
+    request: ApprovalRequest | null,
+    claims: ActionClaims,
+    now: number,
+    reviewerId: string | null,
+  ): LinkResult {
     if (
       !request ||
       !this.intact(request) ||
       canonicalJson(claims) !== canonicalJson(this.claims(request, claims.action))
     )
       return { status: 'invalid' };
+    if (request.proposal.reviewerId !== (reviewerId ?? undefined)) return { status: 'forbidden' };
     // Deadline always wins, including a revisit after a decision committed before expiry.
     if (now >= claims.expiresAt) return { status: 'expired' };
     if (request.state === 'revoked') return { status: 'revoked' };
@@ -253,7 +283,11 @@ export class ApprovalService {
       return { status: 'resolved', decision: request.state };
     if (request.state === 'expired') return { status: 'expired' };
     if (request.state !== 'pending') return { status: 'invalid' };
-    return { status: 'pending', request };
+    return {
+      status: 'pending',
+      request,
+      ...(claims.reviewerBinding === undefined ? {} : { reviewerBinding: claims.reviewerBinding }),
+    };
   }
 
   private verified(input: LinkInput): ActionClaims | null {
@@ -268,15 +302,36 @@ export class ApprovalService {
     return claims;
   }
 
+  /** Resolves a required session before consulting durable state. Null denotes a bearer link. */
+  private async verifiedReviewer(claims: ActionClaims, request?: Request): Promise<string | null | undefined> {
+    if (claims.reviewerBinding === undefined) return null;
+    if (!request || typeof this.resolveReviewerIdentity !== 'function') return undefined;
+    try {
+      const reviewer = reviewerIdSchema.safeParse(await this.resolveReviewerIdentity(request));
+      if (reviewer.success && this.tokens.reviewerBinding(claims.requestId, reviewer.data) === claims.reviewerBinding)
+        return reviewer.data;
+    } catch {
+      // A failed session lookup is an access failure. Provider errors may contain private session data.
+    }
+    return undefined;
+  }
+
   /**
    * Checks link eligibility without changing approval, notification or dispatch state.
    * @param input Route binding and signed bearer credential to validate.
+   * @param request Raw HTTP request for resolving an identity-required link's current session.
    */
-  async inspect(input: LinkInput): Promise<LinkResult> {
+  async inspect(input: LinkInput, request?: Request): Promise<LinkResult> {
     const claims = this.verified(input);
-    const result: LinkResult = claims
-      ? this.validate(await this.repository.get(claims.requestId), claims, this.time())
-      : { status: 'invalid' };
+    if (!claims) {
+      this.emit(input.requestId, 'link-inspected', { category: 'invalid' });
+      return { status: 'invalid' };
+    }
+    const reviewer = await this.verifiedReviewer(claims, request);
+    const result: LinkResult =
+      reviewer === undefined
+        ? { status: 'forbidden' }
+        : this.validate(await this.repository.get(claims.requestId), claims, this.time(), reviewer);
     this.emit(input.requestId, 'link-inspected', { category: result.status });
     return result;
   }
@@ -284,13 +339,17 @@ export class ApprovalService {
   /**
    * Atomically records one eligible decision and enqueues one native resume. Replays return the winner.
    * @param input Route binding and signed bearer credential. Invalid or ineligible links never enqueue work.
+   * @param submission Raw POST request and short-lived form proof from the preceding GET.
    */
-  async decide(input: LinkInput): Promise<LinkResult> {
+  async decide(input: LinkInput, submission?: { request: Request; proof: string }): Promise<LinkResult> {
     const claims = this.verified(input);
+    const reviewer = claims ? await this.verifiedReviewer(claims, submission?.request) : null;
+    if (reviewer === undefined || (submission && !this.forms?.verify(input, submission.proof, claims?.reviewerBinding)))
+      return { status: 'forbidden' };
     if (!claims) return { status: 'invalid' };
     const result: LinkResult = await this.repository.transaction(async ops => {
       const request = await ops.findOne<ApprovalRequest>(REQUESTS, { id: claims.requestId });
-      const result = this.validate(request, claims, this.time());
+      const result = this.validate(request, claims, this.time(), reviewer);
       if (result.status !== 'pending') return result;
       const decision: Resolution = claims.action === 'approve' ? 'approved' : 'declined';
       // Integrity validation can be expensive. Sample the deadline again at the write boundary.
@@ -304,7 +363,7 @@ export class ApprovalService {
           expiresAt: claims.expiresAt,
           proposalDigest: result.request.proposalDigest,
         },
-        { state: decision, decidedAt: now, decisionSource: 'email' },
+        { state: decision, decidedAt: now, decisionSource: 'email', verifiedReviewerId: reviewer },
       );
       if (updated !== 1) throw new Error('Approval decision conflict');
       await ops.insertOne(DISPATCHES, {
@@ -369,6 +428,7 @@ export class ApprovalService {
           state: action === 'approve' ? 'approved' : 'cancel_requested',
           decidedAt: at,
           decisionSource: 'operator',
+          verifiedReviewerId: null,
         },
       );
       if (changed !== 1) throw new Error('Approval intervention conflict');
@@ -428,7 +488,7 @@ export class ApprovalService {
       Number.isSafeInteger(request.decidedAt) &&
       request.decidedAt! >= request.createdAt &&
       (request.decisionSource === 'email'
-        ? request.decidedAt! < request.expiresAt
+        ? request.decidedAt! < request.expiresAt && request.verifiedReviewerId === (request.proposal.reviewerId ?? null)
         : request.decidedAt! >= request.expiresAt) &&
       request.workflowId === binding.workflowId &&
       request.runId === binding.runId &&

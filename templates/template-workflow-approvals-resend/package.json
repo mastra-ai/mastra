@@ -23,7 +23,8 @@
     "tunnel:approvals": "node --env-file-if-exists=.env scripts/approval-tunnel.mjs",
     "test:approval-use-cases": "node --experimental-strip-types --test tests/approval-use-cases.test.ts",
     "approval:resolve": "node --env-file-if-exists=.env --experimental-strip-types scripts/approval-resolve.ts",
-    "test:approval-operations": "node --experimental-strip-types --test tests/approval-operations.test.ts"
+    "test:approval-operations": "node --experimental-strip-types --test tests/approval-operations.test.ts",
+    "test:approval-identity": "node --experimental-strip-types --test tests/approval-identity.test.ts"
   },
   "dependencies": {
     "@mastra/core": "latest",

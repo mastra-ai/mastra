@@ -16,6 +16,7 @@ export const claimsSchema = correlationSchema.extend({
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
   expiresAt: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   tokenId: encodedHash,
+  reviewerBinding: encodedHash.optional(),
 });
 /**
  * Immutable authenticated claims whose eligibility is rechecked against storage.
@@ -29,6 +30,7 @@ export const claimsSchema = correlationSchema.extend({
  * @property policyDigest Versioned canonical digest of the complete validated interaction policy.
  * @property expiresAt Exclusive deadline in epoch milliseconds.
  * @property tokenId Deterministic action-specific identifier whose hash is persisted with the request.
+ * @property reviewerBinding Request-specific keyed digest of the intended reviewer when identity is required.
  */
 export type ActionClaims = z.infer<typeof claimsSchema>;
 
@@ -78,6 +80,14 @@ export class ApprovalTokens {
       .update(nonce)
       .update('\n')
       .update(action)
+      .digest('base64url');
+  }
+
+  /** Binds an approval to an opaque reviewer without putting the ID in the action URL. */
+  reviewerBinding(requestId: string, reviewerId: string): string {
+    return createHmac('sha256', this.secret)
+      .update('approval-reviewer-v1\n')
+      .update(canonicalJson([requestId, reviewerId]))
       .digest('base64url');
   }
 

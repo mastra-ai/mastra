@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 const identifier = z.string().min(1).max(200);
+/** Validates an exact, opaque host-owned identifier without transforming it. */
+export const reviewerIdSchema = identifier.regex(/^[^\p{Cc}\p{Cs}]+$/u).refine(value => value === value.trim());
 /** Validates the exact native workflow, run and top-level step identifiers. */
 export const correlationSchema = z.strictObject({ workflowId: identifier, runId: identifier, stepId: identifier });
 /** Validates interaction behavior. Automatic submission requires explicit permission from the trusted workflow. */
@@ -9,6 +11,7 @@ export const policySchema = z
   .strictObject({
     mode: z.enum(['confirmation', 'one-click-demo']).default('confirmation'),
     allowAutomaticSubmission: z.boolean().default(false),
+    requireReviewerIdentity: z.boolean().optional(),
     expiresInMs: z
       .number()
       .int()
@@ -18,20 +21,33 @@ export const policySchema = z
   })
   .refine(policy => policy.mode !== 'one-click-demo' || policy.allowAutomaticSubmission, {
     message: 'One-click mode requires explicit automatic submission permission',
-  });
+  })
+  .refine(
+    policy => !policy.requireReviewerIdentity || (policy.mode === 'confirmation' && !policy.allowAutomaticSubmission),
+    {
+      message: 'Verified reviewer identity requires explicit confirmation',
+    },
+  );
+
 const operationSchema = z.json();
-const proposalFields = z.strictObject({
-  reviewerEmail: z.email(),
-  title: z.string().min(1).max(200),
-  description: z.string().max(4000),
-  proposedContent: z.string().min(1).max(16000).optional(),
-  details: z
-    .array(z.strictObject({ label: z.string().min(1).max(100), value: z.string().max(1000) }))
-    .max(20)
-    .optional(),
-  operation: operationSchema,
-  policy: policySchema,
-});
+const proposalFields = z
+  .strictObject({
+    reviewerEmail: z.email(),
+    reviewerId: reviewerIdSchema.optional(),
+    title: z.string().min(1).max(200),
+    description: z.string().max(4000),
+    proposedContent: z.string().min(1).max(16000).optional(),
+    details: z
+      .array(z.strictObject({ label: z.string().min(1).max(100), value: z.string().max(1000) }))
+      .max(20)
+      .optional(),
+    operation: operationSchema,
+    policy: policySchema,
+  })
+  .refine(proposal => Boolean(proposal.policy.requireReviewerIdentity) === (proposal.reviewerId !== undefined), {
+    message: 'A reviewer ID is required exactly when the policy requires verified reviewer identity',
+    path: ['reviewerId'],
+  });
 
 /** Validates the raw proposal before Zod can discard values and then applies the policy defaults. */
 export const proposalSchema = z.preprocess((value: z.input<typeof proposalFields>, ctx) => {
@@ -53,6 +69,7 @@ export const proposalSchema = z.preprocess((value: z.input<typeof proposalFields
  * Immutable interaction settings supplied by the trusted workflow composition.
  * @property mode Explicit confirmation by default. The one-click-demo mode is for example compositions only.
  * @property allowAutomaticSubmission Explicit permission for automatic browser submission. Defaults to false.
+ * @property requireReviewerIdentity Requires a matching verified session and explicit confirmation when true.
  * @property expiresInMs Positive lifetime in milliseconds, fixed when staged. Defaults to one hour.
  */
 export type ApprovalPolicy = z.output<typeof policySchema>;
@@ -60,6 +77,7 @@ export type ApprovalPolicy = z.output<typeof policySchema>;
 /**
  * Domain-independent proposal frozen when staged.
  * @property reviewerEmail Destination for action links. A bearer link does not verify reviewer identity.
+ * @property reviewerId Opaque stable ID of the intended reviewer for identity-required confirmation.
  * @property title Short reviewer-facing operation title.
  * @property description Reviewer-facing explanation of the proposed operation.
  * @property proposedContent Optional bounded text projection of the exact proposed content for review.

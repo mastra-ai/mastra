@@ -75,6 +75,12 @@ test('local mode reopens a database created with the legacy setting and keeps th
     origin: 'https://approvals.example.test',
   };
   await before.ops.insertOne(REQUESTS, row);
+  // Model the approval table before reviewer attribution was added.
+  const database = before.authDatabase();
+  assert.equal(database.dialect, 'libsql');
+  await (database.client as { execute(sql: string): Promise<unknown> }).execute(
+    `ALTER TABLE ${REQUESTS} DROP COLUMN verifiedReviewerId`,
+  );
   await before.close();
 
   for (const env of [
@@ -84,7 +90,7 @@ test('local mode reopens a database created with the legacy setting and keeps th
     const storage = createDatabaseStorage(env);
     try {
       const request = await new ApprovalRepository(storage).get(row.id);
-      assert.deepEqual(request, { ...row, decidedAt: null, decisionSource: null });
+      assert.deepEqual(request, { ...row, decidedAt: null, decisionSource: null, verifiedReviewerId: null });
     } finally {
       await storage.close();
     }

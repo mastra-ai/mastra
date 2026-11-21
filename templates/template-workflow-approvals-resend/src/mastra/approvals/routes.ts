@@ -86,6 +86,7 @@ function input(requestId: string, action: string, token: string | null): LinkInp
 }
 async function resultFor(result: LinkResult, services: RouteServices, id: string): Promise<Result> {
   if (result.status === 'invalid' || result.status === 'pending') return { status: 400, message: INVALID };
+  if (result.status === 'forbidden') return { status: 403, message: FORBIDDEN };
   if (result.status === 'expired') return { status: 410, message: 'This approval request has expired.' };
   if (result.status === 'revoked') return { status: 410, message: 'This approval request is no longer available.' };
   if (result.status === 'resolved') {
@@ -144,14 +145,14 @@ export function createApprovalRoutes(services: () => RouteServices) {
           );
           if (!link) return html({ status: 400, message: INVALID });
           const current = services();
-          const result = await current.service.inspect(link);
+          const result = await current.service.inspect(link, c.req.raw);
           if (result.status !== 'pending') return html(await resultFor(result, current, link.requestId));
           const confirmation = result.request.proposal.policy.mode === 'confirmation' ? link.action : undefined;
           return page(
             confirmation
               ? `Confirm that you want to ${link.action} this request. No decision has been recorded.`
               : 'Processing your decision…',
-            { token: link.token, proof: current.forms.mint(link) },
+            { token: link.token, proof: current.forms.mint(link, result.reviewerBinding) },
             confirmation,
           );
         } catch {
@@ -187,9 +188,9 @@ export function createApprovalRoutes(services: () => RouteServices) {
         }
         const link = input(c.req.param('requestId'), c.req.param('action'), submission.token);
         if (!link) return json({ status: 400, message: INVALID });
-        if (!current.forms.verify(link, submission.proof)) return json({ status: 403, message: FORBIDDEN });
         try {
-          return json(await resultFor(await current.service.decide(link), current, link.requestId));
+          const result = await current.service.decide(link, { request, proof: submission.proof });
+          return json(await resultFor(result, current, link.requestId));
         } catch {
           return json({ status: 503, message: FAILED });
         }

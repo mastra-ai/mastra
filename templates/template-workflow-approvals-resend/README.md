@@ -38,7 +38,7 @@ An approval can arrive after a server restart or be submitted twice. This templa
 
 ## Local operation and recovery
 
-Use `APPROVAL_MODE=confirmation` for an explicit selected-action button. `one-click-demo` must be chosen explicitly and is limited to the simulated profiles; JavaScript opening the link submits the decision. A GET-only scan records no decision. Neither mode verifies the recipient's identity; a signed link is a bearer credential.
+Use `APPROVAL_MODE=confirmation` for an explicit selected-action button. `one-click-demo` must be chosen explicitly and is limited to the simulated profiles. JavaScript opening the link submits the decision in demo mode. A GET-only scan records no decision. By default, anyone holding a valid signed link can act on it. To require a matching reviewer session, see the [verified reviewer guide](guides/verified-reviewers.md).
 
 Recovery starts with the normal `npm run dev` entry point. Preserve the same database and signing configuration across restart. Structured `Approval lifecycle` events correlate requests, provider acceptance, decisions, expiry and dispatch results by approval ID without including links, addresses or proposal content. Provider acceptance, a recorded decision, and the workflow's final result are independent observations.
 

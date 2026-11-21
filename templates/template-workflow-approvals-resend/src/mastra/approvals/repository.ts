@@ -49,6 +49,8 @@ export interface ApprovalRequest extends ApprovalCorrelation, Record<string, unk
   decidedAt: number | null;
   /** Winning email or trusted local operator source, or null while unresolved. */
   decisionSource: 'email' | 'operator' | null;
+  /** Verified host reviewer ID for an identity-required email decision, or null for other decisions. */
+  verifiedReviewerId: string | null;
   /** Signed claim format version. Currently 1. */
   tokenVersion: number;
   /** Secret random seed used to reproduce both action-specific identifiers. */
@@ -113,6 +115,7 @@ const schemas: CollectionSchema[] = [
       state: { type: 'text' },
       decidedAt: { type: 'bigint', nullable: true },
       decisionSource: { type: 'text', nullable: true },
+      verifiedReviewerId: { type: 'text', nullable: true },
       tokenVersion: { type: 'integer' },
       nonce: { type: 'text' },
       approveIdHash: { type: 'text' },
