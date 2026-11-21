@@ -269,6 +269,48 @@ test('notification retry stops on permanent failure expiry changed payload or de
       });
   });
 
+  await t.test('daily quota rejection received after midnight can retry in the new UTC day', async t => {
+    for (const retryAfter of [undefined, '4']) {
+      await t.test(retryAfter ? 'honors the provider retry delay' : 'backs off briefly after the reset', async t => {
+        const fixture = await setup(t);
+        const midnight = Date.UTC(2027, 0, 16);
+        fixture.setTime(midnight - 1_000);
+        const request = await fixture.pending(fixture.runtime, 30_000);
+        fixture.provider.replies.push('hold');
+        const delivery = fixture.coordinator(fixture.runtime, { timeoutMs: 5_000, leaseMs: 10_000 });
+        const sending = delivery.reconcile();
+        try {
+          await until(
+            async () => fixture.provider.held.length,
+            length => length === 1,
+            3_000,
+          );
+          fixture.setTime(midnight + 1_000);
+        } finally {
+          fixture.provider.held[0]?.({
+            status: 429,
+            name: 'daily_quota_exceeded',
+            headers: retryAfter ? { 'Retry-After': retryAfter } : undefined,
+          });
+          await sending;
+        }
+        const row = await fixture.runtime.repository.notification(request.id);
+        assert.equal(row?.state, 'retry_due');
+        assert.equal(row.errorCategory, 'daily-quota');
+        assert.equal(row.nextAttemptAt, fixture.time() + (retryAfter ? 4_000 : 1_000));
+        await delivery.reconcile();
+        assert.equal(fixture.provider.requests.length, 1);
+        fixture.setTime(row.nextAttemptAt!);
+        await delivery.reconcile();
+        assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+        const [first, second] = fixture.provider.requests;
+        assert.ok(first.headers['idempotency-key']);
+        assert.equal(second.headers['idempotency-key'], first.headers['idempotency-key']);
+        assert.equal(second.body, first.body);
+      });
+    }
+  });
+
   await t.test('expired requests close before any provider I/O, including expiration during rendering', async t => {
     const fixture = await setup(t);
     const request = await fixture.pending();
@@ -441,24 +483,57 @@ test(
   },
 );
 
-test('bounded requests and durable claim ownership prevent concurrent or abandoned sends', async t => {
+test('an active delivery claim excludes another worker until the provider replies', async t => {
   const fixture = await setup(t);
   const request = await fixture.pending();
   fixture.provider.replies.push('hold');
   const other = fixture.open();
-  const sending = fixture.coordinator(fixture.runtime, { timeoutMs: 150, leaseMs: 300 }).reconcile();
-  await until(
-    async () => fixture.provider.held.length,
-    length => length === 1,
-  );
-  await other.delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 1, 'The active claim must exclude another connection');
-  await sending;
+  const sending = fixture.coordinator(fixture.runtime, { timeoutMs: 60_000, leaseMs: 65_000 }).reconcile();
+  try {
+    await until(
+      async () => fixture.provider.held.length,
+      length => length === 1,
+      5_000,
+    );
+    const claim = await fixture.runtime.repository.notification(request.id);
+    assert.equal(claim?.state, 'sending');
+    assert.ok(claim.claimExpiresAt! > fixture.time());
+    await other.delivery.reconcile();
+    assert.equal(fixture.provider.requests.length, 1);
+    assert.deepEqual(await other.runtime.repository.notification(request.id), claim);
+  } finally {
+    fixture.provider.held[0]?.();
+    await sending;
+  }
+  assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+});
+
+test('an abandoned provider response releases the claim for retry after the send timeout', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  fixture.provider.replies.push('hold');
+  await fixture.coordinator(fixture.runtime, { timeoutMs: 150, leaseMs: 300 }).reconcile();
+  assert.equal(fixture.provider.held.length, 1);
   const row = (await fixture.runtime.repository.notification(request.id))!;
   assert.equal(row.state, 'retry_due');
   assert.equal(row.errorCategory, 'transport-ambiguous');
   assert.equal(row.claimExpiresAt, null);
   assert.equal(fixture.events.filter(event => event.event === 'send-started').length, 1);
+});
+
+test('the approval provider fixture rejects requests without an idempotency key', async t => {
+  const provider = await notificationProvider();
+  t.after(() => provider.close());
+  for (const body of [{ subject: 'First' }, { subject: 'Second' }]) {
+    const response = await fetch(provider.baseUrl + '/emails', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).name, 'invalid_idempotency_key');
+  }
+  assert.equal(provider.logicalSends(), 0);
 });
 
 test('provider acceptance survives a lost local commit and an expired worker claim', async t => {

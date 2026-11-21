@@ -6,9 +6,10 @@ export type ApprovalEmailPayload = CreateEmailOptions;
 /** Safe provider outcome. Raw responses and errors never cross this boundary. */
 export type EmailSendResult =
   | { status: 'accepted'; id: string }
+  | { status: 'retry'; category: 'daily-quota'; retryAfterMs?: number }
   | {
       status: 'retry';
-      category: 'daily-quota' | 'rate-limit' | 'concurrent-request' | 'provider-unavailable' | 'transport-ambiguous';
+      category: 'rate-limit' | 'concurrent-request' | 'provider-unavailable' | 'transport-ambiguous';
     }
   | { status: 'stop'; category: 'configuration' | 'payload-conflict' | 'provider-rejected' };
 /** Injectable boundary for deterministic provider tests. Identity changes prohibit replay. */
@@ -49,7 +50,15 @@ export class ResendApprovalAdapter implements ApprovalEmailAdapter {
       const error = result.error;
       const code = error?.statusCode;
       const name = error?.name;
-      if (code === 429 && name === 'daily_quota_exceeded') return { status: 'retry', category: 'daily-quota' };
+      if (code === 429 && name === 'daily_quota_exceeded') {
+        const retryAfter = result.headers?.['retry-after'];
+        const delayMs = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1_000 : undefined;
+        return {
+          status: 'retry',
+          category: 'daily-quota',
+          retryAfterMs: Number.isSafeInteger(delayMs) ? delayMs : undefined,
+        };
+      }
       if (code === 429 && name === 'rate_limit_exceeded') return { status: 'retry', category: 'rate-limit' };
       if (code === 409 && name === 'concurrent_idempotent_requests')
         return { status: 'retry', category: 'concurrent-request' };

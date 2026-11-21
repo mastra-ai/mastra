@@ -14,6 +14,7 @@ import type { ApprovalService } from './service.ts';
 
 /** Resend retains a key for 24 hours from first acceptance; start conservatively before any I/O. */
 export const PROVIDER_WINDOW_MS = 24 * 60 * 60 * 1000;
+const UTC_DAY_MS = 86_400_000;
 /** Token-free notification lifecycle events. */
 export type NotificationEvent = ApprovalEvent;
 
@@ -219,7 +220,8 @@ export class NotificationCoordinator {
     }
     const { claim } = claimed;
     // The lease already ends at or before the approval and provider cutoffs.
-    const attemptTimeout = Math.min(this.timeoutMs, claim.claimExpiresAt! - this.time() - 1);
+    const attemptAt = this.time();
+    const attemptTimeout = Math.min(this.timeoutMs, claim.claimExpiresAt! - attemptAt - 1);
     if (attemptTimeout <= 0) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -243,10 +245,15 @@ export class NotificationCoordinator {
     } finally {
       if (timer) clearTimeout(timer);
     }
-    await this.finish(request, claim, outcome);
+    await this.finish(request, claim, outcome, attemptAt);
   }
 
-  private async finish(request: ApprovalRequest, claim: ApprovalNotification, outcome: EmailSendResult): Promise<void> {
+  private async finish(
+    request: ApprovalRequest,
+    claim: ApprovalNotification,
+    outcome: EmailSendResult,
+    attemptAt: number,
+  ): Promise<void> {
     const outcomeAt = this.time();
     const event = await this.options.repository.transaction(async ops => {
       const row = await ops.findOne<ApprovalNotification>(NOTIFICATIONS, { approvalId: request.id });
@@ -280,10 +287,14 @@ export class NotificationCoordinator {
         );
         return { name: 'notification-closed' };
       }
-      const next =
-        outcome.category === 'daily-quota'
-          ? Math.max(now, (Math.floor(outcomeAt / PROVIDER_WINDOW_MS) + 1) * PROVIDER_WINDOW_MS)
-          : now + Math.min(60_000, 1_000 * 2 ** Math.min(claim.attempts - 1, 6));
+      const backoff = Math.min(60_000, 1_000 * 2 ** Math.min(claim.attempts - 1, 6));
+      let next = now + backoff;
+      if (outcome.category === 'daily-quota') {
+        const resetAt = (Math.floor(attemptAt / UTC_DAY_MS) + 1) * UTC_DAY_MS;
+        // A response crossing midnight may report the quota from before the reset.
+        const wait = outcome.retryAfterMs ?? (outcomeAt >= resetAt ? backoff : 0);
+        next = Math.max(now, resetAt, outcomeAt + wait);
+      }
       const retry =
         outcome.status === 'retry' &&
         next + this.timeoutMs < Math.min(current.expiresAt, claim.firstAttemptAt! + PROVIDER_WINDOW_MS);

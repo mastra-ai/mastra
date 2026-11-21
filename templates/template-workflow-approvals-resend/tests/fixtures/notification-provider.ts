@@ -7,15 +7,31 @@ export interface ProviderRequest {
   body: string;
   headers: IncomingHttpHeaders;
 }
-export type ProviderReply = { status: number; name: string; message?: string } | 'reset' | 'hold';
+interface ProviderErrorReply {
+  status: number;
+  name: string;
+  message?: string;
+  headers?: Record<string, string>;
+}
+export type ProviderReply = ProviderErrorReply | 'reset' | 'hold';
 
 /** Real socket fixture retains provider idempotency even when the caller loses the response. */
 export async function notificationProvider() {
   const requests: ProviderRequest[] = [];
   const accepted = new Map<string, { body: string; id: string }>();
   const replies: ProviderReply[] = [];
-  const held: Array<() => void> = [];
+  const held: Array<(reply?: ProviderErrorReply) => void> = [];
   let logicalSends = 0;
+  const reject = (response: ServerResponse, reply: ProviderErrorReply) => {
+    response.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
+    response.end(
+      JSON.stringify({
+        name: reply.name,
+        statusCode: reply.status,
+        message: reply.message ?? 'Synthetic provider failure',
+      }),
+    );
+  };
   const accept = (response: ServerResponse, key: string, body: string) => {
     const previous = accepted.get(key);
     if (previous && previous.body !== body) {
@@ -32,10 +48,14 @@ export async function notificationProvider() {
     let body = '';
     for await (const chunk of request) body += chunk;
     requests.push({ body, headers: request.headers });
-    const key = String(request.headers['idempotency-key']);
+    const key = request.headers['idempotency-key'];
+    if (typeof key !== 'string' || !key) {
+      reject(response, { status: 400, name: 'invalid_idempotency_key', message: 'Approval requests require a key' });
+      return;
+    }
     const reply = replies.shift();
     if (reply === 'hold') {
-      held.push(() => accept(response, key, body));
+      held.push(result => (result ? reject(response, result) : accept(response, key, body)));
       return;
     }
     if (reply === 'reset') {
@@ -43,18 +63,8 @@ export async function notificationProvider() {
       request.socket.destroy();
       return;
     }
-    if (reply) {
-      response.writeHead(reply.status, { 'Content-Type': 'application/json' });
-      response.end(
-        JSON.stringify({
-          name: reply.name,
-          statusCode: reply.status,
-          message: reply.message ?? 'Synthetic provider failure',
-        }),
-      );
-      return;
-    }
-    accept(response, key, body);
+    if (reply) reject(response, reply);
+    else accept(response, key, body);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

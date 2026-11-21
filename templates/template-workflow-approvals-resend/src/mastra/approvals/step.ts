@@ -1,13 +1,9 @@
 import { createStep } from '@mastra/core/workflows';
 import { z } from 'zod';
-import { proposalSchema } from './policy.ts';
+import { approvalEvidenceSchema, proposalSchema } from './policy.ts';
 import type { ApprovalService } from './service.ts';
 
-/** Correlation retained both in native suspension and successful approval output. */
-export const approvalEvidenceSchema = z.strictObject({
-  approvalId: z.uuid(),
-  operationDigest: z.string().regex(/^[a-f0-9]{64}$/),
-});
+export { approvalEvidenceSchema } from './policy.ts';
 export const approvalOutputSchema = approvalEvidenceSchema.extend({ decision: z.enum(['approved', 'declined']) });
 
 /** Native reusable approval boundary. The host supplies a validated proposal and stable top-level IDs. */

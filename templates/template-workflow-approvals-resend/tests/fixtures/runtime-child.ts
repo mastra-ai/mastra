@@ -1,7 +1,9 @@
 import { checkpointAt, fixtureRuntime, record, snapshotAt, until } from './workflow-runtime.ts';
+import { serviceRuntime } from './approval-service.ts';
 
 const [mode, root] = process.argv.slice(2);
 if (!root) throw new Error('Fixture directory is required');
+const approvals = mode === 'recover' ? serviceRuntime(root, Date.now) : undefined;
 
 function report(value: unknown): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -16,9 +18,7 @@ const runtime = fixtureRuntime(
     ? async () => {
         const release = new Promise<void>(resolve => {
           const onMessage = (message: unknown) => {
-            if (message === 'state') {
-              void report({ event: 'blocked-state', state: runtime.recoveryWorker.state });
-            } else if (message === 'release') {
+            if (message === 'release') {
               process.off('message', onMessage);
               resolve();
             }
@@ -29,6 +29,10 @@ const runtime = fixtureRuntime(
         await release;
       }
     : undefined,
+  approvals &&
+    (async () => {
+      for (const request of await approvals.repository.unresolved()) await approvals.service.activate(request.id);
+    }),
 );
 
 async function main() {
@@ -59,6 +63,7 @@ async function main() {
   const replay = state === 'consumed' ? await runtime.checkpoints.resume(checkpoint, checkpoint.approvalId) : state;
   const snapshot = await snapshotAt(runtime, checkpoint.runId);
   await runtime.mastra.shutdown();
+  await approvals?.mastra.shutdown();
   await report({ event: 'done', checkpoint, state, replay, snapshot, worker: runtime.recoveryWorker.state });
   process.disconnect();
 }
@@ -66,6 +71,7 @@ async function main() {
 main().catch(async error => {
   await report({ event: 'error', message: error instanceof Error ? error.message : 'Fixture failed' });
   await runtime.mastra.shutdown({ drainTimeout: 100 });
+  await approvals?.mastra.shutdown({ drainTimeout: 100 });
   process.exitCode = 1;
   process.disconnect();
 });

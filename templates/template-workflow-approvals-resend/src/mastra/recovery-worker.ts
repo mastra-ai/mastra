@@ -7,13 +7,13 @@ export const RECOVERY_WORKER_NAME = 'approval-reconciliation';
 export interface RecoveryWorkerState {
   /** Whether scheduling is enabled. */
   running: boolean;
-  /** Whether one reconciliation pass is unsettled. */
+  /** Whether native recovery or approval reconciliation is unsettled. */
   inFlight: boolean;
   /** Number of transitions from stopped to running. */
   starts: number;
   /** Number of reconciliation passes started. */
   passes: number;
-  /** Number of passes that failed native recovery. */
+  /** Number of failed native recovery sweeps and approval reconciliation passes. */
   failures: number;
 }
 
@@ -23,6 +23,7 @@ export class RecoveryWorker extends MastraWorker {
   private running = false;
   private timer?: ReturnType<typeof setTimeout>;
   private inFlight?: Promise<void>;
+  private nativeRecovery?: Promise<void>;
   private starts = 0;
   private passes = 0;
   private failures = 0;
@@ -46,7 +47,7 @@ export class RecoveryWorker extends MastraWorker {
   get state(): RecoveryWorkerState {
     return {
       running: this.running,
-      inFlight: this.inFlight !== undefined,
+      inFlight: this.inFlight !== undefined || this.nativeRecovery !== undefined,
       starts: this.starts,
       passes: this.passes,
       failures: this.failures,
@@ -71,21 +72,21 @@ export class RecoveryWorker extends MastraWorker {
 
     this.inFlight = Promise.resolve()
       .then(async () => {
-        this.passes += 1;
+        if (!this.running) return;
+        const pass = ++this.passes;
         this.log('pass-started', true);
-        await this.mastra!.restartAllActiveWorkflowRuns();
-        await this.reconcileApprovals?.();
+        // Native restart waits for recovered runs to settle. Keep its sweep single-flight
+        // while approval reconciliation can keep processing independent checkpoints.
+        const recovery = (this.nativeRecovery ??= this.mastra!.restartAllActiveWorkflowRuns()
+          .catch(() => this.recordFailure('native-recovery-failed', pass))
+          .finally(() => {
+            this.nativeRecovery = undefined;
+          }));
+        if (this.reconcileApprovals) await this.reconcileApprovals();
+        else await recovery;
         this.log('pass-completed', true);
       })
-      .catch(() => {
-        this.failures += 1;
-        // Never log SDK errors, snapshots, approval references or database URLs.
-        this.deps!.logger.warn('Approval recovery lifecycle', {
-          event: 'pass-failed',
-          category: 'native-recovery-failed',
-          pass: this.passes,
-        });
-      })
+      .catch(() => this.recordFailure('approval-reconciliation-failed', this.passes))
       .finally(() => {
         this.inFlight = undefined;
         if (this.running) {
@@ -97,22 +98,21 @@ export class RecoveryWorker extends MastraWorker {
   }
 
   /**
-   * Stops scheduling and waits for an active pass within the configured drain deadline.
+   * Stops scheduling and waits for active recovery and reconciliation within the configured drain deadline.
    * @param options Mastra worker shutdown options.
-   * @param options.drainTimeout Maximum milliseconds to await the active pass. Defaults to five seconds.
+   * @param options.drainTimeout Maximum milliseconds to await active work. Defaults to five seconds.
    */
   async stop({ drainTimeout = 5_000 }: WorkerStopOptions = {}): Promise<void> {
-    if (!this.running && !this.inFlight) return;
+    if (!this.running && !this.inFlight && !this.nativeRecovery) return;
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
 
-    const active = this.inFlight;
-    if (active) {
+    if (this.inFlight || this.nativeRecovery) {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          active,
+          Promise.all([this.inFlight, this.nativeRecovery]),
           new Promise<void>(resolve => {
             deadline = setTimeout(resolve, Math.max(0, drainTimeout));
           }),
@@ -122,6 +122,12 @@ export class RecoveryWorker extends MastraWorker {
       }
     }
     this.log('stopped');
+  }
+
+  private recordFailure(category: string, pass: number): void {
+    this.failures += 1;
+    // Keep lifecycle diagnostics free of raw SDK errors and persisted payloads.
+    this.deps!.logger.warn('Approval recovery lifecycle', { event: 'pass-failed', category, pass });
   }
 
   private log(event: string, debug = false): void {

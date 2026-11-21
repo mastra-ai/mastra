@@ -39,7 +39,7 @@ export async function approve(root: string): Promise<void> {
   await writeFile(join(root, 'decision.json'), JSON.stringify({ ...(await checkpointAt(root)), decision: 'approved' }));
 }
 
-export function fixtureRuntime(root: string, barrier?: () => Promise<void>) {
+export function fixtureRuntime(root: string, barrier?: () => Promise<void>, reconcileApprovals?: () => Promise<void>) {
   const approvalStep = createStep({
     id: APPROVAL_STEP_ID,
     inputSchema: operationSchema,
@@ -98,7 +98,7 @@ export function fixtureRuntime(root: string, barrier?: () => Promise<void>) {
     .then(protectedStep)
     .commit();
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
-  const recoveryWorker = new RecoveryWorker(50);
+  const recoveryWorker = new RecoveryWorker(50, reconcileApprovals);
   const mastra = new Mastra({
     storage: storage.getMastraStorage(),
     workflows: { proof: workflow },

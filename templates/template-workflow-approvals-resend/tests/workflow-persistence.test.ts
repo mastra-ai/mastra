@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { serviceRuntime } from './fixtures/approval-service.ts';
 import {
   APPROVAL_STEP_ID,
   approve,
@@ -285,12 +286,19 @@ test('interrupted accepted resume is recovered from durable Mastra progress', { 
   assert.equal(barrier.state.starts, 1);
   assert.ok(barrier.state.passes >= 1);
   assert.equal(barrier.state.inFlight, true);
-  // A blocked real recovery pass must not overlap periodic ticks.
-  await new Promise(resolve => setTimeout(resolve, 175));
-  recovered.child.send('state');
-  const blocked = await recovered.message('blocked-state');
-  assert.equal(blocked.state.passes, barrier.state.passes);
-  assert.equal(blocked.state.inFlight, true);
+  // A new approval must be picked up on a later tick while the original restart is still blocked.
+  const approvals = serviceRuntime(root, Date.now);
+  cleanup(t, () => approvals.mastra.shutdown());
+  const unrelated = await approvals.stage();
+  assert.equal((await approvals.suspend(unrelated)).status, 'suspended');
+  await until(
+    () => approvals.repository.notification(unrelated.id),
+    notification => notification?.state === 'queued',
+    3_000,
+  );
+  assert.equal((await approvals.repository.get(unrelated.id))?.state, 'pending');
+  assert.equal((await eventsAt(root)).filter(value => value.event === 'approval-entered').length, 2);
+  assert.equal((await eventsAt(root)).filter(value => value.event === 'protected-effect').length, 0);
   recovered.child.send('release');
   const done = await recovered.message('done');
   assert.deepEqual(await recovered.exited, { code: 0, signal: null });

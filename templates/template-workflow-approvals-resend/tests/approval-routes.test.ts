@@ -170,6 +170,30 @@ test('approve and decline resume only their matching persisted runs', async t =>
   assert.equal(await fixture.storage.ops.count!(OUTCOMES, { protectedEffect: true }), 1);
 });
 
+test('native resume rejects restored approval evidence with extra fields', async t => {
+  const fixture = await httpFixture(t);
+  const entry = await fixture.pending('invalid-restored-evidence');
+  await fixture.browser(entry.links.approve);
+  assert.equal((await fixture.approvals.repository.get(entry.request.id))?.state, 'approved');
+
+  const store = await fixture.runtime.mastra.getStorage()!.getStore('workflows');
+  const snapshot = await fixture.snapshot(entry.request.runId);
+  assert.ok(snapshot);
+  const step = snapshot.context[STEP];
+  if (step.status !== 'suspended') throw new Error('Expected suspension');
+  step.suspendPayload = { ...step.suspendPayload, extra: 'unexpected evidence' };
+  await store!.persistWorkflowSnapshot({
+    workflowName: entry.request.workflowId,
+    runId: entry.request.runId,
+    snapshot,
+  });
+
+  const run = await fixture.runtime.workflow.createRun({ runId: entry.request.runId });
+  const result = await run.resume({ step: STEP, resumeData: entry.request.id });
+  assert.equal(result.status, 'failed');
+  assert.equal(await fixture.approvals.repository.outcome(entry.request.id), null);
+});
+
 test('submission rollback and recorded resume failure have different results', async t => {
   const fixture = await httpFixture(t);
   const pending = await fixture.pending('rollback-then-recover');

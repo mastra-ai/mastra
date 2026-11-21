@@ -6,6 +6,11 @@ const identifier = z.string().min(1).max(200);
 export const reviewerIdSchema = identifier.regex(/^[^\p{Cc}\p{Cs}]+$/u).refine(value => value === value.trim());
 /** Validates the exact native workflow, run and top-level step identifiers. */
 export const correlationSchema = z.strictObject({ workflowId: identifier, runId: identifier, stepId: identifier });
+/** Correlation retained both in native suspension and successful approval output. */
+export const approvalEvidenceSchema = z.strictObject({
+  approvalId: z.uuid(),
+  operationDigest: z.string().regex(/^[a-f0-9]{64}$/),
+});
 /** Validates interaction behavior. Automatic submission requires explicit permission from the trusted workflow. */
 export const policySchema = z
   .strictObject({

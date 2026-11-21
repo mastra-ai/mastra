@@ -30,14 +30,26 @@ test('proposal digests preserve JSON meaning across object order and reject loss
   assert.notEqual(digest(['a', 'b']), digest(['b', 'a']));
   const cyclic: unknown[] = [];
   cyclic.push(cyclic);
-  const inheritedIndex = Object.assign(Array(1), { label: 'extra' });
+  const inheritedIndex = Array(1);
   Object.setPrototypeOf(inheritedIndex, Object.assign(Object.create(Array.prototype), { 0: 'inherited' }));
   assert.throws(() => digest(inheritedIndex), /Invalid JSON proposal/);
+  const extraProperty = Object.assign(['dense'], { label: 'extra' });
   const hiddenIndex = Object.defineProperty(['hidden'], '0', { enumerable: false });
+  let arrayGetterCalls = 0;
   const accessorIndex = Object.defineProperty(Array(1), '0', {
     enumerable: true,
-    get: () => assert.fail('Array index getter was invoked'),
+    get: () => {
+      arrayGetterCalls++;
+      return 'unsafe';
+    },
   });
+  let objectGetterCalls = 0;
+  const accessorObject = {
+    get unsafe() {
+      objectGetterCalls++;
+      return 'unsafe';
+    },
+  };
   for (const operation of [
     undefined,
     NaN,
@@ -48,18 +60,17 @@ test('proposal digests preserve JSON meaning across object order and reject loss
     [undefined],
     Array(1),
     inheritedIndex,
+    extraProperty,
     hiddenIndex,
     accessorIndex,
     { a: undefined },
     cyclic,
-    {
-      get unsafe() {
-        throw new Error('Accessor invoked');
-      },
-    },
+    accessorObject,
   ]) {
     assert.throws(() => parseProposal({ ...proposal, operation }));
   }
+  assert.equal(arrayGetterCalls, 0, 'Validation read the array index getter');
+  assert.equal(objectGetterCalls, 0, 'Validation read the object property getter');
   assert.throws(() => parseProposal({ ...proposal, operation: JSON.parse('{"__proto__":{"canary":true},"safe":1}') }));
   assert.equal(digest(parseProposal(proposal).operation), digest(proposal.operation));
   const legacy = parseProposal(proposal);

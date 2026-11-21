@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
 import type { ApprovalForms } from './forms.ts';
 import {
+  approvalEvidenceSchema,
   canonicalJson,
   correlationSchema,
   digest,
@@ -512,12 +513,12 @@ export class ApprovalService {
   ): Promise<ApprovalRequest & { state: Resolution }> {
     const request = await this.recorded(binding, reference);
     const proposal = parseProposal(input);
+    const restored = approvalEvidenceSchema.safeParse(evidence);
     if (
       canonicalJson(request.proposal) !== canonicalJson(proposal) ||
-      !evidence ||
-      typeof evidence !== 'object' ||
-      (evidence as Record<string, unknown>).approvalId !== reference ||
-      (evidence as Record<string, unknown>).operationDigest !== request.operationDigest
+      !restored.success ||
+      restored.data.approvalId !== reference ||
+      restored.data.operationDigest !== request.operationDigest
     )
       throw new Error('Approval correlation rejected');
     return request;
