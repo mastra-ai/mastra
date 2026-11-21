@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import { canonicalJson, digest, parseProposal, policySchema } from '../src/mastra/approvals/policy.ts';
+import { createApprovalStep } from '../src/mastra/approvals/step.ts';
 import { ApprovalTokens, type ActionClaims } from '../src/mastra/approvals/tokens.ts';
 import { ORIGIN, proposal, SIGNING_KEY } from './fixtures/approval-service.ts';
 
@@ -29,6 +30,14 @@ test('proposal digests preserve JSON meaning across object order and reject loss
   assert.notEqual(digest(['a', 'b']), digest(['b', 'a']));
   const cyclic: unknown[] = [];
   cyclic.push(cyclic);
+  const inheritedIndex = Object.assign(Array(1), { label: 'extra' });
+  Object.setPrototypeOf(inheritedIndex, Object.assign(Object.create(Array.prototype), { 0: 'inherited' }));
+  assert.throws(() => digest(inheritedIndex), /Invalid JSON proposal/);
+  const hiddenIndex = Object.defineProperty(['hidden'], '0', { enumerable: false });
+  const accessorIndex = Object.defineProperty(Array(1), '0', {
+    enumerable: true,
+    get: () => assert.fail('Array index getter was invoked'),
+  });
   for (const operation of [
     undefined,
     NaN,
@@ -38,6 +47,9 @@ test('proposal digests preserve JSON meaning across object order and reject loss
     new Map(),
     [undefined],
     Array(1),
+    inheritedIndex,
+    hiddenIndex,
+    accessorIndex,
     { a: undefined },
     cyclic,
     {
@@ -59,6 +71,22 @@ test('proposal digests preserve JSON meaning across object order and reject loss
   assert.equal(parseProposal({ ...proposal, proposedContent: 'x'.repeat(16000) }).proposedContent?.length, 16000);
   for (const proposedContent of ['', 'x'.repeat(16001), 42])
     assert.throws(() => parseProposal({ ...proposal, proposedContent }));
+});
+
+test('the approval step input schema rejects a lossy proposal before execution', async () => {
+  const step = createApprovalStep({
+    id: 'review',
+    workflowId: 'publication',
+    service: () => assert.fail('Input validation needs no approval service'),
+  });
+  const invalid = await step.inputSchema!['~standard'].validate({
+    ...proposal,
+    operation: JSON.parse('{"safe":1,"__proto__":{"dropped":true}}'),
+  });
+  assert.ok(invalid.issues?.length);
+  const valid = await step.inputSchema!['~standard'].validate({ ...proposal, policy: {} });
+  assert.equal(valid.issues, undefined);
+  if (!valid.issues) assert.equal(valid.value.policy.mode, 'confirmation');
 });
 
 test('approval policies reject unsafe interaction modes and invalid deadlines', () => {

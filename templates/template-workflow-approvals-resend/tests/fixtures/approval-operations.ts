@@ -38,7 +38,7 @@ export async function command(args: string[], env: NodeJS.ProcessEnv, cwd = TEMP
   return { code, output };
 }
 function signal(child: ChildProcess, value: NodeJS.Signals) {
-  if (child.pid && child.exitCode === null && child.signalCode === null) {
+  if (child.pid !== undefined) {
     try {
       process.kill(-child.pid, value);
     } catch (error) {

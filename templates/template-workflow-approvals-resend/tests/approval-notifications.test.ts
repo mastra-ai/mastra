@@ -197,7 +197,6 @@ test('notification retry stops on permanent failure expiry changed payload or de
         { status: 401, name: 'invalid_api_key', state: 'attention_required', category: 'configuration' },
         { status: 422, name: 'validation_error', state: 'attention_required', category: 'provider-rejected' },
         { status: 409, name: 'invalid_idempotent_request', state: 'attention_required', category: 'payload-conflict' },
-        { status: 429, name: 'daily_quota_exceeded', state: 'attention_required', category: 'provider-rejected' },
         { status: 429, name: 'monthly_quota_exceeded', state: 'attention_required', category: 'provider-rejected' },
         { status: 429, name: 'rate_limit_exceeded', state: 'retry_due', category: 'rate-limit' },
         { status: 409, name: 'concurrent_idempotent_requests', state: 'retry_due', category: 'concurrent-request' },
@@ -240,6 +239,35 @@ test('notification retry stops on permanent failure expiry changed payload or de
         });
     },
   );
+
+  await t.test('daily quota retries at UTC midnight only when the retry fits', async t => {
+    for (const lifetime of [5_000, 30_000])
+      await t.test(`lifetime ${lifetime} ms`, async t => {
+        const fixture = await setup(t);
+        const midnight = Date.UTC(2027, 0, 16);
+        fixture.setTime(midnight - 5_000);
+        const request = await fixture.pending(fixture.runtime, lifetime);
+        fixture.provider.replies.push({ status: 429, name: 'daily_quota_exceeded' });
+        await fixture.delivery.reconcile();
+        const row = (await fixture.runtime.repository.notification(request.id))!;
+        if (lifetime === 5_000) {
+          assert.equal(row.state, 'attention_required');
+          assert.equal(row.errorCategory, 'retry-window-ended');
+          assert.equal(row.nextAttemptAt, null);
+          return;
+        }
+        assert.equal(row.state, 'retry_due');
+        assert.equal(row.errorCategory, 'daily-quota');
+        assert.equal(row.nextAttemptAt, midnight);
+        fixture.setTime(midnight - 1);
+        await fixture.delivery.reconcile();
+        assert.equal(fixture.provider.requests.length, 1);
+        fixture.setTime(midnight);
+        await fixture.delivery.reconcile();
+        assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+        assert.equal(fixture.provider.requests.length, 2);
+      });
+  });
 
   await t.test('expired requests close before any provider I/O, including expiration during rendering', async t => {
     const fixture = await setup(t);
@@ -314,29 +342,98 @@ test('notification retry stops on permanent failure expiry changed payload or de
   });
 });
 
-test('an in-flight send cannot overwrite a winning decision and retains late provider acceptance', async t => {
+test('a failed render cannot stop a retry scheduled by another worker', { timeout: 10_000 }, async t => {
   const fixture = await setup(t);
-  // Repeat the real socket handoff: closure always commits before the held response is released.
-  for (let round = 0; round < 20; round++) {
-    const request = await fixture.pending();
-    fixture.provider.replies.push('hold');
-    const sending = fixture.delivery.reconcile();
-    await until(
-      async () => fixture.provider.held.length,
-      length => length === round + 1,
-    );
-    const links = await fixture.runtime.service.links(request.id);
-    assert.equal((await fixture.runtime.service.decide(linkInput(links.approve, 'approve'))).status, 'recorded');
-    fixture.provider.held[round]();
-    await sending;
-    const row = (await fixture.runtime.repository.notification(request.id))!;
-    assert.equal(row.state, 'closed');
-    assert.equal(row.acceptedId, `email-fixture-${round + 1}`);
-    assert.equal((await fixture.runtime.repository.get(request.id))!.state, 'approved');
-    assert.equal((await fixture.runtime.repository.dispatch(request.id))!.state, 'queued');
+  const request = await fixture.pending();
+  const other = fixture.open();
+  let startedRendering!: () => void;
+  let failRender!: () => void;
+  const rendering = new Promise<void>(resolve => (startedRendering = resolve));
+  const blocked = new Promise<void>(resolve => (failRender = resolve));
+  const staleWorker = fixture
+    .coordinator(fixture.runtime, {
+      render: async () => {
+        startedRendering();
+        await blocked;
+        throw new Error('Synthetic render failure');
+      },
+    })
+    .reconcile();
+  try {
+    await rendering;
+    fixture.provider.replies.push({ status: 503, name: 'service_unavailable' });
+    await other.delivery.reconcile();
+    const retry = (await other.runtime.repository.notification(request.id))!;
+    assert.equal(retry.state, 'retry_due');
+    failRender();
+    await staleWorker;
+    assert.deepEqual(await other.runtime.repository.notification(request.id), retry);
+    fixture.setTime(retry.nextAttemptAt!);
+    await other.delivery.reconcile();
+    assert.equal((await other.runtime.repository.notification(request.id))?.state, 'accepted');
+  } finally {
+    failRender();
+    await staleWorker;
   }
-  assert.equal(fixture.provider.logicalSends(), 20);
 });
+
+test('a short-lived approval gets a first send with the default timeout', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending(fixture.runtime, 5_000);
+  await fixture.coordinator(fixture.runtime, { timeoutMs: undefined, leaseMs: undefined }).reconcile();
+  assert.equal(fixture.provider.requests.length, 1);
+  assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+});
+
+test('an expired claim acknowledged late leaves notification delivery to another worker', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  const { repository } = fixture.runtime;
+  const transaction = repository.transaction.bind(repository);
+  t.mock.method(repository, 'transaction', async (callback: Parameters<typeof transaction>[0]) => {
+    const result = await transaction(callback);
+    if (result && typeof result === 'object' && 'claim' in result) fixture.setTime(fixture.time() + 16_000);
+    return result;
+  });
+  await fixture.coordinator(fixture.runtime, { timeoutMs: undefined, leaseMs: undefined }).reconcile();
+  assert.equal(fixture.provider.requests.length, 0);
+  const staleClaim = (await repository.notification(request.id))!;
+  assert.equal(staleClaim.state, 'sending');
+  assert.ok(staleClaim.claimExpiresAt! < fixture.time());
+  const other = fixture.open();
+  await other.delivery.reconcile();
+  const delivered = (await other.runtime.repository.notification(request.id))!;
+  assert.equal(delivered.state, 'accepted');
+  assert.equal(delivered.claimVersion, staleClaim.claimVersion + 1);
+  assert.equal(fixture.provider.requests.length, 1);
+});
+
+test(
+  'an in-flight send cannot overwrite a winning decision and retains late provider acceptance',
+  { timeout: 30_000 },
+  async t => {
+    const fixture = await setup(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    // Repeat the real socket handoff: closure always commits before the held response is released.
+    for (let round = 0; round < 20; round++) {
+      const request = await fixture.pending();
+      fixture.provider.replies.push('hold');
+      const held = fixture.provider.waitForHold();
+      const sending = fixture.delivery.reconcile();
+      const release = await held;
+      const links = await fixture.runtime.service.links(request.id);
+      assert.equal((await fixture.runtime.service.decide(linkInput(links.approve, 'approve'))).status, 'recorded');
+      release();
+      await sending;
+      const row = (await fixture.runtime.repository.notification(request.id))!;
+      assert.equal(row.state, 'closed');
+      assert.equal(row.acceptedId, `email-fixture-${round + 1}`);
+      assert.equal((await fixture.runtime.repository.get(request.id))!.state, 'approved');
+      assert.equal((await fixture.runtime.repository.dispatch(request.id))!.state, 'queued');
+    }
+    assert.equal(fixture.provider.logicalSends(), 20);
+  },
+);
 
 test('bounded requests and durable claim ownership prevent concurrent or abandoned sends', async t => {
   const fixture = await setup(t);

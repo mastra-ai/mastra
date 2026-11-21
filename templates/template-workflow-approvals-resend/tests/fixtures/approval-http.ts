@@ -119,14 +119,20 @@ async function gateway(upstream: string) {
       forwarded.push({ method: incoming.method!, path });
       const headers: IncomingHttpHeaders = { ...incoming.headers, host: new URL(upstream).host };
       delete headers['x-fixture-scheme'];
+      const upstreamFailed = () => {
+        if (outgoing.headersSent) {
+          outgoing.destroy();
+          return;
+        }
+        outgoing.writeHead(502);
+        outgoing.end('Fixture upstream failed');
+      };
       const proxy = request(new URL(incoming.url!, upstream), { method: incoming.method, headers }, response => {
+        response.once('error', upstreamFailed);
         outgoing.writeHead(response.statusCode!, response.headers);
         response.pipe(outgoing);
       });
-      proxy.on('error', () => {
-        outgoing.writeHead(502);
-        outgoing.end('Fixture upstream failed');
-      });
+      proxy.once('error', upstreamFailed);
       incoming.pipe(proxy);
     } catch {
       outgoing.writeHead(500);
@@ -156,11 +162,30 @@ export async function httpFixture(
   options: Pick<ApprovalRuntimeOptions, 'proposalProvider' | 'useCaseConfiguration'> = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'approval-http-proof-'));
+  const cleanups: Array<() => void | Promise<void>> = [() => rm(root, { recursive: true, force: true })];
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups.reverse()) {
+      try {
+        await cleanup();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Approval HTTP fixture cleanup failed');
+  });
   const provider = await notificationProvider();
+  cleanups.push(provider.close);
+  const previousStudioPath = process.env.MASTRA_STUDIO_PATH;
+  cleanups.push(() => {
+    if (previousStudioPath === undefined) delete process.env.MASTRA_STUDIO_PATH;
+    else process.env.MASTRA_STUDIO_PATH = previousStudioPath;
+  });
   const logger = new CapturedLogger();
   const events: unknown[] = [];
   let now = 1_800_000_000_000;
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
+  cleanups.push(() => storage.close());
   const runtime = createApprovalRuntime({
     ...options,
     storage,
@@ -175,27 +200,22 @@ export async function httpFixture(
     logger,
     log: event => events.push(event),
   });
+  cleanups.push(() => runtime.mastra.shutdown());
   // Keep production composition and registered routes; choose a disposable socket and avoid process signal handlers.
   Object.assign(runtime.mastra.getServer()!, { port: 0, handleShutdownSignals: false });
-  const previousStudioPath = process.env.MASTRA_STUDIO_PATH;
   // The CLI packages the real Studio assets; deployer's standalone module intentionally does not.
   process.env.MASTRA_STUDIO_PATH = fileURLToPath(new URL('./studio', import.meta.resolve('mastra')));
   const server = await createNodeServer(runtime.mastra, { tools: {}, studio: true });
+  cleanups.push(() => close(server as Server));
   if (!server.listening) await once(server, 'listening');
   await runtime.mastra.stopWorkers();
   const local = address(server as Server);
   const ingress = await gateway(local);
+  cleanups.push(
+    () => close(ingress.server),
+    () => runtime.mastra.stopWorkers(),
+  );
   const approvals = runtime.getApprovals();
-  t.after(async () => {
-    await runtime.mastra.stopWorkers();
-    await close(ingress.server);
-    await close(server as Server);
-    await runtime.mastra.shutdown();
-    await provider.close();
-    if (previousStudioPath === undefined) delete process.env.MASTRA_STUDIO_PATH;
-    else process.env.MASTRA_STUDIO_PATH = previousStudioPath;
-    await rm(root, { recursive: true, force: true });
-  });
   const snapshot = async (runId: string, workflowName = WORKFLOW) => {
     const store = await runtime.mastra.getStorage()!.getStore('workflows');
     return store!.loadWorkflowSnapshot({ workflowName, runId });
@@ -345,6 +365,7 @@ export async function rawRequest(base: string, path: string, method = 'GET', hea
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const outgoing = request(base, { path, method, headers }, response => {
       let body = '';
+      response.once('error', reject);
       response.on('data', chunk => {
         body += chunk;
       });

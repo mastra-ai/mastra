@@ -51,6 +51,39 @@ async function setup(t: TestContext) {
   };
 }
 
+test('removing a simulated profile allows closure while preventing activation and link authorization', async t => {
+  const fixture = await setup(t);
+  const { runtime } = fixture;
+  const enabled = new ApprovalService({
+    repository: runtime.repository,
+    checkpoints: runtime.checkpoints,
+    tokens: runtime.tokens,
+    now: fixture.time,
+    simulatedProfiles: [{ workflowId: WORKFLOW_ID, stepId: STEP_ID }],
+  });
+  const stage = () =>
+    enabled.stage(
+      { workflowId: WORKFLOW_ID, stepId: STEP_ID, runId: randomUUID() },
+      { ...proposal, policy: { ...proposal.policy, mode: 'one-click-demo', allowAutomaticSubmission: true } },
+    );
+  const pending = await stage();
+  await runtime.suspend(pending);
+  assert.equal(await enabled.activate(pending.id), true);
+  const links = await enabled.links(pending.id);
+  assert.equal((await runtime.service.inspect(linkInput(links.approve, 'approve'))).status, 'invalid');
+  assert.equal(await runtime.service.close(pending.id, 'revoked'), true);
+  assert.equal((await runtime.repository.get(pending.id))?.state, 'revoked');
+  assert.equal((await runtime.repository.notification(pending.id))?.state, 'closed');
+
+  const staged = await stage();
+  await runtime.suspend(staged);
+  assert.equal(await runtime.service.activate(staged.id), false);
+  fixture.setTime(staged.expiresAt);
+  assert.equal(await runtime.service.close(staged.id, 'expired'), true);
+  assert.equal((await runtime.repository.get(staged.id))?.state, 'expired');
+  assert.equal((await runtime.repository.notification(staged.id))?.state, 'closed');
+});
+
 test('staging is idempotent and activation requires persisted suspension', async t => {
   const fixture = await setup(t);
   const { runtime } = fixture;

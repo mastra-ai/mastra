@@ -78,25 +78,16 @@ export class NotificationCoordinator {
     emitApprovalEvent(this.options.log, { approvalId, event, at: this.time(), ...(category ? { category } : {}) });
   }
 
-  private async attention(id: string, category: string): Promise<void> {
-    const changed = await this.options.repository.transaction(async ops => {
-      const row = await ops.findOne<ApprovalNotification>(NOTIFICATIONS, { approvalId: id });
-      if (
-        row &&
-        ['blocked', 'queued', 'retry_due', 'sending'].includes(row.state) &&
-        (row.state !== 'sending' || (row.claimExpiresAt ?? 0) <= this.time())
-      ) {
-        return (
-          (await ops.updateMany(
-            NOTIFICATIONS,
-            { approvalId: id, state: row.state, claimVersion: row.claimVersion },
-            { state: 'attention_required', errorCategory: category },
-          )) === 1
-        );
-      }
-      return false;
-    });
-    if (changed) this.emit(id, 'attention-required', category);
+  private async attention(observed: ApprovalNotification, category: string): Promise<void> {
+    const { approvalId, state, claimVersion } = observed;
+    const changed = await this.options.repository.transaction(ops =>
+      ops.updateMany(
+        NOTIFICATIONS,
+        { approvalId, state, claimVersion },
+        { state: 'attention_required', errorCategory: category },
+      ),
+    );
+    if (changed === 1) this.emit(approvalId, 'attention-required', category);
   }
 
   private async deliver(initial: ApprovalRequest): Promise<void> {
@@ -115,7 +106,7 @@ export class NotificationCoordinator {
     if (previous.state === 'retry_due' && (previous.nextAttemptAt ?? 0) > now) return;
     // A queued row cannot rely on the activation's earlier checkpoint read.
     if ((await checkpoints.read({ ...request, approvalId: request.id })) !== 'suspended') {
-      await this.attention(request.id, 'checkpoint-unavailable');
+      await this.attention(previous, 'checkpoint-unavailable');
       return;
     }
     if (this.time() >= request.expiresAt) {
@@ -145,7 +136,7 @@ export class NotificationCoordinator {
       };
     } catch {
       if (this.time() >= request.expiresAt) await service.close(request.id, 'expired');
-      else await this.attention(request.id, 'payload-unavailable');
+      else await this.attention(previous, 'payload-unavailable');
       return;
     }
     const fingerprint = 'approval-email-v1:' + digest(payload);
@@ -153,12 +144,12 @@ export class NotificationCoordinator {
       (previous.payloadFingerprint && previous.payloadFingerprint !== fingerprint) ||
       (previous.providerIdentity && previous.providerIdentity !== email.identity)
     ) {
-      await this.attention(request.id, 'payload-or-provider-changed');
+      await this.attention(previous, 'payload-or-provider-changed');
       return;
     }
     // Rendering and native snapshot I/O can consume time. Recheck both before the claim transaction.
     if ((await checkpoints.read({ ...request, approvalId: request.id })) !== 'suspended') {
-      await this.attention(request.id, 'checkpoint-unavailable');
+      await this.attention(previous, 'checkpoint-unavailable');
       return;
     }
     const claimed = await repository.transaction(async ops => {
@@ -186,10 +177,10 @@ export class NotificationCoordinator {
         return null;
       const firstAttemptAt = row.firstAttemptAt ?? at;
       const cutoff = Math.min(current.expiresAt, firstAttemptAt + PROVIDER_WINDOW_MS);
-      if (at + this.timeoutMs >= cutoff) {
+      if (row.firstAttemptAt !== null && at + this.timeoutMs >= cutoff) {
         await ops.updateMany(
           NOTIFICATIONS,
-          { approvalId: current.id, claimVersion: row.claimVersion },
+          { approvalId: current.id, state: row.state, claimVersion: row.claimVersion },
           { state: 'attention_required', errorCategory: 'retry-window-ended' },
         );
         return { attention: 'retry-window-ended' };
@@ -215,7 +206,7 @@ export class NotificationCoordinator {
         )) !== 1
       )
         return null;
-      return { claim, cutoff };
+      return { claim };
     });
     if (!claimed) return;
     if ('closed' in claimed) {
@@ -226,40 +217,37 @@ export class NotificationCoordinator {
       this.emit(request.id, 'attention-required', claimed.attention);
       return;
     }
-    // Include transaction latency in the bounded attempt, without resetting the first-attempt clock.
-    const remaining = claimed.cutoff - this.time() - 1;
-    if (remaining < this.timeoutMs) {
-      await this.finish(request, claimed.claim, { status: 'stop', category: 'configuration' }, 'retry-window-ended');
-      return;
-    }
-    this.emit(request.id, 'send-started');
+    const { claim } = claimed;
+    // The lease already ends at or before the approval and provider cutoffs.
+    const attemptTimeout = Math.min(this.timeoutMs, claim.claimExpiresAt! - this.time() - 1);
+    if (attemptTimeout <= 0) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let outcome: EmailSendResult;
     try {
-      outcome = await Promise.race([
-        Promise.resolve()
-          .then(() => email.send(payload, { idempotencyKey: claimed.claim.providerKey!, signal: abort.signal }))
-          .catch((): EmailSendResult => ({ status: 'retry', category: 'transport-ambiguous' })),
-        new Promise<EmailSendResult>(resolve => {
-          timer = setTimeout(() => {
-            abort.abort();
-            resolve({ status: 'retry', category: 'transport-ambiguous' });
-          }, this.timeoutMs);
-        }),
-      ]);
+      const deadline = new Promise<EmailSendResult>(resolve => {
+        timer = setTimeout(() => {
+          abort.abort();
+          resolve({ status: 'retry', category: 'transport-ambiguous' });
+        }, attemptTimeout);
+      });
+      const sending = (async (): Promise<EmailSendResult> => {
+        try {
+          return await email.send(payload, { idempotencyKey: claim.providerKey!, signal: abort.signal });
+        } catch {
+          return { status: 'retry', category: 'transport-ambiguous' };
+        }
+      })();
+      this.emit(request.id, 'send-started');
+      outcome = await Promise.race([sending, deadline]);
     } finally {
       if (timer) clearTimeout(timer);
     }
-    await this.finish(request, claimed.claim, outcome);
+    await this.finish(request, claim, outcome);
   }
 
-  private async finish(
-    request: ApprovalRequest,
-    claim: ApprovalNotification,
-    outcome: EmailSendResult,
-    overrideCategory?: string,
-  ): Promise<void> {
+  private async finish(request: ApprovalRequest, claim: ApprovalNotification, outcome: EmailSendResult): Promise<void> {
+    const outcomeAt = this.time();
     const event = await this.options.repository.transaction(async ops => {
       const row = await ops.findOne<ApprovalNotification>(NOTIFICATIONS, { approvalId: request.id });
       const current = await ops.findOne<ApprovalRequest>(REQUESTS, { id: request.id });
@@ -292,12 +280,14 @@ export class NotificationCoordinator {
         );
         return { name: 'notification-closed' };
       }
-      const next = now + Math.min(60_000, 1_000 * 2 ** Math.min(claim.attempts - 1, 6));
+      const next =
+        outcome.category === 'daily-quota'
+          ? Math.max(now, (Math.floor(outcomeAt / PROVIDER_WINDOW_MS) + 1) * PROVIDER_WINDOW_MS)
+          : now + Math.min(60_000, 1_000 * 2 ** Math.min(claim.attempts - 1, 6));
       const retry =
         outcome.status === 'retry' &&
         next + this.timeoutMs < Math.min(current.expiresAt, claim.firstAttemptAt! + PROVIDER_WINDOW_MS);
-      const category =
-        overrideCategory ?? (outcome.status === 'retry' && !retry ? 'retry-window-ended' : outcome.category);
+      const category = outcome.status === 'retry' && !retry ? 'retry-window-ended' : outcome.category;
       const changed = await ops.updateMany(
         NOTIFICATIONS,
         { approvalId: request.id, claimVersion: claim.claimVersion, state: 'sending' },

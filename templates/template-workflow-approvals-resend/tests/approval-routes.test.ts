@@ -265,6 +265,9 @@ test('public boundary forwards only approval paths and methods', async t => {
     assert.equal(response.status, 404, 'Public policy exposed a noncanonical path');
     assert.equal(response.body, 'Not found');
   }
+  const privatePost = await rawRequest(fixture.ingress.base, CONTROL + '/start-async', 'POST');
+  assert.equal(privatePost.status, 404);
+  assert.equal(privatePost.body, 'Not found');
   assert.equal((await rawRequest(fixture.ingress.base, path, 'GET', { 'x-fixture-scheme': 'http' })).status, 404);
   assert.equal(fixture.ingress.forwarded.length, forwarded);
   assert.deepEqual(

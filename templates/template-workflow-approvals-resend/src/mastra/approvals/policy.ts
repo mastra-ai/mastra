@@ -19,8 +19,8 @@ export const policySchema = z
   .refine(policy => policy.mode !== 'one-click-demo' || policy.allowAutomaticSubmission, {
     message: 'One-click mode requires explicit automatic submission permission',
   });
-/** Validates reviewer, display content, JSON operation and immutable approval policy. */
-export const proposalSchema = z.strictObject({
+const operationSchema = z.json();
+const proposalFields = z.strictObject({
   reviewerEmail: z.email(),
   title: z.string().min(1).max(200),
   description: z.string().max(4000),
@@ -29,9 +29,26 @@ export const proposalSchema = z.strictObject({
     .array(z.strictObject({ label: z.string().min(1).max(100), value: z.string().max(1000) }))
     .max(20)
     .optional(),
-  operation: z.json(),
+  operation: operationSchema,
   policy: policySchema,
 });
+
+/** Validates the raw proposal before Zod can discard values and then applies the policy defaults. */
+export const proposalSchema = z.preprocess((value: z.input<typeof proposalFields>, ctx) => {
+  try {
+    canonicalJson(value);
+  } catch {
+    ctx.addIssue({ code: 'custom', message: 'Invalid JSON proposal' });
+    return z.NEVER;
+  }
+  const operation = value?.operation;
+  const parsed = operationSchema.safeParse(operation);
+  if (parsed.success && canonicalJson(operation) !== canonicalJson(parsed.data)) {
+    ctx.addIssue({ code: 'custom', path: ['operation'], message: 'Lossy JSON proposal' });
+    return z.NEVER;
+  }
+  return value;
+}, proposalFields);
 /**
  * Immutable interaction settings supplied by the trusted workflow composition.
  * @property mode Explicit confirmation by default. The one-click-demo mode is for example compositions only.
@@ -85,7 +102,13 @@ export function canonicalJson(value: unknown): string {
       }
       if (Array.isArray(item)) {
         if (keys.length !== item.length + 1) throw new Error('Invalid JSON proposal');
-        return '[' + Array.from({ length: item.length }, (_, index) => encode(item[index])).join(',') + ']';
+        const elements: string[] = [];
+        for (let index = 0; index < item.length; index++) {
+          const descriptor = Object.getOwnPropertyDescriptor(item, index);
+          if (!descriptor?.enumerable || !('value' in descriptor)) throw new Error('Invalid JSON proposal');
+          elements.push(encode(descriptor.value));
+        }
+        return '[' + elements.join(',') + ']';
       }
       return (
         '{' +
@@ -119,11 +142,5 @@ export function digest(value: unknown): string {
  * @returns A validated proposal ready to freeze and digest.
  */
 export function parseProposal(value: unknown): ApprovalProposal {
-  // Reject lossy JSON inputs before Zod can clone or transform them.
-  canonicalJson(value);
-  const proposal = proposalSchema.parse(value);
-  if (canonicalJson((value as { operation: unknown }).operation) !== canonicalJson(proposal.operation)) {
-    throw new Error('Lossy JSON proposal');
-  }
-  return proposal;
+  return proposalSchema.parse(value);
 }

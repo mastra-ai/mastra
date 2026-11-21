@@ -157,7 +157,7 @@ async function unusedPort(): Promise<number> {
 }
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.pid && child.exitCode === null && child.signalCode === null) {
+  if (child.pid !== undefined) {
     try {
       process.kill(-child.pid, signal);
     } catch (error) {

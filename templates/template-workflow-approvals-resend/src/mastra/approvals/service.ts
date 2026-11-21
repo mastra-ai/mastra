@@ -141,19 +141,14 @@ export class ApprovalService {
     return result;
   }
 
-  private intact(request: ApprovalRequest, checkSigningConfig = true): boolean {
+  private persistedIntegrity(request: ApprovalRequest): boolean {
     try {
       const proposal = parseProposal(request.proposal);
       return (
         digest(proposal) === request.proposalDigest &&
         digest(proposal.operation) === request.operationDigest &&
-        (proposal.policy.mode !== 'one-click-demo' || this.isSimulated(request)) &&
         request.tokenVersion === 1 &&
         /^[A-Za-z0-9_-]{43}$/.test(request.nonce) &&
-        (!checkSigningConfig ||
-          (request.origin === this.tokens.origin &&
-            tokenIdHash(this.tokens.identifier(request.nonce, 'approve')) === request.approveIdHash &&
-            tokenIdHash(this.tokens.identifier(request.nonce, 'decline')) === request.declineIdHash)) &&
         Number.isSafeInteger(request.createdAt) &&
         Number.isSafeInteger(request.expiresAt) &&
         request.createdAt >= 0 &&
@@ -162,6 +157,17 @@ export class ApprovalService {
     } catch {
       return false;
     }
+  }
+
+  private intact(request: ApprovalRequest, checkSigningConfig = true): boolean {
+    return (
+      this.persistedIntegrity(request) &&
+      (request.proposal.policy.mode !== 'one-click-demo' || this.isSimulated(request)) &&
+      (!checkSigningConfig ||
+        (request.origin === this.tokens.origin &&
+          tokenIdHash(this.tokens.identifier(request.nonce, 'approve')) === request.approveIdHash &&
+          tokenIdHash(this.tokens.identifier(request.nonce, 'decline')) === request.declineIdHash))
+    );
   }
 
   /**
@@ -490,10 +496,10 @@ export class ApprovalService {
     if (reason !== 'expired' && reason !== 'revoked') throw new Error('Invalid approval closure');
     const changed = await this.repository.transaction(async ops => {
       const request = await ops.findOne<ApprovalRequest>(REQUESTS, { id });
-      // Closure requires no old bearer credential, so key/origin rotation cannot strand a request.
+      // Closure relies on persisted integrity so configuration changes cannot strand a request.
       if (
         !request ||
-        !this.intact(request, false) ||
+        !this.persistedIntegrity(request) ||
         (request.state !== 'awaiting_suspension' && request.state !== 'pending')
       )
         return false;
