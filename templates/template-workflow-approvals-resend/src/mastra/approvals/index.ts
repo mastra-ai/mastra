@@ -37,11 +37,12 @@ export function createEmailApproval(options: {
     tokens,
     now: options.now,
     simulatedProfiles: options.simulatedProfiles,
+    log: options.log,
   });
   const email = options.email ?? new ResendApprovalAdapter({ apiKey: options.resendApiKey ?? '' });
   const coordinator = new NotificationCoordinator({ ...options, repository, checkpoints, service, email });
   const forms = new ApprovalForms(options.signingSecret, tokens.origin, options.now);
-  const dispatch = new ResumeCoordinator({ repository, checkpoints, service, now: options.now });
+  const dispatch = new ResumeCoordinator({ repository, checkpoints, service, now: options.now, log: options.log });
   return { repository, checkpoints, tokens, service, coordinator, forms, dispatch };
 }
 

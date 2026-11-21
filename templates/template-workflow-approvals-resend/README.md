@@ -8,10 +8,10 @@ An approval can arrive after a server restart or be submitted twice. This templa
 
 ## Prerequisites
 
-- Set `OPENAI_API_KEY` for the proposal writer used by the AI workflows. [OpenAI API keys](https://platform.openai.com/api-keys)
-- Set `RESEND_API_KEY` and `RESEND_FROM` for email delivery. The testing sender `onboarding@resend.dev` can send to your Resend account email. Use a verified sending domain for other recipients and turn off click tracking on approval links. [Resend API keys](https://resend.com/api-keys) · [Sending domains](https://resend.com/domains)
+- **[OpenAI API key](https://platform.openai.com/api-keys)**: set `OPENAI_API_KEY` for the proposal writer used by the AI workflows.
+- **[Resend API key](https://resend.com/api-keys)**: set `RESEND_API_KEY` and `RESEND_FROM` for email delivery. The shared testing sender `onboarding@resend.dev` sends only to your Resend account email and supports synthetic inbox checks. Approval buttons from this sender were observed using Resend click-tracking redirects. For a live smoke test with direct approval buttons, use a [verified sending domain](https://resend.com/domains) with click tracking disabled in its domain settings. A tracked-link test does not verify that condition. See the [operations guide](guides/operations.md#validate-local-wiring-and-live-delivery).
 - Set `DEMO_APPROVER_EMAIL` to the reviewer for the two AI workflows. The defaults are `APPROVAL_MODE=confirmation` and `APPROVAL_LIFETIME_MINUTES=60`. Generate a stable `APPROVAL_SIGNING_SECRET` with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`.
-- Set `APPROVAL_BASE_URL` to the public HTTPS origin that serves the review links. For local development, configure ngrok with your authtoken and use your assigned HTTPS origin. [ngrok setup](https://ngrok.com/docs/start)
+- **[ngrok access](https://ngrok.com/docs/start)**: set `APPROVAL_BASE_URL` to the public HTTPS origin that serves the review links. For local development, configure ngrok with your authtoken and use your assigned HTTPS origin. If that domain belongs to a separate account, set optional `NGROK_CONFIG_FILE` to that account's private configuration file. [ngrok setup](https://ngrok.com/docs/start)
 
 ## Quickstart 🚀
 
@@ -27,6 +27,7 @@ An approval can arrive after a server restart or be submitted twice. This templa
 ## Try it out
 
 - Run `ai-content-publishing` with `{"request":"Draft a launch announcement for a weekly inventory report"}`. Decline the draft from the email and check that the completed run reports `protectedEffect: false`.
+- To exercise expiry recovery, use `APPROVAL_LIFETIME_MINUTES=1` for a new request, wait for expiry, and run `npm run approval:resolve -- <approval-id> approve` or `npm run approval:resolve -- <approval-id> cancel`. Find the ID in the suspended step. The first resumes that original run; the second records native cancellation with no effect. See the [operations guide](guides/operations.md).
 - Run `simulated-publication` with `{"reviewerEmail":"you@example.com","draftId":"demo-draft","revision":1}`. Use an address your sender can reach. Its one-click demo records the selected decision when the link opens.
 - Stop the server after receiving an approval email. Restart with the same database, origin, and signing secret, then confirm the decision. The original suspended run resumes.
 
@@ -34,6 +35,14 @@ An approval can arrive after a server restart or be submitted twice. This templa
 
 - Ask a coding agent to inspect the workflow and approval policy before changing them. For example, “Plan a workflow that emails a reviewer before scheduling a simulated data export.”
 - Change the proposal, approval step, and simulated outcome in `src/mastra/workflows/use-cases.ts` to model another review process.
+
+## Local operation and recovery
+
+Use `APPROVAL_MODE=confirmation` for an explicit selected-action button. `one-click-demo` must be chosen explicitly and is limited to the simulated profiles; JavaScript opening the link submits the decision. A GET-only scan records no decision. Neither mode verifies the recipient's identity; a signed link is a bearer credential.
+
+Recovery starts with the normal `npm run dev` entry point. Preserve the same database and signing configuration across restart. Structured `Approval lifecycle` events correlate requests, provider acceptance, decisions, expiry and dispatch results by approval ID without including links, addresses or proposal content. Provider acceptance, a recorded decision, and the workflow's final result are independent observations.
+
+The [operations guide](guides/operations.md) explains the plain-text expiry command, queued dispatch recovery, attention categories, database backups and a live smoke checklist. Run `npm run test:approval-operations` for deterministic operations proofs. Live inbox rendering and public ngrok access require separate observation with your configured services.
 
 ## Database configuration
 

@@ -5,14 +5,14 @@ import type { ApprovalCorrelation, ApprovalProposal } from './policy.ts';
 export const REQUESTS = 'approval_requests';
 /** Template-owned notification eligibility rows. Delivery is handled separately. */
 export const NOTIFICATIONS = 'approval_notifications';
-/** Template-owned durable resume queue. Recording a decision does not execute work. */
+/** Template-owned durable native dispatch queue. Recording a decision does not execute work. */
 export const DISPATCHES = 'approval_dispatches';
 /** One logical simulated result per immutable approval. */
 export const OUTCOMES = 'approval_outcomes';
 /** Terminal reviewer decision. Distinct from native workflow completion. */
 export type Resolution = 'approved' | 'declined';
 /** Approval lifecycle. Expiry and revocation cannot authorize public decisions. */
-export type ApprovalState = 'awaiting_suspension' | 'pending' | Resolution | 'expired' | 'revoked';
+export type ApprovalState = 'awaiting_suspension' | 'pending' | Resolution | 'expired' | 'revoked' | 'cancel_requested';
 /** Durable notification delivery state, independent of the approval decision. */
 export interface ApprovalNotification extends Record<string, unknown> {
   approvalId: string;
@@ -47,8 +47,8 @@ export interface ApprovalRequest extends ApprovalCorrelation, Record<string, unk
   state: ApprovalState;
   /** Decision commit time in epoch milliseconds, or null before a decision. */
   decidedAt: number | null;
-  /** Email bearer-link decision source, or null while unresolved. */
-  decisionSource: 'email' | null;
+  /** Winning email or trusted local operator source, or null while unresolved. */
+  decisionSource: 'email' | 'operator' | null;
   /** Signed claim format version. Currently 1. */
   tokenVersion: number;
   /** Secret random seed used to reproduce both action-specific identifiers. */
@@ -60,7 +60,7 @@ export interface ApprovalRequest extends ApprovalCorrelation, Record<string, unk
   /** HTTPS public origin frozen for reproducible action links. */
   origin: string;
 }
-/** Resume work persisted in the same transaction as its winning decision. */
+/** Native dispatch persisted in the same transaction as its winning decision or intervention. */
 export interface ResumeDispatch extends Record<string, unknown> {
   /** Approval request ID and unique dispatch key. */
   approvalId: string;
@@ -70,10 +70,10 @@ export interface ResumeDispatch extends Record<string, unknown> {
   runId: string;
   /** Original top-level approval step ID. */
   stepId: string;
-  /** Native operation to dispatch. This delivery only enqueues resume. */
-  action: 'resume';
+  /** Native operation to dispatch against the original run. */
+  action: 'resume' | 'cancel';
   /** Queued work awaiting the workflow coordinator. */
-  state: 'queued' | 'dispatching' | 'resumed' | 'retry_due' | 'attention_required';
+  state: 'queued' | 'dispatching' | 'resumed' | 'canceled' | 'retry_due' | 'attention_required';
   attempts: number;
   claimVersion: number;
   claimExpiresAt: number | null;
@@ -196,7 +196,7 @@ export class ApprovalRepository {
   }
 
   /**
-   * Reads queued resume work without executing it.
+   * Reads queued native work without executing it.
    * @param id Approval request ID used as the unique dispatch key.
    */
   async dispatch(id: string): Promise<ResumeDispatch | null> {

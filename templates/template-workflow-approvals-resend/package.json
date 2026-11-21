@@ -21,7 +21,9 @@
     "format:check": "oxfmt --check .",
     "test:approval-routes": "node --experimental-strip-types --test tests/approval-routes.test.ts",
     "tunnel:approvals": "node --env-file-if-exists=.env scripts/approval-tunnel.mjs",
-    "test:approval-use-cases": "node --experimental-strip-types --test tests/approval-use-cases.test.ts"
+    "test:approval-use-cases": "node --experimental-strip-types --test tests/approval-use-cases.test.ts",
+    "approval:resolve": "node --env-file-if-exists=.env --experimental-strip-types scripts/approval-resolve.ts",
+    "test:approval-operations": "node --experimental-strip-types --test tests/approval-operations.test.ts"
   },
   "dependencies": {
     "@mastra/core": "latest",

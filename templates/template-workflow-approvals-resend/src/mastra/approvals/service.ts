@@ -1,3 +1,4 @@
+import { emitApprovalEvent, type ApprovalEvent } from './events.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
 import { canonicalJson, correlationSchema, digest, parseProposal, type ApprovalCorrelation } from './policy.ts';
@@ -22,6 +23,12 @@ export interface LinkInput {
   /** Signed bearer credential. Never log or expose beyond the intended reviewer link. */
   token: string;
 }
+/** Plain-text action accepted only by the trusted local operator boundary. */
+export type OperatorAction = 'approve' | 'cancel';
+export type OperatorResult =
+  | { status: 'recorded'; action: OperatorAction }
+  | { status: 'rejected'; category: 'invalid-action' | 'ineligible' | 'checkpoint-incompatible' };
+
 /** Trusted local composition identifies checkpoints whose protected operation is always simulated. */
 export type SimulatedApprovalProfile = Pick<ApprovalCorrelation, 'workflowId' | 'stepId'>;
 /**
@@ -41,6 +48,7 @@ export class ApprovalService {
   private readonly checkpoints: ApprovalCheckpoints;
   private readonly tokens: ApprovalTokens;
   private readonly now: () => number;
+  private readonly log?: (event: ApprovalEvent) => void;
   private readonly simulatedProfiles: readonly SimulatedApprovalProfile[];
 
   /**
@@ -57,7 +65,9 @@ export class ApprovalService {
     tokens: ApprovalTokens;
     now?: () => number;
     simulatedProfiles?: readonly SimulatedApprovalProfile[];
+    log?: (event: ApprovalEvent) => void;
   }) {
+    this.log = options.log;
     this.repository = options.repository;
     this.checkpoints = options.checkpoints;
     this.tokens = options.tokens;
@@ -92,7 +102,8 @@ export class ApprovalService {
     const expiresAt = createdAt + proposal.policy.expiresInMs;
     if (!Number.isSafeInteger(expiresAt)) throw new Error('Invalid approval deadline');
     const nonce = randomBytes(32).toString('base64url');
-    return this.repository.transaction(async ops => {
+    let created = false;
+    const result = await this.repository.transaction(async ops => {
       const existing = await ops.findOne<ApprovalRequest>(REQUESTS, binding);
       if (existing) {
         if (
@@ -123,8 +134,11 @@ export class ApprovalService {
       };
       await ops.insertOne(REQUESTS, request);
       await ops.insertOne(NOTIFICATIONS, { approvalId: request.id, state: 'blocked' });
+      created = true;
       return request;
     });
+    if (created) this.emit(result.id, 'request-staged', { mode: result.proposal.policy.mode });
+    return result;
   }
 
   private intact(request: ApprovalRequest, checkSigningConfig = true): boolean {
@@ -254,9 +268,11 @@ export class ApprovalService {
    */
   async inspect(input: LinkInput): Promise<LinkResult> {
     const claims = this.verified(input);
-    return claims
+    const result: LinkResult = claims
       ? this.validate(await this.repository.get(claims.requestId), claims, this.time())
       : { status: 'invalid' };
+    this.emit(input.requestId, 'link-inspected', { category: result.status });
+    return result;
   }
 
   /**
@@ -266,7 +282,7 @@ export class ApprovalService {
   async decide(input: LinkInput): Promise<LinkResult> {
     const claims = this.verified(input);
     if (!claims) return { status: 'invalid' };
-    return this.repository.transaction(async ops => {
+    const result: LinkResult = await this.repository.transaction(async ops => {
       const request = await ops.findOne<ApprovalRequest>(REQUESTS, { id: claims.requestId });
       const result = this.validate(request, claims, this.time());
       if (result.status !== 'pending') return result;
@@ -302,6 +318,96 @@ export class ApprovalService {
       await ops.updateMany(NOTIFICATIONS, { approvalId: claims.requestId }, { state: 'closed' });
       return { status: 'recorded', decision };
     });
+    this.emit(input.requestId, result.status === 'recorded' ? 'decision-recorded' : 'decision-rejected', {
+      source: 'email',
+      category: result.status,
+      ...('decision' in result ? { decision: result.decision } : {}),
+    });
+    return result;
+  }
+
+  private emit(approvalId: string, event: string, fields: Partial<ApprovalEvent> = {}): void {
+    emitApprovalEvent(this.log, { ...fields, approvalId, event, at: this.time() });
+  }
+
+  /** Trusted local-only intervention. Recording never invokes a provider or native workflow operation. */
+  async intervene(id: string, action: OperatorAction): Promise<OperatorResult> {
+    if (action !== 'approve' && action !== 'cancel') return { status: 'rejected', category: 'invalid-action' };
+    const request = await this.repository.get(id);
+    const eligible = (current: ApprovalRequest | null): current is ApprovalRequest =>
+      !!current &&
+      this.intact(current, false) &&
+      ['awaiting_suspension', 'pending', 'expired'].includes(current.state) &&
+      this.time() >= current.expiresAt;
+    if (!eligible(request)) return { status: 'rejected', category: 'ineligible' };
+    // Native storage is independent. Revalidate immutable correlation in the write transaction.
+    if ((await this.checkpoints.read({ ...request, approvalId: id })) !== 'suspended')
+      return { status: 'rejected', category: 'checkpoint-incompatible' };
+    const result: OperatorResult = await this.repository.transaction(async ops => {
+      const current = await ops.findOne<ApprovalRequest>(REQUESTS, { id });
+      if (
+        !eligible(current) ||
+        current.workflowId !== request.workflowId ||
+        current.runId !== request.runId ||
+        current.stepId !== request.stepId ||
+        current.proposalDigest !== request.proposalDigest ||
+        current.operationDigest !== request.operationDigest ||
+        (await ops.findOne(DISPATCHES, { approvalId: id }))
+      )
+        return { status: 'rejected', category: 'ineligible' };
+      const at = this.time();
+      const changed = await ops.updateMany(
+        REQUESTS,
+        { id, state: current.state, proposalDigest: current.proposalDigest },
+        {
+          state: action === 'approve' ? 'approved' : 'cancel_requested',
+          decidedAt: at,
+          decisionSource: 'operator',
+        },
+      );
+      if (changed !== 1) throw new Error('Approval intervention conflict');
+      await ops.insertOne(DISPATCHES, {
+        approvalId: id,
+        workflowId: current.workflowId,
+        runId: current.runId,
+        stepId: current.stepId,
+        action: action === 'approve' ? 'resume' : 'cancel',
+        state: 'queued',
+        createdAt: at,
+        attempts: 0,
+        claimVersion: 0,
+        claimExpiresAt: null,
+        nextAttemptAt: null,
+        errorCategory: null,
+      });
+      await ops.updateMany(NOTIFICATIONS, { approvalId: id }, { state: 'closed' });
+      return { status: 'recorded', action };
+    });
+    this.emit(id, result.status === 'recorded' ? 'operator-intervention-recorded' : 'operator-intervention-rejected', {
+      source: 'operator',
+      ...(result.status === 'recorded'
+        ? { decision: action === 'approve' ? 'approved' : 'cancel_requested' }
+        : { category: result.category }),
+    });
+    return result;
+  }
+
+  /** Validates cancellation authorization separately from approval-step resume authorization. */
+  async recordedCancellation(binding: ApprovalCorrelation, reference: string): Promise<ApprovalRequest> {
+    const request = await this.repository.get(reference);
+    if (
+      !request ||
+      !this.intact(request, false) ||
+      request.state !== 'cancel_requested' ||
+      request.decisionSource !== 'operator' ||
+      !Number.isSafeInteger(request.decidedAt) ||
+      request.decidedAt! < request.expiresAt ||
+      request.workflowId !== binding.workflowId ||
+      request.runId !== binding.runId ||
+      request.stepId !== binding.stepId
+    )
+      throw new Error('Approval cancellation rejected');
+    return request;
   }
 
   private committed(
@@ -312,10 +418,12 @@ export class ApprovalService {
       !!request &&
       this.intact(request, false) &&
       (request.state === 'approved' || request.state === 'declined') &&
-      request.decisionSource === 'email' &&
+      (request.decisionSource === 'email' || (request.decisionSource === 'operator' && request.state === 'approved')) &&
       Number.isSafeInteger(request.decidedAt) &&
       request.decidedAt! >= request.createdAt &&
-      request.decidedAt! < request.expiresAt &&
+      (request.decisionSource === 'email'
+        ? request.decidedAt! < request.expiresAt
+        : request.decidedAt! >= request.expiresAt) &&
       request.workflowId === binding.workflowId &&
       request.runId === binding.runId &&
       request.stepId === binding.stepId
@@ -380,7 +488,7 @@ export class ApprovalService {
    */
   async close(id: string, reason: 'expired' | 'revoked'): Promise<boolean> {
     if (reason !== 'expired' && reason !== 'revoked') throw new Error('Invalid approval closure');
-    return this.repository.transaction(async ops => {
+    const changed = await this.repository.transaction(async ops => {
       const request = await ops.findOne<ApprovalRequest>(REQUESTS, { id });
       // Closure requires no old bearer credential, so key/origin rotation cannot strand a request.
       if (
@@ -393,7 +501,9 @@ export class ApprovalService {
       if (reason === 'expired' && !expired) return false;
       await ops.updateMany(REQUESTS, { id, state: request.state }, { state: expired ? 'expired' : reason });
       await ops.updateMany(NOTIFICATIONS, { approvalId: id }, { state: 'closed' });
-      return true;
+      return expired ? 'expired' : reason;
     });
+    if (changed) this.emit(id, 'request-closed', { category: changed });
+    return !!changed;
   }
 }

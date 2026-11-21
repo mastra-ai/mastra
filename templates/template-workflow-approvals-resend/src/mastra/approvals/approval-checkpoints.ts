@@ -16,7 +16,7 @@ export interface ApprovalCheckpoint {
 }
 
 /** Durable snapshot classification. Consumed checkpoints must never be dispatched again. */
-export type CheckpointState = 'missing' | 'suspended' | 'consumed' | 'incompatible';
+export type CheckpointState = 'missing' | 'suspended' | 'consumed' | 'canceled' | 'incompatible';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -60,14 +60,14 @@ function classify(snapshot: WorkflowRunState, checkpoint: ApprovalCheckpoint): C
   if (!isRecord(step)) return 'incompatible';
 
   if (
-    snapshot.status === 'suspended' &&
+    (snapshot.status === 'suspended' || snapshot.status === 'canceled') &&
     step.status === 'suspended' &&
     step.resumePayload === undefined &&
     matchesApprovalEvidence(step.suspendPayload, checkpoint) &&
     snapshot.suspendedPaths[checkpoint.stepId]?.length === 1 &&
     snapshot.suspendedPaths[checkpoint.stepId][0] === topLevelIndex
   ) {
-    return 'suspended';
+    return snapshot.status === 'canceled' ? 'canceled' : 'suspended';
   }
 
   // Native accepted resume data survives a crash. Never dispatch that step again.
@@ -114,6 +114,24 @@ export class ApprovalCheckpoints {
       runId: checkpoint.runId,
     });
     return snapshot ? classify(snapshot, checkpoint) : 'missing';
+  }
+
+  /** Cancels only the original matching suspension and verifies durable native cancellation. */
+  async cancel(checkpoint: ApprovalCheckpoint): Promise<CheckpointState> {
+    const before = await this.read(checkpoint);
+    if (before !== 'suspended') return before;
+    const workflow = this.mastra.getWorkflowById(checkpoint.workflowId);
+    const run = await workflow.createRun({ runId: checkpoint.runId });
+    try {
+      await run.cancel();
+    } catch {
+      const after = await this.read(checkpoint);
+      if (after === 'canceled') return after;
+      throw new Error('Native approval cancellation failed');
+    }
+    const after = await this.read(checkpoint);
+    if (after === 'suspended') throw new Error('Native approval cancellation is not yet persisted');
+    return after;
   }
 
   /**

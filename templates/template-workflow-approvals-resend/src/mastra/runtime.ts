@@ -37,7 +37,7 @@ export function approvalRuntimeOptions(): ApprovalRuntimeOptions {
   return {
     storage,
     logger,
-    log: event => logger.info('Approval notification lifecycle', event),
+    log: event => logger.info('Approval lifecycle', event),
     configuration: () => {
       const config = [
         process.env.APPROVAL_BASE_URL,

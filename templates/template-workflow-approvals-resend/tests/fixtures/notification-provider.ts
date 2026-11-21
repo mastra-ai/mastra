@@ -63,6 +63,7 @@ export async function notificationProvider() {
   const baseUrl = `http://127.0.0.1:${address.port}`;
   return {
     requests,
+    baseUrl,
     replies,
     held,
     logicalSends: () => logicalSends,

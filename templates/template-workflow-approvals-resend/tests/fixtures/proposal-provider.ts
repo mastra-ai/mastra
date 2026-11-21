@@ -54,5 +54,5 @@ export async function proposalProvider(
       return response.json();
     },
   };
-  return { adapter, requests };
+  return { adapter, requests, endpoint };
 }

@@ -1,0 +1,296 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { DISPATCHES, OUTCOMES, REQUESTS, type ApprovalRequest } from '../src/mastra/approvals/repository.ts';
+import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
+import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest } from './fixtures/approval-http.ts';
+import { command, SECRET, standalone } from './fixtures/approval-operations.ts';
+import { proposalProvider } from './fixtures/proposal-provider.ts';
+import { until } from './fixtures/workflow-runtime.ts';
+
+async function request(base: string, alias: string) {
+  const response = await fetch(base + '/api/workflows/' + alias + '/start-async', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ inputData: { request: 'Synthetic ' + alias + ' for recovery' } }),
+  });
+  assert.equal(response.status, 200);
+  const result = (await response.json()) as { status: string; runId: string };
+  assert.equal(result.status, 'suspended');
+  return result.runId;
+}
+async function choose(base: string, link: string) {
+  const url = new URL(link);
+  const page = await fetch(base + url.pathname + url.search);
+  assert.equal(page.status, 200);
+  const payload = form(await page.text());
+  const response = await fetch(base + url.pathname, {
+    method: 'POST',
+    headers: { Origin: ORIGIN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  assert.equal(response.status, 202);
+}
+async function snapshot(fixture: Awaited<ReturnType<typeof standalone>>, entry: ApprovalRequest) {
+  const store = await fixture.reader.mastra.getStorage()!.getStore('workflows');
+  return store!.loadWorkflowSnapshot({ workflowName: entry.workflowId, runId: entry.runId });
+}
+
+// Real npm launcher, localhost HTTP, SIGKILL and a separately opened persisted-state reader.
+test('restart recovers suspended decided and post effect states without duplication', { timeout: 180_000 }, async t => {
+  const fixture = await standalone(t);
+  let server = await fixture.start({ interval: 60_000 });
+  const runId = await request(server.base, 'deployment');
+  const entry = await fixture.reader.storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId });
+  assert.ok(entry);
+  await fixture.approvals.coordinator.reconcile();
+  assert.equal(fixture.provider.logicalSends(), 1);
+  await server.stop('SIGKILL');
+  server = await fixture.start({ interval: 60_000 });
+  assert.equal((await snapshot(fixture, entry))!.status, 'suspended');
+  assert.equal(fixture.provider.logicalSends(), 1);
+  await choose(server.base, (await fixture.approvals.service.links(entry.id)).approve);
+  assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'queued');
+  assert.equal(await fixture.approvals.repository.outcome(entry.id), null);
+  await server.stop('SIGKILL');
+  server = await fixture.start({ interval: 60_000, interrupt: 'resume' });
+  await until(
+    async () => server.output,
+    value => value.includes('FIXTURE_NATIVE_ACTION_PERSISTED'),
+  );
+  assert.equal((await snapshot(fixture, entry))!.status, 'success');
+  assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'dispatching');
+  assert.equal((await fixture.approvals.repository.outcome(entry.id))!.protectedEffect, true);
+  await server.stop('SIGKILL');
+  fixture.setTime(entry.createdAt + 31_000);
+  server = await fixture.start({ interval: 25 });
+  await until(
+    () => fixture.approvals.repository.dispatch(entry.id),
+    value => value?.state === 'resumed',
+  );
+  assert.equal((await snapshot(fixture, entry))!.status, 'success');
+  assert.equal(await fixture.reader.storage.ops.count!(OUTCOMES, {}), 1);
+  assert.equal(fixture.provider.logicalSends(), 1);
+  assert.equal(fixture.provider.requests.length, 1);
+  await server.stop();
+});
+
+test('incompatible checkpoint is flagged and lifecycle telemetry redacts canaries', async t => {
+  const fixture = await httpFixture(t);
+  const entry = await fixture.pending(CANARY);
+  const token = new URL(entry.links.approve).searchParams.get('token')!;
+  await fixture.browser(entry.links.approve);
+  // Represent an incompatible persisted checkpoint without replacing the native storage boundary.
+  const store = await fixture.runtime.mastra.getStorage()!.getStore('workflows');
+  const incompatible = await fixture.snapshot(entry.request.runId);
+  assert.ok(incompatible);
+  const step = incompatible.context[entry.request.stepId];
+  if (step.status !== 'suspended') throw new Error('Expected suspension');
+  step.suspendPayload = { approvalId: entry.request.id, operationDigest: CANARY };
+  await store!.persistWorkflowSnapshot({
+    workflowName: entry.request.workflowId,
+    runId: entry.request.runId,
+    snapshot: incompatible,
+  });
+  await fixture.approvals.dispatch.reconcile();
+  assert.equal((await fixture.approvals.repository.dispatch(entry.request.id))!.state, 'attention_required');
+  assert.equal(
+    (await fixture.approvals.repository.dispatch(entry.request.id))!.errorCategory,
+    'checkpoint-incompatible',
+  );
+  assert.equal((await fixture.snapshot(entry.request.runId))!.status, 'suspended');
+  assert.equal(await fixture.approvals.repository.outcome(entry.request.id), null);
+  const expired = await fixture.pending('safe-expiry');
+  fixture.setTime(expired.request.expiresAt);
+  await fixture.approvals.coordinator.reconcile();
+  const events = fixture.events as Array<{ event: string; approvalId: string; at: number }>;
+  for (const event of [
+    'request-staged',
+    'provider-accepted',
+    'link-inspected',
+    'decision-recorded',
+    'request-closed',
+    'dispatch-started',
+    'dispatch-result',
+  ])
+    assert.ok(
+      events.some(value => value.event === event),
+      'Missing lifecycle event: ' + event,
+    );
+  assert.ok(events.every(value => Number.isSafeInteger(value.at)));
+  fixture.assertSafeLogs(
+    token,
+    Buffer.alloc(32, 29).toString('base64url'),
+    'reviewer@example.test',
+    're_synthetic_fixture_key',
+  );
+});
+
+test('standalone quickstart reaches both outcomes with deterministic dependencies', { timeout: 90_000 }, async t => {
+  const fixture = await standalone(t);
+  const server = await fixture.start({ interval: 25 });
+  for (const [alias, action, effect] of [
+    ['deployment', 'approve', true],
+    ['publishing', 'decline', false],
+  ] as const) {
+    const runId = await request(server.base, alias);
+    const entry = await fixture.reader.storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId });
+    assert.ok(entry);
+    await until(
+      () => fixture.approvals.repository.notification(entry.id),
+      value => value?.state === 'accepted',
+    );
+    await choose(server.base, (await fixture.approvals.service.links(entry.id))[action]);
+    await until(
+      () => snapshot(fixture, entry),
+      value => value?.status === 'success',
+    );
+    assert.equal((await fixture.approvals.repository.outcome(entry.id))!.protectedEffect, effect);
+    assert.equal((await fixture.approvals.repository.get(entry.id))!.decisionSource, 'email');
+  }
+  assert.equal(fixture.provider.logicalSends(), 2);
+  assert.equal(fixture.proposals.requests.length, 2);
+  assert.equal(await fixture.reader.storage.ops.count!(OUTCOMES, { protectedEffect: true }), 1);
+  await server.stop();
+});
+
+test('configured HTTPS forwarding preserves private operations and secret redaction', async t => {
+  const fixture = await httpFixture(t);
+  const entry = await fixture.pending(CANARY);
+  for (const path of ['/', '/health', CONTROL + '/start-async', CONTROL + '/resume', '/api/workflows']) {
+    const response = await rawRequest(fixture.ingress.base, path);
+    assert.equal(response.status, 404);
+  }
+  for (const method of ['PUT', 'DELETE', 'OPTIONS', 'HEAD'])
+    assert.equal((await rawRequest(fixture.ingress.base, new URL(entry.links.approve).pathname, method)).status, 404);
+  assert.equal(
+    (
+      await rawRequest(fixture.ingress.base, new URL(entry.links.approve).pathname, 'GET', {
+        'x-fixture-scheme': 'http',
+      })
+    ).status,
+    404,
+  );
+  assert.equal((await fetch(fixture.local + '/health')).status, 200);
+  assert.equal((await fetch(fixture.local)).status, 200);
+  assert.equal((await fixture.get(entry.links.approve)).status, 200);
+  await fixture.browser(entry.links.decline);
+  await fixture.approvals.dispatch.reconcile();
+  assert.equal((await fixture.approvals.repository.outcome(entry.request.id))!.protectedEffect, false);
+  const tunnel = await readFile(new URL('../scripts/approval-tunnel.mjs', import.meta.url), 'utf8');
+  assert.ok(tunnel.includes("'--inspect=false'"));
+  fixture.assertSafeLogs(new URL(entry.links.approve).searchParams.get('token')!);
+});
+
+test('operator approves or cancels an expired request with a plain text action', async t => {
+  const fixture = await httpFixture(t);
+  fixture.setTime(Date.now() - 2 * 60 * 60 * 1000);
+  const approve = await fixture.pending('operator-approve');
+  const cancel = await fixture.pending('operator-cancel');
+  const env = {
+    DATABASE_PROVIDER: 'local',
+    MASTRA_STORAGE_URL: `file:${fixture.root}/mastra.db`,
+    APPROVAL_SIGNING_SECRET: SECRET,
+    APPROVAL_BASE_URL: ORIGIN,
+    RESEND_API_KEY: 're_fixture',
+    RESEND_FROM: 'Approvals <approvals@example.test>',
+  };
+  fixture.setTime(Date.now());
+  for (const [entry, action] of [
+    [approve, 'approve'],
+    [cancel, 'cancel'],
+  ] as const) {
+    assert.equal((await fixture.snapshot(entry.request.runId))!.status, 'suspended');
+    const result = await command(['run', 'approval:resolve', '--', entry.request.id, action], env);
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /"status":"recorded"/);
+    assert.equal((await fixture.approvals.repository.get(entry.request.id))!.decisionSource, 'operator');
+    assert.equal((await fixture.approvals.repository.get(entry.request.id))!.expiresAt, entry.request.expiresAt);
+    assert.equal((await fixture.approvals.repository.dispatch(entry.request.id))!.state, 'queued');
+    assert.equal((await fixture.snapshot(entry.request.runId))!.status, 'suspended');
+    assert.equal((await fixture.get(entry.links.approve)).status, 410);
+  }
+  await fixture.runtime.mastra.startWorkers(RECOVERY_WORKER_NAME);
+  await until(
+    () => fixture.approvals.repository.dispatch(cancel.request.id),
+    row => row?.state === 'canceled',
+  );
+  assert.equal((await fixture.snapshot(cancel.request.runId))!.status, 'canceled');
+  assert.equal(await fixture.approvals.repository.outcome(cancel.request.id), null);
+  assert.equal((await fixture.approvals.repository.outcome(approve.request.id))!.protectedEffect, true);
+  assert.equal(await fixture.storage.ops.count!(OUTCOMES, { protectedEffect: true }), 1);
+});
+
+test('expired link and competing operator actions cannot create duplicate dispatch', async t => {
+  const fixture = await httpFixture(t);
+  const expired = await fixture.pending('race-expired');
+  const unexpired = await fixture.pending('still-pending');
+  const revoked = await fixture.pending('revoked');
+  await fixture.approvals.service.close(revoked.request.id, 'revoked');
+  fixture.setTime(expired.request.expiresAt);
+  assert.deepEqual(await fixture.approvals.service.intervene(revoked.request.id, 'approve'), {
+    status: 'rejected',
+    category: 'ineligible',
+  });
+  const payload = {
+    token: new URL(expired.links.approve).searchParams.get('token')!,
+    proof: fixture.approvals.forms.mint({
+      requestId: expired.request.id,
+      action: 'approve',
+      token: new URL(expired.links.approve).searchParams.get('token')!,
+    }),
+  };
+  const results = await Promise.all([
+    fixture.approvals.service.intervene(expired.request.id, 'approve'),
+    fixture.approvals.service.intervene(expired.request.id, 'cancel'),
+  ]);
+  assert.equal(results.filter(result => result.status === 'recorded').length, 1);
+  assert.equal((await fixture.submit(expired.links.approve, payload)).status, 410);
+  for (const action of ['approve', 'cancel'] as const)
+    assert.equal((await fixture.approvals.service.intervene(expired.request.id, action)).status, 'rejected');
+  assert.equal(await fixture.storage.ops.count!(DISPATCHES, { approvalId: expired.request.id }), 1);
+  await fixture.approvals.dispatch.reconcile();
+  const row = await fixture.approvals.repository.dispatch(expired.request.id);
+  assert.ok(row?.state === 'resumed' || row?.state === 'canceled');
+  assert.equal((await fixture.get(expired.links.decline)).status, 410);
+  fixture.setTime(unexpired.request.createdAt);
+  assert.equal((await fixture.approvals.service.intervene(unexpired.request.id, 'approve')).status, 'rejected');
+  assert.equal(await fixture.approvals.repository.dispatch(unexpired.request.id), null);
+});
+
+test('interrupted operator intervention is recovered from persisted work', { timeout: 180_000 }, async t => {
+  const fixture = await standalone(t);
+  for (const action of ['approve', 'cancel'] as const) {
+    let server = await fixture.start({ interval: 60_000 });
+    const runId = await request(server.base, action === 'approve' ? 'deployment' : 'publishing');
+    const entry = await fixture.reader.storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId });
+    assert.ok(entry);
+    await fixture.approvals.coordinator.reconcile();
+    await server.stop('SIGKILL');
+    fixture.setTime(entry.expiresAt);
+    assert.equal((await fixture.approvals.service.intervene(entry.id, action)).status, 'recorded');
+    assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'queued');
+    server = await fixture.start({ interrupt: action === 'approve' ? 'resume' : 'cancel' });
+    await until(
+      async () => server.output,
+      value => value.includes('FIXTURE_NATIVE_ACTION_PERSISTED'),
+    );
+    assert.equal((await snapshot(fixture, entry))!.status, action === 'approve' ? 'success' : 'canceled');
+    assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'dispatching');
+    await server.stop('SIGKILL');
+    fixture.setTime(entry.expiresAt + 31_000);
+    server = await fixture.start({ interval: 25 });
+    await until(
+      () => fixture.approvals.repository.dispatch(entry.id),
+      row => row?.state === (action === 'approve' ? 'resumed' : 'canceled'),
+    );
+    assert.equal((await snapshot(fixture, entry))!.status, action === 'approve' ? 'success' : 'canceled');
+    assert.equal((await fixture.approvals.service.intervene(entry.id, action)).status, 'rejected');
+    assert.equal(await fixture.reader.storage.ops.count!(DISPATCHES, { approvalId: entry.id }), 1);
+    if (action === 'cancel') assert.equal(await fixture.approvals.repository.outcome(entry.id), null);
+    else assert.equal((await fixture.approvals.repository.outcome(entry.id))!.protectedEffect, true);
+    await server.stop();
+  }
+  assert.equal(await fixture.reader.storage.ops.count!(OUTCOMES, { protectedEffect: true }), 1);
+  assert.equal(fixture.provider.logicalSends(), 2);
+});

@@ -1,3 +1,4 @@
+import { emitApprovalEvent, type ApprovalEvent } from './events.ts';
 import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
 import type { ApprovalService } from './service.ts';
 import { ApprovalRepository, DISPATCHES, type ResumeDispatch } from './repository.ts';
@@ -9,12 +10,14 @@ export class ResumeCoordinator {
     checkpoints: ApprovalCheckpoints;
     service: ApprovalService;
     now?: () => number;
+    log?: (event: ApprovalEvent) => void;
   };
   constructor(options: {
     repository: ApprovalRepository;
     checkpoints: ApprovalCheckpoints;
     service: ApprovalService;
     now?: () => number;
+    log?: (event: ApprovalEvent) => void;
   }) {
     this.options = options;
   }
@@ -60,9 +63,19 @@ export class ResumeCoordinator {
         : null;
     });
     if (!claim) return;
+    emitApprovalEvent(this.options.log, {
+      approvalId: claim.approvalId,
+      event: 'dispatch-started',
+      at: this.time(),
+      category: claim.action === 'resume' || claim.action === 'cancel' ? claim.action : 'invalid-action',
+    });
     let request;
     try {
-      request = await this.options.service.recorded(claim, claim.approvalId);
+      if (claim.action !== 'resume' && claim.action !== 'cancel') throw new Error('Invalid dispatch action');
+      request =
+        claim.action === 'cancel'
+          ? await this.options.service.recordedCancellation(claim, claim.approvalId)
+          : await this.options.service.recorded(claim, claim.approvalId);
     } catch {
       await this.finish(claim, 'attention_required', 'decision-incompatible');
       return;
@@ -70,15 +83,20 @@ export class ResumeCoordinator {
     const checkpoint = { ...request, approvalId: request.id };
     try {
       let state = await checkpoints.read(checkpoint);
-      if (state === 'suspended') state = await checkpoints.resume(checkpoint, request.id);
-      if (state === 'consumed') await this.finish(claim, 'resumed', null);
+      if (state === 'suspended')
+        state =
+          claim.action === 'cancel'
+            ? await checkpoints.cancel(checkpoint)
+            : await checkpoints.resume(checkpoint, request.id);
+      if (state === (claim.action === 'cancel' ? 'canceled' : 'consumed'))
+        await this.finish(claim, claim.action === 'cancel' ? 'canceled' : 'resumed', null);
       else await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
     } catch {
       // A thrown response can hide an accepted native handoff. Storage evidence wins.
       try {
         const state = await checkpoints.read(checkpoint);
-        if (state === 'consumed') {
-          await this.finish(claim, 'resumed', null);
+        if (state === (claim.action === 'cancel' ? 'canceled' : 'consumed')) {
+          await this.finish(claim, claim.action === 'cancel' ? 'canceled' : 'resumed', null);
           return;
         }
         if (state !== 'suspended') {
@@ -88,13 +106,17 @@ export class ResumeCoordinator {
       } catch {
         /* Retry bounded storage/native uncertainty, retaining the committed decision. */
       }
-      await this.finish(claim, claim.attempts >= 8 ? 'attention_required' : 'retry_due', 'native-resume-failed');
+      await this.finish(
+        claim,
+        claim.attempts >= 8 ? 'attention_required' : 'retry_due',
+        claim.action === 'cancel' ? 'native-cancel-failed' : 'native-resume-failed',
+      );
     }
   }
 
   private async finish(claim: ResumeDispatch, state: ResumeDispatch['state'], category: string | null): Promise<void> {
-    await this.options.repository.transaction(async ops => {
-      await ops.updateMany(
+    const changed = await this.options.repository.transaction(async ops => {
+      return await ops.updateMany(
         DISPATCHES,
         { approvalId: claim.approvalId, state: 'dispatching', claimVersion: claim.claimVersion },
         {
@@ -106,5 +128,12 @@ export class ResumeCoordinator {
         },
       );
     });
+    if (changed === 1)
+      emitApprovalEvent(this.options.log, {
+        approvalId: claim.approvalId,
+        event: 'dispatch-result',
+        at: this.time(),
+        category: category ?? state,
+      });
   }
 }

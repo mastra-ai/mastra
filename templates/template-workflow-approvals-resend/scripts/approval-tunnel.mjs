@@ -15,6 +15,7 @@ const child = spawn(
     'http',
     `http://127.0.0.1:${port}`,
     `--url=${base.origin}`,
+    ...(process.env.NGROK_CONFIG_FILE ? [`--config=${process.env.NGROK_CONFIG_FILE}`] : []),
     '--inspect=false',
     `--traffic-policy-file=${fileURLToPath(new URL('../config/ngrok-traffic-policy.json', import.meta.url))}`,
   ],

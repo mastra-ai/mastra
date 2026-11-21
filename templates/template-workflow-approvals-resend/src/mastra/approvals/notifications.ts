@@ -1,3 +1,4 @@
+import { emitApprovalEvent, type ApprovalEvent } from './events.ts';
 import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
 import { renderApprovalEmail } from './email.ts';
 import { digest } from './policy.ts';
@@ -14,11 +15,7 @@ import type { ApprovalService } from './service.ts';
 /** Resend retains a key for 24 hours from first acceptance; start conservatively before any I/O. */
 export const PROVIDER_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** Token-free notification lifecycle events. */
-export interface NotificationEvent {
-  approvalId: string;
-  event: string;
-  category?: string;
-}
+export type NotificationEvent = ApprovalEvent;
 
 /** Recovers durable suspensions and sends bounded, stable notification attempts. Never resumes workflows. */
 export class NotificationCoordinator {
@@ -78,12 +75,7 @@ export class NotificationCoordinator {
   }
 
   private emit(approvalId: string, event: string, category?: string): void {
-    // A logging integration must never be able to change the delivery result.
-    try {
-      this.options.log?.({ approvalId, event, ...(category ? { category } : {}) });
-    } catch {
-      /* no raw errors */
-    }
+    emitApprovalEvent(this.options.log, { approvalId, event, at: this.time(), ...(category ? { category } : {}) });
   }
 
   private async attention(id: string, category: string): Promise<void> {
