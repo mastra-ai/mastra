@@ -17,22 +17,9 @@ import type { ApprovalRuntimeOptions } from '../../src/mastra/runtime.ts';
 import type { ProposalProfile } from '../../src/mastra/workflows/proposals.ts';
 import { until } from './workflow-runtime.ts';
 import { REQUESTS, type ApprovalRequest } from '../../src/mastra/approvals/repository.ts';
+import { createApprovalRuntime } from '../../src/mastra/bootstrap.ts';
 import { SIMULATION_WORKFLOW_ID, SIMULATION_APPROVAL_STEP_ID } from '../../src/mastra/workflows/simulation.ts';
 import { notificationProvider } from './notification-provider.ts';
-
-// Import the canonical composition without leaving its idle default instance or a file database behind.
-const createApprovalRuntime = await (async () => {
-  const previousStorageUrl = process.env.MASTRA_STORAGE_URL;
-  process.env.MASTRA_STORAGE_URL = ':memory:';
-  try {
-    const entry = await import('../../src/mastra/index.ts');
-    await entry.mastra.shutdown();
-    return entry.createApprovalRuntime;
-  } finally {
-    if (previousStorageUrl === undefined) delete process.env.MASTRA_STORAGE_URL;
-    else process.env.MASTRA_STORAGE_URL = previousStorageUrl;
-  }
-})();
 
 export const ORIGIN = 'https://approvals.example.test';
 export const CANARY = 'SYNTHETIC_BEARER_CANARY_NEVER_LOG';
