@@ -55,7 +55,8 @@ export class ResendApprovalAdapter implements ApprovalEmailAdapter {
       const error = result.error;
       const code = error?.statusCode;
       const name = error?.name;
-      if (code === 429 && (name === 'daily_quota_exceeded' || name === 'rate_limit_exceeded')) {
+      if (code === 429) {
+        if (name === 'monthly_quota_exceeded') return { status: 'stop', category: 'provider-rejected' };
         const retryAfter = result.headers?.['retry-after'];
         const delayMs = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1_000 : undefined;
         return {

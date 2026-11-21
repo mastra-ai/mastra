@@ -439,33 +439,42 @@ test('a short-lived approval gets a first send with the default timeout', async 
 });
 
 test('a rate limit retry waits for Retry-After and still has to fit before expiry', async t => {
-  const fixture = await setup(t);
-  for (const lifetime of [31_000, 30_500]) {
-    const request = await fixture.pending(fixture.runtime, lifetime);
-    const attempts = fixture.provider.requests.length;
-    const sentAt = fixture.time();
-    fixture.provider.replies.push({ status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '30' } });
-    await fixture.delivery.reconcile();
-    const row = (await fixture.runtime.repository.notification(request.id))!;
-    assert.equal(fixture.provider.requests.length, attempts + 1);
-    if (lifetime === 30_500) {
-      assert.equal(row.state, 'attention_required');
-      assert.equal(row.errorCategory, 'retry-window-ended');
-      assert.equal(row.nextAttemptAt, null);
-      continue;
-    }
-    assert.equal(row.state, 'retry_due');
-    assert.equal(row.nextAttemptAt, sentAt + 30_000);
-    const neighbor = await fixture.pending();
-    fixture.setTime(sentAt + 29_999);
-    await fixture.delivery.reconcile();
-    assert.equal(fixture.provider.requests.length, attempts + 1);
-    assert.equal((await fixture.runtime.repository.notification(neighbor.id))?.attempts, 0);
-    fixture.setTime(sentAt + 30_000);
-    await fixture.delivery.reconcile();
-    assert.equal(fixture.provider.requests.length, attempts + 3);
-    assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
-    assert.equal((await fixture.runtime.repository.notification(neighbor.id))?.state, 'accepted');
+  const errorBodies = {
+    'structured rate limit error': { name: 'rate_limit_exceeded' },
+    'plain-text 429': { plainText: 'Too Many Requests' },
+  };
+  for (const [description, body] of Object.entries(errorBodies)) {
+    await t.test(description, async t => {
+      const fixture = await setup(t);
+      for (const lifetime of [31_000, 30_500]) {
+        const request = await fixture.pending(fixture.runtime, lifetime);
+        const attempts = fixture.provider.requests.length;
+        const sentAt = fixture.time();
+        fixture.provider.replies.push({ status: 429, ...body, headers: { 'Retry-After': '30' } });
+        await fixture.delivery.reconcile();
+        const row = (await fixture.runtime.repository.notification(request.id))!;
+        assert.equal(fixture.provider.requests.length, attempts + 1);
+        if (lifetime === 30_500) {
+          assert.equal(row.state, 'attention_required');
+          assert.equal(row.errorCategory, 'retry-window-ended');
+          assert.equal(row.nextAttemptAt, null);
+          continue;
+        }
+        assert.equal(row.state, 'retry_due');
+        assert.equal(row.errorCategory, 'rate-limit');
+        assert.equal(row.nextAttemptAt, sentAt + 30_000);
+        const neighbor = await fixture.pending();
+        fixture.setTime(sentAt + 29_999);
+        await fixture.delivery.reconcile();
+        assert.equal(fixture.provider.requests.length, attempts + 1);
+        assert.equal((await fixture.runtime.repository.notification(neighbor.id))?.attempts, 0);
+        fixture.setTime(sentAt + 30_000);
+        await fixture.delivery.reconcile();
+        assert.equal(fixture.provider.requests.length, attempts + 3);
+        assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+        assert.equal((await fixture.runtime.repository.notification(neighbor.id))?.state, 'accepted');
+      }
+    });
   }
 });
 

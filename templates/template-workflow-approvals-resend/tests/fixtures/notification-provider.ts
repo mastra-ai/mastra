@@ -7,12 +7,10 @@ export interface ProviderRequest {
   body: string;
   headers: IncomingHttpHeaders;
 }
-interface ProviderErrorReply {
+type ProviderErrorReply = {
   status: number;
-  name: string;
-  message?: string;
   headers?: Record<string, string>;
-}
+} & ({ name: string; message?: string } | { plainText: string });
 export type ProviderReply = ProviderErrorReply | 'reset' | 'hold';
 
 /** Real socket fixture retains provider idempotency even when the caller loses the response. */
@@ -23,6 +21,11 @@ export async function notificationProvider() {
   const held: Array<(reply?: ProviderErrorReply) => void> = [];
   let logicalSends = 0;
   const reject = (response: ServerResponse, reply: ProviderErrorReply) => {
+    if ('plainText' in reply) {
+      response.writeHead(reply.status, { 'Content-Type': 'text/plain', ...reply.headers });
+      response.end(reply.plainText);
+      return;
+    }
     response.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
     response.end(
       JSON.stringify({
