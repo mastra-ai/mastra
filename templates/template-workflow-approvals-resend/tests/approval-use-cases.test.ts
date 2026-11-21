@@ -40,7 +40,9 @@ test('confirmation mode waits for an explicit reviewer action', async t => {
   }
   const browser = await fixture.browser(entry.links.approve);
   assert.equal(browser.document.querySelectorAll('button').length, 1);
-  assert.equal(browser.document.getElementById('confirm-decision')!.getAttribute('type'), 'button');
+  const button = browser.document.getElementById('confirm-decision')!;
+  assert.equal(button.getAttribute('type'), 'button');
+  assert.equal(button.hidden, false);
   assert.equal(browser.calls.length, 0);
   assert.equal(browser.current.search, '');
   assert.deepEqual(await fixture.durable(entry.request), before);
@@ -52,6 +54,8 @@ test('confirmation mode waits for an explicit reviewer action', async t => {
   assert.equal(browser.calls[0].mode, 'same-origin');
   assert.equal(browser.calls[0].credentials, 'same-origin');
   assert.match(browser.document.getElementById('status')!.textContent!, /Approval recorded/);
+  assert.equal(button.hidden, true);
+  assert.equal(browser.document.querySelector('main')!.dataset.state, 'approved');
   await browser.click();
   assert.equal(browser.calls.length, 1, 'Repeated activation submitted the same decision again');
   assert.equal((await fixture.approvals.repository.get(entry.request.id))!.state, 'approved');
@@ -81,6 +85,8 @@ test('signed link confirmation works for simulated profiles without reviewer sig
     assert.deepEqual(await fixture.durable(entry.request), before);
     await browser.click();
     assert.match(browser.document.getElementById('status')!.textContent!, /Request declined/);
+    assert.equal(browser.document.getElementById('confirm-decision')!.hidden, true);
+    assert.equal(browser.document.querySelector('main')!.dataset.state, 'declined');
     assert.equal((await fixture.approvals.repository.get(entry.request.id))!.decisionSource, 'email');
     await fixture.approvals.dispatch.reconcile();
     assert.equal((await fixture.approvals.repository.outcome(entry.request.id))!.protectedEffect, false);

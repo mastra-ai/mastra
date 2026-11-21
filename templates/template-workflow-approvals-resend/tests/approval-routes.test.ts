@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { parseHTML } from 'linkedom';
 import { DISPATCHES, OUTCOMES, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest, route, STEP } from './fixtures/approval-http.ts';
@@ -19,6 +20,13 @@ test('demo page auto posts while GET-only scans preserve durable state', async t
   assert.match(html, /role="status" aria-live="polite"/);
   assert.match(html, /<noscript>/);
   assert.doesNotMatch(html, /<(button|input|form)\b/i);
+  const { document } = parseHTML(html);
+  const style = document.querySelector('head style');
+  assert.ok(style);
+  const nonce = style.getAttribute('nonce');
+  assert.ok(nonce);
+  assert.ok(response.headers.get('content-security-policy')!.includes(`style-src 'nonce-${nonce}'`));
+  assert.match(style.textContent!, /@media \(prefers-color-scheme: dark\)/);
   form(html);
   await (await fixture.get(links.decline)).text();
   assert.deepEqual(await fixture.durable(request), before);

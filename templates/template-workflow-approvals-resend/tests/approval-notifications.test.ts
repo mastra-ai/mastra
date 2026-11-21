@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FactoryStorageOps } from '@mastra/core/storage';
+import { parseHTML } from 'linkedom';
 import { renderApprovalEmail } from '../src/mastra/approvals/email.ts';
 import {
   NotificationCoordinator,
@@ -137,7 +138,17 @@ test('email renders both action links and persists provider acceptance', async t
   assert.equal(email.html.includes('&lt;synthetic&gt;'), true);
   assert.equal(email.html.includes('width:100%'), true);
   assert.equal(email.text.includes('Draft: Synthetic <draft> & revision 2'), true);
-  assert.equal(email.html.includes('Draft: Synthetic &lt;draft&gt; &amp; revision 2'), true);
+  assert.match(email.text, /\sDecline https:\/\//);
+  const { document } = parseHTML(email.html);
+  assert.ok(
+    [...document.querySelectorAll('p')].some(row => row.textContent === 'Draft: Synthetic <draft> & revision 2'),
+  );
+  assert.equal(document.querySelector('meta[name="color-scheme"]')?.getAttribute('content'), 'light dark');
+  assert.match(document.querySelector('head style')!.textContent!, /@media \(prefers-color-scheme: dark\)/);
+  assert.deepEqual(
+    [...document.querySelectorAll('a')].map(link => link.getAttribute('href')),
+    [links.approve, links.decline],
+  );
   assert.equal(notification!.payloadFingerprint!.startsWith('approval-email-v1:'), true);
   const safeSurfaces = JSON.stringify({ notification, events: fixture.events });
   for (const secret of [

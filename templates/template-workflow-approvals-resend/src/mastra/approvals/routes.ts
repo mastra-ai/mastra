@@ -1,7 +1,7 @@
-import { randomBytes } from 'node:crypto';
 import { registerApiRoute } from '@mastra/core/server';
 import { z } from 'zod';
 import type { ApprovalForms } from './forms.ts';
+import { approvalPage, submissionFailed } from './page.ts';
 import type { ApprovalRepository } from './repository.ts';
 import type { ApprovalService, LinkInput, LinkResult } from './service.ts';
 
@@ -11,7 +11,6 @@ const submissionSchema = z.strictObject({ token: tokenSchema, proof: z.string().
 const INVALID = 'This approval link is invalid.';
 const FORBIDDEN = 'This approval submission could not be verified.';
 const REOPEN = `${FORBIDDEN} Reopen the original email link and confirm again.`;
-const FAILED = 'Your decision could not be recorded. Reopen the link to check its status.';
 const RECOVERY = 'Your decision was recorded, but workflow resumption is pending recovery.';
 type Result = { status: 200 | 202 | 400 | 403 | 409 | 410 | 503; message: string };
 interface RouteServices {
@@ -19,55 +18,8 @@ interface RouteServices {
   repository: ApprovalRepository;
   forms: ApprovalForms;
 }
-function escapeHtml(value: string): string {
-  return value.replace(
-    /[&<>"']/g,
-    char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!,
-  );
-}
-function page(
-  message: string,
-  script?: { token: string; proof: string },
-  confirmation?: 'approve' | 'decline',
-): Response {
-  const nonce = randomBytes(18).toString('base64url');
-  const code = script
-    ? `<script nonce="${nonce}">
-(async () => {
-  const status = document.getElementById('status');
-  const body = ${JSON.stringify(script).replace(/</g, '\\u003c')};
-  const target = location.pathname;
-  history.replaceState(null, '', target);
-  const button = document.getElementById('confirm-decision');
-  const submit = async () => {
-    if (button) button.disabled = true;
-    status.textContent = 'Processing your decision…';
-    try {
-      const response = await fetch(target, { method: 'POST', mode: 'same-origin', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const result = await response.json();
-      status.textContent = typeof result.message === 'string' ? result.message : ${JSON.stringify(FAILED)};
-    } catch { status.textContent = ${JSON.stringify(FAILED)}; }
-  };
-  ${confirmation ? "button.addEventListener('click', submit, { once: true });" : 'await submit();'}
-})();
-</script>`
-    : '';
-  return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Approval status</title></head><body><main><h1>Approval status</h1><p id="status" role="status" aria-live="polite">${escapeHtml(message)}</p>${confirmation ? `<button id="confirm-decision" type="button">${confirmation === 'approve' ? 'Confirm approval' : 'Confirm decline'}</button>` : ''}${script ? '<noscript>JavaScript is required to submit this decision. No decision has been recorded by this page.</noscript>' : ''}</main>${code}</body></html>`,
-    {
-      headers: {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
-        'X-Content-Type-Options': 'nosniff',
-      },
-    },
-  );
-}
 function html(result: Result): Response {
-  const response = page(result.message);
-  return new Response(response.body, { status: result.status, headers: response.headers });
+  return approvalPage(result.message, undefined, result.status);
 }
 function json(result: Result): Response {
   return Response.json(
@@ -146,13 +98,12 @@ export function createApprovalRoutes(services: () => RouteServices) {
           const current = services();
           const result = await current.service.inspect(link, c.req.raw);
           if (result.status !== 'pending') return html(await resultFor(result, current, link.requestId));
-          const confirmation = result.request.proposal.policy.mode === 'confirmation' ? link.action : undefined;
-          return page(
-            confirmation
+          const confirm = result.request.proposal.policy.mode === 'confirmation';
+          return approvalPage(
+            confirm
               ? `Confirm that you want to ${link.action} this request. No decision has been recorded.`
               : 'Processing your decision…',
-            { token: link.token, proof: current.forms.mint(link, result.reviewerBinding) },
-            confirmation,
+            { ...link, confirm, proof: current.forms.mint(link, result.reviewerBinding) },
           );
         } catch {
           return html({
@@ -170,7 +121,7 @@ export function createApprovalRoutes(services: () => RouteServices) {
         try {
           current = services();
         } catch {
-          return json({ status: 503, message: FAILED });
+          return json({ status: 503, message: submissionFailed });
         }
         const request = c.req.raw;
         if (
@@ -192,7 +143,7 @@ export function createApprovalRoutes(services: () => RouteServices) {
           if (result.status === 'forbidden') return json({ status: 403, message: REOPEN });
           return json(await resultFor(result, current, link.requestId));
         } catch {
-          return json({ status: 503, message: FAILED });
+          return json({ status: 503, message: submissionFailed });
         }
       },
     }),
