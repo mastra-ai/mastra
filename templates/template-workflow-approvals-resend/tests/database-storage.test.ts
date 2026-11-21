@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { LibSQLFactoryStorage } from '@mastra/libsql';
+import { ApprovalRepository, REQUESTS } from '../src/mastra/approvals/repository.ts';
+import { createDatabaseStorage } from '../src/mastra/storage.ts';
+
+const platform = { MASTRA_ENVIRONMENT_ID: 'test-environment' };
+const turso = { TURSO_DATABASE_URL: 'https://db.example.test', TURSO_AUTH_TOKEN: 'synthetic-token' };
+const postgres = { DATABASE_URL: 'postgresql://test:synthetic-password@db.example.test/approvals?sslmode=require' };
+
+test('explicit selection wins and one usable managed configuration is auto-detected', async t => {
+  for (const [env, dialect] of [
+    [{ ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'turso' }, 'libsql'],
+    [{ ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'neon' }, 'postgres'],
+    [{ ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'postgres' }, 'postgres'],
+    [{ ...platform, ...turso, DATABASE_URL: 'invalid' }, 'libsql'],
+    [{ ...platform, ...postgres, TURSO_DATABASE_URL: turso.TURSO_DATABASE_URL, DATABASE_PROVIDER: '' }, 'postgres'],
+  ] as const) {
+    const storage = createDatabaseStorage(env);
+    t.after(() => storage.close());
+    assert.equal(storage.authDatabase?.().dialect, dialect);
+    assert.ok(storage.getMastraStorage().stores?.workflows);
+    assert.ok(storage.getMastraStorage().stores?.memory);
+    assert.ok(storage.getMastraStorage().stores?.knowledge);
+  }
+});
+
+test('configuration errors name variables and never echo credential values', () => {
+  const secret = 'SYNTHETIC_DATABASE_SECRET';
+  const scenarios = [
+    [{ ...platform, ...turso, ...postgres }, /DATABASE_PROVIDER explicitly/],
+    [{ ...platform, ...postgres, DATABASE_PROVIDER: 'turso' }, /TURSO_DATABASE_URL.*TURSO_AUTH_TOKEN/],
+    [{ TURSO_AUTH_TOKEN: secret }, /Missing database variables: TURSO_DATABASE_URL/],
+    [{ TURSO_DATABASE_URL: turso.TURSO_DATABASE_URL }, /Missing database variables: TURSO_AUTH_TOKEN/],
+    [{ DATABASE_PROVIDER: 'neon' }, /Missing database variables: DATABASE_URL/],
+    [{ DATABASE_URL: secret }, /Invalid database variables: DATABASE_URL/],
+    [{ DATABASE_PROVIDER: secret }, /Set DATABASE_PROVIDER/],
+    [{ DATABASE_PROVIDER: 'redis', REDIS_URL: secret }, /Redis lacks.*approval storage/],
+    [{ ...platform, REDIS_URL: secret }, /Redis lacks.*approval storage/],
+    [{ ...platform, MASTRA_STORAGE_URL: 'file:./mastra.db' }, /No managed database configured/],
+    [{ ...platform, ...postgres, DATABASE_PROVIDER: 'local' }, /DATABASE_PROVIDER=local.*outside Mastra Platform/],
+  ] as const;
+  for (const [env, expected] of scenarios) {
+    assert.throws(
+      () => createDatabaseStorage(env),
+      error => error instanceof Error && expected.test(error.message) && !error.message.includes(secret),
+    );
+  }
+});
+
+test('local mode reopens a database created with the legacy setting and keeps the approval rows', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'approval-database-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const url = `file:${join(root, 'existing.db')}`;
+  const before = new LibSQLFactoryStorage({ id: 'mastra-storage', url });
+  await new ApprovalRepository(before).initialize();
+  const row = {
+    id: 'existing-approval',
+    workflowId: 'existing-workflow',
+    runId: 'existing-run',
+    stepId: 'review',
+    proposal: { title: 'An existing approval' },
+    proposalDigest: 'proposal',
+    operationDigest: 'operation',
+    createdAt: 1_800_000_000_000,
+    expiresAt: 1_800_000_060_000,
+    state: 'pending',
+    tokenVersion: 1,
+    nonce: 'nonce',
+    approveIdHash: 'approve',
+    declineIdHash: 'decline',
+    origin: 'https://approvals.example.test',
+  };
+  await before.ops.insertOne(REQUESTS, row);
+  await before.close();
+
+  for (const env of [
+    { MASTRA_STORAGE_URL: url, MASTRA_PROJECT_ID: 'deploy-cli-project' },
+    { MASTRA_STORAGE_URL: url, DATABASE_PROVIDER: 'local', ...turso, ...postgres },
+  ]) {
+    const storage = createDatabaseStorage(env);
+    try {
+      const request = await new ApprovalRepository(storage).get(row.id);
+      assert.deepEqual(request, { ...row, decidedAt: null, decisionSource: null });
+    } finally {
+      await storage.close();
+    }
+  }
+});

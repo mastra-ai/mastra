@@ -1,5 +1,4 @@
-import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
-import type { LibSQLFactoryStorage } from '@mastra/libsql';
+import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
 import type { ApprovalCorrelation, ApprovalProposal } from './policy.ts';
 
 /** Template-owned immutable proposals and approval lifecycle rows. */
@@ -161,15 +160,16 @@ const schemas: CollectionSchema[] = [
 
 /** Owns only template tables. Transaction callbacks must use the supplied operations. */
 export class ApprovalRepository {
-  private readonly storage: LibSQLFactoryStorage;
+  private readonly storage: FactoryStorage;
   private ready?: Promise<void>;
 
   /** @param storage Shared factory storage backing both template tables and native Mastra storage. */
-  constructor(storage: LibSQLFactoryStorage) {
+  constructor(storage: FactoryStorage) {
     this.storage = storage;
   }
 
-  private ensureReady(): Promise<void> {
+  /** Creates or updates the approval collections on the selected database. */
+  initialize(): Promise<void> {
     return (this.ready ??= this.storage.ensureCollections(schemas).catch(error => {
       this.ready = undefined;
       throw error;
@@ -181,8 +181,9 @@ export class ApprovalRepository {
    * @param work Callback using only the supplied transaction-bound operations. Failures roll back all writes.
    */
   async transaction<T>(work: (ops: FactoryStorageOps) => Promise<T>): Promise<T> {
-    await this.ensureReady();
-    return this.storage.withTransaction(work);
+    await this.initialize();
+    // Preserve read/write isolation across concurrent decisions, claims, and staging attempts.
+    return this.storage.withTransaction(work, { isolationLevel: 'serializable' });
   }
 
   /**
@@ -190,7 +191,7 @@ export class ApprovalRepository {
    * @param id Approval request ID.
    */
   async get(id: string): Promise<ApprovalRequest | null> {
-    await this.ensureReady();
+    await this.initialize();
     return this.storage.ops.findOne<ApprovalRequest>(REQUESTS, { id });
   }
 
@@ -199,7 +200,7 @@ export class ApprovalRepository {
    * @param id Approval request ID used as the unique dispatch key.
    */
   async dispatch(id: string): Promise<ResumeDispatch | null> {
-    await this.ensureReady();
+    await this.initialize();
     return this.storage.ops.findOne<ResumeDispatch>(DISPATCHES, { approvalId: id });
   }
 
@@ -208,25 +209,25 @@ export class ApprovalRepository {
    * @param id Approval request ID used as the notification key.
    */
   async notification(id: string): Promise<ApprovalNotification | null> {
-    await this.ensureReady();
+    await this.initialize();
     return this.storage.ops.findOne(NOTIFICATIONS, { approvalId: id });
   }
 
   /** Reads a durable logical result without performing work. */
   async outcome(id: string): Promise<ApprovalOutcome | null> {
-    await this.ensureReady();
+    await this.initialize();
     return this.storage.ops.findOne(OUTCOMES, { approvalId: id });
   }
 
   /** Lists dispatches requiring recovery, including expired leases. */
   async dispatches(): Promise<ResumeDispatch[]> {
-    await this.ensureReady();
+    await this.initialize();
     return this.storage.ops.findMany(DISPATCHES, { state: { in: ['queued', 'retry_due', 'dispatching'] } });
   }
 
   /** Lists unresolved requests for traffic-independent suspension and expiry reconciliation. */
   async unresolved(): Promise<ApprovalRequest[]> {
-    await this.ensureReady();
+    await this.initialize();
     return this.storage.ops.findMany<ApprovalRequest>(REQUESTS, { state: { in: ['awaiting_suspension', 'pending'] } });
   }
 }

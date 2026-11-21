@@ -9,6 +9,9 @@
   },
   "scripts": {
     "dev": "mastra dev",
+    "build": "mastra build",
+    "start": "mastra start",
+    "test:database-storage": "node --experimental-strip-types --test tests/database-storage.test.ts",
     "test:workflow-persistence": "node --experimental-strip-types --test tests/workflow-persistence.test.ts",
     "test:approval-policy": "node --experimental-strip-types --test tests/approval-policy.test.ts",
     "test:approval-persistence": "node --experimental-strip-types --test tests/approval-persistence.test.ts",
@@ -23,6 +26,7 @@
   "dependencies": {
     "@mastra/core": "latest",
     "@mastra/libsql": "latest",
+    "@mastra/pg": "latest",
     "@react-email/render": "2.3.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",

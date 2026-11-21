@@ -1,5 +1,5 @@
 import type { Mastra } from '@mastra/core/mastra';
-import type { LibSQLFactoryStorage } from '@mastra/libsql';
+import type { FactoryStorage } from '@mastra/core/storage';
 import { ApprovalCheckpoints } from './approval-checkpoints.ts';
 import { NotificationCoordinator, type NotificationEvent } from './notifications.ts';
 import { ApprovalRepository } from './repository.ts';
@@ -11,7 +11,7 @@ import { ApprovalTokens } from './tokens.ts';
 
 /** Composes notification recovery with the same storage and Mastra instance as the host. Construction is idle. */
 export function createEmailApproval(options: {
-  storage: LibSQLFactoryStorage;
+  storage: FactoryStorage;
   mastra: Mastra;
   origin: string;
   signingSecret: Uint8Array;

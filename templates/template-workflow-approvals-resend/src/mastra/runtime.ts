@@ -1,17 +1,18 @@
 import { resolve } from 'node:path';
 import { ConsoleLogger, type MastraLogger } from '@mastra/core/logger';
 import type { Mastra } from '@mastra/core/mastra';
-import { LibSQLFactoryStorage } from '@mastra/libsql';
+import type { FactoryStorage } from '@mastra/core/storage';
 import { createEmailApproval, decodeApprovalSigningSecret } from './approvals/index.ts';
 import type { NotificationEvent } from './approvals/notifications.ts';
 import type { ApprovalEmailAdapter } from './approvals/resend.ts';
 import type { SimulatedApprovalProfile } from './approvals/service.ts';
 import { RecoveryWorker, RECOVERY_WORKER_NAME } from './recovery-worker.ts';
+import { createDatabaseStorage } from './storage.ts';
 import type { ProposalProvider } from './workflows/proposals.ts';
 import type { UseCaseConfiguration } from './workflows/use-cases.ts';
 
 export interface ApprovalRuntimeOptions {
-  storage: LibSQLFactoryStorage;
+  storage: FactoryStorage;
   configuration: () =>
     | {
         origin: string;
@@ -30,10 +31,7 @@ export interface ApprovalRuntimeOptions {
 }
 
 export function approvalRuntimeOptions(): ApprovalRuntimeOptions {
-  const storage = new LibSQLFactoryStorage({
-    id: 'mastra-storage',
-    url: process.env.MASTRA_STORAGE_URL || 'file:./mastra.db',
-  });
+  const storage = createDatabaseStorage();
   const logger = new ConsoleLogger({ name: 'workflow-approvals', level: 'info' });
 
   return {
@@ -90,6 +88,7 @@ export function createApprovalServices(
   const recoveryWorker = new RecoveryWorker(options.intervalMs ?? 1_000, async () => {
     if (!approvals && !options.configuration()) return;
     const current = getApprovals();
+    await current.repository.initialize();
     await current.coordinator.reconcile();
     await current.dispatch.reconcile();
   });
