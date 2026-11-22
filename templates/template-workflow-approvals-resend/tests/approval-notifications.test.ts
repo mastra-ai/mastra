@@ -397,6 +397,68 @@ test('notification retry stops on permanent failure expiry changed payload or de
   });
 });
 
+test('a failing diagnostic sink leaves notification delivery running', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  const events: string[] = [];
+  const delivery = fixture.coordinator(fixture.runtime, {
+    log: event => {
+      events.push(event.event);
+      if (event.event === 'send-started') return Promise.reject(new Error('Synthetic async sink failure'));
+      throw new Error('Synthetic synchronous sink failure');
+    },
+  });
+  await delivery.reconcile();
+  assert.deepEqual(events, ['send-started', 'provider-accepted']);
+  assert.equal(fixture.provider.requests.length, 1);
+  assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+});
+
+test('exhausted daily quota pauses queued sends while approval deadlines still apply', async t => {
+  const fixture = await setup(t);
+  const { repository } = fixture.runtime;
+  const midnight = Date.UTC(2027, 0, 16);
+  fixture.setTime(midnight - PROVIDER_WINDOW_MS - 1_000);
+  const older = await fixture.pending();
+  fixture.provider.replies.push({ status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '86399' } });
+  await fixture.coordinator(fixture.runtime).reconcile();
+  assert.equal((await repository.notification(older.id))?.nextAttemptAt, midnight - 2_000);
+
+  fixture.setTime(midnight - 5_000);
+  const quotaExceeded = await fixture.pending(fixture.runtime, 4_000);
+  fixture.provider.replies.push({ status: 429, name: 'daily_quota_exceeded' });
+  await fixture.delivery.reconcile();
+  assert.equal((await repository.notification(quotaExceeded.id))?.errorCategory, 'retry-window-ended');
+
+  const expiring = await fixture.pending(fixture.runtime, 2_000);
+  const queued = await fixture.pending();
+  await fixture.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 2);
+  for (const request of [expiring, queued]) {
+    const row = await repository.notification(request.id);
+    assert.equal(row?.state, 'queued');
+    assert.equal(row.attempts, 0);
+    assert.equal(row.firstAttemptAt, null);
+  }
+
+  fixture.setTime(midnight - 1_500);
+  await fixture.delivery.reconcile();
+  assert.equal((await repository.get(expiring.id))?.state, 'expired');
+  assert.equal((await repository.notification(expiring.id))?.state, 'closed');
+  const ended = await repository.notification(older.id);
+  assert.equal(ended?.state, 'attention_required');
+  assert.equal(ended.errorCategory, 'retry-window-ended');
+  assert.equal(ended.attempts, 1);
+
+  fixture.setTime(midnight - 1);
+  await fixture.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 2);
+  fixture.setTime(midnight);
+  await fixture.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 3);
+  assert.equal((await repository.notification(queued.id))?.state, 'accepted');
+});
+
 test('a failed render cannot stop a retry scheduled by another worker', { timeout: 10_000 }, async t => {
   const fixture = await setup(t);
   const request = await fixture.pending();
@@ -415,7 +477,6 @@ test('a failed render cannot stop a retry scheduled by another worker', { timeou
     })
     .reconcile();
   const renderDeadline = new AbortController();
-  let renderStarted = false;
   try {
     await Promise.race([
       rendering,
@@ -424,7 +485,6 @@ test('a failed render cannot stop a retry scheduled by another worker', { timeou
         assert.fail('Timed out waiting for the stale worker to start rendering'),
       ),
     ]).finally(() => renderDeadline.abort());
-    renderStarted = true;
     fixture.provider.replies.push({ status: 503, name: 'service_unavailable' });
     await other.delivery.reconcile();
     const retry = (await other.runtime.repository.notification(request.id))!;
@@ -437,7 +497,7 @@ test('a failed render cannot stop a retry scheduled by another worker', { timeou
     assert.equal((await other.runtime.repository.notification(request.id))?.state, 'accepted');
   } finally {
     failRender();
-    if (renderStarted) await staleWorker;
+    await staleWorker;
   }
 });
 
@@ -489,9 +549,17 @@ test('a rate limit retry waits for Retry-After and still has to fit before expir
   }
 });
 
-test('a rate limit received during another claim commit defers that send without consuming an attempt', async t => {
+test('a rate limit received during another claim commit defers that send without consuming an attempt', t =>
+  verifyLimitDuringClaim(t, 'rate-limit'));
+
+test('exhausted daily quota restores a concurrent claim without consuming an attempt', t =>
+  verifyLimitDuringClaim(t, 'daily-quota'));
+
+async function verifyLimitDuringClaim(t: TestContext, quota: 'rate-limit' | 'daily-quota') {
   const fixture = await setup(t);
   const { repository, service } = fixture.runtime;
+  const midnight = Date.UTC(2027, 0, 16);
+  fixture.setTime(midnight - 30_000);
   const first = await fixture.pending(fixture.runtime, 90_000);
   const second = await fixture.pending();
   assert.equal(await service.activate(first.id), true);
@@ -523,7 +591,6 @@ test('a rate limit received during another claim commit defers that send without
     return result;
   });
 
-  const sentAt = fixture.time();
   const delivery = fixture.coordinator(fixture.runtime, { timeoutMs: 10_000, leaseMs: 15_000 });
   const sending = delivery.reconcile();
   try {
@@ -533,7 +600,11 @@ test('a rate limit received during another claim commit defers that send without
       5_000,
     );
     assert.equal((await repository.notification(second.id))?.state, 'sending');
-    fixture.provider.held[0]({ status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '30' } });
+    fixture.provider.held[0](
+      quota === 'daily-quota'
+        ? { status: 429, name: 'daily_quota_exceeded' }
+        : { status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '30' } },
+    );
     await until(
       () => repository.notification(first.id),
       row => row?.state === 'retry_due',
@@ -546,17 +617,17 @@ test('a rate limit received during another claim commit defers that send without
 
   assert.equal(fixture.provider.requests.length, 1);
   const deferred = await repository.notification(second.id);
-  assert.equal(deferred?.state, 'retry_due');
-  assert.equal(deferred?.nextAttemptAt, sentAt + 30_000);
+  assert.equal(deferred?.state, quota === 'daily-quota' ? 'queued' : 'retry_due');
+  assert.equal(deferred?.nextAttemptAt, quota === 'daily-quota' ? null : midnight);
   assert.equal(deferred?.claimExpiresAt, null);
   assert.equal(deferred?.attempts, 0);
   assert.equal(deferred?.firstAttemptAt, null);
-  fixture.setTime(sentAt + 30_000);
+  fixture.setTime(midnight);
   await delivery.reconcile();
   assert.equal(fixture.provider.requests.length, 3);
   assert.equal((await repository.notification(second.id))?.state, 'accepted');
   assert.equal((await repository.notification(second.id))?.attempts, 1);
-});
+}
 
 test('accepted notifications expire across bounded metadata pages without loading their proposals', async t => {
   const fixture = await setup(t);

@@ -4,7 +4,7 @@ import { z } from 'zod';
 const identifier = z.string().min(1).max(200);
 /** Validates an exact, opaque host-owned identifier without transforming it. */
 export const reviewerIdSchema = identifier.regex(/^[^\p{Cc}\p{Cs}]+$/u).refine(value => value === value.trim());
-const correlationId = identifier.refine(value => !value.includes('\0'), 'Identifier cannot contain NUL');
+const correlationId = identifier.refine(isPostgresText, 'Identifier contains text that cannot be stored');
 /** Validates the exact native workflow, run and top-level step identifiers. */
 export const correlationSchema = z.strictObject({
   workflowId: correlationId,

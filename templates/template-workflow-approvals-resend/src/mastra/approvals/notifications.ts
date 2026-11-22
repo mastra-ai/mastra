@@ -28,6 +28,10 @@ function scheduleTimeout(expire: () => void, timeoutMs: number): () => void {
   return () => clearTimeout(timer);
 }
 
+function nextUtcMidnight(at: number): number {
+  return (Math.floor(at / UTC_DAY_MS) + 1) * UTC_DAY_MS;
+}
+
 /** Recovers durable suspensions and sends bounded, stable notification attempts. Never resumes workflows. */
 export class NotificationCoordinator {
   private readonly options: {
@@ -49,6 +53,7 @@ export class NotificationCoordinator {
   private sendSlot = Promise.resolve();
   private nextSendAt = 0;
   private providerRetryAt = 0;
+  private dailyQuotaRetryAt = 0;
 
   constructor(options: NotificationCoordinator['options']) {
     if (!options.sender.trim() || /[\r\n]/.test(options.sender))
@@ -113,6 +118,25 @@ export class NotificationCoordinator {
     if (changed === 1) this.emit(approvalId, 'attention-required', category);
   }
 
+  private retryWindowEnded(notification: ApprovalNotification, expiresAt: number, at: number): boolean {
+    return (
+      notification.firstAttemptAt !== null &&
+      at + this.timeoutMs >= Math.min(expiresAt, notification.firstAttemptAt + PROVIDER_WINDOW_MS)
+    );
+  }
+
+  private async pauseForProvider(
+    request: ApprovalRequestMetadata,
+    notification: ApprovalNotification,
+  ): Promise<boolean> {
+    const now = this.time();
+    if (now >= Math.max(this.providerRetryAt, this.dailyQuotaRetryAt)) return false;
+    if (now >= request.expiresAt) await this.options.service.expire(request.id, request.expiresAt);
+    else if (this.retryWindowEnded(notification, request.expiresAt, now))
+      await this.attention(notification, 'retry-window-ended');
+    return true;
+  }
+
   private async deliver(initial: ApprovalRequestMetadata): Promise<void> {
     const { repository, service, checkpoints, email } = this.options;
     if (this.time() >= initial.expiresAt) {
@@ -125,7 +149,7 @@ export class NotificationCoordinator {
     const now = this.time();
     if (previous.state === 'sending' && (previous.claimExpiresAt ?? 0) > now) return;
     if (previous.state === 'retry_due' && (previous.nextAttemptAt ?? 0) > now) return;
-    if (now < this.providerRetryAt) return;
+    if (await this.pauseForProvider(initial, previous)) return;
     const request = await repository.get(initial.id);
     if (!request || request.state !== 'pending') return;
     // A queued row cannot rely on the activation's earlier checkpoint read.
@@ -191,7 +215,7 @@ export class NotificationCoordinator {
     try {
       await ready;
       while (this.nextSendAt > performance.now()) await delay(Math.ceil(this.nextSendAt - performance.now()));
-      if (this.time() < this.providerRetryAt) return;
+      if (await this.pauseForProvider(request, previous)) return;
       const claimed = await this.claim(request, previous, fingerprint);
       if (claimed) sending = this.send(request, claimed.claim, claimed.previous, payload);
     } finally {
@@ -224,16 +248,13 @@ export class NotificationCoordinator {
         return { closed: true };
       }
       if (
-        at < this.providerRetryAt ||
         row.claimVersion !== previous.claimVersion ||
         !['queued', 'retry_due', 'sending'].includes(row.state) ||
         (row.state === 'sending' && (row.claimExpiresAt ?? 0) > at) ||
         (row.state === 'retry_due' && (row.nextAttemptAt ?? 0) > at)
       )
         return null;
-      const firstAttemptAt = row.firstAttemptAt ?? at;
-      const cutoff = Math.min(current.expiresAt, firstAttemptAt + PROVIDER_WINDOW_MS);
-      if (row.firstAttemptAt !== null && at + this.timeoutMs >= cutoff) {
+      if (this.retryWindowEnded(row, current.expiresAt, at)) {
         await ops.updateMany(
           NOTIFICATIONS,
           { approvalId: current.id, state: row.state, claimVersion: row.claimVersion },
@@ -241,6 +262,9 @@ export class NotificationCoordinator {
         );
         return { attention: 'retry-window-ended' };
       }
+      if (at < Math.max(this.providerRetryAt, this.dailyQuotaRetryAt)) return null;
+      const firstAttemptAt = row.firstAttemptAt ?? at;
+      const cutoff = Math.min(current.expiresAt, firstAttemptAt + PROVIDER_WINDOW_MS);
       const claim: ApprovalNotification = {
         ...row,
         state: 'sending',
@@ -301,6 +325,7 @@ export class NotificationCoordinator {
     payload: ApprovalEmailPayload,
   ) {
     const attemptAt = this.time();
+    if (attemptAt < this.dailyQuotaRetryAt) return this.restoreUnsentClaim(claim, previous);
     const retryAt = this.providerRetryAt;
     if (attemptAt < retryAt) return this.restoreUnsentClaim(claim, previous, retryAt);
     // The lease already ends at or before the approval and provider cutoffs.
@@ -330,6 +355,14 @@ export class NotificationCoordinator {
       cancelTimeout?.();
     }
     const outcomeAt = this.time();
+    if (outcome.status === 'retry' && outcome.category === 'daily-quota') {
+      // Pause subsequent claims even if the rejected approval cannot be retried.
+      this.dailyQuotaRetryAt = Math.max(
+        this.dailyQuotaRetryAt,
+        nextUtcMidnight(attemptAt),
+        outcomeAt + (outcome.retryAfterMs ?? 0),
+      );
+    }
     if (outcome.status === 'retry' && outcome.category === 'rate-limit' && outcome.retryAfterMs !== undefined)
       this.providerRetryAt = Math.max(this.providerRetryAt, outcomeAt + outcome.retryAfterMs);
     await this.finish(request, claim, outcome, attemptAt, outcomeAt);
@@ -377,7 +410,7 @@ export class NotificationCoordinator {
       const backoff = Math.min(60_000, 1_000 * 2 ** Math.min(claim.attempts - 1, 6));
       let next = now + backoff;
       if (outcome.category === 'daily-quota') {
-        const resetAt = (Math.floor(attemptAt / UTC_DAY_MS) + 1) * UTC_DAY_MS;
+        const resetAt = nextUtcMidnight(attemptAt);
         // A response crossing midnight may report the quota from before the reset.
         const wait = outcome.retryAfterMs ?? (outcomeAt >= resetAt ? backoff : 0);
         next = Math.max(now, resetAt, outcomeAt + wait);

@@ -1,7 +1,7 @@
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import { createApprovalStep, approvalOutputSchema } from '../approvals/step.ts';
-import { proposalSchema } from '../approvals/policy.ts';
+import { isPostgresText, proposalSchema } from '../approvals/policy.ts';
 import type { ApprovalService } from '../approvals/service.ts';
 
 export const SIMULATION_WORKFLOW_ID = 'simulated-publication';
@@ -9,7 +9,7 @@ export const SIMULATION_APPROVAL_STEP_ID = 'review-publication';
 /** Synthetic input uses the same registered entry point in Studio and deterministic tests. */
 export const simulationInputSchema = z.strictObject({
   reviewerEmail: z.email(),
-  draftId: z.string().min(1).max(100),
+  draftId: z.string().min(1).max(100).refine(isPostgresText, 'Draft ID contains text that cannot be stored'),
   revision: z.number().int().positive(),
 });
 const outcomeSchema = z.strictObject({

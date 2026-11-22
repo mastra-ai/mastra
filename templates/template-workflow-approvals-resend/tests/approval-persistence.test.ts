@@ -170,16 +170,19 @@ test('staging is idempotent and activation requires persisted suspension', async
   assert.equal((await runtime.repository.notification(unsent.id))!.state, 'closed');
 });
 
-test('staging rejects NUL in correlation IDs and preserves other opaque IDs', async t => {
+test('staging rejects correlation IDs that cannot round-trip through PostgreSQL', async t => {
   const { runtime } = await setup(t);
   await runtime.repository.initialize();
-  const correlation = { workflowId: WORKFLOW_ID, runId: ' synthetic/原稿 ', stepId: STEP_ID };
+  const correlation = { workflowId: WORKFLOW_ID, runId: ' synthetic/原稿 🚀 e\u0301 ', stepId: STEP_ID };
   for (const field of ['workflowId', 'runId', 'stepId'] as const) {
-    await assert.rejects(runtime.service.stage({ ...correlation, [field]: correlation[field] + '\0suffix' }, proposal));
+    for (const invalid of ['\0', '\uD800', '\uDC00']) {
+      await assert.rejects(runtime.service.stage({ ...correlation, [field]: correlation[field] + invalid }, proposal));
+    }
   }
   assert.equal(await runtime.storage.ops.count!(REQUESTS, {}), 0);
   assert.equal(await runtime.storage.ops.count!(NOTIFICATIONS, {}), 0);
-  assert.equal((await runtime.service.stage(correlation, proposal)).runId, correlation.runId);
+  const staged = await runtime.service.stage(correlation, proposal);
+  assert.equal((await runtime.repository.get(staged.id))?.runId, correlation.runId);
 });
 
 test('staging preserves the original deadline when a retry would overflow', async t => {

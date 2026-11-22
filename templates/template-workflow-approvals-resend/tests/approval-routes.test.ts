@@ -7,6 +7,27 @@ import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest, route, STEP } from './fixtures/approval-http.ts';
 import { until } from './fixtures/workflow-runtime.ts';
 
+test('simulation rejects draft IDs that cannot be stored before preparing a proposal', async t => {
+  const fixture = await httpFixture(t);
+  for (const draftId of ['draft\0revision', 'draft\uD800', 'draft\uDC00']) {
+    const response = await fetch(fixture.local + '/api/workflows/simulation/start-async', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inputData: { reviewerEmail: 'reviewer@example.test', draftId, revision: 2 } }),
+    });
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /Draft ID contains text that cannot be stored/);
+  }
+  assert.equal(await fixture.storage.ops.count!(REQUESTS, {}), 0);
+  assert.equal(fixture.provider.requests.length, 0);
+
+  const draftId = ' 原稿 🚀 e\u0301 ';
+  const { request } = await fixture.pending(draftId);
+  const stored = await fixture.approvals.repository.get(request.id);
+  assert.deepEqual(stored?.proposal.operation, { kind: 'simulated-publication', draftId, revision: 2 });
+  assert.equal(stored?.proposal.details?.find(detail => detail.label === 'Draft')?.value, draftId);
+});
+
 test('demo page auto posts while GET-only scans preserve durable state', async t => {
   const fixture = await httpFixture(t);
   const { request, links } = await fixture.pending();

@@ -181,6 +181,7 @@ test('versioned action signatures enforce canonical encoding and strict bounded 
     rawToken(canonicalJson({ ...claims, unknown: true })),
     rawToken(canonicalJson({ ...claims, expiresAt: 0 })),
     rawToken(canonicalJson({ ...claims, workflowId: 'workflow\0id' })),
+    rawToken(canonicalJson({ ...claims, runId: 'run\uD800' })),
     rawToken('{"action":"decline",' + canonicalJson(claims).slice(1)),
     rawToken('null'),
   ])
@@ -188,7 +189,7 @@ test('versioned action signatures enforce canonical encoding and strict bounded 
   const maximum = {
     ...claims,
     workflowId: '\u0001'.repeat(200),
-    runId: '\ud800'.repeat(200),
+    runId: '🚀'.repeat(100),
     stepId: '\n'.repeat(200),
   };
   assert.equal(tokens.verify(tokens.sign(maximum)) !== null, true, 'A signer-valid credential must remain verifiable');
