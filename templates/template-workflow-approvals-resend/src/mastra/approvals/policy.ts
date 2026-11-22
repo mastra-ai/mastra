@@ -4,8 +4,18 @@ import { z } from 'zod';
 const identifier = z.string().min(1).max(200);
 /** Validates an exact, opaque host-owned identifier without transforming it. */
 export const reviewerIdSchema = identifier.regex(/^[^\p{Cc}\p{Cs}]+$/u).refine(value => value === value.trim());
+const correlationId = identifier.refine(value => !value.includes('\0'), 'Identifier cannot contain NUL');
 /** Validates the exact native workflow, run and top-level step identifiers. */
-export const correlationSchema = z.strictObject({ workflowId: identifier, runId: identifier, stepId: identifier });
+export const correlationSchema = z.strictObject({
+  workflowId: correlationId,
+  runId: correlationId,
+  stepId: correlationId,
+});
+
+/** Checks whether PostgreSQL can store a string without losing data. */
+export function isPostgresText(value: string): boolean {
+  return !/[\0\p{Cs}]/u.test(value);
+}
 /** Correlation retained both in native suspension and successful approval output. */
 export const approvalEvidenceSchema = z.strictObject({
   approvalId: z.uuid(),
@@ -129,7 +139,7 @@ export function canonicalJson(value: unknown, limits?: CanonicalJsonLimits): str
   }
   function encodeString(value: string): string {
     if (value.length + 2 > remainingSize) throw new Error('Invalid JSON proposal');
-    if (limits?.requirePostgresStrings && /[\0\p{Cs}]/u.test(value)) throw new Error('Invalid JSON proposal');
+    if (limits?.requirePostgresStrings && !isPostgresText(value)) throw new Error('Invalid JSON proposal');
     const encoded = JSON.stringify(value);
     spendSize(encoded.length);
     return encoded;

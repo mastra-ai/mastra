@@ -78,7 +78,7 @@ const policySchema = z.strictObject({
 });
 
 /** Unmodified packaged CEL runs at a real local forwarding boundary; TLS scheme is synthetic edge input. */
-async function gateway(upstream: string) {
+async function gateway(upstream: string, stallDecisionResponse = false) {
   const policy = policySchema.parse(
     JSON.parse(await readFile(new URL('../../config/ngrok-traffic-policy.json', import.meta.url), 'utf8')),
   );
@@ -130,6 +130,11 @@ async function gateway(upstream: string) {
       const proxy = request(new URL(incoming.url!, upstream), { method: incoming.method, headers }, response => {
         response.once('error', upstreamFailed);
         outgoing.writeHead(response.statusCode!, response.headers);
+        if (stallDecisionResponse && incoming.method === 'POST' && response.statusCode === 202) {
+          outgoing.flushHeaders();
+          response.resume();
+          return;
+        }
         response.pipe(outgoing);
       });
       proxy.once('error', upstreamFailed);
@@ -161,6 +166,7 @@ export async function httpFixture(
   t: TestContext,
   options: Pick<ApprovalRuntimeOptions, 'proposalProvider' | 'useCaseConfiguration' | 'resolveReviewerIdentity'> & {
     registerWorkflows?: (runtime: ReturnType<typeof createApprovalRuntime>) => void;
+    stallDecisionResponse?: boolean;
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'approval-http-proof-'));
@@ -188,7 +194,7 @@ export async function httpFixture(
   let now = 1_800_000_000_000;
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
   cleanups.push(() => storage.close());
-  const { registerWorkflows, ...runtimeOptions } = options;
+  const { registerWorkflows, stallDecisionResponse, ...runtimeOptions } = options;
   const runtime = createApprovalRuntime({
     ...runtimeOptions,
     storage,
@@ -214,7 +220,7 @@ export async function httpFixture(
   if (!server.listening) await once(server, 'listening');
   await runtime.mastra.stopWorkers();
   const local = address(server as Server);
-  const ingress = await gateway(local);
+  const ingress = await gateway(local, stallDecisionResponse);
   cleanups.push(
     () => close(ingress.server),
     () => runtime.mastra.stopWorkers(),
@@ -281,10 +287,12 @@ export async function httpFixture(
     assert.match(response.headers.get('content-security-policy')!, new RegExp(`script-src 'nonce-${nonce}'`));
     let current = new URL(link);
     const calls: Array<{ url: string; method: string; mode: string; credentials: string; payload: unknown }> = [];
+    const responseStatuses: number[] = [];
     await runInNewContext(
       script.textContent!,
       {
         document,
+        AbortSignal: stallDecisionResponse ? { timeout: () => AbortSignal.timeout(1_000) } : AbortSignal,
         location: {
           get pathname() {
             return current.pathname;
@@ -306,10 +314,12 @@ export async function httpFixture(
             payload: JSON.parse(String(init.body)),
           });
           // DOM driver supplies the browser's Origin header; the actual request crosses both real HTTP listeners.
-          return fetch(ingress.base + destination.pathname, {
+          const response = await fetch(ingress.base + destination.pathname, {
             ...init,
             headers: { ...init.headers, ...sessionHeaders, Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
           });
+          responseStatuses.push(response.status);
+          return response;
         },
       },
       { timeout: 1_000 },
@@ -321,11 +331,13 @@ export async function httpFixture(
       await until(
         async () => document.getElementById('status')!.textContent,
         value => !!value && !value.startsWith('Confirm that') && value !== 'Processing your decision…',
+        stallDecisionResponse ? 3_000 : undefined,
       );
     };
     return {
       document,
       calls,
+      responseStatuses,
       get current() {
         return current;
       },

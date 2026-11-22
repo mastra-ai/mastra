@@ -75,6 +75,52 @@ test('restart recovers suspended decided and post effect states without duplicat
   await server.stop();
 });
 
+test('dispatch retries a failed decision lookup and flags incompatible stored decisions', async t => {
+  const fixture = await httpFixture(t);
+  const resume = await fixture.pending('lookup-resume');
+  const cancel = await fixture.pending('lookup-cancel');
+  const incompatible = await fixture.pending('lookup-incompatible');
+  for (const entry of [resume, incompatible]) {
+    const browser = await fixture.browser(entry.links.approve);
+    assert.match(browser.document.getElementById('status')!.textContent!, /Approval recorded/);
+  }
+  fixture.setTime(cancel.request.expiresAt);
+  assert.equal((await fixture.approvals.service.intervene(cancel.request.id, 'cancel')).status, 'recorded');
+  const { repository, dispatch } = fixture.approvals;
+  const database = fixture.storage.authDatabase();
+  assert.equal(database.dialect, 'libsql');
+  const client = database.client as { execute(sql: string): Promise<unknown> };
+  // Temporarily make approval reads fail at the SQL boundary while leaving the dispatch queue available.
+  await client.execute(`ALTER TABLE "${REQUESTS}" RENAME TO unavailable_approval_requests`);
+  try {
+    await dispatch.reconcile();
+    for (const entry of [resume, cancel, incompatible]) {
+      const row = await repository.dispatch(entry.request.id);
+      assert.equal(row?.state, 'retry_due');
+      assert.equal(row.attempts, 1);
+      assert.equal(row.errorCategory, 'decision-lookup-failed');
+      assert.equal(row.nextAttemptAt, fixture.time() + 1_000);
+      assert.equal((await fixture.snapshot(entry.request.runId))?.status, 'suspended');
+    }
+  } finally {
+    await client.execute(`ALTER TABLE unavailable_approval_requests RENAME TO "${REQUESTS}"`);
+  }
+  await fixture.storage.ops.updateMany(REQUESTS, { id: incompatible.request.id }, { decidedAt: null });
+  await dispatch.reconcile();
+  assert.equal((await repository.dispatch(resume.request.id))?.attempts, 1);
+  fixture.setTime(fixture.time() + 1_000);
+  await dispatch.reconcile();
+  assert.equal((await repository.dispatch(resume.request.id))?.state, 'resumed');
+  assert.equal((await repository.outcome(resume.request.id))?.protectedEffect, true);
+  assert.equal((await repository.dispatch(cancel.request.id))?.state, 'canceled');
+  assert.equal((await fixture.snapshot(cancel.request.runId))?.status, 'canceled');
+  const rejected = await repository.dispatch(incompatible.request.id);
+  assert.equal(rejected?.state, 'attention_required');
+  assert.equal(rejected.errorCategory, 'decision-incompatible');
+  assert.equal(rejected.nextAttemptAt, null);
+  assert.equal((await fixture.snapshot(incompatible.request.runId))?.status, 'suspended');
+});
+
 test('incompatible checkpoint is flagged and lifecycle telemetry redacts canaries', async t => {
   const fixture = await httpFixture(t);
   const entry = await fixture.pending(CANARY);

@@ -1,6 +1,6 @@
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
-import { policySchema, proposalSchema, type ApprovalPolicy } from '../approvals/policy.ts';
+import { isPostgresText, policySchema, proposalSchema, type ApprovalPolicy } from '../approvals/policy.ts';
 import { approvalOutputSchema, createApprovalStep } from '../approvals/step.ts';
 import type { ApprovalService, SimulatedApprovalProfile } from '../approvals/service.ts';
 import { proposalContentSchema, type ProposalProfile, type ProposalProvider } from './proposals.ts';
@@ -15,7 +15,9 @@ export const USE_CASE_SIMULATED_PROFILES: readonly SimulatedApprovalProfile[] = 
 ];
 
 /** Local callers supply source material only. Reviewer, lifetime and browser behavior come from local policy. */
-export const useCaseInputSchema = z.strictObject({ request: z.string().trim().min(1).max(4000) });
+export const useCaseInputSchema = z.strictObject({
+  request: z.string().trim().min(1).max(4000).refine(isPostgresText, 'Request contains text that cannot be stored'),
+});
 export const useCaseConfigurationSchema = z.strictObject({
   reviewerEmail: z.email(),
   policy: policySchema.refine(policy => !policy.requireReviewerIdentity, {

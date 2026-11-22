@@ -67,6 +67,29 @@ test('confirmation mode waits for an explicit reviewer action', async t => {
   fixture.assertSafeLogs(payload.token, payload.proof);
 });
 
+test('a stalled confirmation response directs the reviewer back to the original link', async t => {
+  const proposals = await proposalProvider(t);
+  const fixture = await httpFixture(t, {
+    proposalProvider: proposals.adapter,
+    useCaseConfiguration: configuration,
+    stallDecisionResponse: true,
+  });
+  const { request, links } = await fixture.useCase('publishing');
+  const browser = await fixture.browser(links.approve);
+  await browser.click();
+  assert.deepEqual(browser.responseStatuses, [202], 'The response headers arrived before the body stalled');
+  assert.match(browser.document.getElementById('status')!.textContent!, /Reopen the link to check its status/);
+  assert.equal(browser.document.querySelector('main')!.dataset.state, 'notice');
+  assert.equal(browser.document.getElementById('confirm-decision')!.hidden, true);
+  await browser.click();
+  assert.equal(browser.calls.length, 1);
+  assert.equal((await fixture.approvals.repository.get(request.id))?.state, 'approved');
+  assert.equal((await fixture.approvals.repository.dispatch(request.id))?.state, 'queued');
+  const reopened = await fixture.get(links.approve);
+  assert.equal(reopened.status, 409);
+  assert.match(await reopened.text(), /already been resolved/i);
+});
+
 test('signed link confirmation works for simulated profiles without reviewer sign in', async t => {
   const fixture = await useCases(t);
   for (const profile of ['deployment', 'publishing'] as const) {
@@ -231,6 +254,27 @@ test('simulated use cases reject identity-required policies before generating a 
   assert.equal(proposals.requests.length, 0);
   assert.equal(await fixture.storage.ops.count!(REQUESTS, {}), 0);
   assert.equal(await fixture.storage.ops.count!(NOTIFICATIONS, {}), 0);
+});
+
+test('use cases reject requests that cannot be stored before calling the proposal provider', async t => {
+  const fixture = await useCases(t);
+  for (const profile of ['deployment', 'publishing'] as const) {
+    for (const request of ['publish\0draft', 'publish\uD800draft']) {
+      const response = await fetch(fixture.local + '/api/workflows/' + profile + '/start-async', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ inputData: { request } }),
+      });
+      assert.equal(response.status, 400);
+      await response.text();
+    }
+  }
+  assert.equal(fixture.proposals.requests.length, 0);
+  assert.equal(await fixture.storage.ops.count!(REQUESTS, {}), 0);
+  const request = 'Publish the draft 🌱';
+  const entry = await fixture.useCase('publishing', '  ' + request + '  ');
+  assert.deepEqual(fixture.proposals.requests, [{ profile: 'publishing', request }]);
+  assert.equal((entry.request.proposal.operation as { request: string }).request, request);
 });
 
 test('invalid generated content cannot create an approval or override trusted policy', async t => {

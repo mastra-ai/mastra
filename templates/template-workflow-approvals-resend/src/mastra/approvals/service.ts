@@ -62,6 +62,9 @@ export class ApprovalLinksUnavailable extends Error {
   }
 }
 
+/** A completed lookup found no compatible recorded decision for the dispatch. */
+export class ApprovalDecisionIncompatible extends Error {}
+
 /** Stages immutable proposals, verifies links and atomically records one decision with resume work. */
 export class ApprovalService {
   private readonly repository: ApprovalRepository;
@@ -367,7 +370,8 @@ export class ApprovalService {
       return { status: 'forbidden' };
     if (!claims) return { status: 'invalid' };
     const result: LinkResult = await this.repository.transaction(async ops => {
-      const request = await ops.findOne<ApprovalRequest>(REQUESTS, { id: claims.requestId });
+      // Lock the row for this transaction before checking the deadline. A null patch leaves it unchanged.
+      const request = await ops.updateAtomic<ApprovalRequest>(REQUESTS, { id: claims.requestId }, () => null);
       const result = this.validate(request, claims, this.time(), reviewer);
       if (result.status !== 'pending') return result;
       const decision: Resolution = claims.action === 'approve' ? 'approved' : 'declined';
@@ -492,7 +496,7 @@ export class ApprovalService {
       request.runId !== binding.runId ||
       request.stepId !== binding.stepId
     )
-      throw new Error('Approval cancellation rejected');
+      throw new ApprovalDecisionIncompatible('Approval cancellation rejected');
     return request;
   }
 
@@ -519,7 +523,7 @@ export class ApprovalService {
   /** Reads an intact committed decision without requiring the old signing configuration or current link eligibility. */
   async recorded(binding: ApprovalCorrelation, reference: string): Promise<ApprovalRequest & { state: Resolution }> {
     const request = await this.repository.get(reference);
-    if (!this.committed(request, binding)) throw new Error('Approval correlation rejected');
+    if (!this.committed(request, binding)) throw new ApprovalDecisionIncompatible('Approval correlation rejected');
     return request;
   }
 

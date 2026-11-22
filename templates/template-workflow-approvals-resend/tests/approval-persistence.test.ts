@@ -170,6 +170,18 @@ test('staging is idempotent and activation requires persisted suspension', async
   assert.equal((await runtime.repository.notification(unsent.id))!.state, 'closed');
 });
 
+test('staging rejects NUL in correlation IDs and preserves other opaque IDs', async t => {
+  const { runtime } = await setup(t);
+  await runtime.repository.initialize();
+  const correlation = { workflowId: WORKFLOW_ID, runId: ' synthetic/原稿 ', stepId: STEP_ID };
+  for (const field of ['workflowId', 'runId', 'stepId'] as const) {
+    await assert.rejects(runtime.service.stage({ ...correlation, [field]: correlation[field] + '\0suffix' }, proposal));
+  }
+  assert.equal(await runtime.storage.ops.count!(REQUESTS, {}), 0);
+  assert.equal(await runtime.storage.ops.count!(NOTIFICATIONS, {}), 0);
+  assert.equal((await runtime.service.stage(correlation, proposal)).runId, correlation.runId);
+});
+
 test('staging preserves the original deadline when a retry would overflow', async t => {
   const { runtime, time, setTime } = await setup(t);
   const binding = { workflowId: WORKFLOW_ID, stepId: STEP_ID, runId: randomUUID() };

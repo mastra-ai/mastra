@@ -1,6 +1,6 @@
 import { emitApprovalEvent, type ApprovalEvent } from './events.ts';
 import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
-import type { ApprovalService } from './service.ts';
+import { ApprovalDecisionIncompatible, type ApprovalService } from './service.ts';
 import { ApprovalRepository, DISPATCHES, type ResumeDispatch } from './repository.ts';
 
 /** Claims durable decisions and reconciles native handoff before any retry. */
@@ -69,15 +69,20 @@ export class ResumeCoordinator {
       at: this.time(),
       category: claim.action === 'resume' || claim.action === 'cancel' ? claim.action : 'invalid-action',
     });
+    if (claim.action !== 'resume' && claim.action !== 'cancel') {
+      await this.finish(claim, 'attention_required', 'decision-incompatible');
+      return;
+    }
     let request;
     try {
-      if (claim.action !== 'resume' && claim.action !== 'cancel') throw new Error('Invalid dispatch action');
       request =
         claim.action === 'cancel'
           ? await this.options.service.recordedCancellation(claim, claim.approvalId)
           : await this.options.service.recorded(claim, claim.approvalId);
-    } catch {
-      await this.finish(claim, 'attention_required', 'decision-incompatible');
+    } catch (error) {
+      if (error instanceof ApprovalDecisionIncompatible)
+        await this.finish(claim, 'attention_required', 'decision-incompatible');
+      else await this.retry(claim, 'decision-lookup-failed');
       return;
     }
     const checkpoint = { ...request, approvalId: request.id };
@@ -106,12 +111,12 @@ export class ResumeCoordinator {
       } catch {
         /* Retry bounded storage/native uncertainty, retaining the committed decision. */
       }
-      await this.finish(
-        claim,
-        claim.attempts >= 8 ? 'attention_required' : 'retry_due',
-        claim.action === 'cancel' ? 'native-cancel-failed' : 'native-resume-failed',
-      );
+      await this.retry(claim, claim.action === 'cancel' ? 'native-cancel-failed' : 'native-resume-failed');
     }
+  }
+
+  private async retry(claim: ResumeDispatch, category: string): Promise<void> {
+    await this.finish(claim, claim.attempts >= 8 ? 'attention_required' : 'retry_due', category);
   }
 
   private async finish(claim: ResumeDispatch, state: ResumeDispatch['state'], category: string | null): Promise<void> {

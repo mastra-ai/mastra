@@ -180,13 +180,14 @@ test('versioned action signatures enforce canonical encoding and strict bounded 
     rawToken(canonicalJson({ ...claims, version: 2 })),
     rawToken(canonicalJson({ ...claims, unknown: true })),
     rawToken(canonicalJson({ ...claims, expiresAt: 0 })),
+    rawToken(canonicalJson({ ...claims, workflowId: 'workflow\0id' })),
     rawToken('{"action":"decline",' + canonicalJson(claims).slice(1)),
     rawToken('null'),
   ])
     assert.equal(tokens.verify(invalid) === null, true, 'Malformed or noncanonical credential was accepted');
   const maximum = {
     ...claims,
-    workflowId: '\u0000'.repeat(200),
+    workflowId: '\u0001'.repeat(200),
     runId: '\ud800'.repeat(200),
     stepId: '\n'.repeat(200),
   };

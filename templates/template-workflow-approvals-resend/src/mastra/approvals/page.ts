@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { LinkInput } from './service.ts';
 
 export const submissionFailed = 'Your decision could not be recorded. Reopen the link to check its status.';
+const SUBMISSION_TIMEOUT_MS = 15_000;
 
 const styles = `
   :root {
@@ -199,7 +200,14 @@ export function approvalPage(message: string, submission?: Submission, status = 
     card.dataset.state = 'processing';
     status.textContent = 'Processing your decision…';
     try {
-      const response = await fetch(target, { method: 'POST', mode: 'same-origin', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const response = await fetch(target, {
+        method: 'POST',
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(${SUBMISSION_TIMEOUT_MS}),
+      });
       const result = await response.json();
       if (typeof result.message !== 'string') throw new Error('Invalid approval response');
       card.dataset.state = response.status === 202 ? '${submission.action === 'approve' ? 'approved' : 'declined'}' : 'notice';
