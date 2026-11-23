@@ -1841,13 +1841,10 @@ export class ObservationalMemory {
     }
 
     // A message saved in the same millisecond as the boundary, after the last observed one, is still unobserved.
-    // Time cannot separate them, so ids decide, but only when an observed message at the boundary identifies it.
-    const boundaryTime = lastObservedAt?.getTime();
+    // Time cannot separate them, so ids decide: once the record lists observed ids, an id it does not list is new.
+    // This must not depend on the observed message still being in `allMessages` (the turn prunes it first).
     const boundaryMessageKnown =
-      boundaryTime !== undefined &&
-      allMessages.some(
-        msg => observedMessageIds.has(msg.id) && !!msg.createdAt && new Date(msg.createdAt).getTime() === boundaryTime,
-      );
+      Array.isArray(record.observedMessageIds) && record.observedMessageIds.length > 0 && lastObservedAt !== undefined;
 
     const result: MastraDBMessage[] = [];
 
@@ -2264,9 +2261,9 @@ export class ObservationalMemory {
     resourceId: string | undefined,
     lastObservedAt?: Date,
   ): Promise<MastraDBMessage[]> {
-    // Add 1ms to lastObservedAt to make the filter exclusive (since dateRange.start is inclusive)
-    // This prevents re-loading the same messages that were already observed
-    const startDate = lastObservedAt ? new Date(lastObservedAt.getTime() + 1) : undefined;
+    // dateRange.start is inclusive and a message saved in the boundary's own millisecond may still be unobserved,
+    // so load from lastObservedAt itself. Callers drop the observed ones with getUnobservedMessages.
+    const startDate = lastObservedAt ? new Date(lastObservedAt.getTime()) : undefined;
 
     let result: { messages: MastraDBMessage[] };
 
@@ -4322,13 +4319,15 @@ ${formattedMessages}
           recordInsideLock = freshRecord;
           generationBefore = freshRecord.generationCount;
 
-          const unobservedMessages = messages
-            ? this.getUnobservedMessages(messages, freshRecord)
-            : await this.loadMessagesFromStorage(
+          const unobservedMessages = this.getUnobservedMessages(
+            messages ??
+              (await this.loadMessagesFromStorage(
                 threadId,
                 resourceId,
                 freshRecord.lastObservedAt ? new Date(freshRecord.lastObservedAt) : undefined,
-              );
+              )),
+            freshRecord,
+          );
 
           if (opts.force) {
             if (unobservedMessages.length === 0) return;

@@ -77,9 +77,13 @@ describe('#27261 messages saved in the same millisecond as the observation bound
       ]);
     });
 
-    it('keeps excluding messages at the boundary when no observed message identifies it', () => {
+    it('includes the tied unobserved message when the observed one is no longer in the list', () => {
+      expect(unobserved([message('b', T)], { lastObservedAt: T, observedMessageIds: ['a'] })).toEqual(['b']);
+    });
+
+    it('keeps excluding messages at the boundary when the record lists no observed ids', () => {
       expect(unobserved([message('x', T)], { lastObservedAt: T })).toEqual([]);
-      expect(unobserved([message('x', T)], { lastObservedAt: T, observedMessageIds: ['elsewhere'] })).toEqual([]);
+      expect(unobserved([message('x', T)], { lastObservedAt: T, observedMessageIds: [] })).toEqual([]);
     });
   });
 });

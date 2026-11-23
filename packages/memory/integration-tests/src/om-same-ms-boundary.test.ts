@@ -113,4 +113,148 @@ describe('#27261 same-millisecond observation boundary (real LibSQL)', () => {
     expect(prompts[0]).toContain('message-b-body');
     expect(prompts[0]).not.toContain('message-a-body');
   });
+
+  it('observes the tied unobserved message exactly once, then prunes it', async () => {
+    const observerPrompts: string[] = [];
+    const observer = new MockLanguageModelV2({
+      doGenerate: async options => {
+        observerPrompts.push(JSON.stringify(options.prompt));
+        return {
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          finishReason: 'stop',
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          content: [{ type: 'text', text: '<observations>\n* user asked something\n</observations>' }],
+          warnings: [],
+        };
+      },
+      doStream: async options => {
+        observerPrompts.push(JSON.stringify(options.prompt));
+        return {
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'response-metadata', id: randomUUID(), modelId: 'mock', timestamp: new Date(0) },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: '<observations>\\n* user asked something\\n</observations>' },
+            { type: 'text-end', id: 't1' },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+          ]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+        };
+      },
+    });
+    const observing = new Memory({
+      storage: store,
+      options: {
+        lastMessages: 10,
+        observationalMemory: {
+          enabled: true,
+          observation: { model: observer as never, messageTokens: 1, bufferTokens: false },
+          reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1_000_000 },
+        },
+      },
+    });
+    const prompts: string[] = [];
+    const main = new MockLanguageModelV2({
+      doGenerate: async options => {
+        prompts.push(JSON.stringify(options.prompt));
+        return {
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          finishReason: 'stop',
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          content: [{ type: 'text', text: 'ok' }],
+          warnings: [],
+        };
+      },
+      doStream: async options => {
+        prompts.push(JSON.stringify(options.prompt));
+        return {
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'response-metadata', id: randomUUID(), modelId: 'mock', timestamp: new Date(0) },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'ok' },
+            { type: 'text-end', id: 't1' },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+          ]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+        };
+      },
+    });
+    const agent = new Agent({
+      id: 'o-27261',
+      name: 'o',
+      instructions: 'help',
+      model: main as never,
+      memory: observing,
+    });
+    const options = { memory: { thread: threadId, resource: resourceId } };
+    await agent.generate('first', options);
+
+    const memoryStore = await store.getStore('memory');
+    const record = await memoryStore!.getObservationalMemory(threadId, resourceId);
+    expect(record?.observedMessageIds).toContain('b');
+    expect(record?.observedMessageIds?.filter(id => id === 'a')).toHaveLength(1);
+    const observedBodies = observerPrompts.join('');
+    expect(observedBodies).toContain('message-b-body');
+    expect(observedBodies).not.toContain('message-a-body');
+
+    prompts.length = 0;
+    observerPrompts.length = 0;
+    await agent.generate('second', options);
+    expect(prompts.join('')).not.toContain('message-b-body');
+    expect(observerPrompts.join('')).not.toContain('message-b-body');
+  });
+
+  it('observe() with no messages loads and observes the tied message, not the observed one', async () => {
+    const observerPrompts: string[] = [];
+    const text = '<observations>\n* user asked something\n</observations>';
+    const observer = new MockLanguageModelV2({
+      doGenerate: async options => {
+        observerPrompts.push(JSON.stringify(options.prompt));
+        return {
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          finishReason: 'stop',
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          content: [{ type: 'text', text }],
+          warnings: [],
+        };
+      },
+      doStream: async options => {
+        observerPrompts.push(JSON.stringify(options.prompt));
+        return {
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'response-metadata', id: randomUUID(), modelId: 'mock', timestamp: new Date(0) },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: text },
+            { type: 'text-end', id: 't1' },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+          ]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+        };
+      },
+    });
+    const observing = new Memory({
+      storage: store,
+      options: {
+        lastMessages: 10,
+        observationalMemory: {
+          enabled: true,
+          observation: { model: observer as never, messageTokens: 1, bufferTokens: false },
+          reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1_000_000 },
+        },
+      },
+    });
+    const engine = (await observing.omEngine)!;
+    await engine.observe({ threadId, resourceId, force: true });
+
+    const memoryStore = await store.getStore('memory');
+    const record = await memoryStore!.getObservationalMemory(threadId, resourceId);
+    expect(record?.observedMessageIds).toContain('b');
+    expect(observerPrompts.join('')).toContain('message-b-body');
+    expect(observerPrompts.join('')).not.toContain('message-a-body');
+  });
 });
