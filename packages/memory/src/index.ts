@@ -2127,11 +2127,13 @@ ${workingMemory}`;
     let messages: MastraDBMessage[];
     if (omEngine && omRecord) {
       // OM is active: load unobserved messages.
-      // When lastObservedAt exists, load only messages after the boundary.
+      // When lastObservedAt exists, load the messages from the boundary millisecond onward: a message saved in
+      // that same millisecond after the last observed one is still unobserved. The observed ids and the cursor
+      // drop the ones that were observed.
       // When lastObservedAt is NULL (no observations yet), load ALL messages
       // so the threshold check can fire on the full context.
       const dateFilter = omRecord.lastObservedAt
-        ? { dateRange: { start: new Date(new Date(omRecord.lastObservedAt).getTime() + 1) } }
+        ? { dateRange: { start: new Date(omRecord.lastObservedAt) } }
         : undefined;
 
       const boundary = omRecord.lastObservedAt ? new Date(omRecord.lastObservedAt).toISOString() : '';

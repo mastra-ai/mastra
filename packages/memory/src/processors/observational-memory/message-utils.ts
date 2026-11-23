@@ -284,8 +284,14 @@ export function filterObservedMessages(opts: {
       }
 
       if (lastObservedAt && msg.createdAt) {
-        const msgDate = new Date(msg.createdAt);
-        if (msgDate <= lastObservedAt) {
+        const msgTime = new Date(msg.createdAt).getTime();
+        const boundaryTime = lastObservedAt.getTime();
+        // A message in the boundary's own millisecond is decided by id when the boundary message is known
+        // (the cursor path above already did that); only with no boundary message to compare against does
+        // the timestamp alone stand in for it.
+        const tiedWithKnownBoundary =
+          msgTime === boundaryTime && derivedCursor?.createdAt === lastObservedAt.toISOString();
+        if (msgTime < boundaryTime || (msgTime === boundaryTime && !tiedWithKnownBoundary)) {
           if (hasPendingPair) continue;
           messagesToRemove.push(msg.id);
         }

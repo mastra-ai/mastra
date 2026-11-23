@@ -1840,6 +1840,15 @@ export class ObservationalMemory {
       }
     }
 
+    // A message saved in the same millisecond as the boundary, after the last observed one, is still unobserved.
+    // Time cannot separate them, so ids decide, but only when an observed message at the boundary identifies it.
+    const boundaryTime = lastObservedAt?.getTime();
+    const boundaryMessageKnown =
+      boundaryTime !== undefined &&
+      allMessages.some(
+        msg => observedMessageIds.has(msg.id) && !!msg.createdAt && new Date(msg.createdAt).getTime() === boundaryTime,
+      );
+
     const result: MastraDBMessage[] = [];
 
     for (const msg of allMessages) {
@@ -1874,8 +1883,8 @@ export class ObservationalMemory {
           // Also include messages when there's no lastObservedAt timestamp
           result.push(msg);
         } else {
-          const msgDate = new Date(msg.createdAt);
-          if (msgDate > lastObservedAt) {
+          const msgTime = new Date(msg.createdAt).getTime();
+          if (msgTime > lastObservedAt.getTime() || (boundaryMessageKnown && msgTime === lastObservedAt.getTime())) {
             result.push(msg);
           } else {
           }
