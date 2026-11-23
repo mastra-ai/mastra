@@ -78,7 +78,8 @@ function createMockOM(opts: { asyncEnabled: boolean; bufferOnIdle?: boolean; uno
     },
     getObservationConfig: vi.fn(() => ({ bufferOnIdle: opts.bufferOnIdle ?? true })),
     getOrCreateRecord: vi.fn(async () => record),
-    getUnobservedMessages: vi.fn(() => opts.unobservedMessages ?? []),
+    getUnobservedMessages: vi.fn((..._args: unknown[]) => opts.unobservedMessages ?? []),
+    getBoundaryCursor: vi.fn(async () => ({ createdAt: '2026-01-01T00:00:00.000Z', id: 'cursor-msg' })),
     persistMessages: vi.fn(async () => {}),
     buffer: vi.fn(async () => ({ buffered: true, record })),
     trackBackgroundWork: vi.fn(<T>(work: Promise<T>) => work),
@@ -161,7 +162,9 @@ describe('turn.end() idle buffering', () => {
 
     expect(mockOM.persistMessages).toHaveBeenCalledTimes(1);
     expect(mockOM.persistMessages).toHaveBeenCalledWith(finalMessageList.get.response.db(), threadId, resourceId);
-    expect(mockOM.getUnobservedMessages).toHaveBeenCalledWith(finalMessageList.get.all.db(), mockOM._mockRecord);
+    expect(mockOM.getUnobservedMessages).toHaveBeenCalledWith(finalMessageList.get.all.db(), mockOM._mockRecord, {
+      fallbackCursor: { createdAt: '2026-01-01T00:00:00.000Z', id: 'cursor-msg' },
+    });
     expect(mockOM.buffer).toHaveBeenCalledWith(
       expect.objectContaining({ messages: finalMessageList.get.response.db() }),
     );

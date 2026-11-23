@@ -246,7 +246,9 @@ export class ObservationTurn {
     if (!this.abortSignal?.aborted && asyncObservationEnabled && bufferOnIdle) {
       const allMessages = getObservableMessages(messageList);
       const record = this._record!;
-      const unobservedMessages = this.om.getUnobservedMessages(allMessages, record);
+      const unobservedMessages = this.om.getUnobservedMessages(allMessages, record, {
+        fallbackCursor: await this.om.getBoundaryCursor(record),
+      });
       // Buffer only the safe prefix before a tool call still pending on the newest
       // message; defer when the cut before it is unsafe (see selectSafeBufferPrefix).
       const idleMessages = selectSafeBufferPrefix(unobservedMessages);

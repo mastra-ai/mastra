@@ -2640,12 +2640,18 @@ ${formattedMessages}
     // This prevents re-buffering messages that were already included in a previous chunk.
     let candidateMessages = this.getUnobservedMessages(unobservedMessages, freshRecord, {
       excludeBuffered: true,
+      fallbackCursor: await this.getBoundaryCursor(freshRecord),
     });
     const preFilterCount = candidateMessages.length;
     if (bufferCursor) {
+      // When the cursor is the observation boundary itself, a message in that same millisecond may still be
+      // unobserved; getUnobservedMessages above already dropped observed and buffered ids.
+      const tiesAllowed =
+        !!freshRecord.lastObservedAt && bufferCursor.getTime() === new Date(freshRecord.lastObservedAt).getTime();
       candidateMessages = candidateMessages.filter(msg => {
         if (!msg.createdAt) return true; // include messages without timestamps
-        return new Date(msg.createdAt) > bufferCursor;
+        const msgTime = new Date(msg.createdAt).getTime();
+        return msgTime > bufferCursor.getTime() || (tiesAllowed && msgTime === bufferCursor.getTime());
       });
     }
 

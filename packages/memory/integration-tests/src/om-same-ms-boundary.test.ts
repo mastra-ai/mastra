@@ -14,7 +14,7 @@ import { Memory } from '@mastra/memory';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const T = new Date('2026-01-01T10:00:00.000Z');
-const threadId = 'thread-27261';
+let threadId = 'thread-27261';
 const resourceId = 'resource-27261';
 
 describe('#27261 same-millisecond observation boundary (real LibSQL)', () => {
@@ -23,6 +23,8 @@ describe('#27261 same-millisecond observation boundary (real LibSQL)', () => {
   let memory: Memory;
 
   beforeEach(async () => {
+    // The buffering cursor cache is process-wide and keyed by thread, so each test gets its own thread.
+    threadId = `thread-27261-${randomUUID()}`;
     dir = await mkdtemp(join(tmpdir(), 'om-27261-'));
     store = new LibSQLStore({ id: 'om-27261', url: `file:${join(dir, 'mastra.db')}` });
     memory = new Memory({
@@ -381,5 +383,75 @@ describe('#27261 same-millisecond observation boundary (real LibSQL)', () => {
     expect(after?.observedMessageIds).toContain('b');
     expect(prompts.join('')).toContain('message-b-body');
     expect(prompts.join('')).not.toContain('message-a-body');
+  });
+
+  it('triggerAsyncBuffering buffers the tied message with a later one, and activation observes both', async () => {
+    const text = '<observations>\n* user asked something\n</observations>';
+    const observer = new MockLanguageModelV2({
+      doGenerate: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        finishReason: 'stop',
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        content: [{ type: 'text', text }],
+        warnings: [],
+      }),
+      doStream: async () => ({
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: randomUUID(), modelId: 'mock', timestamp: new Date(0) },
+          { type: 'text-start', id: 't1' },
+          { type: 'text-delta', id: 't1', delta: text },
+          { type: 'text-end', id: 't1' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+        ]),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+      }),
+    });
+    const buffering = new Memory({
+      storage: store,
+      options: {
+        lastMessages: 10,
+        observationalMemory: {
+          enabled: true,
+          observation: { model: observer as never, messageTokens: 100_000, bufferTokens: 1, bufferActivation: 1 },
+          reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1_000_000 },
+        },
+      },
+    });
+    const engine = (await buffering.omEngine)!;
+    const later = {
+      id: 'c',
+      threadId,
+      resourceId,
+      role: 'user' as const,
+      createdAt: new Date(T.getTime() + 5),
+      content: { format: 2 as const, parts: [{ type: 'text' as const, text: 'message-c-body' }] },
+    };
+    await buffering.saveMessages({ messages: [later] });
+    const stored = (await memory.recall({ threadId, resourceId })).messages;
+    const record = await engine.getOrCreateRecord(threadId, resourceId);
+    const unobservedMessages = stored.filter(m => m.id !== 'a');
+    const triggered = await engine.triggerAsyncBuffering({
+      threadId,
+      resourceId,
+      record,
+      pendingTokens: 50_000,
+      unbufferedPendingTokens: 50_000,
+      unobservedMessages,
+      threshold: 1,
+    });
+    expect(triggered).toBe(true);
+    await engine.settled({ threadId, resourceId });
+
+    const memoryStore = await store.getStore('memory');
+    let buffered = await memoryStore!.getObservationalMemory(threadId, resourceId);
+    for (let i = 0; i < 100 && !buffered?.bufferedObservationChunks?.length; i++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      buffered = await memoryStore!.getObservationalMemory(threadId, resourceId);
+    }
+    expect(buffered?.bufferedObservationChunks?.flatMap(chunk => chunk.messageIds)).toEqual(['b', 'c']);
+    const act = await engine.activate({ threadId, resourceId });
+    expect(act.activatedMessageIds).toEqual(expect.arrayContaining(['b', 'c']));
   });
 });
