@@ -2,4 +2,4 @@
 '@mastra/memory': patch
 ---
 
-Fixed Observational Memory dropping a message that was saved in the same millisecond as the observation boundary, after the last message that was observed. The message was left out of the next turn and of the next Observer input, so it was never observed. Messages at the boundary are now decided by id.
+Fixed Observational Memory dropping a message that was saved in the same millisecond as the observation boundary, after the last message that was observed. The message was left out of the next turn, the Observer input, storage-loaded buffering and other threads' context, so it was never observed. A message in the boundary millisecond is now decided by id: an id the record does not list as observed (or that sorts after the thread cursor, when the record lists none) is unobserved. If a record's observed ids were ever lost, this can re-observe a tied message once.

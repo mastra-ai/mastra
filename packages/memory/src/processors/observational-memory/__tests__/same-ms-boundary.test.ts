@@ -81,9 +81,56 @@ describe('#27261 messages saved in the same millisecond as the observation bound
       expect(unobserved([message('b', T)], { lastObservedAt: T, observedMessageIds: ['a'] })).toEqual(['b']);
     });
 
+    it('agrees with the prune rule when the record lists no ids but the thread cursor is on the boundary', () => {
+      const cursor = { createdAt: T.toISOString(), id: 'a' };
+      const record = { lastObservedAt: T, observedMessageIds: [] };
+      expect(
+        om.getUnobservedMessages([message('b', T)], record as never, { fallbackCursor: cursor }).map(m => m.id),
+      ).toEqual(['b']);
+      expect(remainingIds([message('b', T)], record, cursor)).toEqual(['b']);
+      expect(unobserved([message('b', T)], record)).toEqual([]);
+    });
+
     it('keeps excluding messages at the boundary when the record lists no observed ids', () => {
       expect(unobserved([message('x', T)], { lastObservedAt: T })).toEqual([]);
       expect(unobserved([message('x', T)], { lastObservedAt: T, observedMessageIds: [] })).toEqual([]);
     });
+  });
+});
+
+describe('#27261 other threads in resource scope', () => {
+  it('includes a message saved in the boundary millisecond of another thread', async () => {
+    const storage = new InMemoryStore().stores.memory;
+    const resourceId = 'resource';
+    for (const id of ['cur', 'other']) {
+      await storage.saveThread({
+        thread: {
+          id,
+          resourceId,
+          title: id,
+          metadata:
+            id === 'other'
+              ? {
+                  mastra: {
+                    om: {
+                      lastObservedAt: T.toISOString(),
+                      lastObservedMessageCursor: { createdAt: T.toISOString(), id: 'a' },
+                    },
+                  },
+                }
+              : {},
+          createdAt: T,
+          updatedAt: T,
+        },
+      });
+    }
+    await storage.saveMessages({ messages: [{ ...message('tied', T), threadId: 'other' }] });
+    const om = new ObservationalMemory({
+      storage,
+      scope: 'resource',
+      observation: { model: 'openai/gpt-4o-mini', messageTokens: 1000 },
+      reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1000 },
+    });
+    expect(await om.getOtherThreadsContext(resourceId, 'cur')).toContain('text-tied');
   });
 });

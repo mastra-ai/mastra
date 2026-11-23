@@ -320,6 +320,8 @@ import {
   getUnobservedParts,
   getBufferedChunks,
   getObservableMessages,
+  isBoundaryMessageKnown,
+  isMessageAtOrBeforeCursor,
   stripThreadTags,
 } from './message-utils';
 import { ModelByInputTokens } from './model-by-input-tokens';
@@ -1814,11 +1816,23 @@ export class ObservationalMemory {
    * This handles the case where a single message accumulates many parts
    * (like tool calls) during an agentic loop - we only observe the new parts.
    */
+  /**
+   * The thread cursor, only when the record lists no observed ids (e.g. after cloneThread), so
+   * getUnobservedMessages can still identify the boundary message. Otherwise the ids already do.
+   */
+  /** @internal */
+  async getBoundaryCursor(record: ObservationalMemoryRecord): Promise<{ createdAt: string; id: string } | undefined> {
+    if (!record.lastObservedAt || !record.threadId) return undefined;
+    if (Array.isArray(record.observedMessageIds) && record.observedMessageIds.length > 0) return undefined;
+    const thread = await this.storage.getThreadById({ threadId: record.threadId });
+    return getThreadOMMetadata(thread?.metadata)?.lastObservedMessageCursor;
+  }
+
   /** @internal Used by ObservationStep. */
   getUnobservedMessages(
     allMessages: MastraDBMessage[],
     record: ObservationalMemoryRecord,
-    opts?: { excludeBuffered?: boolean },
+    opts?: { excludeBuffered?: boolean; fallbackCursor?: { createdAt: string; id: string } },
   ): MastraDBMessage[] {
     const lastObservedAt = record.lastObservedAt;
     // Safeguard: track message IDs that were already observed to prevent re-observation
@@ -1843,8 +1857,7 @@ export class ObservationalMemory {
     // A message saved in the same millisecond as the boundary, after the last observed one, is still unobserved.
     // Time cannot separate them, so ids decide: once the record lists observed ids, an id it does not list is new.
     // This must not depend on the observed message still being in `allMessages` (the turn prunes it first).
-    const boundaryMessageKnown =
-      Array.isArray(record.observedMessageIds) && record.observedMessageIds.length > 0 && lastObservedAt !== undefined;
+    const boundaryMessageKnown = isBoundaryMessageKnown(record, opts?.fallbackCursor);
 
     const result: MastraDBMessage[] = [];
 
@@ -1881,7 +1894,11 @@ export class ObservationalMemory {
           result.push(msg);
         } else {
           const msgTime = new Date(msg.createdAt).getTime();
-          if (msgTime > lastObservedAt.getTime() || (boundaryMessageKnown && msgTime === lastObservedAt.getTime())) {
+          const tiedUnobserved =
+            boundaryMessageKnown &&
+            msgTime === lastObservedAt.getTime() &&
+            !(opts?.fallbackCursor && isMessageAtOrBeforeCursor(msg, opts.fallbackCursor));
+          if (msgTime > lastObservedAt.getTime() || tiedUnobserved) {
             result.push(msg);
           } else {
           }
@@ -3163,7 +3180,7 @@ ${formattedMessages}
 
       const omMetadata = getThreadOMMetadata(thread.metadata);
       const threadLastObservedAt = omMetadata?.lastObservedAt ?? recordLastObservedAt;
-      const startDate = threadLastObservedAt ? new Date(new Date(threadLastObservedAt).getTime() + 1) : undefined;
+      const startDate = threadLastObservedAt ? new Date(threadLastObservedAt) : undefined;
 
       const result = await this.storage.listMessages({
         threadId: thread.id,
@@ -3172,9 +3189,35 @@ ${formattedMessages}
         filter: startDate ? { dateRange: { start: startDate } } : undefined,
       });
 
-      const filtered = result.messages.filter(
-        message => !this.observedMessageIds.has(message.id) && !isWorkingMemoryStateSignal(message),
+      // The load starts at the boundary millisecond (inclusive) so a tied unobserved message is seen, but a tied
+      // message is only trusted as unobserved when an id list or the thread cursor identifies the boundary.
+      const boundaryCursor = omMetadata?.lastObservedMessageCursor;
+      const boundaryKnown = isBoundaryMessageKnown(
+        {
+          lastObservedAt: threadLastObservedAt ? new Date(threadLastObservedAt) : undefined,
+          observedMessageIds: record?.observedMessageIds,
+        },
+        boundaryCursor,
       );
+      const boundaryTime = threadLastObservedAt ? new Date(threadLastObservedAt).getTime() : undefined;
+      const recordIds = new Set(Array.isArray(record?.observedMessageIds) ? record.observedMessageIds : []);
+      const filtered = result.messages.filter(message => {
+        if (
+          this.observedMessageIds.has(message.id) ||
+          recordIds.has(message.id) ||
+          isWorkingMemoryStateSignal(message)
+        ) {
+          return false;
+        }
+        if (boundaryTime === undefined || !message.createdAt) return true;
+        const messageTime = new Date(message.createdAt).getTime();
+        if (messageTime > boundaryTime) return true;
+        return (
+          messageTime === boundaryTime &&
+          boundaryKnown &&
+          !(boundaryCursor && isMessageAtOrBeforeCursor(message, boundaryCursor))
+        );
+      });
 
       if (filtered.length > 0) {
         messagesByThread.set(thread.id, filtered);
@@ -3350,14 +3393,18 @@ ${formattedMessages}
     // Use provided messages or load from storage
     let unobservedMessages: MastraDBMessage[];
     if (messages) {
-      unobservedMessages = this.getUnobservedMessages(messages, record);
+      unobservedMessages = this.getUnobservedMessages(messages, record, {
+        fallbackCursor: await this.getBoundaryCursor(record),
+      });
     } else {
       const rawMessages = await this.loadMessagesFromStorage(
         threadId,
         resourceId,
         record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
       );
-      unobservedMessages = this.getUnobservedMessages(rawMessages, record);
+      unobservedMessages = this.getUnobservedMessages(rawMessages, record, {
+        fallbackCursor: await this.getBoundaryCursor(record),
+      });
     }
 
     // Count tokens
@@ -3513,7 +3560,7 @@ ${formattedMessages}
   }): Promise<MastraDBMessage[]> {
     const { threadId, resourceId, messages } = opts;
     const record = await this.getOrCreateRecord(threadId, resourceId);
-    return this.getUnobservedMessages(messages, record);
+    return this.getUnobservedMessages(messages, record, { fallbackCursor: await this.getBoundaryCursor(record) });
   }
 
   /**
@@ -3535,7 +3582,7 @@ ${formattedMessages}
       resourceId,
       record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
     );
-    return this.getUnobservedMessages(rawMessages, record);
+    return this.getUnobservedMessages(rawMessages, record, { fallbackCursor: await this.getBoundaryCursor(record) });
   }
 
   /**
@@ -3672,14 +3719,20 @@ ${formattedMessages}
       // Load messages: use provided or load from storage
       let candidateMessages: MastraDBMessage[];
       if (opts.messages) {
-        candidateMessages = this.getUnobservedMessages(opts.messages, record, { excludeBuffered: true });
+        candidateMessages = this.getUnobservedMessages(opts.messages, record, {
+          excludeBuffered: true,
+          fallbackCursor: await this.getBoundaryCursor(record),
+        });
       } else {
         const rawMessages = await this.loadMessagesFromStorage(
           threadId,
           resourceId,
           record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
         );
-        candidateMessages = this.getUnobservedMessages(rawMessages, record, { excludeBuffered: true });
+        candidateMessages = this.getUnobservedMessages(rawMessages, record, {
+          excludeBuffered: true,
+          fallbackCursor: await this.getBoundaryCursor(record),
+        });
       }
 
       // Apply cursor filtering only for storage-loaded messages.
@@ -3694,9 +3747,14 @@ ${formattedMessages}
         }
 
         if (bufferCursor) {
+          // When the cursor is the observation boundary itself, a message in that same millisecond may still be
+          // unobserved; getUnobservedMessages above already dropped observed and buffered ids.
+          const tiesAllowed =
+            !!record.lastObservedAt && bufferCursor.getTime() === new Date(record.lastObservedAt).getTime();
           candidateMessages = candidateMessages.filter(msg => {
             if (!msg.createdAt) return true;
-            return new Date(msg.createdAt) > bufferCursor;
+            const msgTime = new Date(msg.createdAt).getTime();
+            return msgTime > bufferCursor.getTime() || (tiesAllowed && msgTime === bufferCursor.getTime());
           });
         }
       }
@@ -3902,7 +3960,9 @@ ${formattedMessages}
       const bufKey = this.buffering.getObservationBufferKey(lockKey);
       const dbBoundary = record.lastBufferedAtTokens ?? 0;
       if (dbBoundary > 0 && opts.messages) {
-        const unobserved = this.getUnobservedMessages(opts.messages, record);
+        const unobserved = this.getUnobservedMessages(opts.messages, record, {
+          fallbackCursor: await this.getBoundaryCursor(record),
+        });
         const currentContextTokens = this.tokenCounter.countMessages(unobserved);
         if (currentContextTokens < dbBoundary * 0.5) {
           omDebug(
@@ -4327,6 +4387,7 @@ ${formattedMessages}
                 freshRecord.lastObservedAt ? new Date(freshRecord.lastObservedAt) : undefined,
               )),
             freshRecord,
+            { fallbackCursor: await this.getBoundaryCursor(freshRecord) },
           );
 
           if (opts.force) {

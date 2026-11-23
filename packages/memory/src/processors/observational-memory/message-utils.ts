@@ -59,6 +59,20 @@ export function hasUnobservedParts(message: MastraDBMessage): boolean {
  * Compute a cursor pointing at the latest message by createdAt.
  * Used to derive a stable observation boundary for replay pruning.
  */
+/**
+ * Whether the observation boundary is identified by something other than its timestamp, so a message in the
+ * boundary's own millisecond can be decided by id: the record lists observed ids (an id it does not list is
+ * unobserved), or the thread cursor sits exactly on the boundary.
+ */
+export function isBoundaryMessageKnown(
+  record: { lastObservedAt?: Date; observedMessageIds?: string[] },
+  cursor?: { createdAt: string; id: string },
+): boolean {
+  if (!record.lastObservedAt) return false;
+  if (Array.isArray(record.observedMessageIds) && record.observedMessageIds.length > 0) return true;
+  return cursor?.createdAt === new Date(record.lastObservedAt).toISOString();
+}
+
 export function getLastObservedMessageCursor(
   messages: MastraDBMessage[],
 ): { createdAt: string; id: string } | undefined {
@@ -289,8 +303,7 @@ export function filterObservedMessages(opts: {
         // A message in the boundary's own millisecond is decided by id when the boundary message is known
         // (the cursor path above already did that); only with no boundary message to compare against does
         // the timestamp alone stand in for it.
-        const tiedWithKnownBoundary =
-          msgTime === boundaryTime && derivedCursor?.createdAt === lastObservedAt.toISOString();
+        const tiedWithKnownBoundary = msgTime === boundaryTime && isBoundaryMessageKnown(record, derivedCursor);
         if (msgTime < boundaryTime || (msgTime === boundaryTime && !tiedWithKnownBoundary)) {
           if (hasPendingPair) continue;
           messagesToRemove.push(msg.id);
