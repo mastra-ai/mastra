@@ -77,6 +77,29 @@ export async function readCodexSpeedTiers(options: {
   bearer: () => Promise<CodexBearer>;
   catalogUrl?: string;
   clientVersion?: string;
+  /**
+   * Stop waiting after this long and answer `undefined`. The request itself keeps going, so a slow catalog that does
+   * answer is still kept for the next caller. A picker uses this so opening it never waits on the network.
+   */
+  waitMs?: number;
+}): Promise<CodexSpeedTiers | undefined> {
+  const read = readCodexSpeedTiersUnbounded(options);
+  if (options.waitMs === undefined) return read;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), options.waitMs);
+  });
+  try {
+    return await Promise.race([read, gaveUp]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readCodexSpeedTiersUnbounded(options: {
+  bearer: () => Promise<CodexBearer>;
+  catalogUrl?: string;
+  clientVersion?: string;
 }): Promise<CodexSpeedTiers | undefined> {
   const catalogUrl = options.catalogUrl ?? process.env.MASTRACODE_CODEX_CATALOG_URL ?? CODEX_CATALOG_URL;
   let account: string | undefined;

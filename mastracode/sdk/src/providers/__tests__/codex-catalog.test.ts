@@ -104,4 +104,23 @@ describe('readCodexSpeedTiers', () => {
     ).toBeDefined();
     expect(requests).toHaveLength(3);
   });
+
+  it('gives up waiting after waitMs, and keeps the answer for the next caller when the catalog does arrive', async () => {
+    const delayMs = 600;
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(request.url ?? '');
+      setTimeout(
+        () => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(catalog)),
+        delayMs,
+      );
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const catalogUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/backend-api/codex/models`;
+
+    expect(await readCodexSpeedTiers({ bearer, catalogUrl, waitMs: 50 })).toBeUndefined();
+    expect(await readCodexSpeedTiers({ bearer, catalogUrl })).toBeDefined();
+    expect(requests).toHaveLength(1);
+  });
 });

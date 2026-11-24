@@ -228,9 +228,13 @@ async function getCodexBearer(authStorage?: CredentialStore): Promise<CodexBeare
 /** Which speed tiers each model advertises to the signed-in Codex account, or undefined when that cannot be read. */
 export function readCodexAccountSpeedTiers(
   authStorage?: CredentialStore,
-  options?: { catalogUrl?: string },
+  options?: { catalogUrl?: string; waitMs?: number },
 ): Promise<CodexSpeedTiers | undefined> {
-  return readCodexSpeedTiers({ bearer: () => getCodexBearer(authStorage), catalogUrl: options?.catalogUrl });
+  return readCodexSpeedTiers({
+    bearer: () => getCodexBearer(authStorage),
+    catalogUrl: options?.catalogUrl,
+    waitMs: options?.waitMs,
+  });
 }
 
 /**
