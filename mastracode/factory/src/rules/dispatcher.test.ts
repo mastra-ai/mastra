@@ -221,7 +221,7 @@ function createSession(
     stream: { isActive: vi.fn(() => options?.streamActive ?? false) },
     abort,
     suspensions: { hasPending: vi.fn(() => false) },
-    run: { isRunning: vi.fn(() => false) },
+    run: { isRunning: vi.fn(() => false), getRunId: vi.fn(() => 'run-1') },
     getWorkspace: () => ({
       skills: {
         maybeRefresh: vi.fn(async () => {}),

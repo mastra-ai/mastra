@@ -40,10 +40,20 @@ export interface ParkedTool {
 
 export interface RunReportSession {
   subscribe(listener: (event: AgentControllerEvent) => void): () => void;
+  run: { getRunId(): string | null };
 }
 
-/** Reports one run's end; `since` is when the run's window opened. Should not throw. */
-export type SessionRunEndReport = (outcome: FactoryRunOutcome, since: Date) => Promise<void>;
+/**
+ * The run that ended. `id` is the run's own id, the same on every process and across an
+ * approval resume or a recovered run. `startedAt` is when this process first saw that id.
+ */
+export interface EndedRun {
+  id?: string;
+  startedAt: Date;
+}
+
+/** Reports one run's end. Should not throw. */
+export type SessionRunEndReport = (outcome: FactoryRunOutcome, run: EndedRun) => Promise<void>;
 
 /** Told when the run holds a tool call for approval; the run stays open meanwhile. */
 export type SessionApprovalReport = (request: { toolName: string; toolCallId: string; args: unknown }) => Promise<void>;
@@ -58,8 +68,8 @@ const ERROR_MESSAGE_LENGTH = 400;
  * Report every run end of a session, however the run started: the board, a
  * typed message, a wake, or a run after a restart. Attached to each Factory
  * session when it is created, so it outlives any one start. A run someone
- * stopped or steered says nothing, and its window carries into the next run,
- * so reports the agent made in it still count.
+ * stopped or steered says nothing. Each end names its run by id, so whether
+ * that run was already reported is a lookup, not a guess from timing.
  */
 export function observeSessionRunReports(
   session: RunReportSession,
@@ -75,12 +85,14 @@ export function observeSessionRunReports(
 ): () => void {
   let parked: ParkedTool | undefined;
   let lastError: string | undefined;
-  let since = new Date();
+  let run: EndedRun = { startedAt: new Date() };
   const settle = (work: Promise<void>) =>
     void work.catch(error => {
       console.warn('[Factory reports] Unable to report on a session run.', error);
     });
   return session.subscribe(event => {
+    const runId = session.run.getRunId() ?? undefined;
+    if (runId && runId !== run.id) run = { id: runId, startedAt: new Date() };
     if (event.type === 'tool_suspended' || event.type === 'tool_approval_required') {
       parked = {
         toolName: event.toolName,
@@ -107,13 +119,11 @@ export function observeSessionRunReports(
     parked = undefined;
     lastError = undefined;
     if (!outcome) return;
-    // Not an end: the Factory answers the call and the same run carries on in its window.
+    // Not an end: the Factory answers the call and the same run carries on.
     if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) return;
-    // Move the window now, so a run that starts before this report settles is judged on its own;
-    // reports made up to the end, including its last millisecond, belong to the run that ended.
-    const runSince = since;
-    since = new Date(Date.now() + 1);
-    settle(report(outcome, runSince));
+    // Reported anyway: nothing can tell whether this run was reported, and silence is the worse mistake.
+    if (!run.id) console.warn('[Factory reports] A session run ended without a run id; reporting it unchecked.');
+    settle(report(outcome, run));
   });
 }
 
@@ -179,8 +189,8 @@ export function reportsTellingOfWaits({
       console.warn('[Factory] Unable to tell the board engine a session waits for approval.', error);
     });
   return {
-    report: async (outcome, since) => {
-      const reported = reportRunEnd(outcome, since);
+    report: async (outcome, run) => {
+      const reported = reportRunEnd(outcome, run);
       if (outcome.status === 'blocked' && (outcome.approval || outcome.decision)) paused();
       await reported;
     },
