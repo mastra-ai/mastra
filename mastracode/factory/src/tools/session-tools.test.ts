@@ -91,9 +91,15 @@ function fakeController(calls: string[], onSessionCreated: (session: FakeSession
     let state: Record<string, unknown> = {};
     const settings = new Map<string, unknown>();
     const listeners = new Set<(event: AgentControllerEvent) => void>();
+    // As core numbers runs: a new id after each run end, the same one across a parked run's resume.
+    let run = 1;
     return {
       identity: { getId: () => id, getResourceId: () => id },
-      emit: (event: AgentControllerEvent) => listeners.forEach(listener => listener(event)),
+      run: { getRunId: () => `run-${run}` },
+      emit: (event: AgentControllerEvent) => {
+        listeners.forEach(listener => listener(event));
+        if (event.type === 'agent_end' && event.reason !== 'suspended') run++;
+      },
       listenerCount: () => listeners.size,
       subscribe: (listener: (event: AgentControllerEvent) => void) => {
         listeners.add(listener);
@@ -213,12 +219,12 @@ async function setup(
   prime.mockImplementation(async () => void calls.push('prime'));
   // Every session gets the run-report listener, as the Factory's session-created hook attaches it.
   const { controller, created, liveModels } = fakeController(calls, session =>
-    observeSessionRunReports(session, (outcome, since) =>
+    observeSessionRunReports(session, (outcome, run) =>
       reportSessionRunEnd({
         sessionId: session.identity.getResourceId(),
         threadId: session.thread.getId(),
         outcome,
-        since,
+        run,
       }),
     ),
   );
@@ -798,7 +804,7 @@ describe('the side session run-end backstop', () => {
       summary: 'done by the agent',
       threadId: scope.threadId,
       resourceId: scope.sessionId,
-      attributes: { 'from-session': result.sessionId },
+      attributes: { 'from-session': result.sessionId, run: session.run.getRunId() },
     });
 
     session.emit({ type: 'agent_end', reason: 'complete' } as AgentControllerEvent);
@@ -837,7 +843,7 @@ describe('the side session run-end backstop', () => {
       summary: 'Which branch?',
       threadId: scope.threadId,
       resourceId: scope.sessionId,
-      attributes: { 'from-session': result.sessionId },
+      attributes: { 'from-session': result.sessionId, run: session.run.getRunId() },
     });
     session.emit({ type: 'agent_end', reason: 'complete' } as AgentControllerEvent);
     await new Promise(resolve => setTimeout(resolve, 10));
@@ -862,7 +868,7 @@ describe('the side session run-end backstop', () => {
         summary: kind,
         threadId: scope.threadId,
         resourceId: scope.sessionId,
-        attributes: { 'from-session': result.sessionId },
+        attributes: { 'from-session': result.sessionId, run: session.run.getRunId() },
       });
     await agentReport('blocked');
     session.emit({ type: 'agent_end', reason: 'complete' } as AgentControllerEvent);
@@ -875,26 +881,18 @@ describe('the side session run-end backstop', () => {
   });
 
   it('reports done once when a parked run is answered and the resumed run completes', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      vi.setSystemTime(new Date('2026-10-14T12:00:00Z'));
-      const { session, reports } = await started();
-      session.emit({ type: 'tool_suspended', toolName: 'ask_user', toolCallId: 'call-1' } as AgentControllerEvent);
-      session.emit({ type: 'agent_end', reason: 'suspended' } as AgentControllerEvent);
-      // The backstop's own `blocked` lands after the run ended, inside the next run's window.
-      vi.setSystemTime(new Date('2026-10-14T12:00:05Z'));
-      await vi.waitFor(() => expect(reports).toHaveLength(1));
-      expect(reports[0]!.input).toMatchObject({ kind: 'blocked' });
+    const { session, reports } = await started();
+    session.emit({ type: 'tool_suspended', toolName: 'ask_user', toolCallId: 'call-1' } as AgentControllerEvent);
+    session.emit({ type: 'agent_end', reason: 'suspended' } as AgentControllerEvent);
+    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    expect(reports[0]!.input).toMatchObject({ kind: 'blocked', attributes: { run: 'run-1' } });
 
-      vi.setSystemTime(new Date('2026-10-14T12:01:00Z'));
-      session.emit({ type: 'agent_end', reason: 'complete' } as AgentControllerEvent);
-      await vi.waitFor(() => expect(reports).toHaveLength(2));
-      expect(reports[1]!.input).toMatchObject({ kind: 'done', attributes: { backstop: 'true' } });
-      // The session's report listener stays for its later runs.
-      expect(session.listenerCount()).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    // The same run resumes and completes: its end is still news.
+    session.emit({ type: 'agent_end', reason: 'complete' } as AgentControllerEvent);
+    await vi.waitFor(() => expect(reports).toHaveLength(2));
+    expect(reports[1]!.input).toMatchObject({ kind: 'done', attributes: { backstop: 'true', run: 'run-1' } });
+    // The session's report listener stays for its later runs.
+    expect(session.listenerCount()).toBe(1);
   });
 
   it('starts the side session on the parent session’s repository', async () => {

@@ -405,8 +405,10 @@ export function createFactoryMessagingTools(
         status: z.enum(['progress', 'blocked', 'done', 'failed']).optional(),
       })
       .strict(),
-    execute: async ({ message: text, inReplyTo, status }) => {
-      if (!inReplyTo) return report(text, status);
+    execute: async ({ message: text, inReplyTo, status }, context) => {
+      // Which run said it: the run-end notice reads this to tell whether this run was already reported.
+      const run = context?.agent?.runId ? { run: context.agent.runId } : {};
+      if (!inReplyTo) return report(text, status, run);
       const messaging = await requireMessaging();
       // Only a message that reached this session's own thread can be answered,
       // and the answer goes where that message came from: never to an address
@@ -457,6 +459,7 @@ export function createFactoryMessagingTools(
             ...senderAttributes(scope),
             'in-reply-to': inReplyTo,
             ...(status ? { status } : {}),
+            ...run,
           },
         },
       );
@@ -464,10 +467,14 @@ export function createFactoryMessagingTools(
   });
 
   /** A report with no message to answer: to the origin, else to the item's followers. */
-  async function report(text: string, status: 'progress' | 'blocked' | 'done' | 'failed' | undefined) {
+  async function report(
+    text: string,
+    status: 'progress' | 'blocked' | 'done' | 'failed' | undefined,
+    run: { run?: string },
+  ) {
     const sender = { sessionId: scope.sessionId, threadId: scope.threadId, userId: scope.userId };
     let recipients: Array<{ sessionId: string; threadId: string }>;
-    let attributes: Record<string, string> = {};
+    let attributes: Record<string, string> = { ...run };
     if (scope.origin) {
       // The origin can mute this side session; the session keeps working, its reports just stop.
       // Blocked reports still go through, since the session cannot go on until the origin answers.
@@ -488,12 +495,13 @@ export function createFactoryMessagingTools(
         workItemId: binding.workItemId,
         senderSessionId: scope.sessionId,
       });
-      ({ attributes } = await workItemReportAttributes(deps.workItems, {
+      const named = await workItemReportAttributes(deps.workItems, {
         orgId: scope.orgId,
         factoryProjectId: scope.factoryProjectId,
         workItemId: binding.workItemId,
         role: binding.role,
-      }));
+      });
+      attributes = { ...named.attributes, ...run };
     }
     if (recipients.length === 0) return { delivered: 0, recipients: [] };
 

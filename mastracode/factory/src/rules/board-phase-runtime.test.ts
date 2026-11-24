@@ -232,9 +232,12 @@ async function startFactory(
   {
     evented,
     boardEngine,
+    org = ORG,
   }: {
     evented?: { storage: PgFactoryStorage; pubsub: RedisStreamsPubSub };
     boardEngine?: FactoryBoardEngineFactory;
+    /** Without auth the Factory acts in the `local` organization; pass it for runs that use Factory tools. */
+    org?: string;
   } = {},
 ) {
   vi.stubEnv('OPENAI_API_KEY', 'sk-phase-test');
@@ -248,13 +251,13 @@ async function startFactory(
   };
   const app = new Hono<{ Variables: { factoryAuthUser: { workosId: string; organizationId: string } } }>();
   app.use('*', async (c, next) => {
-    c.set('factoryAuthUser', { workosId: 'phase-user', organizationId: ORG });
+    c.set('factoryAuthUser', { workosId: 'phase-user', organizationId: org });
     await next();
   });
   mountApiRoutes(app, args.server?.apiRoutes?.flat() ?? []);
   await storage
     .getDomain<ModelCredentialsStorage>('model-credentials')
-    .setCredential({ orgId: ORG }, 'openai', { type: 'api_key', key: 'sk-phase-test' });
+    .setCredential({ orgId: org }, 'openai', { type: 'api_key', key: 'sk-phase-test' });
   const send = (method: string, path: string, body: unknown) =>
     app.request(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -264,22 +267,22 @@ async function startFactory(
     (await send('PATCH', `/web/factory/projects/${project.id}`, { defaultModelId: 'openai/gpt-5.6-sol' })).status,
   ).toBe(200);
   const installation = await sourceControl.installations.upsert({
-    orgId: ORG,
+    orgId: org,
     connectedByUserId: 'phase-user',
     externalId: '123',
   });
   const repository = await sourceControl.repositories.upsert({
-    orgId: ORG,
+    orgId: org,
     input: { installationId: installation.id, externalId: '456', slug: 'phase/project', defaultBranch: 'main' },
   });
   const connection = await sourceControl.connections.create({
-    orgId: ORG,
+    orgId: org,
     factoryProjectId: project.id,
     installationId: installation.id,
     createdByUserId: 'phase-user',
   });
   const projectRepository = await sourceControl.projectRepositories.link({
-    orgId: ORG,
+    orgId: org,
     connectionId: connection.id,
     repositoryId: repository.id,
   });
@@ -302,9 +305,9 @@ async function startFactory(
     expect(created, JSON.stringify(created)).toMatchObject({ workItem: { board: board.id } });
     return created.workItem as Card;
   };
-  const read = async (item: Card) => (await workItems.get({ orgId: ORG, id: item.id }))!;
+  const read = async (item: Card) => (await workItems.get({ orgId: org, id: item.id }))!;
   const decisionsFor = async (item: Card) =>
-    (await workItems.listDeferredDecisions(ORG, project.id)).filter(record => record.workItemId === item.id);
+    (await workItems.listDeferredDecisions(org, project.id)).filter(record => record.workItemId === item.id);
   return {
     project,
     workItems,
@@ -514,6 +517,134 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
             { timeout: 15_000 },
           )
           .toContain('The login flow is repaired.');
+      } finally {
+        await worker?.stop();
+        await runtime.close();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
+// The run-end notice is keyed on the run's id, which the front process and a worker see the same.
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
+  'tells the session that started a side session once that its evented run finished (split worker=%s)',
+  async split => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-run-end-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-run-end-'));
+    const workerStop = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    // Factory adds its own notes after the person's message, so match on the whole request.
+    const asked = (text: string) => (request: unknown) => JSON.stringify(request).includes(text);
+    model.on({ predicate: asked('call_report_cache') }, { content: 'Reported.' });
+    model.on(
+      { predicate: asked('Check the cache server too') },
+      {
+        toolCalls: [
+          {
+            id: 'call_report_cache',
+            name: 'factory_message_origin',
+            arguments: JSON.stringify({ message: 'The cache server is down.', status: 'failed' }),
+          },
+        ],
+      },
+    );
+    model.on(
+      { predicate: asked('Find why the nightly build is slow') },
+      { content: 'The cache key changes on every run.' },
+    );
+
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('MASTRA_WORKERS', split ? 'false' : undefined);
+      const runtime = await startFactory(release, 'build', [publishSkill], {
+        evented: { storage, pubsub },
+        // Without auth, Factory tools act in the `local` organization; the side session reports with one.
+        org: 'local',
+      });
+      const worker = split ? spawnPhaseWorker(connectionString, keyPrefix, workerStop) : undefined;
+      try {
+        if (worker) {
+          await expect.poll(() => worker.output(), { timeout: 30_000 }).toContain('factory-phase-worker-ready');
+        }
+        const sessionsUrl = `/web/source-control/projects/${runtime.projectRepository.id}/sessions`;
+        const parentId = randomUUID();
+        expect((await runtime.send('POST', sessionsUrl, { sessionId: parentId })).status).toBe(200);
+        const parent = (await runtime.sourceControl.sessions.getBySessionId(parentId))!;
+        // A side session, as factory_start_session files it: started by the parent session's thread.
+        const sideId = randomUUID();
+        const branch = `factory/side-${sideId}`;
+        await runtime.sourceControl.sessions.create({
+          sessionId: sideId,
+          projectRepositoryId: parent.projectRepositoryId!,
+          factoryProjectId: parent.factoryProjectId!,
+          orgId: parent.orgId,
+          userId: parent.userId,
+          branch,
+          baseBranch: parent.baseBranch,
+          title: 'Nightly build',
+          origin: { sessionId: parentId, threadId: parentId },
+        });
+        expect((await runtime.send('POST', sessionsUrl, { sessionId: sideId, branch })).status).toBe(200);
+
+        const [controller] = Object.values(runtime.mastra.listAgentControllers());
+        const requestContext = new RequestContext();
+        requestContext.set('user', { workosId: 'phase-user', organizationId: 'local' });
+        const side = (await controller?.getSession(sideId, requestContext))!;
+        await side.state.set({ yolo: true });
+        const ended: Array<string | null> = [];
+        side.subscribe(event => {
+          if (event.type === 'agent_end') ended.push(side.run.getRunId());
+        });
+        await side.sendMessage({ content: 'Find why the nightly build is slow.', requestContext });
+        await expect.poll(() => ended.length, { timeout: 20_000 }).toBe(1);
+        const [runId] = ended;
+        expect(runId).toEqual(expect.any(String));
+
+        const notifications = (await runtime.storage.getMastraStorage().getStore('notifications'))!;
+        const finished = async () =>
+          (await notifications.listNotifications({ threadId: parentId, source: 'factory-session' })).filter(
+            record => record.attributes?.['from-session'] === sideId,
+          );
+        await expect.poll(async () => (await finished()).length, { timeout: 20_000 }).toBe(1);
+        // Give a second observer, on either process, time to report the same end.
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+        const [notice, ...more] = await finished();
+        expect(more).toEqual([]);
+        expect(notice).toMatchObject({
+          kind: 'done',
+          summary: 'The side session "Nightly build" finished.',
+          attributes: { backstop: 'true', run: runId },
+        });
+
+        // The next run reports for itself, from the process its tool runs on: its end adds nothing.
+        await side.sendMessage({ content: 'Check the cache server too.', requestContext });
+        await expect.poll(() => ended.length, { timeout: 20_000 }).toBe(2);
+        expect(ended[1]).not.toBe(runId);
+        await expect.poll(async () => (await finished()).length, { timeout: 20_000 }).toBe(2);
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+        const reports = await finished();
+        expect(reports).toHaveLength(2);
+        expect(reports.find(record => record.id !== notice!.id)).toMatchObject({
+          kind: 'failed',
+          summary: 'The cache server is down.',
+          attributes: { run: ended[1] },
+        });
       } finally {
         await worker?.stop();
         await runtime.close();
