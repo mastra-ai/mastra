@@ -27,6 +27,17 @@ async function serveCatalog(status: number, body: unknown) {
   return requests;
 }
 
+/** A catalog that accepts the request and never answers. */
+async function serveHangingCatalog() {
+  const requests: string[] = [];
+  server = createServer(request => {
+    requests.push(request.url ?? '');
+  });
+  await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
+  process.env.MASTRACODE_CODEX_CATALOG_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/backend-api/codex/models`;
+  return requests;
+}
+
 const catalogWhereOnlySolHasUltrafast = {
   models: [
     { slug: 'gpt-6.2-sol', service_tiers: [{ id: 'priority' }, { id: 'ultrafast' }] },
@@ -41,6 +52,7 @@ beforeEach(() => {
 afterEach(async () => {
   delete process.env.MASTRACODE_CODEX_CATALOG_URL;
   resetCodexSpeedTiersCache();
+  server?.closeAllConnections();
   await new Promise(resolve => (server ? server.close(resolve) : resolve(undefined)));
   server = undefined;
 });
@@ -93,6 +105,30 @@ describe('withFastEntries', () => {
     await withFastEntries([sol], {});
     await withFastEntries([sol], { authStorage: signedIn('oauth'), factory: { url: 'https://factory.test' } });
 
+    expect(requests).toEqual([]);
+  });
+
+  it('opens with the Fast entries within a couple of seconds when the catalog never answers', async () => {
+    const requests = await serveHangingCatalog();
+    const startedAt = Date.now();
+
+    const listed = await withFastEntries([sol], { authStorage: signedIn('oauth') });
+
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+    expect(listed.map(model => model.id)).toEqual(['openai/gpt-6.2-sol', 'openai/gpt-6.2-sol:fast']);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('does not ask the catalog when no OpenAI model is connected', async () => {
+    const requests = await serveHangingCatalog();
+    const claude = { id: 'anthropic/claude-sonnet-4', modelName: 'claude-sonnet-4', hasApiKey: true };
+    const unconnected = { id: 'openai/gpt-6.2-sol', modelName: 'gpt-6.2-sol', hasApiKey: false };
+    const startedAt = Date.now();
+
+    const listed = await withFastEntries([claude, unconnected], { authStorage: signedIn('oauth') });
+
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(listed).toEqual([claude, unconnected]);
     expect(requests).toEqual([]);
   });
 });
