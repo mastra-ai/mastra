@@ -1,4 +1,6 @@
 import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 
 import { AuthStorage } from '@mastra/code-sdk/auth/storage';
@@ -9,11 +11,31 @@ import type { McE2eScenario } from './types.js';
 const FAST_BASE_MODEL = 'openai/gpt-6.2-sol';
 const FAST_MODEL = `${FAST_BASE_MODEL}:fast`;
 
+// The account's model catalog, served locally: only the standard model advertises Ultrafast.
+let catalogUrl = '';
+async function serveCatalog(): Promise<string> {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        models: [
+          { slug: 'gpt-6.2-sol', service_tiers: [{ id: 'priority' }, { id: 'ultrafast' }] },
+          { slug: 'gpt-6.2-astra', service_tiers: [{ id: 'priority' }] },
+        ],
+      }),
+    );
+  });
+  server.unref();
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/backend-api/codex/models`;
+}
+
 export const codexFastModelPickerScenario = {
   name: 'codex-fast-model-picker',
   description: 'With a ChatGPT sign-in, /model lists a Fast entry for a supported OpenAI model and keeps it selected.',
   testName: 'selects a Codex Fast entry from /model and shows it as current when reopened',
+  env: () => ({ MASTRACODE_CODEX_CATALOG_URL: catalogUrl }),
   async prepare({ appDataDir }) {
+    catalogUrl = await serveCatalog();
     const settingsPath = join(appDataDir, 'settings.json');
     const settings = readMutableSettingsFixture(settingsPath);
     settings.onboarding = {
@@ -44,6 +66,12 @@ export const codexFastModelPickerScenario = {
     await runtime.waitForScreenText(/→ openai\/(\S+) ✓[^\n]*\n[^\n]*?openai\/\1:fast\s/, terminal, 8_000);
     terminal.write('gpt-6.2-sol');
     await runtime.waitForScreenText(/openai\/gpt-6\.2-sol:fast/i, terminal, 8_000);
+    // The account's catalog advertises Ultrafast for this model, so its entry follows the Fast one.
+    await runtime.waitForScreenText(
+      /openai\/gpt-6\.2-sol:fast\s[^\n]*\n[^\n]*?openai\/gpt-6\.2-sol:ultrafast\s/i,
+      terminal,
+      8_000,
+    );
     terminal.write(':fast');
     await runtime.waitForScreenText(/→ openai\/gpt-6\.2-sol:fast/i, terminal, 8_000);
     if (terminal.serialize().view.includes(`Use: ${FAST_MODEL}`)) {

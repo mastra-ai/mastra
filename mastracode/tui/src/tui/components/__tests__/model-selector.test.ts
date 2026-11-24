@@ -204,6 +204,50 @@ describe('Fast entries next to their standard model', () => {
     ]);
   });
 
+  it('puts Fast and Ultrafast entries under their standard model in that order, whatever the current model is', () => {
+    const rows = (currentModelId: string) =>
+      new ModelSelectorComponent({
+        tui: { requestRender: vi.fn() } as unknown as TUI,
+        models: [
+          claude,
+          openai('gpt-6.2-sol'),
+          openai('gpt-6.2-sol:ultrafast'),
+          openai('gpt-6.2-sol:fast'),
+          openai('gpt-6.2-sol-mini'),
+          openai('gpt-6.2-astra'),
+          openai('gpt-6.2-astra:fast'),
+        ],
+        currentModelId,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      })
+        .render(100)
+        .map(line =>
+          stripAnsi(line)
+            .replace(/^[→\s]+/, '')
+            .replace(/ ✓.*$/, '')
+            .trim(),
+        )
+        .filter(line => line.startsWith('openai/'));
+
+    expect(rows(claude.id)).toEqual([
+      'openai/gpt-6.2-astra',
+      'openai/gpt-6.2-astra:fast',
+      'openai/gpt-6.2-sol',
+      'openai/gpt-6.2-sol:fast',
+      'openai/gpt-6.2-sol:ultrafast',
+      'openai/gpt-6.2-sol-mini',
+    ]);
+    expect(rows('openai/gpt-6.2-sol:ultrafast')).toEqual([
+      'openai/gpt-6.2-sol:ultrafast',
+      'openai/gpt-6.2-sol',
+      'openai/gpt-6.2-sol:fast',
+      'openai/gpt-6.2-astra',
+      'openai/gpt-6.2-astra:fast',
+      'openai/gpt-6.2-sol-mini',
+    ]);
+  });
+
   it('leaves a model name ending in :fast alone on any provider but OpenAI', () => {
     const acme = (modelName: string) => ({
       id: `acme/${modelName}`,
