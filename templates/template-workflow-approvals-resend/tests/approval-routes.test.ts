@@ -274,6 +274,7 @@ test('submission rollback and recorded resume failure have different results', a
   const fixture = await httpFixture(t);
   const pending = await fixture.pending('rollback-then-recover');
   const payload = form(await (await fixture.get(pending.links.approve)).text());
+  const decline = form(await (await fixture.get(pending.links.decline)).text());
   const database = fixture.storage.authDatabase();
   assert.equal(database.dialect, 'libsql');
   if (database.dialect !== 'libsql') throw new Error('Expected LibSQL');
@@ -311,13 +312,16 @@ test('submission rollback and recorded resume failure have different results', a
   assert.equal(dispatch!.errorCategory, 'native-resume-failed');
   assert.equal((await fixture.approvals.repository.get(pending.request.id))!.state, 'approved');
   assert.equal(await fixture.approvals.repository.outcome(pending.request.id), null);
+  const recorded = await fixture.durable(pending.request);
   for (const response of [
+    await fixture.submit(pending.links.decline, decline),
     await fixture.get(pending.links.approve),
     await fixture.submit(pending.links.approve, payload),
   ]) {
     assert.equal(response.status, 409);
-    assert.match(await response.text(), /decision was recorded, but workflow resumption is pending recovery/);
+    assert.match(await response.text(), /A decision was already recorded, and workflow resumption is pending recovery/);
   }
+  assert.deepEqual(await fixture.durable(pending.request), recorded);
   fixture.setTime(dispatch!.nextAttemptAt!);
   await fixture.approvals.dispatch.reconcile();
   assert.equal((await fixture.approvals.repository.dispatch(pending.request.id))!.state, 'resumed');

@@ -155,6 +155,63 @@ test('mismatched resume reference cannot reach the protected branch', async t =>
   assert.equal(await runtime.checkpoints.read(checkpoint), 'incompatible');
 });
 
+test('approval passes continue while pending native recovery sweeps are capped', async t => {
+  const root = await temporaryRoot(t);
+  const approvals = serviceRuntime(root, Date.now);
+  cleanup(t, () => approvals.mastra.shutdown());
+  const runtime = fixtureRuntime(root, undefined, async () => {
+    for await (const request of approvals.repository.unresolved(Date.now()))
+      await approvals.service.activate(request.id);
+  });
+  cleanup(t, () => runtime.mastra.shutdown());
+  const storage = runtime.mastra.getStorage()!;
+  const getStore = storage.getStore.bind(storage);
+  let releaseSweeps!: () => void;
+  const blocked = new Promise<void>(resolve => {
+    releaseSweeps = resolve;
+  });
+  let nativeReads = 0;
+  t.mock.method(storage, 'getStore', async (name: Parameters<typeof getStore>[0]) => {
+    if (name === 'workflows') {
+      nativeReads += 1;
+      await blocked;
+    }
+    return getStore(name);
+  });
+
+  try {
+    await runtime.start();
+    await until(
+      async () => nativeReads,
+      reads => reads >= 2,
+      3_000,
+    );
+    const request = await approvals.stage();
+    assert.equal((await approvals.suspend(request)).status, 'suspended');
+    await until(
+      () => approvals.repository.notification(request.id),
+      notification => notification?.state === 'queued',
+      3_000,
+    );
+    assert.equal((await approvals.repository.get(request.id))?.state, 'pending');
+    await until(
+      async () => runtime.recoveryWorker.state.passes,
+      passes => passes >= 6,
+      3_000,
+    );
+    assert.equal(nativeReads, 2);
+    assert.equal(runtime.recoveryWorker.state.inFlight, true);
+  } finally {
+    releaseSweeps();
+  }
+
+  await until(
+    async () => nativeReads,
+    reads => reads >= 3,
+    3_000,
+  );
+});
+
 async function unusedPort(): Promise<number> {
   const server = createServer();
   server.listen(0, '127.0.0.1');

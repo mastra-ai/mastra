@@ -3,6 +3,7 @@ import { MastraWorker, type WorkerStopOptions } from '@mastra/core/worker';
 /** Stable Mastra worker registration name for approval reconciliation. */
 export const RECOVERY_WORKER_NAME = 'approval-reconciliation';
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const MAX_PENDING_NATIVE_SWEEPS = 2;
 
 /** Safe lifecycle counters without workflow payloads or approval credentials. */
 export interface RecoveryWorkerState {
@@ -76,14 +77,16 @@ export class RecoveryWorker extends MastraWorker {
         if (!this.running) return;
         const pass = ++this.passes;
         this.log('pass-started', true);
-        // Mastra skips runs already queued for restart. A later sweep can discover newly orphaned runs
-        // while earlier restarts are still settling, without taking over native fencing or concurrency.
-        const sweep = this.mastra!.restartAllActiveWorkflowRuns()
-          .catch(() => this.recordFailure('native-recovery-failed', pass))
-          .finally(() => {
-            this.nativeSweeps.delete(sweep);
-          });
-        this.nativeSweeps.add(sweep);
+        // Mastra skips runs already queued for restart. A second sweep can find newly orphaned runs
+        // while the first restart is still settling.
+        if (this.nativeSweeps.size < MAX_PENDING_NATIVE_SWEEPS) {
+          const sweep = this.mastra!.restartAllActiveWorkflowRuns()
+            .catch(() => this.recordFailure('native-recovery-failed', pass))
+            .finally(() => {
+              this.nativeSweeps.delete(sweep);
+            });
+          this.nativeSweeps.add(sweep);
+        }
         await this.reconcileApprovals?.();
         this.log('pass-completed', true);
       })

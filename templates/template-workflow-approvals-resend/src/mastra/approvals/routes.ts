@@ -12,7 +12,7 @@ const submissionSchema = z.strictObject({ token: tokenSchema, proof: z.string().
 const INVALID = 'This approval link is invalid.';
 const FORBIDDEN = 'This approval submission could not be verified.';
 const REOPEN = `${FORBIDDEN} Reopen the original email link and confirm again.`;
-const RECOVERY = 'Your decision was recorded, but workflow resumption is pending recovery.';
+const RECOVERY = 'A decision was already recorded, and workflow resumption is pending recovery.';
 const BODY_READ_TIMEOUT_MS = 5_000;
 type Result = { status: 200 | 202 | 400 | 403 | 409 | 410 | 503; message: string };
 interface RouteServices {

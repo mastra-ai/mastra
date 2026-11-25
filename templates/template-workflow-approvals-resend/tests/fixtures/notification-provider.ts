@@ -19,6 +19,7 @@ export async function notificationProvider() {
   const accepted = new Map<string, { body: string; id: string }>();
   const replies: ProviderReply[] = [];
   const held: Array<(reply?: ProviderErrorReply) => void> = [];
+  let holdResponses = true;
   let logicalSends = 0;
   const reject = (response: ServerResponse, reply: ProviderErrorReply) => {
     if ('plainText' in reply) {
@@ -58,7 +59,8 @@ export async function notificationProvider() {
     }
     const reply = replies.shift();
     if (reply === 'hold') {
-      held.push(result => (result ? reject(response, result) : accept(response, key, body)));
+      if (holdResponses) held.push(result => (result ? reject(response, result) : accept(response, key, body)));
+      else accept(response, key, body);
       return;
     }
     if (reply === 'reset') {
@@ -79,6 +81,11 @@ export async function notificationProvider() {
     baseUrl,
     replies,
     held,
+    /** Releases current holds and lets later requests respond during teardown. */
+    releaseHeldResponses: () => {
+      holdResponses = false;
+      for (const release of held.splice(0)) release();
+    },
     logicalSends: () => logicalSends,
     adapter: (apiKey = 're_synthetic_fixture_key') =>
       new ResendApprovalAdapter({ apiKey, createClient: key => new Resend(key, { baseUrl }) }),

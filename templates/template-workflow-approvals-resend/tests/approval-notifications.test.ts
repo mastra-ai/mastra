@@ -907,6 +907,7 @@ test('late provider acceptance clears attention on the matching delivery claim',
     await until(
       async () => fixture.provider.held.length,
       count => count === 1,
+      4_000,
     );
     // Delay access to real storage after the provider response, leaving the second coordinator free to reconcile.
     const transaction = repository.transaction.bind(repository);
@@ -916,10 +917,11 @@ test('late provider acceptance clears attention on the matching delivery claim',
       await persistence;
       return transaction(work);
     });
-    fixture.provider.held[0]();
+    fixture.provider.held.shift()!();
     await until(
       async () => persistenceWaiting,
       waiting => waiting,
+      4_000,
     );
     const claim = await repository.notification(request.id);
     assert.equal(claim?.state, 'sending');
@@ -932,6 +934,7 @@ test('late provider acceptance clears attention on the matching delivery claim',
     assert.equal(attention?.claimVersion, claim?.claimVersion);
   } finally {
     releasePersistence();
+    fixture.provider.releaseHeldResponses();
     await sending;
   }
   const accepted = await repository.notification(request.id);
