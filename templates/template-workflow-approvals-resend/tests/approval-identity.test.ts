@@ -165,7 +165,7 @@ test('authenticated confirmation binds the intended reviewer on get and post', a
   assert.deepEqual(await fixture.durable(entry.request), committed);
 
   sessions.clear();
-  await fixture.approvals.dispatch.reconcile();
+  await fixture.finishDispatch(entry.request);
   const finished = await fixture.durable(entry.request);
   assert.equal(finished.dispatch!.state, 'resumed');
   assert.equal(finished.dispatch!.attempts, 1);
@@ -254,7 +254,8 @@ test('verified reviewer integration preserves core decisions and operator recove
     assert.equal(recorded!.decisionSource, 'email');
     assert.equal(recorded!.verifiedReviewerId, null);
   }
-  await fixture.approvals.dispatch.reconcile();
+  await fixture.finishDispatch(bearer.request);
+  await fixture.finishDispatch(demo.request);
   assert.equal((await fixture.snapshot(bearer.request.runId, WORKFLOW))!.status, 'success');
   assert.equal((await fixture.approvals.repository.outcome(demo.request.id))!.protectedEffect, true);
 
@@ -274,8 +275,8 @@ test('verified reviewer integration preserves core decisions and operator recove
     assert.equal(queued.dispatch!.action, action === 'approve' ? 'resume' : 'cancel');
     operators.push({ action, entry });
   }
-  await fixture.approvals.dispatch.reconcile();
   for (const { entry, action } of operators) {
+    await fixture.finishDispatch(entry.request, action === 'approve' ? 'resumed' : 'canceled');
     const finished = await fixture.durable(entry.request);
     assert.equal(finished.dispatch!.state, action === 'approve' ? 'resumed' : 'canceled');
     assert.equal(finished.snapshot!.status, action === 'approve' ? 'success' : 'canceled');

@@ -243,6 +243,19 @@ export async function httpFixture(
     outcome: await approvals.repository.outcome(approval.id),
     snapshot: await snapshot(approval.runId, approval.workflowId),
   });
+  const finishDispatch = async (approval: ApprovalRequest, state: 'resumed' | 'canceled' = 'resumed') => {
+    await until(
+      async () => {
+        await approvals.dispatch.reconcile();
+        return approvals.repository.dispatch(approval.id);
+      },
+      row => row?.state === state,
+    );
+    await until(
+      () => snapshot(approval.runId, approval.workflowId),
+      value => value?.status === (state === 'resumed' ? 'success' : 'canceled'),
+    );
+  };
   const start = async (alias: string, inputData: unknown) => {
     const response = await fetch(local + '/api/workflows/' + alias + '/start-async', {
       method: 'POST',
@@ -381,6 +394,7 @@ export async function httpFixture(
     useCase,
     snapshot,
     durable,
+    finishDispatch,
     get,
     submit,
     browser,

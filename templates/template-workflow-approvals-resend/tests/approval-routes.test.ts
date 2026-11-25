@@ -385,7 +385,7 @@ test('submission rollback and recorded resume failure have different results', a
   }
   assert.deepEqual(await fixture.durable(pending.request), recorded);
   fixture.setTime(dispatch!.nextAttemptAt!);
-  await fixture.approvals.dispatch.reconcile();
+  await fixture.finishDispatch(pending.request);
   assert.equal((await fixture.approvals.repository.dispatch(pending.request.id))!.state, 'resumed');
   assert.equal((await fixture.approvals.repository.outcome(pending.request.id))!.protectedEffect, true);
   assert.equal((await fixture.snapshot(pending.request.runId))!.status, 'success');

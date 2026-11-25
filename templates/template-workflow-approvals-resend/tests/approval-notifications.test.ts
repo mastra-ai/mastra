@@ -686,6 +686,7 @@ test('accepted notifications expire across bounded metadata pages without loadin
   await repository.transaction(async ops => {
     await ops.updateMany(REQUESTS, { id: { in: additionalIds } }, { state: 'pending' });
     await ops.updateMany(NOTIFICATIONS, { approvalId: { in: additionalIds } }, { state: 'accepted' });
+    await ops.deleteMany(NOTIFICATIONS, { approvalId: additionalIds[0] });
   });
   const database = storage.authDatabase();
   if (database.dialect !== 'libsql') throw new Error('Expected LibSQL');
@@ -732,7 +733,9 @@ test('accepted notifications expire across bounded metadata pages without loadin
     35,
   );
   assert.equal(await storage.ops.count!(REQUESTS, { state: 'expired' }), 35);
-  assert.equal(await storage.ops.count!(NOTIFICATIONS, { state: 'closed' }), 35);
+  assert.equal(await storage.ops.count!(NOTIFICATIONS, { state: 'closed' }), 34);
+  assert.equal((await repository.get(additionalIds[0]))?.state, 'expired');
+  assert.equal(await repository.notification(additionalIds[0]), null);
   assert.equal((await repository.notification(accepted.id))?.acceptedId, 'email-fixture-1');
 });
 

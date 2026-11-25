@@ -1,10 +1,17 @@
 import { emitApprovalEvent, type ApprovalEvent } from './events.ts';
-import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
+import type { ApprovalCheckpoint, ApprovalCheckpoints } from './approval-checkpoints.ts';
 import { ApprovalDecisionIncompatible, type ApprovalService } from './service.ts';
 import { ApprovalRepository, DISPATCHES, type ResumeDispatch } from './repository.ts';
 
+interface PendingResume {
+  claimVersion: number;
+  checkpoint: ApprovalCheckpoint;
+  settled: boolean;
+}
+
 /** Claims durable decisions and reconciles native handoff before any retry. */
 export class ResumeCoordinator {
+  private readonly pendingResumes = new Map<string, PendingResume>();
   private readonly options: {
     repository: ApprovalRepository;
     checkpoints: ApprovalCheckpoints;
@@ -30,7 +37,12 @@ export class ResumeCoordinator {
 
   /** Called by the same serialized worker that owns notifications and native recovery. */
   async reconcile(): Promise<void> {
-    for (const row of await this.options.repository.dispatches()) {
+    const rows = await this.options.repository.dispatches();
+    const active = new Set(rows.map(row => row.approvalId));
+    for (const id of this.pendingResumes.keys()) {
+      if (!active.has(id)) this.pendingResumes.delete(id);
+    }
+    for (const row of rows) {
       try {
         await this.dispatch(row);
       } catch {
@@ -45,6 +57,13 @@ export class ResumeCoordinator {
 
   private async dispatch(previous: ResumeDispatch): Promise<void> {
     const { repository, checkpoints } = this.options;
+    const pending = this.pendingResumes.get(previous.approvalId);
+    if (pending && previous.state === 'dispatching' && pending.claimVersion === previous.claimVersion) {
+      await this.reconcileResume(previous, pending);
+      return;
+    }
+    if (pending) this.pendingResumes.delete(previous.approvalId);
+
     const claim = await repository.transaction(async ops => {
       const row = await ops.findOne<ResumeDispatch>(DISPATCHES, { approvalId: previous.approvalId });
       const now = this.time();
@@ -95,14 +114,17 @@ export class ResumeCoordinator {
       else await this.retry(claim, 'decision-lookup-failed');
       return;
     }
-    const checkpoint = { ...request, approvalId: request.id };
+    const { workflowId, runId, stepId, operationDigest } = request;
+    const checkpoint = { workflowId, runId, stepId, operationDigest, approvalId: request.id };
     try {
       let state = await checkpoints.read(checkpoint);
-      if (state === 'suspended')
-        state =
-          claim.action === 'cancel'
-            ? await checkpoints.cancel(checkpoint)
-            : await checkpoints.resume(checkpoint, request.id);
+      if (state === 'suspended') {
+        if (claim.action === 'resume') {
+          this.startResume(claim, checkpoint);
+          return;
+        }
+        state = await checkpoints.cancel(checkpoint);
+      }
       if (state === (claim.action === 'cancel' ? 'canceled' : 'consumed'))
         await this.finish(claim, claim.action === 'cancel' ? 'canceled' : 'resumed', null);
       else await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
@@ -123,6 +145,29 @@ export class ResumeCoordinator {
       }
       await this.retry(claim, claim.action === 'cancel' ? 'native-cancel-failed' : 'native-resume-failed');
     }
+  }
+
+  private startResume(claim: ResumeDispatch, checkpoint: ApprovalCheckpoint): void {
+    const pending: PendingResume = { claimVersion: claim.claimVersion, checkpoint, settled: false };
+    this.pendingResumes.set(claim.approvalId, pending);
+    // The execution promise may outlive the claim. Only reconciliation writes dispatch state.
+    const settle = () => {
+      pending.settled = true;
+    };
+    void this.options.checkpoints.resume(checkpoint, claim.approvalId).then(settle, settle);
+  }
+
+  private async reconcileResume(claim: ResumeDispatch, pending: PendingResume): Promise<void> {
+    const waiting = !pending.settled && (claim.claimExpiresAt ?? 0) > this.time();
+    const state = await this.options.checkpoints.read(pending.checkpoint).catch(error => {
+      if (waiting) throw error;
+      return undefined;
+    });
+    if (state === 'consumed') await this.finish(claim, 'resumed', null);
+    else if (waiting) return;
+    else if (state === 'suspended' || state === undefined) await this.retry(claim, 'native-resume-failed');
+    else await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
+    this.pendingResumes.delete(claim.approvalId);
   }
 
   private async retry(claim: ResumeDispatch, category: string): Promise<void> {

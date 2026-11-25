@@ -60,7 +60,7 @@ test('confirmation mode waits for an explicit reviewer action', async t => {
   assert.equal(browser.calls.length, 1, 'Repeated activation submitted the same decision again');
   assert.equal((await fixture.approvals.repository.get(entry.request.id))!.state, 'approved');
   assert.equal(await fixture.storage.ops.count!(DISPATCHES, { approvalId: entry.request.id }), 1);
-  await fixture.approvals.dispatch.reconcile();
+  await fixture.finishDispatch(entry.request);
   assert.equal((await fixture.snapshot(entry.request.runId, entry.request.workflowId))!.status, 'success');
   assert.equal((await fixture.approvals.repository.outcome(entry.request.id))!.protectedEffect, true);
   const payload = browser.calls[0].payload as { token: string; proof: string };
@@ -115,7 +115,7 @@ test('signed link confirmation works for simulated profiles without reviewer sig
     assert.equal(browser.document.getElementById('confirm-decision')!.hidden, true);
     assert.equal(browser.document.querySelector('main')!.dataset.state, 'declined');
     assert.equal((await fixture.approvals.repository.get(entry.request.id))!.decisionSource, 'email');
-    await fixture.approvals.dispatch.reconcile();
+    await fixture.finishDispatch(entry.request);
     assert.equal((await fixture.approvals.repository.outcome(entry.request.id))!.protectedEffect, false);
     assert.equal((await fixture.snapshot(entry.request.runId, entry.request.workflowId))!.status, 'success');
   }
@@ -125,7 +125,7 @@ test('signed link confirmation works for simulated profiles without reviewer sig
   const browser = await fixture.browser(demo.links.approve);
   assert.equal(browser.calls.length, 1);
   assert.equal(browser.document.querySelectorAll('button').length, 0);
-  await fixture.approvals.dispatch.reconcile();
+  await fixture.finishDispatch(demo.request);
   assert.equal((await fixture.approvals.repository.outcome(demo.request.id))!.protectedEffect, true);
 });
 
@@ -153,7 +153,7 @@ test('policy rejects one click for an operation outside a simulated profile', as
   // A legitimate trusted example can still automatically submit.
   const entry = await fixture.pending('trusted-one-click');
   await fixture.browser(entry.links.approve);
-  await fixture.approvals.dispatch.reconcile();
+  await fixture.finishDispatch(entry.request);
   assert.equal((await fixture.approvals.repository.outcome(entry.request.id))!.protectedEffect, true);
 });
 
@@ -204,7 +204,7 @@ test('deployment and publishing scenarios share the approval contract with oppos
     const browser = await fixture.browser(entry.links[action]);
     assert.equal(browser.calls.length, 0);
     await browser.click();
-    await fixture.approvals.dispatch.reconcile();
+    await fixture.finishDispatch(entry.request);
     const outcome = {
       approvalId: entry.request.id,
       operationDigest: entry.request.operationDigest,

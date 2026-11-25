@@ -137,8 +137,7 @@ export class ApprovalService {
       throw new Error('One-click mode requires a trusted simulated profile');
     const proposalDigest = digest(proposal);
     const operationDigest = digest(proposal.operation);
-    let created = false;
-    const result = await this.repository.transaction(async ops => {
+    const { request, created } = await this.repository.transaction(async ops => {
       const existing = await ops.findOne<ApprovalRequest>(REQUESTS, binding);
       if (existing) {
         if (
@@ -148,7 +147,7 @@ export class ApprovalService {
         ) {
           throw new Error('Approval proposal conflicts with the existing checkpoint');
         }
-        return existing;
+        return { request: existing, created: false };
       }
       const createdAt = this.time();
       const expiresAt = createdAt + proposal.policy.expiresInMs;
@@ -174,11 +173,10 @@ export class ApprovalService {
       };
       await ops.insertOne(REQUESTS, request);
       await ops.insertOne(NOTIFICATIONS, { approvalId: request.id, state: 'blocked' });
-      created = true;
-      return request;
+      return { request, created: true };
     });
-    if (created) this.emit(result.id, 'request-staged', { mode: result.proposal.policy.mode });
-    return result;
+    if (created) this.emit(request.id, 'request-staged', { mode: request.proposal.policy.mode });
+    return request;
   }
 
   private persistedIntegrity(request: ApprovalRequest): boolean {

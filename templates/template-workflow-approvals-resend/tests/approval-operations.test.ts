@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { createStep, createWorkflow } from '@mastra/core/workflows';
+import { createApprovalStep, approvalOutputSchema } from '../src/mastra/approvals/step.ts';
+import { proposalSchema } from '../src/mastra/approvals/policy.ts';
 import { DISPATCHES, OUTCOMES, REQUESTS, type ApprovalRequest } from '../src/mastra/approvals/repository.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../src/mastra/approvals/submission.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest } from './fixtures/approval-http.ts';
 import { command, SECRET, standalone } from './fixtures/approval-operations.ts';
 import { proposalProvider } from './fixtures/proposal-provider.ts';
+import { proposal } from './fixtures/approval-service.ts';
 import { until } from './fixtures/workflow-runtime.ts';
 
 async function request(base: string, alias: string) {
@@ -76,6 +80,83 @@ test('restart recovers suspended decided and post effect states without duplicat
   await server.stop();
 });
 
+test('another approval resumes while the first workflow is still running downstream', async t => {
+  let releaseDownstream!: () => void;
+  const downstream = new Promise<void>(resolve => {
+    releaseDownstream = resolve;
+  });
+  const effects: string[] = [];
+  let slowRunId: string | undefined;
+  const fixture = await httpFixture(t, {
+    registerWorkflows: runtime => {
+      const workflow = createWorkflow({
+        id: 'slow-approval',
+        inputSchema: proposalSchema,
+        outputSchema: approvalOutputSchema,
+      })
+        .then(
+          createApprovalStep({
+            id: 'review',
+            workflowId: 'slow-approval',
+            service: () => runtime.getApprovals().service,
+          }),
+        )
+        .then(
+          createStep({
+            id: 'downstream',
+            inputSchema: approvalOutputSchema,
+            outputSchema: approvalOutputSchema,
+            execute: async ({ inputData, runId }) => {
+              if (runId === slowRunId) await downstream;
+              effects.push(runId);
+              return inputData;
+            },
+          }),
+        )
+        .commit();
+      runtime.mastra.addWorkflow(workflow, 'slow-approval');
+    },
+  });
+  const first = await fixture.deliveredApproval(await fixture.start('slow-approval', proposal));
+  const second = await fixture.deliveredApproval(await fixture.start('slow-approval', proposal));
+  const slow = first.request;
+  const fast = second.request;
+  const { repository } = fixture.approvals;
+  slowRunId = slow.runId;
+  try {
+    await (await fixture.browser(first.links.approve)).click();
+    await fixture.runtime.mastra.startWorkers(RECOVERY_WORKER_NAME);
+    await until(
+      () => fixture.snapshot(slow.runId, slow.workflowId),
+      snapshot => snapshot?.status === 'running' && snapshot.context[slow.stepId]?.status === 'success',
+    );
+    await (await fixture.browser(second.links.approve)).click();
+    await until(
+      () => fixture.snapshot(fast.runId, fast.workflowId),
+      snapshot => snapshot?.status === 'success',
+      3_000,
+    );
+    await until(
+      () => repository.dispatch(slow.id),
+      row => row?.state === 'resumed',
+    );
+    await until(
+      () => repository.dispatch(fast.id),
+      row => row?.state === 'resumed',
+    );
+    assert.equal((await fixture.snapshot(slow.runId, slow.workflowId))?.status, 'running');
+    assert.deepEqual(effects, [fast.runId]);
+    assert.equal((await repository.dispatch(slow.id))?.attempts, 1);
+    assert.equal((await repository.dispatch(fast.id))?.attempts, 1);
+  } finally {
+    releaseDownstream();
+    await until(
+      () => fixture.snapshot(slow.runId, slow.workflowId),
+      snapshot => snapshot?.status === 'success',
+    );
+  }
+});
+
 test('a failed dispatch claim leaves the decision queued and allows later decisions to resume', async t => {
   const fixture = await httpFixture(t);
   const entries = [await fixture.pending('claim-a'), await fixture.pending('claim-b')];
@@ -94,21 +175,24 @@ test('a failed dispatch claim leaves the decision queued and allows later decisi
   );
   try {
     await dispatch.reconcile();
+    assert.deepEqual(await repository.dispatch(blocked.approvalId), blocked);
+    assert.equal(await repository.outcome(blocked.approvalId), null);
+    await until(
+      () => fixture.snapshot(ready.runId),
+      snapshot => snapshot?.status === 'success',
+    );
+    assert.equal((await repository.outcome(ready.approvalId))?.protectedEffect, true);
+    assert.deepEqual(
+      (fixture.events as Array<{ event: string }>).filter(event => event.event === 'dispatch-reconciliation-failed'),
+      [{ approvalId: blocked.approvalId, event: 'dispatch-reconciliation-failed', category: 'storage-or-checkpoint' }],
+    );
   } finally {
     await client.execute('DROP TRIGGER fail_dispatch_claim');
   }
-  assert.deepEqual(await repository.dispatch(blocked.approvalId), blocked);
-  assert.equal(await repository.outcome(blocked.approvalId), null);
-  assert.equal((await repository.dispatch(ready.approvalId))?.state, 'resumed');
-  assert.equal((await repository.outcome(ready.approvalId))?.protectedEffect, true);
-  assert.deepEqual(
-    (fixture.events as Array<{ event: string }>).filter(event => event.event === 'dispatch-reconciliation-failed'),
-    [{ approvalId: blocked.approvalId, event: 'dispatch-reconciliation-failed', category: 'storage-or-checkpoint' }],
-  );
-
-  await dispatch.reconcile();
+  await fixture.finishDispatch(entries.find(entry => entry.request.id === blocked.approvalId)!.request);
   assert.equal((await repository.dispatch(blocked.approvalId))?.state, 'resumed');
   assert.equal((await repository.outcome(blocked.approvalId))?.protectedEffect, true);
+  assert.equal((await repository.dispatch(ready.approvalId))?.state, 'resumed');
   assert.equal((await repository.dispatch(ready.approvalId))?.attempts, 1);
 });
 
@@ -146,7 +230,7 @@ test('dispatch retries a failed decision lookup and flags incompatible stored de
   await dispatch.reconcile();
   assert.equal((await repository.dispatch(resume.request.id))?.attempts, 1);
   fixture.setTime(fixture.time() + 1_000);
-  await dispatch.reconcile();
+  await fixture.finishDispatch(resume.request);
   assert.equal((await repository.dispatch(resume.request.id))?.state, 'resumed');
   assert.equal((await repository.outcome(resume.request.id))?.protectedEffect, true);
   assert.equal((await repository.dispatch(cancel.request.id))?.state, 'canceled');
@@ -258,7 +342,7 @@ test('configured HTTPS forwarding preserves private operations and secret redact
   assert.equal((await fetch(fixture.local)).status, 200);
   assert.equal((await fixture.get(entry.links.approve)).status, 200);
   await fixture.browser(entry.links.decline);
-  await fixture.approvals.dispatch.reconcile();
+  await fixture.finishDispatch(entry.request);
   assert.equal((await fixture.approvals.repository.outcome(entry.request.id))!.protectedEffect, false);
   const tunnel = await readFile(new URL('../scripts/approval-tunnel.mjs', import.meta.url), 'utf8');
   assert.ok(tunnel.includes("'--inspect=false'"));
@@ -300,6 +384,10 @@ test('operator approves or cancels an expired request with a plain text action',
   );
   assert.equal((await fixture.snapshot(cancel.request.runId))!.status, 'canceled');
   assert.equal(await fixture.approvals.repository.outcome(cancel.request.id), null);
+  await until(
+    () => fixture.snapshot(approve.request.runId),
+    snapshot => snapshot?.status === 'success',
+  );
   assert.equal((await fixture.approvals.repository.outcome(approve.request.id))!.protectedEffect, true);
   assert.equal(await fixture.storage.ops.count!(OUTCOMES, { protectedEffect: true }), 1);
 });
@@ -334,9 +422,9 @@ test('expired link and competing operator actions cannot create duplicate dispat
   for (const action of ['approve', 'cancel'] as const)
     assert.equal((await fixture.approvals.service.intervene(expired.request.id, action)).status, 'rejected');
   assert.equal(await fixture.storage.ops.count!(DISPATCHES, { approvalId: expired.request.id }), 1);
-  await fixture.approvals.dispatch.reconcile();
-  const row = await fixture.approvals.repository.dispatch(expired.request.id);
   const approved = winner.action === 'approve';
+  await fixture.finishDispatch(expired.request, approved ? 'resumed' : 'canceled');
+  const row = await fixture.approvals.repository.dispatch(expired.request.id);
   assert.equal(row?.state, approved ? 'resumed' : 'canceled');
   assert.equal((await fixture.snapshot(expired.request.runId))?.status, approved ? 'success' : 'canceled');
   assert.equal((await fixture.get(expired.links.decline)).status, 410);
@@ -357,7 +445,7 @@ test('interrupted operator intervention is recovered from persisted work', { tim
     fixture.setTime(entry.expiresAt);
     assert.equal((await fixture.approvals.service.intervene(entry.id, action)).status, 'recorded');
     assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'queued');
-    server = await fixture.start({ interrupt: action === 'approve' ? 'resume' : 'cancel' });
+    server = await fixture.start({ interval: 60_000, interrupt: action === 'approve' ? 'resume' : 'cancel' });
     await until(
       async () => server.output,
       value => value.includes('FIXTURE_NATIVE_ACTION_PERSISTED'),

@@ -63,7 +63,18 @@ const proposalFields = z
       .array(z.strictObject({ label: z.string().min(1).max(100), value: z.string().max(1000) }))
       .max(20)
       .optional(),
-    operation: operationSchema,
+    operation: z.transform((operation: z.input<typeof operationSchema>, ctx) => {
+      const parsed = operationSchema.safeParse(operation);
+      if (!parsed.success) {
+        for (const issue of parsed.error.issues) ctx.addIssue({ ...issue });
+        return z.NEVER;
+      }
+      if (canonicalJson(operation) !== canonicalJson(parsed.data)) {
+        ctx.addIssue({ code: 'custom', message: 'Lossy JSON proposal' });
+        return z.NEVER;
+      }
+      return parsed.data;
+    }),
     policy: policySchema,
   })
   .refine(proposal => Boolean(proposal.policy.requireReviewerIdentity) === (proposal.reviewerId !== undefined), {
@@ -81,12 +92,6 @@ export const proposalSchema = z.preprocess((value: z.input<typeof proposalFields
       canonicalJson({ ...value, policy: policy.data }, proposalJsonLimits);
   } catch {
     ctx.addIssue({ code: 'custom', message: 'Invalid JSON proposal' });
-    return z.NEVER;
-  }
-  const operation = value?.operation;
-  const parsed = operationSchema.safeParse(operation);
-  if (parsed.success && canonicalJson(operation) !== canonicalJson(parsed.data)) {
-    ctx.addIssue({ code: 'custom', path: ['operation'], message: 'Lossy JSON proposal' });
     return z.NEVER;
   }
   return value;

@@ -199,8 +199,6 @@ export class ApprovalRepository {
     const { query } = this.reconciliationDatabase();
     await query(`CREATE INDEX IF NOT EXISTS "approval_unresolved_deadline"
       ON "${REQUESTS}" ("expiresAt", "createdAt", "id", "state") WHERE ${UNRESOLVED_REQUEST_PREDICATE}`);
-    await query(`CREATE INDEX IF NOT EXISTS "approval_notification_due"
-      ON "${NOTIFICATIONS}" ((${NOTIFICATION_DUE_AT})) WHERE ${ACTIONABLE_NOTIFICATION_PREDICATE}`);
   }
 
   private reconciliationDatabase() {
@@ -282,8 +280,9 @@ export class ApprovalRepository {
       const cursor = after
         ? `AND (request."expiresAt", request."createdAt", request."id") > (${parameter}2, ${parameter}3, ${parameter}4)`
         : '';
-      // Split overdue approvals from future approvals so each group can use its own index.
-      // Overdue approvals sort first, so the range scan only needs one page.
+      // Overdue requests expire independently of notification state or existence.
+      // Once the cursor is in the future, it alone supplies the lower deadline bound for that branch.
+      const futureDeadline = after && after.expiresAt > now ? '' : `AND request."expiresAt" > ${parameter}1`;
       const sql = `WITH overdue AS (
         SELECT ${columns} FROM "${REQUESTS}" AS request
         WHERE ${UNRESOLVED_REQUEST_PREDICATE} AND request."expiresAt" <= ${parameter}1 ${cursor}
@@ -291,14 +290,14 @@ export class ApprovalRepository {
       )
         SELECT * FROM overdue
         UNION ALL
-        SELECT ${columns} FROM (
-          SELECT "approvalId", "state" FROM "${NOTIFICATIONS}"
-          WHERE ${ACTIONABLE_NOTIFICATION_PREDICATE} AND (${NOTIFICATION_DUE_AT}) <= ${parameter}1
-        ) AS notification
-        CROSS JOIN "${REQUESTS}" AS request
-        WHERE request."id" = notification."approvalId"
-          AND request.${UNRESOLVED_REQUEST_PREDICATE} AND request."expiresAt" > ${parameter}1
-          AND (notification."state" <> 'blocked' OR request."state" = 'awaiting_suspension') ${cursor}
+        SELECT ${columns} FROM "${REQUESTS}" AS request
+        WHERE ${UNRESOLVED_REQUEST_PREDICATE} ${futureDeadline} ${cursor}
+          AND EXISTS (
+            SELECT 1 FROM "${NOTIFICATIONS}" AS notification
+            WHERE notification."approvalId" = request."id"
+              AND ${ACTIONABLE_NOTIFICATION_PREDICATE} AND (${NOTIFICATION_DUE_AT}) <= ${parameter}1
+              AND (notification."state" <> 'blocked' OR request."state" = 'awaiting_suspension')
+          )
         ORDER BY ${order} LIMIT ${RECONCILIATION_PAGE_SIZE}`;
       const { rows } = await query(sql, args);
       const page = rows.map(({ id, state, expiresAt, createdAt }) => ({
