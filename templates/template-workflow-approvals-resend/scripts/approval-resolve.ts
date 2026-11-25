@@ -30,8 +30,11 @@ if (
   } finally {
     if (runtime) {
       try {
-        await runtime.mastra.shutdown();
-        await runtime.storage.close();
+        try {
+          await runtime.mastra.shutdown();
+        } finally {
+          await runtime.storage.close();
+        }
       } catch {
         console.error('Unable to close the local approval storage cleanly.');
         process.exitCode = 1;

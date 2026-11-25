@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import { httpFixture } from './fixtures/approval-http.ts';
 
@@ -12,7 +13,7 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
   t.after(() => rm(directory, { recursive: true, force: true }));
   const cert = join(directory, 'cert.pem');
   const key = join(directory, 'key.pem');
-  execFileSync(
+  await promisify(execFile)(
     'openssl',
     [
       'req',
@@ -29,7 +30,7 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
       '-out',
       cert,
     ],
-    { stdio: 'pipe' },
+    { timeout: 10_000, killSignal: 'SIGKILL' },
   );
   const fixture = await httpFixture(t, {
     tls: { cert: await readFile(cert), key: await readFile(key) },

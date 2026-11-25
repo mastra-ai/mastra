@@ -9,6 +9,21 @@ import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest, route, STEP } from './fixtures/approval-http.ts';
 import { until } from './fixtures/workflow-runtime.ts';
 
+test('log leak checks find credentials in captured errors and their causes', async t => {
+  const { logger, assertSafeLogs } = await httpFixture(t);
+  for (const detail of [
+    new Error(CANARY),
+    { error: Object.assign(new Error('Request failed'), { stack: CANARY }) },
+    new Error('Request failed', { cause: new Error('Lookup failed', { cause: new Error(CANARY) }) }),
+  ]) {
+    logger.error('Approval request failed', detail);
+    assert.throws(() => assertSafeLogs(), /Application logs leaked a synthetic credential/);
+    logger.entries.pop();
+  }
+  logger.error('Approval request failed', new Error('Connection closed'));
+  assertSafeLogs();
+});
+
 test('simulation rejects draft IDs that cannot be stored before preparing a proposal', async t => {
   const fixture = await httpFixture(t);
   for (const draftId of ['draft\0revision', 'draft\uD800', 'draft\uDC00']) {

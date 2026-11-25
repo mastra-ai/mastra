@@ -357,7 +357,11 @@ export async function httpFixture(
     };
   };
   const assertSafeLogs = (...tokens: string[]) => {
-    const logs = JSON.stringify({ logs: logger.entries, events });
+    const logs = JSON.stringify({ logs: logger.entries, events }, (_key, value: unknown) =>
+      value instanceof Error
+        ? { ...value, name: value.name, message: value.message, stack: value.stack, cause: value.cause }
+        : value,
+    );
     for (const value of [CANARY, ...tokens])
       assert.equal(logs.includes(value), false, 'Application logs leaked a synthetic credential');
   };
