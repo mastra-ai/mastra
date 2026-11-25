@@ -300,8 +300,14 @@ export class NotificationCoordinator {
     return claimed;
   }
 
-  private async restoreUnsentClaim(claim: ApprovalNotification, previous: ApprovalNotification, retryAt?: number) {
+  private async restoreUnsentClaim(
+    claim: ApprovalNotification,
+    previous: ApprovalNotification,
+    retry?: { at: number; expiresAt: number },
+  ) {
     // The provider never received this attempt. Restore its prior attempt data while preserving the claim fence.
+    const windowEnded = retry && this.retryWindowEnded(previous, retry.expiresAt, retry.at);
+    const category = windowEnded ? 'retry-window-ended' : 'rate-limit';
     const changed = await this.options.repository.transaction(ops =>
       ops.updateMany(
         NOTIFICATIONS,
@@ -309,13 +315,17 @@ export class NotificationCoordinator {
         {
           ...previous,
           claimVersion: claim.claimVersion,
-          ...(retryAt === undefined
-            ? {}
-            : { state: 'retry_due', claimExpiresAt: null, nextAttemptAt: retryAt, errorCategory: 'rate-limit' }),
+          ...(retry && {
+            state: windowEnded ? 'attention_required' : 'retry_due',
+            claimExpiresAt: null,
+            nextAttemptAt: windowEnded ? null : retry.at,
+            errorCategory: category,
+          }),
         },
       ),
     );
-    if (changed === 1 && retryAt !== undefined) this.emit(claim.approvalId, 'retry-scheduled', 'rate-limit');
+    if (changed === 1 && retry)
+      this.emit(claim.approvalId, windowEnded ? 'attention-required' : 'retry-scheduled', category);
   }
 
   private async send(
@@ -327,7 +337,8 @@ export class NotificationCoordinator {
     const attemptAt = this.time();
     if (attemptAt < this.dailyQuotaRetryAt) return this.restoreUnsentClaim(claim, previous);
     const retryAt = this.providerRetryAt;
-    if (attemptAt < retryAt) return this.restoreUnsentClaim(claim, previous, retryAt);
+    if (attemptAt < retryAt)
+      return this.restoreUnsentClaim(claim, previous, { at: retryAt, expiresAt: request.expiresAt });
     // The lease already ends at or before the approval and provider cutoffs.
     const attemptTimeout = Math.min(this.timeoutMs, claim.claimExpiresAt! - attemptAt - 1);
     if (attemptTimeout <= 0) return this.restoreUnsentClaim(claim, previous);
@@ -419,9 +430,7 @@ export class NotificationCoordinator {
       } else if (outcome.category === 'rate-limit' && outcome.retryAfterMs !== undefined) {
         next = Math.max(next, outcomeAt + outcome.retryAfterMs);
       }
-      const retry =
-        outcome.status === 'retry' &&
-        next + this.timeoutMs < Math.min(current.expiresAt, claim.firstAttemptAt! + PROVIDER_WINDOW_MS);
+      const retry = outcome.status === 'retry' && !this.retryWindowEnded(claim, current.expiresAt, next);
       const category = outcome.status === 'retry' && !retry ? 'retry-window-ended' : outcome.category;
       const changed = await ops.updateMany(
         NOTIFICATIONS,

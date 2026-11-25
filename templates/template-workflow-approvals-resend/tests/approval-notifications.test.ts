@@ -555,15 +555,43 @@ test('a rate limit received during another claim commit defers that send without
 test('exhausted daily quota restores a concurrent claim without consuming an attempt', t =>
   verifyLimitDuringClaim(t, 'daily-quota'));
 
-async function verifyLimitDuringClaim(t: TestContext, quota: 'rate-limit' | 'daily-quota') {
+test('a rate limit received during an ambiguous retry claim respects the provider window', async t => {
+  for (const [name, cutoffOffset] of [
+    ['retry and timeout fit', 1],
+    ['timeout reaches the cutoff', 0],
+    ['retry starts after the cutoff', -250_000],
+  ] as const) {
+    await t.test(name, t => verifyLimitDuringClaim(t, 'rate-limit', cutoffOffset));
+  }
+});
+
+async function verifyLimitDuringClaim(t: TestContext, quota: 'rate-limit' | 'daily-quota', cutoffOffset?: number) {
   const fixture = await setup(t);
   const { repository, service } = fixture.runtime;
   const midnight = Date.UTC(2027, 0, 16);
-  fixture.setTime(midnight - 30_000);
-  const first = await fixture.pending(fixture.runtime, 90_000);
+  const retryAfterMs = 300_000;
+  const timeoutMs = 10_000;
+  const beforeReset = midnight - retryAfterMs;
+  fixture.setTime(cutoffOffset === undefined ? beforeReset : midnight + timeoutMs + cutoffOffset - PROVIDER_WINDOW_MS);
   const second = await fixture.pending();
-  assert.equal(await service.activate(first.id), true);
   assert.equal(await service.activate(second.id), true);
+  if (cutoffOffset !== undefined) {
+    fixture.provider.replies.push('reset');
+    await fixture.delivery.reconcile();
+  }
+  const previous = await repository.notification(second.id);
+  assert.ok(previous);
+  assert.equal(previous.state, cutoffOffset === undefined ? 'queued' : 'retry_due');
+  if (cutoffOffset !== undefined) {
+    assert.equal(previous.errorCategory, 'transport-ambiguous');
+    assert.equal(previous.attempts, 1);
+    assert.equal(previous.firstAttemptAt, fixture.time());
+    assert.equal(fixture.provider.logicalSends(), 1);
+  }
+  const requestsBefore = fixture.provider.requests.length;
+  fixture.setTime(beforeReset);
+  const first = await fixture.pending(fixture.runtime, retryAfterMs + 60_000);
+  assert.equal(await service.activate(first.id), true);
   fixture.provider.replies.push('hold');
 
   const transaction = repository.transaction.bind(repository);
@@ -591,7 +619,7 @@ async function verifyLimitDuringClaim(t: TestContext, quota: 'rate-limit' | 'dai
     return result;
   });
 
-  const delivery = fixture.coordinator(fixture.runtime, { timeoutMs: 10_000, leaseMs: 15_000 });
+  const delivery = fixture.coordinator(fixture.runtime, { timeoutMs, leaseMs: 15_000 });
   const sending = delivery.reconcile();
   try {
     await until(
@@ -603,7 +631,7 @@ async function verifyLimitDuringClaim(t: TestContext, quota: 'rate-limit' | 'dai
     fixture.provider.held[0](
       quota === 'daily-quota'
         ? { status: 429, name: 'daily_quota_exceeded' }
-        : { status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '30' } },
+        : { status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': String(retryAfterMs / 1_000) } },
     );
     await until(
       () => repository.notification(first.id),
@@ -615,18 +643,34 @@ async function verifyLimitDuringClaim(t: TestContext, quota: 'rate-limit' | 'dai
     await sending;
   }
 
-  assert.equal(fixture.provider.requests.length, 1);
+  assert.equal(fixture.provider.requests.length, requestsBefore + 1);
   const deferred = await repository.notification(second.id);
-  assert.equal(deferred?.state, quota === 'daily-quota' ? 'queued' : 'retry_due');
-  assert.equal(deferred?.nextAttemptAt, quota === 'daily-quota' ? null : midnight);
-  assert.equal(deferred?.claimExpiresAt, null);
-  assert.equal(deferred?.attempts, 0);
-  assert.equal(deferred?.firstAttemptAt, null);
+  const windowEnded = cutoffOffset !== undefined && cutoffOffset <= 0;
+  assert.equal(deferred?.state, windowEnded ? 'attention_required' : quota === 'daily-quota' ? 'queued' : 'retry_due');
+  assert.deepEqual(deferred, {
+    ...previous,
+    claimVersion: previous.claimVersion + 1,
+    ...(quota === 'rate-limit' && {
+      state: windowEnded ? 'attention_required' : 'retry_due',
+      nextAttemptAt: windowEnded ? null : midnight,
+      errorCategory: windowEnded ? 'retry-window-ended' : 'rate-limit',
+    }),
+  });
   fixture.setTime(midnight);
   await delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 3);
-  assert.equal((await repository.notification(second.id))?.state, 'accepted');
-  assert.equal((await repository.notification(second.id))?.attempts, 1);
+  assert.equal(fixture.provider.requests.length, requestsBefore + (windowEnded ? 2 : 3));
+  assert.equal((await repository.notification(first.id))?.state, 'accepted');
+  const recovered = await repository.notification(second.id);
+  if (windowEnded) {
+    assert.deepEqual(recovered, deferred);
+  } else {
+    assert.equal(recovered?.state, 'accepted');
+    assert.equal(recovered?.attempts, previous.attempts + 1);
+    if (previous.providerKey) {
+      assert.equal(recovered?.providerKey, previous.providerKey);
+      assert.equal(recovered?.acceptedId, 'email-fixture-1');
+    }
+  }
 }
 
 test('accepted notifications expire across bounded metadata pages without loading their proposals', async t => {
@@ -865,25 +909,24 @@ test('an abandoned provider response releases the claim for retry after the send
   const request = await fixture.pending();
   fixture.provider.replies.push('hold');
   let expire: (() => void) | undefined;
-  const sending = fixture
-    .coordinator(fixture.runtime, {
-      timeoutMs: 6_000,
-      leaseMs: 10_000,
-      scheduleTimeout: (onTimeout, timeoutMs) => {
-        const fire = () => {
-          cancel();
-          onTimeout();
-        };
-        const timer = setTimeout(fire, timeoutMs);
-        const cancel = () => {
-          clearTimeout(timer);
-          expire = undefined;
-        };
-        expire = fire;
-        return cancel;
-      },
-    })
-    .reconcile();
+  const delivery = fixture.coordinator(fixture.runtime, {
+    timeoutMs: 6_000,
+    leaseMs: 10_000,
+    scheduleTimeout: (onTimeout, timeoutMs) => {
+      const fire = () => {
+        cancel();
+        onTimeout();
+      };
+      const timer = setTimeout(fire, timeoutMs);
+      const cancel = () => {
+        clearTimeout(timer);
+        expire = undefined;
+      };
+      expire = fire;
+      return cancel;
+    },
+  });
+  const sending = delivery.reconcile();
   try {
     await until(
       async () => fixture.provider.held.length,
@@ -898,7 +941,16 @@ test('an abandoned provider response releases the claim for retry after the send
   assert.equal(row.state, 'retry_due');
   assert.equal(row.errorCategory, 'transport-ambiguous');
   assert.equal(row.claimExpiresAt, null);
+  assert.ok(row.nextAttemptAt !== null && row.nextAttemptAt > fixture.time());
   assert.equal(fixture.events.filter(event => event.event === 'send-started').length, 1);
+  fixture.setTime(row.nextAttemptAt);
+  await delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 2);
+  assert.equal(fixture.provider.requests[1].headers['idempotency-key'], row.providerKey);
+  const accepted = await fixture.runtime.repository.notification(request.id);
+  assert.equal(accepted?.state, 'accepted');
+  assert.equal(accepted?.acceptedId, 'email-fixture-1');
+  assert.equal(accepted?.attempts, 2);
 });
 
 test('the approval provider fixture rejects requests without an idempotency key', async t => {

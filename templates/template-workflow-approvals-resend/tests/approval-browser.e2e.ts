@@ -54,13 +54,17 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
   ] as const) {
     const decisionUrl = new URL(entry.links[action]);
     decisionUrl.search = '';
-    const isDecision = (request: Request) => request.method() === 'POST' && request.url() === decisionUrl.href;
     const decisionRequests: Request[] = [];
     const observeDecision = (request: Request) => {
-      if (isDecision(request)) decisionRequests.push(request);
+      if (request.method() !== 'POST') return;
+      const url = new URL(request.url());
+      if (url.origin === decisionUrl.origin && url.pathname === decisionUrl.pathname) decisionRequests.push(request);
     };
     page.on('request', observeDecision);
-    const waitForDecision = () => page.waitForResponse(response => isDecision(response.request()), { timeout: 5_000 });
+    const waitForDecision = () =>
+      page.waitForResponse(response => response.request().method() === 'POST' && response.url() === decisionUrl.href, {
+        timeout: 5_000,
+      });
     const visit = async () => {
       const response = await page.goto(entry.links[action]);
       assert.equal(response?.status(), 200);
@@ -92,6 +96,7 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
       .filter({ hasText: approved ? 'Approval recorded.' : 'Request declined.' })
       .waitFor();
     assert.equal(decisionRequests.length, 1, 'The page should submit exactly one decision');
+    assert.ok(decisionRequests[0].url() === decisionUrl.href, 'The decision POST should use the query-free URL');
     assert.ok(decisionRequests[0] === response.request(), 'The observed decision request should produce the response');
     page.off('request', observeDecision);
     assert.equal((await fixture.approvals.repository.get(entry.request.id))?.state, approved ? 'approved' : 'declined');
