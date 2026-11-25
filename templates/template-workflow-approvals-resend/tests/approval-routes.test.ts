@@ -90,6 +90,32 @@ test('demo page auto posts while GET-only scans preserve durable state', async t
   );
 });
 
+test('restored confirmation proposals with a missing mode cannot issue decision links', async t => {
+  const fixture = await httpFixture(t, {
+    proposalProvider: {
+      async generate() {
+        return { title: 'Review rollout', description: 'Review this proposed rollout.', content: 'Deploy a demo.' };
+      },
+    },
+    useCaseConfiguration: () => ({
+      reviewerEmail: 'reviewer@example.test',
+      policy: { mode: 'confirmation', allowAutomaticSubmission: false, expiresInMs: 60_000 },
+    }),
+  });
+  const { request, links } = await fixture.useCase('deployment');
+  assert.match(await (await fixture.get(links.approve)).text(), /Confirm approval/);
+  const { mode, ...policy } = request.proposal.policy;
+  assert.equal(mode, 'confirmation');
+  await fixture.storage.ops.updateMany(REQUESTS, { id: request.id }, { proposal: { ...request.proposal, policy } });
+  const before = await fixture.durable(request);
+
+  await assert.rejects(fixture.approvals.service.links(request.id), /Approval links unavailable/);
+  const response = await fixture.get(links.approve);
+  assert.equal(response.status, 400);
+  assert.doesNotMatch(await response.text(), /Processing your decision|Confirm approval/);
+  assert.deepEqual(await fixture.durable(request), before);
+});
+
 test('decision routes report terminal and invalid states without mutating them', async t => {
   const fixture = await httpFixture(t);
   const revoked = await fixture.pending('revoked');

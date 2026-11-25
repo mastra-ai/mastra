@@ -18,18 +18,16 @@ import {
   STEP_ID,
   WORKFLOW_ID,
 } from './fixtures/approval-service.ts';
+import { fixtureCleanup } from './fixtures/cleanup.ts';
 
 async function setup(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'approval-service-proof-'));
+  const cleanup = fixtureCleanup(t, 'Approval persistence fixture');
+  cleanup(() => rm(root, { recursive: true, force: true }));
   let now = 1_800_000_000_000;
-  const runtimes: ReturnType<typeof serviceRuntime>[] = [];
-  t.after(async () => {
-    for (const runtime of runtimes.reverse()) await runtime.mastra.shutdown();
-    await rm(root, { recursive: true, force: true });
-  });
   const open = () => {
     const runtime = serviceRuntime(root, () => now);
-    runtimes.push(runtime);
+    cleanup(() => runtime.mastra.shutdown());
     return runtime;
   };
   const runtime = open();

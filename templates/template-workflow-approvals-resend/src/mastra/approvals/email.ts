@@ -1,5 +1,5 @@
 import { createElement as h, type CSSProperties } from 'react';
-import { render } from '@react-email/render';
+import { render, toPlainText } from '@react-email/render';
 import { Body, Button, Container, Head, Heading, Html, Preview, Section, Text } from 'react-email';
 
 /** Explicit safe projection. Operation JSON is never passed to the email component. */
@@ -239,6 +239,6 @@ export function ApprovalRequestEmail(props: ApprovalRequestEmailProps) {
 export async function renderApprovalEmail(props: ApprovalRequestEmailProps): Promise<{ html: string; text: string }> {
   const element = h(ApprovalRequestEmail, props);
   const html = await render(element);
-  const text = await render(element, { plainText: true });
+  const text = toPlainText(html);
   return { html, text };
 }

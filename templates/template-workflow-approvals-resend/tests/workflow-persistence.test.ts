@@ -9,6 +9,8 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { RecoveryWorker } from '../src/mastra/recovery-worker.ts';
 import { serviceRuntime } from './fixtures/approval-service.ts';
+import { observeChild, withinFixtureDeadline } from './fixtures/child-process.ts';
+import { fixtureCleanup } from './fixtures/cleanup.ts';
 import {
   APPROVAL_STEP_ID,
   approve,
@@ -33,18 +35,15 @@ function localEnvironment(): NodeJS.ProcessEnv {
   const { PATH, HOME, TMPDIR, LANG } = process.env;
   return { PATH, HOME, TMPDIR, LANG, DO_NOT_TRACK: '1', MASTRA_TELEMETRY_DISABLED: 'true' };
 }
-const cleanups = new WeakMap<TestContext, Array<() => Promise<unknown>>>();
+const cleanups = new WeakMap<TestContext, ReturnType<typeof fixtureCleanup>>();
 
 function cleanup(t: TestContext, action: () => Promise<unknown>): void {
-  let actions = cleanups.get(t);
-  if (!actions) {
-    actions = [];
-    cleanups.set(t, actions);
-    t.after(async () => {
-      for (const close of actions!.reverse()) await close();
-    });
+  let add = cleanups.get(t);
+  if (!add) {
+    add = fixtureCleanup(t, 'Workflow persistence fixture');
+    cleanups.set(t, add);
   }
-  actions.push(action);
+  add(action);
 }
 
 async function temporaryRoot(t: TestContext): Promise<string> {
@@ -68,16 +67,16 @@ function childFixture(t: TestContext, root: string, mode: string, checkpointName
   child.stderr!.on('data', data => (output += data));
   const messages: Array<Record<string, any>> = [];
   child.on('message', value => messages.push(value as Record<string, any>));
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
-    child.once('exit', (code, signal) => resolve({ code, signal }));
-  });
+  const label = `Workflow fixture (${mode})`;
+  const { closed, checkError } = observeChild(child, label);
   cleanup(t, async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await exited;
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await withinFixtureDeadline(closed, `${label} to close during cleanup`);
   });
   async function message(event: string) {
     return until(
       async () => {
+        checkError();
         const error = messages.find(value => value.event === 'error');
         assert.equal(error, undefined, `${JSON.stringify(error)}\n${output}`);
         const found = messages.find(value => value.event === event);
@@ -89,13 +88,15 @@ function childFixture(t: TestContext, root: string, mode: string, checkpointName
       value => value !== undefined,
     ).then(value => value!);
   }
-  return { child, exited, message };
+  return { child, closed, checkError, message };
 }
 
 async function completeFixture(t: TestContext, root: string, mode: string, checkpointName?: string) {
   const fixture = childFixture(t, root, mode, checkpointName);
   const done = await fixture.message('done');
-  assert.deepEqual(await fixture.exited, { code: 0, signal: null });
+  const status = await withinFixtureDeadline(fixture.closed, `workflow fixture (${mode}) to exit after done`);
+  fixture.checkError();
+  assert.deepEqual(status, { code: 0, signal: null });
   return done;
 }
 
@@ -275,15 +276,17 @@ test('launcher runs one recovery loop before traffic and stops it on exit', { ti
   let output = '';
   child.stdout!.on('data', value => (output += value));
   child.stderr!.on('data', value => (output += value));
-  const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+  const { closed, checkError } = observeChild(child, 'Mastra dev launcher fixture');
   cleanup(t, async () => {
     signalGroup(child, 'SIGKILL');
-    await exited;
+    await withinFixtureDeadline(closed, 'Mastra dev launcher to close during cleanup');
   });
   const base = `http://127.0.0.1:${port}`;
   await until(
     async () => {
+      checkError();
       assert.equal(child.exitCode, null, output);
+      assert.equal(child.signalCode, null, output);
       try {
         return await fetch(`${base}/health`, { signal: AbortSignal.timeout(500) });
       } catch {
@@ -301,10 +304,11 @@ test('launcher runs one recovery loop before traffic and stops it on exit', { ti
   );
   assert.equal(lifecycleCount('started'), 1, output);
   assert.equal(lifecycleCount('stopped'), 0, output);
-  assert.ok(
-    output.indexOf('Approval recovery lifecycle') < output.search(/Mastra dev server started|ready in/),
-    output,
+  const workerStart = output.search(
+    /Approval recovery lifecycle[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*?\bevent['"]?:\s*['"]started['"]/,
   );
+  assert.ok(workerStart >= 0, output);
+  assert.ok(workerStart < output.search(/Mastra dev server started|ready in/), output);
   assert.deepEqual(await (await fetch(`${base}/health`)).json(), { success: true });
   const studio = await fetch(base);
   assert.equal(studio.status, 200, output);
@@ -315,7 +319,8 @@ test('launcher runs one recovery loop before traffic and stops it on exit', { ti
     count => count === 1,
     10_000,
   );
-  await exited;
+  await withinFixtureDeadline(closed, 'Mastra dev launcher to close after SIGTERM');
+  checkError();
   assert.equal(lifecycleCount('started'), 1, output);
   assert.equal(lifecycleCount('stopped'), 1, output);
   await assert.rejects(fetch(`${base}/health`, { signal: AbortSignal.timeout(500) }));
@@ -342,7 +347,7 @@ test('interrupted accepted resume is recovered from durable Mastra progress', { 
   assert.equal(await reader.checkpoints.read(checkpoint), 'consumed');
   assert.equal((await eventsAt(root)).filter(value => value.event === 'protected-effect').length, 0);
   interrupted.child.kill('SIGKILL');
-  assert.deepEqual(await interrupted.exited, { code: null, signal: 'SIGKILL' });
+  assert.deepEqual(await interrupted.closed, { code: null, signal: 'SIGKILL' });
   await reader.mastra.shutdown();
 
   const recovered = childFixture(t, root, 'recover');
@@ -372,7 +377,7 @@ test('interrupted accepted resume is recovered from durable Mastra progress', { 
   const laterProcess = childFixture(t, root, 'interrupt', 'later-checkpoint');
   await laterProcess.message('barrier');
   laterProcess.child.kill('SIGKILL');
-  assert.deepEqual(await laterProcess.exited, { code: null, signal: 'SIGKILL' });
+  assert.deepEqual(await laterProcess.closed, { code: null, signal: 'SIGKILL' });
   const observer = fixtureRuntime(root);
   cleanup(t, () => observer.mastra.shutdown());
   await until(
@@ -384,7 +389,11 @@ test('interrupted accepted resume is recovered from durable Mastra progress', { 
 
   recovered.child.send('release');
   const done = await recovered.message('done');
-  assert.deepEqual(await recovered.exited, { code: 0, signal: null });
+  assert.deepEqual(await withinFixtureDeadline(recovered.closed, 'workflow fixture (recover) to exit after done'), {
+    code: 0,
+    signal: null,
+  });
+  recovered.checkError();
   assert.equal(done.snapshot.runId, checkpoint.runId);
   assert.equal(done.snapshot.status, 'success');
   assert.equal(done.snapshot.result.completed, true);

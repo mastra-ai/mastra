@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { chromium, type Request } from 'playwright-core';
+import { chromium, type Request as BrowserRequest } from 'playwright-core';
 import { httpFixture } from './fixtures/approval-http.ts';
 
 test('Chromium records email decisions in confirmation and one-click modes', { timeout: 30_000 }, async t => {
@@ -47,6 +47,24 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  await page.addInitScript(() => {
+    document.addEventListener(
+      'click',
+      event => {
+        if (event.isTrusted && event.target instanceof Element && event.target.closest('#confirm-decision'))
+          performance.mark('approval-interaction', { detail: 'click' });
+      },
+      { capture: true },
+    );
+    const fetch = window.fetch.bind(window);
+    window.fetch = (resource, init) => {
+      const url = new URL(resource instanceof Request ? resource.url : String(resource), location.href);
+      const method = init?.method ?? (resource instanceof Request ? resource.method : 'GET');
+      if (method.toUpperCase() === 'POST' && url.origin === location.origin && url.pathname === location.pathname)
+        performance.mark('approval-interaction', { detail: 'post' });
+      return fetch(resource, init);
+    };
+  });
 
   for (const { action, entry } of [
     { action: 'approve', entry: await fixture.useCase('deployment') },
@@ -54,8 +72,8 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
   ] as const) {
     const decisionUrl = new URL(entry.links[action]);
     decisionUrl.search = '';
-    const decisionRequests: Request[] = [];
-    const observeDecision = (request: Request) => {
+    const decisionRequests: BrowserRequest[] = [];
+    const observeDecision = (request: BrowserRequest) => {
       if (request.method() !== 'POST') return;
       const url = new URL(request.url());
       if (url.origin === decisionUrl.origin && url.pathname === decisionUrl.pathname) decisionRequests.push(request);
@@ -98,6 +116,12 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
     assert.equal(decisionRequests.length, 1, 'The page should submit exactly one decision');
     assert.ok(decisionRequests[0].url() === decisionUrl.href, 'The decision POST should use the query-free URL');
     assert.ok(decisionRequests[0] === response.request(), 'The observed decision request should produce the response');
+    assert.deepEqual(
+      await page.evaluate(() =>
+        performance.getEntriesByName('approval-interaction', 'mark').map(entry => (entry as PerformanceMark).detail),
+      ),
+      approved ? ['click', 'post'] : ['post'],
+    );
     page.off('request', observeDecision);
     assert.equal((await fixture.approvals.repository.get(entry.request.id))?.state, approved ? 'approved' : 'declined');
     assert.equal((await fixture.approvals.repository.dispatch(entry.request.id))?.state, 'queued');

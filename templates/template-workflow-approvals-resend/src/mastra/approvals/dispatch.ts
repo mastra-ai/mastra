@@ -30,7 +30,17 @@ export class ResumeCoordinator {
 
   /** Called by the same serialized worker that owns notifications and native recovery. */
   async reconcile(): Promise<void> {
-    for (const row of await this.options.repository.dispatches()) await this.dispatch(row);
+    for (const row of await this.options.repository.dispatches()) {
+      try {
+        await this.dispatch(row);
+      } catch {
+        emitApprovalEvent(this.options.log, {
+          approvalId: row.approvalId,
+          event: 'dispatch-reconciliation-failed',
+          category: 'storage-or-checkpoint',
+        });
+      }
+    }
   }
 
   private async dispatch(previous: ResumeDispatch): Promise<void> {

@@ -184,7 +184,9 @@ export class ApprovalService {
   private persistedIntegrity(request: ApprovalRequest): boolean {
     try {
       const proposal = parseProposal(request.proposal);
+      // The stored proposal is also used for signing and policy decisions.
       return (
+        canonicalJson(request.proposal) === canonicalJson(proposal) &&
         digest(proposal) === request.proposalDigest &&
         digest(proposal.operation) === request.operationDigest &&
         request.tokenVersion === 1 &&

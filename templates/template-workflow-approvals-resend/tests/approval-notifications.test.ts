@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import type { FactoryStorageOps } from '@mastra/core/storage';
 import { parseHTML } from 'linkedom';
 import { renderApprovalEmail } from '../src/mastra/approvals/email.ts';
@@ -16,6 +16,7 @@ import { NOTIFICATIONS, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { ResendApprovalAdapter } from '../src/mastra/approvals/resend.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { linkInput, proposal, serviceRuntime } from './fixtures/approval-service.ts';
+import { fixtureCleanup } from './fixtures/cleanup.ts';
 import { notificationProvider } from './fixtures/notification-provider.ts';
 import { until } from './fixtures/workflow-runtime.ts';
 
@@ -26,15 +27,12 @@ type Runtime = ReturnType<typeof serviceRuntime>;
 
 async function setup(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'approval-notification-proof-'));
+  const cleanup = fixtureCleanup(t, 'Approval notification fixture');
+  cleanup(() => rm(root, { recursive: true, force: true }));
   const provider = await notificationProvider();
+  cleanup(provider.close);
   const events: NotificationEvent[] = [];
   let now = 1_800_000_000_000;
-  const runtimes: Runtime[] = [];
-  t.after(async () => {
-    await provider.close();
-    for (const runtime of runtimes.reverse()) await runtime.mastra.shutdown();
-    await rm(root, { recursive: true, force: true });
-  });
   const coordinator = (
     runtime: Runtime,
     changes: Partial<ConstructorParameters<typeof NotificationCoordinator>[0]> = {},
@@ -58,8 +56,8 @@ async function setup(t: TestContext) {
       () => now,
       () => delivery.reconcile(),
     );
+    cleanup(() => runtime.mastra.shutdown());
     delivery = coordinator(runtime);
-    runtimes.push(runtime);
     return { runtime, delivery };
   };
   const current = open();
@@ -746,33 +744,61 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
   const { repository } = fixture.runtime;
   const unresolved = repository.unresolved.bind(repository);
   let scheduled = 0;
-  t.mock.method(repository, 'unresolved', async function* (now: number) {
-    for await (const request of unresolved(now)) {
+  t.mock.method(repository, 'unresolved', (now: number) => {
+    const requests = unresolved(now);
+    const next = requests.next.bind(requests);
+    requests.next = (...args) => {
       scheduled++;
-      yield request;
-    }
+      return next(...args);
+    };
+    return requests;
   });
+  let pacingTime = 0;
+  let pacingWait: { at: number; resume: () => void } | undefined;
+  let autoAdvance = false;
+  const advancePacing = async (ms: number) => {
+    pacingTime += ms;
+    if (pacingWait && pacingWait.at <= pacingTime) {
+      const { resume } = pacingWait;
+      pacingWait = undefined;
+      resume();
+    }
+    await nextTurn();
+  };
   const sendStarts: number[] = [];
   const delivery = fixture.coordinator(fixture.runtime, {
-    timeoutMs: 5_000,
-    leaseMs: 10_000,
+    timeoutMs: 10_000,
+    leaseMs: 15_000,
+    pacing: {
+      now: () => pacingTime,
+      wait: ms =>
+        autoAdvance
+          ? advancePacing(ms)
+          : new Promise<void>(resume => {
+              assert.equal(pacingWait, undefined);
+              pacingWait = { at: pacingTime + ms, resume };
+            }),
+    },
     log: event => {
-      if (event.event === 'send-started') sendStarts.push(performance.now());
+      if (event.event === 'send-started') sendStarts.push(pacingTime);
     },
   });
   const sending = delivery.reconcile();
   try {
-    await until(
-      async () => fixture.provider.held.length,
-      length => length >= 4,
-      3_000,
-    );
-    // Cross the next pacing deadline with all four responses still held. Check admission as
-    // well as socket traffic so a slow render, database write, or socket cannot mask a fifth slot.
-    await until(
-      async () => performance.now(),
-      at => at >= sendStarts[3] + 100,
-    );
+    for (let number = 1; number <= 4; number++) {
+      if (number > 1) {
+        await until(async () => pacingWait, Boolean, 2_000);
+        await advancePacing(100);
+      }
+      await until(
+        async () => fixture.provider.held.length,
+        length => length >= number,
+        2_000,
+      );
+    }
+    // Run pacing callbacks due at the fifth slot before releasing any response.
+    // Count iterator reads at admission, before rendering, storage or socket I/O can stall a send.
+    await advancePacing(100);
     assert.equal(scheduled, 4, 'A fifth delivery was scheduled while four slots were occupied');
     assert.equal(fixture.provider.requests.length, 4);
     assert.ok(
@@ -789,13 +815,15 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
     );
     assert.equal(fixture.provider.requests.length, 5, 'Releasing one slot should allow exactly one more send');
   } finally {
+    autoAdvance = true;
+    await advancePacing(100);
     fixture.provider.releaseHeldResponses();
     await sending;
   }
   assert.equal(fixture.provider.requests.length, 6);
   assert.equal(sendStarts.length, fixture.provider.requests.length);
   assert.equal((await fixture.runtime.repository.notification(urgent.id))?.state, 'accepted');
-  assert.ok(sendStarts.every((at, index) => index === 0 || at - sendStarts[index - 1] >= 99));
+  assert.ok(sendStarts.every((at, index) => index === 0 || at - sendStarts[index - 1] >= 100));
 });
 
 test('a temporary approval read failure leaves the notification eligible for delivery', async t => {

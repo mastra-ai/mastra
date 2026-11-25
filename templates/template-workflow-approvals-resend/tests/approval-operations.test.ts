@@ -76,6 +76,42 @@ test('restart recovers suspended decided and post effect states without duplicat
   await server.stop();
 });
 
+test('a failed dispatch claim leaves the decision queued and allows later decisions to resume', async t => {
+  const fixture = await httpFixture(t);
+  const entries = [await fixture.pending('claim-a'), await fixture.pending('claim-b')];
+  for (const entry of entries) await fixture.browser(entry.links.approve);
+  const { repository, dispatch } = fixture.approvals;
+  const rows = await repository.dispatches();
+  assert.equal(rows.length, 2);
+  const [blocked, ready] = rows;
+  const database = fixture.storage.authDatabase();
+  if (database.dialect !== 'libsql') throw new Error('Expected LibSQL');
+  const client = database.client as { execute(sql: string): Promise<unknown> };
+  await client.execute(
+    `CREATE TRIGGER fail_dispatch_claim BEFORE UPDATE ON "${DISPATCHES}"
+     WHEN OLD."approvalId" = '${blocked.approvalId}' AND NEW."state" = 'dispatching'
+     BEGIN SELECT RAISE(ABORT, 'Synthetic dispatch claim failure'); END`,
+  );
+  try {
+    await dispatch.reconcile();
+  } finally {
+    await client.execute('DROP TRIGGER fail_dispatch_claim');
+  }
+  assert.deepEqual(await repository.dispatch(blocked.approvalId), blocked);
+  assert.equal(await repository.outcome(blocked.approvalId), null);
+  assert.equal((await repository.dispatch(ready.approvalId))?.state, 'resumed');
+  assert.equal((await repository.outcome(ready.approvalId))?.protectedEffect, true);
+  assert.deepEqual(
+    (fixture.events as Array<{ event: string }>).filter(event => event.event === 'dispatch-reconciliation-failed'),
+    [{ approvalId: blocked.approvalId, event: 'dispatch-reconciliation-failed', category: 'storage-or-checkpoint' }],
+  );
+
+  await dispatch.reconcile();
+  assert.equal((await repository.dispatch(blocked.approvalId))?.state, 'resumed');
+  assert.equal((await repository.outcome(blocked.approvalId))?.protectedEffect, true);
+  assert.equal((await repository.dispatch(ready.approvalId))?.attempts, 1);
+});
+
 test('dispatch retries a failed decision lookup and flags incompatible stored decisions', async t => {
   const fixture = await httpFixture(t);
   const resume = await fixture.pending('lookup-resume');

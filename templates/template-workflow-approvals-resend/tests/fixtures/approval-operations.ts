@@ -9,6 +9,8 @@ import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { createApprovalRuntime } from '../../src/mastra/bootstrap.ts';
+import { observeChild, withinFixtureDeadline } from './child-process.ts';
+import { fixtureCleanup } from './cleanup.ts';
 import { until } from './workflow-runtime.ts';
 import { notificationProvider } from './notification-provider.ts';
 import { proposalProvider } from './proposal-provider.ts';
@@ -47,24 +49,14 @@ function signal(child: ChildProcess, value: NodeJS.Signals) {
   }
 }
 
-/** Copies the shipped app. Only paid-service boundaries and clock are replaced in its entry point. */
+/** Runs the shipped app with local service boundaries, a fixture clock and process exit tracking. */
 export async function standalone(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'approval-operations-'));
-  const cleanups: Array<() => Promise<void>> = [() => rm(root, { recursive: true, force: true })];
-  t.after(async () => {
-    const errors: unknown[] = [];
-    for (const cleanup of cleanups.reverse()) {
-      try {
-        await cleanup();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length) throw new AggregateError(errors, 'Standalone approval fixture cleanup failed');
-  });
+  const cleanup = fixtureCleanup(t, 'Standalone approval fixture');
+  cleanup(() => rm(root, { recursive: true, force: true }));
   const app = join(root, 'app');
   const provider = await notificationProvider();
-  cleanups.push(provider.close);
+  cleanup(provider.close);
   const proposals = await proposalProvider(t);
   await cp(join(TEMPLATE, 'src'), join(app, 'src'), { recursive: true });
   for (const file of ['package.json', 'tsconfig.json']) await cp(join(TEMPLATE, file), join(app, file));
@@ -73,11 +65,16 @@ export async function standalone(t: TestContext) {
   await writeFile(
     join(app, 'src/mastra/index.ts'),
     `
+import { once } from 'node:events';
+import { createConnection } from 'node:net';
 import { Mastra } from '@mastra/core/mastra';
 import { Resend } from 'resend';
 import { composeApprovalRuntime } from './bootstrap.ts';
 import { ResendApprovalAdapter } from './approvals/resend.ts';
 import { approvalRuntimeOptions, startDevRecoveryWorker } from './runtime.ts';
+const lifetime = createConnection({ host: '127.0.0.1', port: Number(process.env.FIXTURE_LIFETIME_PORT) });
+await once(lifetime, 'connect');
+lifetime.unref();
 const runtime = composeApprovalRuntime(() => mastra, {
   ...approvalRuntimeOptions(),
   now: () => Number(process.env.FIXTURE_NOW),
@@ -106,7 +103,7 @@ await startDevRecoveryWorker(mastra);
   );
   const url = `file:${join(root, 'mastra.db')}`;
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url });
-  cleanups.push(() => storage.close());
+  cleanup(() => storage.close());
   const reader = createApprovalRuntime({
     storage,
     logger: false,
@@ -118,7 +115,7 @@ await startDevRecoveryWorker(mastra);
     email: provider.adapter(),
     now: () => clock,
   });
-  cleanups.push(() => reader.mastra.shutdown());
+  cleanup(() => reader.mastra.shutdown());
   let clock = Date.now();
   const env = {
     DATABASE_PROVIDER: 'local',
@@ -140,12 +137,31 @@ await startDevRecoveryWorker(mastra);
     const address = socket.address();
     assert.ok(address && typeof address !== 'string');
     await new Promise<void>(resolve => socket.close(() => resolve()));
+
+    // The app owns this connection until exit, including when SIGKILL skips shutdown hooks.
+    let applicationConnected = false;
+    const lifetime = createServer(connection => {
+      applicationConnected = true;
+      connection.on('error', () => {}); // A reset also ends the peer's connection.
+    });
+    lifetime.listen(0, '127.0.0.1');
+    await once(lifetime, 'listening');
+    const lifetimeAddress = lifetime.address();
+    assert.ok(lifetimeAddress && typeof lifetimeAddress !== 'string');
+    let listenerClosed: Promise<void> | undefined;
+    const closeListener = () =>
+      (listenerClosed ??= new Promise<void>((resolve, reject) =>
+        lifetime.close(error => (error ? reject(error) : resolve())),
+      ));
+    cleanup(() => withinFixtureDeadline(closeListener(), 'application lifetime listener to close'));
+
     const child = spawn('npm', ['run', 'dev'], {
       cwd: app,
       env: {
         ...environment(),
         ...env,
         PORT: String(address.port),
+        FIXTURE_LIFETIME_PORT: String(lifetimeAddress.port),
         FIXTURE_NOW: String(clock),
         FIXTURE_INTERVAL: String(settings.interval ?? 1000),
         FIXTURE_INTERRUPT: settings.interrupt ?? '',
@@ -156,15 +172,22 @@ await startDevRecoveryWorker(mastra);
     let output = '';
     child.stdout.on('data', value => (output += value));
     child.stderr.on('data', value => (output += value));
-    const exited = new Promise(resolve => child.once('exit', (code, sig) => resolve({ code, signal: sig })));
-    cleanups.push(async () => {
-      signal(child, 'SIGKILL');
-      await exited;
-    });
+    const { closed, checkError } = observeChild(child, 'Standalone Mastra launcher');
+    let stopped = false;
+    const stop = async (sig: NodeJS.Signals = 'SIGTERM') => {
+      if (stopped) return;
+      signal(child, sig);
+      await withinFixtureDeadline(Promise.all([closed, closeListener()]), 'standalone Mastra application to exit');
+      stopped = true;
+    };
+    cleanup(() => stop('SIGKILL'));
     const base = `http://127.0.0.1:${address.port}`;
     await until(
       async () => {
+        checkError();
         assert.equal(child.exitCode, null, output);
+        assert.equal(child.signalCode, null, output);
+        if (!applicationConnected) return 0;
         try {
           return (await fetch(base + '/health', { signal: AbortSignal.timeout(500) })).status;
         } catch {
@@ -179,10 +202,7 @@ await startDevRecoveryWorker(mastra);
       get output() {
         return output;
       },
-      stop: async (sig: NodeJS.Signals = 'SIGTERM') => {
-        signal(child, sig);
-        await exited;
-      },
+      stop,
     };
   };
   await reader.getApprovals().repository.initialize();

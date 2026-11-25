@@ -28,6 +28,11 @@ function scheduleTimeout(expire: () => void, timeoutMs: number): () => void {
   return () => clearTimeout(timer);
 }
 
+const sendPacing = {
+  now: () => performance.now(),
+  wait: (ms: number) => delay(ms),
+};
+
 function nextUtcMidnight(at: number): number {
   return (Math.floor(at / UTC_DAY_MS) + 1) * UTC_DAY_MS;
 }
@@ -44,6 +49,7 @@ export class NotificationCoordinator {
     timeoutMs?: number;
     leaseMs?: number;
     scheduleTimeout?: typeof scheduleTimeout;
+    pacing?: typeof sendPacing;
     render?: typeof renderApprovalEmail;
     log?: (event: NotificationEvent) => void;
   };
@@ -214,7 +220,12 @@ export class NotificationCoordinator {
     let sending: Promise<void> | undefined;
     try {
       await ready;
-      while (this.nextSendAt > performance.now()) await delay(Math.ceil(this.nextSendAt - performance.now()));
+      const pacing = this.options.pacing ?? sendPacing;
+      let remaining = this.nextSendAt - pacing.now();
+      while (remaining > 0) {
+        await pacing.wait(Math.ceil(remaining));
+        remaining = this.nextSendAt - pacing.now();
+      }
       if (await this.pauseForProvider(request, previous)) return;
       const claimed = await this.claim(request, previous, fingerprint);
       if (claimed) sending = this.send(request, claimed.claim, claimed.previous, payload);
@@ -343,7 +354,7 @@ export class NotificationCoordinator {
     const attemptTimeout = Math.min(this.timeoutMs, claim.claimExpiresAt! - attemptAt - 1);
     if (attemptTimeout <= 0) return this.restoreUnsentClaim(claim, previous);
     const abort = new AbortController();
-    this.nextSendAt = performance.now() + SEND_INTERVAL_MS;
+    this.nextSendAt = (this.options.pacing ?? sendPacing).now() + SEND_INTERVAL_MS;
     let cancelTimeout: (() => void) | undefined;
     let outcome: EmailSendResult;
     try {
