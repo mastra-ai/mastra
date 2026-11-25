@@ -268,10 +268,13 @@ test('submission rollback and recorded resume failure have different results', a
     `CREATE TRIGGER fail_f4_enqueue BEFORE INSERT ON ${DISPATCHES} BEGIN SELECT RAISE(ABORT, 'synthetic enqueue failure'); END`,
   );
   const failedBrowser = await fixture.browser(pending.links.approve);
-  assert.match(failedBrowser.document.getElementById('status')!.textContent!, /decision could not be recorded/);
+  assert.match(
+    failedBrowser.document.getElementById('status')!.textContent!,
+    /could not confirm whether your decision was recorded/,
+  );
   const failed = await fixture.submit(pending.links.approve, payload);
   assert.equal(failed.status, 503);
-  assert.match(await failed.text(), /decision could not be recorded/);
+  assert.match(await failed.text(), /could not confirm whether your decision was recorded/);
   assert.deepEqual(await fixture.durable(pending.request), before);
   await client.execute('DROP TRIGGER fail_f4_enqueue');
   assert.equal((await fixture.submit(pending.links.approve, payload)).status, 202);

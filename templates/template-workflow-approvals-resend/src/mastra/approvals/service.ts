@@ -217,6 +217,10 @@ export class ApprovalService {
   async activate(id: string): Promise<boolean> {
     const request = await this.repository.get(id);
     if (!request || !this.intact(request)) return false;
+    if (this.time() >= request.expiresAt) {
+      await this.expire(id, request.expiresAt);
+      return false;
+    }
     // Mastra storage is independent: never put a native snapshot read inside our write transaction.
     const suspended = (await this.checkpoints.read({ ...request, approvalId: request.id })) === 'suspended';
     return this.repository.transaction(async ops => {

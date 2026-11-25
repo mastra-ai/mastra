@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { CollectionWhere, FactoryStorageOps } from '@mastra/core/storage';
 import { DISPATCHES, NOTIFICATIONS, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { digest } from '../src/mastra/approvals/policy.ts';
 import { ApprovalService } from '../src/mastra/approvals/service.ts';
@@ -168,6 +169,36 @@ test('staging is idempotent and activation requires persisted suspension', async
   assert.equal(await runtime.service.activate(unsent.id), false);
   assert.equal((await runtime.repository.get(unsent.id))!.state, 'expired');
   assert.equal((await runtime.repository.notification(unsent.id))!.state, 'closed');
+});
+
+test('activation closes overdue approvals even when native checkpoint storage is unavailable', async t => {
+  const { runtime, pending, setTime } = await setup(t);
+  const staged = await runtime.stage();
+  const { request: activated } = await pending();
+  const expiring = await runtime.stage();
+  assert.equal((await runtime.suspend(expiring)).status, 'suspended');
+  const store = (await runtime.mastra.getStorage()!.getStore('workflows'))!;
+  const load = store.loadWorkflowSnapshot.bind(store);
+  const read = t.mock.method(store, 'loadWorkflowSnapshot', async (options: Parameters<typeof load>[0]) => {
+    if (options.runId !== expiring.runId) throw new Error('Native checkpoint storage is unavailable');
+    const snapshot = await load(options);
+    setTime(expiring.expiresAt);
+    return snapshot;
+  });
+
+  setTime(staged.expiresAt);
+  for (const request of [staged, activated]) {
+    assert.equal(await runtime.service.activate(request.id), false);
+    assert.equal((await runtime.repository.get(request.id))?.state, 'expired');
+    assert.equal((await runtime.repository.notification(request.id))?.state, 'closed');
+  }
+  assert.equal(read.mock.callCount(), 0);
+
+  setTime(expiring.expiresAt - 1);
+  assert.equal(await runtime.service.activate(expiring.id), false);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal((await runtime.repository.get(expiring.id))?.state, 'expired');
+  assert.equal((await runtime.repository.notification(expiring.id))?.state, 'closed');
 });
 
 test('staging rejects correlation IDs that cannot round-trip through PostgreSQL', async t => {
@@ -423,19 +454,37 @@ test('a worker with an earlier clock records a resumable decision', async t => {
 
 test('an operator can retry at the deadline after the clock moves backward before recording', async t => {
   const { runtime, pending, setTime } = await setup(t);
+  const { repository } = runtime;
+  const transaction = repository.transaction.bind(repository);
   for (const action of ['approve', 'cancel'] as const) {
     const { request } = await pending();
     const binding = { workflowId: request.workflowId, runId: request.runId, stepId: request.stepId };
     const before = await runtime.repository.get(request.id);
-    let readings = 0;
-    const operator = new ApprovalService({
-      repository: runtime.repository,
-      checkpoints: runtime.checkpoints,
-      tokens: runtime.tokens,
-      // The initial lookup and transaction both see the deadline. It moves back at the write boundary.
-      now: () => request.expiresAt - (++readings === 3 ? 1 : 0),
-    });
-    assert.deepEqual(await operator.intervene(request.id, action), { status: 'rejected', category: 'ineligible' });
+    setTime(request.expiresAt);
+    let reachedWritePhase = false;
+    const writeHook = t.mock.method(repository, 'transaction', <T>(work: (ops: FactoryStorageOps) => Promise<T>) =>
+      transaction(ops => {
+        const findOne = ops.findOne.bind(ops);
+        t.mock.method(
+          ops,
+          'findOne',
+          async <Row extends Record<string, unknown>>(collection: string, where: CollectionWhere) => {
+            const row = await findOne<Row>(collection, where);
+            // Move the clock after the transaction validates eligibility and checks for an existing dispatch.
+            if (collection === DISPATCHES) {
+              reachedWritePhase = true;
+              setTime(request.expiresAt - 1);
+            }
+            return row;
+          },
+        );
+        return work(ops);
+      }),
+    );
+    const result = await runtime.service.intervene(request.id, action);
+    writeHook.mock.restore();
+    assert.equal(reachedWritePhase, true, 'The transaction reached the write phase');
+    assert.deepEqual(result, { status: 'rejected', category: 'ineligible' });
     assert.deepEqual(await runtime.repository.get(request.id), before);
     assert.equal(await runtime.repository.dispatch(request.id), null);
     assert.equal((await runtime.repository.notification(request.id))?.state, 'queued');

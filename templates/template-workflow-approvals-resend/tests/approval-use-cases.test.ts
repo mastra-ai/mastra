@@ -78,7 +78,11 @@ test('a stalled confirmation response directs the reviewer back to the original 
   const browser = await fixture.browser(links.approve);
   await browser.click();
   assert.deepEqual(browser.responseStatuses, [202], 'The response headers arrived before the body stalled');
-  assert.match(browser.document.getElementById('status')!.textContent!, /Reopen the link to check its status/);
+  assert.equal(
+    browser.document.getElementById('status')!.textContent,
+    'We could not confirm whether your decision was recorded. Open the original link in your email to check its status.',
+  );
+  assert.equal(browser.current.search, '');
   assert.equal(browser.document.querySelector('main')!.dataset.state, 'notice');
   assert.equal(browser.document.getElementById('confirm-decision')!.hidden, true);
   await browser.click();

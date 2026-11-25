@@ -10,6 +10,7 @@ export const DISPATCHES = 'approval_dispatches';
 /** One logical simulated result per immutable approval. */
 export const OUTCOMES = 'approval_outcomes';
 const RECONCILIATION_PAGE_SIZE = 32;
+const UNRESOLVED_REQUEST_PREDICATE = `"state" IN ('awaiting_suspension', 'pending')`;
 /** Terminal reviewer decision. Distinct from native workflow completion. */
 export type Resolution = 'approved' | 'declined';
 /** Approval lifecycle. Expiry and revocation cannot authorize public decisions. */
@@ -131,7 +132,6 @@ const schemas: CollectionSchema[] = [
       origin: { type: 'text' },
     },
     uniqueIndexes: [{ name: 'approval_correlation', columns: ['workflowId', 'runId', 'stepId'] }],
-    indexes: [{ name: 'approval_reconciliation_deadline', columns: ['expiresAt', 'createdAt', 'id', 'state'] }],
   },
   {
     name: NOTIFICATIONS,
@@ -182,10 +182,35 @@ export class ApprovalRepository {
 
   /** Creates or updates the approval collections on the selected database. */
   initialize(): Promise<void> {
-    return (this.ready ??= this.storage.ensureCollections(schemas).catch(error => {
+    return (this.ready ??= this.ensureSchema().catch(error => {
       this.ready = undefined;
       throw error;
     }));
+  }
+
+  private async ensureSchema(): Promise<void> {
+    await this.storage.ensureCollections(schemas);
+    // FactoryStorage's declarative indexes lack predicates. A new name also upgrades existing databases.
+    const { query } = this.reconciliationDatabase();
+    await query(`CREATE INDEX IF NOT EXISTS "approval_unresolved_deadline"
+      ON "${REQUESTS}" ("expiresAt", "createdAt", "id", "state") WHERE ${UNRESOLVED_REQUEST_PREDICATE}`);
+  }
+
+  private reconciliationDatabase() {
+    const database = this.storage.authDatabase?.();
+    if (database?.dialect === 'postgres') {
+      const pool = database.pool as {
+        query(sql: string, args: (number | string)[]): Promise<{ rows: MetadataRow[] }>;
+      };
+      return { parameter: '$', query: (sql: string, args: (number | string)[] = []) => pool.query(sql, args) };
+    }
+    if (database?.dialect === 'libsql') {
+      const client = database.client as {
+        execute(input: { sql: string; args: (number | string)[] }): Promise<{ rows: MetadataRow[] }>;
+      };
+      return { parameter: '?', query: (sql: string, args: (number | string)[] = []) => client.execute({ sql, args }) };
+    }
+    throw new Error('Approval reconciliation requires LibSQL or PostgreSQL storage');
   }
 
   /**
@@ -241,10 +266,7 @@ export class ApprovalRepository {
   async *unresolved(now: number): AsyncGenerator<ApprovalRequestMetadata> {
     await this.initialize();
     // FactoryStorage list operations read every column. Use the shared database connection for this projection.
-    const database = this.storage.authDatabase?.();
-    if (database?.dialect !== 'postgres' && database?.dialect !== 'libsql')
-      throw new Error('Approval reconciliation requires LibSQL or PostgreSQL storage');
-    const parameter = database.dialect === 'postgres' ? '$' : '?';
+    const { parameter, query } = this.reconciliationDatabase();
     let after: ApprovalRequestMetadata | undefined;
     while (true) {
       const args = after ? [now, after.expiresAt, after.createdAt, after.id] : [now];
@@ -252,7 +274,7 @@ export class ApprovalRepository {
         ? `AND ("expiresAt", "createdAt", "id") > (${parameter}2, ${parameter}3, ${parameter}4)`
         : '';
       const sql = `SELECT "id", "state", "expiresAt", "createdAt" FROM "${REQUESTS}" AS request
-        WHERE "state" IN ('awaiting_suspension', 'pending')
+        WHERE ${UNRESOLVED_REQUEST_PREDICATE}
           AND ("expiresAt" <= ${parameter}1 OR EXISTS (
             SELECT 1 FROM "${NOTIFICATIONS}" AS notification
             WHERE notification."approvalId" = request."id" AND (
@@ -263,18 +285,7 @@ export class ApprovalRepository {
             )
           )) ${cursor}
         ORDER BY "expiresAt", "createdAt", "id" LIMIT ${RECONCILIATION_PAGE_SIZE}`;
-      const { rows } =
-        database.dialect === 'postgres'
-          ? await (
-              database.pool as {
-                query(sql: string, args: (number | string)[]): Promise<{ rows: MetadataRow[] }>;
-              }
-            ).query(sql, args)
-          : await (
-              database.client as {
-                execute(input: { sql: string; args: (number | string)[] }): Promise<{ rows: MetadataRow[] }>;
-              }
-            ).execute({ sql, args });
+      const { rows } = await query(sql, args);
       const page = rows.map(({ id, state, expiresAt, createdAt }) => ({
         id,
         state,

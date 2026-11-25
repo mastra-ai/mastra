@@ -1,7 +1,7 @@
 import { registerApiRoute } from '@mastra/core/server';
 import { z } from 'zod';
 import type { ApprovalForms } from './forms.ts';
-import { approvalPage, submissionFailed } from './page.ts';
+import { approvalPage, submissionUnconfirmed } from './page.ts';
 import type { ApprovalRepository } from './repository.ts';
 import type { ApprovalService, LinkInput, LinkResult } from './service.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from './submission.ts';
@@ -132,7 +132,7 @@ export function createApprovalRoutes(services: () => RouteServices) {
         try {
           current = services();
         } catch {
-          return json({ status: 503, message: submissionFailed });
+          return json({ status: 503, message: submissionUnconfirmed });
         }
         const request = c.req.raw;
         if (
@@ -154,7 +154,7 @@ export function createApprovalRoutes(services: () => RouteServices) {
           if (result.status === 'forbidden') return json({ status: 403, message: REOPEN });
           return json(await resultFor(result, current, link.requestId));
         } catch {
-          return json({ status: 503, message: submissionFailed });
+          return json({ status: 503, message: submissionUnconfirmed });
         }
       },
     }),

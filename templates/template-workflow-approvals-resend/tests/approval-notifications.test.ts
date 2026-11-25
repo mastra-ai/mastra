@@ -898,7 +898,7 @@ test('late provider acceptance clears attention on the matching delivery claim',
   const { repository } = fixture.runtime;
   const request = await fixture.pending(fixture.runtime, 1_200);
   fixture.provider.replies.push('hold');
-  const sending = fixture.delivery.reconcile();
+  const sending = fixture.coordinator(fixture.runtime, { scheduleTimeout: () => () => {} }).reconcile();
   let releasePersistence!: () => void;
   const persistence = new Promise<void>(resolve => {
     releasePersistence = resolve;

@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import type { LinkInput } from './service.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from './submission.ts';
 
-export const submissionFailed = 'Your decision could not be recorded. Reopen the link to check its status.';
+export const submissionUnconfirmed =
+  'We could not confirm whether your decision was recorded. Open the original link in your email to check its status.';
 const SUBMISSION_TIMEOUT_MS = 15_000;
 
 const styles = `
@@ -216,7 +217,7 @@ export function approvalPage(message: string, submission?: Submission, status = 
       status.textContent = result.message;
     } catch {
       card.dataset.state = 'notice';
-      status.textContent = ${JSON.stringify(submissionFailed)};
+      status.textContent = ${JSON.stringify(submissionUnconfirmed)};
     } finally {
       if (button) button.hidden = true;
     }

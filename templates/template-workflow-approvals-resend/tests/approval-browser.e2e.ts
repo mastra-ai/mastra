@@ -51,15 +51,24 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
     { action: 'approve', entry: await fixture.useCase('deployment') },
     { action: 'decline', entry: await fixture.pending() },
   ] as const) {
-    const reply = page.waitForResponse(response => response.request().method() === 'POST', { timeout: 5_000 });
-    const visit = await page.goto(entry.links[action]);
-    assert.equal(visit?.status(), 200);
-    assert.equal(visit?.headers()['referrer-policy'], 'no-referrer');
+    const waitForDecision = () =>
+      page.waitForResponse(response => response.request().method() === 'POST', { timeout: 5_000 });
+    const visit = async () => {
+      const response = await page.goto(entry.links[action]);
+      assert.equal(response?.status(), 200);
+      assert.equal(response?.headers()['referrer-policy'], 'no-referrer');
+    };
+    let response;
     if (action === 'approve') {
+      await visit();
       assert.equal((await fixture.approvals.repository.get(entry.request.id))?.state, 'pending');
-      await page.getByRole('button', { name: 'Confirm approval' }).click();
+      [response] = await Promise.all([
+        waitForDecision(),
+        page.getByRole('button', { name: 'Confirm approval' }).click(),
+      ]);
+    } else {
+      [response] = await Promise.all([waitForDecision(), visit()]);
     }
-    const response = await reply;
     const headers = await response.request().allHeaders();
     assert.equal(headers.origin, fixture.ingress.base);
     assert.equal(
