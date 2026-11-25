@@ -452,6 +452,51 @@ test('a worker with an earlier clock records a resumable decision', async t => {
   assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'closed');
 });
 
+test('a decision that passes the write-boundary check remains resumable if commit crosses expiry', async t => {
+  const { runtime, open, pending, time, setTime } = await setup(t);
+  const other = open();
+  const database = runtime.storage.authDatabase();
+  if (database.dialect !== 'libsql') throw new Error('Expected LibSQL');
+  type Transaction = { commit(): Promise<void> };
+  const client = database.client as { transaction(mode: string): Promise<Transaction> };
+  const transaction = client.transaction.bind(client);
+
+  for (const crossesDeadline of [false, true]) {
+    const { request, approve, decline } = await pending();
+    const binding = { workflowId: request.workflowId, runId: request.runId, stepId: request.stepId };
+    const eligibleAt = request.expiresAt - 2;
+    setTime(eligibleAt);
+    let observedCommitAt: number | undefined;
+    const hook = t.mock.method(client, 'transaction', async (mode: string) => {
+      const tx = await transaction(mode);
+      const commit = tx.commit.bind(tx);
+      t.mock.method(tx, 'commit', async () => {
+        setTime(crossesDeadline ? request.expiresAt : request.expiresAt - 1);
+        await commit();
+        observedCommitAt = time();
+      });
+      return tx;
+    });
+    const link = crossesDeadline ? decline : approve;
+    const decision = crossesDeadline ? 'declined' : 'approved';
+    try {
+      assert.deepEqual(await runtime.service.decide(link), { status: 'recorded', decision });
+    } finally {
+      hook.mock.restore();
+    }
+    assert.equal(observedCommitAt, crossesDeadline ? request.expiresAt : request.expiresAt - 1);
+    setTime(request.expiresAt);
+    assert.equal((await other.service.inspect(link)).status, 'expired');
+    const recorded = await other.service.recorded(binding, request.id);
+    assert.equal(recorded.state, decision);
+    assert.equal(recorded.decidedAt, eligibleAt);
+    const dispatch = await other.repository.dispatch(request.id);
+    assert.equal(dispatch?.state, 'queued');
+    assert.equal(dispatch.createdAt, eligibleAt);
+    assert.equal((await other.repository.notification(request.id))?.state, 'closed');
+  }
+});
+
 test('an operator can retry at the deadline after the clock moves backward before recording', async t => {
   const { runtime, pending, setTime } = await setup(t);
   const { repository } = runtime;

@@ -7,14 +7,16 @@ In Studio, open the original workflow run. Copy the `approvalId` from the suspen
 | Evidence                                                | What it tells you                                                                                                                                                                |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider-accepted` and `acceptedId`                    | Resend accepted the message. Verify inbox receipt in the email client.                                                                                                           |
-| `decision-recorded` or `operator-intervention-recorded` | The decision was saved and native dispatch was queued. Check `decisionSource` and `decidedAt` for the origin and time.                                                           |
+| `decision-recorded` or `operator-intervention-recorded` | The decision was saved and native dispatch was queued. Check `decisionSource` for the origin and `decidedAt` for the eligibility timestamp.                                      |
 | `dispatch-result`                                       | `resumed` means Mastra consumed the approval step. `canceled` means the original run was canceled. Check the run's final state and `approval_outcomes` for the simulated result. |
 
 Treat the database and suspended run data as private. Use lifecycle events when sharing diagnostics. They omit signed links, addresses, proposal content, and raw errors.
 
+For email decisions, the service checks the deadline after it locks and validates the request, immediately before it writes the decision. The stored `decidedAt` reflects that check, with the request creation time as its lower bound. The transaction can commit after the deadline when the decision passed that check. A committed decision remains eligible for dispatch and recovery after the link expires.
+
 ## Resolve an expired request
 
-An expired email link stays invalid and the original workflow remains suspended. A trusted operator with database access can approve the original run or cancel it.
+If the request is unresolved when its email link expires, the original workflow stays suspended. A trusted operator with database access can approve the original run or cancel it.
 
 ```sh
 npm run approval:resolve -- <approval-id> approve

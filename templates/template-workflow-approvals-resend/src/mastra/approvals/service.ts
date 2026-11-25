@@ -302,7 +302,7 @@ export class ApprovalService {
     )
       return { status: 'invalid' };
     if (request.proposal.reviewerId !== (reviewerId ?? undefined)) return { status: 'forbidden' };
-    // Deadline always wins, including a revisit after a decision committed before expiry.
+    // Deadline always wins on a link revisit, even after an eligible decision was recorded.
     if (now >= claims.expiresAt) return { status: 'expired' };
     if (request.state === 'revoked') return { status: 'revoked' };
     if (request.state === 'approved' || request.state === 'declined')
@@ -379,7 +379,7 @@ export class ApprovalService {
       const result = this.validate(request, claims, this.time(), reviewer);
       if (result.status !== 'pending') return result;
       const decision: Resolution = claims.action === 'approve' ? 'approved' : 'declined';
-      // Integrity validation can be expensive. Sample the deadline again at the write boundary.
+      // Integrity validation can be expensive. The final clock sample before writing determines eligibility.
       const decidedAt = Math.max(this.time(), result.request.createdAt);
       if (decidedAt >= claims.expiresAt) return { status: 'expired' };
       const updated = await ops.updateMany(

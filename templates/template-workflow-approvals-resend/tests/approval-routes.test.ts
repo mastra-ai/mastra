@@ -150,6 +150,22 @@ test('decision routes report terminal and invalid states without mutating them',
     assert.match(html, /link is invalid/);
     assert.doesNotMatch(html, /<script/);
   }
+  const payload = form(await (await fixture.get(pending.links.approve)).text());
+  // The public gateway rejects malformed paths before the registered Mastra routes see them.
+  for (const path of ['/approvals/malformed-request-id/approve', `/approvals/${pending.request.id}/cancel`]) {
+    const url = new URL(path, fixture.local);
+    url.searchParams.set('token', token);
+    const get = await fetch(url);
+    assert.equal(get.status, 400);
+    assert.match(await get.text(), /link is invalid/);
+    const post = await fetch(new URL(path, fixture.local), {
+      method: 'POST',
+      headers: { Origin: ORIGIN, 'Content-Type': APPROVAL_SUBMISSION_CONTENT_TYPE },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(post.status, 400);
+    assert.match(await post.text(), /link is invalid/);
+  }
   assert.deepEqual(await fixture.durable(pending.request), pendingBefore);
   fixture.assertSafeLogs(token);
 });
@@ -165,9 +181,13 @@ test('approve and decline resume only their matching persisted runs', async t =>
   assert.match(approveBrowser.document.getElementById('status')!.textContent!, /Approval recorded/);
   assert.match(declineBrowser.document.getElementById('status')!.textContent!, /Request declined/);
   await fixture.runtime.mastra.startWorkers(RECOVERY_WORKER_NAME);
-  await until(
-    () => fixture.approvals.repository.dispatch(declined.request.id),
-    value => value?.state === 'resumed',
+  await Promise.all(
+    [approved, declined].map(({ request }) =>
+      until(
+        () => fixture.approvals.repository.dispatch(request.id),
+        value => value?.state === 'resumed',
+      ),
+    ),
   );
   await fixture.runtime.mastra.stopWorkers();
   for (const [entry, decision, effect] of [
@@ -189,6 +209,7 @@ test('approve and decline resume only their matching persisted runs', async t =>
     assert.equal(step.resumePayload, entry.request.id);
     assert.equal(step.output.decision, decision);
     const dispatch = await fixture.approvals.repository.dispatch(entry.request.id);
+    assert.equal(dispatch?.state, 'resumed');
     assert.equal(dispatch!.runId, entry.request.runId);
     assert.equal(dispatch!.attempts, 1);
   }
@@ -320,6 +341,21 @@ test('submission rollback and recorded resume failure have different results', a
   ]) {
     assert.equal(response.status, 409);
     assert.match(await response.text(), /A decision was already recorded, and workflow resumption is pending recovery/);
+  }
+  assert.deepEqual(await fixture.durable(pending.request), recorded);
+  // Make the dispatch table unavailable while the recorded request remains readable.
+  await client.execute(`ALTER TABLE ${DISPATCHES} RENAME TO unavailable_dispatches`);
+  try {
+    for (const response of [
+      await fixture.get(pending.links.approve),
+      await fixture.submit(pending.links.approve, payload),
+      await fixture.submit(pending.links.decline, decline),
+    ]) {
+      assert.equal(response.status, 409);
+      assert.match(await response.text(), /This approval request has already been resolved/);
+    }
+  } finally {
+    await client.execute(`ALTER TABLE unavailable_dispatches RENAME TO ${DISPATCHES}`);
   }
   assert.deepEqual(await fixture.durable(pending.request), recorded);
   fixture.setTime(dispatch!.nextAttemptAt!);

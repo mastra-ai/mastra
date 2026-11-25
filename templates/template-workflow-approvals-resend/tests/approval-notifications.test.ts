@@ -698,7 +698,16 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
   const fixture = await setup(t);
   for (let index = 0; index < 5; index++) await fixture.pending();
   const urgent = await fixture.pending(fixture.runtime, 90_000);
-  fixture.provider.replies.push('hold', 'hold', 'hold', 'hold');
+  fixture.provider.replies.push('hold', 'hold', 'hold', 'hold', 'hold');
+  const { repository } = fixture.runtime;
+  const unresolved = repository.unresolved.bind(repository);
+  let scheduled = 0;
+  t.mock.method(repository, 'unresolved', async function* (now: number) {
+    for await (const request of unresolved(now)) {
+      scheduled++;
+      yield request;
+    }
+  });
   const sendStarts: number[] = [];
   const delivery = fixture.coordinator(fixture.runtime, {
     timeoutMs: 5_000,
@@ -711,18 +720,32 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
   try {
     await until(
       async () => fixture.provider.held.length,
-      length => length === 4,
+      length => length >= 4,
       3_000,
     );
+    // Cross the next pacing deadline with all four responses still held. Check admission as
+    // well as socket traffic so a slow render, database write, or socket cannot mask a fifth slot.
+    await until(
+      async () => performance.now(),
+      at => at >= sendStarts[3] + 100,
+    );
+    assert.equal(scheduled, 4, 'A fifth delivery was scheduled while four slots were occupied');
     assert.equal(fixture.provider.requests.length, 4);
     assert.ok(
       fixture.provider.requests.some(
         request => request.headers['idempotency-key'] === `approval/${urgent.id}/notification/v1`,
       ),
     );
-    assert.equal((await fixture.runtime.repository.notification(urgent.id))?.state, 'sending');
+    assert.equal((await repository.notification(urgent.id))?.state, 'sending');
+
+    fixture.provider.held.shift()!();
+    await until(
+      async () => fixture.provider.held.length,
+      length => length === 4,
+    );
+    assert.equal(fixture.provider.requests.length, 5, 'Releasing one slot should allow exactly one more send');
   } finally {
-    for (const release of fixture.provider.held) release();
+    fixture.provider.releaseHeldResponses();
     await sending;
   }
   assert.equal(fixture.provider.requests.length, 6);

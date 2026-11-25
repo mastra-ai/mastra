@@ -3,11 +3,13 @@ import { z } from 'zod';
 import type { ApprovalForms } from './forms.ts';
 import { approvalPage, submissionUnconfirmed } from './page.ts';
 import type { ApprovalRepository } from './repository.ts';
-import type { ApprovalService, LinkInput, LinkResult } from './service.ts';
+import type { ApprovalService, LinkResult } from './service.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from './submission.ts';
+import { claimsSchema } from './tokens.ts';
 
 const path = '/approvals/:requestId/:action';
 const tokenSchema = z.string().max(16384);
+const linkSchema = claimsSchema.pick({ requestId: true, action: true }).extend({ token: tokenSchema });
 const submissionSchema = z.strictObject({ token: tokenSchema, proof: z.string().max(1024) });
 const INVALID = 'This approval link is invalid.';
 const FORBIDDEN = 'This approval submission could not be verified.';
@@ -32,19 +34,14 @@ function json(result: Result): Response {
     },
   );
 }
-function input(requestId: string, action: string, token: string): LinkInput | null {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId) &&
-    (action === 'approve' || action === 'decline')
-    ? { requestId, action, token }
-    : null;
-}
 async function resultFor(result: LinkResult, services: RouteServices, id: string): Promise<Result> {
   if (result.status === 'invalid' || result.status === 'pending') return { status: 400, message: INVALID };
   if (result.status === 'forbidden') return { status: 403, message: FORBIDDEN };
   if (result.status === 'expired') return { status: 410, message: 'This approval request has expired.' };
   if (result.status === 'revoked') return { status: 410, message: 'This approval request is no longer available.' };
   if (result.status === 'resolved') {
-    const dispatch = await services.repository.dispatch(id);
+    // The decision is already known. Only the recovery detail depends on this read.
+    const dispatch = await services.repository.dispatch(id).catch(() => null);
     return {
       status: 409,
       message:
@@ -102,10 +99,13 @@ export function createApprovalRoutes(services: () => RouteServices) {
         try {
           const tokens = new URL(c.req.url).searchParams.getAll('token');
           if (tokens.length !== 1) return html({ status: 400, message: INVALID });
-          const token = tokenSchema.safeParse(tokens[0]);
-          if (!token.success) return html({ status: 400, message: INVALID });
-          const link = input(c.req.param('requestId'), c.req.param('action'), token.data);
-          if (!link) return html({ status: 400, message: INVALID });
+          const parsed = linkSchema.safeParse({
+            requestId: c.req.param('requestId'),
+            action: c.req.param('action'),
+            token: tokens[0],
+          });
+          if (!parsed.success) return html({ status: 400, message: INVALID });
+          const link = parsed.data;
           const current = services();
           const result = await current.service.inspect(link, c.req.raw);
           if (result.status !== 'pending') return html(await resultFor(result, current, link.requestId));
@@ -147,8 +147,13 @@ export function createApprovalRoutes(services: () => RouteServices) {
         } catch {
           return json({ status: 403, message: REOPEN });
         }
-        const link = input(c.req.param('requestId'), c.req.param('action'), submission.token);
-        if (!link) return json({ status: 400, message: INVALID });
+        const parsed = linkSchema.safeParse({
+          requestId: c.req.param('requestId'),
+          action: c.req.param('action'),
+          token: submission.token,
+        });
+        if (!parsed.success) return json({ status: 400, message: INVALID });
+        const link = parsed.data;
         try {
           const result = await current.service.decide(link, { request, proof: submission.proof });
           if (result.status === 'forbidden') return json({ status: 403, message: REOPEN });

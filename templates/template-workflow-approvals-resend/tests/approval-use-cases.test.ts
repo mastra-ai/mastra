@@ -186,7 +186,7 @@ test('deployment and publishing scenarios share the approval contract with oppos
     assert.ok(email.text.includes(generated.content), 'Plain text omitted or changed the complete multiline proposal');
     assert.ok(email.html.includes('&lt;script&gt;alert(&quot;review&quot;)&lt;/script&gt; &amp; quoted text.'));
     assert.equal(document.querySelectorAll('script').length, 0, 'Generated text became executable email markup');
-    for (const body of [email.html, email.text]) {
+    for (const body of [document.body.textContent ?? '', email.html, email.text]) {
       assert.equal(body.includes(JSON.stringify(input)), false, 'Email exposed raw provider request JSON');
       assert.equal(
         body.includes(JSON.stringify(entry.request.proposal.operation)),

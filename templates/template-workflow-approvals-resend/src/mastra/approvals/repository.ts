@@ -11,6 +11,11 @@ export const DISPATCHES = 'approval_dispatches';
 export const OUTCOMES = 'approval_outcomes';
 const RECONCILIATION_PAGE_SIZE = 32;
 const UNRESOLVED_REQUEST_PREDICATE = `"state" IN ('awaiting_suspension', 'pending')`;
+const ACTIONABLE_NOTIFICATION_PREDICATE = `"state" IN ('blocked', 'queued', 'retry_due', 'sending')`;
+const NOTIFICATION_DUE_AT = `CASE "state"
+  WHEN 'retry_due' THEN COALESCE("nextAttemptAt", 0)
+  WHEN 'sending' THEN COALESCE("claimExpiresAt", 0)
+  ELSE 0 END`;
 /** Terminal reviewer decision. Distinct from native workflow completion. */
 export type Resolution = 'approved' | 'declined';
 /** Approval lifecycle. Expiry and revocation cannot authorize public decisions. */
@@ -47,7 +52,7 @@ export interface ApprovalRequest extends ApprovalCorrelation, Record<string, unk
   expiresAt: number;
   /** Current approval lifecycle, independent of workflow and dispatch state. */
   state: ApprovalState;
-  /** Decision commit time in epoch milliseconds, or null before a decision. */
+  /** Eligibility time recorded at the decision's write boundary, in epoch milliseconds. Null until recorded. */
   decidedAt: number | null;
   /** Winning email or trusted local operator source, or null while unresolved. */
   decisionSource: 'email' | 'operator' | null;
@@ -90,7 +95,7 @@ export interface ResumeDispatch extends Record<string, unknown> {
   claimExpiresAt: number | null;
   nextAttemptAt: number | null;
   errorCategory: string | null;
-  /** Decision transaction time in epoch milliseconds. */
+  /** Eligibility time of the associated decision, in epoch milliseconds. */
   createdAt: number;
 }
 export interface ApprovalOutcome extends Record<string, unknown> {
@@ -194,6 +199,8 @@ export class ApprovalRepository {
     const { query } = this.reconciliationDatabase();
     await query(`CREATE INDEX IF NOT EXISTS "approval_unresolved_deadline"
       ON "${REQUESTS}" ("expiresAt", "createdAt", "id", "state") WHERE ${UNRESOLVED_REQUEST_PREDICATE}`);
+    await query(`CREATE INDEX IF NOT EXISTS "approval_notification_due"
+      ON "${NOTIFICATIONS}" ((${NOTIFICATION_DUE_AT})) WHERE ${ACTIONABLE_NOTIFICATION_PREDICATE}`);
   }
 
   private reconciliationDatabase() {
@@ -267,24 +274,32 @@ export class ApprovalRepository {
     await this.initialize();
     // FactoryStorage list operations read every column. Use the shared database connection for this projection.
     const { parameter, query } = this.reconciliationDatabase();
+    const columns = `request."id", request."state", request."expiresAt", request."createdAt"`;
+    const order = `"expiresAt", "createdAt", "id"`;
     let after: ApprovalRequestMetadata | undefined;
     while (true) {
       const args = after ? [now, after.expiresAt, after.createdAt, after.id] : [now];
       const cursor = after
-        ? `AND ("expiresAt", "createdAt", "id") > (${parameter}2, ${parameter}3, ${parameter}4)`
+        ? `AND (request."expiresAt", request."createdAt", request."id") > (${parameter}2, ${parameter}3, ${parameter}4)`
         : '';
-      const sql = `SELECT "id", "state", "expiresAt", "createdAt" FROM "${REQUESTS}" AS request
-        WHERE ${UNRESOLVED_REQUEST_PREDICATE}
-          AND ("expiresAt" <= ${parameter}1 OR EXISTS (
-            SELECT 1 FROM "${NOTIFICATIONS}" AS notification
-            WHERE notification."approvalId" = request."id" AND (
-              (notification."state" = 'blocked' AND request."state" = 'awaiting_suspension')
-              OR notification."state" = 'queued'
-              OR (notification."state" = 'retry_due' AND COALESCE(notification."nextAttemptAt", 0) <= ${parameter}1)
-              OR (notification."state" = 'sending' AND COALESCE(notification."claimExpiresAt", 0) <= ${parameter}1)
-            )
-          )) ${cursor}
-        ORDER BY "expiresAt", "createdAt", "id" LIMIT ${RECONCILIATION_PAGE_SIZE}`;
+      // Split overdue approvals from future approvals so each group can use its own index.
+      // Overdue approvals sort first, so the range scan only needs one page.
+      const sql = `WITH overdue AS (
+        SELECT ${columns} FROM "${REQUESTS}" AS request
+        WHERE ${UNRESOLVED_REQUEST_PREDICATE} AND request."expiresAt" <= ${parameter}1 ${cursor}
+        ORDER BY ${order} LIMIT ${RECONCILIATION_PAGE_SIZE}
+      )
+        SELECT * FROM overdue
+        UNION ALL
+        SELECT ${columns} FROM (
+          SELECT "approvalId", "state" FROM "${NOTIFICATIONS}"
+          WHERE ${ACTIONABLE_NOTIFICATION_PREDICATE} AND (${NOTIFICATION_DUE_AT}) <= ${parameter}1
+        ) AS notification
+        CROSS JOIN "${REQUESTS}" AS request
+        WHERE request."id" = notification."approvalId"
+          AND request.${UNRESOLVED_REQUEST_PREDICATE} AND request."expiresAt" > ${parameter}1
+          AND (notification."state" <> 'blocked' OR request."state" = 'awaiting_suspension') ${cursor}
+        ORDER BY ${order} LIMIT ${RECONCILIATION_PAGE_SIZE}`;
       const { rows } = await query(sql, args);
       const page = rows.map(({ id, state, expiresAt, createdAt }) => ({
         id,

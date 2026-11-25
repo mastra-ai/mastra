@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright-core';
+import { chromium, type Request } from 'playwright-core';
 import { httpFixture } from './fixtures/approval-http.ts';
 
 test('Chromium records email decisions in confirmation and one-click modes', { timeout: 30_000 }, async t => {
@@ -52,8 +52,15 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
     { action: 'approve', entry: await fixture.useCase('deployment') },
     { action: 'decline', entry: await fixture.pending() },
   ] as const) {
-    const waitForDecision = () =>
-      page.waitForResponse(response => response.request().method() === 'POST', { timeout: 5_000 });
+    const decisionUrl = new URL(entry.links[action]);
+    decisionUrl.search = '';
+    const isDecision = (request: Request) => request.method() === 'POST' && request.url() === decisionUrl.href;
+    const decisionRequests: Request[] = [];
+    const observeDecision = (request: Request) => {
+      if (isDecision(request)) decisionRequests.push(request);
+    };
+    page.on('request', observeDecision);
+    const waitForDecision = () => page.waitForResponse(response => isDecision(response.request()), { timeout: 5_000 });
     const visit = async () => {
       const response = await page.goto(entry.links[action]);
       assert.equal(response?.status(), 200);
@@ -62,11 +69,11 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
     let response;
     if (action === 'approve') {
       await visit();
+      const button = page.getByRole('button', { name: 'Confirm approval' });
+      await button.click({ trial: true, timeout: 5_000 });
       assert.equal((await fixture.approvals.repository.get(entry.request.id))?.state, 'pending');
-      [response] = await Promise.all([
-        waitForDecision(),
-        page.getByRole('button', { name: 'Confirm approval' }).click(),
-      ]);
+      assert.equal(decisionRequests.length, 0, 'Navigation started a decision POST before confirmation');
+      [response] = await Promise.all([waitForDecision(), button.click()]);
     } else {
       [response] = await Promise.all([waitForDecision(), visit()]);
     }
@@ -84,6 +91,9 @@ test('Chromium records email decisions in confirmation and one-click modes', { t
       .getByRole('status')
       .filter({ hasText: approved ? 'Approval recorded.' : 'Request declined.' })
       .waitFor();
+    assert.equal(decisionRequests.length, 1, 'The page should submit exactly one decision');
+    assert.ok(decisionRequests[0] === response.request(), 'The observed decision request should produce the response');
+    page.off('request', observeDecision);
     assert.equal((await fixture.approvals.repository.get(entry.request.id))?.state, approved ? 'approved' : 'declined');
     assert.equal((await fixture.approvals.repository.dispatch(entry.request.id))?.state, 'queued');
   }
