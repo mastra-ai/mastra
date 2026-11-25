@@ -266,7 +266,7 @@ test('invalid expired revoked or mismatched links cannot resolve a request', asy
       { tokenId: 'B'.repeat(43) },
     ].map(changes => {
       const changed = { ...claims, ...changes };
-      return { ...approve, requestId: changed.requestId, token: runtime.tokens.sign(changed) };
+      return { ...approve, token: runtime.tokens.sign(changed) };
     }),
   ];
   for (const input of invalid) {

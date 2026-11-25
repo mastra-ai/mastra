@@ -2,6 +2,7 @@ import { MastraWorker, type WorkerStopOptions } from '@mastra/core/worker';
 
 /** Stable Mastra worker registration name for approval reconciliation. */
 export const RECOVERY_WORKER_NAME = 'approval-reconciliation';
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /** Safe lifecycle counters without workflow payloads or approval credentials. */
 export interface RecoveryWorkerState {
@@ -33,8 +34,8 @@ export class RecoveryWorker extends MastraWorker {
   /** @param intervalMs Positive delay between settled passes in milliseconds. Defaults to one second. */
   constructor(intervalMs = 1_000, reconcileApprovals?: () => Promise<void>) {
     super();
-    if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
-      throw new Error('Recovery interval must be positive');
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs > MAX_TIMER_DELAY_MS) {
+      throw new Error(`Recovery interval must be positive and at most ${MAX_TIMER_DELAY_MS} ms`);
     }
     this.intervalMs = intervalMs;
     this.reconcileApprovals = reconcileApprovals;

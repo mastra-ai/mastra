@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { DISPATCHES, OUTCOMES, REQUESTS, type ApprovalRequest } from '../src/mastra/approvals/repository.ts';
+import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../src/mastra/approvals/submission.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest } from './fixtures/approval-http.ts';
 import { command, SECRET, standalone } from './fixtures/approval-operations.ts';
@@ -26,7 +27,7 @@ async function choose(base: string, link: string) {
   const payload = form(await page.text());
   const response = await fetch(base + url.pathname, {
     method: 'POST',
-    headers: { Origin: ORIGIN, 'Content-Type': 'application/json' },
+    headers: { Origin: ORIGIN, 'Content-Type': APPROVAL_SUBMISSION_CONTENT_TYPE },
     body: JSON.stringify(payload),
   });
   assert.equal(response.status, 202);

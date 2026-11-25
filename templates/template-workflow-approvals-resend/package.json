@@ -11,6 +11,8 @@
     "dev": "mastra dev",
     "build": "mastra build",
     "start": "mastra start",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:approval-browser": "node --experimental-strip-types --test tests/approval-browser.e2e.ts",
     "test:database-storage": "node --experimental-strip-types --test tests/database-storage.test.ts",
     "test:workflow-persistence": "node --experimental-strip-types --test tests/workflow-persistence.test.ts",
     "test:approval-policy": "node --experimental-strip-types --test tests/approval-policy.test.ts",
@@ -45,6 +47,7 @@
     "linkedom": "0.18.15",
     "mastra": "latest",
     "oxfmt": "latest",
+    "playwright-core": "1.63.0",
     "typescript": "^5.9.0"
   },
   "license": "Apache-2.0"

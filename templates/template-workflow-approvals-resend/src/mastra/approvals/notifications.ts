@@ -383,13 +383,15 @@ export class NotificationCoordinator {
       // A decision closing the notification wins; acceptance is still durable delivery evidence.
       if (outcome.status === 'accepted') {
         const expired = current.state === 'pending' && now >= current.expiresAt;
+        const canAccept =
+          current.state === 'pending' && (row.state === 'sending' || row.state === 'attention_required');
         if (expired) await ops.updateMany(REQUESTS, { id: current.id, state: 'pending' }, { state: 'expired' });
         await ops.updateMany(
           NOTIFICATIONS,
           { approvalId: request.id, claimVersion: claim.claimVersion },
           {
             acceptedId: outcome.id,
-            state: expired ? 'closed' : current.state === 'pending' && row.state === 'sending' ? 'accepted' : row.state,
+            state: expired ? 'closed' : canAccept ? 'accepted' : row.state,
             claimExpiresAt: null,
             errorCategory: null,
           },

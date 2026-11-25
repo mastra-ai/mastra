@@ -893,6 +893,56 @@ test('the approval provider fixture rejects requests without an idempotency key'
   assert.equal(provider.logicalSends(), 0);
 });
 
+test('late provider acceptance clears attention on the matching delivery claim', { timeout: 10_000 }, async t => {
+  const fixture = await setup(t);
+  const { repository } = fixture.runtime;
+  const request = await fixture.pending(fixture.runtime, 1_200);
+  fixture.provider.replies.push('hold');
+  const sending = fixture.delivery.reconcile();
+  let releasePersistence!: () => void;
+  const persistence = new Promise<void>(resolve => {
+    releasePersistence = resolve;
+  });
+  try {
+    await until(
+      async () => fixture.provider.held.length,
+      count => count === 1,
+    );
+    // Delay access to real storage after the provider response, leaving the second coordinator free to reconcile.
+    const transaction = repository.transaction.bind(repository);
+    let persistenceWaiting = false;
+    t.mock.method(repository, 'transaction', async <T>(work: (ops: FactoryStorageOps) => Promise<T>) => {
+      persistenceWaiting = true;
+      await persistence;
+      return transaction(work);
+    });
+    fixture.provider.held[0]();
+    await until(
+      async () => persistenceWaiting,
+      waiting => waiting,
+    );
+    const claim = await repository.notification(request.id);
+    assert.equal(claim?.state, 'sending');
+    fixture.setTime(claim!.claimExpiresAt!);
+    const other = fixture.open();
+    await other.delivery.reconcile();
+    const attention = await other.runtime.repository.notification(request.id);
+    assert.equal(attention?.state, 'attention_required');
+    assert.equal(attention?.errorCategory, 'retry-window-ended');
+    assert.equal(attention?.claimVersion, claim?.claimVersion);
+  } finally {
+    releasePersistence();
+    await sending;
+  }
+  const accepted = await repository.notification(request.id);
+  assert.equal(accepted?.state, 'accepted');
+  assert.equal(accepted?.acceptedId, 'email-fixture-1');
+  assert.equal(accepted?.errorCategory, null);
+  assert.equal(accepted?.claimExpiresAt, null);
+  assert.equal((await repository.get(request.id))?.state, 'pending');
+  assert.equal(fixture.provider.requests.length, 1);
+});
+
 test('provider acceptance survives a lost local commit and an expired worker claim', async t => {
   const fixture = await setup(t);
   const request = await fixture.pending();

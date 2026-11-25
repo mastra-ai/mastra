@@ -4,6 +4,7 @@ import type { ApprovalForms } from './forms.ts';
 import { approvalPage, submissionFailed } from './page.ts';
 import type { ApprovalRepository } from './repository.ts';
 import type { ApprovalService, LinkInput, LinkResult } from './service.ts';
+import { APPROVAL_SUBMISSION_CONTENT_TYPE } from './submission.ts';
 
 const path = '/approvals/:requestId/:action';
 const tokenSchema = z.string().max(16384);
@@ -12,6 +13,7 @@ const INVALID = 'This approval link is invalid.';
 const FORBIDDEN = 'This approval submission could not be verified.';
 const REOPEN = `${FORBIDDEN} Reopen the original email link and confirm again.`;
 const RECOVERY = 'Your decision was recorded, but workflow resumption is pending recovery.';
+const BODY_READ_TIMEOUT_MS = 5_000;
 type Result = { status: 200 | 202 | 400 | 403 | 409 | 410 | 503; message: string };
 interface RouteServices {
   service: ApprovalService;
@@ -63,20 +65,29 @@ async function body(request: Request): Promise<unknown> {
   if (!request.body) throw new Error('Missing body');
   const reader = request.body.getReader();
   let size = 0;
+  let timedOut = false;
   const chunks: Uint8Array[] = [];
+  // Cancel the pending read without waiting for the underlying stream to finish cancellation.
+  const cancel = () => void reader.cancel().catch(() => {});
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    cancel();
+  }, BODY_READ_TIMEOUT_MS);
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      if (timedOut) throw new Error('Body read timed out');
       if (done) break;
       size += value.byteLength;
       if (size > 20_000) {
-        await reader.cancel();
+        cancel();
         throw new Error('Oversized body');
       }
       chunks.push(value);
     }
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
   } finally {
+    clearTimeout(deadline);
     reader.releaseLock();
   }
 }
@@ -126,7 +137,7 @@ export function createApprovalRoutes(services: () => RouteServices) {
         const request = c.req.raw;
         if (
           request.headers.get('origin') !== current.forms.origin ||
-          request.headers.get('content-type')?.toLowerCase() !== 'application/json' ||
+          request.headers.get('content-type')?.toLowerCase() !== APPROVAL_SUBMISSION_CONTENT_TYPE ||
           (request.headers.has('sec-fetch-site') && request.headers.get('sec-fetch-site') !== 'same-origin')
         )
           return json({ status: 403, message: REOPEN });

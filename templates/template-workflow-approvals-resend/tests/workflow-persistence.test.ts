@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { RecoveryWorker } from '../src/mastra/recovery-worker.ts';
 import { serviceRuntime } from './fixtures/approval-service.ts';
 import {
   APPROVAL_STEP_ID,
@@ -20,6 +21,13 @@ import {
 
 const templateRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const childPath = join(templateRoot, 'tests/fixtures/runtime-child.ts');
+
+test('recovery intervals must fit in a Node.js timer', () => {
+  assert.doesNotThrow(() => new RecoveryWorker());
+  assert.doesNotThrow(() => new RecoveryWorker(2_147_483_647));
+  for (const interval of [0, -1, Infinity, 2_147_483_648, 2_592_000_000])
+    assert.throws(() => new RecoveryWorker(interval), /Recovery interval/);
+});
 
 function localEnvironment(): NodeJS.ProcessEnv {
   const { PATH, HOME, TMPDIR, LANG } = process.env;

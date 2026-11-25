@@ -2,7 +2,7 @@
   "on_http_request": [
     {
       "expressions": [
-        "!(req.url.scheme == 'https' && (req.method == 'GET' || req.method == 'POST') && req.url.raw_path == req.url.path && req.url.path.matches('^/approvals/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(approve|decline)$'))"
+        "!(req.url.scheme == 'https' && (req.method == 'GET' || (req.method == 'POST' && 'content-type' in req.headers && req.headers['content-type'] == ['application/vnd.mastra.approval+json'])) && req.url.raw_path == req.url.path && req.url.path.matches('^/approvals/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(approve|decline)$'))"
       ],
       "actions": [
         {

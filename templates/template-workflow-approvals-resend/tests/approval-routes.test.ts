@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import { parseHTML } from 'linkedom';
 import { DISPATCHES, OUTCOMES, REQUESTS } from '../src/mastra/approvals/repository.ts';
+import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../src/mastra/approvals/submission.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest, route, STEP } from './fixtures/approval-http.ts';
 import { until } from './fixtures/workflow-runtime.ts';
@@ -319,6 +321,11 @@ test('public boundary forwards only approval paths and methods', async t => {
   for (const method of ['HEAD', 'OPTIONS', 'PUT', 'PATCH', 'DELETE', 'TRACE']) {
     assert.equal((await rawRequest(fixture.ingress.base, path, method)).status, 404);
   }
+  for (const headers of [{}, { 'Content-Type': 'application/json' }, { 'Content-Type': 'text/plain' }] as Record<
+    string,
+    string
+  >[])
+    assert.equal((await rawRequest(fixture.ingress.base, path, 'POST', headers)).status, 404);
   for (const denied of [
     '/',
     '/health',
@@ -390,9 +397,14 @@ test('cross origin and invalid form proof cannot record a decision', async t => 
     { Origin: 'null' },
     { Origin: '' },
     { 'Sec-Fetch-Site': 'cross-site' },
-    { 'Content-Type': 'application/x-www-form-urlencoded' },
   ] as Array<Record<string, string>>)
     assert.equal((await fixture.submit(target.links.approve, payload, headers)).status, 403);
+  const wrongContentType = await fetch(fixture.local + new URL(target.links.approve).pathname, {
+    method: 'POST',
+    headers: { Origin: ORIGIN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  assert.equal(wrongContentType.status, 403);
   for (const candidate of [
     { ...payload, proof: CANARY },
     { ...payload, proof: otherPayload.proof },
@@ -405,7 +417,7 @@ test('cross origin and invalid form proof cannot record a decision', async t => 
   assert.equal((await fixture.submit(target.links.decline, payload)).status, 403);
   const malformed = await fetch(fixture.ingress.base + new URL(target.links.approve).pathname, {
     method: 'POST',
-    headers: { Origin: ORIGIN, 'Content-Type': 'application/json' },
+    headers: { Origin: ORIGIN, 'Content-Type': APPROVAL_SUBMISSION_CONTENT_TYPE },
     body: '{',
   });
   assert.equal(malformed.status, 403);
@@ -423,4 +435,39 @@ test('cross origin and invalid form proof cannot record a decision', async t => 
   await fixture.browser(target.links.approve);
   assert.equal((await fixture.approvals.repository.get(target.request.id))!.state, 'approved');
   assert.equal(await fixture.storage.ops.count!(REQUESTS, { state: 'approved' }), 1);
+});
+
+test('an incomplete decision POST is rejected while the approval remains usable', { timeout: 12_000 }, async t => {
+  const fixture = await httpFixture(t);
+  const { request, links } = await fixture.pending();
+  const before = await fixture.durable(request);
+  const { status, body } = await new Promise<{ status?: number; body: string }>((resolve, reject) => {
+    const outgoing = httpRequest(
+      fixture.ingress.base + new URL(links.approve).pathname,
+      {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': APPROVAL_SUBMISSION_CONTENT_TYPE, 'Content-Length': '512' },
+        signal: AbortSignal.timeout(8_000),
+      },
+      async response => {
+        try {
+          let body = '';
+          for await (const chunk of response) body += chunk;
+          resolve({ status: response.statusCode, body });
+        } catch (error) {
+          reject(error);
+        } finally {
+          outgoing.destroy();
+        }
+      },
+    );
+    outgoing.once('error', reject);
+    outgoing.write('{');
+  });
+  assert.equal(status, 403);
+  assert.match(body, /Reopen the original email link/);
+  assert.deepEqual(await fixture.durable(request), before);
+  const payload = form(await (await fixture.get(links.approve)).text());
+  assert.equal((await fixture.submit(links.approve, payload)).status, 202);
+  assert.equal((await fixture.approvals.repository.get(request.id))?.state, 'approved');
 });

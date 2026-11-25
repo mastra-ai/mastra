@@ -40,20 +40,20 @@ export function approvalRuntimeOptions(): ApprovalRuntimeOptions {
     logger,
     log: event => logger.info('Approval lifecycle', event),
     configuration: () => {
-      const config = [
-        process.env.APPROVAL_BASE_URL,
-        process.env.APPROVAL_SIGNING_SECRET,
-        process.env.RESEND_FROM,
-        process.env.RESEND_API_KEY,
-      ];
+      const {
+        APPROVAL_BASE_URL: origin,
+        APPROVAL_SIGNING_SECRET: signingSecret,
+        RESEND_FROM: sender,
+        RESEND_API_KEY: resendApiKey,
+      } = process.env;
       // An unconfigured template can start for local setup.
-      if (config.every(value => !value)) return undefined;
+      if (!origin && !signingSecret && !sender && !resendApiKey) return undefined;
       try {
         return {
-          origin: config[0] ?? '',
-          signingSecret: decodeApprovalSigningSecret(config[1] ?? ''),
-          sender: config[2] ?? '',
-          resendApiKey: config[3] ?? '',
+          origin: origin ?? '',
+          signingSecret: decodeApprovalSigningSecret(signingSecret ?? ''),
+          sender: sender ?? '',
+          resendApiKey: resendApiKey ?? '',
         };
       } catch {
         throw new Error('Invalid approval email configuration');

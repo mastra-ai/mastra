@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createServer, request, type Server, type IncomingHttpHeaders } from 'node:http';
+import { createServer, request, type Server, type IncomingHttpHeaders, type RequestListener } from 'node:http';
+import { createServer as createHttpsServer, type ServerOptions as TlsOptions } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,7 @@ import type { ApprovalRuntimeOptions } from '../../src/mastra/runtime.ts';
 import type { ProposalProfile } from '../../src/mastra/workflows/proposals.ts';
 import { until } from './workflow-runtime.ts';
 import { REQUESTS, type ApprovalRequest } from '../../src/mastra/approvals/repository.ts';
+import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../../src/mastra/approvals/submission.ts';
 import { createApprovalRuntime } from '../../src/mastra/bootstrap.ts';
 import { SIMULATION_WORKFLOW_ID, SIMULATION_APPROVAL_STEP_ID } from '../../src/mastra/workflows/simulation.ts';
 import { notificationProvider } from './notification-provider.ts';
@@ -47,11 +49,11 @@ async function close(server: Server) {
   server.closeAllConnections();
   await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
 }
-function address(server: Server) {
+function address(server: Server, protocol = 'http') {
   const value = server.address();
   assert.ok(value && typeof value !== 'string');
   assert.equal(value.address, '127.0.0.1');
-  return `http://127.0.0.1:${value.port}`;
+  return `${protocol}://127.0.0.1:${value.port}`;
 }
 
 // Validate the official custom-response body field rather than silently accepting an obsolete content field.
@@ -78,12 +80,12 @@ const policySchema = z.strictObject({
 });
 
 /** Unmodified packaged CEL runs at a real local forwarding boundary; TLS scheme is synthetic edge input. */
-async function gateway(upstream: string, stallDecisionResponse = false) {
+async function gateway(upstream: () => string, stallDecisionResponse = false, tls?: TlsOptions) {
   const policy = policySchema.parse(
     JSON.parse(await readFile(new URL('../../config/ngrok-traffic-policy.json', import.meta.url), 'utf8')),
   );
   const forwarded: Array<{ method: string; path: string }> = [];
-  const server = createServer(async (incoming, outgoing) => {
+  const forward: RequestListener = async (incoming, outgoing) => {
     try {
       const rawPath = incoming.url!.split('?')[0];
       let path: string;
@@ -94,6 +96,7 @@ async function gateway(upstream: string, stallDecisionResponse = false) {
       }
       const req = new Map<string, unknown>([
         ['method', incoming.method!],
+        ['headers', new Map(Object.entries(incoming.headersDistinct))],
         [
           'url',
           new Map([
@@ -117,7 +120,8 @@ async function gateway(upstream: string, stallDecisionResponse = false) {
         }
       }
       forwarded.push({ method: incoming.method!, path });
-      const headers: IncomingHttpHeaders = { ...incoming.headers, host: new URL(upstream).host };
+      const target = new URL(incoming.url!, upstream());
+      const headers: IncomingHttpHeaders = { ...incoming.headers, host: target.host };
       delete headers['x-fixture-scheme'];
       const upstreamFailed = () => {
         if (outgoing.headersSent) {
@@ -127,7 +131,7 @@ async function gateway(upstream: string, stallDecisionResponse = false) {
         outgoing.writeHead(502);
         outgoing.end('Fixture upstream failed');
       };
-      const proxy = request(new URL(incoming.url!, upstream), { method: incoming.method, headers }, response => {
+      const proxy = request(target, { method: incoming.method, headers }, response => {
         response.once('error', upstreamFailed);
         outgoing.writeHead(response.statusCode!, response.headers);
         if (stallDecisionResponse && incoming.method === 'POST' && response.statusCode === 202) {
@@ -143,10 +147,11 @@ async function gateway(upstream: string, stallDecisionResponse = false) {
       outgoing.writeHead(500);
       outgoing.end('Fixture policy failed');
     }
-  });
+  };
+  const server = tls ? createHttpsServer(tls, forward) : createServer(forward);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return { server, base: address(server), forwarded, policy };
+  return { server, base: address(server, tls ? 'https' : 'http'), forwarded, policy };
 }
 
 export function route(link: string) {
@@ -167,6 +172,7 @@ export async function httpFixture(
   options: Pick<ApprovalRuntimeOptions, 'proposalProvider' | 'useCaseConfiguration' | 'resolveReviewerIdentity'> & {
     registerWorkflows?: (runtime: ReturnType<typeof createApprovalRuntime>) => void;
     stallDecisionResponse?: boolean;
+    tls?: TlsOptions;
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'approval-http-proof-'));
@@ -194,12 +200,16 @@ export async function httpFixture(
   let now = 1_800_000_000_000;
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'mastra.db')}` });
   cleanups.push(() => storage.close());
-  const { registerWorkflows, stallDecisionResponse, ...runtimeOptions } = options;
+  const { registerWorkflows, stallDecisionResponse, tls, ...runtimeOptions } = options;
+  let local: string;
+  const ingress = await gateway(() => local, stallDecisionResponse, tls);
+  const origin = tls ? ingress.base : ORIGIN;
+  cleanups.push(() => close(ingress.server));
   const runtime = createApprovalRuntime({
     ...runtimeOptions,
     storage,
     configuration: () => ({
-      origin: ORIGIN,
+      origin,
       signingSecret: Buffer.alloc(32, 29),
       sender: 'Review Team <approvals@example.test>',
     }),
@@ -219,12 +229,8 @@ export async function httpFixture(
   cleanups.push(() => close(server as Server));
   if (!server.listening) await once(server, 'listening');
   await runtime.mastra.stopWorkers();
-  const local = address(server as Server);
-  const ingress = await gateway(local, stallDecisionResponse);
-  cleanups.push(
-    () => close(ingress.server),
-    () => runtime.mastra.stopWorkers(),
-  );
+  local = address(server as Server);
+  cleanups.push(() => runtime.mastra.stopWorkers());
   const approvals = runtime.getApprovals();
   const snapshot = async (runId: string, workflowName = WORKFLOW) => {
     const store = await runtime.mastra.getStorage()!.getStore('workflows');
@@ -272,7 +278,12 @@ export async function httpFixture(
   const submit = (link: string, payload: unknown, headers: Record<string, string> = {}) =>
     fetch(ingress.base + new URL(link).pathname, {
       method: 'POST',
-      headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin', ...headers },
+      headers: {
+        Origin: origin,
+        'Content-Type': APPROVAL_SUBMISSION_CONTENT_TYPE,
+        'Sec-Fetch-Site': 'same-origin',
+        ...headers,
+      },
       body: JSON.stringify(payload),
     });
   const browser = async (link: string, sessionHeaders: Record<string, string> = {}) => {
@@ -305,7 +316,7 @@ export async function httpFixture(
         },
         fetch: async (target: string, init: RequestInit & { mode: string; credentials: string }) => {
           const destination = new URL(target, current);
-          assert.equal(destination.origin, ORIGIN);
+          assert.equal(destination.origin, origin);
           calls.push({
             url: destination.href,
             method: init.method!,
@@ -316,7 +327,7 @@ export async function httpFixture(
           // DOM driver supplies the browser's Origin header; the actual request crosses both real HTTP listeners.
           const response = await fetch(ingress.base + destination.pathname, {
             ...init,
-            headers: { ...init.headers, ...sessionHeaders, Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
+            headers: { ...init.headers, ...sessionHeaders, Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
           });
           responseStatuses.push(response.status);
           return response;
