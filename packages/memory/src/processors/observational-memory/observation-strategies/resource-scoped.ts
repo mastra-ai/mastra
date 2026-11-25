@@ -17,7 +17,12 @@ import {
   createObservationStartMarker,
   createThreadUpdateMarker,
 } from '../markers';
-import { getLastObservedMessageCursor, sortThreadsByOldestMessage } from '../message-utils';
+import {
+  getLastObservedMessageCursor,
+  isBoundaryMessageKnown,
+  isMessageAtOrBeforeCursor,
+  sortThreadsByOldestMessage,
+} from '../message-utils';
 import type { ObservationGroup } from '../observation-groups';
 import { buildMessageRange } from '../observational-memory';
 import { formatMessagesForObserver } from '../observer-agent';
@@ -97,19 +102,35 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     const { record, threadId: currentThreadId, messages: currentThreadMessages } = this.opts;
 
     const { threads: allThreads } = await this.storage.listThreads({ filter: { resourceId: this.resourceId } });
-    const threadMetadataMap = new Map<string, { lastObservedAt?: string }>();
+    const threadMetadataMap = new Map<
+      string,
+      { lastObservedAt?: string; lastObservedMessageCursor?: { createdAt: string; id: string } }
+    >();
 
     for (const thread of allThreads) {
       const omMetadata = getThreadOMMetadata(thread.metadata);
-      threadMetadataMap.set(thread.id, { lastObservedAt: omMetadata?.lastObservedAt });
+      threadMetadataMap.set(thread.id, {
+        lastObservedAt: omMetadata?.lastObservedAt,
+        lastObservedMessageCursor: omMetadata?.lastObservedMessageCursor,
+      });
       if (omMetadata) {
         this.priorMetadataByThread.set(thread.id, omMetadata);
       }
     }
 
     for (const thread of allThreads) {
-      const threadLastObservedAt = threadMetadataMap.get(thread.id)?.lastObservedAt;
-      const startDate = threadLastObservedAt ? new Date(new Date(threadLastObservedAt).getTime() + 1) : undefined;
+      const threadMeta = threadMetadataMap.get(thread.id);
+      const threadLastObservedAt = threadMeta?.lastObservedAt;
+      // Load from the boundary millisecond (inclusive) so a tied unobserved message is seen; it is only trusted
+      // as unobserved when an id list or the thread cursor identifies the boundary.
+      const startDate = threadLastObservedAt ? new Date(threadLastObservedAt) : undefined;
+      const boundaryTime = startDate?.getTime();
+      const boundaryCursor = threadMeta?.lastObservedMessageCursor;
+      const recordObservedIds = new Set(Array.isArray(record.observedMessageIds) ? record.observedMessageIds : []);
+      const boundaryKnown = isBoundaryMessageKnown(
+        { lastObservedAt: startDate, observedMessageIds: record.observedMessageIds },
+        boundaryCursor,
+      );
 
       const result = await this.storage.listMessages({
         threadId: thread.id,
@@ -118,7 +139,17 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
         filter: startDate ? { dateRange: { start: startDate } } : undefined,
       });
 
-      const messages = result.messages.filter(msg => msg.role !== 'system');
+      const messages = result.messages.filter(msg => {
+        if (msg.role === 'system' || recordObservedIds.has(msg.id)) return false;
+        if (boundaryTime === undefined || !msg.createdAt) return true;
+        const msgTime = new Date(msg.createdAt).getTime();
+        if (msgTime > boundaryTime) return true;
+        return (
+          msgTime === boundaryTime &&
+          boundaryKnown &&
+          !(boundaryCursor && isMessageAtOrBeforeCursor(msg, boundaryCursor))
+        );
+      });
       if (messages.length > 0) {
         this.messagesByThread.set(thread.id, messages);
       }
