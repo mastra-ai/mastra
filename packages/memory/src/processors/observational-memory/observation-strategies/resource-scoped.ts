@@ -118,6 +118,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       }
     }
 
+    const recordObservedIds = new Set(Array.isArray(record.observedMessageIds) ? record.observedMessageIds : []);
     for (const thread of allThreads) {
       const threadMeta = threadMetadataMap.get(thread.id);
       const threadLastObservedAt = threadMeta?.lastObservedAt;
@@ -126,7 +127,6 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const startDate = threadLastObservedAt ? new Date(threadLastObservedAt) : undefined;
       const boundaryTime = startDate?.getTime();
       const boundaryCursor = threadMeta?.lastObservedMessageCursor;
-      const recordObservedIds = new Set(Array.isArray(record.observedMessageIds) ? record.observedMessageIds : []);
       const boundaryKnown = isBoundaryMessageKnown(
         { lastObservedAt: startDate, observedMessageIds: record.observedMessageIds },
         boundaryCursor,
