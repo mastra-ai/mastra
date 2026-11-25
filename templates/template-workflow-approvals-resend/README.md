@@ -1,56 +1,50 @@
-# Workflow Approvals with Resend
+# Email Approvals with Resend
 
-When a Mastra workflow suspends for human review, how does the reviewer send their decision back? This template uses Resend to email the proposal with signed **Approve** and **Decline** links. The reviewer opens a link and confirms their choice in the browser. Mastra then resumes the original run and follows the selected path.
+Pause a Mastra workflow to ask for approval by email. Resend delivers the proposal with signed **Approve** and **Decline** links. After the reviewer confirms their choice in the browser, Mastra resumes the original run with the recorded decision.
 
 ## Why we built this
 
-Reviewers often work outside the app that started the workflow. Email brings the proposal and decision links to their inbox, where they can review it on their own time. The template shows how to keep that handoff reliable across restarts and repeated clicks by storing the suspended run and recording the decision before queuing the resume.
+Reviewers often work outside the app that started the workflow. Email brings the proposal to their inbox, and the workflow can wait while they review it. The template records the decision before resuming the stored run, so a server restart or a repeated click can still refer to the original request.
 
 ## Prerequisites
 
-- **[OpenAI API key](https://platform.openai.com/api-keys)** for `OPENAI_API_KEY`.
-- **[Resend API key and sender](https://resend.com/api-keys)** for `RESEND_API_KEY` and `RESEND_FROM`. For a first run, use `onboarding@resend.dev` as the sender and your Resend account email as `DEMO_APPROVER_EMAIL`. Use a verified sending domain with click tracking disabled to test direct approval links for other recipients. [Local email setup](docs/local.md#configure-email-and-ngrok)
-- **[ngrok account and CLI](https://ngrok.com/docs/start)** with your account token configured locally. Set `APPROVAL_BASE_URL` to your assigned HTTPS origin and disable account-level Full Capture. [Local tunnel setup](docs/local.md#configure-email-and-ngrok)
-- **Approval signing secret** for `APPROVAL_SIGNING_SECRET`. Generate it during setup and keep the same value across restarts.
+- **OpenAI API key** for `OPENAI_API_KEY`. The two AI workflows generate proposals with `openai/gpt-4.1-mini`. [Create an OpenAI API key](https://platform.openai.com/api-keys)
+- **Resend sending key and inbox** for `RESEND_API_KEY`, `RESEND_FROM`, and `DEMO_APPROVER_EMAIL`. For a first run, use `onboarding@resend.dev` as the sender and the email address on your Resend account as the reviewer. To send to other reviewers, use a verified sending domain and turn off click tracking so action links go directly to your app. [Create a Resend API key](https://resend.com/api-keys) · [Test sender restrictions](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain) · [Click tracking](https://resend.com/blog/open-and-click-tracking)
+- **ngrok account and CLI** with your account token configured. Use the HTTPS address assigned to your account for `APPROVAL_BASE_URL`. Turn off Full Capture in ngrok so signed links and their contents stay out of the traffic inspector. [Set up ngrok](https://ngrok.com/docs/start) · [Traffic Inspector settings](https://ngrok.com/docs/obs/traffic-inspection/http-requests)
+- **Signing secret** for `APPROVAL_SIGNING_SECRET`. Generate it during setup and keep the same value across restarts.
 
 ## Quickstart 🚀
 
-1. **Clone the template**
-   - Run `npx create-mastra@latest workflow-approvals-resend --template workflow-approvals-resend` to scaffold the project and install its dependencies.
-   - Run `cd workflow-approvals-resend`.
-2. **Configure local approvals**
+1. **Open the template**
+   - From a checkout that contains this template, run `cd templates/template-workflow-approvals-resend` from the repository root, then `npm install`.
+   - Once the template is published in the Mastra catalog, run `npx create-mastra@latest workflow-approvals-resend --template workflow-approvals-resend` to scaffold it and install dependencies. Then run `cd workflow-approvals-resend`.
+2. **Configure approvals**
    - Run `cp .env.example .env` and fill in the values from [Prerequisites](#prerequisites).
-   - Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` and save the output as `APPROVAL_SIGNING_SECRET`. Keep `DATABASE_PROVIDER=local` and `APPROVAL_MODE=confirmation` for this walkthrough.
+   - Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` and save the output as `APPROVAL_SIGNING_SECRET`.
 3. **Start Mastra and ngrok**
-   - Run `npm run dev`. In a second terminal in the project directory, run `npm run tunnel:approvals`.
+   - Run `npm run dev`. In a second terminal in the same directory, run `npm run tunnel:approvals`. The tunnel makes the review page reachable over HTTPS while you use Studio locally.
 4. **Approve a deployment plan**
-   - In [Mastra Studio](http://127.0.0.1:4111), open **Workflows**, select `ai-deployment`, and run it with `{"request":"Plan a rollout for a fictional inventory dashboard"}`.
-   - The run drafts a plan and suspends while Resend sends the approval email. Choose **Approve** in the email, then **Confirm approval** in the browser. Return to the original run in Studio and check that it completes with `protectedEffect: true` for the simulated deployment.
+   - Open [Mastra Studio](http://127.0.0.1:4111), go to **Workflows**, select `ai-deployment`, and run it with `{"request":"Plan a rollout for a fictional inventory dashboard"}`.
+   - The workflow drafts a plan and pauses for review. Choose **Approve** in the email, then **Confirm approval** in the browser.
+   - Return to the original run in Studio and check that it completes with `protectedEffect: true` for the simulated deployment.
 
 ## Try it out
 
-- **Decline a publication draft.** Run `ai-content-publishing` with `{"request":"Draft a launch announcement for a weekly inventory report"}`. Confirm **Decline** from the email and check that the run reports `protectedEffect: false`.
-- **Try the one-click demo.** Run `simulated-publication` with `{"reviewerEmail":"you@example.com","draftId":"demo-draft","revision":1}`. Use an inbox your sender can reach. The browser submits the selected decision automatically when the link opens. [Review modes and expected results](docs/local.md#run-the-examples)
-- **Restart with an approval pending.** Start a run, wait for its email, then restart Mastra with the same database, origin, and signing secret. Use the original link before it expires and check that the same run resumes. [Operations and recovery](docs/operations.md)
+- **Decline a publication draft.** Run `ai-content-publishing` with `{"request":"Draft a launch announcement for a weekly inventory report"}`. Choose **Decline** in the email, then **Confirm decline** in the browser. The original run finishes with `protectedEffect: false`.
+- **Try automatic submission.** Run `simulated-publication` with `{"reviewerEmail":"you@example.com","draftId":"demo-draft","revision":1}`, using an inbox your sender can reach. This workflow skips OpenAI and submits the selected decision as soon as the review page loads. Keep automatic submission for simulated work because some email scanners run page scripts.
+- **Restart with an approval pending.** Start a run, wait for its email, then restart Mastra with the same database, origin, and signing secret. Open the original link before it expires and check that the same run resumes. [Troubleshoot approvals](docs/troubleshoot-approvals.md#recover-after-a-restart)
 
 ## Customization
 
-- Ask a coding agent to trace the proposal, approval, and outcome steps in `src/mastra/workflows/use-cases.ts` and propose a plan. For example, “Adapt this workflow to email a reviewer before scheduling a simulated data export.”
-- Change what reviewers see in `src/mastra/approvals/email.ts`, or reuse `createApprovalStep` in your own workflow. [Code walkthrough](docs/customization.md)
+- Ask a coding agent to explore the approval workflow and propose a plan. For example, “Adapt this workflow to email a reviewer before scheduling a simulated data export.”
+- Change the email layout in [email.ts](src/mastra/approvals/email.ts) or use `createApprovalStep` in your own workflow. [Add email approval to a workflow](docs/add-email-approval.md)
 
-## Documentation
+## Guides
 
-- [Local setup and example workflows](docs/local.md)
-- [Environment variables and database setup](docs/configuration.md)
-- [Operations and recovery](docs/operations.md)
-- [Verified reviewer sessions](docs/verified-reviewers.md)
-
-## Deploy to Mastra Platform
-
-1. Attach Turso, Neon, or Postgres to the target environment.
-2. Set the application variables and choose the attached `DATABASE_PROVIDER`. Use the deployed HTTPS origin for `APPROVAL_BASE_URL`.
-3. Deploy, check `/health`, and verify that an email decision resumes the original run. [Hosted setup](docs/hosted.md)
+- [Configure the environment and storage](docs/configure-environment-and-storage.md)
+- [Deploy to Mastra Platform](docs/deploy-to-mastra-platform.md)
+- [Troubleshoot approvals](docs/troubleshoot-approvals.md)
 
 ## About Mastra templates
 
-This template is being developed in the [Mastra fork](https://github.com/drantunes/mastra) to show how to add email review to a suspended workflow. [Contributing](CONTRIBUTING.md)
+This template is under development in the [Mastra fork](https://github.com/drantunes/mastra). It shows how to add email review to a suspended workflow. [Contribute to this template](CONTRIBUTING.md)
