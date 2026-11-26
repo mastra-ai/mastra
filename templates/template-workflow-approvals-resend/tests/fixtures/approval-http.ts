@@ -80,7 +80,7 @@ const policySchema = z.strictObject({
 });
 
 /** Unmodified packaged CEL runs at a real local forwarding boundary; TLS scheme is synthetic edge input. */
-async function gateway(upstream: () => string, stallDecisionResponse = false, tls?: TlsOptions) {
+export async function gateway(upstream: () => string, stallDecisionResponse = false, tls?: TlsOptions) {
   const policy = policySchema.parse(
     JSON.parse(await readFile(new URL('../../config/ngrok-traffic-policy.json', import.meta.url), 'utf8')),
   );
@@ -124,6 +124,7 @@ async function gateway(upstream: () => string, stallDecisionResponse = false, tl
       const headers: IncomingHttpHeaders = { ...incoming.headers, host: target.host };
       delete headers['x-fixture-scheme'];
       const upstreamFailed = () => {
+        if (outgoing.destroyed) return;
         if (outgoing.headersSent) {
           outgoing.destroy();
           return;
@@ -142,6 +143,9 @@ async function gateway(upstream: () => string, stallDecisionResponse = false, tl
         response.pipe(outgoing);
       });
       proxy.once('error', upstreamFailed);
+      outgoing.once('close', () => {
+        if (!outgoing.writableFinished) proxy.destroy();
+      });
       incoming.pipe(proxy);
     } catch {
       outgoing.writeHead(500);

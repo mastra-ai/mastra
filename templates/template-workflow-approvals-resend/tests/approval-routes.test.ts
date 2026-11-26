@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { request as httpRequest } from 'node:http';
+import { once } from 'node:events';
+import { createServer, request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import { parseHTML } from 'linkedom';
 import { DISPATCHES, OUTCOMES, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../src/mastra/approvals/submission.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
-import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest, route, STEP } from './fixtures/approval-http.ts';
+import {
+  CANARY,
+  CONTROL,
+  form,
+  gateway,
+  httpFixture,
+  ORIGIN,
+  rawRequest,
+  route,
+  STEP,
+} from './fixtures/approval-http.ts';
 import { until } from './fixtures/workflow-runtime.ts';
 
 test('log leak checks find credentials in captured errors and their causes', async t => {
@@ -558,4 +569,43 @@ test('an incomplete decision POST is rejected while the approval remains usable'
   const payload = form(await (await fixture.get(links.approve)).text());
   assert.equal((await fixture.submit(links.approve, payload)).status, 202);
   assert.equal((await fixture.approvals.repository.get(request.id))?.state, 'approved');
+});
+
+test('the gateway closes an incomplete upstream POST when the client disconnects', { timeout: 12_000 }, async t => {
+  let upstreamComplete: boolean | undefined;
+  const upstream = createServer(incoming => {
+    incoming.once('close', () => {
+      upstreamComplete = incoming.complete;
+    });
+    incoming.once('data', () => client.destroy());
+  });
+  upstream.listen(0, '127.0.0.1');
+  t.after(() => {
+    upstream.closeAllConnections();
+    upstream.close();
+  });
+  await once(upstream, 'listening');
+  const address = upstream.address();
+  assert.ok(address && typeof address === 'object');
+  const ingress = await gateway(() => `http://127.0.0.1:${address.port}`);
+  t.after(() => {
+    ingress.server.closeAllConnections();
+    ingress.server.close();
+  });
+  const client = httpRequest(`${ingress.base}/approvals/${randomUUID()}/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': APPROVAL_SUBMISSION_CONTENT_TYPE, 'Content-Length': '512' },
+    signal: AbortSignal.timeout(8_000),
+  });
+  client.once('error', () => {});
+  t.after(() => client.destroy());
+  client.write('{');
+  assert.equal(
+    await until(
+      async () => upstreamComplete,
+      complete => complete !== undefined,
+      3_000,
+    ),
+    false,
+  );
 });

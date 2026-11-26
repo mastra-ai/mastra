@@ -3,6 +3,8 @@ import type { ApprovalCheckpoint, ApprovalCheckpoints } from './approval-checkpo
 import { ApprovalDecisionIncompatible, type ApprovalService } from './service.ts';
 import { ApprovalRepository, DISPATCHES, type ResumeDispatch } from './repository.ts';
 
+const MAX_DISPATCH_ATTEMPTS = 8;
+
 interface PendingResume {
   claimVersion: number;
   checkpoint: ApprovalCheckpoint;
@@ -64,7 +66,7 @@ export class ResumeCoordinator {
     }
     if (pending) this.pendingResumes.delete(previous.approvalId);
 
-    const claim = await repository.transaction(async ops => {
+    const claimed = await repository.transaction(async ops => {
       const row = await ops.findOne<ResumeDispatch>(DISPATCHES, { approvalId: previous.approvalId });
       const now = this.time();
       if (
@@ -74,10 +76,11 @@ export class ResumeCoordinator {
         (row.state === 'retry_due' && (row.nextAttemptAt ?? 0) > now)
       )
         return null;
-      const next: ResumeDispatch = {
+      const canAttempt = row.attempts < MAX_DISPATCH_ATTEMPTS;
+      const claim: ResumeDispatch = {
         ...row,
         state: 'dispatching',
-        attempts: row.attempts + 1,
+        attempts: canAttempt ? row.attempts + 1 : row.attempts,
         claimVersion: row.claimVersion + 1,
         claimExpiresAt: now + 30_000,
         nextAttemptAt: null,
@@ -86,12 +89,13 @@ export class ResumeCoordinator {
       return (await ops.updateMany(
         DISPATCHES,
         { approvalId: row.approvalId, state: row.state, claimVersion: row.claimVersion },
-        next,
+        claim,
       )) === 1
-        ? next
+        ? { claim, canAttempt }
         : null;
     });
-    if (!claim) return;
+    if (!claimed) return;
+    const { claim, canAttempt } = claimed;
     emitApprovalEvent(this.options.log, {
       approvalId: claim.approvalId,
       event: 'dispatch-started',
@@ -111,6 +115,7 @@ export class ResumeCoordinator {
     } catch (error) {
       if (error instanceof ApprovalDecisionIncompatible)
         await this.finish(claim, 'attention_required', 'decision-incompatible');
+      else if (!canAttempt) throw error;
       else await this.retry(claim, 'decision-lookup-failed');
       return;
     }
@@ -119,6 +124,10 @@ export class ResumeCoordinator {
     try {
       let state = await checkpoints.read(checkpoint);
       if (state === 'suspended') {
+        if (!canAttempt) {
+          await this.finish(claim, 'attention_required', 'attempt-limit-reached');
+          return;
+        }
         if (claim.action === 'resume') {
           this.startResume(claim, checkpoint);
           return;
@@ -128,7 +137,9 @@ export class ResumeCoordinator {
       if (state === (claim.action === 'cancel' ? 'canceled' : 'consumed'))
         await this.finish(claim, claim.action === 'cancel' ? 'canceled' : 'resumed', null);
       else await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
-    } catch {
+    } catch (error) {
+      // An exhausted claim needs durable evidence before it can leave reconciliation.
+      if (!canAttempt) throw error;
       // A thrown response can hide an accepted native handoff. Storage evidence wins.
       try {
         const state = await checkpoints.read(checkpoint);
@@ -160,7 +171,7 @@ export class ResumeCoordinator {
   private async reconcileResume(claim: ResumeDispatch, pending: PendingResume): Promise<void> {
     const waiting = !pending.settled && (claim.claimExpiresAt ?? 0) > this.time();
     const state = await this.options.checkpoints.read(pending.checkpoint).catch(error => {
-      if (waiting) throw error;
+      if (waiting || claim.attempts >= MAX_DISPATCH_ATTEMPTS) throw error;
       return undefined;
     });
     if (state === 'consumed') await this.finish(claim, 'resumed', null);
@@ -171,7 +182,7 @@ export class ResumeCoordinator {
   }
 
   private async retry(claim: ResumeDispatch, category: string): Promise<void> {
-    await this.finish(claim, claim.attempts >= 8 ? 'attention_required' : 'retry_due', category);
+    await this.finish(claim, claim.attempts >= MAX_DISPATCH_ATTEMPTS ? 'attention_required' : 'retry_due', category);
   }
 
   private async finish(claim: ResumeDispatch, state: ResumeDispatch['state'], category: string | null): Promise<void> {

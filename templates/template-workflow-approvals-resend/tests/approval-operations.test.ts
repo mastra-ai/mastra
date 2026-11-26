@@ -246,6 +246,67 @@ test('dispatch retries a failed decision lookup and flags incompatible stored de
   assert.equal((await fixture.snapshot(incompatible.request.runId))?.status, 'suspended');
 });
 
+test('expired final dispatch attempts leave suspended workflows for operator attention', async t => {
+  const fixture = await httpFixture(t);
+  const resume = await fixture.pending('exhausted-resume');
+  const cancel = await fixture.pending('exhausted-cancel');
+  await fixture.browser(resume.links.approve);
+  fixture.setTime(cancel.request.expiresAt);
+  assert.equal((await fixture.approvals.service.intervene(cancel.request.id, 'cancel')).status, 'recorded');
+  const { repository, dispatch } = fixture.approvals;
+  const entries = [resume, cancel];
+  for (const { request } of entries)
+    await fixture.storage.ops.updateMany(DISPATCHES, { approvalId: request.id }, { attempts: 7, claimVersion: 7 });
+
+  const database = fixture.storage.authDatabase();
+  assert.equal(database.dialect, 'libsql');
+  const client = database.client as { execute(sql: string): Promise<unknown> };
+  const store = (await fixture.runtime.mastra.getStorage()!.getStore('workflows'))!;
+  const load = store.loadWorkflowSnapshot;
+  // Lose checkpoint access and the terminal dispatch write on the final attempt.
+  await client.execute(
+    `CREATE TRIGGER fail_dispatch_finish BEFORE UPDATE ON "${DISPATCHES}"
+     WHEN OLD."state" = 'dispatching' AND NEW."state" = 'attention_required'
+     BEGIN SELECT RAISE(ABORT, 'Synthetic dispatch finish failure'); END`,
+  );
+  store.loadWorkflowSnapshot = async () => {
+    throw new Error('Synthetic checkpoint read failure');
+  };
+  try {
+    await dispatch.reconcile();
+    for (const { request } of entries) {
+      const row = await repository.dispatch(request.id);
+      assert.equal(row?.state, 'dispatching');
+      assert.equal(row.attempts, 8);
+      assert.equal(row.claimExpiresAt, fixture.time() + 30_000);
+    }
+    await client.execute('DROP TRIGGER fail_dispatch_finish');
+    fixture.setTime(fixture.time() + 30_000);
+    await dispatch.reconcile();
+    for (const { request } of entries) {
+      const row = await repository.dispatch(request.id);
+      assert.equal(row?.state, 'dispatching');
+      assert.equal(row.attempts, 8);
+    }
+  } finally {
+    store.loadWorkflowSnapshot = load;
+    await client.execute('DROP TRIGGER IF EXISTS fail_dispatch_finish');
+  }
+
+  fixture.setTime(fixture.time() + 30_000);
+  await dispatch.reconcile();
+  for (const { request } of entries) {
+    const row = await repository.dispatch(request.id);
+    assert.equal(row?.attempts, 8);
+    assert.equal(row.state, 'attention_required');
+    assert.equal(row.errorCategory, 'attempt-limit-reached');
+    assert.equal(row.claimExpiresAt, null);
+    assert.equal(row.nextAttemptAt, null);
+    assert.equal((await fixture.snapshot(request.runId))?.status, 'suspended');
+    assert.equal(await repository.outcome(request.id), null);
+  }
+});
+
 test('incompatible checkpoint is flagged and lifecycle telemetry redacts canaries', async t => {
   const fixture = await httpFixture(t);
   const entry = await fixture.pending(CANARY);
@@ -437,7 +498,7 @@ test('expired link and competing operator actions cannot create duplicate dispat
   assert.equal(await fixture.approvals.repository.dispatch(unexpired.request.id), null);
 });
 
-test('interrupted operator intervention is recovered from persisted work', { timeout: 180_000 }, async t => {
+test('restart recovers native progress from the final attempt', { timeout: 180_000 }, async t => {
   const fixture = await standalone(t);
   for (const action of ['approve', 'cancel'] as const) {
     let server = await fixture.start({ interval: 60_000 });
@@ -449,20 +510,24 @@ test('interrupted operator intervention is recovered from persisted work', { tim
     fixture.setTime(entry.expiresAt);
     assert.equal((await fixture.approvals.service.intervene(entry.id, action)).status, 'recorded');
     assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'queued');
+    await fixture.reader.storage.ops.updateMany(DISPATCHES, { approvalId: entry.id }, { attempts: 7, claimVersion: 7 });
     server = await fixture.start({ interval: 60_000, interrupt: action === 'approve' ? 'resume' : 'cancel' });
     await until(
       async () => server.output,
       value => value.includes('FIXTURE_NATIVE_ACTION_PERSISTED'),
     );
     assert.equal((await snapshot(fixture, entry))!.status, action === 'approve' ? 'success' : 'canceled');
-    assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'dispatching');
+    const interrupted = await fixture.approvals.repository.dispatch(entry.id);
+    assert.equal(interrupted?.state, 'dispatching');
+    assert.equal(interrupted.attempts, 8);
     await server.stop('SIGKILL');
     fixture.setTime(entry.expiresAt + 31_000);
     server = await fixture.start({ interval: 25 });
-    await until(
+    const recovered = await until(
       () => fixture.approvals.repository.dispatch(entry.id),
       row => row?.state === (action === 'approve' ? 'resumed' : 'canceled'),
     );
+    assert.equal(recovered?.attempts, 8);
     assert.equal((await snapshot(fixture, entry))!.status, action === 'approve' ? 'success' : 'canceled');
     assert.equal((await fixture.approvals.service.intervene(entry.id, action)).status, 'rejected');
     assert.equal(await fixture.reader.storage.ops.count!(DISPATCHES, { approvalId: entry.id }), 1);

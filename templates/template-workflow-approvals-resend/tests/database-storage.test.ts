@@ -70,8 +70,6 @@ test('local mode reopens a database created with the legacy setting and keeps th
   const root = await mkdtemp(join(tmpdir(), 'approval-database-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const url = `file:${join(root, 'existing.db')}`;
-  const before = new LibSQLFactoryStorage({ id: 'mastra-storage', url });
-  await new ApprovalRepository(before).initialize();
   const row = {
     id: 'existing-approval',
     workflowId: 'existing-workflow',
@@ -89,14 +87,19 @@ test('local mode reopens a database created with the legacy setting and keeps th
     declineIdHash: 'decline',
     origin: 'https://approvals.example.test',
   };
-  await before.ops.insertOne(REQUESTS, row);
-  // Model the approval table before reviewer attribution was added.
-  const database = before.authDatabase();
-  assert.equal(database.dialect, 'libsql');
-  await (database.client as { execute(sql: string): Promise<unknown> }).execute(
-    `ALTER TABLE ${REQUESTS} DROP COLUMN verifiedReviewerId`,
-  );
-  await before.close();
+  const before = new LibSQLFactoryStorage({ id: 'mastra-storage', url });
+  try {
+    await new ApprovalRepository(before).initialize();
+    await before.ops.insertOne(REQUESTS, row);
+    // Model the approval table before reviewer attribution was added.
+    const database = before.authDatabase();
+    assert.equal(database.dialect, 'libsql');
+    await (database.client as { execute(sql: string): Promise<unknown> }).execute(
+      `ALTER TABLE ${REQUESTS} DROP COLUMN verifiedReviewerId`,
+    );
+  } finally {
+    await before.close();
+  }
 
   for (const env of [
     { MASTRA_STORAGE_URL: url, MASTRA_PROJECT_ID: 'deploy-cli-project' },
