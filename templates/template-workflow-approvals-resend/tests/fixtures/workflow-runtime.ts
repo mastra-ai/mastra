@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Mastra } from '@mastra/core/mastra';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
@@ -131,11 +132,23 @@ export async function snapshotAt(runtime: ReturnType<typeof fixtureRuntime>, run
 }
 
 export async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean, timeoutMs = 15_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await read();
-    if (ready(value)) return value;
-    await new Promise(resolve => setTimeout(resolve, 25));
+  const timer = new AbortController();
+  const poll = async () => {
+    while (true) {
+      const value = await read();
+      timer.signal.throwIfAborted();
+      if (ready(value)) return value;
+      await delay(25, undefined, { signal: timer.signal });
+    }
+  };
+  try {
+    return await Promise.race([
+      delay(timeoutMs, undefined, { signal: timer.signal }).then(() => {
+        throw new Error('Timed out waiting for persisted workflow progress');
+      }),
+      poll(),
+    ]);
+  } finally {
+    timer.abort();
   }
-  throw new Error('Timed out waiting for persisted workflow progress');
 }

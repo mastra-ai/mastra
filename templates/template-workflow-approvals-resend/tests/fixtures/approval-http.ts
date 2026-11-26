@@ -279,23 +279,9 @@ export async function httpFixture(
     assert.ok(approval);
     await approvals.coordinator.reconcile();
     assert.equal((await approvals.repository.get(approval.id))!.state, 'pending');
-    assert.equal(
-      (await approvals.repository.notification(approval.id))?.state,
-      'accepted',
-      'Provider did not accept the synthetic approval email',
-    );
-    const delivered = provider.requests
-      .map(entry => JSON.parse(entry.body) as { html: string })
-      .find(entry => entry.html.includes(approval.id));
-    assert.ok(delivered, 'Reviewer did not receive the synthetic approval email');
-    const { document } = parseHTML(delivered.html);
-    const hrefs = [...document.querySelectorAll('a[href]')].map(anchor => anchor.getAttribute('href')!);
-    const approve = hrefs.find(href => new URL(href).pathname === `/approvals/${approval.id}/approve`);
-    const decline = hrefs.find(href => new URL(href).pathname === `/approvals/${approval.id}/decline`);
-    assert.ok(approve && decline, 'Delivered email omitted an approval action');
-    assert.equal(new URL(approve).origin, origin, 'Delivered approve link has an unexpected origin');
-    assert.equal(new URL(decline).origin, origin, 'Delivered decline link has an unexpected origin');
-    const links = { approve, decline };
+    const notification = await approvals.repository.notification(approval.id);
+    assert.ok(notification?.state === 'accepted', 'Provider did not accept the synthetic approval email');
+    const links = provider.deliveredLinks(approval.id, notification.providerKey, origin);
     return { request: approval, links };
   };
   const pending = async (draftId = 'synthetic-draft') =>

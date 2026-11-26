@@ -1,5 +1,7 @@
+import assert from 'node:assert/strict';
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
+import { parseHTML } from 'linkedom';
 import { Resend } from 'resend';
 import { ResendApprovalAdapter } from '../../src/mastra/approvals/resend.ts';
 
@@ -88,6 +90,19 @@ export async function notificationProvider() {
       for (const release of held.splice(0)) release();
     },
     logicalSends: () => logicalSends,
+    deliveredLinks(approvalId: string, providerKey: string | null, origin: string) {
+      const delivery = providerKey && accepted.get(providerKey);
+      assert.ok(delivery, 'Reviewer did not receive the synthetic approval email');
+      const { html } = JSON.parse(delivery.body) as { html: string };
+      const { document } = parseHTML(html);
+      const hrefs = [...document.querySelectorAll('a[href]')].map(anchor => anchor.getAttribute('href')!);
+      const approve = hrefs.find(href => new URL(href).pathname === `/approvals/${approvalId}/approve`);
+      const decline = hrefs.find(href => new URL(href).pathname === `/approvals/${approvalId}/decline`);
+      assert.ok(approve && decline, 'Delivered email omitted an approval action');
+      assert.equal(new URL(approve).origin, origin, 'Delivered approve link has an unexpected origin');
+      assert.equal(new URL(decline).origin, origin, 'Delivered decline link has an unexpected origin');
+      return { approve, decline };
+    },
     adapter: (apiKey = 're_synthetic_fixture_key') =>
       new ResendApprovalAdapter({ apiKey, createClient: key => new Resend(key, { baseUrl }) }),
     close: () =>

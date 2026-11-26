@@ -13,7 +13,7 @@ export function createApprovalStep(options: { id: string; workflowId: string; se
     inputSchema: proposalSchema,
     outputSchema: approvalOutputSchema,
     suspendSchema: approvalEvidenceSchema,
-    resumeSchema: z.string(),
+    resumeSchema: z.uuid(),
     execute: async ({ inputData, resumeData, suspendData, suspend, runId }) => {
       const service = options.service();
       const binding = { workflowId: options.workflowId, runId, stepId: options.id };

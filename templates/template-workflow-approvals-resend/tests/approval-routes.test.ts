@@ -285,6 +285,20 @@ test('approve and decline resume only their matching persisted runs', async t =>
   assert.equal(await fixture.storage.ops.count!(OUTCOMES, { protectedEffect: true }), 1);
 });
 
+test('native resume rejects malformed approval references before changing the suspended run', async t => {
+  const fixture = await httpFixture(t);
+  const entry = await fixture.pending('malformed-approval-reference');
+  const run = await fixture.runtime.workflow.createRun({ runId: entry.request.runId });
+
+  for (const resumeData of ['', 'invalid-uuid']) {
+    await assert.rejects(run.resume({ step: STEP, resumeData }), /Invalid resume data/);
+    assert.equal((await fixture.snapshot(entry.request.runId))?.status, 'suspended');
+  }
+  await fixture.browser(entry.links.approve);
+  await fixture.finishDispatch(entry.request);
+  assert.equal((await fixture.approvals.repository.outcome(entry.request.id))?.decision, 'approved');
+});
+
 test('native resume rejects restored approval evidence with extra fields', async t => {
   const fixture = await httpFixture(t);
   const entry = await fixture.pending('invalid-restored-evidence');

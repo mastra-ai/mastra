@@ -396,6 +396,7 @@ test('competing decisions yield one durable winner and one queued resume', async
     }
     assert.equal(stored.decidedAt, fixture.time());
     assert.equal(stored.decisionSource, 'email');
+    assert.equal((await other.repository.notification(request.id))?.state, 'closed');
     const dispatch = (await other.repository.dispatch(request.id))!;
     assert.deepEqual(dispatch, {
       approvalId: request.id,

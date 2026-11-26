@@ -196,8 +196,11 @@ test('a failed dispatch claim leaves the decision queued and allows later decisi
   await fixture.finishDispatch(entries.find(entry => entry.request.id === blocked.approvalId)!.request);
   assert.equal((await repository.dispatch(blocked.approvalId))?.state, 'resumed');
   assert.equal((await repository.outcome(blocked.approvalId))?.protectedEffect, true);
-  assert.equal((await repository.dispatch(ready.approvalId))?.state, 'resumed');
-  assert.equal((await repository.dispatch(ready.approvalId))?.attempts, 1);
+  const readyDispatch = await until(
+    () => repository.dispatch(ready.approvalId),
+    row => row?.state === 'resumed',
+  );
+  assert.equal(readyDispatch?.attempts, 1);
 });
 
 test('dispatch retries a failed decision lookup and flags incompatible stored decisions', async t => {
@@ -420,11 +423,13 @@ test('standalone quickstart reaches both outcomes with deterministic dependencie
     const runId = await request(server.base, alias);
     const entry = await fixture.reader.storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId });
     assert.ok(entry);
-    await until(
+    const notification = await until(
       () => fixture.approvals.repository.notification(entry.id),
       value => value?.state === 'accepted',
     );
-    await choose(server.base, (await fixture.approvals.service.links(entry.id))[action]);
+    assert.ok(notification);
+    const links = fixture.provider.deliveredLinks(entry.id, notification.providerKey, ORIGIN);
+    await choose(server.base, links[action]);
     await until(
       () => snapshot(fixture, entry),
       value => value?.status === 'success',
