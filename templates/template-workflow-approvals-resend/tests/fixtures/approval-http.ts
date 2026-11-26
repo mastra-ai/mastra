@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer, request, type Server, type IncomingHttpHeaders, type RequestListener } from 'node:http';
-import { createServer as createHttpsServer, type ServerOptions as TlsOptions } from 'node:https';
+import {
+  createServer as createHttpsServer,
+  request as httpsRequest,
+  type ServerOptions as TlsOptions,
+} from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -289,6 +293,8 @@ export async function httpFixture(
     const approve = hrefs.find(href => new URL(href).pathname === `/approvals/${approval.id}/approve`);
     const decline = hrefs.find(href => new URL(href).pathname === `/approvals/${approval.id}/decline`);
     assert.ok(approve && decline, 'Delivered email omitted an approval action');
+    assert.equal(new URL(approve).origin, origin, 'Delivered approve link has an unexpected origin');
+    assert.equal(new URL(decline).origin, origin, 'Delivered decline link has an unexpected origin');
     const links = { approve, decline };
     return { request: approval, links };
   };
@@ -417,8 +423,10 @@ export async function httpFixture(
 
 /** Preserve the exact raw request target, including dot segments that fetch would normalize before sending. */
 export async function rawRequest(base: string, path: string, method = 'GET', headers: Record<string, string> = {}) {
+  const url = new URL(base);
+  const send = url.protocol === 'https:' ? httpsRequest : request;
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const outgoing = request(base, { path, method, headers, signal: AbortSignal.timeout(8_000) }, response => {
+    const outgoing = send(url, { path, method, headers, signal: AbortSignal.timeout(8_000) }, response => {
       let body = '';
       response.once('error', reject);
       response.on('data', chunk => {

@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
 import { test } from 'node:test';
 import { parseHTML } from 'linkedom';
+import { digest } from '../src/mastra/approvals/policy.ts';
 import { DISPATCHES, OUTCOMES, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../src/mastra/approvals/submission.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
@@ -114,10 +115,13 @@ test('restored confirmation proposals with a missing mode cannot issue decision 
     }),
   });
   const { request, links } = await fixture.useCase('deployment');
-  assert.match(await (await fixture.get(links.approve)).text(), /Confirm approval/);
+  const confirmation = await fixture.get(links.approve);
+  assert.equal(confirmation.status, 200);
+  assert.match(await confirmation.text(), /Confirm approval/);
   const { mode, ...policy } = request.proposal.policy;
   assert.equal(mode, 'confirmation');
-  await fixture.storage.ops.updateMany(REQUESTS, { id: request.id }, { proposal: { ...request.proposal, policy } });
+  const proposal = { ...request.proposal, policy };
+  await fixture.storage.ops.updateMany(REQUESTS, { id: request.id }, { proposal, proposalDigest: digest(proposal) });
   const before = await fixture.durable(request);
 
   await assert.rejects(fixture.approvals.service.links(request.id), /Approval links unavailable/);
