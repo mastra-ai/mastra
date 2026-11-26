@@ -47,6 +47,8 @@ Reviewers often work outside the app that started the workflow. Email brings the
 
 ## Deploy to Mastra Platform
 
+<a class="inline-block mt-3" href="https://projects.mastra.ai/~/projects/create/https:/github.com/mastra-ai/template-workflow-approvals-resend" aria-label="Deploy to Mastra Platform"><img src="https://svgbutton.com/v1/button.svg?paddingX=2&paddingY=2" alt="Deploy to Mastra Platform" width="114" height="38" /></a>
+
 1. Attach Turso, Neon, or Postgres to the target environment.
 2. Set the application variables and choose the attached `DATABASE_PROVIDER`. Use the deployed HTTPS origin for `APPROVAL_BASE_URL`.
 3. Deploy, check `/health`, and verify that an email decision resumes the original run. [Hosted setup](docs/deploy-to-mastra-platform.md)
