@@ -164,40 +164,47 @@ test('email renders both action links and persists provider acceptance', async t
   );
 });
 
-test('notification survives both sides of a lost provider response without duplicate send', async t => {
-  const fixture = await setup(t);
-  const request = await fixture.pending();
-  assert.equal((await fixture.runtime.repository.get(request.id))!.state, 'awaiting_suspension');
-  await fixture.runtime.mastra.shutdown();
-  const restarted = fixture.open();
-  fixture.provider.replies.push('reset');
-  await restarted.delivery.reconcile();
-  const first = (await restarted.runtime.repository.notification(request.id))!;
-  assert.equal(first.state, 'retry_due');
-  assert.equal(first.errorCategory, 'transport-ambiguous');
-  assert.equal(first.acceptedId, null);
-  assert.equal(fixture.provider.logicalSends(), 1, 'Provider accepted despite the lost response');
-  assert.equal(fixture.provider.requests.length, 1);
-  await restarted.runtime.mastra.shutdown();
-  fixture.setTime(first.nextAttemptAt!);
-  const recovered = fixture.open();
-  // The frozen sender survives a local configuration change, alongside the identical rendered body.
-  await fixture.coordinator(recovered.runtime, { sender: 'Changed Sender <other@example.test>' }).reconcile();
-  const accepted = (await recovered.runtime.repository.notification(request.id))!;
-  assert.equal(accepted.state, 'accepted');
-  assert.equal(accepted.acceptedId, 'email-fixture-1');
-  assert.equal(accepted.firstAttemptAt, first.firstAttemptAt);
-  assert.equal(accepted.providerKey, first.providerKey);
-  assert.equal(accepted.payloadFingerprint, first.payloadFingerprint);
-  assert.equal(accepted.attempts, 2);
-  assert.equal(fixture.provider.logicalSends(), 1);
-  assert.equal(fixture.provider.requests.length, 2);
-  const [before, after] = fixture.provider.requests;
-  assert.equal(before.body === after.body, true, 'Full provider body changed after restart');
-  assert.equal(before.headers['idempotency-key'] === after.headers['idempotency-key'], true);
-  assert.equal(before.headers.authorization === after.headers.authorization, true);
-  await recovered.delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 2, 'Accepted notification must not send again');
+test('notification survives a lost provider response without duplicate sends', async t => {
+  for (const { name, reply, sendsBeforeRetry } of [
+    { name: 'disconnect before provider acceptance', reply: 'reset-before-acceptance', sendsBeforeRetry: 0 },
+    { name: 'disconnect after provider acceptance', reply: 'reset', sendsBeforeRetry: 1 },
+  ] as const) {
+    await t.test(name, async t => {
+      const fixture = await setup(t);
+      const request = await fixture.pending();
+      assert.equal((await fixture.runtime.repository.get(request.id))!.state, 'awaiting_suspension');
+      await fixture.runtime.mastra.shutdown();
+      const restarted = fixture.open();
+      fixture.provider.replies.push(reply);
+      await restarted.delivery.reconcile();
+      const first = (await restarted.runtime.repository.notification(request.id))!;
+      assert.equal(first.state, 'retry_due');
+      assert.equal(first.errorCategory, 'transport-ambiguous');
+      assert.equal(first.acceptedId, null);
+      assert.equal(fixture.provider.logicalSends(), sendsBeforeRetry);
+      assert.equal(fixture.provider.requests.length, 1);
+      await restarted.runtime.mastra.shutdown();
+      fixture.setTime(first.nextAttemptAt!);
+      const recovered = fixture.open();
+      // The frozen sender survives a local configuration change, alongside the identical rendered body.
+      await fixture.coordinator(recovered.runtime, { sender: 'Changed Sender <other@example.test>' }).reconcile();
+      const accepted = (await recovered.runtime.repository.notification(request.id))!;
+      assert.equal(accepted.state, 'accepted');
+      assert.equal(accepted.acceptedId, 'email-fixture-1');
+      assert.equal(accepted.firstAttemptAt, first.firstAttemptAt);
+      assert.equal(accepted.providerKey, first.providerKey);
+      assert.equal(accepted.payloadFingerprint, first.payloadFingerprint);
+      assert.equal(accepted.attempts, 2);
+      assert.equal(fixture.provider.logicalSends(), 1);
+      assert.equal(fixture.provider.requests.length, 2);
+      const [before, after] = fixture.provider.requests;
+      assert.equal(before.body === after.body, true, 'Full provider body changed after restart');
+      assert.equal(before.headers['idempotency-key'] === after.headers['idempotency-key'], true);
+      assert.equal(before.headers.authorization === after.headers.authorization, true);
+      await recovered.delivery.reconcile();
+      assert.equal(fixture.provider.requests.length, 2, 'Accepted notification must not send again');
+    });
+  }
 });
 
 test('notification retry stops on permanent failure expiry changed payload or deduplication deadline', async t => {

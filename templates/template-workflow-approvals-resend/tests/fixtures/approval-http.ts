@@ -409,7 +409,7 @@ export async function httpFixture(
 /** Preserve the exact raw request target, including dot segments that fetch would normalize before sending. */
 export async function rawRequest(base: string, path: string, method = 'GET', headers: Record<string, string> = {}) {
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const outgoing = request(base, { path, method, headers }, response => {
+    const outgoing = request(base, { path, method, headers, signal: AbortSignal.timeout(8_000) }, response => {
       let body = '';
       response.once('error', reject);
       response.on('data', chunk => {

@@ -8,8 +8,10 @@ import { ApprovalRepository, REQUESTS } from '../src/mastra/approvals/repository
 import { createDatabaseStorage } from '../src/mastra/storage.ts';
 
 const platform = { MASTRA_ENVIRONMENT_ID: 'test-environment' };
-const turso = { TURSO_DATABASE_URL: 'https://db.example.test', TURSO_AUTH_TOKEN: 'synthetic-token' };
-const postgres = { DATABASE_URL: 'postgresql://test:synthetic-password@db.example.test/approvals?sslmode=require' };
+const tursoToken = 'SYNTHETIC_TURSO_TOKEN_CANARY';
+const postgresPassword = 'SYNTHETIC_POSTGRES_PASSWORD_CANARY';
+const turso = { TURSO_DATABASE_URL: 'https://db.example.test', TURSO_AUTH_TOKEN: tursoToken };
+const postgres = { DATABASE_URL: `postgresql://test:${postgresPassword}@db.example.test/approvals?sslmode=require` };
 
 test('explicit selection wins and one usable managed configuration is auto-detected', async t => {
   for (const [env, dialect] of [
@@ -29,24 +31,37 @@ test('explicit selection wins and one usable managed configuration is auto-detec
 });
 
 test('configuration errors name variables and never echo credential values', () => {
-  const secret = 'SYNTHETIC_DATABASE_SECRET';
+  const invalidDatabaseUrl = 'SYNTHETIC_INVALID_DATABASE_URL_CANARY';
+  const invalidProvider = 'SYNTHETIC_INVALID_PROVIDER_CANARY';
+  const redisUrl = 'SYNTHETIC_REDIS_URL_CANARY';
   const scenarios = [
-    [{ ...platform, ...turso, ...postgres }, /DATABASE_PROVIDER explicitly/],
-    [{ ...platform, ...postgres, DATABASE_PROVIDER: 'turso' }, /TURSO_DATABASE_URL.*TURSO_AUTH_TOKEN/],
-    [{ TURSO_AUTH_TOKEN: secret }, /Missing database variables: TURSO_DATABASE_URL/],
-    [{ TURSO_DATABASE_URL: turso.TURSO_DATABASE_URL }, /Missing database variables: TURSO_AUTH_TOKEN/],
-    [{ DATABASE_PROVIDER: 'neon' }, /Missing database variables: DATABASE_URL/],
-    [{ DATABASE_URL: secret }, /Invalid database variables: DATABASE_URL/],
-    [{ DATABASE_PROVIDER: secret }, /Set DATABASE_PROVIDER/],
-    [{ DATABASE_PROVIDER: 'redis', REDIS_URL: secret }, /Redis lacks.*approval storage/],
-    [{ ...platform, REDIS_URL: secret }, /Redis lacks.*approval storage/],
-    [{ ...platform, MASTRA_STORAGE_URL: 'file:./mastra.db' }, /No managed database configured/],
-    [{ ...platform, ...postgres, DATABASE_PROVIDER: 'local' }, /DATABASE_PROVIDER=local.*outside Mastra Platform/],
+    [{ ...platform, ...turso, ...postgres }, /DATABASE_PROVIDER explicitly/, [tursoToken, postgresPassword]],
+    [
+      { ...platform, ...postgres, DATABASE_PROVIDER: 'turso' },
+      /TURSO_DATABASE_URL.*TURSO_AUTH_TOKEN/,
+      [postgresPassword],
+    ],
+    [{ TURSO_AUTH_TOKEN: tursoToken }, /Missing database variables: TURSO_DATABASE_URL/, [tursoToken]],
+    [{ TURSO_DATABASE_URL: turso.TURSO_DATABASE_URL }, /Missing database variables: TURSO_AUTH_TOKEN/, []],
+    [{ DATABASE_PROVIDER: 'neon' }, /Missing database variables: DATABASE_URL/, []],
+    [{ DATABASE_URL: invalidDatabaseUrl }, /Invalid database variables: DATABASE_URL/, [invalidDatabaseUrl]],
+    [{ DATABASE_PROVIDER: invalidProvider }, /Set DATABASE_PROVIDER/, [invalidProvider]],
+    [{ DATABASE_PROVIDER: 'redis', REDIS_URL: redisUrl }, /Redis lacks.*approval storage/, [redisUrl]],
+    [{ ...platform, REDIS_URL: redisUrl }, /Redis lacks.*approval storage/, [redisUrl]],
+    [{ ...platform, MASTRA_STORAGE_URL: 'file:./mastra.db' }, /No managed database configured/, []],
+    [
+      { ...platform, ...postgres, DATABASE_PROVIDER: 'local' },
+      /DATABASE_PROVIDER=local.*outside Mastra Platform/,
+      [postgresPassword],
+    ],
   ] as const;
-  for (const [env, expected] of scenarios) {
+  for (const [env, expected, canaries] of scenarios) {
     assert.throws(
       () => createDatabaseStorage(env),
-      error => error instanceof Error && expected.test(error.message) && !error.message.includes(secret),
+      error =>
+        error instanceof Error &&
+        expected.test(error.message) &&
+        canaries.every(canary => !error.message.includes(canary)),
     );
   }
 });

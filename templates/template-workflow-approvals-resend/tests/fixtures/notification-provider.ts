@@ -11,7 +11,7 @@ type ProviderErrorReply = {
   status: number;
   headers?: Record<string, string>;
 } & ({ name: string; message?: string } | { plainText: string });
-export type ProviderReply = ProviderErrorReply | 'reset' | 'hold';
+export type ProviderReply = ProviderErrorReply | 'reset' | 'reset-before-acceptance' | 'hold';
 
 /** Real socket fixture retains provider idempotency even when the caller loses the response. */
 export async function notificationProvider() {
@@ -63,8 +63,8 @@ export async function notificationProvider() {
       else accept(response, key, body);
       return;
     }
-    if (reply === 'reset') {
-      if (!accepted.has(key)) accepted.set(key, { body, id: `email-fixture-${++logicalSends}` });
+    if (reply === 'reset' || reply === 'reset-before-acceptance') {
+      if (reply === 'reset' && !accepted.has(key)) accepted.set(key, { body, id: `email-fixture-${++logicalSends}` });
       request.socket.destroy();
       return;
     }

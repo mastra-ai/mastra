@@ -123,6 +123,7 @@ test('another approval resumes while the first workflow is still running downstr
   const fast = second.request;
   const { repository } = fixture.approvals;
   slowRunId = slow.runId;
+  let slowRunning = false;
   try {
     await (await fixture.browser(first.links.approve)).click();
     await fixture.runtime.mastra.startWorkers(RECOVERY_WORKER_NAME);
@@ -130,6 +131,7 @@ test('another approval resumes while the first workflow is still running downstr
       () => fixture.snapshot(slow.runId, slow.workflowId),
       snapshot => snapshot?.status === 'running' && snapshot.context[slow.stepId]?.status === 'success',
     );
+    slowRunning = true;
     await (await fixture.browser(second.links.approve)).click();
     await until(
       () => fixture.snapshot(fast.runId, fast.workflowId),
@@ -150,10 +152,12 @@ test('another approval resumes while the first workflow is still running downstr
     assert.equal((await repository.dispatch(fast.id))?.attempts, 1);
   } finally {
     releaseDownstream();
-    await until(
-      () => fixture.snapshot(slow.runId, slow.workflowId),
-      snapshot => snapshot?.status === 'success',
-    );
+    if (slowRunning) {
+      await until(
+        () => fixture.snapshot(slow.runId, slow.workflowId),
+        snapshot => snapshot?.status === 'success',
+      );
+    }
   }
 });
 

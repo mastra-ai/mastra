@@ -220,6 +220,12 @@ test('approve and decline resume only their matching persisted runs', async t =>
     [approved, 'approved', true],
     [declined, 'declined', false],
   ] as const) {
+    const snapshot = await until(
+      () => fixture.snapshot(entry.request.runId),
+      snapshot => snapshot?.status === 'success',
+    );
+    assert.ok(snapshot);
+    assert.equal(snapshot.status, 'success');
     const outcome = await fixture.approvals.repository.outcome(entry.request.id);
     assert.deepEqual(outcome, {
       approvalId: entry.request.id,
@@ -227,9 +233,7 @@ test('approve and decline resume only their matching persisted runs', async t =>
       decision,
       protectedEffect: effect,
     });
-    const snapshot = await fixture.snapshot(entry.request.runId);
-    assert.equal(snapshot!.status, 'success');
-    const step = snapshot!.context[STEP];
+    const step = snapshot.context[STEP];
     assert.equal(step.status, 'success');
     if (step.status !== 'success') throw new Error('Expected completed native approval');
     assert.equal(step.resumePayload, entry.request.id);
