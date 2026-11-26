@@ -9,8 +9,8 @@ Reviewers often work outside the app that started the workflow. Email brings the
 ## Prerequisites
 
 - **[OpenAI API key](https://platform.openai.com/api-keys)** for `OPENAI_API_KEY`.
-- **[Resend API key and sender](https://resend.com/api-keys)** for `RESEND_API_KEY` and `RESEND_FROM`. For a first run, use `onboarding@resend.dev` as the sender and your Resend account email as `DEMO_APPROVER_EMAIL`. Use a verified sending domain with click tracking disabled to test direct approval links for other recipients. [Local email setup](docs/local.md#configure-email-and-ngrok)
-- **[ngrok account and CLI](https://ngrok.com/docs/start)** with your account token configured locally. Set `APPROVAL_BASE_URL` to your assigned HTTPS origin and disable account-level Full Capture. [Local tunnel setup](docs/local.md#configure-email-and-ngrok)
+- **[Resend API key and sender](https://resend.com/api-keys)** for `RESEND_API_KEY` and `RESEND_FROM`. For a first run, use `onboarding@resend.dev` as the sender and your Resend account email as `DEMO_APPROVER_EMAIL`. Use a verified sending domain with click tracking disabled to test direct approval links for other recipients. [Local email setup](docs/troubleshoot-approvals.md#check-live-email-delivery)
+- **[ngrok account and CLI](https://ngrok.com/docs/start)** with your account token configured locally. Set `APPROVAL_BASE_URL` to your assigned HTTPS origin and disable account-level Full Capture. [Local tunnel setup](docs/configure-environment-and-storage.md#local-tunnel-settings)
 - **Approval signing secret** for `APPROVAL_SIGNING_SECRET`. Generate it during setup and keep the same value across restarts.
 
 ## Quickstart 🚀
@@ -30,26 +30,26 @@ Reviewers often work outside the app that started the workflow. Email brings the
 ## Try it out
 
 - **Decline a publication draft.** Run `ai-content-publishing` with `{"request":"Draft a launch announcement for a weekly inventory report"}`. Confirm **Decline** from the email and check that the run reports `protectedEffect: false`.
-- **Try the one-click demo.** Run `simulated-publication` with `{"reviewerEmail":"you@example.com","draftId":"demo-draft","revision":1}`. Use an inbox your sender can reach. The browser submits the selected decision automatically when the link opens. [Review modes and expected results](docs/local.md#run-the-examples)
-- **Restart with an approval pending.** Start a run, wait for its email, then restart Mastra with the same database, origin, and signing secret. Use the original link before it expires and check that the same run resumes. [Operations and recovery](docs/operations.md)
+- **Try the one-click demo.** Run `simulated-publication` with `{"reviewerEmail":"you@example.com","draftId":"demo-draft","revision":1}`. Use an inbox your sender can reach. The browser submits the selected decision automatically when the link opens. [Review modes and expected results](docs/configure-environment-and-storage.md#application-settings)
+- **Restart with an approval pending.** Start a run, wait for its email, then restart Mastra with the same database, origin, and signing secret. Use the original link before it expires and check that the same run resumes. [Operations and recovery](docs/troubleshoot-approvals.md#recover-after-a-restart)
 
 ## Customization
 
 - Ask a coding agent to trace the proposal, approval, and outcome steps in `src/mastra/workflows/use-cases.ts` and propose a plan. For example, “Adapt this workflow to email a reviewer before scheduling a simulated data export.”
-- Change what reviewers see in `src/mastra/approvals/email.ts`, or reuse `createApprovalStep` in your own workflow. [Code walkthrough](docs/customization.md)
+- Change what reviewers see in `src/mastra/approvals/email.ts`, or reuse `createApprovalStep` in your own workflow. [Code walkthrough](docs/add-email-approval.md#build-the-workflow)
 
 ## Documentation
 
-- [Local setup and example workflows](docs/local.md)
-- [Environment variables and database setup](docs/configuration.md)
-- [Operations and recovery](docs/operations.md)
-- [Verified reviewer sessions](docs/verified-reviewers.md)
+- [Local setup and example workflows](docs/configure-environment-and-storage.md#application-settings)
+- [Environment variables and database setup](docs/configure-environment-and-storage.md)
+- [Operations and recovery](docs/troubleshoot-approvals.md)
+- [Verified reviewer sessions](docs/add-email-approval.md#require-a-signed-in-reviewer)
 
 ## Deploy to Mastra Platform
 
 1. Attach Turso, Neon, or Postgres to the target environment.
 2. Set the application variables and choose the attached `DATABASE_PROVIDER`. Use the deployed HTTPS origin for `APPROVAL_BASE_URL`.
-3. Deploy, check `/health`, and verify that an email decision resumes the original run. [Hosted setup](docs/hosted.md)
+3. Deploy, check `/health`, and verify that an email decision resumes the original run. [Hosted setup](docs/deploy-to-mastra-platform.md)
 
 ## About Mastra templates
 
