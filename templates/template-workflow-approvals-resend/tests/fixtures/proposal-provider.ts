@@ -25,6 +25,7 @@ export async function proposalProvider(
 ) {
   const requests: ProposalGenerationInput[] = [];
   const server = createServer(async (request, response) => {
+    request.setEncoding('utf8');
     let body = '';
     for await (const chunk of request) body += chunk;
     assert.equal(request.url, '/proposals');

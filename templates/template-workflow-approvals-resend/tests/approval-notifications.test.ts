@@ -795,11 +795,12 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
   });
   const sending = delivery.reconcile();
   try {
-    for (let number = 1; number <= 4; number++) {
-      if (number > 1) {
-        await until(async () => pacingWait, Boolean, 2_000);
-        await advancePacing(100);
-      }
+    await until(async () => fixture.provider.held.length, Boolean, 2_000);
+    assert.equal(fixture.provider.requests[0]?.headers['idempotency-key'], `approval/${urgent.id}/notification/v1`);
+
+    for (let number = 2; number <= 4; number++) {
+      await until(async () => pacingWait, Boolean, 2_000);
+      await advancePacing(100);
       await until(
         async () => fixture.provider.held.length,
         length => length >= number,
@@ -811,11 +812,6 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
     await advancePacing(100);
     assert.equal(scheduled, 4, 'A fifth delivery was scheduled while four slots were occupied');
     assert.equal(fixture.provider.requests.length, 4);
-    assert.ok(
-      fixture.provider.requests.some(
-        request => request.headers['idempotency-key'] === `approval/${urgent.id}/notification/v1`,
-      ),
-    );
     assert.equal((await repository.notification(urgent.id))?.state, 'sending');
 
     fixture.provider.held.shift()!();

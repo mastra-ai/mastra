@@ -161,7 +161,7 @@ export class ResumeCoordinator {
   private startResume(claim: ResumeDispatch, checkpoint: ApprovalCheckpoint): void {
     const pending: PendingResume = { claimVersion: claim.claimVersion, checkpoint, settled: false };
     this.pendingResumes.set(claim.approvalId, pending);
-    // The execution promise may outlive the claim. Only reconciliation writes dispatch state.
+    // The execution promise may outlive the lease. Only reconciliation writes dispatch state.
     const settle = () => {
       pending.settled = true;
     };
@@ -169,7 +169,8 @@ export class ResumeCoordinator {
   }
 
   private async reconcileResume(claim: ResumeDispatch, pending: PendingResume): Promise<void> {
-    const waiting = !pending.settled && (claim.claimExpiresAt ?? 0) > this.time();
+    // The lease allows recovery after restart. This worker still owns a resume it can observe.
+    const waiting = !pending.settled;
     const state = await this.options.checkpoints.read(pending.checkpoint).catch(error => {
       if (waiting || claim.attempts >= MAX_DISPATCH_ATTEMPTS) throw error;
       return undefined;

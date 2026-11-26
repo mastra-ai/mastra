@@ -275,6 +275,11 @@ export async function httpFixture(
     assert.ok(approval);
     await approvals.coordinator.reconcile();
     assert.equal((await approvals.repository.get(approval.id))!.state, 'pending');
+    assert.equal(
+      (await approvals.repository.notification(approval.id))?.state,
+      'accepted',
+      'Provider did not accept the synthetic approval email',
+    );
     const delivered = provider.requests
       .map(entry => JSON.parse(entry.body) as { html: string })
       .find(entry => entry.html.includes(approval.id));

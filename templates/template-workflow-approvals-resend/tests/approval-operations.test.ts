@@ -246,6 +246,58 @@ test('dispatch retries a failed decision lookup and flags incompatible stored de
   assert.equal((await fixture.snapshot(incompatible.request.runId))?.status, 'suspended');
 });
 
+test('a delayed final resume stays reconcilable after its lease expires', async t => {
+  const fixture = await httpFixture(t);
+  const { request, links } = await fixture.pending('delayed-resume');
+  await fixture.browser(links.approve);
+  const { repository, dispatch } = fixture.approvals;
+  await fixture.storage.ops.updateMany(DISPATCHES, { approvalId: request.id }, { attempts: 7, claimVersion: 7 });
+
+  const workflow = fixture.runtime.mastra.getWorkflowById(request.workflowId);
+  const createRun = workflow.createRun.bind(workflow);
+  let releaseReopen!: () => void;
+  const reopening = new Promise<void>(resolve => {
+    releaseReopen = resolve;
+  });
+  const delayed = t.mock.method(workflow, 'createRun', async (...args: Parameters<typeof createRun>) => {
+    // Delay reopening after the coordinator verified the suspension, before native resume.
+    await reopening;
+    return createRun(...args);
+  });
+  try {
+    await dispatch.reconcile();
+    await until(async () => delayed.mock.callCount(), Boolean);
+    const claim = await repository.dispatch(request.id);
+    assert.equal(claim?.state, 'dispatching');
+    assert.equal(claim.attempts, 8);
+    assert.ok(claim.claimExpiresAt);
+
+    fixture.setTime(claim.claimExpiresAt + 60_000);
+    await dispatch.reconcile();
+    const stillDispatching = await repository.dispatch(request.id);
+    assert.equal(stillDispatching?.state, 'dispatching');
+    assert.equal(stillDispatching.attempts, 8);
+    assert.equal(delayed.mock.callCount(), 1);
+    assert.equal((await fixture.snapshot(request.runId))?.status, 'suspended');
+    assert.equal(await repository.outcome(request.id), null);
+  } finally {
+    releaseReopen();
+    if (delayed.mock.callCount() > 0)
+      await until(
+        () => fixture.snapshot(request.runId),
+        snapshot => snapshot?.status === 'success',
+      );
+  }
+
+  await dispatch.reconcile();
+  const finished = await repository.dispatch(request.id);
+  assert.equal(finished?.state, 'resumed');
+  assert.equal(finished.attempts, 8);
+  assert.equal(finished.claimExpiresAt, null);
+  assert.equal((await repository.outcome(request.id))?.protectedEffect, true);
+  assert.equal(await fixture.storage.ops.count!(OUTCOMES, { approvalId: request.id }), 1);
+});
+
 test('expired final dispatch attempts leave suspended workflows for operator attention', async t => {
   const fixture = await httpFixture(t);
   const resume = await fixture.pending('exhausted-resume');
