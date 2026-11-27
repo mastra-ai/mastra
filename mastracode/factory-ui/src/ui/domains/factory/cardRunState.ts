@@ -1,4 +1,4 @@
-import type { CardRunState } from '../../../api/types';
+import type { CardRunState } from '@internal/factory-contract';
 
 export type CardRunStatePresentation = {
   /** The step state, as a person reads it. */

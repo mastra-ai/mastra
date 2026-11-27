@@ -226,6 +226,8 @@ export type WorkItemListResponse = z.infer<typeof workItemListResponseSchema>;
 export type WorkItemStartersResponse = z.infer<typeof workItemStartersResponseSchema>;
 export type WorkItemActivityResponse = z.infer<typeof workItemActivityResponseSchema>;
 export type WorkItemSessionRepositoryResponse = z.infer<typeof workItemSessionRepositoryResponseSchema>;
+export type CardRunState = z.infer<typeof cardRunStateSchema>;
+export type WorkItemRunStateResponse = z.infer<typeof workItemRunStateResponseSchema>;
 
 /** The filters a board view picks values for; each is sent once per picked value. */
 export const BOARD_PHASES_FILTERS = [

@@ -1,10 +1,10 @@
 import type { WorkItem } from '@internal/factory-contract';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { boardOf, phaseLabel } from '@mastra/playground-ui/domains/factory';
+import { useWorkItemRunStateQuery } from '@mastra/react/hooks/factory';
 
 import type { InstalledBoardInfo } from '../../../../api/types';
 import { cardRunStatePresentation } from '../cardRunState';
-import { useCardRunState } from '../hooks/useCardRunState';
 
 /** What the card's board run says it is doing; nothing on a board engine that records none. */
 export function CardRunState({
@@ -16,7 +16,7 @@ export function CardRunState({
   factoryId: string;
   boards: readonly InstalledBoardInfo[] | undefined;
 }) {
-  const { data: runState } = useCardRunState(factoryId, item.id);
+  const { data: runState } = useWorkItemRunStateQuery(factoryId, item.id);
   if (!runState) return null;
   const shown = cardRunStatePresentation(runState);
   const phase = runState.phase ? phaseLabel(boardOf(boards, item), runState.phase) : undefined;

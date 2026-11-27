@@ -114,7 +114,7 @@ describe('createRunStopMarker', () => {
     expect(aborted).toEqual(['session-1']);
   });
 
-  it('tells the board engine of the stop once the abort succeeded, for each card the session was running', async () => {
+  it('tells the board engine of the stop once the abort succeeded, for each card the session was running, and who stopped it', async () => {
     const { workItems, binding } = await setupWithBinding();
     // The card's phase run going on the session, as the dispatcher leased it; a decision of another
     // role, or no run at all, names nothing.
@@ -135,7 +135,7 @@ describe('createRunStopMarker', () => {
       createRunStopMarker({
         auth: signedInToOrg1,
         workItems: () => workItems,
-        boardEngine: () => ({ runStopped: async seat => void heard.push(seat) }),
+        boardEngine: () => ({ runStopped: async (seat, by) => void heard.push({ seat, by }) }),
         runInFlight: async sessionId => running && sessionId === 'session-1',
       }),
     );
@@ -158,11 +158,14 @@ describe('createRunStopMarker', () => {
     await vi.waitFor(() =>
       expect(heard).toEqual([
         {
-          orgId: ORG_ID,
-          factoryProjectId: 'project-1',
-          workItemId: binding.workItemId,
-          role: 'work',
-          runKey: 'ingress-2:execute:build',
+          seat: {
+            orgId: ORG_ID,
+            factoryProjectId: 'project-1',
+            workItemId: binding.workItemId,
+            role: 'work',
+            runKey: 'ingress-2:execute:build',
+          },
+          by: { userId: 'user-1' },
         },
       ]),
     );

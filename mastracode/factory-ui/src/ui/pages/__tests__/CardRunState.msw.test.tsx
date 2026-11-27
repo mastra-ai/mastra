@@ -1,11 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
+import type { CardRunState } from '@internal/factory-contract';
+import { factoryKeys } from '@mastra/react/hooks/factory';
 
 import { server } from '../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL } from '../../../../e2e/ui/render';
-import { queryKeys } from '../../../api/keys';
-import type { CardRunState } from '../../../api/types';
 import { CARD_ID, renderAt, stubCard, stubPageWidth } from './fixtures/cardDraft';
 import { DRAFT_SESSION_ID, FACTORY_ID, stubDraftRoute } from './fixtures/draftRoute';
 
@@ -101,7 +101,7 @@ describe("a card's board run state in its details", () => {
     const { panel, client } = await openCard();
     await waitFor(() => expect(reads.count).toBeGreaterThan(0));
     await waitFor(() =>
-      expect(client.getQueryState(queryKeys.workItemRunState(FACTORY_ID, CARD_ID))?.status).toBe('success'),
+      expect(client.getQueryState(factoryKeys.workItemRunState(FACTORY_ID, CARD_ID))?.status).toBe('success'),
     );
 
     expect(within(panel).queryByRole('region', { name: 'Automation' })).not.toBeInTheDocument();

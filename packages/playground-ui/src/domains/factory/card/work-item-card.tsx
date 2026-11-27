@@ -1,6 +1,6 @@
 import { cardThreadSession, itemThreadSession } from '@internal/factory-contract';
 import type { SessionRowStatus, WorkItem, FactoryDecisionSummary } from '@mastra/client-js';
-import { useBoardCatalog } from '@mastra/react/hooks/factory';
+import { useBoardCatalog, useWorkItemRunStateQuery } from '@mastra/react/hooks/factory';
 import type { ReactElement } from 'react';
 import { BoardCard, useBoardNavigation } from '../board';
 import type { DragPayload } from '../board/board-drag';
@@ -93,6 +93,8 @@ export function WorkItemCard({
   const catalog = useBoardCatalog(item.githubProjectId);
   const boardId = itemBoard(item);
   const definition = catalog.data?.find(board => board.id === boardId);
+  // Only a card whose automation failed asks its board run why: one read per such card, not per card.
+  const { data: runState } = useWorkItemRunStateQuery(item.githubProjectId, item.id, decision?.status === 'failed');
   const {
     moves,
     proposedRunLabel,
@@ -111,6 +113,7 @@ export function WorkItemCard({
     retryingDecisionId,
     sessionStatus,
     sessionHolds,
+    ...(runState?.state === 'needs_attention' && runState.reason ? { attentionReason: runState.reason } : {}),
     onApproveProposal,
     onRetryDecision,
     onMove,
