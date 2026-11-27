@@ -17,7 +17,7 @@ export function CappedRows<T>({ items, render }: { items: readonly T[]; render: 
         <Button
           variant="ghost"
           size="sm"
-          className="w-full justify-start text-muted-foreground"
+          className="text-muted-foreground w-full justify-start"
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
         >

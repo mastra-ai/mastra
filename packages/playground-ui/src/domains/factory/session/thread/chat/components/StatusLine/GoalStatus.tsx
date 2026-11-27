@@ -8,7 +8,7 @@ export function GoalStatus() {
   if (!goal || goal.status === 'done') return null;
 
   return (
-    <span className="inline-flex items-center gap-1 text-badge-pink-indicator [&_svg]:text-badge-pink-indicator">
+    <span className="text-badge-pink-indicator [&_svg]:text-badge-pink-indicator inline-flex items-center gap-1">
       <IconTarget className="size-icon-sm" /> {goal.status === 'paused' ? 'goal paused' : 'pursuing goal'}
     </span>
   );

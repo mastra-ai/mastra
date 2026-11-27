@@ -35,13 +35,13 @@ export function PanelSubject({
   return (
     <div className={cn('flex h-control-sm min-w-0 flex-1 items-center gap-1', !slotted && 'ps-2')}>
       {slotted ? (
-        <span className="grid h-control-sm min-w-control-sm shrink-0 place-items-center *:col-start-1 *:row-start-1">
+        <span className="h-control-sm min-w-control-sm grid shrink-0 place-items-center *:col-start-1 *:row-start-1">
           {icon ? <span className={cn('flex items-center', lead && 'invisible')}>{icon}</span> : null}
           {lead}
         </span>
       ) : null}
       {loading ? (
-        <span role="status" aria-label="Loading title" className="flex h-control-sm min-w-0 flex-1 items-center">
+        <span role="status" aria-label="Loading title" className="h-control-sm flex min-w-0 flex-1 items-center">
           <SkeletonText className="w-48 max-w-full motion-reduce:before:animate-none" />
         </span>
       ) : title ? (

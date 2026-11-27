@@ -122,6 +122,9 @@ export const queryKeys = {
   // Outside the board's key: these hold counts and dates, not cards, so a rewrite of the cached cards must not reach them.
   boardFacts: factoryKeys.boardFacts,
   workItemStarters: factoryKeys.workItemStarters,
+  // Under the board's facts: every feed frame re-reads it, and no rewrite of the cached cards reaches it.
+  workItemRunState: (factoryProjectId: string | undefined, workItemId: string | undefined) =>
+    [...factoryKeys.boardFacts(factoryProjectId), 'run-state', workItemId ?? null] as const,
   workItemActivity: factoryKeys.workItemActivity,
   workItemFilterOptions: factoryKeys.workItemFilterOptions,
   // Apart from a session page's read of the same route, so the feed refreshes only the sidebar's.

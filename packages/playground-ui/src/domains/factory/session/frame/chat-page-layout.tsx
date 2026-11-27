@@ -27,7 +27,7 @@ export function ChatPageLayout({
 }: ChatPageLayoutProps) {
   const slots = useSidebarHeaderSlots({
     breadcrumbs: title ? (
-      <div className="flex h-control-sm min-w-0 items-center gap-0.5">
+      <div className="h-control-sm flex min-w-0 items-center gap-0.5">
         <Txt as="h1" variant="label" tone="ink" className="min-w-0 truncate px-3">
           {title}
         </Txt>

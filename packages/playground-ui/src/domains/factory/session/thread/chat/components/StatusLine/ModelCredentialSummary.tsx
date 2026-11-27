@@ -8,12 +8,12 @@ export function ModelCredentialSummary({ modelId }: { modelId: string | undefine
   const credential = useModelCredential(modelId);
   if (!credential) return null;
   return (
-    <div className="flex flex-col gap-1 px-3 py-2 text-caption">
+    <div className="text-caption flex flex-col gap-1 px-3 py-2">
       <div className="flex min-w-0 items-center gap-1.5">
         <ProviderBrandIcon provider={credential.provider} fallback={<IconKey2 className="size-icon-sm" />} />
-        <span className="truncate font-medium text-foreground">{credential.credential}</span>
+        <span className="text-foreground truncate font-medium">{credential.credential}</span>
       </div>
-      <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+      <div className="text-muted-foreground flex min-w-0 items-center gap-1.5">
         <HolderBadge holder={credential.holder} />
         <span className="truncate">{credential.holderDescription}</span>
       </div>

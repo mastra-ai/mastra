@@ -106,6 +106,40 @@ export const workItemActivityResponseSchema = z.object({
   doneAt: z.array(z.string()),
 });
 
+/** What a card is doing, as its board's engine last recorded it. */
+export const CARD_RUN_STATES = [
+  'resting',
+  'awaiting_start',
+  'running',
+  'probing',
+  'awaiting_approval',
+  'needs_attention',
+  'terminal',
+] as const;
+
+export const cardRunStateSchema = z.object({
+  state: z.enum(CARD_RUN_STATES),
+  /** The phase the state was recorded in. */
+  phase: z.string().optional(),
+  /** Runs that ended in this phase without reporting how it ended. */
+  probes: countSchema.optional(),
+  /** The outcome the last phase ended with. */
+  lastOutcome: z.string().optional(),
+  /** Why the card needs attention, in a fixed wording. */
+  reason: z.string().optional(),
+  /** The last failed attempt at the phase's run. */
+  attempts: countSchema.optional(),
+  /** The code of the failure that left the card needing attention. */
+  failure: z.string().optional(),
+  /** When a running or probing card is looked at again (epoch ms). */
+  deadlineAt: countSchema.optional(),
+});
+
+export const workItemRunStateResponseSchema = z.object({
+  /** Absent on a board engine that keeps no record, and for a card it hasn't recorded yet. */
+  runState: cardRunStateSchema.optional(),
+});
+
 export const BOARD_PHASES_SORTS = ['recent', 'recent-mine', 'created-newest', 'created-oldest'] as const;
 
 /**

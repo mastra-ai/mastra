@@ -89,7 +89,7 @@ export function MovesGraph({
     <div className="flex flex-col gap-1">
       <div className="flex min-w-0 items-center justify-between gap-3 pr-2">
         <PanelHeading detail={moved}>Moves</PanelHeading>
-        <div aria-hidden className="flex min-w-0 items-center gap-1.5 [&>svg]:size-icon-sm">
+        <div aria-hidden className="[&>svg]:size-icon-sm flex min-w-0 items-center gap-1.5">
           {shown ? (
             <>
               <BoardStageIcon stage={shown.entry.stage} kind={shown.kind} decorative />
@@ -139,7 +139,7 @@ export function MovesGraph({
         >
           {lanes.map((stage, lane) => (
             <div key={stage} aria-hidden className={cn('relative flex items-center', laneClass)}>
-              <span className="h-(--bar) w-full rounded-full bg-fill-subtle" />
+              <span className="bg-fill-subtle h-(--bar) w-full rounded-full" />
               {points
                 .filter(stay => stay.lane === lane)
                 .map(stay => {
