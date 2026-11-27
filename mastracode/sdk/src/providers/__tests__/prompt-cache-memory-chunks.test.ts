@@ -109,7 +109,10 @@ describe('cache_control sent for observational memory chunks', () => {
     chunk('09:00', 'User likes tea') + boundary('2026-11-20T09:05:00Z') + chunk('10:00', 'User moved to Sooke');
   const threeChunks = twoChunks + boundary('2026-11-20T10:05:00Z') + chunk('11:00', 'User adopted a cat');
 
-  async function send(activeObservations: string, currentDate: string, currentTask: string) {
+  type Caller = { scope?: 'conversation' | 'system'; tools?: any[]; markInstructions?: boolean };
+  let lastWarnings: any[] = [];
+
+  async function send(activeObservations: string, currentDate: string, currentTask: string, caller: Caller = {}) {
     const store = await new InMemoryStore().getStore('memory');
     if (!store) throw new Error('InMemoryStore has no memory domain');
     await store.saveThread({
@@ -143,15 +146,33 @@ describe('cache_control sent for observational memory chunks', () => {
     const gateway = new MastraCodeGateway({
       mastraGatewayBaseUrl: baseUrl,
       routeThroughMastraGateway: true,
+      anthropicPromptCacheScope: caller.scope,
       credentialStore,
     });
     const model = gateway.resolveLanguageModel({ providerId: 'anthropic', modelId: 'claude-haiku-4-5', apiKey: 'k' });
+    const prompt: any[] = list.get.all.aiV5.prompt();
+    if (caller.markInstructions) prompt[0] = { ...prompt[0], providerOptions: callerMark };
     const before = bodies.length;
-    await (model as any).doGenerate({ prompt: list.get.all.aiV5.prompt() });
+    const result = await (model as any).doGenerate({ prompt, tools: caller.tools });
+    lastWarnings = result.warnings ?? [];
     expect(bodies.length).toBe(before + 1);
     expect(bodies.at(-1).url).toBe('/v1/messages');
     return bodies.at(-1).body;
   }
+
+  const callerMark = { anthropic: { cacheControl: { type: 'ephemeral' } } };
+  const lookupTool = {
+    type: 'function',
+    name: 'lookup',
+    description: 'Look something up',
+    inputSchema: { type: 'object', properties: {} },
+    providerOptions: callerMark,
+  };
+  const capWarnings = () => lastWarnings.filter(w => JSON.stringify(w).includes('breakpoint'));
+  const lastMessageMarked = (body: any) => {
+    const content = body.messages.at(-1).content;
+    return Array.isArray(content) && content.some((part: any) => part.cache_control);
+  };
 
   const isChunk = (block: any) => typeof block.text === 'string' && block.text.startsWith('<observations>\n');
   const lastChunkIndex = (body: any): number => body.system.map(isChunk).lastIndexOf(true);
@@ -186,5 +207,39 @@ describe('cache_control sent for observational memory chunks', () => {
     expect(JSON.stringify(after.system.slice(0, mark + 1))).toBe(JSON.stringify(before.system.slice(0, mark + 1)));
     expect(before.system[mark].cache_control).toBeDefined();
     expect(breakpoints(after)).toBe(4);
+  });
+
+  // Anthropic takes at most 4 marks and the adapter drops the rest, so the chunk mark is the one to give up.
+  it('skips the chunk mark when a caller tool mark would make five, so the tool keeps its mark', async () => {
+    const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', { tools: [lookupTool] });
+
+    expect(body.tools[0].cache_control).toBeDefined();
+    expect(lastMessageMarked(body)).toBe(true);
+    expect(body.system[lastChunkIndex(body)].cache_control).toBeUndefined();
+    expect(breakpoints(body)).toBe(4);
+    expect(capWarnings()).toEqual([]);
+  });
+
+  it('skips the chunk mark when a caller system mark would make five, so the last message keeps its mark', async () => {
+    const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', { markInstructions: true });
+
+    // The Claude Code identity block comes first on the OAuth route.
+    expect(body.system.find((block: any) => block.text === 'Instructions').cache_control).toBeDefined();
+    expect(lastMessageMarked(body)).toBe(true);
+    expect(body.system[lastChunkIndex(body)].cache_control).toBeUndefined();
+    expect(breakpoints(body)).toBe(4);
+    expect(capWarnings()).toEqual([]);
+  });
+
+  it('still marks the chunk when a caller mark leaves room, with the system scope', async () => {
+    const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', {
+      scope: 'system',
+      tools: [lookupTool],
+    });
+
+    expect(body.tools[0].cache_control).toBeDefined();
+    expect(body.system[lastChunkIndex(body)].cache_control).toBeDefined();
+    expect(breakpoints(body)).toBe(4);
+    expect(capWarnings()).toEqual([]);
   });
 });
