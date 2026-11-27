@@ -1108,7 +1108,13 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       Array.isArray(persistedSandboxPaths) && persistedSandboxPaths.every(path => typeof path === 'string')
         ? persistedSandboxPaths
         : [];
-    const persistedStateKeys = ['thinkingLevel', 'notifications', 'modelRoute', MODEL_FALLBACK_STATE_KEY] as const;
+    const persistedStateKeys = [
+      'thinkingLevel',
+      'notifications',
+      'isolatedMemory',
+      'modelRoute',
+      MODEL_FALLBACK_STATE_KEY,
+    ] as const;
     for (const key of persistedStateKeys) {
       const value = metadata?.[key];
       if (value !== undefined) (baseState as Record<string, unknown>)[key] = value;

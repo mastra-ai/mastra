@@ -119,6 +119,36 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     expect((session.state.get() as any).notifications).toBe('both');
   });
 
+  it('keeps isolatedMemory on its own thread across new threads, switches and restarts', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+
+    const isolated = await session.thread.create();
+    await session.state.set({ isolatedMemory: true } as any);
+
+    const memory = await storage.getStore('memory');
+    const savedIsolated = await memory?.getThreadById({ threadId: isolated.id });
+    expect(savedIsolated?.metadata?.isolatedMemory).toBe(true);
+
+    const later = await session.thread.create();
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+    const savedLater = await memory?.getThreadById({ threadId: later.id });
+    expect(savedLater?.metadata?.isolatedMemory).toBeUndefined();
+
+    await session.thread.switch({ threadId: isolated.id });
+    expect((session.state.get() as any).isolatedMemory).toBe(true);
+
+    await session.thread.switch({ threadId: later.id });
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+
+    const restarted = createController(storage);
+    await restarted.init();
+    const restartedSession = await restarted.createSession({ id: 'restarted-session', ownerId: 'test-owner' });
+    await restartedSession.thread.switch({ threadId: isolated.id });
+    expect((restartedSession.state.get() as any).isolatedMemory).toBe(true);
+  });
+
   it('restores each valid preference even when the other stored value is invalid', async () => {
     const stateSchema = z.object({
       thinkingLevel: z.enum(['off', 'low', 'medium', 'high']).optional(),
