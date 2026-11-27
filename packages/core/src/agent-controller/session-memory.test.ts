@@ -83,7 +83,7 @@ describe('Session.getMemory', () => {
   });
 
   it('keeps two resources and their effective settings separate on one controller', async () => {
-    const { controller, llm } = setup();
+    const { controller, llm, resolved } = setup();
     await controller.init();
     const source = await controller.createSession({ id: 'source', ownerId: 'owner', resourceId: 'source-resource' });
     const target = await controller.createSession({ id: 'target', ownerId: 'owner', resourceId: 'other-resource' });
@@ -96,6 +96,11 @@ describe('Session.getMemory', () => {
     expect(targetMemory?.getMergedThreadConfig().lastMessages).toBe(31);
     expect(await source.getMemory()).toBe(sourceMemory);
     expect(llm.getRequests()).toHaveLength(0);
+    resolved.length = 0;
+    await target.sendMessage({ content: 'Use only this resource memory.' });
+    expect(llm.getRequests()).toHaveLength(1);
+    expect(resolved.length).toBeGreaterThan(0);
+    expect(resolved.every(entry => entry.memory === targetMemory && entry.resourceId === 'other-resource')).toBe(true);
   });
 
   it('returns undefined when memory is disabled without a provider call', async () => {
