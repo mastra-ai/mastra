@@ -83,13 +83,15 @@ export const claudeCodeMiddleware: LanguageModelMiddleware = {
 /**
  * Prompt caching middleware for Anthropic
  *
- * Adds cache breakpoints at strategic locations:
+ * Adds cache breakpoints at strategic locations, at most four (Anthropic's limit):
  * 1. Last system message before observational memory's context, when memory adds one
- * 2. Last system message (end of static instructions + dynamic memory)
- * 3. Most recent user/assistant message (conversation context), `conversation` scope only
+ * 2. Last observation chunk of that context, when it is not also the last system message
+ * 3. Last system message (end of static instructions + dynamic memory)
+ * 4. Most recent user/assistant message (conversation context), `conversation` scope only
  *
  * This allows Anthropic to cache:
  * - System prompts and instructions (rarely change), even after memory rewrites its observations
+ * - Observation chunks that a memory update left unchanged
  * - Conversation history up to the last message
  */
 const isObservationalMemoryContext = (message: { role: string; content: unknown }) =>
@@ -97,6 +99,12 @@ const isObservationalMemoryContext = (message: { role: string; content: unknown 
   typeof message.content === 'string' &&
   (message.content.startsWith(OBSERVATION_CONTEXT_PROMPT_THREAD) ||
     message.content.startsWith(OBSERVATION_CONTEXT_PROMPT));
+
+const isObservationChunk = (message: { role: string; content: unknown }) =>
+  message.role === 'system' &&
+  typeof message.content === 'string' &&
+  message.content.startsWith('<observations>\n') &&
+  message.content.endsWith('\n</observations>');
 
 export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): LanguageModelMiddleware => ({
   specificationVersion: 'v4',
@@ -163,6 +171,17 @@ export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): L
       (prompt[beforeMemoryIdx] as any).role === 'system'
     ) {
       prompt[beforeMemoryIdx] = addCacheToMessage(prompt[beforeMemoryIdx]);
+    }
+
+    // Memory renders each observation chunk as its own closed block and adds new chunks after
+    // the older ones, then date hints and the current task, which change more often. A mark on
+    // the last chunk lets a memory update that only adds chunks still read the older ones back.
+    if (memoryContextIdx >= 0) {
+      for (let i = lastSystemIdx; i > memoryContextIdx; i--) {
+        if (!isObservationChunk(prompt[i] as any)) continue;
+        if (i !== lastSystemIdx) prompt[i] = addCacheToMessage(prompt[i]);
+        break;
+      }
     }
 
     // Add cache breakpoint to the most recent message (last in array)
