@@ -85,9 +85,9 @@ export const claudeCodeMiddleware: LanguageModelMiddleware = {
  *
  * Adds cache breakpoints at strategic locations, at most four (Anthropic's limit):
  * 1. Last system message before observational memory's context, when memory adds one
- * 2. Last observation chunk of that context, when it is not also the last system message
- * 3. Last system message (end of static instructions + dynamic memory)
- * 4. Most recent user/assistant message (conversation context), `conversation` scope only
+ * 2. Last system message (end of static instructions + dynamic memory)
+ * 3. Most recent user/assistant message (conversation context), `conversation` scope only
+ * 4. Last observation chunk of memory's context, only while the request has fewer than four marks
  *
  * This allows Anthropic to cache:
  * - System prompts and instructions (rarely change), even after memory rewrites its observations
@@ -100,11 +100,32 @@ const isObservationalMemoryContext = (message: { role: string; content: unknown 
   (message.content.startsWith(OBSERVATION_CONTEXT_PROMPT_THREAD) ||
     message.content.startsWith(OBSERVATION_CONTEXT_PROMPT));
 
+const hasCacheMark = (providerOptions: any) =>
+  Boolean(providerOptions?.anthropic?.cacheControl ?? providerOptions?.anthropic?.cache_control);
+
+// Counts marks the way the Anthropic adapter does: a part's own mark, else the message's mark
+// on its last part, and each tool's mark. The adapter drops every mark after the fourth.
+const countCacheMarks = (prompt: any[], tools: any[] | undefined) => {
+  let count = tools?.filter(tool => hasCacheMark(tool.providerOptions)).length ?? 0;
+  for (const message of prompt) {
+    if (!Array.isArray(message.content)) {
+      if (hasCacheMark(message.providerOptions)) count++;
+      continue;
+    }
+    count += message.content.filter((part: any) => hasCacheMark(part.providerOptions)).length;
+    const lastPart = message.content.at(-1);
+    if (lastPart && !hasCacheMark(lastPart.providerOptions) && hasCacheMark(message.providerOptions)) count++;
+  }
+  return count;
+};
+
 const isObservationChunk = (message: { role: string; content: unknown }) =>
   message.role === 'system' &&
   typeof message.content === 'string' &&
   message.content.startsWith('<observations>\n') &&
   message.content.endsWith('\n</observations>');
+
+const MAX_ANTHROPIC_CACHE_MARKS = 4;
 
 export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): LanguageModelMiddleware => ({
   specificationVersion: 'v4',
@@ -173,21 +194,22 @@ export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): L
       prompt[beforeMemoryIdx] = addCacheToMessage(prompt[beforeMemoryIdx]);
     }
 
-    // Memory renders each observation chunk as its own closed block and adds new chunks after
-    // the older ones, then date hints and the current task, which change more often. A mark on
-    // the last chunk lets a memory update that only adds chunks still read the older ones back.
-    if (memoryContextIdx >= 0) {
-      for (let i = lastSystemIdx; i > memoryContextIdx; i--) {
-        if (!isObservationChunk(prompt[i] as any)) continue;
-        if (i !== lastSystemIdx) prompt[i] = addCacheToMessage(prompt[i]);
-        break;
-      }
-    }
-
     // Add cache breakpoint to the most recent message (last in array)
     const lastIdx = prompt.length - 1;
     if (scope === 'conversation' && lastIdx >= 0 && lastIdx !== lastSystemIdx) {
       prompt[lastIdx] = addCacheToMessage(prompt[lastIdx]);
+    }
+
+    // Memory renders each observation chunk as its own closed block and adds new chunks after
+    // the older ones, then date hints and the current task, which change more often. A mark on
+    // the last chunk lets a memory update that only adds chunks still read the older ones back.
+    // It is the one optional mark, so it is left out when it would be the fifth.
+    if (memoryContextIdx >= 0 && countCacheMarks(prompt, params.tools) < MAX_ANTHROPIC_CACHE_MARKS) {
+      for (let i = lastSystemIdx; i > memoryContextIdx; i--) {
+        if (!isObservationChunk(prompt[i] as any)) continue;
+        if (!hasCacheMark((prompt[i] as any).providerOptions)) prompt[i] = addCacheToMessage(prompt[i]);
+        break;
+      }
     }
 
     return { ...params, prompt };
