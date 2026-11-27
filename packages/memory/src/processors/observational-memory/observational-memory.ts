@@ -3836,18 +3836,19 @@ ${formattedMessages}
       // before any await, so an activation reset can't slip between them, and its queued
       // storage reset lands after this op's queued write.
       let chunkRecorded = false;
+      const bufferedBoundary = Math.max(currentTokens, newTokens);
       const recordBufferedChunk = async () => {
         if (chunkRecorded) return;
         chunkRecorded = true;
         const ownsBoundary = BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
-        if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, newTokens, boundaryOwner);
+        if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, bufferedBoundary, boundaryOwner);
         await runOMCommit(lockKey, () =>
-          this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? newTokens : undefined),
+          this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? bufferedBoundary : undefined),
         ).catch(() => {});
         flagCleared = true;
         const stillOwnsBoundary =
           ownsBoundary && BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
-        setBufferingState(false, stillOwnsBoundary ? newTokens : undefined);
+        setBufferingState(false, stillOwnsBoundary ? bufferedBoundary : undefined);
 
         // Update lastBufferedAtTime in-memory cache so subsequent buffer() calls filter correctly
         const maxTimestamp = this.getMaxMessageTimestamp(candidateMessages);
