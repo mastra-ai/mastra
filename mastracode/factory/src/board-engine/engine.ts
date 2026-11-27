@@ -1,4 +1,5 @@
 import type {
+  AuditContext,
   FactoryDispatchFailureCode,
   FactoryRuleRejectionCode,
   FactoryTransitionResult,
@@ -10,6 +11,7 @@ import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import type { FactoryTransitionRequest, FactoryTransitionService } from '../rules/transition-service.js';
+import type { AuditActorProfileInput } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryCardRunState } from './board-workflow.js';
@@ -51,6 +53,13 @@ export type FactoryCardSeat = Pick<FactoryRunEndedBinding, 'role' | 'orgId' | 'f
  */
 export interface FactoryCardStop extends FactoryCardSeat {
   runKey: string;
+}
+
+/** The person who stopped a card's run, and where from, for the card's audit trail only. */
+export interface FactoryStoppedBy {
+  userId: string;
+  actorProfile?: AuditActorProfileInput;
+  context?: AuditContext;
 }
 
 /** One failed attempt at running a card's phase: its failure code, never its error text. */
@@ -119,7 +128,7 @@ export interface FactoryBoardEngine {
    * A Stop naming another run than the one the card's last move started (one before a restart) changes nothing.
    * `by` is the person who stopped it, for the card's audit trail.
    */
-  runStopped?(stop: FactoryCardStop, by?: { userId: string }): Promise<void>;
+  runStopped?(stop: FactoryCardStop, by?: FactoryStoppedBy): Promise<void>;
   /**
    * Looks at the cards whose automation is past its deadline at `now`, for an engine that keeps
    * deadlines; Factory calls it about once a minute in every process. Moves it makes go through

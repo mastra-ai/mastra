@@ -154,7 +154,10 @@ describe('createRunStopMarker', () => {
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(heard).toEqual([]);
 
-    await app.request('/api/agent-controller/code/sessions/session-1/abort', { method: 'POST' });
+    await app.request('/api/agent-controller/code/sessions/session-1/abort', {
+      method: 'POST',
+      headers: { 'user-agent': 'test-browser' },
+    });
     await vi.waitFor(() =>
       expect(heard).toEqual([
         {
@@ -165,7 +168,7 @@ describe('createRunStopMarker', () => {
             role: 'work',
             runKey: 'ingress-2:execute:build',
           },
-          by: { userId: 'user-1' },
+          by: { userId: 'user-1', actorProfile: undefined, context: { userAgent: 'test-browser' } },
         },
       ]),
     );
