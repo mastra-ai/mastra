@@ -1,6 +1,6 @@
-import { z } from 'zod';
+import { cardRuleGroupSchema } from '@internal/factory-contract';
 
-import { cardRuleGroupSchema } from '../rules/rule-group.js';
+import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_PHASE_TOOLS } from './define-board.js';
 import type { AnyBoardConfig, BoardPhase, BoardPhaseDefinition } from './define-board.js';
@@ -35,6 +35,7 @@ export const storedPhaseInputSchema = z
     autoStartWhen: cardRuleGroupSchema.nullish(),
     exitTool: storedExitToolSchema.nullish(),
     tools: z.array(z.enum(FACTORY_PHASE_TOOLS)).nullish(),
+    outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() }).strict()).nullish(),
   })
   .strict();
 
@@ -233,6 +234,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
       autoStartWhen: phase.autoStartWhen ?? undefined,
       exitTool,
       tools: phase.tools?.length ? phase.tools : undefined,
+      outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
     }) as BoardPhaseDefinition<string>;
   }
   return {
@@ -354,6 +356,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
               })
             : undefined,
           tools: phase.tools ? [...phase.tools] : undefined,
+          outcomes: phase.outcomes?.map(outcome => ({ ...outcome })),
         }
       : {}),
   });

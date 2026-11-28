@@ -1176,6 +1176,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/primalabs',
+          label: 'PrimaLabs',
+        },
+        {
+          type: 'doc',
           id: 'providers/prime',
           label: 'Prime Inference',
         },
@@ -1398,6 +1403,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/tencent-token-plan',
           label: 'Tencent Token Plan',
+        },
+        {
+          type: 'doc',
+          id: 'providers/tencent-token-plan-intl',
+          label: 'Tencent Token Plan (International)',
         },
         {
           type: 'doc',
