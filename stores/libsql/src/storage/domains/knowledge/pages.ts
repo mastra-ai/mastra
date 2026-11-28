@@ -3,6 +3,7 @@ import {
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
   knowledgePageWriteActivity,
+  knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgeSearchWords,
@@ -1406,8 +1407,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         const rows = await this.#query(
           tx,
           `UPDATE "${T.notes}" AS n SET deletedAt = ?1, deletedBy = json_extract(v.value, '$.by'), version = n.version + 1, updatedAt = ?1
-           FROM json_each(?2) AS v WHERE n.id = json_extract(v.value, '$.id') AND n.deletedAt IS NULL RETURNING id`,
-          [now, json(removes.map(w => ({ id: w.id, by: w.deletedBy })))],
+           FROM json_each(?2) AS v WHERE n.id = json_extract(v.value, '$.id') AND n.pageId = json_extract(v.value, '$.page') AND n.deletedAt IS NULL RETURNING id`,
+          [now, json(removes.map(w => ({ id: w.id, by: w.deletedBy, page: w.pageId })))],
         );
         expectIds(
           rows,
@@ -1541,6 +1542,15 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         );
       }
 
+      // A page both moved and updated ends with the writer it would end with one by one.
+      const lastWriters = knowledgePageWriteLastWriters(writes, runOrder);
+      if (lastWriters.length) {
+        await tx.execute({
+          sql: `UPDATE "${T.pages}" AS p SET updatedBy = json_extract(v.value, '$.by') FROM json_each(?) AS v WHERE p.id = json_extract(v.value, '$.id')`,
+          args: [json(lastWriters.map(w => ({ id: w.id, by: json(w.provenance) })))],
+        });
+      }
+
       const adds = of('add-note');
       if (adds.length) {
         await tx.execute({
@@ -1598,7 +1608,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         return event ? [event] : [];
       });
       if (events.length) {
-        // Numbered from one MAX(seq) read, inside the write transaction (see #logActivity), in input order.
+        // seq is MAX(seq) + the row's input index + 1, inside the write transaction (see #logActivity).
+        // Whether SQLite evaluates the MAX once or per inserted row, ORDER BY key keeps seq ascending in
+        // input order, and the write transaction keeps other writers out until commit.
         await tx.execute({
           sql: `INSERT INTO "${T.activity}" (id, action, scopeId, pageId, noteId, provenance, createdAt, seq)
                 SELECT json_extract(value, '$.id'), json_extract(value, '$.action'), json_extract(value, '$.scope'), json_extract(value, '$.page'),

@@ -709,6 +709,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         return { acme, globex, p, r, q, d, s, t, u, n1 };
       };
       type Fixture = Awaited<ReturnType<typeof fixture>>;
+      const mover = { author: 'mover' };
+      const editor = { author: 'editor' };
       const between = (before?: string) => knowledgePositionBetween(before);
       const writes = (f: Fixture): KnowledgePageWrite[] => {
         const xPos = between(f.s.position);
@@ -749,7 +751,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
             scopeId: f.acme.id,
             depth: 2,
             position: between(),
-            provenance: alex,
+            provenance: mover,
           },
           {
             op: 'create',
@@ -771,18 +773,20 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
             description: 'd',
             provenance: alex,
           },
-          { op: 'update', id: f.p.id, scopeId: f.acme.id, expectedVersion: 2, body: 'p2', provenance: alex },
+          // P is moved then edited, S edited then moved: each ends with its input-last writer.
+          { op: 'update', id: f.p.id, scopeId: f.acme.id, expectedVersion: 2, body: 'p2', provenance: editor },
+          { op: 'update', id: f.s.id, scopeId: f.acme.id, expectedVersion: 1, body: 's2', provenance: editor },
           // S's subtree, its deleted row U included, moves to globex.
           {
             op: 'move',
             id: f.s.id,
             fromScopeId: f.acme.id,
-            expectedVersion: 1,
+            expectedVersion: 2,
             parentId: f.globex.id,
             scopeId: f.globex.id,
             depth: 1,
             position: between(),
-            provenance: alex,
+            provenance: mover,
           },
           { op: 'update', id: f.t.id, scopeId: f.globex.id, expectedVersion: 1, body: 't', provenance: alex },
           {
@@ -907,6 +911,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(byId['bw-z']).toMatchObject({ parentId: f.p.id, parents: [f.p.id, f.q.id, f.acme.id] });
         expect(byId[f.u.id]).toMatchObject({ scopeId: f.globex.id, deleted: true });
         expect(byId[f.q.id]).toMatchObject({ name: 'Q2', body: 'new', description: 'd', version: 3 });
+        expect(byId[f.p.id]).toMatchObject({ updatedBy: editor, version: 3 });
+        expect(byId[f.s.id]).toMatchObject({ updatedBy: mover, version: 3 });
         expect(actual.activity.map(event => event.action)).toEqual([
           'page-deleted',
           'page-created',
@@ -914,6 +920,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           'page-updated',
           'page-moved',
           'page-created',
+          'page-updated',
           'page-updated',
           'page-updated',
           'page-moved',
@@ -953,6 +960,22 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await expect(store.applyPageWrites!({ writes: stale })).rejects.toThrow();
         await expect(store.applyPageWrites!({ writes: [{ ...update, id: f.u.id }] })).rejects.toThrow();
         await expect(store.applyPageWrites!({ writes: [{ ...update, id: 'missing' }] })).rejects.toThrow();
+        // A note removed under a page it isn't on.
+        await expect(
+          store.applyPageWrites!({
+            writes: [
+              stale[0]!,
+              {
+                op: 'remove-note',
+                id: f.n1.id,
+                pageId: f.p.id,
+                scopeId: f.acme.id,
+                deletedBy: 'alex',
+                provenance: alex,
+              },
+            ],
+          }),
+        ).rejects.toThrow();
         // Consistent within the batch, but not what is stored: only the store's own check can refuse these.
         for (const write of [
           { ...update, expectedVersion: 7 },
@@ -976,7 +999,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await activityCount()).toBe(since);
       });
 
-      it('applyPageWrites refuses two moves or a delete plus another write of one page before writing', async ctx => {
+      it('applyPageWrites refuses two creates, two moves or a delete plus another write of one page before writing', async ctx => {
         if (!store.applyPageWrites) ctx.skip();
         const f = await fixture();
         const since = await activityCount();
@@ -1003,6 +1026,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           provenance: alex,
         };
         for (const bad of [
+          [create, { ...create, key: 'x2' }],
           [create, move(1), move(2)],
           [
             create,

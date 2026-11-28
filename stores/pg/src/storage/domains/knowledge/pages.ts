@@ -2,6 +2,7 @@ import {
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageWriteActivity,
+  knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   knowledgePageKeyProblem,
   KNOWLEDGE_SEARCH_WEIGHTS,
@@ -1599,8 +1600,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
         const rows = await this.#rows(
           tx,
           `UPDATE ${this.#notes} n SET "deletedAt" = $1, "deletedBy" = v.by, "version" = n."version" + 1, "updatedAt" = $1
-           FROM unnest($2::text[], $3::text[]) AS v(id, by) WHERE n."id" = v.id AND n."deletedAt" IS NULL RETURNING n."id"`,
-          [at, removes.map(w => w.id), removes.map(w => w.deletedBy)],
+           FROM unnest($2::text[], $3::text[], $4::text[]) AS v(id, by, page) WHERE n."id" = v.id AND n."pageId" = v.page AND n."deletedAt" IS NULL RETURNING n."id"`,
+          [at, removes.map(w => w.id), removes.map(w => w.deletedBy), removes.map(w => w.pageId)],
         );
         expectCount(
           rows,
@@ -1707,6 +1708,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
           ),
         );
         expectCount(rows, [write.id]);
+      }
+      // A page both moved and updated ends with the writer it would end with one by one.
+      const lastWriters = knowledgePageWriteLastWriters(writes, runOrder);
+      if (lastWriters.length) {
+        await tx.query(
+          `UPDATE ${this.#pages} p SET "updatedBy" = v.by FROM unnest($1::text[], $2::jsonb[]) AS v(id, by) WHERE p."id" = v.id`,
+          [lastWriters.map(w => w.id), lastWriters.map(w => JSON.stringify(w.provenance))],
+        );
       }
       const adds = of('add-note');
       if (adds.length) {

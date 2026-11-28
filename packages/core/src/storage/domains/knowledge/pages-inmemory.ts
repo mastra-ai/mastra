@@ -669,9 +669,12 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
             await this.addNote(note);
             break;
           }
-          case 'remove-note':
+          case 'remove-note': {
+            const note = await this.getNote({ id: write.id, read: 'all', includeDeleted: true });
+            if (note && note.pageId !== write.pageId) throw new KnowledgeConflictError(write.id);
             await this.removeNote({ id: write.id, deletedBy: write.deletedBy, provenance: write.provenance });
             break;
+          }
           case 'replace-links':
             await this.replacePageBodyLinks({ pageId: write.pageId, links: write.links });
             break;

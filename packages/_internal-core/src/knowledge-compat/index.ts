@@ -379,15 +379,15 @@ const isRowWrite = (write: KnowledgeBatchWrite): write is KnowledgeBatchRowWrite
   write.op === 'create' || write.op === 'update' || write.op === 'move' || write.op === 'delete';
 
 /**
- * Throws unless the batch holds `applyPageWrites`' first rule: at most one move and one delete per
- * page, and no create, update or move of a page the batch deletes.
+ * Throws unless the batch holds `applyPageWrites`' first rule: at most one create, one move and one
+ * delete per page, and no create, update or move of a page the batch deletes.
  */
 export function assertKnowledgePageWritesBatchable(writes: readonly KnowledgeBatchWrite[]): void {
   const rows = new Map<string, string[]>();
   for (const write of writes) if (isRowWrite(write)) rows.set(write.id, [...(rows.get(write.id) ?? []), write.op]);
   for (const [id, ops] of rows) {
     const count = (op: string) => ops.filter(o => o === op).length;
-    if (count('move') > 1 || count('delete') > 1 || (count('delete') === 1 && ops.length > 1)) {
+    if (count('create') > 1 || count('move') > 1 || count('delete') > 1 || (count('delete') === 1 && ops.length > 1)) {
       throw new Error(`Knowledge page writes can't apply ${ops.join(', ')} to page ${id} in one batch`);
     }
   }
@@ -426,6 +426,27 @@ export function knowledgePageWriteVersions<W extends KnowledgeBatchWrite>(
     if (write.op !== 'create') required.set(write, base.get(write.id)! + before);
   }
   return required;
+}
+
+/**
+ * The pages whose `updatedBy` would end wrong when a store runs the batch's page-row writes in
+ * `order`: those whose last update or move in input order isn't the last one the store runs. Each
+ * comes with the provenance the single writes would leave, for the store to set at the end (it
+ * doesn't change the version). Empty unless a page is both moved and updated.
+ */
+export function knowledgePageWriteLastWriters<W extends KnowledgeBatchWrite>(
+  writes: readonly W[],
+  order: readonly W[],
+): { id: string; provenance: { author: string } }[] {
+  const last = (list: readonly W[]) => {
+    const found = new Map<string, W>();
+    for (const write of list) if (write.op === 'update' || write.op === 'move') found.set(write.id!, write);
+    return found;
+  };
+  const ran = last(order);
+  return [...last(writes)]
+    .filter(([id, write]) => ran.get(id) !== write)
+    .map(([id, write]) => ({ id, provenance: write.provenance! }));
 }
 
 /** The activity row the single write would log for `write`, or null (`replace-links` logs none). */

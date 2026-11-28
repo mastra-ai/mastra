@@ -424,7 +424,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * bounds; the caller has already made every other check the single writes make (live parent, no
    * live children, depth and move limits, stamp scopes, mentions). A store may group the
    * statements, so a batch must also hold:
-   * - at most one `move` and one `delete` per page, and no `create`, `update` or `move` of a deleted one;
+   * - at most one `create`, one `move` and one `delete` per page, and no `create`, `update` or `move` of a deleted one;
    * - a `create` doesn't take a key that a `move` in the batch frees.
    * A batch that breaks the first rule throws before writing; one that breaks the second may throw.
    * Any throw applies nothing, and the caller then rolls back and writes one by one.
