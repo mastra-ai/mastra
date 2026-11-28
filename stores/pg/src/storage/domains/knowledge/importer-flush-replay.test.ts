@@ -4,13 +4,15 @@
  * batched flushes stay under the statement and time budgets with no fallback, and that both leave
  * byte-identical tables once ids and timestamps are mapped to stable labels.
  *
- * Opt-in, since the corpus is a few MB of captured pages:
- *   KNOWLEDGE_IMPORTER_CORPUS=a.json,b.json   flush lists ([{ ops, state }]) to replay, one run each
- *   KNOWLEDGE_REPLAY_PG_URL=postgres://…      optional, e.g. through a latency proxy
- *   KNOWLEDGE_REPLAY_OUT=results.json         optional, per-flush statements and times
+ * By default it replays `fixtures/importer-crawl-docs-5x4.json`: the first four 5-page flushes of a
+ * crawl of mastra.ai/docs, and the same 20 pages as one flush. Larger captures and timings are opt-in:
+ *   KNOWLEDGE_IMPORTER_CORPUS=a.json,b.json   flush lists ([{ ops, state }]) to replay instead
+ *   KNOWLEDGE_REPLAY_PG_URL=postgres://…      e.g. through a latency proxy; also asserts the time budget
+ *   KNOWLEDGE_REPLAY_OUT=results.json         per-flush statements and times
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { Knowledge, KnowledgeImporter, knowledgeImporterFlushDigest } from '@mastra/core/knowledge';
 import type {
@@ -29,7 +31,10 @@ import { PgKnowledgeImporters } from './importers';
 
 vi.setConfig({ testTimeout: 30 * 60_000, hookTimeout: 60_000 });
 
-const corpora = (process.env.KNOWLEDGE_IMPORTER_CORPUS ?? '').split(',').filter(Boolean);
+const fixture = fileURLToPath(new URL('./fixtures/importer-crawl-docs-5x4.json', import.meta.url));
+const corpora = (process.env.KNOWLEDGE_IMPORTER_CORPUS || fixture).split(',').filter(Boolean);
+/** Set for a run through a latency proxy, where timing decides where settle slices end. */
+const timed = !!process.env.KNOWLEDGE_REPLAY_PG_URL;
 const connectionString = process.env.KNOWLEDGE_REPLAY_PG_URL || process.env.KNOWLEDGE_PG_URL || defaultConnectionString;
 const pool = new Pool({ connectionString });
 const MAX_STATEMENTS = 60;
@@ -57,7 +62,12 @@ class Crawl extends KnowledgeImporter({ id: 'site-crawl', label: 'Site crawl' })
   async import(_: KnowledgeImporterContext<Record<string, never>, never>) {}
 }
 
-/** Runs `work` with the batch node writes and run-change records hidden, so the sink saves item by item. */
+/**
+ * Runs `work` with the batch node writes and run-change records hidden, so the sink saves item by item.
+ * Hiding `writeNodes` is what turns batching off (the sink's capability check needs it);
+ * `recordRunChanges` is not part of that check, so hiding it alone would not switch paths, but with it
+ * hidden too the run changes are recorded one by one, as before batching.
+ */
 async function itemByItem<T>(work: () => Promise<T>): Promise<T> {
   const proto = PgKnowledgeImporters.prototype as unknown as Record<string, unknown>;
   const hidden = ['writeNodes', 'recordRunChanges'].map(
@@ -208,7 +218,7 @@ async function dump(schemaName: string) {
   };
 }
 
-describe.skipIf(!corpora.length)('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
+describe('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
   const out: Record<string, unknown> = { connectionString: connectionString.replace(/:[^:@/]*@/, ':***@') };
   afterAll(() => {
     if (process.env.KNOWLEDGE_REPLAY_OUT) writeFileSync(process.env.KNOWLEDGE_REPLAY_OUT, JSON.stringify(out, null, 2));
@@ -216,13 +226,16 @@ describe.skipIf(!corpora.length)('importer flush replay (PostgreSQL, frozen craw
 
   for (const file of corpora) {
     const flushes = JSON.parse(readFileSync(file, 'utf8')) as CapturedFlush[];
-    const shapes: Record<string, CapturedFlush[]> = { [`${flushes[0]!.ops.length}`]: flushes };
-    // The same crawl two flushes at a time, for the 40-page shape.
-    if (flushes[0]!.ops.length === 20)
-      shapes['40'] = Array.from({ length: Math.ceil(flushes.length / 2) }, (_, i) => ({
-        ops: flushes.slice(2 * i, 2 * i + 2).flatMap(flush => flush.ops),
-        state: (flushes[2 * i + 1] ?? flushes[2 * i])!.state,
-      }));
+    const size = flushes[0]!.ops.length;
+    const shapes: Record<string, CapturedFlush[]> = { [`${size}`]: flushes };
+    // The same crawl several flushes at a time, carrying the last one's state: 5-page flushes four at
+    // a time make the 20-page shape, 20-page flushes two at a time the 40-page one.
+    const by = size === 5 ? 4 : size === 20 ? 2 : 0;
+    if (by)
+      shapes[`${size * by}`] = Array.from({ length: Math.ceil(flushes.length / by) }, (_, i) => {
+        const group = flushes.slice(by * i, by * i + by);
+        return { ops: group.flatMap(flush => flush.ops), state: group.at(-1)!.state };
+      });
 
     for (const [size, shape] of Object.entries(shapes)) {
       it(`${basename(file)} at ${size} pages a flush: under budget, no fallback, same tables as item by item`, async () => {
@@ -231,7 +244,7 @@ describe.skipIf(!corpora.length)('importer flush replay (PostgreSQL, frozen craw
         // On a slow link the item-by-item save can itself run past the flush deadline, which is the
         // failure batching fixes; then there is nothing to compare against, and the direct run does it.
         const perItem = await itemByItem(() => replay(`replay_items_${tag}`, shape)).catch((error: unknown) => {
-          if (!process.env.KNOWLEDGE_REPLAY_PG_URL) throw error;
+          if (!timed) throw error;
           return { failed: String((error as { cause?: unknown }).cause ?? error) };
         });
         const key = `${basename(file)}@${size}`;
@@ -248,24 +261,25 @@ describe.skipIf(!corpora.length)('importer flush replay (PostgreSQL, frozen craw
             .filter(pick)
             .map(({ seq, statements, saveMs }) => ({ seq, statements, saveMs: Math.round(saveMs) }));
         expect(over(flush => flush.statements > MAX_STATEMENTS)).toEqual([]);
-        // The save itself; the settle slice after it runs to its own budget (10 s by default).
-        expect(over(flush => flush.saveMs >= MAX_MS)).toEqual([]);
+        // The save itself, timed only through the proxy; the settle slice after it runs to its own
+        // budget (10 s by default).
+        if (timed) expect(over(flush => flush.saveMs >= MAX_MS)).toEqual([]);
         if ('failed' in perItem) return;
         const [a, b] = [await dump(`replay_batched_${tag}`), await dump(`replay_items_${tag}`)];
-        // On a slow link the settle budget can end slices at different nodes, so the two runs split the
-        // same work over different flushes: then the per-flush rows and the activity order can differ,
-        // and the activity compares as a set. Directly against PostgreSQL every flush settles in full.
-        const sameFlushes = batched.results.length === perItem.results.length;
+        // Through the proxy the settle budget can end slices at different nodes, so the two runs split
+        // the same work over different flushes: then the per-flush rows and the activity order can
+        // differ, and the activity compares as a set. Directly against PostgreSQL every flush settles in
+        // full, and that run compares them strictly.
         expect(batched.finished).toEqual({
           ...perItem.finished,
           runId: batched.finished.runId,
-          lastSeq: sameFlushes ? perItem.finished.lastSeq : batched.finished.lastSeq,
+          lastSeq: timed ? batched.finished.lastSeq : perItem.finished.lastSeq,
         });
-        out[key] = { ...(out[key] as object), sameFlushes };
+        out[key] = { ...(out[key] as object), strict: !timed };
         for (const table of Object.keys(a) as (keyof typeof a)[]) {
-          if (!sameFlushes && (table === 'flushes' || table === 'runs')) continue;
+          if (timed && (table === 'flushes' || table === 'runs')) continue;
           const [x, y] =
-            !sameFlushes && table === 'activity' ? [[...a[table]].sort(), [...b[table]].sort()] : [a[table], b[table]];
+            timed && table === 'activity' ? [[...a[table]].sort(), [...b[table]].sort()] : [a[table], b[table]];
           expect({ [table]: x }).toEqual({ [table]: y });
         }
       });
