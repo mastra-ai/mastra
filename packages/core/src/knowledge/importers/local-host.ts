@@ -698,6 +698,7 @@ export function createLocalKnowledgeImporterHost(
                 ...applied.counts,
                 refused: applied.refused,
                 pending: settled?.pending ?? false,
+                ...(applied.fallback ? { fallback: applied.fallback } : {}),
               };
               await importers.recordFlush({
                 runId: run.id,
@@ -705,7 +706,12 @@ export function createLocalKnowledgeImporterHost(
                 seq: flush.seq,
                 digest,
                 receipt,
-                counts: { ...applied.counts, refused: applied.refused.length, settled: settled?.settled ?? 0 },
+                counts: {
+                  ...applied.counts,
+                  refused: applied.refused.length,
+                  settled: settled?.settled ?? 0,
+                  ...(applied.fallback ? { fallbacks: 1 } : {}),
+                },
               });
               if (applied.applied && !guard.firstWriteAt) await importers.markFirstWrite();
               embeds = applied.embeds;

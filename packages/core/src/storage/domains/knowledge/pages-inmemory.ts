@@ -486,6 +486,19 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     );
   }
 
+  async getPageSubtrees(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>> {
+    const out: Record<string, KnowledgePage[] | null> = {};
+    for (const rootId of new Set(input.rootIds)) {
+      const pages: KnowledgePage[] = [];
+      for (let i = -1; i < pages.length && pages.length <= input.limit; i++) {
+        const parentId = i < 0 ? rootId : pages[i]!.id;
+        pages.push(...this.#children(parentId).filter(page => !page.isScope));
+      }
+      out[rootId] = pages.length > input.limit ? null : pages.map(clone);
+    }
+    return out;
+  }
+
   async listNotesByPages(input: {
     pageIds: string[];
     read: KnowledgeReadScope;

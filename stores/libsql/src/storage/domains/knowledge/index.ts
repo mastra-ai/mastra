@@ -281,6 +281,12 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#pages.getLastChildPositions(input);
   }
 
+  override getPageSubtrees(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
+    return this.#pages.getPageSubtrees(input);
+  }
+
   override listNotesByPages(
     input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {

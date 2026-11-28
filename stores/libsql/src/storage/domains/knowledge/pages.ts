@@ -830,6 +830,49 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return positions;
   }
 
+  /**
+   * Each root's live ordinary descendants in one recursive query. The query stops at `limit` rows per
+   * root in total; roots it may have cut short are read again one by one.
+   */
+  async getPageSubtrees(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>> {
+    const ids = [...new Set(input.rootIds)];
+    const out: Record<string, KnowledgePage[] | null> = Object.fromEntries(ids.map(id => [id, []]));
+    const read = (roots: string[], cap: number) =>
+      this.#query(
+        this.#read,
+        `WITH RECURSIVE sub AS (
+           SELECT c.*, c.parentId AS __root FROM "${T.pages}" c
+           WHERE c.parentId IN (SELECT value FROM json_each(?)) AND c.isScope = 0 AND c.deletedAt IS NULL
+           UNION ALL
+           SELECT c.*, sub.__root FROM "${T.pages}" c JOIN sub ON c.parentId = sub.id
+           WHERE c.isScope = 0 AND c.deletedAt IS NULL
+         ) SELECT * FROM sub LIMIT ?`,
+        [jsonList(roots), cap],
+      );
+    const collect = (rows: Row[]) => {
+      const byRoot = new Map<string, KnowledgePage[]>();
+      for (const row of rows) {
+        const root = String(row.__root);
+        byRoot.set(root, [...(byRoot.get(root) ?? []), toPage(row)]);
+      }
+      return byRoot;
+    };
+    if (!ids.length) return out;
+    const cap = ids.length * input.limit + 1;
+    const rows = await read(ids, cap);
+    const byRoot = collect(rows);
+    for (const id of ids) {
+      const pages = byRoot.get(id) ?? [];
+      if (pages.length > input.limit) out[id] = null;
+      else if (rows.length < cap) out[id] = pages;
+      else {
+        const alone = collect(await read([id], input.limit + 1)).get(id) ?? [];
+        out[id] = alone.length > input.limit ? null : alone;
+      }
+    }
+    return out;
+  }
+
   async getPageByPath(input: {
     scopeId: string;
     path: string[];

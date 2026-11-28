@@ -415,6 +415,15 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
+  /**
+   * For each root, the live ordinary pages under it, the ones {@link lockSubtree} would lock (not the
+   * root, no scope pages, no deleted rows), unordered and not locked; `null` when it has more than
+   * `limit`. Every requested id is a key; a missing root maps to `[]`. Takes no read scope, like
+   * {@link lockSubtree}.
+   *
+   * @experimental
+   */
+  getPageSubtrees?(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>>;
 
   /**
    * Applies `writes` in one transaction with the end state, activity rows and versions of making

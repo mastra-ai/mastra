@@ -23,6 +23,7 @@ import {
   KnowledgeImportBatchUnsupportedError,
   KnowledgeImportNotGatheredError,
   canBatchImportFlush,
+  emptyImportOverlayMissing,
   gatherImportRows,
 } from './overlay';
 import type { ImportGatherPlan, ImportOverlayMissing, ImportOverlayRows } from './overlay';
@@ -940,20 +941,13 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   };
 
   if (!canBatchImportFlush(input.storage, input.importers)) await runOps();
-  else if (ops.some(op => op.op === 'remove')) {
-    result.fallback = 'remove';
-    await runOps();
-  } else if (anchor) {
-    const fallback = await applyBatched(anchor.page);
+  else if (ops.length) {
+    const fallback = await applyBatched(anchor?.page ?? null);
     if (fallback) {
       result.fallback = fallback;
       await runOps();
     }
   }
-  console.error(
-    'BATCHTRACE',
-    canBatchImportFlush(input.storage, input.importers) && ops.length ? (result.fallback ?? 'batched') : 'n/a',
-  );
   if (input.settle) {
     // Without its folder a binding can't tell which pages wait to move under a parent, so settling
     // waits for the next flush that writes and makes the folder again.
@@ -971,7 +965,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
    * set-based statements, all in one savepoint (batched-flush plan v3.1). Returns why it fell back,
    * with the savepoint rolled back and the result as before, or null once the ops landed.
    */
-  async function applyBatched(folder: KnowledgePage): Promise<string | null> {
+  async function applyBatched(folder: KnowledgePage | null): Promise<string | null> {
     const real = { storage: input.storage, importers: input.importers };
     const before = structuredClone(result);
     const reset = () => {
@@ -980,7 +974,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       deferredLinkers = false;
     };
     const writeOps = new Map(ops.flatMap(op => (op.op === 'remove' ? [] : [[op.item.sourceId, op] as const])));
-    const sourceIds = new Set<string>();
+    const removed = ops.flatMap(op => (op.op === 'remove' ? [op.sourceId] : []));
+    const sourceIds = new Set<string>(removed);
     for (const op of writeOps.values()) {
       sourceIds.add(op.item.sourceId);
       if (op.item.parent) sourceIds.add(op.item.parent);
@@ -1016,27 +1011,44 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           keys: [...destinationOf(op, new Set([...seen, sourceId])).keys, knowledgeImportKey(sourceId)],
         };
       };
+      // Only removes have no folder, and only writes look for a destination.
       const destinationOf = (op: Exclude<KnowledgeImporterOp, { op: 'remove' }>, seen: Set<string>): Place =>
-        at(op.item.parent, seen) ?? at(op.item.fallbackParent, seen) ?? { id: folder.id, keys: anchorPath };
-      const out: ImportGatherPlan = { paths: [], positions: [], notes: [] };
+        at(op.item.parent, seen) ?? at(op.item.fallbackParent, seen) ?? { id: folder!.id, keys: anchorPath };
+      const out: ImportGatherPlan = {
+        paths: [],
+        positions: [],
+        notes: [],
+        subtrees: [],
+        linkTargets: removed,
+        bindings: removed.length > 0,
+      };
+      const nodeAt = (sourceId: string) => rows.nodes.get(`${binding.id}\u0000${sourceId}`);
+      const left = new Set<string>();
       for (const op of writeOps.values()) {
         const destination = destinationOf(op, new Set([op.item.sourceId]));
         out.paths.push({ scopeId: scope.id, path: [...destination.keys, knowledgeImportKey(op.item.sourceId)] });
         if (destination.id) out.positions.push(destination.id);
+        // An item whose page isn't under its destination moves, with its subtree.
+        const page = rows.pages.get(nodeAt(op.item.sourceId)?.pageId ?? '');
+        if (live(page ?? null) && page!.parentId !== destination.id) {
+          out.subtrees.push(page!.id);
+          if (page!.parentId) left.add(page!.parentId);
+        }
+      }
+      // A page placed under a parent another page leaves goes after that parent's last child, which
+      // may be the one leaving: its children are read too.
+      for (const id of out.positions) if (left.has(id)) out.subtrees.push(id);
+      for (const sourceId of removed) {
+        const node = nodeAt(sourceId);
+        if (!node) continue;
+        out.subtrees.push(node.pageId);
+        if (node.adopted) out.notes.push(node.pageId);
       }
       for (const node of rows.nodes.values()) if (node?.stub && node.adopted) out.notes.push(node.pageId);
       return out;
     };
 
-    const missing: ImportOverlayMissing = {
-      pages: new Set(),
-      nodes: new Set(),
-      nodesByPage: new Set(),
-      paths: new Map(),
-      notes: new Set(),
-      positions: new Set(),
-      locks: new Set(),
-    };
+    const missing: ImportOverlayMissing = emptyImportOverlayMissing();
     let locked = new Set<string>();
     try {
       return await real.storage.transaction(async () => {
@@ -1046,7 +1058,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             importers: real.importers,
             bindingId: binding.id,
             sourceIds,
-            pageIds: [folder.id],
+            pageIds: folder ? [folder.id] : [],
             plan,
             missing,
             locked,

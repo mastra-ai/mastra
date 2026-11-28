@@ -648,6 +648,30 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await store.getLastChildPositions!({ parentIds: [] })).toEqual({});
       });
 
+      it('getPageSubtrees finds the pages lockSubtree would lock, and null past the limit', async ctx => {
+        if (!store.getPageSubtrees) ctx.skip();
+        const f = await fixture();
+        const d = await page(f.b.id, 'D', { key: 'd' });
+        const roots = [f.a.id, f.b.id, f.c.id, f.gone.id, 'missing', f.a.id];
+        const found = await store.getPageSubtrees!({ rootIds: roots, limit: 10 });
+        expect(Object.keys(found).sort()).toEqual([...new Set(roots)].sort());
+        for (const id of new Set(roots)) {
+          const locked = id === 'missing' ? [] : await store.transaction(tx => tx.lockSubtree(id));
+          expect(ids(found[id]!).sort()).toEqual([...locked].sort());
+        }
+        expect(ids(found[f.a.id]!).sort()).toEqual([f.b.id, f.c.id, d.id].sort());
+        expect(found[f.a.id]!.find(each => each.id === f.c.id)).toEqual(
+          await store.getPage({ id: f.c.id, read: 'all' }),
+        );
+        // Exactly at the limit is a full answer; one over is null, for that root only.
+        expect(await store.getPageSubtrees!({ rootIds: [f.a.id, f.b.id], limit: 2 })).toMatchObject({
+          [f.a.id]: null,
+          [f.b.id]: expect.any(Array),
+        });
+        expect((await store.getPageSubtrees!({ rootIds: [f.a.id], limit: 3 }))[f.a.id]).toHaveLength(3);
+        expect(await store.getPageSubtrees!({ rootIds: [], limit: 10 })).toEqual({});
+      });
+
       it('listNotesByPages answers as every page of listNotes for each page', async ctx => {
         if (!store.listNotesByPages) ctx.skip();
         const acme = await scope('org:acme', ORG);

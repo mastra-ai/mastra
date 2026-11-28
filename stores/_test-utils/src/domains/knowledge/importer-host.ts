@@ -1782,6 +1782,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
             const notes = await storage.listNotes({ pageId: child.id, read: 'all' });
             return {
               key: child.key,
+              position: child.position,
               name: child.name,
               description: child.description,
               body: norm(child.body),
@@ -1868,27 +1869,126 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       }
       expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
     });
-    it('saves a flush op by op, and says why, when it moves or removes a page', async () => {
-      const { knowledge, run, page } = setup();
+    it('saves moves and removes batched too, leaving what saving op by op leaves', async () => {
+      const { knowledge, run } = setup([
+        { id: 'b1', target: 'docs:acme#notion' },
+        { id: 'b2', target: 'docs:acme#other' },
+      ]);
+      const storage = await knowledge.getStorage();
+      const proto = Object.getPrototypeOf(storage) as Proto;
+      if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
       const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
-      const fallbacks = () =>
-        warn.mock.calls.map(([message]) => String(message)).filter(message => message.includes('instead of batched'));
-      expect(await run([upsert({ sourceId: 'p' }), upsert({ sourceId: 'c', parent: 'p' })])).toMatchObject({
-        outcome: 'succeeded',
-      });
-      expect(fallbacks()).toEqual([]);
-      // c leaves p: a move, which the working copy doesn't model.
-      expect(await run([upsert({ sourceId: 'c' })])).toMatchObject({ outcome: 'succeeded', counts: { moved: 1 } });
-      expect(await page(`notion/${knowledgeImportKey('c')}`)).toBeTruthy();
-      expect(await run([{ op: 'remove', sourceId: 'c' }])).toMatchObject({
-        outcome: 'succeeded',
-        counts: { removed: 1 },
-      });
-      const proto = Object.getPrototypeOf(await knowledge.getStorage()) as Record<string, unknown>;
-      expect(fallbacks()).toEqual(
-        proto.applyPageWrites
-          ? [expect.stringContaining('(storage.lockSubtree)'), expect.stringContaining('(remove)')]
-          : [],
+      const writes = vi.spyOn(proto as { applyPageWrites: () => Promise<void> }, 'applyPageWrites');
+      // Settle slices stay op by op and may update pages; they never move or delete one here.
+      const single = ['movePage', 'deletePage'].map(name =>
+        vi.spyOn(proto as Record<string, () => Promise<void>>, name),
+      );
+      let b1Writes = 0;
+      let b1Single = 0;
+      const both = async (ops: KnowledgeImporterOp[]) => {
+        const [w, s] = [writes.mock.calls.length, single.reduce((n, spy) => n + spy.mock.calls.length, 0)];
+        const batched = await run(ops, 'b1');
+        b1Writes += writes.mock.calls.length - w;
+        b1Single += single.reduce((n, spy) => n + spy.mock.calls.length, 0) - s;
+        const opByOp = await perOp(knowledge, () => run(ops, 'b2'));
+        expect(batched).toMatchObject({ outcome: 'succeeded' });
+        expect(opByOp).toMatchObject({ outcome: 'succeeded' });
+        expect('counts' in batched && batched.counts).toEqual('counts' in opByOp && opByOp.counts);
+        return 'counts' in batched ? batched.counts : null;
+      };
+      try {
+        await both([
+          upsert({ sourceId: 'p' }),
+          upsert({ sourceId: 'c', parent: 'p', links: [{ sourceId: 'd' }] }),
+          upsert({ sourceId: 'd', parent: 'c' }),
+          upsert({ sourceId: 'q' }),
+          upsert({ sourceId: 'r', parent: 'q' }),
+          upsert({ sourceId: 's', links: [{ sourceId: 'c' }, { sourceId: 'd', rel: 'see' }] }),
+          upsert({ sourceId: 'leaf' }),
+        ]);
+        // c changes parent with its child d and a new body: s, which links to both, is rewritten.
+        expect(
+          await both([upsert({ sourceId: 'c', parent: 'q', body: 'moved c', links: [{ sourceId: 'd' }] })]),
+        ).toMatchObject({ moved: 1, updated: 2 });
+        // A leaf is deleted, q (with children) is stubbed after r, its child, is deleted first.
+        expect(
+          await both([
+            { op: 'remove', sourceId: 'q' },
+            { op: 'remove', sourceId: 'leaf' },
+            { op: 'remove', sourceId: 'r' },
+            { op: 'remove', sourceId: 'never-sent' },
+          ]),
+        ).toMatchObject({ removed: 2, stubbed: 1 });
+        // d is deleted while s and c still link to it, and p moves under s in the same flush.
+        expect(await both([{ op: 'remove', sourceId: 'd' }, upsert({ sourceId: 'p', parent: 's' })])).toMatchObject({
+          removed: 1,
+          moved: 1,
+        });
+      } finally {
+        writes.mockRestore();
+        for (const spy of single) spy.mockRestore();
+      }
+      // Every b1 flush after the first wrote its pages in one batch, with no single move or delete.
+      expect(b1Writes).toBe(4);
+      expect(b1Single).toBe(0);
+      expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
+      expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+    });
+
+    it("places a new child where saving op by op does after its parent's last child moved away", async () => {
+      const { knowledge, run } = setup([
+        { id: 'b1', target: 'docs:acme#notion' },
+        { id: 'b2', target: 'docs:acme#other' },
+      ]);
+      const first = [
+        upsert({ sourceId: 'p' }),
+        upsert({ sourceId: 'a', parent: 'p' }),
+        upsert({ sourceId: 'c', parent: 'p' }),
+      ];
+      const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+      // c, p's last child, moves to the folder; n is then created under p, after a.
+      const second = [upsert({ sourceId: 'c' }), upsert({ sourceId: 'n', parent: 'p' })];
+      for (const ops of [first, second]) {
+        expect(await run(ops, 'b1')).toMatchObject({ outcome: 'succeeded' });
+        expect(await perOp(knowledge, () => run(ops, 'b2'))).toMatchObject({ outcome: 'succeeded' });
+      }
+      expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
+      expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+    });
+
+    it("records why a flush was saved op by op in its receipt and the run's counts", async () => {
+      const { knowledge, run } = setup();
+      const storage = await knowledge.getStorage();
+      const proto = Object.getPrototypeOf(storage) as Proto;
+      if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
+      const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+      expect(await run([upsert({ sourceId: 'seed' })])).toMatchObject({ outcome: 'succeeded' });
+      const refused = Object.assign(new Error('moved since the gather'), { name: 'KnowledgeConflictError' });
+      const writes = vi
+        .spyOn(proto as { applyPageWrites: () => Promise<void> }, 'applyPageWrites')
+        .mockRejectedValueOnce(refused);
+      let result;
+      try {
+        result = await run([upsert({ sourceId: 'a' })]);
+      } finally {
+        writes.mockRestore();
+      }
+      expect(result).toMatchObject({ outcome: 'succeeded', counts: { created: 1 } });
+      const runId = (result as { runId: string }).runId;
+      const record = await storage.importers!.getRun(runId);
+      expect(record?.counts).toMatchObject({ fallbacks: 1 });
+      const flush = await storage.importers!.getFlush(runId, record!.generation, 1);
+      expect(flush?.receipt).toMatchObject({ fallback: 'page writes: KnowledgeConflictError', created: 1 });
+      expect(warn.mock.calls.map(([message]) => String(message))).toContainEqual(
+        expect.stringContaining('(page writes: KnowledgeConflictError)'),
+      );
+      // A batched flush carries neither.
+      const clean = await run([upsert({ sourceId: 'b' })]);
+      const cleanId = (clean as { runId: string }).runId;
+      const cleanRecord = await storage.importers!.getRun(cleanId);
+      expect(cleanRecord?.counts).not.toHaveProperty('fallbacks');
+      expect((await storage.importers!.getFlush(cleanId, cleanRecord!.generation, 1))?.receipt).not.toHaveProperty(
+        'fallback',
       );
     });
 

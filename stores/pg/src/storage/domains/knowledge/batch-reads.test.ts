@@ -108,6 +108,28 @@ describe('KnowledgePG batch reads', () => {
     expect(Object.values(positions).filter(Boolean)).toHaveLength(leaves.length - 3);
   });
 
+  it("reads every page's subtree in one statement", async () => {
+    let subtrees: Record<string, { id: string }[] | null> = {};
+    expect(await queriesFor(async () => (subtrees = await store.getPageSubtrees({ rootIds: leaves, limit: 10 })))).toBe(
+      1,
+    );
+    // Each chain's top page carries the five below it; each leaf carries none.
+    expect(subtrees[leaves[0]!]!.map(page => page.id).sort()).toEqual(leaves.slice(1, 6).sort());
+    expect(subtrees[leaves[5]!]).toEqual([]);
+    expect(Object.keys(subtrees)).toHaveLength(leaves.length);
+  });
+
+  it('reads a subtree the shared row limit may have cut short again on its own', async () => {
+    let subtrees: Record<string, { id: string }[] | null> = {};
+    // x0 has five pages under it, past the limit; x3 has two, at it, and may be cut by x0's rows.
+    const statements = await queriesFor(
+      async () => (subtrees = await store.getPageSubtrees({ rootIds: [leaves[0]!, leaves[3]!], limit: 2 })),
+    );
+    expect(statements).toBeLessThanOrEqual(2);
+    expect(subtrees[leaves[0]!]).toBeNull();
+    expect(subtrees[leaves[3]!]!.map(page => page.id).sort()).toEqual(leaves.slice(4, 6).sort());
+  });
+
   it("reads every page's notes in one statement", async () => {
     let notes: Record<string, unknown[]> = {};
     expect(await queriesFor(async () => (notes = await store.listNotesByPages({ pageIds: leaves, read: 'all' })))).toBe(

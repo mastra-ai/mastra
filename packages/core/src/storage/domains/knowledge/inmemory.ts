@@ -60,6 +60,12 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return this.#pageStore.getLastChildPositions(input);
   }
 
+  override getPageSubtrees(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
+    return this.#pageStore.getPageSubtrees(input);
+  }
+
   override listNotesByPages(
     input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
