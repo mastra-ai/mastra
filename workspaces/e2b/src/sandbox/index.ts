@@ -540,31 +540,56 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * Status management is handled by the base class.
    */
   async stop(): Promise<void> {
-    // Unmount all filesystems before pausing
-    // Collect keys first since unmount() mutates the map
-    for (const mountPath of [...this.mounts.entries.keys()]) {
-      try {
-        await this.unmount(mountPath);
-      } catch {
-        // Best-effort unmount; sandbox may already be dead
-      }
-    }
+    // Snapshot registrations before unmounting. unmount() deletes each entry, so
+    // without this the manager would be empty after stop and a later start()
+    // would never re-establish the mounts. Re-registering them as pending lets
+    // the base class's processPending() restore them on the next start().
+    const registered = this.snapshotMountRegistrations();
 
-    // Pause failures propagate — a sandbox that failed to pause is still
-    // running (and billing), so callers must not assume it stopped.
-    if (this._sandbox) {
-      await this._sandbox.pause();
-      this.logger.debug(`${LOG_PREFIX} Paused sandbox ${this._sandbox.sandboxId} for: ${this.id}`);
-    } else {
-      // Not attached in this process — pause by identity without resuming.
-      const info = await this.lookupExistingSandboxInfo();
-      if (info?.state === 'running') {
-        await Sandbox.pause(info.sandboxId, this.connectionOpts);
-        this.logger.debug(`${LOG_PREFIX} Paused detached sandbox ${info.sandboxId} for: ${this.id}`);
+    try {
+      // Unmount all filesystems before pausing
+      // Collect keys first since unmount() mutates the map
+      for (const mountPath of [...this.mounts.entries.keys()]) {
+        try {
+          await this.unmount(mountPath);
+        } catch {
+          // Best-effort unmount; sandbox may already be dead
+        }
       }
-    }
 
-    this._sandbox = null;
+      // Pause failures propagate — a sandbox that failed to pause is still
+      // running (and billing), so callers must not assume it stopped.
+      if (this._sandbox) {
+        await this._sandbox.pause();
+        this.logger.debug(`${LOG_PREFIX} Paused sandbox ${this._sandbox.sandboxId} for: ${this.id}`);
+      } else {
+        // Not attached in this process — pause by identity without resuming.
+        const info = await this.lookupExistingSandboxInfo();
+        if (info?.state === 'running') {
+          await Sandbox.pause(info.sandboxId, this.connectionOpts);
+          this.logger.debug(`${LOG_PREFIX} Paused detached sandbox ${info.sandboxId} for: ${this.id}`);
+        }
+      }
+
+      this._sandbox = null;
+    } finally {
+      // Restore the registrations as pending so the next start() remounts them.
+      // This runs even when the pause failed: the mounts were already unmounted,
+      // so the manager must still describe them if the sandbox is started again.
+      this.mounts.add(registered);
+    }
+  }
+
+  /**
+   * Capture the mount path → filesystem pairs currently known to the manager.
+   * Used to re-register mounts as pending after {@link stop} unmounts them.
+   */
+  private snapshotMountRegistrations(): Record<string, WorkspaceFilesystem> {
+    const registrations: Record<string, WorkspaceFilesystem> = {};
+    for (const [mountPath, entry] of this.mounts.entries) {
+      registrations[mountPath] = entry.filesystem;
+    }
+    return registrations;
   }
 
   /**

@@ -2987,6 +2987,123 @@ describe('E2BSandbox stop/destroy only unmount managed mounts', () => {
     // Should not query /proc/mounts during destroy
     const procMountsCalls = mockSandbox.commands.run.mock.calls.filter((c: any[]) => c[0].includes('/proc/mounts'));
     expect(procMountsCalls).toHaveLength(0);
+
+    // Destroy is terminal: registrations are not preserved for a restart.
+    expect(sandbox.mounts.get('/data/managed')).toBeUndefined();
+  });
+});
+
+/**
+ * Mount registrations survive stop so a restart remounts them (#30682)
+ */
+describe('E2BSandbox stop preserves mount registrations for restart', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await resetMockDefaults();
+  });
+
+  const mockFilesystem = () =>
+    ({
+      id: 'fs1',
+      name: 'FS1',
+      provider: 's3',
+      status: 'ready',
+      getMountConfig: () => ({
+        type: 's3',
+        bucket: 'test-bucket',
+        region: 'us-east-1',
+        accessKeyId: 'k',
+        secretAccessKey: 's',
+      }),
+    }) as any;
+
+  it('remounts a registered filesystem after stop() then start()', async () => {
+    // The base constructor binds this.mount into the manager, so the spy must
+    // be installed before the sandbox is constructed.
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+
+    try {
+      const sandbox = new E2BSandbox();
+      const fs = mockFilesystem();
+      sandbox.mounts.add({ '/data': fs });
+
+      // First start processes the pending registration.
+      await sandbox._start();
+      expect(mountSpy).toHaveBeenCalledTimes(1);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+
+      await sandbox._stop();
+
+      // The registration must survive stop with the same filesystem object,
+      // reset to pending so the next start() remounts it.
+      const afterStop = sandbox.mounts.get('/data');
+      expect(afterStop).toBeDefined();
+      expect(afterStop?.filesystem).toBe(fs);
+      expect(afterStop?.state).toBe('pending');
+
+      // Second start remounts it.
+      await sandbox._start();
+      expect(mountSpy).toHaveBeenCalledTimes(2);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+    } finally {
+      mountSpy.mockRestore();
+    }
+  });
+
+  it('preserves every registration across a stop()/start() cycle', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+
+    try {
+      const sandbox = new E2BSandbox();
+      const fsA = mockFilesystem();
+      const fsB = mockFilesystem();
+      sandbox.mounts.add({ '/data/a': fsA, '/data/b': fsB });
+
+      await sandbox._start();
+      expect(mountSpy).toHaveBeenCalledTimes(2);
+
+      await sandbox._stop();
+
+      // Both paths survive, each keeping its own filesystem.
+      expect(sandbox.mounts.get('/data/a')?.filesystem).toBe(fsA);
+      expect(sandbox.mounts.get('/data/b')?.filesystem).toBe(fsB);
+      expect(sandbox.mounts.get('/data/a')?.state).toBe('pending');
+      expect(sandbox.mounts.get('/data/b')?.state).toBe('pending');
+
+      await sandbox._start();
+      expect(mountSpy).toHaveBeenCalledTimes(4);
+      expect(sandbox.mounts.get('/data/a')?.state).toBe('mounted');
+      expect(sandbox.mounts.get('/data/b')?.state).toBe('mounted');
+    } finally {
+      mountSpy.mockRestore();
+    }
+  });
+
+  it('leaves stop() a no-op on an empty manager', async () => {
+    const sandbox = new E2BSandbox();
+    await sandbox._start();
+
+    await sandbox._stop();
+
+    expect(sandbox.mounts.entries.size).toBe(0);
+  });
+
+  it('keeps registrations pending when pause fails during stop()', async () => {
+    const sandbox = new E2BSandbox();
+    const fs = mockFilesystem();
+    sandbox.mounts.add({ '/data': fs });
+    await sandbox._start();
+
+    mockSandbox.pause.mockRejectedValueOnce(new Error('pause failed'));
+
+    await expect(sandbox._stop()).rejects.toThrow('pause failed');
+
+    // The mounts were already unmounted, so the registration must still be
+    // present and pending for a later restart.
+    const afterStop = sandbox.mounts.get('/data');
+    expect(afterStop).toBeDefined();
+    expect(afterStop?.filesystem).toBe(fs);
+    expect(afterStop?.state).toBe('pending');
   });
 });
 
