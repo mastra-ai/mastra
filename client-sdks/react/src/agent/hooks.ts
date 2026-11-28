@@ -344,6 +344,8 @@ export const useChat = ({
   const _streamAbortRef = useRef<AbortController | null>(null);
   const _threadSubscriptionAbortRef = useRef<AbortController | null>(null);
   const _threadReconnectAttemptsRef = useRef(0);
+  // Backoff belongs to one subscription target; another thread starts fresh.
+  const _threadReconnectKeyRef = useRef<string | undefined>(undefined);
   const _threadReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Key of the last subscription that opened; a repeat means this is a reconnect.
   const _threadOpenedKeyRef = useRef<string | undefined>(undefined);
@@ -640,6 +642,10 @@ export const useChat = ({
       // A reopened subscription re-sends the running run's unsaved steps, which
       // the screen may already show, so it always asks for history first.
       const isReconnect = _threadOpenedKeyRef.current === subscriptionKey;
+      if (_threadReconnectKeyRef.current !== subscriptionKey) {
+        _threadReconnectKeyRef.current = subscriptionKey;
+        _threadReconnectAttemptsRef.current = 0;
+      }
       closeThreadSubscription();
       const subscriptionAbort = new AbortController();
       _threadSubscriptionAbortRef.current = subscriptionAbort;
@@ -697,7 +703,9 @@ export const useChat = ({
           void subscription
             .processDataStream({
               onChunk: chunk => {
-                _threadReconnectAttemptsRef.current = 0;
+                // History arrives on every reopen, so only live chunks prove the
+                // stream is healthy; otherwise accept-then-close never backs off.
+                if (chunk.type !== 'thread-history') _threadReconnectAttemptsRef.current = 0;
                 if (chunk.type === 'thread-history') {
                   // The run that was streaming when the connection dropped.
                   const interruptedRunId =
@@ -712,6 +720,9 @@ export const useChat = ({
                       liveRunId.current = activeRunId;
                       liveRunFinished.current = false;
                       _currentRunId.current = activeRunId;
+                      setIsRunning(pendingToolApprovalIdsRef.current.size === 0);
+                    } else if (activeRunId && activeRunId === liveRunId.current && !liveRunFinished.current) {
+                      // A failed stream marked the run idle; the reopened one shows it still running.
                       setIsRunning(pendingToolApprovalIdsRef.current.size === 0);
                     }
                     if (withInitialHistory) {

@@ -403,6 +403,94 @@ describe('useChat forwards clientTools', () => {
     consoleError.mockRestore();
   });
 
+  const defaultSubscribe = subscribeToThreadMock.getMockImplementation()!;
+  const scriptedSubscription = (chunks: Array<any>, end: 'open' | 'close' | Error) => ({
+    abort: threadSubscriptionAbortMock,
+    unsubscribe: threadSubscriptionUnsubscribeMock,
+    processDataStream: async ({ onChunk }: { onChunk: (chunk: any) => Promise<void> | void }) => {
+      for (const chunk of chunks) await onChunk(chunk);
+      if (end === 'open') await new Promise(() => {});
+      if (end instanceof Error) throw end;
+    },
+  });
+  const historyFor = (activeRunId?: string) => ({
+    type: 'thread-history',
+    runId: '',
+    from: 'AGENT',
+    payload: { hasMore: false, messages: [], ...(activeRunId ? { activeRunId } : {}) },
+  });
+
+  it('shows the run as running again after its stream fails and reopens mid-run', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const start = { type: 'start', runId: 'run-1', from: 'AGENT', payload: { messageId: 'msg-1' } };
+    let failStream!: (error: Error) => void;
+    subscribeToThreadMock
+      .mockImplementationOnce(async () => ({
+        ...scriptedSubscription([historyFor('run-1'), start], 'open'),
+        processDataStream: async ({ onChunk }: { onChunk: (chunk: any) => Promise<void> | void }) => {
+          await onChunk(historyFor('run-1'));
+          await onChunk(start);
+          await new Promise((_, reject) => (failStream = reject));
+        },
+      }))
+      .mockImplementationOnce(async () => scriptedSubscription([historyFor('run-1')], 'open'));
+
+    const { result, unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+    await act(async () => failStream(new Error('network error')));
+    expect(result.current.isRunning).toBe(false);
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+    unmount();
+    consoleError.mockRestore();
+  });
+
+  it('backs off when every reopened stream sends history and then closes', async () => {
+    subscribeToThreadMock.mockImplementation(async () => scriptedSubscription([historyFor()], 'close'));
+
+    const { unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    // Backoff opens at ~0, 0.5s, 1.5s, 3.5s; resetting on history would retry every 0.5s.
+    await new Promise(resolve => setTimeout(resolve, 3200));
+    const calls = subscribeToThreadMock.mock.calls.length;
+    unmount();
+    subscribeToThreadMock.mockImplementation(defaultSubscribe);
+    expect(calls).toBeLessThanOrEqual(4);
+  }, 6000);
+
+  it('starts the backoff over when the chat moves to another thread', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    subscribeToThreadMock.mockImplementation(async () => {
+      throw new Error('503 Service Unavailable');
+    });
+
+    const { rerender, unmount } = renderHook(
+      ({ threadId }) =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId, enableThreadSignals: true }),
+      { wrapper, initialProps: { threadId: 'thread-1' } },
+    );
+
+    // Four failures on thread-1 push its next wait to 8s.
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(4), { timeout: 5000 });
+    const callsForThread2 = () =>
+      subscribeToThreadMock.mock.calls.filter(([params]) => params?.threadId === 'thread-2').length;
+    rerender({ threadId: 'thread-2' });
+    await waitFor(() => expect(callsForThread2()).toBe(1));
+    await waitFor(() => expect(callsForThread2()).toBe(2), { timeout: 1500 });
+    unmount();
+    subscribeToThreadMock.mockImplementation(defaultSubscribe);
+    consoleError.mockRestore();
+  }, 10000);
+
   it('hydrates messages from the thread-history chunk when withInitialHistory is set', async () => {
     keepSubscriptionOpen = true;
     nextSubscribeChunks = [
