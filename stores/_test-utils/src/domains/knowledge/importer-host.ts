@@ -1152,15 +1152,14 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const originalWrites = proto.applyPageWrites;
       let linkBatches = 0;
       const batch = originalWrites
-        ? vi.spyOn(proto as Required<typeof proto>, 'applyPageWrites').mockImplementation(function (
-            this: unknown,
-            input,
-          ) {
-            if (input.writes.every(write => write.op === 'replace-links') && ++linkBatches === 1) {
-              return Promise.reject(new Error('link index is down'));
-            }
-            return originalWrites.call(this, input);
-          })
+        ? vi
+            .spyOn(proto as Required<typeof proto>, 'applyPageWrites')
+            .mockImplementation(function (this: unknown, input) {
+              if (input.writes.every(write => write.op === 'replace-links') && ++linkBatches === 1) {
+                return Promise.reject(new Error('link index is down'));
+              }
+              return originalWrites.call(this, input);
+            })
         : null;
       try {
         await expect(flushOnce(host, started.runId, started.generation, 1, ops)).rejects.toThrow();
@@ -1890,8 +1889,9 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           upsert({ sourceId: 'zz', parent: 'later' }),
           { op: 'declare', item: { sourceId: 'x', title: 'X' } },
         ]);
-        // Each of b1's flushes landed in one batched page write; only the folder was made one by one.
-        expect(b1).toEqual({ writes: 3, creates: 1 });
+        // Each of b1's flushes landed in one batched page write, and the two settle slices that
+        // rewrote pages in one more each; only the folder was made one by one.
+        expect(b1).toEqual({ writes: 5, creates: 1 });
       } finally {
         writes.mockRestore();
         creates.mockRestore();
@@ -1917,7 +1917,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         },
         mockRestore: () => spied.mockRestore(),
       };
-      // Settle slices stay op by op and may update pages; they never move or delete one here.
+      // Settle slices write batched too; neither path makes a single move or delete.
       const single = ['movePage', 'deletePage'].map(name =>
         vi.spyOn(proto as Record<string, () => Promise<void>>, name),
       );
@@ -1966,8 +1966,9 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         writes.mockRestore();
         for (const spy of single) spy.mockRestore();
       }
-      // Every b1 flush after the first wrote its pages in one batch, with no single move or delete.
-      expect(b1Writes).toBe(4);
+      // Every b1 flush after the first wrote its pages in one batch, and the two settle slices that
+      // rewrote pages one more each, with no single move or delete.
+      expect(b1Writes).toBe(6);
       expect(b1Single).toBe(0);
       expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
       expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
@@ -2144,6 +2145,142 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect(await storage.importers!.getNode(bindingId, 'z')).toMatchObject({ sourceId: 'z' });
       }
       expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+    });
+
+    describe('settle slices', () => {
+      /** Single page writes a slice would make settling node by node. */
+      const singleWrites = (proto: Proto) =>
+        ['movePage', 'updatePage'].map(name => vi.spyOn(proto as Record<string, () => Promise<void>>, name));
+      const total = (spies: { mock: { calls: unknown[] } }[]) => spies.reduce((n, spy) => n + spy.mock.calls.length, 0);
+      const waiting = (parent: string, count: number, links: { sourceId: string }[] = []) =>
+        Array.from({ length: count }, (_, i) => {
+          const id = `${parent}-c${String(i).padStart(2, '0')}`;
+          const next = `${parent}-c${String(i + 1).padStart(2, '0')}`;
+          return upsert({
+            sourceId: id,
+            parent,
+            links: [{ sourceId: parent, rel: 'up' }, { sourceId: next }, ...links],
+          });
+        });
+
+      it('settles a tail of waiting children batched, leaving what settling node by node leaves', async () => {
+        const { knowledge, run } = setup([
+          { id: 'b1', target: 'docs:acme#notion' },
+          { id: 'b2', target: 'docs:acme#other' },
+        ]);
+        const storage = await knowledge.getStorage();
+        const proto = Object.getPrototypeOf(storage) as Proto;
+        if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
+        const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+        const single = singleWrites(proto);
+        let b1Single = 0;
+        const both = async (ops: KnowledgeImporterOp[]) => {
+          const before = total(single);
+          const batched = await run(ops, 'b1');
+          b1Single += total(single) - before;
+          const opByOp = await perOp(knowledge, () => run(ops, 'b2'));
+          expect(batched).toMatchObject({ outcome: 'succeeded' });
+          expect(opByOp).toMatchObject({ outcome: 'succeeded' });
+          expect('counts' in batched && batched.counts).toEqual('counts' in opByOp && opByOp.counts);
+          return 'counts' in batched ? batched.counts : null;
+        };
+        try {
+          // 80 children wait for two parents that arrive in the next run: more movers than one
+          // slice may make, so the run's settle-only flushes drain the rest. p's children also wait
+          // on a link that never resolves, so they stay unsettled after they move.
+          await both([...waiting('p', 40, [{ sourceId: 'never-sent' }]), ...waiting('q', 40)]);
+          expect(await both([upsert({ sourceId: 'p' }), upsert({ sourceId: 'q' })])).toMatchObject({
+            created: 2,
+            moved: 80,
+          });
+        } finally {
+          for (const spy of single) spy.mockRestore();
+        }
+        expect(b1Single).toBe(0);
+        expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
+        expect((await storage.importers!.listNodes('b1', { unsettled: true })).items.map(n => n.sourceId)).toEqual(
+          (await storage.importers!.listNodes('b2', { unsettled: true })).items.map(n => n.sourceId),
+        );
+        expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+      }, 60_000);
+
+      it('takes the first 50 movers in a crowded window and leaves the rest pending, without falling back', async () => {
+        const { knowledge } = setup();
+        const storage = await knowledge.getStorage();
+        const proto = Object.getPrototypeOf(storage) as Proto;
+        if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
+        const host = knowledge.importers!.host;
+        const started = await host.startRun('b1');
+        if (started.status !== 'started') throw new Error('not started');
+        await flushOnce(host, started.runId, started.generation, 1, waiting('p', 60));
+        const single = singleWrites(proto);
+        let receipt: Awaited<ReturnType<typeof flushOnce>>;
+        let writes: number;
+        try {
+          receipt = await flushOnce(host, started.runId, started.generation, 2, [upsert({ sourceId: 'p' })]);
+          writes = total(single);
+        } finally {
+          for (const spy of single) spy.mockRestore();
+        }
+        expect(writes).toBe(0);
+        expect(receipt).toMatchObject({ created: 1, moved: 50, pending: true });
+        expect(receipt).not.toHaveProperty('fallback');
+        // The first 50 in cursor order moved; nothing past them settled.
+        const left = (await storage.importers!.listNodes('b1', { unsettled: true })).items.map(n => n.sourceId);
+        expect(left).toEqual(Array.from({ length: 10 }, (_, i) => `p-c${50 + i}`));
+        const tail = await flushOnce(host, started.runId, started.generation, 3, []);
+        expect(tail).toMatchObject({ moved: 10, pending: false });
+        expect(tail).not.toHaveProperty('fallback');
+      });
+
+      it('settles node by node once, counted, when the store refuses the batched slice', async () => {
+        const { knowledge } = setup();
+        const storage = await knowledge.getStorage();
+        const proto = Object.getPrototypeOf(storage) as Proto & {
+          applyPageWrites: (input: PageWrites) => Promise<void>;
+        };
+        if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
+        const host = knowledge.importers!.host;
+        const started = await host.startRun('b1');
+        if (started.status !== 'started') throw new Error('not started');
+        await flushOnce(host, started.runId, started.generation, 1, waiting('p', 10));
+        // Another writer changed a page after the slice gathered it: its batched write is refused.
+        const original = proto.applyPageWrites;
+        const refused = Object.assign(new Error('moved since the gather'), { name: 'KnowledgeConflictError' });
+        // The ops' page write lands; the slice's, the second page write, is refused.
+        let pageWrites = 0;
+        const writes = vi.spyOn(proto, 'applyPageWrites').mockImplementation(function (this: unknown, input) {
+          if (input.writes.some(write => write.op !== 'replace-links') && ++pageWrites === 2) {
+            return Promise.reject(refused);
+          }
+          return original.call(this, input);
+        });
+        let receipt: Awaited<ReturnType<typeof flushOnce>>;
+        try {
+          receipt = await flushOnce(host, started.runId, started.generation, 2, [upsert({ sourceId: 'p' })]);
+        } finally {
+          writes.mockRestore();
+        }
+        // The ops landed batched; the slice rolled back and settled node by node, with its counts.
+        expect(receipt).toMatchObject({
+          created: 1,
+          moved: 10,
+          pending: false,
+          fallback: 'settle: page writes: KnowledgeConflictError',
+        });
+        // Only the last child still waits, on a next sibling that never comes.
+        expect((await storage.importers!.listNodes('b1', { unsettled: true })).items.map(n => n.sourceId)).toEqual([
+          'p-c09',
+        ]);
+        await host.finishRun({
+          runId: started.runId,
+          generation: started.generation,
+          outcome: 'succeeded',
+          backlog: false,
+          lastSeq: 2,
+        });
+        expect((await storage.importers!.getRun(started.runId))?.counts).toMatchObject({ fallbacks: 1 });
+      });
     });
   });
 

@@ -72,4 +72,72 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(edited.statements).toBeLessThanOrEqual(60);
     }
   });
+
+  it('settles 5, 20 or 40 children whose parent arrives later in at most 60 statements plus one a move', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const storage = new PostgresStore({
+      id: 'settle-statements',
+      pool,
+      schemaName,
+      transactionTimeoutHeadroomMs: 1_000,
+    });
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage,
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    const importers = (await knowledge.getStorage()).importers!;
+    let seq = 0;
+    // Statements from the slice's first read of unsettled nodes to the end of the request.
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      let settleFrom: number | null = null;
+      const proto = Object.getPrototypeOf(importers) as typeof importers;
+      const listNodes = proto.listNodes;
+      const spy = vi
+        .spyOn(proto, 'listNodes')
+        .mockImplementation(function (this: typeof importers, bindingId, options) {
+          if (options?.unsettled && settleFrom === null) settleFrom = query.mock.calls.length;
+          return listNodes.call(this, bindingId, options);
+        });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, settle: query.mock.calls.length - (settleFrom ?? query.mock.calls.length) };
+      } finally {
+        spy.mockRestore();
+        query.mockRestore();
+      }
+    };
+    await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+    for (const n of [5, 20, 40]) {
+      const parent = `p${n}`;
+      // Children first, each linking its parent and the sibling before it: they wait under the folder.
+      await flush(
+        Array.from({ length: n }, (_, i) => ({
+          op: 'upsert' as const,
+          item: {
+            sourceId: `${parent}-${String(i).padStart(2, '0')}`,
+            title: `${parent} child ${i}`,
+            body: `child ${i}`,
+            parent,
+            links: [{ sourceId: parent }, ...(i ? [{ sourceId: `${parent}-${String(i - 1).padStart(2, '0')}` }] : [])],
+          },
+        })),
+      );
+      const arrived = await flush([{ op: 'upsert', item: { sourceId: parent, title: parent, body: parent } }]);
+      expect(arrived.receipt).toMatchObject({ created: 1, moved: n, refused: [], pending: false });
+      expect(arrived.receipt).not.toHaveProperty('fallback');
+      expect(arrived.settle).toBeLessThanOrEqual(60 + n);
+    }
+  });
 });

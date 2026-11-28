@@ -93,4 +93,94 @@ describe('importer flush statements (LibSQL)', () => {
       expect(edited.statements).toBeLessThanOrEqual(60);
     }
   });
+
+  it('settles 5, 20 or 40 children whose parent arrives later in at most 60 statements plus three a move', async () => {
+    const settleClient = createClient({ url: `file:${join(dir, 'settle.db')}` });
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new LibSQLStore({ id: 'settle-statements', client: settleClient }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    const importers = (await knowledge.getStorage()).importers!;
+    let seq = 0;
+    // Statements from the slice's first read of unsettled nodes to the end of the request.
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      let statements = 0;
+      let settleFrom: number | null = null;
+      const open = settleClient.transaction.bind(settleClient);
+      const run = settleClient.execute.bind(settleClient);
+      const runBatch = settleClient.batch.bind(settleClient);
+      const execute = vi.spyOn(settleClient, 'execute').mockImplementation(statement => {
+        statements++;
+        return run(statement);
+      });
+      const batch = vi.spyOn(settleClient, 'batch').mockImplementation((list, mode) => {
+        statements += list.length;
+        return runBatch(list, mode);
+      });
+      const transaction = vi.spyOn(settleClient, 'transaction').mockImplementation(async mode => {
+        const tx = await open(mode);
+        const txRun = tx.execute.bind(tx);
+        tx.execute = (statement => {
+          statements++;
+          return txRun(statement);
+        }) as typeof tx.execute;
+        return tx;
+      });
+      const proto = Object.getPrototypeOf(importers) as typeof importers;
+      const listNodes = proto.listNodes;
+      const marker = vi
+        .spyOn(proto, 'listNodes')
+        .mockImplementation(function (this: typeof importers, bindingId, options) {
+          if (options?.unsettled && settleFrom === null) settleFrom = statements;
+          return listNodes.call(this, bindingId, options);
+        });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, settle: statements - (settleFrom ?? statements) };
+      } finally {
+        marker.mockRestore();
+        execute.mockRestore();
+        batch.mockRestore();
+        transaction.mockRestore();
+      }
+    };
+    try {
+      await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+      for (const n of [5, 20, 40]) {
+        const parent = `p${n}`;
+        // Children first, each linking its parent and the sibling before it: they wait under the folder.
+        await flush(
+          Array.from({ length: n }, (_, i) => ({
+            op: 'upsert' as const,
+            item: {
+              sourceId: `${parent}-${String(i).padStart(2, '0')}`,
+              title: `${parent} child ${i}`,
+              body: `child ${i}`,
+              parent,
+              links: [
+                { sourceId: parent },
+                ...(i ? [{ sourceId: `${parent}-${String(i - 1).padStart(2, '0')}` }] : []),
+              ],
+            },
+          })),
+        );
+        const arrived = await flush([{ op: 'upsert', item: { sourceId: parent, title: parent, body: parent } }]);
+        expect(arrived.receipt).toMatchObject({ created: 1, moved: n, refused: [], pending: false });
+        expect(arrived.receipt).not.toHaveProperty('fallback');
+        expect(arrived.settle).toBeLessThanOrEqual(60 + 3 * n);
+      }
+    } finally {
+      settleClient.close();
+    }
+  });
 });

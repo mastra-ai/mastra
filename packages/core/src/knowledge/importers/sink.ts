@@ -964,7 +964,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     // waits for the next flush that writes and makes the folder again.
     if (anchor) {
       input.settle.onStart?.();
-      result.settle = await settle(input.settle);
+      result.settle = await settle(input.settle, anchor.page);
     } else {
       result.settle = { pending: false, cursor: null, settled: 0, fromStart: false };
     }
@@ -977,13 +977,6 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
    * with the savepoint rolled back and the result as before, or null once the ops landed.
    */
   async function applyBatched(folder: KnowledgePage | null): Promise<string | null> {
-    const real = { storage: input.storage, importers: input.importers };
-    const before = structuredClone(result);
-    const reset = () => {
-      const copy = structuredClone(before);
-      Object.assign(result, copy);
-      deferredLinkers = false;
-    };
     const writeOps = new Map(ops.flatMap(op => (op.op === 'remove' ? [] : [[op.item.sourceId, op] as const])));
     const removed = ops.flatMap(op => (op.op === 'remove' ? [op.sourceId] : []));
     const sourceIds = new Set<string>(removed);
@@ -1059,6 +1052,28 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       return out;
     };
 
+    return batchedOver(folder, sourceIds, plan, runOps);
+  }
+
+  /**
+   * Runs `decide` over a working copy of the rows `plan` names, then writes what it decided in a few
+   * set-based statements, all in one savepoint. Returns why it fell back, with the savepoint rolled
+   * back and the result as before, or null once the writes landed.
+   */
+  async function batchedOver(
+    folder: KnowledgePage | null,
+    sourceIds: Set<string>,
+    plan: (rows: ImportOverlayRows) => ImportGatherPlan,
+    decide: () => Promise<void>,
+  ): Promise<string | null> {
+    const real = { storage: input.storage, importers: input.importers };
+    const before = structuredClone(result);
+    const deferredBefore = deferredLinkers;
+    const reset = () => {
+      const copy = structuredClone(before);
+      Object.assign(result, copy);
+      deferredLinkers = deferredBefore;
+    };
     const missing: ImportOverlayMissing = emptyImportOverlayMissing();
     let locked = new Set<string>();
     try {
@@ -1082,7 +1097,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           storage = working.storage;
           importers = working.importers;
           try {
-            await runOps();
+            await decide();
           } catch (error) {
             if (error instanceof KnowledgeImportNotGatheredError) {
               for (const [name, set] of Object.entries(working.missing)) {
@@ -1146,7 +1161,133 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
    * for the next slice. A node it can't settle (refused, or still waiting) is skipped and stays
    * unsettled; the pass ends when it reaches the last unsettled node.
    */
-  async function settle(budget: KnowledgeImportSettleBudget): Promise<KnowledgeImportSettleResult> {
+  async function settle(
+    budget: KnowledgeImportSettleBudget,
+    folder: KnowledgePage,
+  ): Promise<KnowledgeImportSettleResult> {
+    if (!canBatchImportFlush(input.storage, input.importers)) return settleNodeByNode(budget);
+    const fromStart = (budget.after ?? undefined) === undefined;
+    // The window this slice may visit, read before the gather: up to the candidate cap.
+    const window: KnowledgeImporterNodeRecord[] = [];
+    let cursor = budget.after ?? undefined;
+    let end = false;
+    while (window.length < budget.candidates) {
+      const page = await input.importers.listNodes(binding.id, {
+        unsettled: true,
+        ...(cursor !== undefined ? { after: cursor } : {}),
+        limit: budget.candidates - window.length,
+      });
+      window.push(...page.items);
+      cursor = page.items.at(-1)?.sourceId ?? cursor;
+      if (!page.next) {
+        end = true;
+        break;
+      }
+    }
+    if (!window.length) return settleNodeByNode(budget);
+    // Movers are known before any chain is read: a node whose page isn't its parent node's page's
+    // child. The slice ends after the move cap's last mover, as the node-by-node loop does, so it
+    // gathers chains for at most that many destinations.
+    const parents = new Map(
+      (
+        await input.importers.getNodes!(binding.id, [
+          ...new Set(window.flatMap(node => (node.parentSourceId ? [node.parentSourceId] : []))),
+        ])
+      ).map(node => [node.sourceId, node]),
+    );
+    const pages = new Map(
+      (await input.storage.getPages({ ids: window.map(node => node.pageId), read: 'all' })).map(page => [
+        page.id,
+        page,
+      ]),
+    );
+    const visit: KnowledgeImporterNodeRecord[] = [];
+    const movers: { sourceId: string; page: KnowledgePage; destination: string }[] = [];
+    for (const node of window) {
+      visit.push(node);
+      const parent = node.parentSourceId ? parents.get(node.parentSourceId) : undefined;
+      const page = pages.get(node.pageId);
+      if (parent && page && page.parentId !== parent.pageId) {
+        movers.push({ sourceId: node.sourceId, page, destination: parent.pageId });
+        if (movers.length >= budget.moves) break;
+      }
+    }
+    if (visit.length < window.length) end = false;
+    const sourceIds = new Set<string>();
+    for (const node of visit) {
+      sourceIds.add(node.sourceId);
+      if (node.parentSourceId) sourceIds.add(node.parentSourceId);
+      for (const link of node.links) sourceIds.add(link.sourceId);
+    }
+    let outcome: KnowledgeImportSettleResult | null = null;
+    const fallback = await batchedOver(
+      folder,
+      sourceIds,
+      // Each mover's subtree and the nodes linking into it, its destination's chain and last child,
+      // and the path it lands at, which a page already there would refuse.
+      rows => ({
+        paths: movers.flatMap(mover => {
+          const keys: string[] = [];
+          for (let at = rows.pages.get(mover.destination); at && !at.isScope;) {
+            if (at.key === undefined) return [];
+            keys.unshift(at.key);
+            at = at.parentId ? rows.pages.get(at.parentId) : null;
+          }
+          return mover.page.key === undefined ? [] : [{ scopeId: scope.id, path: [...keys, mover.page.key] }];
+        }),
+        positions: movers.map(mover => mover.destination),
+        notes: [],
+        subtrees: movers.map(mover => mover.page.id),
+        linkTargets: movers.map(mover => mover.sourceId),
+        bindings: false,
+      }),
+      async () => {
+        outcome = await settleWindow(budget, visit, end, fromStart);
+      },
+    );
+    if (fallback === null && outcome) return outcome;
+    result.fallback = result.fallback ? `${result.fallback}; settle: ${fallback}` : `settle: ${fallback}`;
+    return settleNodeByNode(budget);
+  }
+
+  /**
+   * The node-by-node loop over a window read ahead, for the batched slice: the same caps, the same
+   * savepoint per node, over the working copy.
+   */
+  async function settleWindow(
+    budget: KnowledgeImportSettleBudget,
+    visit: KnowledgeImporterNodeRecord[],
+    end: boolean,
+    fromStart: boolean,
+  ): Promise<KnowledgeImportSettleResult> {
+    let after = budget.after ?? undefined;
+    let moves = 0;
+    let settled = 0;
+    const resumeAt = () => (deferredLinkers ? null : (after ?? null));
+    for (const node of visit) {
+      if (moves >= budget.moves || Date.now() >= budget.until) {
+        return { pending: true, cursor: resumeAt(), settled, fromStart };
+      }
+      after = node.sourceId;
+      const embeds: KnowledgeImportEmbedJob[] = [];
+      try {
+        const outcome = await storage.transaction(() => settleNode(node.sourceId, embeds, moves < budget.moves));
+        if (outcome.moved) moves++;
+        if (outcome.moved || outcome.relinked) settled++;
+        result.embeds.push(...embeds);
+      } catch (error) {
+        if (!refusalFor(error)) throw error;
+      }
+    }
+    if (!end) return { pending: true, cursor: resumeAt(), settled, fromStart };
+    if (deferredLinkers) {
+      const behind = await input.importers.listNodes(binding.id, { unsettled: true, limit: 1 });
+      if (behind.items.length > 0) return { pending: true, cursor: null, settled, fromStart };
+    }
+    return { pending: false, cursor: null, settled, fromStart };
+  }
+
+  async function settleNodeByNode(budget: KnowledgeImportSettleBudget): Promise<KnowledgeImportSettleResult> {
     let after = budget.after ?? undefined;
     const fromStart = after === undefined;
     let examined = 0;
@@ -1223,7 +1364,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         ({ page, keys, relinked: rewrote } = await moveOwned(sourceId, page, destination));
         recordRelinked(rewrote, embeds);
         moved = true;
-        await syncLinks(() => refreshKnowledgeLinksTo(storage, [page], { withDescendants: true }));
+        await links(null, { pages: [page], withDescendants: true });
       }
     } else if (parent) {
       misplaced = true;

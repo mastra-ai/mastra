@@ -41,6 +41,8 @@ const connectionString = process.env.KNOWLEDGE_REPLAY_PG_URL || process.env.KNOW
 const pool = new Pool({ connectionString });
 const MAX_STATEMENTS = 60;
 const MAX_MS = 3_000;
+/** A whole request, settle slice included, through the proxy (plan v6, done-when 5). */
+const MAX_REQUEST_MS = 5_000;
 
 const schemas = new Set<string>();
 
@@ -55,7 +57,7 @@ type Flushed = {
   ops: number;
   /** Statements before the flush's settle slice started (all of them when it ran none). */
   statements: number;
-  /** Statements of the settle slice, which batching leaves as it was (plan §1, done-when 1). */
+  /** Statements of the settle slice: at most 60 and one a move, batched (plan v6, done-when 5). */
   settleStatements: number;
   /** Wall time of the whole flush request, and of its part before the settle slice. */
   ms: number;
@@ -267,15 +269,29 @@ describe('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
             .filter(pick)
             .map(({ seq, statements, saveMs }) => ({ seq, statements, saveMs: Math.round(saveMs) }));
         expect(over(flush => flush.statements > MAX_STATEMENTS)).toEqual([]);
-        // The save itself, timed only through the proxy; the settle slice after it runs to its own
-        // budget (10 s by default).
-        if (timed) expect(over(flush => flush.saveMs >= MAX_MS)).toEqual([]);
+        // Every settle slice, settle-only flushes included, within its statement bound.
+        expect(
+          batched.results
+            .filter(flush => flush.settleStatements > MAX_STATEMENTS + flush.receipt.moved)
+            .map(({ seq, settleStatements, receipt }) => ({ seq, settleStatements, moved: receipt.moved })),
+        ).toEqual([]);
+        // Timed only through the proxy: the save, and every whole request, settle-only ones included.
+        if (timed) {
+          expect(over(flush => flush.saveMs >= MAX_MS)).toEqual([]);
+          expect(
+            batched.results
+              .filter(flush => flush.ms >= MAX_REQUEST_MS)
+              .map(({ seq, ms }) => ({ seq, ms: Math.round(ms) })),
+          ).toEqual([]);
+        }
         if ('failed' in perItem) return;
         const [a, b] = [await dump(`replay_batched_${tag}`), await dump(`replay_items_${tag}`)];
         // Through the proxy the settle budget can end slices at different nodes, so the two runs split
         // the same work over different flushes: then the per-flush rows and the activity order can
         // differ, and the activity compares as a set. Directly against PostgreSQL every flush settles in
-        // full, and that run compares them strictly.
+        // full, and that run compares them strictly. A slice the time budget cut also leaves the settle
+        // cursor in the binding's state (an empty one once a later pass ends), and only the slower run
+        // is cut, so through the proxy that key is left out.
         expect(batched.finished).toEqual({
           ...perItem.finished,
           runId: batched.finished.runId,
@@ -284,8 +300,14 @@ describe('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
         out[key] = { ...(out[key] as object), strict: !timed };
         for (const table of Object.keys(a) as (keyof typeof a)[]) {
           if (timed && (table === 'flushes' || table === 'runs')) continue;
+          const cursor = (rows: string[]) =>
+            rows.filter(row => !(JSON.parse(row) as { key?: string }).key?.startsWith('mastra:settle:cursor'));
           const [x, y] =
-            timed && table === 'activity' ? [[...a[table]].sort(), [...b[table]].sort()] : [a[table], b[table]];
+            timed && table === 'activity'
+              ? [[...a[table]].sort(), [...b[table]].sort()]
+              : timed && table === 'state'
+                ? [cursor(a[table]), cursor(b[table])]
+                : [a[table], b[table]];
           expect({ [table]: x }).toEqual({ [table]: y });
         }
       });

@@ -131,6 +131,9 @@ export type ImportDeferredWork = (storage: KnowledgeStorage, importers: Knowledg
 /** A link-index call the sink would make now: a page's body links, or the links to a page. */
 export type ImportLinkWork = { sync: KnowledgePage } | { refresh: KnowledgePage; withDescendants: boolean };
 
+/** The binding and targets of a deferred mark, so back-to-back marks for one binding run as one. */
+const markTargets = new WeakMap<ImportDeferredWork, { bindingId: string; targets: string[] }>();
+
 interface WorkingState {
   rows: ImportOverlayRows;
   writes: KnowledgePageWrite[];
@@ -739,7 +742,16 @@ export class ImportOverlay {
             rows().nodes.set(key, { ...node, unsettled: true });
           }
         }
-        this.#state.marks.push((_, importers) => importers.markLinkingNodesUnsettled(bindingId, targetSourceIds));
+        // Marks are idempotent: one straight after another for the same binding marks their union.
+        const marks = this.#state.marks;
+        const last = marks.at(-1);
+        const prior = last && markTargets.get(last);
+        const all =
+          prior?.bindingId === bindingId ? [...new Set([...prior.targets, ...targetSourceIds])] : [...targetSourceIds];
+        if (prior?.bindingId === bindingId) marks.pop();
+        const mark: ImportDeferredWork = (_, importers) => importers.markLinkingNodesUnsettled(bindingId, all);
+        markTargets.set(mark, { bindingId, targets: all });
+        marks.push(mark);
       },
       setState: async (bindingId, state) => {
         this.#state.marks.push((_, importers) => importers.setState(bindingId, state));
