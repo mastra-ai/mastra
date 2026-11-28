@@ -4350,4 +4350,257 @@ describe('PgVector', () => {
       expect(results).toHaveLength(0);
     });
   });
+
+  describe('PgVector JSON filter type safety', () => {
+    // Regression coverage for https://github.com/mastra-ai/mastra/issues/31809.
+    //
+    // Scalar metadata filters used to be compared as text (`metadata->>'key'`), so the
+    // JSON scalars `false`, `true`, `0` and `1` collided with the strings `'false'`,
+    // `'true'`, `'0'` and `'1'`, and an explicit JSON `null` was indistinguishable from
+    // a missing key. Each test seeds a dedicated index because the mutation cases are
+    // destructive.
+    type JsonFilter = NonNullable<Parameters<PgVector['query']>[0]['filter']>;
+
+    const seedRows: Array<{ id: string; metadata: Record<string, any> }> = [
+      { id: 'bool-false', metadata: { value: false } },
+      { id: 'bool-true', metadata: { value: true } },
+      { id: 'num-zero', metadata: { value: 0 } },
+      { id: 'num-one', metadata: { value: 1 } },
+      { id: 'str-false', metadata: { value: 'false' } },
+      { id: 'str-true', metadata: { value: 'true' } },
+      { id: 'str-zero', metadata: { value: '0' } },
+      { id: 'str-one', metadata: { value: '1' } },
+      { id: 'explicit-null', metadata: { value: null } },
+      { id: 'absent-key', metadata: { other: 'x' } },
+      { id: 'arr-mixed', metadata: { tags: [false, 0, 'false'] } },
+      { id: 'arr-strings', metadata: { tags: ['true', '1', '0'] } },
+      { id: 'arr-bools', metadata: { tags: [true] } },
+      {
+        id: 'obj-array',
+        metadata: {
+          items: [
+            { score: 0, label: false },
+            { score: 1, label: true },
+          ],
+        },
+      },
+      { id: 'obj-array-str', metadata: { items: [{ score: '0' }] } },
+    ];
+
+    let indexCounter = 0;
+    const createdIndexes: string[] = [];
+
+    const seedIndex = async (options: { metadataIndexes?: string[] } = {}) => {
+      const indexName = `test_json_filter_types_${indexCounter++}`;
+      createdIndexes.push(indexName);
+      await vectorDB.createIndex({ indexName, dimension: 3, metadataIndexes: options.metadataIndexes });
+      await vectorDB.upsert({
+        indexName,
+        vectors: seedRows.map(() => [1, 0, 0]),
+        ids: seedRows.map(row => row.id),
+        metadata: seedRows.map(row => row.metadata),
+      });
+      return indexName;
+    };
+
+    const queryIds = async (indexName: string, filter: JsonFilter) => {
+      const results = await vectorDB.query({ indexName, filter, topK: 100 });
+      return results.map(result => result.id).sort();
+    };
+
+    afterEach(async () => {
+      while (createdIndexes.length > 0) {
+        await vectorDB.deleteIndex({ indexName: createdIndexes.pop()! });
+      }
+    });
+
+    it('matches JSON scalars without stringifying them (shorthand and $eq)', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { value: false })).resolves.toEqual(['bool-false']);
+      await expect(queryIds(indexName, { value: true })).resolves.toEqual(['bool-true']);
+      await expect(queryIds(indexName, { value: 0 })).resolves.toEqual(['num-zero']);
+      await expect(queryIds(indexName, { value: 1 })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: 'false' })).resolves.toEqual(['str-false']);
+      await expect(queryIds(indexName, { value: 'true' })).resolves.toEqual(['str-true']);
+      await expect(queryIds(indexName, { value: '0' })).resolves.toEqual(['str-zero']);
+      await expect(queryIds(indexName, { value: '1' })).resolves.toEqual(['str-one']);
+
+      await expect(queryIds(indexName, { value: { $eq: false } })).resolves.toEqual(['bool-false']);
+      await expect(queryIds(indexName, { value: { $eq: 0 } })).resolves.toEqual(['num-zero']);
+      await expect(queryIds(indexName, { value: { $eq: 'false' } })).resolves.toEqual(['str-false']);
+    });
+
+    it('distinguishes an explicit JSON null from a missing key', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { value: null })).resolves.toEqual(['explicit-null']);
+      await expect(queryIds(indexName, { value: { $eq: null } })).resolves.toEqual(['explicit-null']);
+      // `$ne: null` keeps every present, non-null value and drops the missing key.
+      await expect(queryIds(indexName, { value: { $ne: null } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('keeps differently typed present values for $ne', async () => {
+      const indexName = await seedIndex();
+
+      // Only the boolean false row is dropped: 'false', 0 and 1 are different JSON types.
+      await expect(queryIds(indexName, { value: { $ne: false } })).resolves.toEqual([
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      await expect(queryIds(indexName, { value: { $ne: 'false' } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      await expect(queryIds(indexName, { value: { $ne: 0 } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('distinguishes types inside mixed $in / $nin operand lists', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { value: { $in: [false, 0, 'false'] } })).resolves.toEqual([
+        'bool-false',
+        'num-zero',
+        'str-false',
+      ]);
+      await expect(queryIds(indexName, { value: { $in: [null] } })).resolves.toEqual(['explicit-null']);
+      await expect(queryIds(indexName, { value: { $nin: [false, 0, 'false'] } })).resolves.toEqual([
+        'bool-true',
+        'num-one',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      await expect(queryIds(indexName, { value: { $nin: [null] } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      // Empty lists: `$in` matches nothing, `$nin` matches every present non-null value.
+      await expect(queryIds(indexName, { value: { $in: [] } })).resolves.toEqual([]);
+      await expect(queryIds(indexName, { value: { $nin: [] } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('applies typed $in / $nin to stored array elements', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { tags: { $in: [false] } })).resolves.toEqual(['arr-mixed']);
+      await expect(queryIds(indexName, { tags: { $in: [true] } })).resolves.toEqual(['arr-bools']);
+      await expect(queryIds(indexName, { tags: { $in: ['true'] } })).resolves.toEqual(['arr-strings']);
+      await expect(queryIds(indexName, { tags: { $nin: [false] } })).resolves.toEqual(['arr-bools', 'arr-strings']);
+    });
+
+    it('keeps types distinct inside $elemMatch for scalar and object elements', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { tags: { $elemMatch: { $eq: false } } })).resolves.toEqual(['arr-mixed']);
+      await expect(queryIds(indexName, { tags: { $elemMatch: { $eq: 'false' } } })).resolves.toEqual(['arr-mixed']);
+      await expect(queryIds(indexName, { items: { $elemMatch: { score: 0 } } })).resolves.toEqual(['obj-array']);
+      await expect(queryIds(indexName, { items: { $elemMatch: { score: '0' } } })).resolves.toEqual(['obj-array-str']);
+      await expect(queryIds(indexName, { items: { $elemMatch: { label: false } } })).resolves.toEqual(['obj-array']);
+      await expect(queryIds(indexName, { items: { $elemMatch: { label: true } } })).resolves.toEqual(['obj-array']);
+    });
+
+    it('compares array values with exact deep equality', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { tags: { $eq: [false, 0, 'false'] } })).resolves.toEqual(['arr-mixed']);
+      await expect(queryIds(indexName, { tags: { $eq: [false, 'false'] } })).resolves.toEqual([]);
+    });
+
+    it('keeps numeric ranges ignoring booleans and numeric-looking strings', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { value: { $gte: 0, $lte: 1 } })).resolves.toEqual(['num-one', 'num-zero']);
+      await expect(queryIds(indexName, { value: { $gt: 1 } })).resolves.toEqual([]);
+    });
+
+    it('updates only the intended typed rows with updateVector({ filter })', async () => {
+      const indexName = await seedIndex();
+
+      await vectorDB.updateVector({
+        indexName,
+        filter: { value: false },
+        update: { metadata: { value: false, updated: true } },
+      });
+
+      await expect(queryIds(indexName, { updated: true })).resolves.toEqual(['bool-false']);
+      await expect(queryIds(indexName, { value: 'false' })).resolves.toEqual(['str-false']);
+    });
+
+    it('deletes only the intended typed rows with deleteVectors({ filter })', async () => {
+      const indexName = await seedIndex();
+
+      await vectorDB.deleteVectors({ indexName, filter: { value: 0 } });
+
+      await expect(queryIds(indexName, { value: { $gte: 0, $lte: 1 } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: '0' })).resolves.toEqual(['str-zero']);
+      await expect(queryIds(indexName, { value: false })).resolves.toEqual(['bool-false']);
+    });
+
+    it('removes only the intended typed rows with upsert({ deleteFilter })', async () => {
+      const indexName = await seedIndex();
+
+      await vectorDB.upsert({
+        indexName,
+        vectors: [[1, 1, 1]],
+        ids: ['replacement'],
+        metadata: [{ replacement: true }],
+        deleteFilter: { value: 'false' },
+      });
+
+      await expect(queryIds(indexName, { value: 'false' })).resolves.toEqual([]);
+      await expect(queryIds(indexName, { value: false })).resolves.toEqual(['bool-false']);
+      await expect(queryIds(indexName, { replacement: true })).resolves.toEqual(['replacement']);
+    });
+
+    it('keeps ordinary string filters working with a metadata index', async () => {
+      const indexName = await seedIndex({ metadataIndexes: ['value'] });
+
+      await expect(queryIds(indexName, { value: 'true' })).resolves.toEqual(['str-true']);
+      await expect(queryIds(indexName, { value: { $in: ['0', '1'] } })).resolves.toEqual(['str-one', 'str-zero']);
+      await expect(queryIds(indexName, { other: 'x' })).resolves.toEqual(['absent-key']);
+    });
+  });
 });

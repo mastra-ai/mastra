@@ -2,41 +2,59 @@ import { describe, expect, it } from 'vitest';
 
 import { buildFilterQuery, buildDeleteFilterQuery } from './sql-builder';
 
+/**
+ * Typed scalar equality predicate as emitted for `$eq`, a primitive shorthand
+ * and each `$in` operand: a `jsonb_typeof` guard plus the text extraction kept
+ * for B-tree metadataIndex matches.
+ */
+const typedEq = (type: string, jsonExpr: string, textExpr: string, param: string) =>
+  `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${textExpr} = ${param}::text)`;
+
+/** Typed scalar inequality predicate as emitted for `$ne` and `$nin` operands. */
+const typedNe = (type: string, jsonExpr: string, textExpr: string, param: string) =>
+  `(jsonb_typeof(${jsonExpr}) <> 'null' AND NOT (${typedEq(type, jsonExpr, textExpr, param)}))`;
+
 describe('buildFilterQuery - top-level vs nested metadata field operators', () => {
   it('emits metadata->> for single top-level fields to match B-tree metadataIndexes', () => {
     const { sql, values } = buildFilterQuery({ resource_id: 'example-resource' }, 0, 10);
     expect(values).toEqual([0, 10, 'example-resource']);
-    expect(sql).toContain(`WHERE metadata->>'resource_id' = $3`);
+    // The text extraction is preserved so a B-tree metadataIndex on
+    // `metadata->>'resource_id'` can still be used; it is now type-guarded.
+    expect(sql).toContain(typedEq('string', `metadata->'resource_id'`, `metadata->>'resource_id'`, '$3'));
   });
 
   it('emits metadata->> in buildDeleteFilterQuery for single top-level fields', () => {
     const { sql, values } = buildDeleteFilterQuery({ thread_id: 'thread-123' });
     expect(values).toEqual(['thread-123']);
-    expect(sql).toContain(`WHERE metadata->>'thread_id' = $1`);
+    expect(sql).toContain(typedEq('string', `metadata->'thread_id'`, `metadata->>'thread_id'`, '$1'));
   });
 
   it('emits metadata#>> for nested dot-notation fields', () => {
     const { sql, values } = buildFilterQuery({ 'user.profile.id': 'user-1' }, 0, 10);
     expect(values).toEqual([0, 10, 'user-1']);
-    expect(sql).toContain(`WHERE metadata#>>'{user,profile,id}' = $3`);
+    expect(sql).toContain(typedEq('string', `metadata#>'{user,profile,id}'`, `metadata#>>'{user,profile,id}'`, '$3'));
   });
 
-  it('emits metadata->> for top-level basic comparison operators ($eq, $ne)', () => {
+  it('emits a typed predicate for top-level basic comparison operators ($eq, $ne)', () => {
     const { sql: sqlEq } = buildFilterQuery({ status: { $eq: 'active' } }, 0, 10);
-    expect(sqlEq).toContain(`metadata->>'status' = $3::text`);
+    expect(sqlEq).toContain(typedEq('string', `metadata->'status'`, `metadata->>'status'`, '$3'));
 
     const { sql: sqlNe } = buildFilterQuery({ status: { $ne: 'inactive' } }, 0, 10);
-    expect(sqlNe).toContain(`metadata->>'status' != $3::text`);
+    expect(sqlNe).toContain(typedNe('string', `metadata->'status'`, `metadata->>'status'`, '$3'));
   });
 
   it('preserves $nor negation in search and delete filters', () => {
     const filter = { $nor: [{ status: 'active' }, { priority: 'high' }] };
 
     const { sql: searchSql } = buildFilterQuery(filter, 0, 10);
-    expect(searchSql).toContain(`NOT (metadata->>'status' = $3 OR metadata->>'priority' = $4)`);
+    expect(searchSql).toBe(
+      `WHERE NOT (${typedEq('string', `metadata->'status'`, `metadata->>'status'`, '$3')} OR ${typedEq('string', `metadata->'priority'`, `metadata->>'priority'`, '$4')})`,
+    );
 
     const { sql: deleteSql } = buildDeleteFilterQuery(filter);
-    expect(deleteSql).toContain(`NOT (metadata->>'status' = $1 OR metadata->>'priority' = $2)`);
+    expect(deleteSql).toBe(
+      `WHERE NOT (${typedEq('string', `metadata->'status'`, `metadata->>'status'`, '$1')} OR ${typedEq('string', `metadata->'priority'`, `metadata->>'priority'`, '$2')})`,
+    );
   });
 });
 
@@ -206,13 +224,13 @@ describe('buildFilterQuery - multi-key branches inside logical operators', () =>
     const search = buildFilterQuery(filter, 0, 10);
     expect(search.values).toEqual([0, 10, 'electronics', true, 5]);
     expect(search.sql).toBe(
-      `WHERE ((metadata->>'category' = $3 AND metadata->>'available' = $4) OR metadata->>'price' = $5)`,
+      `WHERE ((${typedEq('string', `metadata->'category'`, `metadata->>'category'`, '$3')} AND ${typedEq('boolean', `metadata->'available'`, `metadata->>'available'`, '$4')}) OR ${typedEq('number', `metadata->'price'`, `metadata->>'price'`, '$5')})`,
     );
 
     const del = buildDeleteFilterQuery(filter);
     expect(del.values).toEqual(['electronics', true, 5]);
     expect(del.sql).toBe(
-      `WHERE ((metadata->>'category' = $1 AND metadata->>'available' = $2) OR metadata->>'price' = $3)`,
+      `WHERE ((${typedEq('string', `metadata->'category'`, `metadata->>'category'`, '$1')} AND ${typedEq('boolean', `metadata->'available'`, `metadata->>'available'`, '$2')}) OR ${typedEq('number', `metadata->'price'`, `metadata->>'price'`, '$3')})`,
     );
   });
 
@@ -220,10 +238,10 @@ describe('buildFilterQuery - multi-key branches inside logical operators', () =>
     const filter = { $nor: [{ status: 'archived', pinned: false }] };
 
     expect(buildFilterQuery(filter, 0, 10).sql).toBe(
-      `WHERE NOT ((metadata->>'status' = $3 AND metadata->>'pinned' = $4))`,
+      `WHERE NOT ((${typedEq('string', `metadata->'status'`, `metadata->>'status'`, '$3')} AND ${typedEq('boolean', `metadata->'pinned'`, `metadata->>'pinned'`, '$4')}))`,
     );
     expect(buildDeleteFilterQuery(filter).sql).toBe(
-      `WHERE NOT ((metadata->>'status' = $1 AND metadata->>'pinned' = $2))`,
+      `WHERE NOT ((${typedEq('string', `metadata->'status'`, `metadata->>'status'`, '$1')} AND ${typedEq('boolean', `metadata->'pinned'`, `metadata->>'pinned'`, '$2')}))`,
     );
   });
 
@@ -232,11 +250,15 @@ describe('buildFilterQuery - multi-key branches inside logical operators', () =>
 
     const search = buildFilterQuery(filter, 0, 10);
     expect(search.values).toEqual([0, 10, 1, 2, 3]);
-    expect(search.sql).toBe(`WHERE (((metadata->>'a' = $3) AND metadata->>'c' = $4) OR metadata->>'d' = $5)`);
+    expect(search.sql).toBe(
+      `WHERE (((${typedEq('number', `metadata->'a'`, `metadata->>'a'`, '$3')}) AND ${typedEq('number', `metadata->'c'`, `metadata->>'c'`, '$4')}) OR ${typedEq('number', `metadata->'d'`, `metadata->>'d'`, '$5')})`,
+    );
 
     const del = buildDeleteFilterQuery(filter);
     expect(del.values).toEqual([1, 2, 3]);
-    expect(del.sql).toBe(`WHERE (((metadata->>'a' = $1) AND metadata->>'c' = $2) OR metadata->>'d' = $3)`);
+    expect(del.sql).toBe(
+      `WHERE (((${typedEq('number', `metadata->'a'`, `metadata->>'a'`, '$1')}) AND ${typedEq('number', `metadata->'c'`, `metadata->>'c'`, '$2')}) OR ${typedEq('number', `metadata->'d'`, `metadata->>'d'`, '$3')})`,
+    );
   });
 });
 

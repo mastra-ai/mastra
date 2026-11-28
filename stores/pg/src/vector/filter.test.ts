@@ -70,12 +70,14 @@ describe('PGFilterTranslator', () => {
       });
     });
 
-    it('translates arrays to JSON for basic operators', () => {
+    it('preserves arrays for basic operators as JSONB operands', () => {
+      // Arrays/objects must stay structured so the SQL layer can compare them
+      // against JSONB with the correct type instead of stringifying them.
       expect(translator.translate({ field: { $eq: ['a', 'b'] } })).toEqual({
-        field: { $eq: JSON.stringify(['a', 'b']) },
+        field: { $eq: ['a', 'b'] },
       });
       expect(translator.translate({ field: { $ne: ['a', 'b'] } })).toEqual({
-        field: { $ne: JSON.stringify(['a', 'b']) },
+        field: { $ne: ['a', 'b'] },
       });
     });
 
