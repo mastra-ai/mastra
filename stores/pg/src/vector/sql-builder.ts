@@ -84,10 +84,13 @@ interface TypedPredicate {
  *   keeping it distinct from a missing key, whose `jsonb_typeof` is SQL NULL.
  * - `array`/`object` are compared as whole JSONB values, which gives exact
  *   deep equality without collapsing them into text.
- * - Scalars are guarded by `jsonb_typeof` so a stored `false` only matches the
- *   boolean `false`, never the string `'false'` and never `0`/`1` collisions.
- *   The text extraction is kept so a B-tree metadata index on `metadata->>'k'`
- *   can still be used.
+ * - Strings (and `Date`s, which become ISO 8601 strings) compare through the text
+ *   extraction so a B-tree metadata index on `metadata->>'k'` can still be used,
+ *   guarded by `jsonb_typeof` so a stored number/boolean can never collide with a
+ *   string of the same text.
+ * - Numbers and booleans compare as JSONB, so a stored `1.0` matches a filter of
+ *   `1` and `0.10` matches `0.1`. A text extraction would compare their literal
+ *   spelling and miss those, and it is also how `0`/`1` collided with `'0'`/`'1'`.
  */
 function buildTypedEquality(jsonExpr: string, textExpr: string, paramIndex: number, rawValue: any): TypedPredicate {
   const value = rawValue instanceof Date ? rawValue.toISOString() : rawValue;
@@ -97,18 +100,24 @@ function buildTypedEquality(jsonExpr: string, textExpr: string, paramIndex: numb
     return { sql: `jsonb_typeof(${jsonExpr}) = 'null'`, hasParam: false, boundValue: undefined };
   }
 
-  if (type === 'array' || type === 'object') {
+  if (type === 'string') {
     return {
-      sql: `${jsonExpr} = $${paramIndex}::jsonb`,
+      sql: `(jsonb_typeof(${jsonExpr}) = 'string' AND ${textExpr} = $${paramIndex}::text)`,
       hasParam: true,
-      boundValue: JSON.stringify(value),
+      boundValue: value,
     };
   }
 
+  const isStructured = type === 'array' || type === 'object';
+
   return {
-    sql: `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${textExpr} = $${paramIndex}::text)`,
+    sql: `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${jsonExpr} = $${paramIndex}::jsonb)`,
     hasParam: true,
-    boundValue: value,
+    // Numbers and booleans bind as raw JS values so Postgres casts them to a JSON
+    // number/boolean (`1::jsonb`), which compares by value: a stored `1.0`
+    // matches `1`. Arrays and objects bind their JSON text for whole-value
+    // equality.
+    boundValue: isStructured ? JSON.stringify(value) : value,
   };
 }
 
@@ -138,9 +147,17 @@ const createBasicOperator = (symbol: '=' | '!=') => {
 };
 
 /**
- * Builds one typed predicate per operand for `$in`/`$nin`, reusing the same
+ * Builds the `$in`/`$nin` predicates for one operand list, reusing the same
  * placeholders both for a stored scalar and for each element of a stored array.
- * Returns the SQL fragments plus the values to bind, in placeholder order.
+ *
+ * The operand list is turned into a bounded number of parameters (at most two:
+ * one `text[]` for the string operands, one `jsonb[]` for everything else)
+ * instead of one parameter per operand, so a large `$in` list cannot exceed
+ * Postgres' 65535 bind-parameter limit. Strings keep the text extraction (so a
+ * B-tree index on `metadata->>'k'` can still serve them) behind a `jsonb_typeof`
+ * guard; the remaining types compare as JSONB, where equality is by JSON type and
+ * by value, so `1` matches a stored `1.0` and an explicit `null` matches only an
+ * explicit `null`.
  */
 function buildMembershipOperands(
   jsonExpr: string,
@@ -148,28 +165,43 @@ function buildMembershipOperands(
   paramIndex: number,
   value: any,
 ): { scalarSql: string; elementSql: string; boundValues: any[] } {
-  const operands = Array.isArray(value) ? value : [value];
+  const operands = (Array.isArray(value) ? value : [value]).map((operand: any) =>
+    operand instanceof Date ? operand.toISOString() : operand,
+  );
+
+  const strings: string[] = [];
+  const jsonOperands: any[] = [];
+  for (const operand of operands) {
+    if (typeof operand === 'string') strings.push(operand);
+    // Numbers/booleans keep their raw JS value so they reach `::jsonb` as their
+    // numeric/boolean form; arrays and objects are serialized so they compare as
+    // whole JSONB values, and `null` binds as the JSON literal `null` (a JS `null`
+    // in a `jsonb[]` parameter would become SQL NULL and never compare equal).
+    else if (typeof operand === 'number' || typeof operand === 'boolean') jsonOperands.push(operand);
+    else jsonOperands.push(JSON.stringify(operand ?? null));
+  }
+
   const boundValues: any[] = [];
   const scalarParts: string[] = [];
   const elementParts: string[] = [];
 
-  let index = paramIndex;
-  for (const operand of operands) {
-    const scalar = buildTypedEquality(jsonExpr, textExpr, index, operand);
-    // Array elements are compared through the same typed predicate against the
-    // element value, so `$in`/`$nin` no longer coerce array elements to text.
-    const element = buildTypedEquality('arr_elem', "arr_elem #>> '{}'", index, operand);
-    if (scalar.hasParam) {
-      boundValues.push(scalar.boundValue);
-      index += 1;
-    }
-    scalarParts.push(scalar.sql);
-    elementParts.push(element.sql);
+  if (strings.length > 0) {
+    boundValues.push(strings);
+    const index = paramIndex + boundValues.length - 1;
+    scalarParts.push(`(jsonb_typeof(${jsonExpr}) = 'string' AND ${textExpr} = ANY($${index}::text[]))`);
+    elementParts.push(`(jsonb_typeof(arr_elem) = 'string' AND arr_elem #>> '{}' = ANY($${index}::text[]))`);
+  }
+
+  if (jsonOperands.length > 0) {
+    boundValues.push(jsonOperands);
+    const index = paramIndex + boundValues.length - 1;
+    scalarParts.push(`(${jsonExpr} = ANY($${index}::jsonb[]))`);
+    elementParts.push(`(arr_elem = ANY($${index}::jsonb[]))`);
   }
 
   return {
-    scalarSql: scalarParts.join(' OR '),
-    elementSql: elementParts.join(' OR '),
+    scalarSql: `(${scalarParts.join(' OR ')})`,
+    elementSql: `(${elementParts.join(' OR ')})`,
     boundValues,
   };
 }

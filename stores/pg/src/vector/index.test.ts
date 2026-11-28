@@ -4602,5 +4602,53 @@ describe('PgVector', () => {
       await expect(queryIds(indexName, { value: { $in: ['0', '1'] } })).resolves.toEqual(['str-one', 'str-zero']);
       await expect(queryIds(indexName, { other: 'x' })).resolves.toEqual(['absent-key']);
     });
+
+    it('compares numbers by numeric value, not by their JSON text form', async () => {
+      const indexName = await seedIndex();
+      // `1.0` and `1` are the same JSON number, and JS serializes both to `1`, so the
+      // scaled form is written directly to prove the comparison is numeric rather
+      // than a text comparison of `metadata->>'value'`.
+      await vectorDB.pool.query(
+        `UPDATE ${indexName} SET metadata = metadata || '{"value": 1.0}'::jsonb WHERE vector_id = 'num-one'`,
+      );
+      const stored = await vectorDB.pool.query(
+        `SELECT metadata->>'value' AS value FROM ${indexName} WHERE vector_id = 'num-one'`,
+      );
+      expect(stored.rows[0].value).toBe('1.0');
+
+      await expect(queryIds(indexName, { value: 1 })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: { $eq: 1 } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: { $in: [1] } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: { $ne: 1 } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      await expect(queryIds(indexName, { value: { $nin: [1] } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('does not exceed the Postgres bind-parameter limit for a large $in list', async () => {
+      const indexName = await seedIndex();
+      // One bind parameter per operand used to blow past Postgres' 65535 limit for
+      // lists this size; the operands must collapse into two array parameters.
+      const operands: Array<string | number> = Array.from({ length: 70_000 }, (_, i) =>
+        i % 2 === 0 ? `missing-${i}` : i + 1000,
+      );
+      operands.push('false');
+
+      await expect(queryIds(indexName, { value: { $in: operands } })).resolves.toEqual(['str-false']);
+    });
   });
 });
