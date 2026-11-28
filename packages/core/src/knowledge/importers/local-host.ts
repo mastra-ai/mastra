@@ -676,6 +676,11 @@ export function createLocalKnowledgeImporterHost(
                     }
                   : {}),
               });
+              if (applied.fallback) {
+                writer.warn(
+                  `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`,
+                );
+              }
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
               if (settled && (settled.cursor ?? '') !== (hostState[SETTLE_CURSOR_KEY] ?? '')) {
