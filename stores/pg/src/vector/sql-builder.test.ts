@@ -291,3 +291,112 @@ describe('buildFilterQuery - $exists on nested metadata keys', () => {
     expect(sql).not.toContain(`metadata#>'{meta,lang}'`);
   });
 });
+
+describe('buildFilterQuery - typed JSONB operands', () => {
+  it.each([
+    ['boolean false', false, 'boolean'],
+    ['boolean true', true, 'boolean'],
+    ['number 0', 0, 'number'],
+    ['number 1', 1, 'number'],
+    ['string "false"', 'false', 'string'],
+    ['string "0"', '0', 'string'],
+  ])('type-guards the %s shorthand and $eq form', (_label, value, type) => {
+    const shorthand = buildFilterQuery({ flag: value }, 0, 10);
+    expect(shorthand.sql).toContain(typedEq(type, `metadata->'flag'`, `metadata->>'flag'`, '$3'));
+    expect(shorthand.values).toEqual([0, 10, value]);
+
+    const explicit = buildFilterQuery({ flag: { $eq: value } }, 0, 10);
+    expect(explicit.sql).toContain(typedEq(type, `metadata->'flag'`, `metadata->>'flag'`, '$3'));
+    expect(explicit.values).toEqual([0, 10, value]);
+  });
+
+  it('type-guards nested dot-notation keys as well', () => {
+    const { sql, values } = buildFilterQuery({ 'a.b': 1 }, 0, 10);
+    expect(sql).toContain(typedEq('number', `metadata#>'{a,b}'`, `metadata#>>'{a,b}'`, '$3'));
+    expect(values).toEqual([0, 10, 1]);
+  });
+
+  it('matches explicit null only, keeping it distinct from a missing key', () => {
+    const { sql, values } = buildFilterQuery({ flag: null }, 0, 10);
+    expect(sql).toContain(`jsonb_typeof(metadata->'flag') = 'null'`);
+    expect(sql).not.toContain(`metadata->>'flag'`);
+    expect(values).toEqual([0, 10]);
+  });
+
+  it('compares arrays and objects as whole JSONB values', () => {
+    const arr = buildFilterQuery({ tags: { $eq: ['a', 'b'] } }, 0, 10);
+    expect(arr.sql).toContain(`metadata->'tags' = $3::jsonb`);
+    expect(arr.values).toEqual([0, 10, '["a","b"]']);
+
+    // `FilterValue` types only scalars; object operands are still compared as
+    // whole JSONB values at runtime.
+    const obj = buildFilterQuery({ meta: { $eq: { a: 1 } } as any }, 0, 10);
+    expect(obj.sql).toContain(`metadata->'meta' = $3::jsonb`);
+    expect(obj.values).toEqual([0, 10, '{"a":1}']);
+  });
+
+  it('guards $ne with a present/non-null outer check, including $ne: null', () => {
+    const { sql, values } = buildFilterQuery({ flag: { $ne: false } }, 0, 10);
+    expect(sql).toContain(typedNe('boolean', `metadata->'flag'`, `metadata->>'flag'`, '$3'));
+    expect(values).toEqual([0, 10, false]);
+
+    const nullNe = buildFilterQuery({ flag: { $ne: null } }, 0, 10);
+    expect(nullNe.sql).toContain(
+      `(jsonb_typeof(metadata->'flag') <> 'null' AND NOT (jsonb_typeof(metadata->'flag') = 'null'))`,
+    );
+    expect(nullNe.values).toEqual([0, 10]);
+  });
+
+  it('builds one typed predicate per $in operand for scalars and array elements', () => {
+    const { sql, values } = buildFilterQuery({ flag: { $in: ['false', 1] } }, 0, 10);
+    expect(sql).toContain(`jsonb_array_elements(metadata->'flag') as arr_elem`);
+    expect(sql).toContain(`jsonb_typeof(arr_elem) = 'string' AND arr_elem #>> '{}' = $3::text`);
+    expect(sql).toContain(`jsonb_typeof(metadata->'flag') = 'number' AND metadata->>'flag' = $4::text`);
+    expect(values).toEqual([0, 10, 'false', 1]);
+  });
+
+  it('matches nothing for an empty $in and any present non-null value for an empty $nin', () => {
+    const emptyIn = buildFilterQuery({ flag: { $in: [] } }, 0, 10);
+    expect(emptyIn.sql).toContain('FALSE');
+    expect(emptyIn.values).toEqual([0, 10]);
+
+    const emptyNin = buildFilterQuery({ flag: { $nin: [] } }, 0, 10);
+    expect(emptyNin.sql).toContain(`jsonb_typeof(metadata->'flag') <> 'null'`);
+    expect(emptyNin.values).toEqual([0, 10]);
+  });
+
+  it('negates $nin with the present/non-null guard for scalars and array elements', () => {
+    const { sql, values } = buildFilterQuery({ flag: { $nin: [false, 'false'] } }, 0, 10);
+    expect(sql).toContain(
+      `jsonb_typeof(metadata->'flag') <> 'null' AND NOT ((jsonb_typeof(metadata->'flag') = 'boolean' AND metadata->>'flag' = $3::text) OR (jsonb_typeof(metadata->'flag') = 'string' AND metadata->>'flag' = $4::text))`,
+    );
+    expect(sql).toContain('NOT EXISTS (');
+    expect(values).toEqual([0, 10, false, 'false']);
+  });
+
+  it('type-guards scalar $in / $nin operands inside $elemMatch', () => {
+    const inSql = buildFilterQuery({ tags: { $elemMatch: { $in: ['a', 1] } } }, 0, 10);
+    expect(inSql.sql).toContain(`jsonb_typeof(elem) = 'string' AND elem #>> '{}' = $3::text`);
+    expect(inSql.sql).toContain(`jsonb_typeof(elem) = 'number' AND elem #>> '{}' = $4::text`);
+    expect(inSql.values).toEqual([0, 10, 'a', 1]);
+
+    const ninSql = buildFilterQuery({ tags: { $elemMatch: { $nin: [false] } } }, 0, 10);
+    expect(ninSql.sql).toContain(
+      `jsonb_typeof(elem) <> 'null' AND NOT ((jsonb_typeof(elem) = 'boolean' AND elem #>> '{}' = $3::text))`,
+    );
+    expect(ninSql.sql).toContain('NOT EXISTS');
+    expect(ninSql.values).toEqual([0, 10, false]);
+  });
+
+  it('type-guards $eq / $ne on nested object arrays inside $elemMatch', () => {
+    const eq = buildFilterQuery({ items: { $elemMatch: { price: 0 } } }, 0, 10);
+    expect(eq.sql).toContain(`jsonb_typeof(elem->'price') = 'number' AND elem->>'price' = $3::text`);
+    expect(eq.values).toEqual([0, 10, 0]);
+
+    const ne = buildFilterQuery({ items: { $elemMatch: { price: { $ne: 1 } } } }, 0, 10);
+    expect(ne.sql).toContain(
+      `jsonb_typeof(elem->'price') <> 'null' AND NOT ((jsonb_typeof(elem->'price') = 'number' AND elem->>'price' = $3::text))`,
+    );
+    expect(ne.values).toEqual([0, 10, 1]);
+  });
+});

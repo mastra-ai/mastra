@@ -81,6 +81,21 @@ describe('PGFilterTranslator', () => {
       });
     });
 
+    it('preserves objects and mixed membership operands as structured values', () => {
+      // `FilterValue` types only scalars, but the SQL layer compares objects and
+      // object elements inside arrays with JSONB deep equality, so they must not
+      // be stringified during translation.
+      expect(translator.translate({ field: { $eq: { a: 1 } } as any })).toEqual({
+        field: { $eq: { a: 1 } },
+      });
+      expect(translator.translate({ field: { $in: ['a', 1, { b: 2 }] } as any })).toEqual({
+        field: { $in: ['a', 1, { b: 2 }] },
+      });
+      expect(translator.translate({ field: { $nin: [false, 'false'] } })).toEqual({
+        field: { $nin: [false, 'false'] },
+      });
+    });
+
     it('handles empty arrays', () => {
       expect(
         translator.translate({
