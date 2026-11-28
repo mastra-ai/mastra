@@ -68,7 +68,7 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(created.receipt).not.toHaveProperty('fallback');
       expect(created.statements).toBeLessThanOrEqual(60);
       const edited = await flush(pages(n, `c${n}`, 'edited'));
-      expect(edited.receipt).toMatchObject({ updated: n, refused: [] });
+      expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
       expect(edited.statements).toBeLessThanOrEqual(60);
     }
   });
