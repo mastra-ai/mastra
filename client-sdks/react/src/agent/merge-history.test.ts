@@ -45,7 +45,12 @@ const parts = (conversation: MastraDBMessage[]) =>
 describe('resubscribing mid-run', () => {
   it('shows the in-flight answer once when the run is re-sent after history', () => {
     const live = apply(run, [user]);
-    const merged = mergeHistoryIntoConversation({ conversation: live, history: [user], previousHistory: [user] });
+    const merged = mergeHistoryIntoConversation({
+      conversation: live,
+      history: [user],
+      previousHistory: [user],
+      activeRunId: runId,
+    });
     expect(parts(apply(run, merged))).toEqual(parts(live));
   });
 

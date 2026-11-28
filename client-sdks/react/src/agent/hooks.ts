@@ -24,7 +24,7 @@ import {
   extractTasksFromToolResultChunk,
 } from './extract-tasks';
 import { extractRunIdFromMessages } from './extractRunIdFromMessages';
-import { mergeHistoryIntoConversation } from './merge-history';
+import { mergeHistoryIntoConversation, mergeReconnectHistory } from './merge-history';
 import { convertSignalDataToBase64String } from './signal-data';
 import type { ClientToolsInput, ClientToolsResolver, ModelSettings } from './types';
 import { createUserMessage } from './user-message';
@@ -345,6 +345,8 @@ export const useChat = ({
   const _threadSubscriptionAbortRef = useRef<AbortController | null>(null);
   const _threadReconnectAttemptsRef = useRef(0);
   const _threadReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Key of the last subscription that opened; a repeat means this is a reconnect.
+  const _threadOpenedKeyRef = useRef<string | undefined>(undefined);
   const _threadSubscriptionRef = useRef<{ abort?: () => Promise<boolean> | boolean; unsubscribe?: () => void } | null>(
     null,
   );
@@ -635,6 +637,9 @@ export const useChat = ({
         return;
       }
 
+      // A reopened subscription re-sends the running run's unsaved steps, which
+      // the screen may already show, so it always asks for history first.
+      const isReconnect = _threadOpenedKeyRef.current === subscriptionKey;
       closeThreadSubscription();
       const subscriptionAbort = new AbortController();
       _threadSubscriptionAbortRef.current = subscriptionAbort;
@@ -678,7 +683,7 @@ export const useChat = ({
           resourceId,
           threadId,
           withRunStatus: true,
-          ...(withInitialHistory ? { withInitialHistory } : {}),
+          ...(withInitialHistory ? { withInitialHistory } : isReconnect ? { withInitialHistory: true } : {}),
         })
         .then(response => {
           const subscription = response;
@@ -686,6 +691,7 @@ export const useChat = ({
             subscription.unsubscribe();
             return;
           }
+          _threadOpenedKeyRef.current = subscriptionKey;
 
           _threadSubscriptionRef.current = subscription;
           void subscription
@@ -693,6 +699,9 @@ export const useChat = ({
               onChunk: chunk => {
                 _threadReconnectAttemptsRef.current = 0;
                 if (chunk.type === 'thread-history') {
+                  // The run that was streaming when the connection dropped.
+                  const interruptedRunId =
+                    chunk.payload.activeRunId ?? (liveRunFinished.current ? undefined : liveRunId.current);
                   if (_threadSubscriptionAbortRef.current === subscriptionAbort) {
                     const { hasMore, activeRunId } = chunk.payload;
                     if (
@@ -705,16 +714,29 @@ export const useChat = ({
                       _currentRunId.current = activeRunId;
                       setIsRunning(pendingToolApprovalIdsRef.current.size === 0);
                     }
-                    setSubscriptionPagination(
-                      typeof hasMore === 'boolean' ? { key: subscriptionKey, pagination: { hasMore } } : undefined,
-                    );
+                    if (withInitialHistory) {
+                      setSubscriptionPagination(
+                        typeof hasMore === 'boolean' ? { key: subscriptionKey, pagination: { hasMore } } : undefined,
+                      );
+                    }
                   }
                   // Merge history into `messages` now, as a queued update, so the
                   // live chunks right behind it accumulate onto the stored parts.
                   const history = resolveInitialMessages(chunk.payload.messages);
+                  if (!withInitialHistory) {
+                    setMessages(current =>
+                      mergeReconnectHistory({ conversation: current, history, runId: interruptedRunId }),
+                    );
+                    return;
+                  }
                   const previousHistory = lastHydration.current?.formattedMessages ?? [];
                   setMessages(current =>
-                    mergeHistoryIntoConversation({ conversation: current, history, previousHistory }),
+                    mergeHistoryIntoConversation({
+                      conversation: current,
+                      history,
+                      previousHistory,
+                      activeRunId: isReconnect ? interruptedRunId : undefined,
+                    }),
                   );
                   setSubscriptionHistory({
                     key: `${agentId}:${resourceId ?? ''}:${threadId}`,

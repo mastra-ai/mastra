@@ -374,6 +374,9 @@ describe('useChat forwards clientTools', () => {
     );
 
     await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    // Only the reopened subscription asks for history, to reconcile the replayed run.
+    expect(subscribeToThreadMock.mock.calls[0]![0]).not.toHaveProperty('withInitialHistory');
+    expect(subscribeToThreadMock.mock.calls[1]![0]).toMatchObject({ withInitialHistory: true });
     keepSubscriptionOpen = true;
     unmount();
   });
