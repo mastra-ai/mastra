@@ -40,7 +40,8 @@ export function useChatCommandRegistry(prefillComposer: (draft: string) => void)
   const availableThinkingLevels = getAvailableThinkingLevelsForModel(activeModelId ?? '', activeModelReasoningOptions);
 
   const actions = useChatSessionActions();
-  const { goal, followUp } = actions;
+  const { goal, followUp, threads } = actions;
+  const cloneThread = threads?.clone;
   const permissions = useOptionalChatPermissions();
   const thinking = useOptionalChatThinking();
   const thinkingDefault = thinking?.thinkingDefault;
@@ -115,6 +116,18 @@ export function useChatCommandRegistry(prefillComposer: (draft: string) => void)
             requiresSession: true,
             execute: async () => {
               await goal.resume();
+            },
+          },
+        ] satisfies SlashCommand[])
+      : []),
+    ...(cloneThread
+      ? ([
+          {
+            name: 'clone',
+            description: 'Copy this thread into a new one',
+            requiresSession: true,
+            execute: async () => {
+              await cloneThread();
             },
           },
         ] satisfies SlashCommand[])

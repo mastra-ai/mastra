@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
 import type { ReactNode } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { SessionView } from '../../chat/components/SessionView';
 import { SessionHostContext } from '../../chat/context/SessionHostContext';
@@ -90,7 +90,7 @@ const host: SessionHost = {
   routeKind: 'user-thread',
   location: { pathname: `/sessions/${THREAD}`, search: '', state: null },
   LinkComponent: TestLink,
-  navigate: () => {},
+  navigate: vi.fn(),
   links: {
     settings: section => `/settings/${section}`,
     thread: ({ threadId }) => `/sessions/${threadId}`,
@@ -228,6 +228,27 @@ describe('ManagedAgentSessionProvider', () => {
 
     expect(await screen.findByText('Notes')).toBeTruthy();
   });
+  it('clones the thread and opens the copy', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let cloneBody: unknown;
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/memory/threads/${THREAD}/clone`, async ({ request }) => {
+        cloneBody = await request.json();
+        return HttpResponse.json({ thread: { id: 'thread-copy', resourceId: RESOURCE }, clonedMessages: [] });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/clone{Enter}');
+
+    await waitFor(() => expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-copy'));
+    expect(cloneBody).toMatchObject({ resourceId: RESOURCE });
+  });
+
   it('sets a goal, shows its evaluation, and clears it', async () => {
     const user = userEvent.setup();
     const thread = serveThread([]);

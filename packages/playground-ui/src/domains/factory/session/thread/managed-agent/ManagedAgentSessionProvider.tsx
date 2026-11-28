@@ -22,6 +22,7 @@ import { ChatThreadMessagesContext } from '../chat/context/ChatThreadMessagesCon
 import { ChatTranscriptContext } from '../chat/context/ChatTranscriptContext';
 import type { ChatTranscriptApi } from '../chat/context/ChatTranscriptContext';
 import { ComposerImagesContext } from '../chat/context/ComposerImagesContext';
+import { useSessionHost } from '../chat/context/SessionHostContext';
 import { initialChatRuntime } from '../chat/services/runtime';
 import type { GoalSnapshot } from '../chat/services/runtime';
 import { chatSessionPhase } from '../chat/services/sessionStatus';
@@ -89,7 +90,7 @@ export function ManagedAgentSessionProvider({
       const { objective, status, iteration, maxRuns, passed, reason, pending } = chunk.payload;
       setEvaluation({ objective, status, iteration, maxRuns, passed, reason });
       // Judge progress arrives as pending chunks; only the verdict gets a transcript row.
-      if (pending) return;
+      if (pending || !threadId) return;
       void queryClient.invalidateQueries({ queryKey: agentObjectiveQueryKey(agentId, { threadId, resourceId }) });
       setNotices(prev => [
         ...prev,
@@ -153,6 +154,16 @@ export function ManagedAgentSessionProvider({
       return { id: thread.id };
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
+  });
+
+  const { navigate, links } = useSessionHost();
+  const cloneThreadMutation = useMutation({
+    mutationFn: async () => {
+      if (!threadId) return;
+      const { thread } = await client.getMemoryThread({ threadId, agentId }).clone({ resourceId });
+      await queryClient.invalidateQueries({ queryKey: threadsKey });
+      navigate(links.userThread(thread.id));
+    },
   });
 
   const resolvePrompt = useCallback((id: string) => setResolvedPrompts(prev => new Set(prev).add(id)), []);
@@ -280,6 +291,7 @@ export function ManagedAgentSessionProvider({
       : undefined,
     threads: {
       list: threadList?.map(thread => ({ id: thread.id, title: thread.title ?? undefined })),
+      ...(threadId ? { clone: () => cloneThreadMutation.mutateAsync() } : {}),
     },
   };
 

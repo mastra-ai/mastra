@@ -43,7 +43,11 @@ export interface ChatSessionActionsApi {
   /** Pins the session to a model before its first message. */
   model?: { setSelection: (selection: ModelSelectionRequest) => Promise<unknown> };
   /** The session's threads, for titles. */
-  threads?: { list: readonly ChatThreadSummary[] | undefined };
+  threads?: {
+    list: readonly ChatThreadSummary[] | undefined;
+    // Copies the current thread and opens the copy. Absent when the host cannot clone.
+    clone?: () => Promise<void>;
+  };
 }
 
 export interface ChatThreadSummary {
