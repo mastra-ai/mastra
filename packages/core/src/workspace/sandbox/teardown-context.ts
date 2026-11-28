@@ -21,7 +21,10 @@
  *   the scope as its store, but must not stay authorized to bypass the fence.
  * - Scopes chain to the teardown that opened them, so one sandbox's hook tearing
  *   down another (`A.onStop` calling `B._stop()`) can still reach `A` from inside
- *   `B`'s teardown instead of deadlocking on `A`'s own in-flight stop.
+ *   `B`'s teardown instead of deadlocking on `A`'s own in-flight stop. The chain
+ *   only spans *live* teardowns: a settled scope ends it, so work an inner
+ *   teardown left behind is an external caller of every sandbox, not a member of
+ *   the enclosing teardown.
  *
  * Not exported from `workspace/sandbox/index.ts` or any package export.
  */
@@ -125,18 +128,29 @@ export async function runInSandboxTeardown<T>(
  * Whether the current async scope is `sandbox`'s own in-flight teardown. Matched
  * by instance identity, so one sandbox's teardown never authorizes another's.
  *
- * Walks the scope chain: a sandbox torn down from inside another sandbox's
- * teardown is still that outer teardown's work, and attributing it elsewhere
- * would make it wait on the very stop it is part of. Expired scopes are skipped,
- * so work that outlived its teardown only stays authorized while an enclosing
- * teardown of the same sandbox is genuinely still running.
+ * Walks the scope chain, which links each teardown to the one it ran inside: a
+ * sandbox torn down from inside another sandbox's teardown is still that outer
+ * teardown's work, and attributing it elsewhere would make it wait on the very
+ * stop it is part of.
+ *
+ * The walk requires every scope it crosses to be active. A settled scope ends
+ * it, because work that outlived a teardown (a timer or unawaited call the hook
+ * left behind) is an ordinary external caller: reaching through the expired
+ * scope to an enclosing teardown would hand that orphaned work permission its
+ * own teardown no longer has, and would make one sandbox's leftover callback
+ * count as another sandbox's teardown.
+ *
+ * The trade-off is deliberate: an outer teardown must not *await* work that an
+ * inner teardown left behind, since that work is now external and will wait on
+ * the outer stop. Only work still inside a live teardown is authorized.
  */
 export function isInSandboxTeardown(sandbox: unknown): boolean {
   const activeStorage = getStorage();
   if (!activeStorage) return false;
 
   for (let scope = activeStorage.getStore(); scope; scope = scope.parent) {
-    if (scope.active && scope.sandbox === sandbox) return true;
+    if (!scope.active) return false;
+    if (scope.sandbox === sandbox) return true;
   }
   return false;
 }

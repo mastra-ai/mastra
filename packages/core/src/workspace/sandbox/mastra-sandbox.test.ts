@@ -23,6 +23,7 @@ import { ProcessHandle, SandboxProcessManager } from './process-manager';
 import type { SpawnProcessOptions } from './process-manager';
 import { DEFAULT_MAX_RETAINED_PROCESS_OUTPUT_BYTES } from './process-manager/process-handle';
 import type { WorkspaceSandbox } from './sandbox';
+import { isInSandboxTeardown } from './teardown-context';
 import type { CommandResult } from './types';
 
 /**
@@ -1761,18 +1762,19 @@ describe('MastraSandbox stop/destroy race (#30683)', () => {
     expect(sandboxB.status).toBe('stopped');
   });
 
-  it("keeps a nested teardown's orphaned work attributed while the outer stop runs", async () => {
+  it('fences work a settled inner stop left behind from the enclosing stop', async () => {
     const processesA = new TeardownProbeProcessManager();
     const processesB = new TeardownProbeProcessManager();
     let releaseA!: () => void;
     let late: Promise<CommandResult> | undefined;
 
     let sandboxB: TeardownProbeSandbox;
+    let scopeProbe: { a: boolean; b: boolean } | undefined;
 
     const sandboxA = new TeardownProbeSandbox(processesA, {
       onStop: async () => {
         await sandboxB._stop();
-        // Hold A's teardown open while B's orphaned callback fires.
+        // Hold A's teardown open while B's leftover callback fires.
         await new Promise<void>(resolve => {
           releaseA = resolve;
         });
@@ -1781,10 +1783,12 @@ describe('MastraSandbox stop/destroy race (#30683)', () => {
 
     sandboxB = new TeardownProbeSandbox(processesB, {
       onStop: async () => {
-        // B's teardown settles before this fires, but it descends from A's
-        // teardown, which is still running: the command belongs to A's teardown
-        // and must not be made to wait on the stop it is part of.
+        // This fires after B's teardown settles, while A's is still running.
+        // It descends from B's expired scope, not A's teardown, so it must be
+        // fenced like any external caller rather than run against a sandbox
+        // that is still stopping.
         setTimeout(() => {
+          scopeProbe = { a: isInSandboxTeardown(sandboxA), b: isInSandboxTeardown(sandboxB) };
           late = sandboxA.executeCommand!('echo late nested');
         }, 20);
       },
@@ -1793,17 +1797,73 @@ describe('MastraSandbox stop/destroy race (#30683)', () => {
     await sandboxA.start();
     await sandboxB.start();
 
-    const stopA = withDeadlockGuard(sandboxA._stop(), 'stop() with a nested orphaned command');
+    const stopA = withDeadlockGuard(sandboxA._stop(), 'stop() with a settled inner teardown');
     await tick(60);
 
+    // The command waited for A's stop instead of running during it, and the
+    // callback that issued it holds no teardown identity for either sandbox.
+    expect(scopeProbe).toEqual({ a: false, b: false });
     expect(sandboxA.status).toBe('stopping');
-    expect(processesA.spawned).toEqual(['echo late nested']);
+    expect(processesA.spawned).toEqual([]);
     expect(sandboxA.startCalls).toBe(1);
 
     releaseA();
     await stopA;
-    expect(sandboxA.status).toBe('stopped');
-    await late!;
+
+    // It ran only after the stop finished, against a restarted sandbox. (A's
+    // status is not asserted here: the waiting command restarts it as soon as
+    // the stop resolves, which races this line.)
+    const result = await late!;
+    expect(result.exitCode).toBe(0);
+    expect(processesA.spawned).toEqual(['echo late nested']);
+    expect(sandboxA.startCalls).toBe(2);
+    expect(sandboxA.status).toBe('running');
+  });
+
+  it('rejects work a settled inner destroy left behind from the enclosing destroy', async () => {
+    const processesA = new TeardownProbeProcessManager();
+    const processesB = new TeardownProbeProcessManager();
+    let releaseA!: () => void;
+    let late: Promise<'resolved' | Error> | undefined;
+
+    let sandboxB: TeardownProbeSandbox;
+
+    const sandboxA = new TeardownProbeSandbox(processesA, {
+      onDestroy: async () => {
+        await sandboxB._destroy();
+        await new Promise<void>(resolve => {
+          releaseA = resolve;
+        });
+      },
+    });
+
+    sandboxB = new TeardownProbeSandbox(processesB, {
+      onDestroy: async () => {
+        setTimeout(() => {
+          late = sandboxA.executeCommand!('echo late nested destroy').then(
+            () => 'resolved' as const,
+            error => error as Error,
+          );
+        }, 20);
+      },
+    });
+
+    await sandboxA.start();
+    await sandboxB.start();
+
+    const destroyA = withDeadlockGuard(sandboxA._destroy(), 'destroy() with a settled inner teardown');
+    await tick(60);
+
+    expect(sandboxA.status).toBe('destroying');
+    expect(processesA.spawned).toEqual([]);
+
+    releaseA();
+    await destroyA;
+    expect(sandboxA.status).toBe('destroyed');
+
+    const outcome = await late!;
+    expect(outcome).toBeInstanceOf(SandboxNotReadyError);
+    expect(processesA.spawned).toEqual([]);
     expect(sandboxA.startCalls).toBe(1);
   });
 });
