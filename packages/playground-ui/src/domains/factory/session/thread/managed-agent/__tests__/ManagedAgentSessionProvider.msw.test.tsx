@@ -133,7 +133,7 @@ function serveThread(history: MastraDBMessage[]) {
       return HttpResponse.json({ accepted: true, runId: 'run-0', toolCallId: 'call-1' });
     }),
     http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
-    http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json([])),
+    http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: [] })),
     http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
       HttpResponse.json({
         threads: [{ id: THREAD, title: 'Notes', resourceId: RESOURCE }],
@@ -215,6 +215,47 @@ describe('ManagedAgentSessionProvider', () => {
     await thread.emit({ type: 'finish', runId: 'run-1', from: 'AGENT', payload: { stepResult: { reason: 'stop' } } });
 
     expect(await screen.findByText('Hi, ready.')).toBeTruthy();
+  });
+
+  it('stores the thinking level on the thread and sends the thread model with it', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let metadata: Record<string, unknown> = { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } };
+    const patches: unknown[] = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
+        HttpResponse.json({
+          threads: [{ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata }],
+          total: 1,
+          page: 0,
+          perPage: 100,
+          hasMore: false,
+        }),
+      ),
+      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+        const body = (await request.json()) as { metadata: Record<string, unknown> };
+        patches.push(body);
+        metadata = body.metadata;
+        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/think high{Enter}');
+    await waitFor(() =>
+      expect(patches[0]).toMatchObject({
+        metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' } },
+      }),
+    );
+
+    await user.type(composer, 'Ship it{Enter}');
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
+    expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
+    expect(sent).toContain('"providerOptions":{"anthropic"');
   });
 
   it('shows observational memory budgets and phase from the stream', async () => {

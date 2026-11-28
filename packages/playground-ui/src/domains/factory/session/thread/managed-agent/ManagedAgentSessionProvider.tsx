@@ -1,4 +1,6 @@
 import type { ModelSelectionRequest } from '@internal/factory-contract';
+import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/llm/reasoning';
+import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
@@ -19,6 +21,8 @@ import { ChatSessionActionsContext } from '../chat/context/ChatSessionActionsCon
 import type { ChatSessionActionsApi, OutgoingMessage } from '../chat/context/ChatSessionActionsContext';
 import { ChatSessionContext } from '../chat/context/ChatSessionContext';
 import type { ChatSessionContextApi } from '../chat/context/ChatSessionContext';
+import { ChatThinkingContext } from '../chat/context/ChatThinkingContext';
+import type { ChatThinkingApi } from '../chat/context/ChatThinkingContext';
 import { ChatThreadMessagesContext } from '../chat/context/ChatThreadMessagesContext';
 import { ChatTranscriptContext } from '../chat/context/ChatTranscriptContext';
 import type { ChatTranscriptApi } from '../chat/context/ChatTranscriptContext';
@@ -31,17 +35,35 @@ import { managedAgentTranscript } from './managedAgentTranscript';
 import type { PendingImage } from '@/domains/chat/transcript';
 import { createLocalMessageId } from '@/domains/chat/transcript/services/transcript';
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
+import { DEFAULT_THINKING_LEVEL } from '@/domains/factory/models/model-packs';
 import { ChatAnnotationsProvider } from '@/ds/components/ai/annotations';
 
 const NO_SELECTION: ModelSelectionRequest = { kind: 'default' };
+
+/** Thread metadata key holding the model and thinking level picked for that thread. */
+const THREAD_MODEL_KEY = 'sessionModel';
+
+interface ThreadModel {
+  modelId?: string;
+  thinkingLevel?: ThinkingLevelSetting;
+}
+
+function readThreadModel(metadata: Record<string, unknown> | undefined): ThreadModel {
+  const value = metadata?.[THREAD_MODEL_KEY];
+  if (!value || typeof value !== 'object') return {};
+  const modelId = 'modelId' in value && typeof value.modelId === 'string' ? value.modelId : undefined;
+  const level = 'thinkingLevel' in value ? value.thinkingLevel : undefined;
+  return { modelId, thinkingLevel: isThinkingLevelSetting(level) ? level : undefined };
+}
 
 const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
   ['managed-agent-session', agentId, resourceId, 'threads'] as const;
 
 /**
  * Fills the session view's contexts from a managed agent's memory thread instead of an
- * Agent Controller session. The thread id is the session id. Thinking, model switching and
- * permissions have no managed-agent path yet, so they are left out and the view hides them.
+ * Agent Controller session. The thread id is the session id. The thread's model and thinking
+ * level live in its metadata and ride along on each send. Permissions have no managed-agent
+ * path yet, so they are left out and the view hides them.
  */
 export function ManagedAgentSessionProvider({
   agentId,
@@ -76,6 +98,20 @@ export function ManagedAgentSessionProvider({
     queryFn: () => client.listMemoryThreads({ agentId, resourceId }),
   });
 
+  const currentThread = threadsQuery.data?.threads.find(thread => thread.id === threadId);
+  const threadModel = readThreadModel(currentThread?.metadata ?? undefined);
+  const modelId = threadModel.modelId ?? activeModelId;
+  const saveThreadModel = useMutation({
+    mutationFn: async (next: ThreadModel) => {
+      if (!threadId) return;
+      await client.getMemoryThread({ threadId, agentId }).update({
+        resourceId,
+        metadata: { ...currentThread?.metadata, [THREAD_MODEL_KEY]: next },
+      });
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
+  });
+
   const [omState, dispatchOm] = useReducer(runtimeReducer, initialChatRuntime);
 
   const onChunk = useCallback(
@@ -108,6 +144,10 @@ export function ManagedAgentSessionProvider({
         message: outgoing.text,
         threadId,
         onChunk,
+        ...(threadModel.modelId ? { model: threadModel.modelId } : {}),
+        modelSettings: {
+          providerOptions: modelId ? thinkingProviderOptions(modelId, threadModel.thinkingLevel) : undefined,
+        },
         coreUserMessages: outgoing.files?.length
           ? [
               {
@@ -254,19 +294,46 @@ export function ManagedAgentSessionProvider({
     pushNotice,
   ]);
 
+  const { modelId: pickedModelId, thinkingLevel } = threadModel;
+  const saveModel = saveThreadModel.mutateAsync;
   const models = useMemo<ChatModelsApi>(
     () => ({
-      activeModelId,
+      activeModelId: modelId,
       modelPacks: [],
       defaultModelPack: undefined,
       selectedPack: undefined,
-      selection: NO_SELECTION,
-      selectedThinkingLevel: undefined,
-      switching: false,
-      isLoading: false,
+      selection: pickedModelId ? { kind: 'model', modelId: pickedModelId, thinkingLevel } : NO_SELECTION,
+      selectedThinkingLevel: thinkingLevel,
+      switching: saveThreadModel.isPending,
+      isLoading: threadsQuery.isPending,
       error: undefined,
+      // Packs aren't stored for managed agents; a pick is a single model, and default drops it.
+      select: threadId
+        ? selection =>
+            saveModel(
+              selection.kind === 'model'
+                ? { modelId: selection.modelId, thinkingLevel: selection.thinkingLevel ?? thinkingLevel }
+                : { thinkingLevel },
+            )
+        : undefined,
     }),
-    [activeModelId],
+    [modelId, pickedModelId, thinkingLevel, saveThreadModel.isPending, threadsQuery.isPending, threadId, saveModel],
+  );
+
+  const threadsLoaded = !threadsQuery.isPending;
+  const thinking = useMemo<ChatThinkingApi>(
+    () => ({
+      level: thinkingLevel
+        ? { level: thinkingLevel, origin: 'session' }
+        : { level: DEFAULT_THINKING_LEVEL, origin: 'built-in' },
+      thinkingDefault: { level: DEFAULT_THINKING_LEVEL, origin: 'built-in' },
+      loadError: undefined,
+      override: thinkingLevel,
+      setLevel: level => saveModel({ modelId: pickedModelId, thinkingLevel: level }),
+      resetLevel: () => saveModel({ modelId: pickedModelId }),
+      sessionLevel: { loaded: threadsLoaded, level: thinkingLevel, load: async () => thinkingLevel },
+    }),
+    [thinkingLevel, pickedModelId, saveModel, threadsLoaded],
   );
 
   const threadList = threadsQuery.data?.threads;
@@ -310,11 +377,13 @@ export function ManagedAgentSessionProvider({
             <ChatSessionActionsContext.Provider value={actions}>
               <ChatTranscriptContext.Provider value={transcript}>
                 <ChatModelsContext.Provider value={models}>
-                  <ChatCommandsProvider>
-                    <ComposerImagesContext.Provider value={{ images, setImages }}>
-                      <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
-                    </ComposerImagesContext.Provider>
-                  </ChatCommandsProvider>
+                  <ChatThinkingContext.Provider value={threadId ? thinking : null}>
+                    <ChatCommandsProvider>
+                      <ComposerImagesContext.Provider value={{ images, setImages }}>
+                        <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
+                      </ComposerImagesContext.Provider>
+                    </ChatCommandsProvider>
+                  </ChatThinkingContext.Provider>
                 </ChatModelsContext.Provider>
               </ChatTranscriptContext.Provider>
             </ChatSessionActionsContext.Provider>
