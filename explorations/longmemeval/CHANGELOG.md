@@ -1,5 +1,14 @@
 # @mastra/longmemeval
 
+## 1.1.46-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`a78c355`](https://github.com/mastra-ai/mastra/commit/a78c355e34f72f0219879aaabe9d9e4d7b107f72), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`dcc769b`](https://github.com/mastra-ai/mastra/commit/dcc769b81cd723efcce4ba75ee1d001b8bd86983), [`3c40be9`](https://github.com/mastra-ai/mastra/commit/3c40be9868aca6d7ba46f0d7f145adbbf4f97411), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89), [`c5da8f6`](https://github.com/mastra-ai/mastra/commit/c5da8f6dee78e8f2182e14b2defc727f2749397d)]:
+  - @mastra/core@1.87.0-alpha.8
+  - @mastra/rag@2.8.3-alpha.1
+  - @mastra/memory@1.41.4-alpha.1
+
 ## 1.1.46-alpha.7
 
 ### Patch Changes
