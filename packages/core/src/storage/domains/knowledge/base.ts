@@ -2,7 +2,7 @@ import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
 import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
-import type { KnowledgePage, KnowledgePageStore, KnowledgeReadScope } from './pages';
+import type { KnowledgeNote, KnowledgePage, KnowledgePageStore, KnowledgeReadScope } from './pages';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -376,6 +376,44 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   ): ReturnType<KnowledgePageStore['getPageByPath']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('getPageByPath'));
   }
+
+  // Batch reads for importer flushes. Optional: an importer flush reads in batches only when the
+  // store implements every one, and reads one row at a time otherwise. Each answer equals the
+  // single-row read it names, so a caller can switch between the two without a behaviour change.
+
+  /**
+   * For each id, what {@link getPageParents} returns with `parentId: id`: that row and its
+   * ancestors, nearest first, deleted rows included. Every requested id is a key; a missing or
+   * unreadable one maps to `[]`.
+   *
+   * @experimental
+   */
+  getPageChains?(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>>;
+  /**
+   * For each path, what {@link getPageByPath} returns for it under `scopeId`, in input order.
+   *
+   * @experimental
+   */
+  getPagesByPaths?(input: {
+    scopeId: string;
+    paths: string[][];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]>;
+  /**
+   * For each parent, the position {@link createPage} places a new child after: the position of its
+   * last live child, or `null` with none. Every requested id is a key.
+   *
+   * @experimental
+   */
+  getLastChildPositions?(input: { parentIds: string[] }): Promise<Record<string, string | null>>;
+  /**
+   * For each page, every note {@link listNotes} returns for it, all pages of them, oldest first.
+   * Every requested id is a key. Not bounded per page: ask only for pages whose notes you need.
+   *
+   * @experimental
+   */
+  listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
+
   findPagesByName(
     _input: Parameters<KnowledgePageStore['findPagesByName']>[0],
   ): ReturnType<KnowledgePageStore['findPagesByName']> {

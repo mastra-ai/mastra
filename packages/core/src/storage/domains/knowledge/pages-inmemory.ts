@@ -464,6 +464,39 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return page && this.#pageReadable(page, input.read) ? clone(page) : null;
   }
 
+  async getPageChains(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>> {
+    const chains: Record<string, KnowledgePage[]> = {};
+    for (const id of new Set(input.ids)) chains[id] = await this.getPageParents({ parentId: id, read: input.read });
+    return chains;
+  }
+
+  async getPagesByPaths(input: {
+    scopeId: string;
+    paths: string[][];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    return Promise.all(input.paths.map(path => this.getPageByPath({ scopeId: input.scopeId, path, read: input.read })));
+  }
+
+  async getLastChildPositions(input: { parentIds: string[] }): Promise<Record<string, string | null>> {
+    return Object.fromEntries(
+      [...new Set(input.parentIds)].map(id => [id, this.#children(id).sort(byPosition).at(-1)?.position ?? null]),
+    );
+  }
+
+  async listNotesByPages(input: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<Record<string, KnowledgeNote[]>> {
+    const notes: Record<string, KnowledgeNote[]> = Object.fromEntries([...new Set(input.pageIds)].map(id => [id, []]));
+    for (const note of [...this.#notes.values()].sort(oldestFirst)) {
+      if (notes[note.pageId] && !note.deletedAt && this.#noteVisible(note, input.read)) {
+        notes[note.pageId]!.push(clone(note));
+      }
+    }
+    return notes;
+  }
+
   async findPagesByName(input: Parameters<Store['findPagesByName']>[0]) {
     const name = canonicalKnowledgeName(input.name);
     return [...this.#pages.values()]

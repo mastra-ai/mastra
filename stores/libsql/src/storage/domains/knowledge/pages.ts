@@ -754,6 +754,76 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return rows.map(toPage);
   }
 
+  /** {@link getPageParents} for many seeds: one recursive query, each row filtered as there. */
+  async getPageChains(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>> {
+    const seeds = [...new Set(input.ids)];
+    const chains: Record<string, KnowledgePage[]> = Object.fromEntries(seeds.map(id => [id, []]));
+    if (seeds.length === 0) return chains;
+    const core = await loadPagesCore();
+    const readable = pageReadable('p', input.read);
+    const rows = await this.#query(
+      this.#read,
+      `WITH RECURSIVE chain AS (
+         SELECT p.*, p.id AS __seed, 1 AS __depth FROM "${T.pages}" p
+         WHERE p.id IN (SELECT value FROM json_each(?)) AND ${readable.sql}
+         UNION ALL
+         SELECT p.*, c.__seed, c.__depth + 1 FROM chain c JOIN "${T.pages}" p ON p.id = c.parentId
+         WHERE c.isScope = 0 AND c.__depth <= ? AND ${readable.sql}
+       )
+       SELECT * FROM chain ORDER BY __seed, __depth`,
+      [jsonList(seeds), ...readable.args, core.MAX_KNOWLEDGE_PAGE_DEPTH, ...readable.args],
+    );
+    for (const row of rows) chains[String(row.__seed)]!.push(toPage(row));
+    return chains;
+  }
+
+  /** {@link getPageByPath} for many paths: one recursive walk down from the scope, path by path. */
+  async getPagesByPaths(input: {
+    scopeId: string;
+    paths: string[][];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    const found: (KnowledgePage | null)[] = input.paths.map(() => null);
+    if (!input.paths.some(path => path.length)) return found;
+    const readable = pageReadable('p', input.read);
+    const live = `p.isScope = 0 AND p.deletedAt IS NULL AND ${readable.sql}`;
+    const rows = await this.#query(
+      this.#read,
+      `WITH RECURSIVE input AS (
+         SELECT CAST(key AS INTEGER) AS __path, value AS path FROM json_each(?) WHERE json_array_length(value) > 0
+       ), walk AS (
+         SELECT i.__path, 1 AS __depth, p.* FROM input i
+         JOIN "${T.pages}" p ON p.parentId = ? AND p.key = json_extract(i.path, '$[0]')
+         WHERE ${live}
+         UNION ALL
+         SELECT w.__path, w.__depth + 1, p.* FROM walk w JOIN input i ON i.__path = w.__path
+         JOIN "${T.pages}" p ON p.parentId = w.id AND p.key = json_extract(i.path, '$[' || w.__depth || ']')
+         WHERE w.__depth < json_array_length(i.path) AND ${live}
+       )
+       SELECT w.* FROM walk w JOIN input i ON i.__path = w.__path WHERE w.__depth = json_array_length(i.path)`,
+      [JSON.stringify(input.paths), input.scopeId, ...readable.args, ...readable.args],
+    );
+    for (const row of rows) found[Number(row.__path)] ??= toPage(row);
+    return found;
+  }
+
+  /** The position {@link #lastPosition} gives each parent's page children, in one query. */
+  async getLastChildPositions(input: { parentIds: string[] }): Promise<Record<string, string | null>> {
+    const ids = [...new Set(input.parentIds)];
+    const positions: Record<string, string | null> = Object.fromEntries(ids.map(id => [id, null]));
+    if (ids.length === 0) return positions;
+    const rows = await this.#query(
+      this.#read,
+      `SELECT parentId, position FROM (
+         SELECT parentId, position, ROW_NUMBER() OVER (PARTITION BY parentId ORDER BY position DESC, id DESC) AS rn
+         FROM "${T.pages}" WHERE parentId IN (SELECT value FROM json_each(?)) AND isScope = 0 AND deletedAt IS NULL
+       ) WHERE rn = 1`,
+      [jsonList(ids)],
+    );
+    for (const row of rows) positions[String(row.parentId)] = String(row.position);
+    return positions;
+  }
+
   async getPageByPath(input: {
     scopeId: string;
     path: string[];
@@ -1179,6 +1249,25 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       [input.id, ...readable.args],
     );
     return (await this.#hydrateNotes(this.#read, rows))[0] ?? null;
+  }
+
+  /** Every live note {@link listNotes} returns for each page, all pages of them: one note query plus stamps and mentions. */
+  async listNotesByPages(input: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<Record<string, KnowledgeNote[]>> {
+    const ids = [...new Set(input.pageIds)];
+    const notes: Record<string, KnowledgeNote[]> = Object.fromEntries(ids.map(id => [id, []]));
+    if (ids.length === 0) return notes;
+    const readable = noteReadable('n', input.read);
+    const rows = await this.#query(
+      this.#read,
+      `SELECT n.* FROM "${T.notes}" n WHERE n.pageId IN (SELECT value FROM json_each(?)) AND n.deletedAt IS NULL AND ${readable.sql}
+       ORDER BY n.pageId, n.createdAt, n.id`,
+      [jsonList(ids), ...readable.args],
+    );
+    for (const note of await this.#hydrateNotes(this.#read, rows)) notes[note.pageId]!.push(note);
+    return notes;
   }
 
   async listNotes(input: {

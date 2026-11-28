@@ -471,6 +471,16 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       .rows[0];
     return row ? toNode(row) : null;
   }
+  async getNodesByPages(pageIds: string[]) {
+    if (pageIds.length === 0) return [];
+    const rows = (
+      await this.#read.execute({
+        sql: `SELECT * FROM "${T.nodes}" WHERE pageId IN (SELECT value FROM json_each(?))`,
+        args: [JSON.stringify([...new Set(pageIds)])],
+      })
+    ).rows;
+    return rows.map(toNode);
+  }
   async saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>) {
     try {
       await this.#transaction(async tx => {

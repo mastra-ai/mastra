@@ -447,6 +447,22 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         expect((await getNodes('b2', ['a', 'c'])).map(n => n.sourceId)).toEqual(['c']);
       });
 
+      it('reads the nodes of many pages in one call, each as getNodeByPage returns it', async ctx => {
+        if (!importers.getNodesByPages) ctx.skip();
+        const getNodesByPages = importers.getNodesByPages!.bind(importers);
+        await importers.registerBinding({ id: 'b2', importer: 'notion', target: 'org:acme#other' });
+        await importers.saveNode(node('a', 'page-a', { links: [{ sourceId: 'b', rel: 'see' }], unsettled: true }));
+        await importers.saveNode(node('b', 'page-b', { aliases: ['old-b'] }));
+        await importers.saveNode(node('c', 'page-c', { bindingId: 'b2' }));
+        const asked = ['page-b', 'missing', 'page-a', 'page-b', 'page-c'];
+        const found = await getNodesByPages(asked);
+        expect(found.map(n => n.pageId).sort()).toEqual(['page-a', 'page-b', 'page-c']);
+        for (const each of found) expect(each).toEqual(await importers.getNodeByPage(each.pageId));
+        expect(await getNodesByPages([])).toEqual([]);
+        await importers.deleteNode('b1', 'b');
+        expect((await getNodesByPages(['page-b', 'page-a'])).map(n => n.sourceId)).toEqual(['a']);
+      });
+
       it('maps source IDs to pages, by page and by alias, and pages through them in byte order', async () => {
         await importers.saveNode(node('b', 'page-b', { aliases: ['old-b'] }));
         await importers.saveNode(node('a', 'page-a'));

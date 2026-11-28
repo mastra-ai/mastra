@@ -947,6 +947,83 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(toPage);
   }
 
+  /** {@link getPageParents} for many seeds: one recursive query, each row filtered as there. */
+  async getPageChains(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>> {
+    const seeds = [...new Set(input.ids)];
+    const chains: Record<string, KnowledgePage[]> = Object.fromEntries(seeds.map(id => [id, []]));
+    if (!seeds.length) return chains;
+    const core = await loadPagesCore();
+    const params = new Params();
+    const ids = params.add(seeds);
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    const rows = await this.#rows(
+      this.#client,
+      `WITH RECURSIVE chain AS (
+         SELECT p.*, p."id" AS "__seed", 1 AS "__depth" FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
+         WHERE p."id" = ANY(${ids}::text[]) AND ${filter.readable('s')}
+         UNION ALL
+         SELECT p.*, c."__seed", c."__depth" + 1 FROM chain c
+         JOIN ${this.#pages} p ON p."id" = c."parentId" JOIN ${this.#pages} s ON s."id" = p."scopeId"
+         WHERE NOT c."isScope" AND c."__depth" <= ${core.MAX_KNOWLEDGE_PAGE_DEPTH} AND ${filter.readable('s')}
+       )
+       SELECT * FROM chain ORDER BY "__seed", "__depth"`,
+      params.values,
+    );
+    for (const row of rows) chains[row.__seed as string]!.push(toPage(row));
+    return chains;
+  }
+
+  /** {@link getPageByPath} for many paths: one recursive walk down from the scope, path by path. */
+  async getPagesByPaths(input: {
+    scopeId: string;
+    paths: string[][];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    const found: (KnowledgePage | null)[] = input.paths.map(() => null);
+    if (!input.paths.some(path => path.length)) return found;
+    const params = new Params();
+    const paths = params.add(JSON.stringify(input.paths));
+    const scopeId = params.add(input.scopeId);
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    const live = `p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.readable('s')}`;
+    const rows = await this.#rows(
+      this.#client,
+      `WITH RECURSIVE input AS (
+         SELECT (o - 1)::int AS "__path", x.path FROM jsonb_array_elements(${paths}::jsonb) WITH ORDINALITY AS x(path, o)
+         WHERE jsonb_array_length(x.path) > 0
+       ), walk AS (
+         SELECT i."__path", 1 AS "__depth", p.* FROM input i
+         JOIN ${this.#pages} p ON p."parentId" = ${scopeId} AND p."key" = i.path->>0
+         JOIN ${this.#pages} s ON s."id" = p."scopeId"
+         WHERE ${live}
+         UNION ALL
+         SELECT w."__path", w."__depth" + 1, p.* FROM walk w JOIN input i ON i."__path" = w."__path"
+         JOIN ${this.#pages} p ON p."parentId" = w."id" AND p."key" = i.path->>w."__depth"
+         JOIN ${this.#pages} s ON s."id" = p."scopeId"
+         WHERE w."__depth" < jsonb_array_length(i.path) AND ${live}
+       )
+       SELECT w.* FROM walk w JOIN input i ON i."__path" = w."__path" WHERE w."__depth" = jsonb_array_length(i.path)`,
+      params.values,
+    );
+    for (const row of rows) found[Number(row.__path)] ??= toPage(row);
+    return found;
+  }
+
+  /** The position {@link #lastPosition} gives each parent, in one query. */
+  async getLastChildPositions(input: { parentIds: string[] }): Promise<Record<string, string | null>> {
+    const ids = [...new Set(input.parentIds)];
+    const positions: Record<string, string | null> = Object.fromEntries(ids.map(id => [id, null]));
+    if (!ids.length) return positions;
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT DISTINCT ON ("parentId") "parentId", "position" FROM ${this.#pages}
+       WHERE "parentId" = ANY($1::text[]) AND "deletedAt" IS NULL ORDER BY "parentId", "position" DESC`,
+      [ids],
+    );
+    for (const row of rows) positions[row.parentId as string] = row.position as string;
+    return positions;
+  }
+
   async getPageByPath(input: {
     scopeId: string;
     path: string[];
@@ -1395,6 +1472,26 @@ export class PgKnowledgePages implements KnowledgePageStore {
       params.values,
     );
     return this.#noteOutput(rows, limit);
+  }
+
+  /** Every live note {@link listNotes} returns for each page, all pages of them, in one query. */
+  async listNotesByPages(input: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<Record<string, KnowledgeNote[]>> {
+    const ids = [...new Set(input.pageIds)];
+    const notes: Record<string, KnowledgeNote[]> = Object.fromEntries(ids.map(id => [id, []]));
+    if (!ids.length) return notes;
+    const params = new Params();
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT ${this.#noteColumns()} FROM ${this.#visibleNotes(filter)} AND n."pageId" = ANY(${params.add(ids)}::text[]) AND n."deletedAt" IS NULL
+       ORDER BY n."pageId", n."createdAt", n."id"`,
+      params.values,
+    );
+    for (const row of rows) notes[row.pageId as string]!.push(toNote(row));
+    return notes;
   }
 
   async countChildScopes(input: { parentIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {

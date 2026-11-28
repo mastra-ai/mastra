@@ -435,6 +435,13 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const row = await this.#client.oneOrNone(`SELECT * FROM ${this.#t.nodes} WHERE page_id = $1`, [pageId]);
     return row ? toNode(row) : null;
   }
+  async getNodesByPages(pageIds: string[]) {
+    if (pageIds.length === 0) return [];
+    const rows = await this.#client.manyOrNone(`SELECT * FROM ${this.#t.nodes} WHERE page_id = ANY($1::text[])`, [
+      [...new Set(pageIds)],
+    ]);
+    return rows.map(toNode);
+  }
   async saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>) {
     try {
       await this.#client.tx(async tx => {

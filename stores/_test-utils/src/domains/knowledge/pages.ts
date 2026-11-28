@@ -538,6 +538,153 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       });
     });
 
+    describe('batch reads', () => {
+      // Each batch read must answer exactly as the single-row read it names, row for row.
+      const fixture = async () => {
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        const c = await page(b.id, 'C', { key: 'c' });
+        const gone = await page(a.id, 'Gone', { key: 'gone' });
+        const under = await page(gone.id, 'Under gone', { key: 'under' });
+        await store.deletePage({ id: under.id, expectedVersion: 1, deletedBy: 'alex' });
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const g = await page(globex.id, 'G', { key: 'g' });
+        return { acme, globex, a, b, c, gone, under, g };
+      };
+      const reads: Array<[string, KnowledgeReadScope]> = [
+        ['all', 'all'],
+        ['org:acme only', read(['org:acme'])],
+      ];
+
+      it('getPageChains answers as getPageParents for each id', async ctx => {
+        if (!store.getPageChains) ctx.skip();
+        const f = await fixture();
+        // A team scope under the org: a chain stops at the first scope, not at the root.
+        const eng = await scope('team:acme:eng', TEAM, f.acme.id);
+        const e = await page(eng.id, 'E', { key: 'e' });
+        const asked = [f.c.id, f.under.id, f.gone.id, f.acme.id, f.g.id, 'missing', f.c.id, f.b.id, e.id, eng.id];
+        for (const [, r] of reads) {
+          const chains = await store.getPageChains!({ ids: asked, read: r });
+          expect(Object.keys(chains).sort()).toEqual([...new Set(asked)].sort());
+          for (const id of asked) {
+            expect(chains[id]).toEqual(await store.getPageParents({ parentId: id, read: r }));
+          }
+        }
+        expect(ids((await store.getPageChains!({ ids: [f.c.id], read: 'all' }))[f.c.id]!)).toEqual([
+          f.c.id,
+          f.b.id,
+          f.a.id,
+          f.acme.id,
+        ]);
+        expect(ids((await store.getPageChains!({ ids: [e.id], read: 'all' }))[e.id]!)).toEqual([e.id, eng.id]);
+        expect(await store.getPageChains!({ ids: [], read: 'all' })).toEqual({});
+      });
+
+      it('getPageChains returns the deepest chain the store allows for every seed', async ctx => {
+        if (!store.getPageChains) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        let parentId = acme.id;
+        const chain: string[] = [];
+        for (let level = 1; level <= MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
+          parentId = (await page(parentId, `Level ${level}`, { key: `l${level}` })).id;
+          chain.push(parentId);
+        }
+        const seeds = [chain.at(-1)!, chain[3]!, chain[0]!];
+        const chains = await store.getPageChains!({ ids: seeds, read: 'all' });
+        for (const id of seeds) expect(chains[id]).toEqual(await store.getPageParents({ parentId: id, read: 'all' }));
+        expect(chains[chain.at(-1)!]).toHaveLength(MAX_KNOWLEDGE_PAGE_DEPTH + 1);
+      });
+
+      it('getPagesByPaths answers as getPageByPath for each path, in input order', async ctx => {
+        if (!store.getPagesByPaths) ctx.skip();
+        const f = await fixture();
+        await page(f.a.id, 'Gone', { key: 'gone' });
+        const paths = [
+          ['a', 'b', 'c'],
+          ['a'],
+          ['a', 'missing'],
+          ['a', 'gone'],
+          ['a', 'gone', 'under'],
+          ['missing', 'b'],
+          [],
+          ['a', 'b', 'c'],
+          ['a', 'b'],
+        ];
+        for (const scopeId of [f.acme.id, f.globex.id]) {
+          for (const [, r] of reads) {
+            const found = await store.getPagesByPaths!({ scopeId, paths, read: r });
+            expect(found).toHaveLength(paths.length);
+            for (const [i, path] of paths.entries()) {
+              expect(found[i]).toEqual(await store.getPageByPath({ scopeId, path, read: r }));
+            }
+          }
+        }
+        const found = await store.getPagesByPaths!({ scopeId: f.acme.id, paths, read: 'all' });
+        expect(found[0]?.id).toBe(f.c.id);
+        expect(found[3]?.id).not.toBe(f.gone.id);
+        expect(found[4]).toBeNull();
+        expect(await store.getPagesByPaths!({ scopeId: f.acme.id, paths: [], read: 'all' })).toEqual([]);
+      });
+
+      it('getLastChildPositions gives the position createPage places a new child after', async ctx => {
+        if (!store.getLastChildPositions) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const parent = await page(acme.id, 'Parent', { key: 'parent' });
+        const empty = await page(acme.id, 'Empty', { key: 'empty' });
+        await page(parent.id, 'One', { key: 'one' });
+        const last = await page(parent.id, 'Two', { key: 'two' });
+        const leaf = await page(parent.id, 'Three', { key: 'three' });
+        await store.deletePage({ id: leaf.id, expectedVersion: 1, deletedBy: 'alex' });
+        const positions = await store.getLastChildPositions!({
+          parentIds: [parent.id, empty.id, 'missing', parent.id],
+        });
+        expect(positions).toEqual({ [parent.id]: last.position, [empty.id]: null, missing: null });
+        const next = await page(parent.id, 'Four', { key: 'four' });
+        expect(next.position).toBe(knowledgePositionBetween(positions[parent.id] ?? undefined));
+        const first = await page(empty.id, 'First', { key: 'first' });
+        expect(first.position).toBe(knowledgePositionBetween(undefined));
+        expect(await store.getLastChildPositions!({ parentIds: [] })).toEqual({});
+      });
+
+      it('listNotesByPages answers as every page of listNotes for each page', async ctx => {
+        if (!store.listNotesByPages) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const one = await page(acme.id, 'One', { key: 'one' });
+        const two = await page(acme.id, 'Two', { key: 'two' });
+        const none = await page(acme.id, 'None', { key: 'none' });
+        const hidden = await page(globex.id, 'Hidden', { key: 'hidden' });
+        const add = (pageId: string, text: string, stampScopeIds: string[]) =>
+          store.addNote({ pageId, text, stampScopeIds, mentions: [], provenance: alex });
+        for (let i = 0; i < 3; i++) await add(one.id, `one ${i}`, [acme.id]);
+        const removed = await add(one.id, 'removed', [acme.id]);
+        await store.removeNote({ id: removed.id, deletedBy: 'agent:alex', provenance: alex });
+        await add(two.id, 'two', [acme.id]);
+        await add(two.id, 'globex-stamped', [globex.id]);
+        await add(hidden.id, 'hidden', [globex.id]);
+        const everyNote = async (pageId: string, r: KnowledgeReadScope) => {
+          const notes = [];
+          let cursor: string | undefined;
+          do {
+            const out = await store.listNotes({ pageId, read: r, limit: 2, ...(cursor ? { cursor } : {}) });
+            notes.push(...out.notes);
+            cursor = out.nextCursor;
+          } while (cursor);
+          return notes;
+        };
+        const asked = [one.id, two.id, none.id, hidden.id, 'missing', one.id];
+        for (const [, r] of reads) {
+          const notes = await store.listNotesByPages!({ pageIds: asked, read: r });
+          expect(Object.keys(notes).sort()).toEqual([...new Set(asked)].sort());
+          for (const id of asked) expect(notes[id]).toEqual(await everyNote(id, r));
+        }
+        expect((await store.listNotesByPages!({ pageIds: [one.id], read: 'all' }))[one.id]).toHaveLength(3);
+        expect(await store.listNotesByPages!({ pageIds: [], read: 'all' })).toEqual({});
+      });
+    });
+
     describe('read scope filtering', () => {
       it('treats a page in an unreadable scope exactly like a missing one', async () => {
         const acme = await scope('org:acme', ORG);

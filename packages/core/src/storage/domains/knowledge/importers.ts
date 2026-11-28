@@ -252,6 +252,14 @@ export abstract class KnowledgeImportersStorage {
    */
   getNodes?(bindingId: string, sourceIds: string[]): Promise<KnowledgeImporterNodeRecord[]>;
   abstract getNodeByPage(pageId: string): Promise<KnowledgeImporterNodeRecord | null>;
+  /**
+   * The nodes of `pageIds`, of any binding, each as {@link getNodeByPage} returns it, in no
+   * particular order; pages without one are left out and duplicates count once. Optional: an
+   * importer flush reads in batches only when the store implements it.
+   *
+   * @experimental
+   */
+  getNodesByPages?(pageIds: string[]): Promise<KnowledgeImporterNodeRecord[]>;
   /** Insert or replace by `(bindingId, sourceId)`. A page already mapped to another node throws. */
   abstract saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>): Promise<void>;
   abstract deleteNode(bindingId: string, sourceId: string): Promise<void>;

@@ -243,6 +243,10 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     const node = [...this.#s.nodes.values()].find(n => n.pageId === pageId);
     return node ? structuredClone(node) : null;
   }
+  async getNodesByPages(pageIds: string[]) {
+    const pages = new Set(pageIds);
+    return [...this.#s.nodes.values()].filter(n => pages.has(n.pageId)).map(n => structuredClone(n));
+  }
   async saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>) {
     const owner = [...this.#s.nodes.values()].find(n => n.pageId === node.pageId);
     if (owner && (owner.bindingId !== node.bindingId || owner.sourceId !== node.sourceId)) {
