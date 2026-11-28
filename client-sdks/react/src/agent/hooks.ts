@@ -343,6 +343,8 @@ export const useChat = ({
   // continuation turns on the server.
   const _streamAbortRef = useRef<AbortController | null>(null);
   const _threadSubscriptionAbortRef = useRef<AbortController | null>(null);
+  const _threadReconnectAttemptsRef = useRef(0);
+  const _threadReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const _threadSubscriptionRef = useRef<{ abort?: () => Promise<boolean> | boolean; unsubscribe?: () => void } | null>(
     null,
   );
@@ -519,6 +521,8 @@ export const useChat = ({
   };
 
   const closeThreadSubscription = useCallback(() => {
+    clearTimeout(_threadReconnectTimerRef.current);
+    _threadReconnectTimerRef.current = undefined;
     const subscription = _threadSubscriptionRef.current;
     if (subscription?.unsubscribe) {
       subscription.unsubscribe();
@@ -671,6 +675,7 @@ export const useChat = ({
           void subscription
             .processDataStream({
               onChunk: chunk => {
+                _threadReconnectAttemptsRef.current = 0;
                 if (chunk.type === 'thread-history') {
                   if (_threadSubscriptionAbortRef.current === subscriptionAbort) {
                     const { hasMore, activeRunId } = chunk.payload;
@@ -728,7 +733,21 @@ export const useChat = ({
               if (_threadSubscriptionRef.current === subscription) {
                 _threadSubscriptionRef.current = null;
               }
+              const ownsSubscription = _threadSubscriptionAbortRef.current === subscriptionAbort;
               releaseSubscriptionRefs();
+              // The stream ended without us closing it (proxy timeout, deploy,
+              // network drop). Reopen it, or signals that arrive while idle
+              // never show until reload.
+              if (!ownsSubscription || subscriptionAbort.signal.aborted) return;
+              const attempt = _threadReconnectAttemptsRef.current++;
+              _threadReconnectTimerRef.current = setTimeout(
+                () => {
+                  _threadReconnectTimerRef.current = undefined;
+                  if (_threadSubscriptionAbortRef.current !== null) return;
+                  void ensureThreadSubscription({ threadId, resourceId }).catch(() => {});
+                },
+                Math.min(500 * 2 ** attempt, 10_000),
+              );
             });
         })
         .catch(error => {

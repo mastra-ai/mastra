@@ -363,6 +363,20 @@ describe('useChat forwards clientTools', () => {
     expect(result.current.isAwaitingToolApproval).toBe(true);
   });
 
+  it('reopens the thread subscription when the server ends the stream', async () => {
+    keepSubscriptionOpen = false;
+    nextSubscribeChunks = [];
+
+    const { unmount } = renderHook(
+      () => useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    keepSubscriptionOpen = true;
+    unmount();
+  });
+
   it('hydrates messages from the thread-history chunk when withInitialHistory is set', async () => {
     keepSubscriptionOpen = true;
     nextSubscribeChunks = [
