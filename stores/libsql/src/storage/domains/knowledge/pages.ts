@@ -786,6 +786,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const found: (KnowledgePage | null)[] = input.paths.map(() => null);
     if (!input.paths.some(path => path.length)) return found;
     const readable = pageReadable('p', input.read);
+    // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p.isScope = 0 AND p.deletedAt IS NULL AND ${readable.sql}`;
     const rows = await this.#query(
       this.#read,

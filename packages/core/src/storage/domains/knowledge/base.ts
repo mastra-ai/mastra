@@ -401,13 +401,15 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }): Promise<(KnowledgePage | null)[]>;
   /**
    * For each parent, the position {@link createPage} places a new child after: the position of its
-   * last live child, or `null` with none. Every requested id is a key.
+   * last live child, or `null` with none. Every requested id is a key. Takes no read scope, like
+   * {@link createPage}: ask only for parents the caller may write under. A root (no parent) is not
+   * expressible; importers never create one.
    *
    * @experimental
    */
   getLastChildPositions?(input: { parentIds: string[] }): Promise<Record<string, string | null>>;
   /**
-   * For each page, every note {@link listNotes} returns for it, all pages of them, oldest first.
+   * For each page, every note {@link listNotes} returns for it, unpaginated, oldest first.
    * Every requested id is a key. Not bounded per page: ask only for pages whose notes you need.
    *
    * @experimental

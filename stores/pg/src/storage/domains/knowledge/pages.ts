@@ -985,6 +985,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const paths = params.add(JSON.stringify(input.paths));
     const scopeId = params.add(input.scopeId);
     const filter = new ReadFilter(input.read, params, this.#pages);
+    // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.readable('s')}`;
     const rows = await this.#rows(
       this.#client,
