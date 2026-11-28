@@ -2381,7 +2381,9 @@ export class AgentThreadStreamRuntime {
           (await this.#holdsThreadLeaseThroughRetake(resolvedPubSub, key, data.runId));
         if (ownsRun()) {
           if (clearPendingSignals) {
-            this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key));
+            // The lease can move before the store write runs; the store then keeps the rows of a successor whose
+            // preparation named it the thread's signal run.
+            this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), data.runId);
           }
           if (state.preparedRunsById.has(data.runId) || this.#isParkedRun(state, data.runId)) {
             // A parked (suspended) run has no prepared run left, but abortRun's
@@ -4780,9 +4782,12 @@ export class AgentThreadStreamRuntime {
     // A stale request conditioned on a run that is no longer active must not
     // stop the successor run or clear input queued for it.
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
-    // Stored rows of a run held elsewhere are cleared by its holder, which checks it still holds the lease.
+    // Stored rows of a run held elsewhere are cleared by its holder, which checks it still holds the lease. The store
+    // keeps the rows of a run that took the thread from this one once its preparation named it the signal run.
     if (options.clearPendingSignals) {
-      this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key));
+      // A storage-backed run is named once it registers; a clear for one not yet named deletes the thread's rows.
+      const forRunId = runId && state.threadRunsById.has(runId) ? runId : undefined;
+      this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), forRunId);
     }
     try {
       if (!runId) return false;
@@ -8839,12 +8844,16 @@ export class AgentThreadStreamRuntime {
     signalIds?: ReadonlySet<string>,
     pubsub?: PubSub,
     store?: ThreadSignalsStore | Promise<ThreadSignalsStore | undefined>,
+    /** The run the cancel acts for: the store deletes nothing once the thread's signal run is another run. */
+    forRunId?: string,
   ): { cancelledSignalIds: string[]; stored?: Promise<string[]> } {
     const matches = (signal: CreatedAgentSignal) => signalIds === undefined || signalIds.has(signal.id);
     const cancelled = new Set<string>();
     for (const id of state.signalQueues.cancel(key, matches)) cancelled.add(id);
     const draining = state.drainingPendingSignalsByThread.get(key);
-    const stored = store ? this.#cancelStoredPendingSignals(state, key, store, signalIds, draining, pubsub) : undefined;
+    const stored = store
+      ? this.#cancelStoredPendingSignals(state, key, store, signalIds, draining, pubsub, forRunId)
+      : undefined;
     if (
       draining &&
       !draining.cancelled &&
@@ -8883,6 +8892,7 @@ export class AgentThreadStreamRuntime {
     signalIds: ReadonlySet<string> | undefined,
     draining: { signal: CreatedAgentSignal; handedOff: boolean } | undefined,
     pubsub: PubSub | undefined,
+    forRunId: string | undefined,
   ): Promise<string[]> {
     // Joins the thread's writes before anything is awaited, so a send made after this call is never deleted by it.
     const deleted = await state.storedSignals.runWrite(key, async () => {
@@ -8905,7 +8915,9 @@ export class AgentThreadStreamRuntime {
         ? [...signalIds]
         : (await store.store.listPendingSignals({ threadId: store.threadId })).map(row => row.id);
       const cancellable = ids.filter(id => id !== started);
-      return cancellable.length ? store.store.cancelPendingSignals({ threadId: store.threadId, ids: cancellable }) : [];
+      return cancellable.length
+        ? store.store.cancelPendingSignals({ threadId: store.threadId, ids: cancellable, forRunId })
+        : [];
     });
     // A follow-up that had not started when this was called is cancelled synchronously; its row is only deleted here.
     const fresh = deleted.filter(id => id !== draining?.signal.id || draining.handedOff);

@@ -937,6 +937,43 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
         expect(ids(await claim(thread, runId))).toEqual([claimed.id, kept.id]);
         expect(await hasNoRow(thread, first.id)).toBe(true);
       });
+
+      it('deletes nothing for a run that is no longer the signal run, and deletes without a run named', async () => {
+        const thread = await newThread();
+        const earlier = await startRun(thread);
+        await startRun(thread);
+        const pending = await send(thread);
+
+        expect(
+          await memory.cancelPendingSignals({ ...onThread(thread), ids: [pending.id], forRunId: earlier }),
+        ).toEqual([]);
+        expect(await pendingIds(thread)).toEqual([pending.id]);
+
+        expect(await memory.cancelPendingSignals({ ...onThread(thread), ids: [pending.id] })).toEqual([pending.id]);
+        expect(await pendingIds(thread)).toEqual([]);
+      });
+
+      it('deletes for the run named while it is the signal run or the thread has none', async () => {
+        const thread = await newThread();
+        const beforeAnyRun = await send(thread);
+        expect(
+          await memory.cancelPendingSignals({ ...onThread(thread), ids: [beforeAnyRun.id], forRunId: newRun() }),
+        ).toEqual([beforeAnyRun.id]);
+
+        const runId = await startRun(thread);
+        const forTheRun = await send(thread);
+        expect(
+          await memory.cancelPendingSignals({ ...onThread(thread), ids: [forTheRun.id], forRunId: runId }),
+        ).toEqual([forTheRun.id]);
+
+        // A closed run leaves the thread without a signal run, and its pending rows to the thread's next turn.
+        await close(thread, runId);
+        const afterTheClose = await send(thread);
+        expect(
+          await memory.cancelPendingSignals({ ...onThread(thread), ids: [afterTheClose.id], forRunId: runId }),
+        ).toEqual([afterTheClose.id]);
+        expect(await pendingIds(thread)).toEqual([]);
+      });
     });
 
     it('never changes the thread updatedAt', async () => {
@@ -1046,6 +1083,47 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
           expect([[], sorted(sent)]).toContainEqual(sorted(ids(claimed)));
           expect(sorted(await pendingIds(thread))).toEqual(sorted(sent));
           expect(await memory.getSignalRun({ threadId: thread.id })).toBeNull();
+        }
+      });
+
+      it('never deletes a row stored for a successor when a clear for the earlier run races with it', async () => {
+        for (let iteration = 0; iteration < RACE_ITERATIONS; iteration++) {
+          // Several threads at once, and several clears for each, so a clear can wait for a connection between its
+          // check of the signal run and its delete, as one in a busy process does.
+          const threads = await Promise.all(Array.from({ length: RACE_ROWS }, () => newThread()));
+          const outcomes = await Promise.all(
+            threads.map(async thread => {
+              const earlier = await startRun(thread);
+              const successor = newRun();
+              const message = signalFor(thread);
+
+              const succeeding = async () => {
+                await peer.setSignalRun({ threadId: thread.id, runId: successor });
+                return peer.enqueuePendingSignal({ message, toRunId: successor });
+              };
+              const clearing = async () =>
+                (
+                  await Promise.all(
+                    Array.from({ length: 3 }, () =>
+                      memory.cancelPendingSignals({ ...onThread(thread), ids: [message.id], forRunId: earlier }),
+                    ),
+                  )
+                ).flat();
+              const [enqueued, cancelled] =
+                iteration % 2 === 0
+                  ? await Promise.all([succeeding(), clearing()])
+                  : await Promise.all([clearing(), succeeding()]).then(([cleared, sent]) => [sent, cleared] as const);
+              return { enqueued, cancelled, pending: await pendingIds(thread), expected: [message.id] };
+            }),
+          );
+
+          for (const { enqueued, cancelled, pending, expected } of outcomes) {
+            expect({ enqueued, cancelled, pending }).toEqual({
+              enqueued: 'accepted',
+              cancelled: [],
+              pending: expected,
+            });
+          }
         }
       });
 

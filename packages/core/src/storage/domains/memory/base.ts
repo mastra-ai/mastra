@@ -350,9 +350,10 @@ export abstract class MemoryStorage extends StorageDomain {
   // `updatedAt`. Each change to a row is an update of its thread id or its
   // delete, so a store needs no transaction across rows for it.
   //
-  // `enqueuePendingSignal` with `toRunId`, `claimPendingSignals` and
-  // `closeSignalRun` are linearizable with respect to the thread's signal run:
-  // each takes effect at one instant between its call and its return. An
+  // `enqueuePendingSignal` with `toRunId`, `claimPendingSignals`,
+  // `closeSignalRun` and `cancelPendingSignals` with `forRunId` are
+  // linearizable with respect to the thread's signal run: each takes effect at
+  // one instant between its call and its return. An
   // insert accepted for a run is visible to every close or list that starts
   // after the insert or that run's close returned, and a claim never takes
   // rows for a run whose close has completed.
@@ -462,9 +463,14 @@ export abstract class MemoryStorage extends StorageDomain {
   /**
    * Delete the thread's pending rows named in `ids`. Taken rows, messages and
    * unknown ids are skipped. Returns the ids deleted, in the order given.
+   *
+   * With `forRunId`, the caller acts for that run: when the thread's signal
+   * run is another run, nothing is deleted and nothing is returned. When it
+   * is `forRunId`, or the thread has no signal run, the call behaves as
+   * without it.
    * @experimental
    */
-  async cancelPendingSignals(_args: { threadId: string; ids: string[] }): Promise<string[]> {
+  async cancelPendingSignals(_args: { threadId: string; ids: string[]; forRunId?: string }): Promise<string[]> {
     throw pendingSignalsNotSupportedError(this.constructor.name);
   }
 

@@ -64,6 +64,8 @@ class ObservedMemory extends InMemoryMemory {
   failClaimOf?: string;
   /** Runs before each marker write, as preparation makes before the run starts. */
   beforeSetSignalRun?: () => Promise<void>;
+  /** Runs before each list of the thread's pending rows reaches the store. */
+  beforeListPending?: () => Promise<void>;
 
   constructor() {
     super({ db: new InMemoryDB() });
@@ -108,6 +110,11 @@ class ObservedMemory extends InMemoryMemory {
   override async cancelPendingSignals(args: { threadId: string; ids: string[] }) {
     this.calls.push({ op: 'cancel', ids: args.ids });
     return super.cancelPendingSignals(args);
+  }
+
+  override async listPendingSignals(args: { threadId: string }) {
+    await this.beforeListPending?.();
+    return super.listPendingSignals(args);
   }
 
   claimsOf(id: string) {
@@ -264,6 +271,24 @@ class HeldTransferPubSub extends EventEmitterPubSub {
 async function wakeEnded(accepted: { action: string; output?: { getFullOutput: () => Promise<unknown> } }) {
   expect(accepted.action).toBe('wake');
   await accepted.output!.getFullOutput();
+}
+
+/** Stops the thread's run with `clearPendingSignals`, here or as a request from another process reaching this one. */
+async function stopClearing(
+  agent: ReturnType<typeof setup>['agent'],
+  scope: { resourceId: string; threadId: string },
+  runId: string,
+  path: 'stopped here' | 'stopped by a request from another process',
+) {
+  if (path === 'stopped here') {
+    agent.abortThreadStream({ ...scope, clearPendingSignals: true });
+    return;
+  }
+  await agent.getPubSub().publish(agentThreadStreamTopic(scope.resourceId, scope.threadId), {
+    type: 'run-abort-requested',
+    runId,
+    data: { type: 'run-abort-requested', runId, clearPendingSignals: true },
+  });
 }
 
 function textOf(prompt: unknown): string {
@@ -678,6 +703,70 @@ describe('signals of a running evented agent kept in memory storage', () => {
     expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
   });
 
+  it.each(['stopped here', 'stopped by a request from another process'] as const)(
+    'keeps a signal stored for the run that took the thread when the clear of a stop reaches the store after it (%s)',
+    async path => {
+      const memoryStore = new ObservedMemory();
+      const { agent, scope, prompts, toolGate, start, afterFollowUps } = setup({ memoryStore });
+      const { stream, done } = await start();
+      // The stop checked that the run holds the thread. Before its clear reads the thread's pending rows, a run of
+      // another process takes the thread and a sender there stores a signal for it.
+      const successorRunId = `successor-run-${crypto.randomUUID()}`;
+      const forSuccessor = createSignal({ type: 'user', contents: 'SENT_TO_THE_SUCCESSOR' });
+      const successorStored = gate();
+      memoryStore.beforeListPending = async () => {
+        memoryStore.beforeListPending = undefined;
+        await memoryStore.setSignalRun({ threadId: scope.threadId, runId: successorRunId });
+        await expect(
+          memoryStore.enqueuePendingSignal({ message: forSuccessor.toDBMessage(scope), toRunId: successorRunId }),
+        ).resolves.toBe('accepted');
+        successorStored.release();
+      };
+      await stopClearing(agent, scope, stream.runId, path);
+      await successorStored.promise;
+      // Queued behind the clear's write for the thread, so it answers once the clear is done.
+      await agent.cancelQueuedMessages({ ...scope, signalIds: [`unknown-${crypto.randomUUID()}`] });
+      toolGate.release();
+      await done.catch(() => {});
+      await afterFollowUps();
+
+      const delivered = prompts.reduce<number>(
+        (count, prompt) => count + occurrences(prompt, 'SENT_TO_THE_SUCCESSOR'),
+        0,
+      );
+      const pending = (await memoryStore.listPendingSignals({ threadId: scope.threadId })).filter(
+        row => row.id === forSuccessor.id,
+      ).length;
+      // Still pending for the successor, or delivered once by the run that took the thread here afterwards.
+      expect(delivered + pending).toBe(1);
+    },
+  );
+
+  it('clears the signals left for a run stopped by a request from another process', async () => {
+    const memoryStore = new ObservedMemory();
+    const { agent, scope, prompts, toolGate, start, afterFollowUps } = setup({ memoryStore });
+    const { stream, done } = await start();
+    const cleared = agent.sendSignal({ type: 'user', contents: 'CLEARED_BY_THE_REMOTE_STOP' }, scope);
+    await expect(cleared.accepted).resolves.toEqual({ action: 'deliver', runId: stream.runId });
+    const clearing = gate();
+    memoryStore.beforeListPending = async () => {
+      memoryStore.beforeListPending = undefined;
+      clearing.release();
+    };
+    await stopClearing(agent, scope, stream.runId, 'stopped by a request from another process');
+    await clearing.promise;
+    // Queued behind the clear's write for the thread, so it reads what the clear left.
+    await expect(agent.cancelQueuedMessages({ ...scope, signalIds: [cleared.signal.id] })).resolves.toEqual({
+      cancelledSignalIds: [],
+    });
+    expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
+    toolGate.release();
+    await done.catch(() => {});
+    await afterFollowUps();
+
+    expect(prompts.some(prompt => textOf(prompt).includes('CLEARED_BY_THE_REMOTE_STOP'))).toBe(false);
+  });
+
   it('cancels nothing once a run claimed the signal, which reaches its transcript', async () => {
     const { agent, memoryStore, scope, prompts, toolGate, start } = setup();
     const { stream, done } = await start();
@@ -854,6 +943,39 @@ describe('signals of a running evented agent kept in memory storage', () => {
       expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
     },
   );
+
+  it("clears the thread's signals on a stop while the next turn waits for its lease and the ended run is still the signal run", async () => {
+    const memoryStore = new ObservedMemory();
+    const pubsub = new HeldTransferPubSub();
+    const { agent, scope, prompts, toolGate, start, afterFollowUps } = setup({ memoryStore, pubsub });
+    const { stream, done } = await start();
+    // The executing process closed the run before these sends were stored, so they are left for the thread's next
+    // turn: the first is its input, the second waits for its first model request.
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    const input = agent.sendSignal({ type: 'user', contents: 'INPUT_OF_THE_NEXT_TURN' }, scope);
+    await expect(input.accepted).resolves.toEqual({ action: 'deliver', runId: stream.runId });
+    const other = agent.sendSignal({ type: 'user', contents: 'OTHER_LEFT_BY_THE_RUN' }, scope);
+    await expect(other.accepted).resolves.toEqual({ action: 'deliver', runId: stream.runId });
+    // The run's end-of-run check chose the next turn's input and waits for the thread's lease.
+    pubsub.holdTransferOf = scope.threadId;
+    toolGate.release();
+    await done;
+    await pubsub.transferReached.promise;
+    // As a close of the run that never reached the store leaves it, the ended run is still the thread's signal run.
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+
+    agent.abortThreadStream({ ...scope, clearPendingSignals: true });
+    // Queued behind the clear's write for the thread, so it reads what the clear left.
+    await expect(agent.cancelQueuedMessages({ ...scope, signalIds: [other.signal.id] })).resolves.toEqual({
+      cancelledSignalIds: [],
+    });
+    expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
+    pubsub.transferHeld.release();
+    await afterFollowUps();
+
+    expect(prompts.some(prompt => textOf(prompt).includes('INPUT_OF_THE_NEXT_TURN'))).toBe(false);
+    expect(prompts.some(prompt => textOf(prompt).includes('OTHER_LEFT_BY_THE_RUN'))).toBe(false);
+  });
 
   it("reports a forwarded signal it stored for a run to that run's pending-signal listeners once", async () => {
     const memoryStore = new ObservedMemory();

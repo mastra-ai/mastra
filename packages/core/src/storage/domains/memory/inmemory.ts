@@ -933,8 +933,18 @@ export class InMemoryMemory extends MemoryStorage {
     if (current) this.db.signalRunIds.delete(threadId);
   }
 
-  async cancelPendingSignals({ threadId, ids }: { threadId: string; ids: string[] }): Promise<string[]> {
+  async cancelPendingSignals({
+    threadId,
+    ids,
+    forRunId,
+  }: {
+    threadId: string;
+    ids: string[];
+    forRunId?: string;
+  }): Promise<string[]> {
     assertNotQueueThreadId(threadId, 'cancelPendingSignals');
+    const signalRunId = this.db.signalRunIds.get(threadId);
+    if (forRunId !== undefined && signalRunId !== undefined && signalRunId !== forRunId) return [];
     const pendingThreadId = pendingQueueThreadId(threadId);
     const cancelled: string[] = [];
     for (const id of ids) {

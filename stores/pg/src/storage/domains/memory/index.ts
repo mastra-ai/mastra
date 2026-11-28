@@ -2551,7 +2551,15 @@ export class MemoryPG extends MemoryStorage {
     }
   }
 
-  async cancelPendingSignals({ threadId, ids }: { threadId: string; ids: string[] }): Promise<string[]> {
+  async cancelPendingSignals({
+    threadId,
+    ids,
+    forRunId,
+  }: {
+    threadId: string;
+    ids: string[];
+    forRunId?: string;
+  }): Promise<string[]> {
     assertNotQueueThreadId(threadId, 'cancelPendingSignals');
     if (ids.length === 0) return [];
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
@@ -2560,7 +2568,12 @@ export class MemoryPG extends MemoryStorage {
       const deleted = await this.#db.client.tx(async t => {
         // Waits for a close, a transfer or a deletion that holds the thread row, so the delete below
         // reads the rows as that write left them: a row a close put back to pending can be cancelled.
-        await t.none(`SELECT 1 FROM ${threadsTable} WHERE id = $1 FOR SHARE`, [threadId]);
+        // A `setSignalRun` updates the row, so the signal run read here holds until the commit.
+        const thread = await t.oneOrNone<{ signalRunId: string | null }>(
+          `SELECT "signalRunId" FROM ${threadsTable} WHERE id = $1 FOR SHARE`,
+          [threadId],
+        );
+        if (forRunId !== undefined && thread?.signalRunId && thread.signalRunId !== forRunId) return [];
         return t.manyOrNone<{ id: string }>(
           `WITH locked AS (
              SELECT id FROM ${messagesTable}

@@ -2069,11 +2069,28 @@ export class MemoryLibSQL extends MemoryStorage {
     }
   }
 
-  async cancelPendingSignals({ threadId, ids }: { threadId: string; ids: string[] }): Promise<string[]> {
+  async cancelPendingSignals({
+    threadId,
+    ids,
+    forRunId,
+  }: {
+    threadId: string;
+    ids: string[];
+    forRunId?: string;
+  }): Promise<string[]> {
     assertNotQueueThreadId(threadId, 'cancelPendingSignals');
     if (ids.length === 0) return [];
-    const named = `thread_id = ? AND id IN (SELECT value FROM json_each(?))`;
-    const args = [pendingQueueThreadId(threadId), JSON.stringify(ids)];
+    // Both statements test the signal run in the batch's transaction, so a `setSignalRun` lands before or after both.
+    const named =
+      `thread_id = ? AND id IN (SELECT value FROM json_each(?))` +
+      (forRunId === undefined
+        ? ''
+        : ` AND NOT EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT NULL AND "signalRunId" <> ?)`);
+    const args = [
+      pendingQueueThreadId(threadId),
+      JSON.stringify(ids),
+      ...(forRunId === undefined ? [] : [threadId, forRunId]),
+    ];
     try {
       const [found] = await this.#write('cancelPendingSignals', () =>
         this.#client.batch(
