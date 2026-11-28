@@ -5,8 +5,10 @@
  * byte-identical tables once ids and timestamps are mapped to stable labels.
  *
  * By default it replays `fixtures/importer-crawl-docs-5x4.json`: the first four 5-page flushes of a
- * crawl of mastra.ai/docs, and the same 20 pages as one flush. Larger captures and timings are opt-in:
- *   KNOWLEDGE_IMPORTER_CORPUS=a.json,b.json   flush lists ([{ ops, state }]) to replay instead
+ * crawl of mastra.ai/docs, and the same 20 pages joined into one flush. That 20-page shape is a single
+ * flush built from those four, not a 20-page capture. Larger captures and timings are opt-in:
+ *   KNOWLEDGE_IMPORTER_CORPUS=a.json,b.json   flush lists ([{ ops, state }]) to replay instead; unset or
+ *                                             empty means the committed fixture
  *   KNOWLEDGE_REPLAY_PG_URL=postgres://…      e.g. through a latency proxy; also asserts the time budget
  *   KNOWLEDGE_REPLAY_OUT=results.json         per-flush statements and times
  */
@@ -40,7 +42,10 @@ const pool = new Pool({ connectionString });
 const MAX_STATEMENTS = 60;
 const MAX_MS = 3_000;
 
+const schemas = new Set<string>();
+
 afterAll(async () => {
+  for (const schemaName of schemas) await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
   await pool.end();
 });
 
@@ -89,6 +94,7 @@ async function itemByItem<T>(work: () => Promise<T>): Promise<T> {
 async function replay(schemaName: string, flushes: CapturedFlush[]) {
   await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
   await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  schemas.add(schemaName);
   const knowledge = new Knowledge({
     scopes: { 'docs:$orgId': {} },
     // Platform's Knowledge service setting.
