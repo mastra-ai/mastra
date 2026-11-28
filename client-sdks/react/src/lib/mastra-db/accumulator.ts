@@ -762,7 +762,14 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
     case 'start': {
       // Retained stream history may contain `start` chunks emitted without a payload.
       const messageId = typeof chunk.payload?.messageId === 'string' ? chunk.payload.messageId : undefined;
-      if (messageId && result.some(message => message.id === messageId)) return result;
+      // A repeated `start` for a message already on screen means the server is
+      // replaying the run from the beginning (resubscribe mid-run). Clear the
+      // message's parts so the replay rebuilds it once instead of appending.
+      if (messageId && result.some(message => message.id === messageId)) {
+        return result.map(message =>
+          message.id === messageId ? { ...message, content: { ...message.content, parts: [] } } : message,
+        );
+      }
       return [...result, newAssistantMessage(messageId ?? `start-${chunk.runId + Date.now()}`, [], metadata)];
     }
 
