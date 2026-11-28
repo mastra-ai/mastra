@@ -14,6 +14,15 @@
  * sandbox's teardown" from "this call is external". Identity survives arbitrary
  * awaits, so it reaches nested hooks and process-manager wrappers.
  *
+ * Two properties keep that identity honest:
+ *
+ * - A scope expires when the teardown it opened settles. Work that outlives the
+ *   teardown (a timer or an unawaited call scheduled inside a hook) still sees
+ *   the scope as its store, but must not stay authorized to bypass the fence.
+ * - Scopes chain to the teardown that opened them, so one sandbox's hook tearing
+ *   down another (`A.onStop` calling `B._stop()`) can still reach `A` from inside
+ *   `B`'s teardown instead of deadlocking on `A`'s own in-flight stop.
+ *
  * Not exported from `workspace/sandbox/index.ts` or any package export.
  */
 
@@ -23,6 +32,10 @@ type SandboxTeardownPhase = 'stopping' | 'destroying';
 type SandboxTeardownScope = {
   sandbox: unknown;
   phase: SandboxTeardownPhase;
+  /** The teardown that opened this one, if this teardown ran inside another's scope. */
+  parent: SandboxTeardownScope | undefined;
+  /** Cleared once this teardown's work settles; never read as `true` after that. */
+  active: boolean;
 };
 
 /** The slice of `AsyncLocalStorage` this module uses. */
@@ -87,18 +100,43 @@ export function isSandboxTeardownScopeSupported(): boolean {
  * into the sandbox are recognized as part of this teardown.
  *
  * The scope deliberately covers only the teardown work itself — hook execution
- * and the provider's `stop()`/`destroy()` — never unrelated external work.
+ * and the provider's `stop()`/`destroy()` — never unrelated external work, and
+ * it closes as soon as `work` settles: a callback the hook left behind (a timer,
+ * an unawaited command) sees the scope as its store once inherited, but is no
+ * longer authorized once the teardown it belongs to is over.
  */
-export function runInSandboxTeardown<T>(sandbox: unknown, phase: SandboxTeardownPhase, work: () => T): T {
+export async function runInSandboxTeardown<T>(
+  sandbox: unknown,
+  phase: SandboxTeardownPhase,
+  work: () => T | Promise<T>,
+): Promise<T> {
   const activeStorage = getStorage();
   if (!activeStorage) return work();
-  return activeStorage.run({ sandbox, phase }, work);
+
+  const scope: SandboxTeardownScope = { sandbox, phase, parent: activeStorage.getStore(), active: true };
+  try {
+    return await activeStorage.run(scope, work);
+  } finally {
+    scope.active = false;
+  }
 }
 
 /**
- * Whether the current async scope is `sandbox`'s own active teardown. Compared
+ * Whether the current async scope is `sandbox`'s own in-flight teardown. Matched
  * by instance identity, so one sandbox's teardown never authorizes another's.
+ *
+ * Walks the scope chain: a sandbox torn down from inside another sandbox's
+ * teardown is still that outer teardown's work, and attributing it elsewhere
+ * would make it wait on the very stop it is part of. Expired scopes are skipped,
+ * so work that outlived its teardown only stays authorized while an enclosing
+ * teardown of the same sandbox is genuinely still running.
  */
 export function isInSandboxTeardown(sandbox: unknown): boolean {
-  return getStorage()?.getStore()?.sandbox === sandbox;
+  const activeStorage = getStorage();
+  if (!activeStorage) return false;
+
+  for (let scope = activeStorage.getStore(); scope; scope = scope.parent) {
+    if (scope.active && scope.sandbox === sandbox) return true;
+  }
+  return false;
 }

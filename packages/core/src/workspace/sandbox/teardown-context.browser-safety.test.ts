@@ -102,11 +102,11 @@ class FallbackProbeSandbox extends MastraSandbox {
 }
 
 describe('teardown-context without async context (issue #30683)', () => {
-  it('reports no scope support and still runs teardown work', () => {
+  it('reports no scope support and still runs teardown work', async () => {
     // The first call resolves the cached storage lookup while
     // `getBuiltinModule` is absent — the state the sandbox tests below use.
     expect(isSandboxTeardownScopeSupported()).toBe(false);
-    expect(runInSandboxTeardown({}, 'stopping', () => 'ran')).toBe('ran');
+    expect(await runInSandboxTeardown({}, 'stopping', () => 'ran')).toBe('ran');
     expect(isInSandboxTeardown({})).toBe(false);
   });
 
@@ -119,7 +119,7 @@ describe('teardown-context without async context (issue #30683)', () => {
     const fresh = await import('./teardown-context');
 
     expect(fresh.isSandboxTeardownScopeSupported()).toBe(false);
-    expect(fresh.runInSandboxTeardown({}, 'destroying', () => 'ran')).toBe('ran');
+    expect(await fresh.runInSandboxTeardown({}, 'destroying', () => 'ran')).toBe('ran');
   });
 
   it('reports no scope support when the builtin has no AsyncLocalStorage', async () => {
