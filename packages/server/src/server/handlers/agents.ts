@@ -26,6 +26,7 @@ import type {
 } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { StorageCreateAgentInput, StorageModelListEntry } from '@mastra/core/storage';
+import { resolveEffectiveGoalSettings } from '@mastra/core/tools';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
 import { toStandardSchema, standardSchemaToJSONSchema } from '@mastra/schema-compat/schema';
 import type { PublicSchema } from '@mastra/schema-compat/schema';
@@ -3043,7 +3044,12 @@ export const GET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
         requestContext,
         permission: MastraFGAPermissions.MEMORY_READ,
       });
-      return { goal: (await target.agent.getObjective({ threadId: target.threadId })) ?? undefined };
+      const goal = await target.agent.getObjective({ threadId: target.threadId });
+      if (!goal) return { goal: undefined };
+      // A record only stores fields the caller set; report the run budget the judge will enforce.
+      const config = target.agent.__getGoalConfig();
+      const { maxRuns } = resolveEffectiveGoalSettings(goal, { maxRuns: config?.maxRuns });
+      return { goal: { ...goal, maxRuns } };
     } catch (error) {
       return handleError(error, 'error reading thread goal');
     }

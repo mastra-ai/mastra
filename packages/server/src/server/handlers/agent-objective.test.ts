@@ -65,6 +65,14 @@ describe('agent thread objective routes', () => {
     expect((await GET_AGENT_THREAD_OBJECTIVE_ROUTE.handler(base(requestContext))).goal).toBeUndefined();
   });
 
+  it('reports the default run budget when the goal was set without one', async () => {
+    const requestContext = context('user-a');
+    await SET_AGENT_THREAD_OBJECTIVE_ROUTE.handler({ ...base(requestContext), objective: 'Reply done' });
+
+    const read = await GET_AGENT_THREAD_OBJECTIVE_ROUTE.handler(base(requestContext));
+    expect(read.goal?.maxRuns).toBe(50);
+  });
+
   it('refuses a thread that belongs to another resource', async () => {
     await expect(
       SET_AGENT_THREAD_OBJECTIVE_ROUTE.handler({ ...base(context('user-b')), objective: 'Take over' }),
