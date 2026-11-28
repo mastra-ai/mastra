@@ -475,7 +475,15 @@ function createWorkflow(workflowId, options) {
       return workflow;
     },
     sleepUntil(dateOrFnId) {
-      if (dateOrFnId instanceof Date) {
+      if (dateOrFnId && typeof dateOrFnId === 'object' && typeof dateOrFnId.fn === 'string') {
+        // Transform-emitted `{ fn }` wrapper: the identifier is always a deadline activity, even when
+        // its name parses as a date (e.g. "jan1"), which the string branch below would misread.
+        stepFlow.push({
+          type: 'sleepUntil',
+          id: nextId('sleepUntil'),
+          fn: dateOrFnId.fn
+        });
+      } else if (dateOrFnId instanceof Date) {
         stepFlow.push({
           type: 'sleepUntil',
           id: nextId('sleepUntil'),

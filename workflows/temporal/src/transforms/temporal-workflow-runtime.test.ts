@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const executeChild = vi.fn();
 const proxyActivities = vi.fn();
-const sleep = vi.fn(async () => {});
+const sleep = vi.fn(async (_duration: number) => {});
 const logInfo = vi.fn();
 const defineQuery = vi.fn((name: string) => name);
 const defineSignal = vi.fn((name: string) => name);
@@ -692,5 +692,79 @@ describe('temporal workflow runtime helper module', () => {
     expect(continueWhile).toHaveBeenCalledTimes(2);
     expect(incrementUntil).toHaveBeenCalledTimes(2);
     expect(stopUntil).toHaveBeenCalledTimes(2);
+  });
+
+  // Regression for #31830: "jan1" parses as a date, so a deadline activity with that name was
+  // never invoked. The transform now marks the identifier as an activity, and the runtime must
+  // invoke it and sleep until the deadline it returns.
+  it('invokes a date-like activity id and sleeps until its returned deadline', async () => {
+    const deadline = Date.now() + 5_000;
+    const jan1 = vi.fn(async () => new Date(deadline).toISOString());
+    proxyActivities.mockReturnValue({ jan1 });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleepUntil({ fn: 'jan1' }).commit();
+    const startedAt = Date.now();
+    const result = await workflow({ inputData: { orderId: 'order-1' }, runId: 'run-1' });
+    const finishedAt = Date.now();
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(jan1).toHaveBeenCalledOnce();
+    expect(jan1).toHaveBeenCalledWith({
+      inputData: { orderId: 'order-1' },
+      runId: 'run-1',
+      validateInputs: true,
+      workflowId: 'parent',
+    });
+    const slept = sleep.mock.calls.map(([duration]) => duration);
+    expect(slept).toHaveLength(1);
+    // The activity ran between `startedAt` and `finishedAt`, so the slept duration is the returned
+    // deadline minus a now inside that window.
+    expect(slept[0]).toBeGreaterThanOrEqual(deadline - finishedAt);
+    expect(slept[0]).toBeLessThanOrEqual(deadline - startedAt);
+  });
+
+  it('still invokes a legacy bare non-date activity id', async () => {
+    const lookupDeadline = vi.fn(async () => new Date(Date.now() + 5_000).toISOString());
+    proxyActivities.mockReturnValue({ lookupDeadline });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleepUntil('lookupDeadline').commit();
+    const result = await workflow({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(lookupDeadline).toHaveBeenCalledOnce();
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  // The neighboring `.sleep(identifier)` path must stay on its activity branch for a date-like id.
+  it('still invokes a sleep activity whose id parses as a date', async () => {
+    const jan1 = vi.fn(async () => 5);
+    proxyActivities.mockReturnValue({ jan1 });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleep('jan1').commit();
+    const result = await workflow({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(jan1).toHaveBeenCalledOnce();
+    expect(sleep).toHaveBeenCalledWith(5);
+  });
+
+  it.each([
+    ['an ISO date string', '2099-01-01T00:00:00.000Z'],
+    ['a Date instance', new Date('2099-01-01T00:00:00.000Z')],
+    ['a numeric timestamp', 4070908800000],
+  ])('keeps %s on the direct timer path without invoking a deadline activity', async (_label, deadline) => {
+    const deadlineActivity = vi.fn(async () => new Date(Date.now() + 5_000).toISOString());
+    proxyActivities.mockReturnValue({ deadlineActivity });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleepUntil(deadline).commit();
+    const result = await workflow({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(deadlineActivity).not.toHaveBeenCalled();
+    expect(sleep).toHaveBeenCalledTimes(1);
   });
 });
