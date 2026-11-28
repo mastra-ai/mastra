@@ -526,6 +526,74 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       throw error;
     }
   }
+  async writeNodes(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }) {
+    // A key saved twice keeps its last record, as saving one by one would.
+    const saves = [...new Map(input.saves.map(node => [`${node.bindingId}\u0000${node.sourceId}`, node])).values()];
+    if (!input.deletes.length && !saves.length) return;
+    const keys = (list: { bindingId: string; sourceId: string }[]) =>
+      JSON.stringify(list.map(k => [k.bindingId, k.sourceId]));
+    const inKeys = `(bindingId, sourceId) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`;
+    try {
+      await this.#transaction(async tx => {
+        await tx.execute({
+          sql: `DELETE FROM "${T.nodeLinks}" WHERE ${inKeys}`,
+          args: [keys([...input.deletes, ...saves])],
+        });
+        if (input.deletes.length) {
+          await tx.execute({ sql: `DELETE FROM "${T.nodes}" WHERE ${inKeys}`, args: [keys(input.deletes)] });
+        }
+        if (!saves.length) return;
+        await tx.execute({
+          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, updatedAt)
+                SELECT json_extract(value, '$.b'), json_extract(value, '$.s'), json_extract(value, '$.page'), json_extract(value, '$.kind'),
+                  json_extract(value, '$.parent'), json_extract(value, '$.aliases'), json_extract(value, '$.unresolved'), json_extract(value, '$.links'),
+                  json_extract(value, '$.section'), json_extract(value, '$.stub'), json_extract(value, '$.adopted'), json_extract(value, '$.unsettled'), ?
+                FROM json_each(?) WHERE true
+                ON CONFLICT (bindingId, sourceId) DO UPDATE SET
+                  pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
+                  aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
+                  linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
+                  unsettled = excluded.unsettled, updatedAt = excluded.updatedAt`,
+          args: [
+            Date.now(),
+            JSON.stringify(
+              saves.map(node => ({
+                b: node.bindingId,
+                s: node.sourceId,
+                page: node.pageId,
+                kind: node.kind,
+                parent: node.parentSourceId,
+                aliases: JSON.stringify(node.aliases),
+                unresolved: JSON.stringify(node.unresolvedLinks),
+                links: JSON.stringify(node.links),
+                section: node.linkSection,
+                stub: node.stub ? 1 : 0,
+                adopted: node.adopted ? 1 : 0,
+                unsettled: node.unsettled ? 1 : 0,
+              })),
+            ),
+          ],
+        });
+        const targets = saves.flatMap(n =>
+          [...new Set(n.links.map(link => link.sourceId))].map(t => [n.bindingId, n.sourceId, t]),
+        );
+        if (targets.length) {
+          await tx.execute({
+            sql: `INSERT INTO "${T.nodeLinks}" (bindingId, sourceId, targetSourceId) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?)`,
+            args: [JSON.stringify(targets)],
+          });
+        }
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new Error('Knowledge page writes map a page to two imported nodes', { cause: error });
+      }
+      throw error;
+    }
+  }
   async deleteNode(bindingId: string, sourceId: string) {
     await this.#transaction(async tx => {
       await tx.execute({

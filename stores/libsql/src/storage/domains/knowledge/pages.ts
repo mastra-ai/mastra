@@ -1,6 +1,9 @@
 import {
+  assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
+  knowledgePageWriteActivity,
+  knowledgePageWriteVersions,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
@@ -20,6 +23,7 @@ import type {
   KnowledgePageListOutput,
   KnowledgePageSearchHit,
   KnowledgePageStore,
+  KnowledgePageWrite,
   KnowledgeListedPin,
   KnowledgeScopeDeclarationCount,
   KnowledgeScopeDeclarationRename,
@@ -1323,6 +1327,299 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     );
     for (const row of rows) counts[String(row.parentId)] = Number(row.total);
     return counts;
+  }
+
+  /**
+   * {@link KnowledgeStorage.applyPageWrites}: deletes and note removals; then creates and moves in
+   * input order (a run of creates in one insert, each move in three statements), since a created
+   * page's path comes from its parent's path as it stands then; then updates (one statement per
+   * round of repeat updates), note adds, link replaces, and every activity row in one insert.
+   */
+  async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+    const writes = input.writes;
+    assertKnowledgePageWritesBatchable(writes);
+    if (!writes.length) return;
+    const core = await loadPagesCore();
+    for (const write of writes) {
+      if (write.op === 'create' || write.op === 'update')
+        await assertKnowledgePageDescriptionWithinBound(write.description || undefined);
+      if (write.op === 'add-note') await assertKnowledgeNoteTextWithinBound(write.text);
+      if (write.op === 'create' && write.key !== undefined) {
+        const problem = knowledgePageKeyProblem(write.key);
+        if (problem) throw new Error(problem);
+      }
+    }
+    const runOrder = [
+      ...writes.filter(w => w.op === 'delete'),
+      ...writes.filter(w => w.op === 'create' || w.op === 'move'),
+      ...writes.filter(w => w.op === 'update'),
+    ];
+    const required = knowledgePageWriteVersions(writes, runOrder);
+    if (!required) throw new KnowledgeConflictError(writes.find(w => w.op === 'update' || w.op === 'move')!.id);
+    const now = new Date().toISOString();
+    const json = (value: unknown) => JSON.stringify(value);
+    const expectIds = (rows: Row[], ids: string[]) => {
+      const done = new Set(rows.map(row => String(row.id)));
+      const missing = ids.find(id => !done.has(id));
+      if (missing !== undefined) throw new KnowledgeConflictError(missing);
+    };
+    const conflictOnKey = async <T>(id: string, run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run();
+      } catch (error) {
+        if (String((error as Error)?.message).includes('UNIQUE constraint failed'))
+          throw new KnowledgeConflictError(id);
+        throw error;
+      }
+    };
+    const of = <K extends KnowledgePageWrite['op']>(op: K) =>
+      writes.filter((write): write is Extract<KnowledgePageWrite, { op: K }> => write.op === op);
+
+    await this.#transaction(async tx => {
+      const deletes = of('delete');
+      if (deletes.length) {
+        const rows = await this.#query(
+          tx,
+          `UPDATE "${T.pages}" AS p SET deletedAt = ?1, deletedBy = json_extract(v.value, '$.by'), version = p.version + 1,
+             updatedBy = json_object('author', json_extract(v.value, '$.by')), updatedAt = ?1
+           FROM json_each(?2) AS v
+           WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL AND p.isScope = 0
+           RETURNING id`,
+          [now, json(deletes.map(w => ({ id: w.id, ver: required.get(w), by: w.deletedBy })))],
+        );
+        expectIds(
+          rows,
+          deletes.map(w => w.id),
+        );
+        const ids = json(deletes.map(w => w.id));
+        await tx.execute({
+          sql: `DELETE FROM "${T.pinAudiences}" WHERE pinId IN (SELECT id FROM "${T.pins}" WHERE pageId IN (SELECT value FROM json_each(?)))`,
+          args: [ids],
+        });
+        await tx.execute({
+          sql: `DELETE FROM "${T.pins}" WHERE pageId IN (SELECT value FROM json_each(?))`,
+          args: [ids],
+        });
+      }
+      const removes = of('remove-note');
+      if (removes.length) {
+        const rows = await this.#query(
+          tx,
+          `UPDATE "${T.notes}" AS n SET deletedAt = ?1, deletedBy = json_extract(v.value, '$.by'), version = n.version + 1, updatedAt = ?1
+           FROM json_each(?2) AS v WHERE n.id = json_extract(v.value, '$.id') AND n.deletedAt IS NULL RETURNING id`,
+          [now, json(removes.map(w => ({ id: w.id, by: w.deletedBy })))],
+        );
+        expectIds(
+          rows,
+          removes.map(w => w.id),
+        );
+      }
+
+      // Creates and moves, in input order: a run of creates is one insert.
+      const created = new Map<string, string>();
+      const pending: Extract<KnowledgePageWrite, { op: 'create' }>[] = [];
+      const flushCreates = async () => {
+        if (!pending.length) return;
+        const outside = [...new Set(pending.map(w => w.parentId).filter(id => !created.has(id)))];
+        const paths = new Map(
+          (
+            await this.#query(tx, `SELECT id, path FROM "${T.pages}" WHERE id IN (SELECT value FROM json_each(?))`, [
+              json(outside),
+            ])
+          ).map(row => [String(row.id), String(row.path)]),
+        );
+        const rows = pending.map(w => {
+          const parentPath = created.get(w.parentId) ?? paths.get(w.parentId);
+          if (parentPath === undefined) throw new KnowledgeConflictError(w.parentId);
+          const path = `${parentPath}${w.id}/`;
+          created.set(w.id, path);
+          return {
+            id: w.id,
+            scope: w.scopeId,
+            key: w.key ?? null,
+            parent: w.parentId,
+            position: w.position,
+            path,
+            depth: w.depth,
+            name: w.name,
+            canonical: core.canonicalKnowledgeName(w.name),
+            description: w.description || null,
+            body: w.body ?? null,
+            by: json(w.provenance),
+          };
+        });
+        pending.length = 0;
+        await conflictOnKey(rows[0]!.id, () =>
+          tx.execute({
+            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt)
+                  SELECT json_extract(value, '$.id'), json_extract(value, '$.scope'), 0, json_extract(value, '$.key'), json_extract(value, '$.parent'),
+                    json_extract(value, '$.position'), json_extract(value, '$.path'), json_extract(value, '$.depth'), json_extract(value, '$.name'),
+                    json_extract(value, '$.canonical'), json_extract(value, '$.description'), json_extract(value, '$.body'), 1,
+                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ? FROM json_each(?) ORDER BY key`,
+            args: [now, now, json(rows)],
+          }),
+        );
+      };
+      for (const write of writes) {
+        if (write.op === 'create') {
+          pending.push(write);
+          continue;
+        }
+        if (write.op !== 'move') continue;
+        await flushCreates();
+        // A move rewrites paths, so paths of pages created so far are read again when needed.
+        created.clear();
+        const rows = await this.#query(tx, `SELECT id, path, depth FROM "${T.pages}" WHERE id IN (?, ?)`, [
+          write.id,
+          write.parentId,
+        ]);
+        const root = rows.find(row => String(row.id) === write.id);
+        const parent = rows.find(row => String(row.id) === write.parentId);
+        if (!root || !parent) throw new KnowledgeConflictError(write.id);
+        const moved = await conflictOnKey(write.id, () =>
+          this.#query(
+            tx,
+            `UPDATE "${T.pages}" SET parentId = ?, position = ?, version = version + 1, updatedBy = ?, updatedAt = ?
+             WHERE id = ? AND version = ? AND deletedAt IS NULL AND isScope = 0 RETURNING id`,
+            [write.parentId, write.position, json(write.provenance), now, write.id, required.get(write)!],
+          ),
+        );
+        expectIds(moved, [write.id]);
+        const oldPath = String(root.path);
+        const within = prefixRange('path', oldPath);
+        await tx.execute({
+          sql: `UPDATE "${T.pages}" SET path = ? || substr(path, length(?) + 1), depth = depth + ?, scopeId = ? WHERE ${within.sql}`,
+          args: [
+            `${String(parent.path)}${write.id}/`,
+            oldPath,
+            write.depth - Number(root.depth),
+            write.scopeId,
+            ...within.args,
+          ],
+        });
+      }
+      await flushCreates();
+
+      // A page updated twice is updated in two statements: an UPDATE changes a row once.
+      const rounds: Extract<KnowledgePageWrite, { op: 'update' }>[][] = [];
+      const seen = new Map<string, number>();
+      for (const write of of('update')) {
+        const round = seen.get(write.id) ?? 0;
+        seen.set(write.id, round + 1);
+        (rounds[round] ??= []).push(write);
+      }
+      for (const round of rounds) {
+        const rows = await this.#query(
+          tx,
+          `UPDATE "${T.pages}" AS p SET
+             name = CASE WHEN json_type(v.value, '$.name') IS NULL THEN p.name ELSE json_extract(v.value, '$.name') END,
+             canonicalName = CASE WHEN json_type(v.value, '$.name') IS NULL THEN p.canonicalName ELSE json_extract(v.value, '$.canonical') END,
+             description = CASE WHEN json_type(v.value, '$.description') IS NULL THEN p.description ELSE NULLIF(json_extract(v.value, '$.description'), '') END,
+             body = CASE WHEN json_type(v.value, '$.body') IS NULL THEN p.body ELSE json_extract(v.value, '$.body') END,
+             version = p.version + 1, updatedBy = json_extract(v.value, '$.by'), updatedAt = ?1
+           FROM json_each(?2) AS v
+           WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL
+           RETURNING id`,
+          [
+            now,
+            json(
+              round.map(w => ({
+                id: w.id,
+                ver: required.get(w),
+                name: w.name,
+                canonical: w.name === undefined ? undefined : core.canonicalKnowledgeName(w.name),
+                description: w.description,
+                body: w.body,
+                by: json(w.provenance),
+              })),
+            ),
+          ],
+        );
+        expectIds(
+          rows,
+          round.map(w => w.id),
+        );
+      }
+
+      const adds = of('add-note');
+      if (adds.length) {
+        await tx.execute({
+          sql: `INSERT INTO "${T.notes}" (id, pageId, text, "when", provenance, version, createdAt, updatedAt)
+                SELECT json_extract(value, '$.id'), json_extract(value, '$.page'), json_extract(value, '$.text'), json_extract(value, '$.when'),
+                  json_extract(value, '$.by'), 1, ?, ? FROM json_each(?)`,
+          args: [
+            now,
+            now,
+            json(
+              adds.map(w => ({
+                id: w.id,
+                page: w.pageId,
+                text: w.text,
+                when: w.when ? w.when.toISOString() : null,
+                by: json(w.provenance),
+              })),
+            ),
+          ],
+        });
+        const pairs = (pick: (write: (typeof adds)[number]) => string[]) =>
+          json(adds.flatMap(w => [...new Set(pick(w))].map(target => [w.id, target])));
+        await tx.execute({
+          sql: `INSERT INTO "${T.stamps}" (noteId, scopeId) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,
+          args: [pairs(w => w.stampScopeIds)],
+        });
+        if (adds.some(w => w.mentions.length)) {
+          await tx.execute({
+            sql: `INSERT INTO "${T.mentions}" (noteId, pageId) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,
+            args: [pairs(w => w.mentions)],
+          });
+        }
+      }
+
+      // The last replace of a page wins, as it would one by one.
+      const links = new Map(of('replace-links').map(w => [w.pageId, w.links]));
+      if (links.size) {
+        await tx.execute({
+          sql: `DELETE FROM "${T.links}" WHERE fromPageId IN (SELECT value FROM json_each(?))`,
+          args: [json([...links.keys()])],
+        });
+        const rows = [...links].flatMap(([from, list]) =>
+          list.map(({ ref, toPageId, count }) => ({ from, ref, toPageId, count })),
+        );
+        if (rows.length) {
+          await tx.execute({
+            sql: `INSERT INTO "${T.links}" (fromPageId, ref, toPageId, count) SELECT json_extract(value, '$.from'), json_extract(value, '$.ref'), json_extract(value, '$.toPageId'), json_extract(value, '$.count') FROM json_each(?)`,
+            args: [json(rows)],
+          });
+        }
+      }
+
+      const events = writes.flatMap(write => {
+        const event = knowledgePageWriteActivity(write);
+        return event ? [event] : [];
+      });
+      if (events.length) {
+        // Numbered from one MAX(seq) read, inside the write transaction (see #logActivity), in input order.
+        await tx.execute({
+          sql: `INSERT INTO "${T.activity}" (id, action, scopeId, pageId, noteId, provenance, createdAt, seq)
+                SELECT json_extract(value, '$.id'), json_extract(value, '$.action'), json_extract(value, '$.scope'), json_extract(value, '$.page'),
+                  json_extract(value, '$.note'), json_extract(value, '$.by'), ?, (SELECT COALESCE(MAX(seq), 0) FROM "${T.activity}") + key + 1
+                FROM json_each(?) ORDER BY key`,
+          args: [
+            now,
+            json(
+              events.map(e => ({
+                id: createKnowledgeUlid(),
+                action: e.action,
+                scope: e.scopeId,
+                page: e.pageId,
+                note: e.noteId ?? null,
+                by: json(e.provenance),
+              })),
+            ),
+          ],
+        });
+      }
+    });
   }
 
   async replacePageBodyLinks(input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0]): Promise<void> {

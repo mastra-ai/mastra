@@ -1,4 +1,5 @@
 import {
+  assertKnowledgePageWritesBatchable,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgePageKeyProblem,
   knowledgeSearchWords,
@@ -32,6 +33,7 @@ import type {
   KnowledgePageLinkKind,
   KnowledgePageSearchHit,
   KnowledgePageStore,
+  KnowledgePageWrite,
   KnowledgePin,
   KnowledgePinKind,
   KnowledgeProvenance,
@@ -635,6 +637,50 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .sort(byName);
     const { items, nextCursor } = paginate(pages, input.cursor, input.limit);
     return { pages: items.map(clone), ...(nextCursor ? { nextCursor } : {}) };
+  }
+
+  /** The single writes, one by one in input order; all undone if one fails. */
+  async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+    assertKnowledgePageWritesBatchable(input.writes);
+    const before = this.snapshot();
+    try {
+      for (const write of input.writes) {
+        switch (write.op) {
+          case 'create': {
+            const { op: _op, scopeId: _scope, depth: _depth, ...create } = write;
+            await this.createPage(create);
+            break;
+          }
+          case 'update': {
+            const { op: _op, scopeId: _scope, ...update } = write;
+            await this.updatePage(update);
+            break;
+          }
+          case 'move': {
+            const { op: _op, scopeId: _scope, fromScopeId: _from, depth: _depth, ...move } = write;
+            await this.movePage(move);
+            break;
+          }
+          case 'delete':
+            await this.deletePage({ id: write.id, expectedVersion: write.expectedVersion, deletedBy: write.deletedBy });
+            break;
+          case 'add-note': {
+            const { op: _op, scopeId: _scope, ...note } = write;
+            await this.addNote(note);
+            break;
+          }
+          case 'remove-note':
+            await this.removeNote({ id: write.id, deletedBy: write.deletedBy, provenance: write.provenance });
+            break;
+          case 'replace-links':
+            await this.replacePageBodyLinks({ pageId: write.pageId, links: write.links });
+            break;
+        }
+      }
+    } catch (error) {
+      this.restore(before);
+      throw error;
+    }
   }
 
   async createPage(input: Parameters<Store['createPage']>[0]) {

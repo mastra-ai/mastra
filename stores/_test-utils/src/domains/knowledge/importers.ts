@@ -45,6 +45,9 @@ const node = (
     links: { sourceId: string; rel: string | null }[];
     linkSection: string;
     bindingId: string;
+    unresolvedLinks: string[];
+    stub: boolean;
+    adopted: boolean;
   }> = {},
 ) => ({
   bindingId: extra.bindingId ?? 'b1',
@@ -53,11 +56,11 @@ const node = (
   kind: 'page',
   parentSourceId: extra.parentSourceId ?? null,
   aliases: extra.aliases ?? [],
-  unresolvedLinks: [],
+  unresolvedLinks: extra.unresolvedLinks ?? [],
   links: extra.links ?? [],
   linkSection: extra.linkSection ?? null,
-  stub: false,
-  adopted: false,
+  stub: extra.stub ?? false,
+  adopted: extra.adopted ?? false,
   unsettled: extra.unsettled ?? false,
 });
 
@@ -461,6 +464,61 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         expect(await getNodesByPages([])).toEqual([]);
         await importers.deleteNode('b1', 'b');
         expect((await getNodesByPages(['page-b', 'page-a'])).map(n => n.sourceId)).toEqual(['a']);
+      });
+
+      it('writeNodes deletes, then saves as saveNode would one by one', async ctx => {
+        if (!importers.writeNodes) ctx.skip();
+        const writeNodes = importers.writeNodes!.bind(importers);
+        await importers.registerBinding({ id: 'b2', importer: 'notion', target: 'org:acme#other' });
+        await importers.saveNode(node('a', 'page-a', { links: [{ sourceId: 'b', rel: 'see' }] }));
+        await importers.saveNode(node('b', 'page-b'));
+        await importers.saveNode(node('c', 'page-c', { bindingId: 'b2' }));
+        await writeNodes({
+          deletes: [
+            { bindingId: 'b1', sourceId: 'b' },
+            { bindingId: 'b1', sourceId: 'missing' },
+          ],
+          saves: [
+            node('a', 'page-a', { links: [{ sourceId: 'c', rel: null }], aliases: ['z', 'y'], unsettled: true }),
+            // page-b is free once b is deleted, in the same call.
+            node('d', 'page-b', { parentSourceId: 'a', unresolvedLinks: ['q', 'p'] }),
+            node('e', 'page-e', { stub: true }),
+            node('e', 'page-e2', { adopted: true, linkSection: 'See also' }),
+          ],
+        });
+        expect(await importers.getNode('b1', 'b')).toBeNull();
+        expect(await importers.getNode('b1', 'a')).toMatchObject({
+          pageId: 'page-a',
+          links: [{ sourceId: 'c', rel: null }],
+          aliases: ['z', 'y'],
+          unsettled: true,
+        });
+        expect(await importers.getNodeByPage('page-b')).toMatchObject({
+          sourceId: 'd',
+          parentSourceId: 'a',
+          unresolvedLinks: ['q', 'p'],
+        });
+        expect(await importers.getNode('b1', 'e')).toMatchObject({ pageId: 'page-e2', adopted: true, stub: false });
+        expect(await importers.getNodeByPage('page-e')).toBeNull();
+        expect(await importers.getNode('b2', 'c')).toMatchObject({ pageId: 'page-c' });
+        expect((await importers.listLinkingNodes('b1', ['b'])).items).toEqual([]);
+        expect((await importers.listLinkingNodes('b1', ['c'])).items).toEqual(['a']);
+        await writeNodes({ deletes: [], saves: [] });
+      });
+
+      it('writeNodes applies nothing when a page would map to two nodes', async ctx => {
+        if (!importers.writeNodes) ctx.skip();
+        const writeNodes = importers.writeNodes!.bind(importers);
+        await importers.saveNode(node('a', 'page-a'));
+        await importers.saveNode(node('b', 'page-b'));
+        for (const saves of [
+          [node('x', 'page-x'), node('y', 'page-x')],
+          [node('x', 'page-x'), node('y', 'page-a')],
+        ]) {
+          await expect(writeNodes({ deletes: [{ bindingId: 'b1', sourceId: 'b' }], saves })).rejects.toThrow();
+          expect(await importers.getNode('b1', 'x')).toBeNull();
+          expect(await importers.getNode('b1', 'b')).toMatchObject({ pageId: 'page-b' });
+        }
       });
 
       it('maps source IDs to pages, by page and by alias, and pages through them in byte order', async () => {

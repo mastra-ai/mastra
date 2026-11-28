@@ -488,6 +488,70 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       throw error;
     }
   }
+  async writeNodes(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }) {
+    // A key saved twice keeps its last record, as saving one by one would.
+    const saves = [...new Map(input.saves.map(node => [`${node.bindingId}\u0000${node.sourceId}`, node])).values()];
+    if (!input.deletes.length && !saves.length) return;
+    try {
+      await this.#client.tx(async tx => {
+        const keys = [...input.deletes, ...saves];
+        if (keys.length) {
+          await tx.none(
+            `WITH k AS (SELECT * FROM unnest($1::text[], $2::text[]) AS k(b, s)),
+             links AS (DELETE FROM ${this.#t.nodeLinks} l USING k WHERE l.binding_id = k.b AND l.source_id = k.s)
+             DELETE FROM ${this.#t.nodes} n USING unnest($3::text[], $4::text[]) AS d(b, s) WHERE n.binding_id = d.b AND n.source_id = d.s`,
+            [
+              keys.map(k => k.bindingId),
+              keys.map(k => k.sourceId),
+              input.deletes.map(d => d.bindingId),
+              input.deletes.map(d => d.sourceId),
+            ],
+          );
+        }
+        if (!saves.length) return;
+        await tx.none(
+          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled)
+           SELECT v.b, v.s, v.page, v.kind, v.parent, ARRAY(SELECT e FROM jsonb_array_elements_text(v.aliases) WITH ORDINALITY AS a(e, i) ORDER BY i), ARRAY(SELECT e FROM jsonb_array_elements_text(v.unresolved) WITH ORDINALITY AS u(e, i) ORDER BY i), v.links, v.section, v.stub, v.adopted, v.unsettled
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::jsonb[], $9::text[], $10::boolean[], $11::boolean[], $12::boolean[])
+             AS v(b, s, page, kind, parent, aliases, unresolved, links, section, stub, adopted, unsettled)
+           ON CONFLICT (binding_id, source_id) DO UPDATE SET
+             page_id = EXCLUDED.page_id, kind = EXCLUDED.kind, parent_source_id = EXCLUDED.parent_source_id,
+             aliases = EXCLUDED.aliases, unresolved_links = EXCLUDED.unresolved_links, links = EXCLUDED.links,
+             link_section = EXCLUDED.link_section, stub = EXCLUDED.stub, adopted = EXCLUDED.adopted,
+             unsettled = EXCLUDED.unsettled, updated_at = clock_timestamp()`,
+          [
+            saves.map(n => n.bindingId),
+            saves.map(n => n.sourceId),
+            saves.map(n => n.pageId),
+            saves.map(n => n.kind),
+            saves.map(n => n.parentSourceId),
+            saves.map(n => JSON.stringify(n.aliases)),
+            saves.map(n => JSON.stringify(n.unresolvedLinks)),
+            saves.map(n => JSON.stringify(n.links)),
+            saves.map(n => n.linkSection),
+            saves.map(n => n.stub),
+            saves.map(n => n.adopted),
+            saves.map(n => n.unsettled),
+          ],
+        );
+        const targets = saves.flatMap(n => [...new Set(n.links.map(link => link.sourceId))].map(t => [n, t] as const));
+        if (targets.length) {
+          await tx.none(
+            `INSERT INTO ${this.#t.nodeLinks} (binding_id, source_id, target_source_id) SELECT * FROM unnest($1::text[], $2::text[], $3::text[])`,
+            [targets.map(([n]) => n.bindingId), targets.map(([n]) => n.sourceId), targets.map(([, t]) => t)],
+          );
+        }
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new Error('Knowledge page writes map a page to two imported nodes', { cause: error });
+      }
+      throw error;
+    }
+  }
   async deleteNode(bindingId: string, sourceId: string) {
     await this.#client.none(`DELETE FROM ${this.#t.nodes} WHERE binding_id = $1 AND source_id = $2`, [
       bindingId,

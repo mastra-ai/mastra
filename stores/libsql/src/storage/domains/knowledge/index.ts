@@ -287,6 +287,12 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#pages.listNotesByPages(input);
   }
 
+  override applyPageWrites(
+    input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
+    return this.#pages.applyPageWrites(input);
+  }
+
   override getPageByPath(
     input: Parameters<KnowledgePageStore['getPageByPath']>[0],
   ): ReturnType<KnowledgePageStore['getPageByPath']> {

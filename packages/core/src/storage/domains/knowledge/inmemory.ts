@@ -65,6 +65,11 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
     return this.#pageStore.listNotesByPages(input);
   }
+  override applyPageWrites(
+    input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
+    return this.#pageStore.applyPageWrites(input);
+  }
   override listScopeDeclarations(): ReturnType<KnowledgePageStore['listScopeDeclarations']> {
     return this.#pageStore.listScopeDeclarations();
   }

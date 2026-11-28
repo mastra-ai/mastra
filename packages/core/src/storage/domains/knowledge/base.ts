@@ -2,7 +2,7 @@ import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
 import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
-import type { KnowledgeNote, KnowledgePage, KnowledgePageStore, KnowledgeReadScope } from './pages';
+import type { KnowledgeNote, KnowledgePage, KnowledgePageStore, KnowledgePageWrite, KnowledgeReadScope } from './pages';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -415,6 +415,23 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
+
+  /**
+   * Applies `writes` in one transaction with the end state, activity rows and versions of making
+   * the matching single writes one by one in input order. Activity rows are written in input order
+   * (`replace-links` writes none). The store checks only versions (a write whose page is missing,
+   * deleted or at another version throws) and key clashes, and the description and note token
+   * bounds; the caller has already made every other check the single writes make (live parent, no
+   * live children, depth and move limits, stamp scopes, mentions). A store may group the
+   * statements, so a batch must also hold:
+   * - at most one `move` and one `delete` per page, and no `create`, `update` or `move` of a deleted one;
+   * - a `create` doesn't take a key that a `move` in the batch frees.
+   * A batch that breaks the first rule throws before writing; one that breaks the second may throw.
+   * Any throw applies nothing, and the caller then rolls back and writes one by one.
+   *
+   * @experimental
+   */
+  applyPageWrites?(input: { writes: KnowledgePageWrite[] }): Promise<void>;
 
   findPagesByName(
     _input: Parameters<KnowledgePageStore['findPagesByName']>[0],

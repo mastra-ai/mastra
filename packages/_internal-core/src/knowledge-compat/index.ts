@@ -362,3 +362,107 @@ export function knowledgePageKeyProblem(key: string): string | undefined {
   if (/[/#%]/.test(key)) return `Knowledge page key "${key}" must not contain "/", "#" or "%"`;
   return undefined;
 }
+
+/** The fields of a batch page write (core's `KnowledgePageWrite`) the helpers below read. */
+type KnowledgeBatchWrite = {
+  op: 'create' | 'update' | 'move' | 'delete' | 'add-note' | 'remove-note' | 'replace-links';
+  id?: string;
+  pageId?: string;
+  scopeId?: string;
+  expectedVersion?: number;
+  deletedBy?: string;
+  provenance?: { author: string };
+};
+type KnowledgeBatchRowWrite = KnowledgeBatchWrite & { op: 'create' | 'update' | 'move' | 'delete'; id: string };
+
+const isRowWrite = (write: KnowledgeBatchWrite): write is KnowledgeBatchRowWrite =>
+  write.op === 'create' || write.op === 'update' || write.op === 'move' || write.op === 'delete';
+
+/**
+ * Throws unless the batch holds `applyPageWrites`' first rule: at most one move and one delete per
+ * page, and no create, update or move of a page the batch deletes.
+ */
+export function assertKnowledgePageWritesBatchable(writes: readonly KnowledgeBatchWrite[]): void {
+  const rows = new Map<string, string[]>();
+  for (const write of writes) if (isRowWrite(write)) rows.set(write.id, [...(rows.get(write.id) ?? []), write.op]);
+  for (const [id, ops] of rows) {
+    const count = (op: string) => ops.filter(o => o === op).length;
+    if (count('move') > 1 || count('delete') > 1 || (count('delete') === 1 && ops.length > 1)) {
+      throw new Error(`Knowledge page writes can't apply ${ops.join(', ')} to page ${id} in one batch`);
+    }
+  }
+}
+
+/**
+ * The stored version each versioned write (update, move, delete) must find when a store runs the
+ * batch's page-row writes in `order` (which must keep a page's create first and its updates in
+ * input order), so the batch ends as the writes would one by one. Null when the writes'
+ * `expectedVersion`s aren't consecutive per page: one by one, one of them would conflict.
+ */
+export function knowledgePageWriteVersions<W extends KnowledgeBatchWrite>(
+  writes: readonly W[],
+  order: readonly W[],
+): Map<W, number> | null {
+  const base = new Map<string, number>();
+  const count = new Map<string, number>();
+  for (const write of writes) {
+    if (!isRowWrite(write)) continue;
+    const seen = count.get(write.id) ?? 0;
+    count.set(write.id, seen + 1);
+    if (write.op === 'create') {
+      if (seen > 0) return null;
+      base.set(write.id, 0);
+      continue;
+    }
+    if (seen === 0) base.set(write.id, write.expectedVersion!);
+    else if (write.expectedVersion !== base.get(write.id)! + seen) return null;
+  }
+  const required = new Map<W, number>();
+  const ran = new Map<string, number>();
+  for (const write of order) {
+    if (!isRowWrite(write)) continue;
+    const before = ran.get(write.id) ?? 0;
+    ran.set(write.id, before + 1);
+    if (write.op !== 'create') required.set(write, base.get(write.id)! + before);
+  }
+  return required;
+}
+
+/** The activity row the single write would log for `write`, or null (`replace-links` logs none). */
+export function knowledgePageWriteActivity(write: KnowledgeBatchWrite): {
+  action: 'page-created' | 'page-updated' | 'page-moved' | 'page-deleted' | 'note-added' | 'note-removed';
+  scopeId: string;
+  pageId: string;
+  noteId?: string;
+  provenance: { author: string };
+} | null {
+  const page = { scopeId: write.scopeId!, pageId: write.id! };
+  switch (write.op) {
+    case 'create':
+      return { action: 'page-created', ...page, provenance: write.provenance! };
+    case 'update':
+      return { action: 'page-updated', ...page, provenance: write.provenance! };
+    case 'move':
+      return { action: 'page-moved', ...page, provenance: write.provenance! };
+    case 'delete':
+      return { action: 'page-deleted', ...page, provenance: { author: write.deletedBy! } };
+    case 'add-note':
+      return {
+        action: 'note-added',
+        scopeId: write.scopeId!,
+        pageId: write.pageId!,
+        noteId: write.id!,
+        provenance: write.provenance!,
+      };
+    case 'remove-note':
+      return {
+        action: 'note-removed',
+        scopeId: write.scopeId!,
+        pageId: write.pageId!,
+        noteId: write.id!,
+        provenance: write.provenance!,
+      };
+    case 'replace-links':
+      return null;
+  }
+}

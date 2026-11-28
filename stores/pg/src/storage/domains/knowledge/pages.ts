@@ -1,5 +1,8 @@
 import {
+  assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
+  knowledgePageWriteActivity,
+  knowledgePageWriteVersions,
   knowledgePageKeyProblem,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgeSearchWords,
@@ -23,6 +26,7 @@ import type {
   KnowledgePageListOutput,
   KnowledgePageSearchHit,
   KnowledgePageTemplateInput,
+  KnowledgePageWrite,
   KnowledgePageStore,
   KnowledgeListedPin,
   KnowledgePin,
@@ -1527,6 +1531,246 @@ export class PgKnowledgePages implements KnowledgePageStore {
     );
     for (const row of rows) counts[row.parentId as string] = Number(row.count);
     return counts;
+  }
+
+  /**
+   * {@link KnowledgeStorage.applyPageWrites}: deletes and note removals, creates, updates (one
+   * statement per round of repeat updates), moves (one statement each, in input order), note adds,
+   * link replaces, then every activity row in one insert, in input order.
+   */
+  async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+    const writes = input.writes;
+    assertKnowledgePageWritesBatchable(writes);
+    if (!writes.length) return;
+    const core = await loadPagesCore();
+    const bounds = await this.#bounds();
+    for (const write of writes) {
+      if (write.op === 'create' || write.op === 'update')
+        bounds.assertKnowledgePageDescriptionWithinBound(write.description || undefined);
+      if (write.op === 'add-note') bounds.assertKnowledgeNoteTextWithinBound(write.text);
+      if (write.op === 'create' && write.key !== undefined) {
+        const problem = knowledgePageKeyProblem(write.key);
+        if (problem) throw new Error(problem);
+      }
+    }
+    // Run order: deletes, creates, updates by round, then moves.
+    const rank = { delete: 0, create: 1, update: 2, move: 3 } as const;
+    const runOrder = writes
+      .filter(w => w.op in rank)
+      .sort((a, b) => rank[a.op as keyof typeof rank] - rank[b.op as keyof typeof rank]);
+    const required = knowledgePageWriteVersions(writes, runOrder);
+    if (!required) throw new KnowledgeConflictError(writes.find(w => w.op === 'update' || w.op === 'move')!.id);
+    const now = new Date();
+    const at = iso(now);
+    const conflictOnKey = async <T>(id: string, run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run();
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new KnowledgeConflictError(id);
+        throw error;
+      }
+    };
+    const expectCount = (rows: Row[], ids: string[]) => {
+      const done = new Set(rows.map(row => String(row.id)));
+      const missing = ids.find(id => !done.has(id));
+      if (missing !== undefined) throw new KnowledgeConflictError(missing);
+    };
+    const of = <K extends KnowledgePageWrite['op']>(op: K) =>
+      writes.filter((write): write is Extract<KnowledgePageWrite, { op: K }> => write.op === op);
+
+    await this.#tx(async tx => {
+      const deletes = of('delete');
+      if (deletes.length) {
+        const rows = await this.#rows(
+          tx,
+          `UPDATE ${this.#pages} p SET "deletedAt" = $1, "deletedBy" = v.by, "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = jsonb_build_object('author', v.by)
+           FROM unnest($2::text[], $3::int[], $4::text[]) AS v(id, ver, by)
+           WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL AND NOT p."isScope" RETURNING p."id"`,
+          [at, deletes.map(w => w.id), deletes.map(w => required.get(w)!), deletes.map(w => w.deletedBy)],
+        );
+        expectCount(
+          rows,
+          deletes.map(w => w.id),
+        );
+        await tx.query(`DELETE FROM ${this.#pins} WHERE "pageId" = ANY($1::text[])`, [deletes.map(w => w.id)]);
+      }
+      const removes = of('remove-note');
+      if (removes.length) {
+        const rows = await this.#rows(
+          tx,
+          `UPDATE ${this.#notes} n SET "deletedAt" = $1, "deletedBy" = v.by, "version" = n."version" + 1, "updatedAt" = $1
+           FROM unnest($2::text[], $3::text[]) AS v(id, by) WHERE n."id" = v.id AND n."deletedAt" IS NULL RETURNING n."id"`,
+          [at, removes.map(w => w.id), removes.map(w => w.deletedBy)],
+        );
+        expectCount(
+          rows,
+          removes.map(w => w.id),
+        );
+      }
+      const creates = of('create');
+      if (creates.length) {
+        await conflictOnKey(creates[0]!.id, () =>
+          tx.query(
+            `INSERT INTO ${this.#pages} ("id","scopeId","parentId","isScope","key","position","name","canonicalName","description","body","depth","version","createdBy","updatedBy","createdAt","updatedAt")
+             SELECT id, scope, parent, FALSE, key, position, name, canonical, description, body, depth, 1, by, by, $1::timestamptz, $1::timestamptz
+             FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::int[], $12::jsonb[])
+               AS v(id, scope, parent, key, position, name, canonical, description, body, depth, by)`,
+            [
+              at,
+              creates.map(w => w.id),
+              creates.map(w => w.scopeId),
+              creates.map(w => w.parentId),
+              creates.map(w => w.key ?? null),
+              creates.map(w => w.position),
+              creates.map(w => w.name),
+              creates.map(w => core.canonicalKnowledgeName(w.name)),
+              creates.map(w => w.description || null),
+              creates.map(w => w.body ?? null),
+              creates.map(w => w.depth),
+              creates.map(w => JSON.stringify(w.provenance)),
+            ],
+          ),
+        );
+      }
+      // A page updated twice is updated in two statements: an UPDATE changes a row once.
+      const rounds: Extract<KnowledgePageWrite, { op: 'update' }>[][] = [];
+      const seen = new Map<string, number>();
+      for (const write of of('update')) {
+        const round = seen.get(write.id) ?? 0;
+        seen.set(write.id, round + 1);
+        (rounds[round] ??= []).push(write);
+      }
+      for (const round of rounds) {
+        const rows = await this.#rows(
+          tx,
+          `UPDATE ${this.#pages} p SET
+             "name" = CASE WHEN v.set_name THEN v.name ELSE p."name" END,
+             "canonicalName" = CASE WHEN v.set_name THEN v.canonical ELSE p."canonicalName" END,
+             "description" = CASE WHEN v.set_description THEN NULLIF(v.description, '') ELSE p."description" END,
+             "body" = CASE WHEN v.set_body THEN v.body ELSE p."body" END,
+             "version" = p."version" + 1, "updatedAt" = $1, "updatedBy" = v.by
+           FROM unnest($2::text[], $3::int[], $4::boolean[], $5::text[], $6::text[], $7::boolean[], $8::text[], $9::boolean[], $10::text[], $11::jsonb[])
+             AS v(id, ver, set_name, name, canonical, set_description, description, set_body, body, by)
+           WHERE p."id" = v.id AND p."version" = v.ver AND p."deletedAt" IS NULL RETURNING p."id"`,
+          [
+            at,
+            round.map(w => w.id),
+            round.map(w => required.get(w)!),
+            round.map(w => w.name !== undefined),
+            round.map(w => w.name ?? null),
+            round.map(w => (w.name === undefined ? null : core.canonicalKnowledgeName(w.name))),
+            round.map(w => w.description !== undefined),
+            round.map(w => w.description ?? null),
+            round.map(w => w.body !== undefined),
+            round.map(w => w.body ?? null),
+            round.map(w => JSON.stringify(w.provenance)),
+          ],
+        );
+        expectCount(
+          rows,
+          round.map(w => w.id),
+        );
+      }
+      for (const [index, write] of writes.entries()) {
+        if (write.op !== 'move') continue;
+        // Pages this batch creates later already carry their final scope and depth.
+        const later = writes.slice(index + 1).flatMap(w => (w.op === 'create' ? [w.id] : []));
+        const rows = await conflictOnKey(write.id, () =>
+          this.#rows(
+            tx,
+            `WITH RECURSIVE sub("id") AS (
+               SELECT c."id" FROM ${this.#pages} c WHERE c."parentId" = $1 AND NOT c."isScope"
+               UNION ALL
+               SELECT c."id" FROM ${this.#pages} c JOIN sub ON c."parentId" = sub."id" WHERE NOT c."isScope"
+             ),
+             old AS (SELECT "depth" FROM ${this.#pages} WHERE "id" = $1),
+             moved AS (
+               UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb
+               WHERE "id" = $1 AND "version" = $8 AND "deletedAt" IS NULL AND NOT "isScope" RETURNING "id"
+             ),
+             carried AS (
+               UPDATE ${this.#pages} SET "scopeId" = $3, "depth" = "depth" + ($4 - (SELECT "depth" FROM old))
+               WHERE "id" IN (SELECT "id" FROM sub) AND NOT ("id" = ANY($9::text[])) AND EXISTS (SELECT 1 FROM moved) RETURNING 1
+             )
+             SELECT "id" FROM moved`,
+            [
+              write.id,
+              write.parentId,
+              write.scopeId,
+              write.depth,
+              write.position,
+              at,
+              JSON.stringify(write.provenance),
+              required.get(write)!,
+              later,
+            ],
+          ),
+        );
+        expectCount(rows, [write.id]);
+      }
+      const adds = of('add-note');
+      if (adds.length) {
+        await tx.query(
+          `INSERT INTO ${this.#notes} ("id","pageId","text","when","provenance","version","createdAt","updatedAt")
+           SELECT id, page, text, at, by, 1, $1::timestamptz, $1::timestamptz FROM unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[], $6::jsonb[]) AS v(id, page, text, at, by)`,
+          [
+            at,
+            adds.map(w => w.id),
+            adds.map(w => w.pageId),
+            adds.map(w => w.text),
+            adds.map(w => (w.when ? iso(w.when) : null)),
+            adds.map(w => JSON.stringify(w.provenance)),
+          ],
+        );
+        const pairs = (pick: (write: (typeof adds)[number]) => string[]) =>
+          adds.flatMap(w => [...new Set(pick(w))].map(target => [w.id, target] as const));
+        const stamps = pairs(w => w.stampScopeIds);
+        await tx.query(
+          `INSERT INTO ${this.#stamps} ("noteId","scopeId") SELECT * FROM unnest($1::text[], $2::text[])`,
+          [stamps.map(([note]) => note), stamps.map(([, scope]) => scope)],
+        );
+        const mentions = pairs(w => w.mentions);
+        if (mentions.length) {
+          await tx.query(
+            `INSERT INTO ${this.#mentions} ("noteId","pageId") SELECT * FROM unnest($1::text[], $2::text[])`,
+            [mentions.map(([note]) => note), mentions.map(([, page]) => page)],
+          );
+        }
+      }
+      // The last replace of a page wins, as it would one by one.
+      const links = new Map(of('replace-links').map(w => [w.pageId, w.links]));
+      if (links.size) {
+        await tx.query(`DELETE FROM ${this.#links} WHERE "fromPageId" = ANY($1::text[])`, [[...links.keys()]]);
+        const rows = [...links].flatMap(([pageId, list]) => list.map(link => ({ pageId, ...link })));
+        if (rows.length) {
+          await tx.query(
+            `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","count") SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::int[])`,
+            [rows.map(r => r.pageId), rows.map(r => r.ref), rows.map(r => r.toPageId), rows.map(r => r.count)],
+          );
+        }
+      }
+      const events = writes.flatMap(write => {
+        const event = knowledgePageWriteActivity(write);
+        return event ? [event] : [];
+      });
+      if (events.length) {
+        // seq follows row order, and rows come in ordinality order.
+        await tx.query(
+          `INSERT INTO ${this.#activity} ("id","action","scopeId","pageId","noteId","provenance","createdAt")
+           SELECT id, action, scope, page, note, by, $1::timestamptz FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::jsonb[])
+             WITH ORDINALITY AS v(id, action, scope, page, note, by, n) ORDER BY n`,
+          [
+            at,
+            events.map(() => createKnowledgeUlid()),
+            events.map(e => e.action),
+            events.map(e => e.scopeId),
+            events.map(e => e.pageId),
+            events.map(e => e.noteId ?? null),
+            events.map(e => JSON.stringify(e.provenance)),
+          ],
+        );
+      }
+    });
   }
 
   async replacePageBodyLinks(input: { pageId: string; links: KnowledgePageBodyLink[] }): Promise<void> {

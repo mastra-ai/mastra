@@ -263,6 +263,18 @@ export abstract class KnowledgeImportersStorage {
   /** Insert or replace by `(bindingId, sourceId)`. A page already mapped to another node throws. */
   abstract saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>): Promise<void>;
   abstract deleteNode(bindingId: string, sourceId: string): Promise<void>;
+  /**
+   * Deletes `deletes`, then saves `saves` as {@link saveNode} would one by one, in one transaction.
+   * A key in `saves` more than once keeps its last record. A page mapped to a node that is neither
+   * deleted nor saved here throws, as does a page two records in `saves` map to. Optional: an
+   * importer flush writes in batches only when the store implements it.
+   *
+   * @experimental
+   */
+  writeNodes?(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }): Promise<void>;
   /** Ordered by sourceId (byte order). `unsettled: true` lists only nodes with `unsettled` set. */
   abstract listNodes(
     bindingId: string,

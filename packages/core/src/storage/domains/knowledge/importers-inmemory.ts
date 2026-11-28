@@ -257,6 +257,26 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
   async deleteNode(bindingId: string, sourceId: string) {
     this.#s.nodes.delete(key(bindingId, sourceId));
   }
+  async writeNodes(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }) {
+    const next = new Map(this.#s.nodes);
+    for (const d of input.deletes) next.delete(key(d.bindingId, d.sourceId));
+    const updatedAt = new Date();
+    for (const node of input.saves) {
+      next.set(key(node.bindingId, node.sourceId), structuredClone({ ...node, updatedAt }));
+    }
+    const byPage = new Map<string, string>();
+    for (const [k, node] of next) {
+      const other = byPage.get(node.pageId);
+      if (other !== undefined && other !== k) {
+        throw new Error(`Knowledge page ${node.pageId} is already mapped to another imported node`);
+      }
+      byPage.set(node.pageId, k);
+    }
+    this.#s.nodes = next;
+  }
   async listNodes(
     bindingId: string,
     options: { after?: string; limit?: number; unsettled?: boolean } = {},
