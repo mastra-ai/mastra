@@ -1690,6 +1690,38 @@ describe('MastraSandbox stop/destroy race (#30683)', () => {
     expect(sandbox.startCalls).toBe(1);
   });
 
+  it('expires a failed teardown for work it left behind', async () => {
+    const processes = new TeardownProbeProcessManager();
+    let late: Promise<CommandResult> | undefined;
+
+    const sandbox = new TeardownProbeSandbox(processes, {
+      onStop: async ({ sandbox: inner }) => {
+        // The stop fails with the callback still pending: the scope has to
+        // close on the failure path too, not only when teardown succeeds.
+        setTimeout(() => {
+          late = inner.executeCommand!('echo late failure');
+        }, 20);
+        throw new Error('stop failed');
+      },
+    });
+    await sandbox.start();
+
+    await expect(withDeadlockGuard(sandbox._stop(), 'stop() failing with a pending hook callback')).rejects.toThrow(
+      'stop failed',
+    );
+    expect(sandbox.status).toBe('error');
+
+    await tick(60);
+    const result = await late!;
+
+    // Nothing authorizes it any more, so the sandbox starts again instead of
+    // the command running against the environment the failed stop left behind.
+    expect(result.exitCode).toBe(0);
+    expect(processes.spawned).toEqual(['echo late failure']);
+    expect(sandbox.startCalls).toBe(2);
+    expect(sandbox.status).toBe('running');
+  });
+
   it("lets a sandbox torn down inside another's teardown use both sandboxes", async () => {
     const processesA = new TeardownProbeProcessManager();
     const processesB = new TeardownProbeProcessManager();
