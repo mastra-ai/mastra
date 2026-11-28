@@ -4,7 +4,9 @@
 
 Fixed PgVector metadata filters so values are matched by their JSON type.
 
-Filtering on `false`, `true`, `0` or `1` no longer also matches the strings `"false"`, `"true"`, `"0"` or `"1"` (and vice versa) for `$eq`, `$ne`, `$in` and `$nin`. An explicit `null` filter now matches only keys explicitly set to `null` instead of also matching missing keys. Numbers are compared by value, so a stored `1.0` matches a filter of `1`, and arrays are compared as whole JSONB values instead of having their elements collapsed into text. `$ne` and `$nin` still keep every present value of a different type (a filter of `false` does not drop the string `"false"`), and `$nin: []` matches every present non-null value.
+For the positive operators `$eq` and `$in`, filtering on `false`, `true`, `0` or `1` no longer also matches the strings `"false"`, `"true"`, `"0"` or `"1"` (and vice versa): the operand and the stored value must have the same JSON type. An explicit `null` filter now matches only keys explicitly set to `null` instead of also matching missing keys.
+For the negative operators `$ne` and `$nin`, every present value of a different type is still kept (a filter of `false` does not drop the string `"false"`), while missing and explicitly `null` values are excluded; `$nin: []` matches every present non-null value.
+Numbers are compared by value, so a stored `1.0` matches a filter of `1`, and arrays are compared as whole JSONB values instead of having their elements collapsed into text.
 
 The filters keep the `metadata->>'field'`/`#>>` text extraction behind a `jsonb_typeof` guard, so an existing B-tree metadata index is still used for string and boolean equality. Mixed `$in`/`$nin` lists bind a bounded number of array parameters (one `text[]` for strings and one `jsonb[]` for the rest) instead of one parameter per operand, so large lists no longer hit Postgres' bind-parameter limit.
 
