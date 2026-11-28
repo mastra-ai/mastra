@@ -34,7 +34,7 @@ export interface SessionGroup<Row> extends SessionGroupHeading {
 }
 
 /** Rows shown per group before "Show more". */
-export const SESSION_ROW_WINDOW = 20;
+export const SESSION_ROW_WINDOW = 5;
 
 /** Rows each "Show more" adds. */
 export const SESSION_GROUP_INCREMENT = 20;

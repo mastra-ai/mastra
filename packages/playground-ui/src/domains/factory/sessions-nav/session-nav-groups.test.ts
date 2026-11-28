@@ -51,9 +51,9 @@ describe('groupSessionItems', () => {
 
   it('keeps the open session in view below the fold', () => {
     const items = Array.from({ length: SESSION_ROW_WINDOW + 3 }, (_, index) => item(`a${index}`, 100 - index));
-    const [group] = groupSessionItems({ items, headings, groupKeyOf: () => 'a', openId: 'a22' });
-    expect(group?.openIndex).toBe(22);
-    expect(group?.rows.at(-1)?.id).toBe('a22');
+    const [group] = groupSessionItems({ items, headings, groupKeyOf: () => 'a', openId: `a${SESSION_ROW_WINDOW + 2}` });
+    expect(group?.openIndex).toBe(SESSION_ROW_WINDOW + 2);
+    expect(group?.rows.at(-1)?.id).toBe(`a${SESSION_ROW_WINDOW + 2}`);
     expect(group?.rows).toHaveLength(SESSION_ROW_WINDOW + 1);
   });
 });
