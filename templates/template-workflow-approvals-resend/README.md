@@ -10,7 +10,7 @@ Reviewers often work outside the app that started the workflow. Email brings the
 
 - **[OpenAI API key](https://platform.openai.com/api-keys)** for `OPENAI_API_KEY`.
 - **[Resend API key and sender](https://resend.com/api-keys)** for `RESEND_API_KEY` and `RESEND_FROM`. For a first run, use `onboarding@resend.dev` as the sender and your Resend account email as `DEMO_APPROVER_EMAIL`. Use a verified sending domain with click tracking disabled to test direct approval links for other recipients. [Local email setup](docs/troubleshoot-approvals.md#check-live-email-delivery)
-- **[ngrok account and CLI](https://ngrok.com/docs/start)** with your account token configured locally. Set `APPROVAL_BASE_URL` to your assigned HTTPS origin and disable account-level Full Capture. [Local tunnel setup](docs/configure-environment-and-storage.md#local-tunnel-settings)
+- **[ngrok account and CLI](https://ngrok.com/docs/start)** for local development only, with your account token configured locally. Set `APPROVAL_BASE_URL` to your assigned HTTPS origin and disable account-level Full Capture. [Local tunnel setup](docs/configure-environment-and-storage.md#local-tunnel-settings)
 - **Approval signing secret** for `APPROVAL_SIGNING_SECRET`. Generate it during setup and keep the same value across restarts.
 
 ## Quickstart 🚀
@@ -49,9 +49,7 @@ Reviewers often work outside the app that started the workflow. Email brings the
 
 <a class="inline-block mt-3" href="https://projects.mastra.ai/~/projects/create/https:/github.com/mastra-ai/template-workflow-approvals-resend" aria-label="Deploy to Mastra Platform"><img src="https://svgbutton.com/v1/button.svg?paddingX=2&paddingY=2" alt="Deploy to Mastra Platform" width="114" height="38" /></a>
 
-1. Attach Turso, Neon, or Postgres to the target environment.
-2. Set the application variables and choose the attached `DATABASE_PROVIDER`. Use the deployed HTTPS origin for `APPROVAL_BASE_URL`.
-3. Deploy, check `/health`, and verify that an email decision resumes the original run. [Hosted setup](docs/deploy-to-mastra-platform.md)
+Click **Deploy to Mastra Platform** from the public template repository. Choose **Create project**, then attach Turso to **production**. Once the deployment is **Ready**, copy the **Server** origin from **Overview** into `APPROVAL_BASE_URL`. Apply the production variables before starting the first workflow in **Studio**. [Deploy and verify an email decision](docs/deploy-to-mastra-platform.md)
 
 ## About Mastra templates
 

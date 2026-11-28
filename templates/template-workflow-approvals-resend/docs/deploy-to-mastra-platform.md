@@ -1,11 +1,33 @@
 # Deploy to Mastra Platform
 
-1. Create or choose a project and environment in [Mastra Platform](https://projects.mastra.ai/). Attach Turso, Neon, or Postgres and wait for the database to be ready. The platform supplies the connection variables. [Attach a database](https://mastra.ai/docs/mastra-platform/database#attach-from-project-settings)
-2. In that environment, set `DATABASE_PROVIDER` to `turso`, `neon`, or `postgres` to match the database. Set the OpenAI, Resend, reviewer, and signing variables. Use the deployed server's public HTTPS origin for `APPROVAL_BASE_URL` and a verified Resend sending domain with click tracking disabled. [Application settings](configure-environment-and-storage.md#application-settings)
-3. From the template directory, run `npx mastra deploy --project <project-slug> --env <environment-slug>` with the project and environment you configured. Use a copy without a local `.env` file so the CLI uses the settings you saved on the platform. [Mastra deployment and environment variables](https://mastra.ai/docs/mastra-platform/deploy/overview#environment-variables)
-4. Check `/health` on the server. Start `ai-deployment` from Studio, approve the plan by email, and check that the original run completes with `protectedEffect: true`. [Example input](../README.md#quickstart-)
+## Start from the GitHub README
 
-Keep Studio and workflow administration behind your platform access controls. Allow reviewers to reach the approval routes, and exclude their query strings and request bodies from access logs. If reviewers need to sign in, [require a signed-in reviewer](add-email-approval.md#require-a-signed-in-reviewer).
+1. Click **Deploy to Mastra Platform** in the README of the public standalone template repository. A private source shows “There’s no public GitHub repository at this link,” even when you can read it on GitHub. Check the GitHub owner and repository in the form. Leave **Clone to my GitHub** off to deploy directly from the source.
+2. Choose the project name and region. For a first Turso deployment, set `DATABASE_PROVIDER=turso` and leave the approval and email fields empty for now. Choose **Create project**. This starts the first build and creates the **production** environment. The form for this template has no database picker or assigned Server URL.
+3. In the project **Overview**, select **Add a database** (or **Databases → Add database**). Select **Turso**, choose **production**, then **Attach database**. Wait for **Ready**. Mastra supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for that environment. If a build started before the database was available and fails with missing Turso variables, redeploy the same source after provisioning. [Database setup for other providers](configure-environment-and-storage.md#choose-a-database)
+4. When the deployment is **Ready**, return to **Overview**. Copy the HTTPS origin labeled **Server** for `APPROVAL_BASE_URL`, for example `https://my-project.server.mastra.cloud`. The adjacent **Studio** link opens the operator interface. Omit `/api`, paths and query strings from the origin. You can get both addresses before sending any email.
+
+   Check the Server access banner on **Overview** before enabling live credentials. With the default open Server, anyone with the URL can invoke workflows that use your OpenAI or Resend key. For a shared production deployment, authenticate workflow administration and execution. Allow reviewers to reach the approval routes, and exclude their query strings and request bodies from access logs. If reviewers need to sign in, [require a signed-in reviewer](add-email-approval.md#require-a-signed-in-reviewer).
+
+5. In **Environments → production → Settings → Manage environment variables for production**, choose **Add or import**. The **Raw** tab accepts one `KEY=value` per line. Apply the values to **production**. Copy the application settings below from your private environment file and supply the hosted values for the two deployment-specific keys.
+
+   | Keys                                                                     | Production values                                                                                                                                                                                                      |
+   | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `OPENAI_API_KEY`, `RESEND_API_KEY`, `RESEND_FROM`, `DEMO_APPROVER_EMAIL` | Use your OpenAI key, Resend sending key, sender and reviewer inbox. With `onboarding@resend.dev`, send to your Resend account email. For other recipients, use a verified sending domain with click tracking disabled. |
+   | `APPROVAL_SIGNING_SECRET`, `APPROVAL_MODE`, `APPROVAL_LIFETIME_MINUTES`  | Keep the same signing secret across deploys. Use `confirmation` to let the reviewer inspect the proposal before recording a decision.                                                                                  |
+   | `DATABASE_PROVIDER`, `APPROVAL_BASE_URL`                                 | Use `turso` and the **Server** origin from step 4. Local database and ngrok settings belong in the local environment.                                                                                                  |
+
+6. Choose **Review variables → Add variables**, then **Save**. The dashboard says that saved changes are not live yet. Select **Restart saved changes** and wait for **Environments restarted successfully** before starting a workflow. Verify that the Server responds at `/health`. This checks reachability. The email test below also exercises OpenAI, Resend and storage.
+
+## Verify an email decision
+
+1. In **Studio → Workflows → ai-deployment**, enter “Plan a rollout for a fictional inventory dashboard” in the **Request** field and select **Run**. If you use the **JSON** input view, enter `{"request":"Plan a rollout for a fictional inventory dashboard"}`. Keep the run ID.
+2. When the run suspends, open its email and choose **Approve**, then **Confirm approval** in the browser. The result page confirms that resumption was queued. Refresh the workflow in Studio, select the original run under **Recent runs**, and open **Run data → Output**. Look for `decision: "approved"` and `protectedEffect: true`.
+3. Start a fresh **ai-content-publishing** run with the request “Draft a launch announcement for a weekly inventory report.” Choose **Decline** in its email, then **Confirm decline**. Check the original run for `decision: "declined"` and `protectedEffect: false`. Studio reports **Success** for both paths because each workflow handled the reviewer’s decision.
+
+## Subsequent deploys
+
+To deploy from the CLI, run `npx mastra deploy --project <project-slug> --env <environment-slug>` from a template checkout without a local `.env` file so the CLI uses the hosted settings. [Mastra deployment and environment variables](https://mastra.ai/docs/mastra-platform/deploy/overview#environment-variables)
 
 The server creates the workflow and approval tables when it initializes storage. The database role needs permission to create tables and read and write their contents. Mastra's managed Postgres runs in a VPC, so run database-dependent operator commands from an environment that can reach it. [Hosted PostgreSQL access](https://mastra.ai/docs/mastra-platform/database#neon-and-postgres)
 
