@@ -37,6 +37,10 @@ export interface MemoryMessage {
   content: string;
   /** Mastra V2 parts (text, tool-invocation, reasoning, file, …), stored verbatim. */
   parts: MemoryMessagePart[];
+  /** Stored message type; signals keep theirs (`notification`, `reactive`, …). Older servers omit it. */
+  type?: string;
+  /** Stored `content.metadata`; signals carry `metadata.signal`. Older servers omit it. */
+  metadata?: Record<string, unknown>;
   createdAt: string;
 }
 
