@@ -15,6 +15,8 @@ Reviewers often work outside the app that started the workflow. Email brings the
 
 ## Quickstart 🚀
 
+These steps run Studio locally. For a hosted first run, start with the [Mastra Platform deployment guide](docs/deploy-to-mastra-platform.md).
+
 1. **Clone the template**
    - Run `npx create-mastra@latest workflow-approvals-resend --template workflow-approvals-resend` to scaffold the project and install its dependencies.
    - Run `cd workflow-approvals-resend`.
@@ -49,7 +51,7 @@ Reviewers often work outside the app that started the workflow. Email brings the
 
 <a class="inline-block mt-3" href="https://projects.mastra.ai/~/projects/create/https:/github.com/mastra-ai/template-workflow-approvals-resend" aria-label="Deploy to Mastra Platform"><img src="https://svgbutton.com/v1/button.svg?paddingX=2&paddingY=2" alt="Deploy to Mastra Platform" width="114" height="38" /></a>
 
-Click **Deploy to Mastra Platform** from the public template repository. Choose **Create project**, then attach Turso to **production**. Once the deployment is **Ready**, copy the **Server** origin from **Overview** into `APPROVAL_BASE_URL`. Apply the production variables before starting the first workflow in **Studio**. [Deploy and verify an email decision](docs/deploy-to-mastra-platform.md)
+Set `DATABASE_PROVIDER=turso` in the Deploy form and select **Create project**. Attach Turso to **production** while the first build runs. Once the deployment is **Ready**, use the **Server** origin from **Overview** for `APPROVAL_BASE_URL`. Save the production variables and select **Restart saved changes** before starting a workflow in **Studio**. [Deploy and verify an email decision](docs/deploy-to-mastra-platform.md)
 
 ## About Mastra templates
 
