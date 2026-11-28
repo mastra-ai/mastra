@@ -15,3 +15,4 @@ export * from './board-page';
 export * from './settings';
 export * from './card-panel';
 export * from './sessions-nav';
+export * from './settings-pages';
