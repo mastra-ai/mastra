@@ -4603,6 +4603,29 @@ describe('PgVector', () => {
       await expect(queryIds(indexName, { other: 'x' })).resolves.toEqual(['absent-key']);
     });
 
+    it('keeps boolean equality filters index-usable through the metadata index', async () => {
+      const indexName = await seedIndex({ metadataIndexes: ['value'] });
+
+      // The boolean predicate compares `metadata->>'value'` behind a
+      // `jsonb_typeof` guard, which is the exact expression the metadata index is
+      // built on, so the planner can still serve it. `enable_seqscan = off` forces
+      // the choice on this tiny table.
+      const client = await vectorDB.pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+        const plan = await client.query(
+          `EXPLAIN SELECT vector_id FROM ${indexName} WHERE (jsonb_typeof(metadata->'value') = 'boolean' AND metadata->>'value' = 'false')`,
+        );
+        const planText = plan.rows.map(row => row['QUERY PLAN']).join('\n');
+        expect(planText).toMatch(/Index (Only )?Scan|Bitmap Index Scan/);
+        expect(planText).toContain('_md_');
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    });
+
     it('compares numbers by numeric value, not by their JSON text form', async () => {
       const indexName = await seedIndex();
       // `1.0` and `1` are the same JSON number, and JS serializes both to `1`, so the

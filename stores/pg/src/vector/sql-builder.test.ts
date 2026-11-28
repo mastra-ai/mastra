@@ -4,13 +4,13 @@ import { buildFilterQuery, buildDeleteFilterQuery } from './sql-builder';
 
 /**
  * Typed scalar equality predicate as emitted for `$eq`, a primitive shorthand
- * and a `$not`-nested `$eq`. Strings keep the text extraction (so a B-tree
- * metadataIndex on `metadata->>'k'` can still be used) behind a `jsonb_typeof`
- * guard; numbers and booleans compare as JSONB, so a stored `1.0` matches `1`.
+ * and a `$not`-nested `$eq`. Strings and booleans keep the text extraction (so a
+ * B-tree metadataIndex on `metadata->>'k'` can still be used) behind a
+ * `jsonb_typeof` guard; numbers compare as JSONB, so a stored `1.0` matches `1`.
  */
 const typedEq = (type: string, jsonExpr: string, textExpr: string, param: string) =>
-  type === 'string'
-    ? `(jsonb_typeof(${jsonExpr}) = 'string' AND ${textExpr} = ${param}::text)`
+  type === 'string' || type === 'boolean'
+    ? `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${textExpr} = ${param}::text)`
     : `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${jsonExpr} = ${param}::jsonb)`;
 
 /** Typed scalar inequality predicate as emitted for `$ne` and `$nin` operands. */
@@ -333,16 +333,16 @@ describe('buildFilterQuery - typed JSONB operands', () => {
     expect(values).toEqual([0, 10]);
   });
 
-  it('compares arrays and objects as whole JSONB values', () => {
+  it('compares arrays and empty objects as whole JSONB values', () => {
     const arr = buildFilterQuery({ tags: { $eq: ['a', 'b'] } }, 0, 10);
     expect(arr.sql).toContain(`metadata->'tags' = $3::jsonb`);
     expect(arr.values).toEqual([0, 10, '["a","b"]']);
 
-    // `FilterValue` types only scalars; object operands are still compared as
-    // whole JSONB values at runtime.
-    const obj = buildFilterQuery({ meta: { $eq: { a: 1 } } as any }, 0, 10);
+    // Only the empty object is a legal `$eq` operand at the type level
+    // (`EmptyObject`); it is still compared as a whole JSONB value at runtime.
+    const obj = buildFilterQuery({ meta: { $eq: {} } }, 0, 10);
     expect(obj.sql).toContain(`metadata->'meta' = $3::jsonb`);
-    expect(obj.values).toEqual([0, 10, '{"a":1}']);
+    expect(obj.values).toEqual([0, 10, '{}']);
   });
 
   it('guards $ne with a present/non-null outer check, including $ne: null', () => {

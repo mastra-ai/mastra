@@ -82,15 +82,16 @@ interface TypedPredicate {
  *
  * - `null` matches only an explicit JSON `null` (`jsonb_typeof(...) = 'null'`),
  *   keeping it distinct from a missing key, whose `jsonb_typeof` is SQL NULL.
- * - `array`/`object` are compared as whole JSONB values, which gives exact
- *   deep equality without collapsing them into text.
- * - Strings (and `Date`s, which become ISO 8601 strings) compare through the text
- *   extraction so a B-tree metadata index on `metadata->>'k'` can still be used,
- *   guarded by `jsonb_typeof` so a stored number/boolean can never collide with a
- *   string of the same text.
- * - Numbers and booleans compare as JSONB, so a stored `1.0` matches a filter of
- *   `1` and `0.10` matches `0.1`. A text extraction would compare their literal
- *   spelling and miss those, and it is also how `0`/`1` collided with `'0'`/`'1'`.
+ * - Strings, booleans and `Date`s (which become ISO 8601 strings) compare through
+ *   the text extraction so a B-tree metadata index on `metadata->>'k'` can still
+ *   be used, behind a `jsonb_typeof` guard that keeps a stored boolean from
+ *   colliding with a string of the same text.
+ * - Numbers compare as JSONB, because equality is by value: a stored `1.0`
+ *   matches a filter of `1` and `0.10` matches `0.1`, which a text extraction
+ *   (comparing the literal spelling) would miss. It is also how `0`/`1` used to
+ *   collide with `'0'`/`'1'`.
+ * - Arrays compare as whole JSONB values, which gives exact deep equality without
+ *   collapsing their elements into text.
  */
 function buildTypedEquality(jsonExpr: string, textExpr: string, paramIndex: number, rawValue: any): TypedPredicate {
   const value = rawValue instanceof Date ? rawValue.toISOString() : rawValue;
@@ -100,24 +101,21 @@ function buildTypedEquality(jsonExpr: string, textExpr: string, paramIndex: numb
     return { sql: `jsonb_typeof(${jsonExpr}) = 'null'`, hasParam: false, boundValue: undefined };
   }
 
-  if (type === 'string') {
+  if (type === 'string' || type === 'boolean') {
     return {
-      sql: `(jsonb_typeof(${jsonExpr}) = 'string' AND ${textExpr} = $${paramIndex}::text)`,
+      sql: `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${textExpr} = $${paramIndex}::text)`,
       hasParam: true,
       boundValue: value,
     };
   }
 
-  const isStructured = type === 'array' || type === 'object';
-
   return {
     sql: `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${jsonExpr} = $${paramIndex}::jsonb)`,
     hasParam: true,
-    // Numbers and booleans bind as raw JS values so Postgres casts them to a JSON
-    // number/boolean (`1::jsonb`), which compares by value: a stored `1.0`
-    // matches `1`. Arrays and objects bind their JSON text for whole-value
-    // equality.
-    boundValue: isStructured ? JSON.stringify(value) : value,
+    // Numbers arrive as raw JS values so Postgres casts them to a JSON number
+    // (`1::jsonb`), which compares by value: a stored `1.0` matches `1`. Arrays
+    // and objects bind their JSON text for whole-value equality.
+    boundValue: type === 'number' ? value : JSON.stringify(value),
   };
 }
 
@@ -156,8 +154,8 @@ const createBasicOperator = (symbol: '=' | '!=') => {
  * Postgres' 65535 bind-parameter limit. Strings keep the text extraction (so a
  * B-tree index on `metadata->>'k'` can still serve them) behind a `jsonb_typeof`
  * guard; the remaining types compare as JSONB, where equality is by JSON type and
- * by value, so `1` matches a stored `1.0` and an explicit `null` matches only an
- * explicit `null`.
+ * by value, so `1` matches a stored `1.0`, a boolean `false` never matches the
+ * string `'false'`, and an explicit `null` matches only an explicit `null`.
  */
 function buildMembershipOperands(
   jsonExpr: string,
@@ -173,10 +171,11 @@ function buildMembershipOperands(
   const jsonOperands: any[] = [];
   for (const operand of operands) {
     if (typeof operand === 'string') strings.push(operand);
-    // Numbers/booleans keep their raw JS value so they reach `::jsonb` as their
-    // numeric/boolean form; arrays and objects are serialized so they compare as
-    // whole JSONB values, and `null` binds as the JSON literal `null` (a JS `null`
-    // in a `jsonb[]` parameter would become SQL NULL and never compare equal).
+    // Numbers and booleans keep their raw JS value so they reach `::jsonb` as
+    // their numeric/boolean form; arrays and objects are serialized so they
+    // compare as whole JSONB values, and `null` binds as the JSON literal `null`
+    // (a JS `null` in a `jsonb[]` parameter would become SQL NULL and never
+    // compare equal).
     else if (typeof operand === 'number' || typeof operand === 'boolean') jsonOperands.push(operand);
     else jsonOperands.push(JSON.stringify(operand ?? null));
   }
@@ -355,7 +354,7 @@ const FILTER_OPERATORS: Record<OperatorType, OperatorFn> = {
     const operands = Array.isArray(value) ? value : [value];
 
     // `$nin: []` keeps the existing present-value behavior (matches any present
-    // non-null value).
+    // non-null value), as required by the plan contract.
     if (operands.length === 0) {
       return { sql: presentNonNullGuard(jsonExtract), needsValue: false };
     }
