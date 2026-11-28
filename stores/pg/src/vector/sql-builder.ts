@@ -148,14 +148,16 @@ const createBasicOperator = (symbol: '=' | '!=') => {
  * Builds the `$in`/`$nin` predicates for one operand list, reusing the same
  * placeholders both for a stored scalar and for each element of a stored array.
  *
- * The operand list is turned into a bounded number of parameters (at most two:
- * one `text[]` for the string operands, one `jsonb[]` for everything else)
- * instead of one parameter per operand, so a large `$in` list cannot exceed
- * Postgres' 65535 bind-parameter limit. Strings keep the text extraction (so a
- * B-tree index on `metadata->>'k'` can still serve them) behind a `jsonb_typeof`
- * guard; the remaining types compare as JSONB, where equality is by JSON type and
- * by value, so `1` matches a stored `1.0`, a boolean `false` never matches the
- * string `'false'`, and an explicit `null` matches only an explicit `null`.
+ * The operand list is turned into a bounded number of parameters (at most three:
+ * one `text[]` for the string operands, one `text[]` for the boolean operands and
+ * one `jsonb[]` for the rest) instead of one parameter per operand, so a large
+ * `$in` list cannot exceed Postgres' 65535 bind-parameter limit.
+ *
+ * Strings and booleans keep the text extraction (so a B-tree index on
+ * `metadata->>'k'` can still serve them) behind a `jsonb_typeof` guard; the
+ * remaining types compare as JSONB, where equality is by JSON type and by value,
+ * so `1` matches a stored `1.0`, a boolean `false` never matches the string
+ * `'false'`, and an explicit `null` matches only an explicit `null`.
  */
 function buildMembershipOperands(
   jsonExpr: string,
@@ -168,15 +170,21 @@ function buildMembershipOperands(
   );
 
   const strings: string[] = [];
+  const booleans: string[] = [];
   const jsonOperands: any[] = [];
   for (const operand of operands) {
     if (typeof operand === 'string') strings.push(operand);
-    // Numbers and booleans keep their raw JS value so they reach `::jsonb` as
-    // their numeric/boolean form; arrays and objects are serialized so they
-    // compare as whole JSONB values, and `null` binds as the JSON literal `null`
-    // (a JS `null` in a `jsonb[]` parameter would become SQL NULL and never
-    // compare equal).
-    else if (typeof operand === 'number' || typeof operand === 'boolean') jsonOperands.push(operand);
+    // Booleans keep the text extraction too, so a metadata index on
+    // `metadata->>'k'` can still serve them: their JSON text form (`true`/`false`)
+    // is unambiguous, and the `jsonb_typeof` guard keeps a stored boolean from
+    // matching the same-looking string. They bind as their text form inside the
+    // `text[]` parameter.
+    else if (typeof operand === 'boolean') booleans.push(String(operand));
+    // Numbers keep their raw JS value so they reach `::jsonb` as their numeric
+    // form; arrays and objects are serialized so they compare as whole JSONB
+    // values, and `null` binds as the JSON literal `null` (a JS `null` in a
+    // `jsonb[]` parameter would become SQL NULL and never compare equal).
+    else if (typeof operand === 'number') jsonOperands.push(operand);
     else jsonOperands.push(JSON.stringify(operand ?? null));
   }
 
@@ -184,12 +192,17 @@ function buildMembershipOperands(
   const scalarParts: string[] = [];
   const elementParts: string[] = [];
 
-  if (strings.length > 0) {
-    boundValues.push(strings);
+  /** Type-guarded `text[]` membership for the operands that keep the text form. */
+  const pushTextMembership = (jsonType: 'string' | 'boolean', operands: string[]) => {
+    if (operands.length === 0) return;
+    boundValues.push(operands);
     const index = paramIndex + boundValues.length - 1;
-    scalarParts.push(`(jsonb_typeof(${jsonExpr}) = 'string' AND ${textExpr} = ANY($${index}::text[]))`);
-    elementParts.push(`(jsonb_typeof(arr_elem) = 'string' AND arr_elem #>> '{}' = ANY($${index}::text[]))`);
-  }
+    scalarParts.push(`(jsonb_typeof(${jsonExpr}) = '${jsonType}' AND ${textExpr} = ANY($${index}::text[]))`);
+    elementParts.push(`(jsonb_typeof(arr_elem) = '${jsonType}' AND arr_elem #>> '{}' = ANY($${index}::text[]))`);
+  };
+
+  pushTextMembership('string', strings);
+  pushTextMembership('boolean', booleans);
 
   if (jsonOperands.length > 0) {
     boundValues.push(jsonOperands);

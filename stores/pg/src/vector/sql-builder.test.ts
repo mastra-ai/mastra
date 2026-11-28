@@ -17,11 +17,19 @@ const typedEq = (type: string, jsonExpr: string, textExpr: string, param: string
 const typedNe = (type: string, jsonExpr: string, textExpr: string, param: string) =>
   `(jsonb_typeof(${jsonExpr}) <> 'null' AND NOT (${typedEq(type, jsonExpr, textExpr, param)}))`;
 
-/** `$in`/`$nin` string operands collapse into one `text[]` parameter. */
+/** `$in`/`$nin` string operands collapse into one type-guarded `text[]` parameter. */
 const inStrings = (jsonExpr: string, textExpr: string, param: string) =>
   `(jsonb_typeof(${jsonExpr}) = 'string' AND ${textExpr} = ANY(${param}::text[]))`;
 
-/** `$in`/`$nin` non-string operands collapse into one `jsonb[]` parameter. */
+/**
+ * `$in`/`$nin` boolean operands collapse into their own type-guarded `text[]`
+ * parameter, so they stay index-usable through the same `metadata->>'k'`
+ * expression a metadata index is built on.
+ */
+const inBooleans = (jsonExpr: string, textExpr: string, param: string) =>
+  `(jsonb_typeof(${jsonExpr}) = 'boolean' AND ${textExpr} = ANY(${param}::text[]))`;
+
+/** `$in`/`$nin` number, array and object operands collapse into one `jsonb[]` parameter. */
 const inJson = (jsonExpr: string, param: string) => `(${jsonExpr} = ANY(${param}::jsonb[]))`;
 
 describe('buildFilterQuery - top-level vs nested metadata field operators', () => {
@@ -357,19 +365,34 @@ describe('buildFilterQuery - typed JSONB operands', () => {
     expect(nullNe.values).toEqual([0, 10]);
   });
 
-  it('groups $in operands into one text[] and one jsonb[] parameter for scalars and array elements', () => {
-    const { sql, values } = buildFilterQuery({ flag: { $in: ['false', 1] } }, 0, 10);
+  it('groups $in operands into one bounded parameter per JSON type for scalars and array elements', () => {
+    const { sql, values } = buildFilterQuery({ flag: { $in: ['false', true, 1] } }, 0, 10);
     expect(sql).toContain(`jsonb_array_elements(metadata->'flag') as arr_elem`);
     expect(sql).toContain(inStrings(`arr_elem`, `arr_elem #>> '{}'`, '$3'));
-    expect(sql).toContain(inJson('arr_elem', '$4'));
+    expect(sql).toContain(inBooleans(`arr_elem`, `arr_elem #>> '{}'`, '$4'));
+    expect(sql).toContain(inJson('arr_elem', '$5'));
     expect(sql).toContain(inStrings(`metadata->'flag'`, `metadata->>'flag'`, '$3'));
-    expect(sql).toContain(inJson(`metadata->'flag'`, '$4'));
-    expect(values).toEqual([0, 10, ['false'], [1]]);
+    expect(sql).toContain(inBooleans(`metadata->'flag'`, `metadata->>'flag'`, '$4'));
+    expect(sql).toContain(inJson(`metadata->'flag'`, '$5'));
+    expect(values).toEqual([0, 10, ['false'], ['true'], [1]]);
+  });
+
+  it('keeps a boolean-only $in on the index-comparable text membership', () => {
+    // Booleans must bind as one type-guarded `text[]` parameter — the expression a
+    // metadata index on `metadata->>'k'` is built on — with no `jsonb[]` parameter at
+    // all, so `$in: [false, true]` stays index-usable.
+    const { sql, values } = buildFilterQuery({ flag: { $in: [false, true] } }, 0, 10);
+
+    expect(sql).not.toContain('::jsonb[]');
+    expect(sql).toContain(inBooleans(`metadata->'flag'`, `metadata->>'flag'`, '$3'));
+    expect(sql).toContain(inBooleans(`arr_elem`, `arr_elem #>> '{}'`, '$3'));
+    expect(values).toEqual([0, 10, ['false', 'true']]);
   });
 
   it('keeps a large $in list to a bounded number of parameters', () => {
     // One parameter per operand used to exceed Postgres' 65535 bind-parameter
-    // limit for big $in lists; the whole list must now bind as two parameters.
+    // limit for big $in lists; the whole list must now bind as one array parameter
+    // per JSON type in the list.
     const operands = Array.from({ length: 70_000 }, (_, i) => (i % 2 === 0 ? `s${i}` : i));
     const { sql, values } = buildFilterQuery({ flag: { $in: operands } }, 0, 10);
 
@@ -395,10 +418,10 @@ describe('buildFilterQuery - typed JSONB operands', () => {
   it('negates $nin with the present/non-null guard for scalars and array elements', () => {
     const { sql, values } = buildFilterQuery({ flag: { $nin: [false, 'false'] } }, 0, 10);
     expect(sql).toContain(
-      `jsonb_typeof(metadata->'flag') <> 'null' AND NOT ((${inStrings(`metadata->'flag'`, `metadata->>'flag'`, '$3')} OR ${inJson(`metadata->'flag'`, '$4')}))`,
+      `jsonb_typeof(metadata->'flag') <> 'null' AND NOT ((${inStrings(`metadata->'flag'`, `metadata->>'flag'`, '$3')} OR ${inBooleans(`metadata->'flag'`, `metadata->>'flag'`, '$4')}))`,
     );
     expect(sql).toContain('NOT EXISTS (');
-    expect(values).toEqual([0, 10, ['false'], [false]]);
+    expect(values).toEqual([0, 10, ['false'], ['false']]);
   });
 
   it('type-guards scalar $in / $nin operands inside $elemMatch', () => {
@@ -408,9 +431,11 @@ describe('buildFilterQuery - typed JSONB operands', () => {
     expect(inSql.values).toEqual([0, 10, ['a'], [1]]);
 
     const ninSql = buildFilterQuery({ tags: { $elemMatch: { $nin: [false] } } }, 0, 10);
-    expect(ninSql.sql).toContain(`jsonb_typeof(elem) <> 'null' AND NOT ((${inJson('elem', '$3')}))`);
+    expect(ninSql.sql).toContain(
+      `jsonb_typeof(elem) <> 'null' AND NOT ((${inBooleans('elem', `elem #>> '{}'`, '$3')}))`,
+    );
     expect(ninSql.sql).toContain('NOT EXISTS');
-    expect(ninSql.values).toEqual([0, 10, [false]]);
+    expect(ninSql.values).toEqual([0, 10, ['false']]);
   });
 
   it('type-guards $eq / $ne on nested object arrays inside $elemMatch', () => {

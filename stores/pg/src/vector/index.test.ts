@@ -3,6 +3,7 @@ import * as pg from 'pg';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 
 import type { PgVectorConfig } from '../shared/config';
+import { buildDeleteFilterQuery } from './sql-builder';
 import { PgVector } from '.';
 
 describe('PgVector', () => {
@@ -4626,6 +4627,69 @@ describe('PgVector', () => {
       }
     });
 
+    it('keeps the emitted boolean $in / $nin membership on the metadata-index expression', async () => {
+      const indexName = await seedIndex({ metadataIndexes: ['value'] });
+
+      // Emitted-SQL regression: boolean operands must compare through the
+      // type-guarded text membership — `jsonb_typeof(...) = 'boolean' AND
+      // metadata->>'value' = ANY($n::text[])`, the expression the metadata index is
+      // built on — instead of a `jsonb[]` ANY, which the B-tree index cannot serve.
+      const booleanIn = buildDeleteFilterQuery({ value: { $in: [false, true] } });
+      expect(booleanIn.sql).toContain(
+        `jsonb_typeof(metadata->'value') = 'boolean' AND metadata->>'value' = ANY($1::text[])`,
+      );
+      expect(booleanIn.sql).not.toContain('::jsonb[]');
+      expect(booleanIn.values).toEqual([['false', 'true']]);
+
+      const mixedIn = buildDeleteFilterQuery({ value: { $in: [false, 0, 'false'] } });
+      expect(mixedIn.sql).toContain(
+        `jsonb_typeof(metadata->'value') = 'boolean' AND metadata->>'value' = ANY($2::text[])`,
+      );
+      expect(mixedIn.sql).toContain(`metadata->'value' = ANY($3::jsonb[])`);
+      expect(mixedIn.values).toEqual([['false'], ['false'], [0]]);
+
+      const booleanNin = buildDeleteFilterQuery({ value: { $nin: [false] } });
+      expect(booleanNin.sql).toContain(
+        `jsonb_typeof(metadata->'value') = 'boolean' AND metadata->>'value' = ANY($1::text[])`,
+      );
+      expect(booleanNin.sql).not.toContain('::jsonb[]');
+
+      const client = await vectorDB.pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+
+        // Planner, on the emitted predicate itself: the boolean membership is planned
+        // as the metadata-index expression (`metadata->>'value'`), not as `jsonb ANY`.
+        const fullPlan = await client.query(
+          `EXPLAIN SELECT vector_id FROM ${indexName} WHERE ${booleanIn.sql.trim().replace(/^WHERE\s+/i, '')}`,
+          booleanIn.values,
+        );
+        const fullPlanText = fullPlan.rows.map(row => row['QUERY PLAN']).join('\n');
+        expect(fullPlanText).toContain(`(metadata ->> 'value'::text) = ANY`);
+
+        // `$in` also matches elements of a stored array, so the emitted predicate is a
+        // `CASE` whose `THEN` arm runs a `jsonb_array_elements` subquery — a disjunction
+        // the planner cannot turn into an index condition (the same shape the base
+        // emitted, so this is not a regression). The `ELSE` arm, which is what runs for
+        // scalar metadata, is exactly the metadata-index expression; taking it verbatim
+        // out of the emitted SQL and explaining it shows the index serves the emitted
+        // membership clause.
+        const scalarArm = booleanIn.sql.match(/ELSE\s+([\s\S]*?)\s+END/)?.[1];
+        expect(scalarArm).toBeDefined();
+        const scalarPlan = await client.query(
+          `EXPLAIN SELECT vector_id FROM ${indexName} WHERE ${scalarArm}`,
+          booleanIn.values,
+        );
+        const scalarPlanText = scalarPlan.rows.map(row => row['QUERY PLAN']).join('\n');
+        expect(scalarPlanText).toMatch(/Index (Only )?Scan|Bitmap Index Scan/);
+        expect(scalarPlanText).toContain('_md_');
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    });
+
     it('compares numbers by numeric value, not by their JSON text form', async () => {
       const indexName = await seedIndex();
       // `1.0` and `1` are the same JSON number, and JS serializes both to `1`, so the
@@ -4665,13 +4729,45 @@ describe('PgVector', () => {
     it('does not exceed the Postgres bind-parameter limit for a large $in list', async () => {
       const indexName = await seedIndex();
       // One bind parameter per operand used to blow past Postgres' 65535 limit for
-      // lists this size; the operands must collapse into two array parameters.
-      const operands: Array<string | number> = Array.from({ length: 70_000 }, (_, i) =>
-        i % 2 === 0 ? `missing-${i}` : i + 1000,
+      // lists this size; the operands must collapse into a bounded number of array
+      // parameters regardless of how they are typed.
+      const operands: Array<string | number | boolean> = Array.from({ length: 70_000 }, (_, i) =>
+        i % 3 === 0 ? `missing-${i}` : i % 3 === 1 ? i + 1000 : false,
       );
-      operands.push('false');
 
-      await expect(queryIds(indexName, { value: { $in: operands } })).resolves.toEqual(['str-false']);
+      await expect(queryIds(indexName, { value: { $in: operands } })).resolves.toEqual(['bool-false']);
+    });
+
+    it('does not exceed the Postgres bind-parameter limit for a large $nin list', async () => {
+      const indexName = await seedIndex();
+      // Same limit as `$in`, but through the negated path, which wraps the membership
+      // predicate in the present/non-null guard.
+      const operands: Array<string | number | boolean> = Array.from({ length: 70_000 }, (_, i) =>
+        i % 3 === 0 ? `missing-${i}` : i % 3 === 1 ? i + 1000 : true,
+      );
+
+      await expect(queryIds(indexName, { value: { $nin: operands } })).resolves.toEqual([
+        'bool-false',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('compares numbers by numeric value inside $elemMatch', async () => {
+      const indexName = await seedIndex();
+      // Like the top-level numeric case: the stored `1.0` must still be found by a
+      // filter of `1` when the comparison happens on an array element.
+      await vectorDB.pool.query(
+        `UPDATE ${indexName} SET metadata = metadata || '{"scores": [1.0]}'::jsonb WHERE vector_id = 'num-one'`,
+      );
+
+      await expect(queryIds(indexName, { scores: { $elemMatch: { $in: [1] } } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { scores: { $elemMatch: { $eq: 1 } } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { scores: { $elemMatch: { $ne: 2 } } })).resolves.toEqual(['num-one']);
     });
   });
 });
