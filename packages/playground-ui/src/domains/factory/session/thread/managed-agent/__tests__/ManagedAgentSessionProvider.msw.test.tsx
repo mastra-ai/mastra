@@ -19,6 +19,9 @@ import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
+// jsdom has no layout, so it ships no scrollIntoView; the slash-command menu calls it.
+Element.prototype.scrollIntoView = () => {};
+
 const AGENT = 'coder';
 const RESOURCE = 'user-1';
 const THREAD = 'thread-1';
@@ -129,6 +132,7 @@ function serveThread(history: MastraDBMessage[]) {
       await record('send-tool-approval', request);
       return HttpResponse.json({ accepted: true, runId: 'run-0', toolCallId: 'call-1' });
     }),
+    http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
     http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json([])),
     http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
       HttpResponse.json({
@@ -223,5 +227,54 @@ describe('ManagedAgentSessionProvider', () => {
     await thread.ready();
 
     expect(await screen.findByText('Notes')).toBeTruthy();
+  });
+  it('sets a goal, shows its evaluation, and clears it', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let goal: Record<string, unknown> | undefined;
+    const objectiveUrl = `${AGENT_URL}/threads/${THREAD}/objective`;
+    server.use(
+      http.get(objectiveUrl, () => HttpResponse.json({ goal })),
+      http.put(objectiveUrl, async ({ request }) => {
+        const { objective } = (await request.json()) as { objective: string };
+        goal = { id: 'g1', objective, status: 'active', runsUsed: 0, maxRuns: 5, startedAt: 1, updatedAt: 1 };
+        return HttpResponse.json({ goal });
+      }),
+      http.delete(objectiveUrl, () => {
+        goal = undefined;
+        return HttpResponse.json({});
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/goal Ship the release notes{Enter}');
+    expect(await screen.findByText('Ship the release notes')).toBeTruthy();
+    expect(screen.getByText('0/5')).toBeTruthy();
+
+    await user.type(composer, 'Go{Enter}');
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    await thread.emit({ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} });
+    await thread.emit({
+      type: 'goal',
+      runId: 'run-1',
+      from: 'AGENT',
+      payload: {
+        objective: 'Ship the release notes',
+        iteration: 1,
+        maxRuns: 5,
+        passed: false,
+        status: 'active',
+        results: [],
+        reason: 'Notes file missing',
+      },
+    });
+    expect(await screen.findByText('Goal not met yet (1/5): Notes file missing')).toBeTruthy();
+    expect(screen.getByText('1/5')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /clear/i }));
+    await waitFor(() => expect(screen.queryByText('1/5')).toBeNull());
   });
 });

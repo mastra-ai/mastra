@@ -1,5 +1,7 @@
 import type { ModelSelectionRequest } from '@internal/factory-contract';
+import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
+import { useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -21,6 +23,7 @@ import { ChatTranscriptContext } from '../chat/context/ChatTranscriptContext';
 import type { ChatTranscriptApi } from '../chat/context/ChatTranscriptContext';
 import { ComposerImagesContext } from '../chat/context/ComposerImagesContext';
 import { initialChatRuntime } from '../chat/services/runtime';
+import type { GoalSnapshot } from '../chat/services/runtime';
 import { chatSessionPhase } from '../chat/services/sessionStatus';
 import { managedAgentTranscript } from './managedAgentTranscript';
 import type { PendingImage } from '@/domains/chat/transcript';
@@ -44,9 +47,8 @@ const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
 
 /**
  * Fills the session view's contexts from a managed agent's memory thread instead of an
- * Agent Controller session. The thread id is the session id. Goal, thinking, model
- * switching and permissions have no managed-agent path yet, so they are left out and the
- * view hides them.
+ * Agent Controller session. The thread id is the session id. Thinking, model switching and
+ * permissions have no managed-agent path yet, so they are left out and the view hides them.
  */
 export function ManagedAgentSessionProvider({
   agentId,
@@ -70,6 +72,9 @@ export function ManagedAgentSessionProvider({
   const [notices, setNotices] = useState<NoticeEntry[]>([]);
   const [resolvedPrompts, setResolvedPrompts] = useState<ReadonlySet<string>>(() => new Set());
   const [images, setImages] = useState<PendingImage[]>([]);
+  const [evaluation, setEvaluation] = useState<GoalSnapshot>();
+  const objective = useAgentObjective({ agentId, threadId, resourceId });
+  const objectiveActions = useAgentObjectiveActions({ agentId, threadId, resourceId });
   const historyLoading = Boolean(threadId) && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
 
   const threadsKey = managedAgentThreadsKey(agentId, resourceId);
@@ -78,12 +83,28 @@ export function ManagedAgentSessionProvider({
     queryFn: () => client.listMemoryThreads({ agentId, resourceId }),
   });
 
+  const onChunk = useCallback(async (chunk: ChunkType) => {
+    if (chunk.type !== 'goal') return;
+    const { objective, status, iteration, maxRuns, passed, reason } = chunk.payload;
+    setEvaluation({ objective, status, iteration, maxRuns, passed, reason });
+    setNotices(prev => [
+      ...prev,
+      {
+        kind: 'notice',
+        id: createLocalMessageId(),
+        level: 'info',
+        text: `Goal ${passed ? 'met' : `not met yet (${iteration}/${maxRuns})`}${reason ? `: ${reason}` : ''}`,
+      },
+    ]);
+  }, []);
+
   const sendMutation = useMutation({
     mutationFn: async (message: OutgoingMessage | string) => {
       const outgoing = typeof message === 'string' ? { text: message } : message;
       await chat.sendMessage({
         message: outgoing.text,
         threadId,
+        onChunk,
         coreUserMessages: outgoing.files?.length
           ? [
               {
@@ -134,6 +155,23 @@ export function ManagedAgentSessionProvider({
       setNotices(prev => [...prev, { kind: 'notice', id: createLocalMessageId(), level, text }]),
     [],
   );
+
+  const record = objective.data?.goal;
+  const runtime = useMemo<ChatRuntimeApi>(() => {
+    // A live evaluation is newer than the stored record until the record changes objective.
+    const goal: GoalSnapshot | undefined = !record
+      ? undefined
+      : evaluation?.objective === record.objective
+        ? { ...evaluation, status: record.status }
+        : {
+            objective: record.objective,
+            status: record.status,
+            iteration: record.runsUsed,
+            maxRuns: record.maxRuns ?? 0,
+            passed: record.status === 'done',
+          };
+    return { ...RUNTIME, goal };
+  }, [record, evaluation]);
 
   const running = chat.isRunning;
   const session = useMemo<ChatSessionContextApi>(
@@ -223,6 +261,14 @@ export function ManagedAgentSessionProvider({
     followUp: threadId
       ? text => client.getAgent(agentId).queueMessage({ message: text, resourceId, threadId })
       : undefined,
+    goal: threadId
+      ? {
+          set: objective => objectiveActions.set.mutateAsync({ objective }),
+          pause: () => objectiveActions.update.mutateAsync({ status: 'paused' }),
+          resume: () => objectiveActions.update.mutateAsync({ status: 'active' }),
+          clear: () => objectiveActions.clear.mutateAsync(),
+        }
+      : undefined,
     threads: {
       list: threadList?.map(thread => ({ id: thread.id, title: thread.title ?? undefined })),
     },
@@ -233,7 +279,7 @@ export function ManagedAgentSessionProvider({
   return (
     <ChatSessionContext.Provider value={session}>
       <ChatConnectionContext.Provider value={connection}>
-        <ChatRuntimeContext.Provider value={RUNTIME}>
+        <ChatRuntimeContext.Provider value={runtime}>
           <ChatThreadMessagesContext.Provider value={messages}>
             <ChatSessionActionsContext.Provider value={actions}>
               <ChatTranscriptContext.Provider value={transcript}>
