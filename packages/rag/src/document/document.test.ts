@@ -543,6 +543,30 @@ describe('MDocument', () => {
       expectCorrectStartIndexes(chunks, unicodeText);
       expect(chunks.filter(chunk => chunk.text.includes('\uFFFD'))).toEqual([]);
     });
+
+    it('reports the real start of every chunk for mixed scripts without repeated sections', async () => {
+      const unicodeText =
+        'English 中文 हिन्दी 日本語 👋🏽🌍🚀🧪 ' +
+        'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ' +
+        '检索增强生成 हिन्दी पाठ 👋🏽🌍 ' +
+        'nu xi omicron pi rho sigma tau upsilon phi chi psi omega ' +
+        '日本語 中文 हिन्दी English 🚀🧪🌍👋🏽 ' +
+        'one two three four five six seven eight nine ten ' +
+        'अल्फा बीटा गामा डेल्टा 中文 日本語 ' +
+        'eleven twelve thirteen fourteen fifteen sixteen seventeen';
+      const doc = MDocument.fromText(unicodeText);
+      const chunks = await doc.chunk({
+        strategy: 'token',
+        encodingName: 'cl100k_base',
+        maxSize: 7,
+        overlap: 2,
+        stripWhitespace: false,
+        addStartIndex: true,
+      });
+
+      expectCorrectStartIndexes(chunks, unicodeText);
+      expect(chunks.filter(chunk => chunk.text.includes('\uFFFD'))).toEqual([]);
+    });
   });
 
   describe('chunkRecursive', () => {
