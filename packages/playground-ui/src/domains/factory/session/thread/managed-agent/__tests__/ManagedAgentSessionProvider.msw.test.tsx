@@ -217,6 +217,37 @@ describe('ManagedAgentSessionProvider', () => {
     expect(await screen.findByText('Hi, ready.')).toBeTruthy();
   });
 
+  it('shows observational memory budgets and phase from the stream', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'Hello there{Enter}');
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+
+    await thread.emit({ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} });
+    await thread.emit({
+      type: 'data-om-status',
+      data: {
+        windows: {
+          active: { messages: { tokens: 1200, threshold: 30000 }, observations: { tokens: 0, threshold: 40000 } },
+          buffered: { observations: { status: 'idle' }, reflection: { status: 'idle' } },
+        },
+      },
+    });
+    expect(
+      await screen.findByRole('button', { name: /^Memory budgets: Message window until next observation/ }),
+    ).toBeTruthy();
+
+    await thread.emit({ type: 'data-om-observation-start', data: { cycleId: 'c1', operationType: 'observation' } });
+    expect(
+      await screen.findByRole('button', { name: /^Memory budgets: Saving the message window to memory,/ }),
+    ).toBeTruthy();
+  });
+
   it('lists the agent threads for the resource', async () => {
     function ThreadTitles() {
       const { threads } = useChatSessionActions();

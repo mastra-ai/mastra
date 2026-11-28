@@ -1,9 +1,10 @@
 import type { ModelSelectionRequest } from '@internal/factory-contract';
+import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useReducer, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { ChatCommandsProvider } from '../chat/context/ChatCommandsProvider';
@@ -23,7 +24,7 @@ import { ChatTranscriptContext } from '../chat/context/ChatTranscriptContext';
 import type { ChatTranscriptApi } from '../chat/context/ChatTranscriptContext';
 import { ComposerImagesContext } from '../chat/context/ComposerImagesContext';
 import { useSessionHost } from '../chat/context/SessionHostContext';
-import { initialChatRuntime } from '../chat/services/runtime';
+import { initialChatRuntime, runtimeReducer } from '../chat/services/runtime';
 import type { GoalSnapshot } from '../chat/services/runtime';
 import { chatSessionPhase } from '../chat/services/sessionStatus';
 import { managedAgentTranscript } from './managedAgentTranscript';
@@ -33,15 +34,6 @@ import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript'
 import { ChatAnnotationsProvider } from '@/ds/components/ai/annotations';
 
 const NO_SELECTION: ModelSelectionRequest = { kind: 'default' };
-
-const RUNTIME: ChatRuntimeApi = {
-  followUpCount: initialChatRuntime.followUpCount,
-  runsStarted: initialChatRuntime.runsStarted,
-  omPhase: initialChatRuntime.omPhase,
-  bufferingMessages: false,
-  bufferingObservations: false,
-  tokensPerSec: 0,
-};
 
 const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
   ['managed-agent-session', agentId, resourceId, 'threads'] as const;
@@ -84,8 +76,12 @@ export function ManagedAgentSessionProvider({
     queryFn: () => client.listMemoryThreads({ agentId, resourceId }),
   });
 
+  const [omState, dispatchOm] = useReducer(runtimeReducer, initialChatRuntime);
+
   const onChunk = useCallback(
     async (chunk: ChunkType) => {
+      const omEvent = omEventFromChunk(chunk, threadId);
+      if (omEvent) dispatchOm({ type: 'event', event: omEvent });
       if (chunk.type !== 'goal') return;
       const { objective, status, iteration, maxRuns, passed, reason, pending } = chunk.payload;
       setEvaluation({ objective, status, iteration, maxRuns, passed, reason });
@@ -187,8 +183,17 @@ export function ManagedAgentSessionProvider({
             maxRuns: record.maxRuns ?? 0,
             passed: record.status === 'done',
           };
-    return { ...RUNTIME, goal };
-  }, [record, evaluation]);
+    return {
+      followUpCount: omState.followUpCount,
+      runsStarted: omState.runsStarted,
+      omPhase: omState.omPhase,
+      omProgress: omState.omProgress,
+      bufferingMessages: omState.bufferingMessages,
+      bufferingObservations: omState.bufferingObservations,
+      tokensPerSec: 0,
+      goal,
+    };
+  }, [record, evaluation, omState]);
 
   const running = chat.isRunning;
   const session = useMemo<ChatSessionContextApi>(

@@ -341,6 +341,16 @@
         "default": "./dist/llm/reasoning/index.cjs"
       }
     },
+    "./memory/om-events": {
+      "import": {
+        "types": "./dist/memory/om-events/index.d.ts",
+        "default": "./dist/memory/om-events/index.js"
+      },
+      "require": {
+        "types": "./dist/memory/om-events/index.d.ts",
+        "default": "./dist/memory/om-events/index.cjs"
+      }
+    },
     "./knowledge": {
       "import": {
         "types": "./dist/knowledge/index.d.ts",
