@@ -51,3 +51,35 @@ describe('replayed run chunks', () => {
     expect(replayed).toEqual(once);
   });
 });
+
+describe('replayed run with a rotated message id', () => {
+  const rotated: ChunkType[] = [
+    c('start', { messageId: 'msg-a' }),
+    c('step-start', { messageId: 'msg-a' }),
+    c('text-start', { id: 'x1' }),
+    c('text-delta', { id: 'x1', text: 'first' }),
+    c('text-end', { id: 'x1' }),
+    c('step-start', { messageId: 'msg-b' }),
+    c('text-start', { id: 'x2' }),
+    c('text-delta', { id: 'x2', text: 'second' }),
+    c('text-end', { id: 'x2' }),
+  ];
+  const shape = (conversation: ReturnType<typeof accumulateChunk>) =>
+    conversation.map(m => `${m.id}:${summary([m]).join('|')}`);
+
+  it('rebuilds each message of the run once', () => {
+    const once = shape(apply(rotated));
+    expect(once).toEqual(['msg-a:text:first', 'msg-b:text:second']);
+    expect(shape(apply(rotated, apply(rotated)))).toEqual(once);
+  });
+
+  it('keeps messages from other runs', () => {
+    const other = { ...c('start', { messageId: 'msg-other' }), runId: 'run-0' } as ChunkType;
+    const before = accumulateChunk({ chunk: other, conversation: [], metadata: { mode: 'stream', runId: 'run-0' } });
+    expect(shape(apply(rotated, apply(rotated, before))).map(s => s.split(':')[0])).toEqual([
+      'msg-other',
+      'msg-a',
+      'msg-b',
+    ]);
+  });
+});

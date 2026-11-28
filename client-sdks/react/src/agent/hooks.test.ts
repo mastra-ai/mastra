@@ -368,13 +368,36 @@ describe('useChat forwards clientTools', () => {
     nextSubscribeChunks = [];
 
     const { unmount } = renderHook(
-      () => useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
       { wrapper },
     );
 
     await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
     keepSubscriptionOpen = true;
     unmount();
+  });
+
+  it('keeps retrying when a reconnect request fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    keepSubscriptionOpen = false;
+    nextSubscribeChunks = [];
+
+    const { unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(1));
+    subscribeToThreadMock
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'))
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'));
+    keepSubscriptionOpen = true;
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(4), { timeout: 6000 });
+    unmount();
+    consoleError.mockRestore();
   });
 
   it('hydrates messages from the thread-history chunk when withInitialHistory is set', async () => {
@@ -1828,8 +1851,7 @@ describe('useChat optimistic pending user message', () => {
     // so the echo can reconcile the pending bubble.
     expect(sendMessageMock).toHaveBeenCalledTimes(1);
     const sendArgs = sendMessageMock.mock.calls[0]?.[0] as
-      | { message?: { metadata?: Record<string, unknown> } }
-      | undefined;
+      { message?: { metadata?: Record<string, unknown> } } | undefined;
     expect(sendArgs?.message?.metadata?.[CLIENT_MESSAGE_ID_KEY]).toBe(optimisticMessageId);
   });
 

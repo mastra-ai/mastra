@@ -454,8 +454,7 @@ export const useChat = ({
   }, [propsRequestContext]);
 
   type SignalContentPart =
-    | { type: 'text'; text: string }
-    | { type: 'file'; data: string; mediaType: string; filename?: string };
+    { type: 'text'; text: string } | { type: 'file'; data: string; mediaType: string; filename?: string };
   type UserMessageSignalContents = string | SignalContentPart[];
 
   const normalizeSignalFileData = (data: string | URL | ArrayBuffer | Uint8Array) => {
@@ -651,6 +650,22 @@ export const useChat = ({
         setSubscriptionPagination(undefined);
       };
 
+      // Reopen after the stream ends or fails without us closing it (proxy
+      // timeout, deploy, network drop), or signals that arrive while idle
+      // never show until reload. Only the attempt that owned the refs retries.
+      const scheduleReconnect = (owned: boolean) => {
+        if (!owned || subscriptionAbort.signal.aborted) return;
+        const attempt = _threadReconnectAttemptsRef.current++;
+        _threadReconnectTimerRef.current = setTimeout(
+          () => {
+            _threadReconnectTimerRef.current = undefined;
+            if (_threadSubscriptionAbortRef.current !== null) return;
+            void ensureThreadSubscription({ threadId, resourceId }).catch(() => {});
+          },
+          Math.min(500 * 2 ** attempt, 10_000),
+        );
+      };
+
       const clientWithAbort = new MastraClient({
         ...baseClient!.options,
         abortSignal: subscriptionAbort.signal,
@@ -735,19 +750,7 @@ export const useChat = ({
               }
               const ownsSubscription = _threadSubscriptionAbortRef.current === subscriptionAbort;
               releaseSubscriptionRefs();
-              // The stream ended without us closing it (proxy timeout, deploy,
-              // network drop). Reopen it, or signals that arrive while idle
-              // never show until reload.
-              if (!ownsSubscription || subscriptionAbort.signal.aborted) return;
-              const attempt = _threadReconnectAttemptsRef.current++;
-              _threadReconnectTimerRef.current = setTimeout(
-                () => {
-                  _threadReconnectTimerRef.current = undefined;
-                  if (_threadSubscriptionAbortRef.current !== null) return;
-                  void ensureThreadSubscription({ threadId, resourceId }).catch(() => {});
-                },
-                Math.min(500 * 2 ** attempt, 10_000),
-              );
+              scheduleReconnect(ownsSubscription);
             });
         })
         .catch(error => {
@@ -755,6 +758,7 @@ export const useChat = ({
           // fetch instead of re-awaiting this rejected promise. Without this,
           // an aborted mount-time subscribe strands the channel and the reply
           // never arrives until reload (issue #18768).
+          const ownsSubscription = _threadSubscriptionAbortRef.current === subscriptionAbort;
           releaseSubscriptionRefs();
 
           if (isThreadSignalUnsupportedError(error)) {
@@ -764,6 +768,7 @@ export const useChat = ({
           if (!isAbortError(error)) {
             console.error('[useChat] Thread subscription failed', error);
             setIsRunning(false);
+            scheduleReconnect(ownsSubscription);
           }
           throw error;
         });

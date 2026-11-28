@@ -764,11 +764,15 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       const messageId = typeof chunk.payload?.messageId === 'string' ? chunk.payload.messageId : undefined;
       // A repeated `start` for a message already on screen means the server is
       // replaying the run from the beginning (resubscribe mid-run). Clear the
-      // message's parts so the replay rebuilds it once instead of appending.
-      if (messageId && result.some(message => message.id === messageId)) {
-        return result.map(message =>
-          message.id === messageId ? { ...message, content: { ...message.content, parts: [] } } : message,
-        );
+      // message's parts, and drop the run's later messages (rotated ids from
+      // `step-start`), so the replay rebuilds each of them once in order.
+      const startIndex = messageId ? result.findIndex(message => message.id === messageId) : -1;
+      if (startIndex !== -1) {
+        return result.flatMap((message, index) => {
+          if (index === startIndex) return [{ ...message, content: { ...message.content, parts: [] } }];
+          const fromRun = message.role === 'assistant' && message.content.metadata?.runId === chunk.runId;
+          return index > startIndex && fromRun ? [] : [message];
+        });
       }
       return [...result, newAssistantMessage(messageId ?? `start-${chunk.runId + Date.now()}`, [], metadata)];
     }
@@ -1433,8 +1437,7 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       // Workflow stream output: accumulate into watch-result state
       if (payloadOutput?.type?.startsWith('workflow-')) {
         const existingWorkflowState = (toolPart.toolInvocation as any).result as
-          | WorkflowStreamResult<any, any, any, any>
-          | undefined;
+          WorkflowStreamResult<any, any, any, any> | undefined;
         const updated = mapWorkflowStreamChunkToWatchResult(existingWorkflowState, payloadOutput);
 
         parts[toolPartIndex] = {
