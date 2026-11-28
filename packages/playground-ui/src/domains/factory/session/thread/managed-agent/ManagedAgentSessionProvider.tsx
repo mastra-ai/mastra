@@ -6,15 +6,15 @@ import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo, useReducer, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
 import type { ReactNode } from 'react';
-
 import { ChatCommandsProvider } from '../chat/context/ChatCommandsProvider';
+
 import { ChatConnectionContext } from '../chat/context/ChatConnectionContext';
 import type { ChatConnectionApi } from '../chat/context/ChatConnectionContext';
 import { ChatModelsContext } from '../chat/context/ChatModelsContext';
-
 import type { ChatModelsApi } from '../chat/context/ChatModelsContext';
+
 import { ChatRuntimeContext } from '../chat/context/ChatRuntimeContext';
 import type { ChatRuntimeApi } from '../chat/context/ChatRuntimeContext';
 import { ChatSessionActionsContext } from '../chat/context/ChatSessionActionsContext';
@@ -36,6 +36,7 @@ import type { PendingImage } from '@/domains/chat/transcript';
 import { createLocalMessageId } from '@/domains/chat/transcript/services/transcript';
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
 import { DEFAULT_THINKING_LEVEL } from '@/domains/factory/models/model-packs';
+import type { ActivityStatus } from '@/ds/components/Activity';
 import { ChatAnnotationsProvider } from '@/ds/components/ai/annotations';
 
 const NO_SELECTION: ModelSelectionRequest = { kind: 'default' };
@@ -71,6 +72,7 @@ export function ManagedAgentSessionProvider({
   threadId,
   baseUrl,
   activeModelId,
+  onActivityChange,
   children,
 }: {
   agentId: string;
@@ -79,6 +81,8 @@ export function ManagedAgentSessionProvider({
   threadId?: string;
   baseUrl: string;
   activeModelId?: string;
+  /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
+  onActivityChange?: (threadId: string, status: ActivityStatus | undefined) => void;
   children: ReactNode;
 }) {
   const client = useMastraClient();
@@ -236,6 +240,12 @@ export function ManagedAgentSessionProvider({
   }, [record, evaluation, omState]);
 
   const running = chat.isRunning;
+  const activity: ActivityStatus | undefined = chat.isAwaitingToolApproval ? 'ready' : running ? 'working' : undefined;
+  useEffect(() => {
+    if (!threadId || !onActivityChange) return;
+    onActivityChange(threadId, activity);
+    return () => onActivityChange(threadId, undefined);
+  }, [threadId, activity, onActivityChange]);
   const session = useMemo<ChatSessionContextApi>(
     () => ({
       sessionId: threadId ?? '',

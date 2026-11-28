@@ -156,12 +156,21 @@ function serveThread(history: MastraDBMessage[]) {
   return { emit, ready, requests };
 }
 
-function renderSession(children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />) {
+function renderSession(
+  children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
+  onActivityChange?: (threadId: string, status: string | undefined) => void,
+) {
   return renderWithProviders(
     <SessionHostContext.Provider value={host}>
       <SidebarProvider>
         <OverlaysProvider>
-          <ManagedAgentSessionProvider agentId={AGENT} resourceId={RESOURCE} threadId={THREAD} baseUrl={TEST_BASE_URL}>
+          <ManagedAgentSessionProvider
+            agentId={AGENT}
+            resourceId={RESOURCE}
+            threadId={THREAD}
+            baseUrl={TEST_BASE_URL}
+            onActivityChange={onActivityChange}
+          >
             {children}
           </ManagedAgentSessionProvider>
         </OverlaysProvider>
@@ -178,6 +187,15 @@ describe('ManagedAgentSessionProvider', () => {
 
     expect(await screen.findByText('Write the notes file')).toBeTruthy();
     expect(await screen.findByRole('button', { name: /approve/i })).toBeTruthy();
+  });
+
+  it('reports the thread as waiting on you while a tool call needs approval', async () => {
+    const thread = serveThread([question, awaitingApproval]);
+    const activity = vi.fn();
+    renderSession(undefined, activity);
+    await thread.ready();
+
+    await waitFor(() => expect(activity).toHaveBeenLastCalledWith(THREAD, 'ready'));
   });
 
   it('approves the waiting tool call through the agent', async () => {
