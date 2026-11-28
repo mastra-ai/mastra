@@ -257,6 +257,23 @@ describe('ManagedAgentSessionProvider', () => {
     await user.type(composer, 'Go{Enter}');
     await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
     await thread.emit({ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} });
+    // Judge progress: updates the panel, adds no transcript row.
+    for (let i = 0; i < 3; i++) {
+      await thread.emit({
+        type: 'goal',
+        runId: 'run-1',
+        from: 'AGENT',
+        payload: {
+          objective: 'Ship the release notes',
+          iteration: 1,
+          maxRuns: 5,
+          passed: false,
+          status: 'active',
+          results: [],
+          pending: true,
+        },
+      });
+    }
     await thread.emit({
       type: 'goal',
       runId: 'run-1',
@@ -272,6 +289,7 @@ describe('ManagedAgentSessionProvider', () => {
       },
     });
     expect(await screen.findByText('Goal not met yet (1/5): Notes file missing')).toBeTruthy();
+    expect(screen.queryAllByText(/^Goal not met yet/)).toHaveLength(1);
     expect(screen.getByText('1/5')).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: /clear/i }));

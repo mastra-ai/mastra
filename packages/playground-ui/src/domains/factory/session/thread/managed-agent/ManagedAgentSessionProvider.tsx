@@ -1,7 +1,7 @@
 import type { ModelSelectionRequest } from '@internal/factory-contract';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
-import { useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
+import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -83,20 +83,26 @@ export function ManagedAgentSessionProvider({
     queryFn: () => client.listMemoryThreads({ agentId, resourceId }),
   });
 
-  const onChunk = useCallback(async (chunk: ChunkType) => {
-    if (chunk.type !== 'goal') return;
-    const { objective, status, iteration, maxRuns, passed, reason } = chunk.payload;
-    setEvaluation({ objective, status, iteration, maxRuns, passed, reason });
-    setNotices(prev => [
-      ...prev,
-      {
-        kind: 'notice',
-        id: createLocalMessageId(),
-        level: 'info',
-        text: `Goal ${passed ? 'met' : `not met yet (${iteration}/${maxRuns})`}${reason ? `: ${reason}` : ''}`,
-      },
-    ]);
-  }, []);
+  const onChunk = useCallback(
+    async (chunk: ChunkType) => {
+      if (chunk.type !== 'goal') return;
+      const { objective, status, iteration, maxRuns, passed, reason, pending } = chunk.payload;
+      setEvaluation({ objective, status, iteration, maxRuns, passed, reason });
+      // Judge progress arrives as pending chunks; only the verdict gets a transcript row.
+      if (pending) return;
+      void queryClient.invalidateQueries({ queryKey: agentObjectiveQueryKey(agentId, { threadId, resourceId }) });
+      setNotices(prev => [
+        ...prev,
+        {
+          kind: 'notice',
+          id: createLocalMessageId(),
+          level: 'info',
+          text: `Goal ${passed ? 'met' : `not met yet (${iteration}/${maxRuns})`}${reason ? `: ${reason}` : ''}`,
+        },
+      ]);
+    },
+    [queryClient, agentId, threadId, resourceId],
+  );
 
   const sendMutation = useMutation({
     mutationFn: async (message: OutgoingMessage | string) => {
@@ -162,7 +168,7 @@ export function ManagedAgentSessionProvider({
     const goal: GoalSnapshot | undefined = !record
       ? undefined
       : evaluation?.objective === record.objective
-        ? { ...evaluation, status: record.status }
+        ? evaluation
         : {
             objective: record.objective,
             status: record.status,
@@ -263,10 +269,13 @@ export function ManagedAgentSessionProvider({
       : undefined,
     goal: threadId
       ? {
-          set: objective => objectiveActions.set.mutateAsync({ objective }),
-          pause: () => objectiveActions.update.mutateAsync({ status: 'paused' }),
-          resume: () => objectiveActions.update.mutateAsync({ status: 'active' }),
-          clear: () => objectiveActions.clear.mutateAsync(),
+          // A user change makes the stored record the newest goal state.
+          set: objective => objectiveActions.set.mutateAsync({ objective }).finally(() => setEvaluation(undefined)),
+          pause: () =>
+            objectiveActions.update.mutateAsync({ status: 'paused' }).finally(() => setEvaluation(undefined)),
+          resume: () =>
+            objectiveActions.update.mutateAsync({ status: 'active' }).finally(() => setEvaluation(undefined)),
+          clear: () => objectiveActions.clear.mutateAsync().finally(() => setEvaluation(undefined)),
         }
       : undefined,
     threads: {
