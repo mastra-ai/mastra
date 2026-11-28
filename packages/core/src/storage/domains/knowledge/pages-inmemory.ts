@@ -527,6 +527,17 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .map(clone);
   }
 
+  async findPagesByNames(input: {
+    names: string[];
+    read: Parameters<Store['findPagesByName']>[0]['read'];
+    scopeId?: string;
+    limit?: number;
+  }): Promise<Record<string, KnowledgePage[]>> {
+    const found: Record<string, KnowledgePage[]> = {};
+    for (const name of new Set(input.names)) found[name] = await this.findPagesByName({ ...input, name });
+    return found;
+  }
+
   async listChildPages(input: Parameters<Store['listChildPages']>[0]) {
     const pages = this.#children(input.parentId)
       .filter(page => !page.isScope && this.#pageReadable(page, input.read))

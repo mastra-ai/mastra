@@ -633,6 +633,26 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       [change.runId, change.sourceId, change.pageId, change.change, change.title, change.path],
     );
   }
+  async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
+    // A key recorded twice keeps its first place and its last record; one statement can't upsert a row twice.
+    const rows = [...new Map(changes.map(change => [`${change.runId}\u0000${change.sourceId}`, change])).values()];
+    if (!rows.length) return;
+    await this.#client.none(
+      `INSERT INTO ${this.#t.changes} (run_id, source_id, page_id, change, title, path)
+       SELECT r, s, p, c, t, h FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) WITH ORDINALITY AS x(r, s, p, c, t, h, o)
+       ORDER BY o
+       ON CONFLICT (run_id, source_id) DO UPDATE SET
+         page_id = EXCLUDED.page_id, change = EXCLUDED.change, title = EXCLUDED.title, path = EXCLUDED.path`,
+      [
+        rows.map(row => row.runId),
+        rows.map(row => row.sourceId),
+        rows.map(row => row.pageId),
+        rows.map(row => row.change),
+        rows.map(row => row.title),
+        rows.map(row => row.path),
+      ],
+    );
+  }
   async listRunChanges(
     runId: string,
     options: { after?: string; limit?: number } = {},

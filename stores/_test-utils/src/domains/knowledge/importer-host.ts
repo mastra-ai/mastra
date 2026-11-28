@@ -1140,19 +1140,35 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       // Every transaction view shares the store's prototype, so this reaches the flush's writes.
       const proto = Object.getPrototypeOf(await knowledge.getStorage()) as {
         replacePageBodyLinks: (...args: unknown[]) => Promise<void>;
+        applyPageWrites?: (input: { writes: Array<{ op: string }> }) => Promise<void>;
       };
+      // Op by op, the second page's link write fails; batched, the one write of every page's links.
       const original = proto.replacePageBodyLinks;
       let calls = 0;
       const spy = vi.spyOn(proto, 'replacePageBodyLinks').mockImplementation(function (this: unknown, ...args) {
         if (++calls === 2) return Promise.reject(new Error('link index is down'));
         return original.apply(this, args);
       });
+      const originalWrites = proto.applyPageWrites;
+      let linkBatches = 0;
+      const batch = originalWrites
+        ? vi.spyOn(proto as Required<typeof proto>, 'applyPageWrites').mockImplementation(function (
+            this: unknown,
+            input,
+          ) {
+            if (input.writes.every(write => write.op === 'replace-links') && ++linkBatches === 1) {
+              return Promise.reject(new Error('link index is down'));
+            }
+            return originalWrites.call(this, input);
+          })
+        : null;
       try {
         await expect(flushOnce(host, started.runId, started.generation, 1, ops)).rejects.toThrow();
       } finally {
         spy.mockRestore();
+        batch?.mockRestore();
       }
-      expect(calls).toBe(2);
+      expect(calls === 2 || linkBatches === 1).toBe(true);
       expect(await page('notion')).toBeNull();
       expect(await page('notion/p1')).toBeNull();
 
@@ -1757,6 +1773,10 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
   describe('batched flushes', () => {
     type Proto = Record<string, unknown>;
     /** Runs `work` with the store's batch node writes hidden, so the sink saves op by op. */
+    type PageWrites = { writes: Array<{ op: string }> };
+    function pageWriteCalls(spy: { mock: { calls: Array<[PageWrites]> } }) {
+      return spy.mock.calls.filter(([input]) => input.writes.some(write => write.op !== 'replace-links'));
+    }
     async function perOp<T>(knowledge: Knowledge, work: () => Promise<T>): Promise<T> {
       const proto = Object.getPrototypeOf((await knowledge.getStorage()).importers!) as Proto;
       const own = Object.getOwnPropertyDescriptor(proto, 'writeNodes');
@@ -1815,7 +1835,16 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const storage = await knowledge.getStorage();
       const proto = Object.getPrototypeOf(storage) as Proto;
       if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
-      const writes = vi.spyOn(proto as { applyPageWrites: () => Promise<void> }, 'applyPageWrites');
+      const spied = vi.spyOn(proto as { applyPageWrites: (input: PageWrites) => Promise<void> }, 'applyPageWrites');
+      // Link repair is its own batched write (links only); these count the page writes.
+      const writes = {
+        mock: {
+          get calls() {
+            return pageWriteCalls(spied);
+          },
+        },
+        mockRestore: () => spied.mockRestore(),
+      };
       const creates = vi.spyOn(proto as { createPage: () => Promise<void> }, 'createPage');
       const b1 = { writes: 0, creates: 0 };
       const both = async (ops: KnowledgeImporterOp[]) => {
@@ -1878,7 +1907,16 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const proto = Object.getPrototypeOf(storage) as Proto;
       if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
       const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
-      const writes = vi.spyOn(proto as { applyPageWrites: () => Promise<void> }, 'applyPageWrites');
+      const spied = vi.spyOn(proto as { applyPageWrites: (input: PageWrites) => Promise<void> }, 'applyPageWrites');
+      // Link repair is its own batched write (links only); these count the page writes.
+      const writes = {
+        mock: {
+          get calls() {
+            return pageWriteCalls(spied);
+          },
+        },
+        mockRestore: () => spied.mockRestore(),
+      };
       // Settle slices stay op by op and may update pages; they never move or delete one here.
       const single = ['movePage', 'deletePage'].map(name =>
         vi.spyOn(proto as Record<string, () => Promise<void>>, name),
@@ -1954,6 +1992,91 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       }
       expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
       expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+    });
+
+    it("repairs the link index, people's pages included, as saving op by op does", async () => {
+      // Each binding has its own scope, so names resolve in each the same way.
+      const { knowledge, run } = setup([
+        { id: 'b1', target: 'docs:acme#notion' },
+        { id: 'b2', target: 'docs:globex#notion' },
+      ]);
+      const storage = await knowledge.getStorage();
+      const proto = Object.getPrototypeOf(storage) as Proto;
+      if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
+      const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+      const orgs = ['acme', 'globex'] as const;
+      // The first run materializes both scopes; then a person writes pages that link into the folder.
+      for (const [i, org] of orgs.entries()) {
+        const ops = [upsert({ sourceId: 'seed' })];
+        expect(await (i ? perOp(knowledge, () => run(ops, 'b2')) : run(ops, 'b1'))).toMatchObject({
+          outcome: 'succeeded',
+        });
+        const [scope] = await storage.getScopesByAddress([`docs:${org}`]);
+        for (const name of ['Q', 'Hub']) {
+          await storage.createPage({
+            parentId: scope!.id,
+            name,
+            body:
+              name === 'Hub'
+                ? `[[P2]] [[docs:${org}#notion/p1/p3]] [[Q]] [[Later]] [[docs:${org}#notion/gone]] [[docs:${org}]]`
+                : 'a person wrote Q',
+            provenance: { author: 'person' },
+          });
+        }
+      }
+      // Hub's links start unindexed, so only the flushes' repair can resolve them.
+      for (const org of orgs) {
+        const [scope] = await storage.getScopesByAddress([`docs:${org}`]);
+        const [hub] = (await storage.listPages({ read: 'all', scopeId: scope!.id, namePrefix: 'Hub' })).pages;
+        const body = hub!.body!;
+        await storage.replacePageBodyLinks({
+          pageId: hub!.id,
+          links: [...body.matchAll(/\[\[([^\]]+)\]\]/g)].map(([, ref]) => ({
+            ref: ref!.toLowerCase(),
+            toPageId: null,
+            count: 1,
+          })),
+        });
+      }
+      const flushes: KnowledgeImporterOp[][] = [
+        // Creates answer Hub's path, name and unresolved refs; a second Q makes Hub's [[Q]] ambiguous.
+        [
+          upsert({ sourceId: 'p1', links: [{ sourceId: 'p2' }] }),
+          upsert({ sourceId: 'p2', title: 'P2', links: [{ sourceId: 'p1' }] }),
+          upsert({ sourceId: 'q', title: 'Q' }),
+          upsert({ sourceId: 'gone' }),
+        ],
+        // A child under p1 answers Hub's path; a rename frees P2; a remove leaves a ref unresolved.
+        [
+          upsert({ sourceId: 'p3', parent: 'p1' }),
+          upsert({ sourceId: 'p2', title: 'P2 renamed', links: [{ sourceId: 'p1' }] }),
+          upsert({ sourceId: 'later', title: 'Later' }),
+          { op: 'remove', sourceId: 'gone' },
+        ],
+        // p1 moves under q with p3: Hub's path to p3 no longer resolves.
+        [upsert({ sourceId: 'p1', parent: 'q', links: [{ sourceId: 'p2' }] })],
+      ];
+      for (const ops of flushes) {
+        expect(await run(ops, 'b1')).toMatchObject({ outcome: 'succeeded' });
+        expect(await perOp(knowledge, () => run(ops, 'b2'))).toMatchObject({ outcome: 'succeeded' });
+      }
+      expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
+      // Every resolved body link in each scope, as from-name to to-name.
+      const edges = async (org: string) => {
+        const [scope] = await storage.getScopesByAddress([`docs:${org}`]);
+        const pages = (await storage.listPages({ read: 'all', scopeId: scope!.id, limit: 100 })).pages;
+        const label = new Map([...pages, scope!].map(page => [page.id, `${page.name}@${page.key ?? '-'}`]));
+        const links = await storage.listPageLinks({ pageIds: [...label.keys()], read: 'all', kinds: ['body'] });
+        return [...new Set(links.map(link => `${label.get(link.fromPageId)} -> ${label.get(link.toPageId)}`))]
+          .map(edge => edge.replaceAll(org, 'ORG'))
+          .sort();
+      };
+      const acme = await edges('acme');
+      expect(acme).toEqual(await edges('globex'));
+      // Hub ends with P2 freed, Q ambiguous and p3 moved away: of the folder's pages only Later resolves.
+      const hub = acme.filter(edge => edge.startsWith('Hub@'));
+      expect(hub.some(edge => edge.includes('-> Later@'))).toBe(true);
+      expect(hub.filter(edge => /-> (Q|P2|P3|GONE)@/.test(edge))).toEqual([]);
     });
 
     it("records why a flush was saved op by op in its receipt and the run's counts", async () => {

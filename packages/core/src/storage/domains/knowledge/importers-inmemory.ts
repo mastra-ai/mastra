@@ -338,6 +338,9 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     const order = this.#s.changes.get(id)?.order ?? ++this.#s.order;
     this.#s.changes.set(id, { order, change: structuredClone(change) });
   }
+  async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
+    for (const change of changes) await this.recordRunChange(change);
+  }
   async listRunChanges(
     runId: string,
     options: { after?: string; limit?: number } = {},

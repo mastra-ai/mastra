@@ -698,6 +698,36 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         expect(all.find(c => c.sourceId === 'a')).toMatchObject({ change: 'updated', title: 'A' });
         expect(first.items[0]?.sourceId).toBe('z');
       });
+
+      it('recordRunChanges records as recordRunChange would one by one', async ctx => {
+        if (!importers.recordRunChanges) ctx.skip();
+        await start();
+        const change = (sourceId: string, kind: 'created' | 'updated', title = sourceId) => ({
+          runId,
+          sourceId,
+          pageId: `p-${sourceId}`,
+          change: kind,
+          title,
+          path: sourceId,
+        });
+        await importers.recordRunChange(change('m', 'created'));
+        // m was recorded before; a repeats within the batch and keeps its first place with its last record.
+        await importers.recordRunChanges!([
+          change('z', 'created'),
+          change('a', 'created'),
+          change('m', 'updated', 'M'),
+          change('a', 'updated', 'A'),
+          change('b', 'created'),
+        ]);
+        await importers.recordRunChanges!([]);
+        const { items } = await importers.listRunChanges(runId, { limit: 10 });
+        expect(items.map(c => [c.sourceId, c.change, c.title])).toEqual([
+          ['m', 'updated', 'M'],
+          ['z', 'created', 'z'],
+          ['a', 'updated', 'A'],
+          ['b', 'created', 'b'],
+        ]);
+      });
     });
 
     describe('atomic with pages', () => {

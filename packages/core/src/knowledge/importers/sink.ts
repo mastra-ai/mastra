@@ -13,7 +13,9 @@ import { MAX_KNOWLEDGE_PAGE_DEPTH } from '../../storage/domains/knowledge/pages'
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import {
   KnowledgeLinkRefreshIncompleteError,
+  KnowledgeLinkRepairUnsupportedError,
   MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
+  repairKnowledgeLinks,
   knowledgeSubtree,
   refreshKnowledgeLinksTo,
   syncKnowledgePageBodyLinks,
@@ -280,10 +282,24 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;
   let overlay: ImportOverlay | null = null;
-  /** Link-index work for a written page: now, or after the batched write when deciding over the working copy. */
-  const links = async (work: (store: KnowledgeStorage) => Promise<void>) => {
-    if (overlay) overlay.deferLinks(store => syncLinks(() => work(store)));
-    else await syncLinks(() => work(storage));
+  /**
+   * Link-index work for a written page: a sync of its body links, then maybe a refresh of the links to
+   * it. Run now, or after the batched write in one repair when deciding over the working copy.
+   */
+  const links = async (sync: KnowledgePage | null, refresh?: { pages: KnowledgePage[]; withDescendants?: boolean }) => {
+    if (overlay) {
+      if (sync) overlay.deferLinks({ sync });
+      for (const page of refresh?.pages ?? []) {
+        overlay.deferLinks({ refresh: page, withDescendants: !!refresh!.withDescendants });
+      }
+      return;
+    }
+    await syncLinks(async () => {
+      if (sync) await syncKnowledgePageBodyLinks(storage, sync);
+      if (refresh) {
+        await refreshKnowledgeLinksTo(storage, refresh.pages, { withDescendants: refresh.withDescendants });
+      }
+    });
   };
   const target = parseKnowledgeImportTarget(binding.target);
   const result: KnowledgeImportSinkResult = {
@@ -506,7 +522,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const old = await storage.getPage({ id: node.pageId, read: 'all' });
     await importers.markLinkingNodesUnsettled(binding.id, [node.sourceId]);
     await importers.deleteNode(binding.id, node.sourceId);
-    if (old) await links(store => refreshKnowledgeLinksTo(store, [old]));
+    if (old) await links(null, { pages: [old] });
   };
   const liveNodeOf = async (sourceId: string | null | undefined) => {
     const node = await nodeOf(sourceId);
@@ -577,7 +593,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const body = withSection(text, section);
     if (body === (current.body ?? '')) return { page: current, changed: false, section, unresolved };
     const page = await storage.updatePage({ id: current.id, expectedVersion: current.version, body, provenance });
-    await links(store => syncKnowledgePageBodyLinks(store, page));
+    await links(page);
     return { page, changed: true, section, unresolved };
   };
   // Away from its source parent: that parent hasn't arrived, or the page isn't under it yet.
@@ -801,12 +817,10 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     });
 
     if (change !== 'unchanged' || existing?.stub) {
-      await links(async store => {
-        await syncKnowledgePageBodyLinks(store, page);
-        if (change === 'created' || renamed || moved) {
-          await refreshKnowledgeLinksTo(store, [page], { withDescendants: moved });
-        }
-      });
+      await links(
+        page,
+        change === 'created' || renamed || moved ? { pages: [page], withDescendants: moved } : undefined,
+      );
     }
     return { page, change, moved, relinked };
   };
@@ -866,7 +880,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                 provenance,
               });
               await importers.saveNode({ ...node, stub: true });
-              await links(store => syncKnowledgePageBodyLinks(store, page));
+              await links(page);
               embeds.push({ kind: 'index', pageId: page.id });
               result.counts.stubbed++;
               result.changes.push({
@@ -889,10 +903,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                 await importers.setState(binding.id, { [KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY]: randomUUID() });
                 deferredLinkers = true;
               }
-              await links(async store => {
-                await syncKnowledgePageBodyLinks(store, deleted);
-                await refreshKnowledgeLinksTo(store, [deleted]);
-              });
+              await links(deleted, { pages: [deleted] });
               embeds.push({ kind: 'remove', pageId: deleted.id });
               result.counts.removed++;
               result.changes.push({
@@ -1104,8 +1115,19 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             if (!refusalFor(error)) throw error;
             throw new BatchFallback(`node writes: ${(error as Error).name}`);
           }
-          // Link-index work fails the whole flush, as it does op by op (`syncLinks`).
-          for (const work of working.links) await work(real.storage, real.importers);
+          // Link-index work fails the whole flush, as it does op by op (`syncLinks`); one that a cap
+          // could stop is saved op by op, so the cap applies as it does there.
+          try {
+            await repairKnowledgeLinks(real.storage, {
+              synced: working.links.flatMap(work => ('sync' in work ? [work.sync] : [])),
+              refreshed: working.links.flatMap(work =>
+                'refresh' in work ? [{ page: work.refresh, withDescendants: work.withDescendants }] : [],
+              ),
+            });
+          } catch (error) {
+            if (error instanceof KnowledgeLinkRepairUnsupportedError) throw new BatchFallback(error.reason);
+            if (!(error instanceof KnowledgeUnsupportedCapabilityError)) throw error;
+          }
           return null;
         }
         throw new BatchFallback('gather passes');

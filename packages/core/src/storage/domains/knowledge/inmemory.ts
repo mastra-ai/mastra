@@ -95,6 +95,12 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['getPageByPath']> {
     return this.#pageStore.getPageByPath(input);
   }
+  override findPagesByNames(
+    input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
+    return this.#pageStore.findPagesByNames(input);
+  }
+
   override findPagesByName(
     input: Parameters<KnowledgePageStore['findPagesByName']>[0],
   ): ReturnType<KnowledgePageStore['findPagesByName']> {

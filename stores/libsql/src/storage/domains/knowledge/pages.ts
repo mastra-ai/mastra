@@ -918,6 +918,43 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return rows.map(toPage);
   }
 
+  /** {@link findPagesByName} for each name, in one query: one window partition per name. */
+  async findPagesByNames(input: {
+    names: string[];
+    read: KnowledgeReadScope;
+    scopeId?: string;
+    limit?: number;
+  }): Promise<Record<string, KnowledgePage[]>> {
+    const names = [...new Set(input.names)];
+    const found: Record<string, KnowledgePage[]> = Object.fromEntries(names.map(name => [name, []]));
+    if (!names.length) return found;
+    const core = await loadPagesCore();
+    const readable = pageReadable('p', input.read);
+    const args: InValue[] = [
+      JSON.stringify(names.map(name => [name, core.canonicalKnowledgeName(name)])),
+      ...readable.args,
+    ];
+    let scope = '';
+    if (input.scopeId !== undefined) {
+      scope = ` AND p.scopeId = ?`;
+      args.push(input.scopeId);
+    }
+    args.push(limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT));
+    const rows = await this.#query(
+      this.#read,
+      `SELECT * FROM (
+         SELECT p.*, n.name AS __name,
+           ROW_NUMBER() OVER (PARTITION BY n.name ORDER BY p.createdAt DESC, p.id DESC) AS __rank
+         FROM (SELECT json_extract(value, '$[0]') AS name, json_extract(value, '$[1]') AS canonical FROM json_each(?)) n
+         JOIN "${T.pages}" p ON p.canonicalName = n.canonical
+         WHERE p.deletedAt IS NULL AND ${readable.sql}${scope}
+       ) WHERE __rank <= ? ORDER BY __name, __rank`,
+      args,
+    );
+    for (const row of rows) found[String(row.__name)]!.push(toPage(row));
+    return found;
+  }
+
   async listChildPages(input: {
     parentId: string;
     read: KnowledgeReadScope;

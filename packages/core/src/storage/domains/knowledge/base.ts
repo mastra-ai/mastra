@@ -424,6 +424,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   getPageSubtrees?(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>>;
+  /**
+   * For each name, what {@link findPagesByName} returns for it with the same `read`, `scopeId` and
+   * `limit` (the limit applies per name). Every requested name is a key, as given.
+   *
+   * @experimental
+   */
+  findPagesByNames?(input: {
+    names: string[];
+    read: KnowledgeReadScope;
+    scopeId?: string;
+    limit?: number;
+  }): Promise<Record<string, KnowledgePage[]>>;
 
   /**
    * Applies `writes` in one transaction with the end state, activity rows and versions of making

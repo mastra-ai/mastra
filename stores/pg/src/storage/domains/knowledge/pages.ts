@@ -1123,6 +1123,39 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(toPage);
   }
 
+  /** {@link findPagesByName} for each name, in one query: one window partition per name. */
+  async findPagesByNames(input: {
+    names: string[];
+    read: KnowledgeReadScope;
+    scopeId?: string;
+    limit?: number;
+  }): Promise<Record<string, KnowledgePage[]>> {
+    const names = [...new Set(input.names)];
+    const found: Record<string, KnowledgePage[]> = Object.fromEntries(names.map(name => [name, []]));
+    if (!names.length) return found;
+    const core = await loadPagesCore();
+    const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const params = new Params();
+    const input_ = `unnest(${params.add(names)}::text[], ${params.add(names.map(name => core.canonicalKnowledgeName(name)))}::text[]) AS n("name", "canonical")`;
+    const where = [`p."deletedAt" IS NULL`];
+    if (input.scopeId) where.push(`p."scopeId" = ${params.add(input.scopeId)}`);
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    where.push(filter.readable('s'));
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT * FROM (
+         SELECT p.*, n."name" AS "__name",
+           ROW_NUMBER() OVER (PARTITION BY n."name" ORDER BY p."createdAt" DESC, p."id" DESC) AS "__rank"
+         FROM ${input_} JOIN ${this.#pages} p ON p."canonicalName" = n."canonical"
+         JOIN ${this.#pages} s ON s."id" = p."scopeId"
+         WHERE ${where.join(' AND ')}
+       ) x WHERE "__rank" <= ${limit} ORDER BY "__name", "__rank"`,
+      params.values,
+    );
+    for (const row of rows) found[String(row.__name)]!.push(toPage(row));
+    return found;
+  }
+
   async listChildPages(input: {
     parentId: string;
     read: KnowledgeReadScope;

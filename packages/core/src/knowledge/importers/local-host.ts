@@ -692,7 +692,9 @@ export function createLocalKnowledgeImporterHost(
               if (restarting && settled?.fromStart) hostUpdates[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] = restart;
               const state = { ...body.state, ...hostUpdates };
               if (Object.keys(state).length) await importers.setState(binding.id, state);
-              for (const change of applied.changes) await importers.recordRunChange({ runId: run.id, ...change });
+              const changes = applied.changes.map(change => ({ runId: run.id, ...change }));
+              if (importers.recordRunChanges) await importers.recordRunChanges(changes);
+              else for (const change of changes) await importers.recordRunChange(change);
               const receipt: KnowledgeImporterFlushReceipt = {
                 seq: flush.seq,
                 ...applied.counts,

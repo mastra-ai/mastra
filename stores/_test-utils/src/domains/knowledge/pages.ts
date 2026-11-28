@@ -628,6 +628,33 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await store.getPagesByPaths!({ scopeId: f.acme.id, paths: [], read: 'all' })).toEqual([]);
       });
 
+      it('findPagesByNames answers as findPagesByName for each name', async ctx => {
+        if (!store.findPagesByNames) ctx.skip();
+        const f = await fixture();
+        // Same canonical name three ways, newest first; one deleted; one in another org.
+        await page(f.acme.id, 'Shared', { key: 's1' });
+        await page(f.b.id, ' shared ', { key: 's2' });
+        await page(f.c.id, 'SHARED', { key: 's3' });
+        const dead = await page(f.a.id, 'Shared', { key: 's4' });
+        await store.deletePage({ id: dead.id, expectedVersion: 1, deletedBy: 'alex' });
+        await page(f.globex.id, 'Shared', { key: 's5' });
+        await page(f.globex.id, 'Only globex', { key: 'og' });
+        const names = ['Shared', 'shared', 'C', 'Only globex', 'Nobody', 'Gone', 'Shared'];
+        for (const [, r] of reads) {
+          for (const scopeId of [undefined, f.acme.id, f.globex.id]) {
+            for (const limit of [undefined, 1, 2]) {
+              const found = await store.findPagesByNames!({ names, read: r, scopeId, limit });
+              expect(Object.keys(found).sort()).toEqual([...new Set(names)].sort());
+              for (const name of names) {
+                expect(found[name]).toEqual(await store.findPagesByName({ name, read: r, scopeId, limit }));
+              }
+            }
+          }
+        }
+        expect((await store.findPagesByNames!({ names: ['Shared'], read: 'all' })).Shared).toHaveLength(4);
+        expect(await store.findPagesByNames!({ names: [], read: 'all' })).toEqual({});
+      });
+
       it('getLastChildPositions gives the position createPage places a new child after', async ctx => {
         if (!store.getLastChildPositions) ctx.skip();
         const acme = await scope('org:acme', ORG);

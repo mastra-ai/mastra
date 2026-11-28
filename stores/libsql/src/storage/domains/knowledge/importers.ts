@@ -700,6 +700,23 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       }),
     );
   }
+  async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
+    // A key recorded twice keeps its first place and its last record, as recording one by one would.
+    const rows = [...new Map(changes.map(change => [`${change.runId}\u0000${change.sourceId}`, change])).values()];
+    if (!rows.length) return;
+    await this.#transaction(async tx => {
+      // 6 parameters a row, well under SQLite's 32,766.
+      for (let at = 0; at < rows.length; at += 500) {
+        const chunk = rows.slice(at, at + 500);
+        await tx.execute({
+          sql: `INSERT INTO "${T.changes}" (runId, sourceId, pageId, change, title, path) VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?)').join(', ')}
+                ON CONFLICT (runId, sourceId) DO UPDATE SET
+                  pageId = excluded.pageId, change = excluded.change, title = excluded.title, path = excluded.path`,
+          args: chunk.flatMap(row => [row.runId, row.sourceId, row.pageId, row.change, row.title, row.path]),
+        });
+      }
+    });
+  }
   async listRunChanges(
     runId: string,
     options: { after?: string; limit?: number } = {},

@@ -299,6 +299,14 @@ export abstract class KnowledgeImportersStorage {
 
   /** Insert or replace by `(runId, sourceId)`. */
   abstract recordRunChange(change: KnowledgeImporterRunChangeRecord): Promise<void>;
+  /**
+   * Records `changes` as {@link recordRunChange} would one by one, in one transaction: a key recorded
+   * again keeps its place and takes the last record. Optional: an importer flush records its changes
+   * in one batch only when the store implements it.
+   *
+   * @experimental
+   */
+  recordRunChanges?(changes: KnowledgeImporterRunChangeRecord[]): Promise<void>;
   /** In the order they were recorded. */
   abstract listRunChanges(
     runId: string,

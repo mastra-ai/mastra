@@ -338,6 +338,12 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.getLastChildPositions(input);
   }
 
+  override findPagesByNames(
+    input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
+    return this.#pages.findPagesByNames(input);
+  }
+
   override getPageSubtrees(
     input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {

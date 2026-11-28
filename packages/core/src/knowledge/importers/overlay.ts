@@ -21,6 +21,7 @@ import {
   knowledgePositionBetween,
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgeNote, KnowledgePage, KnowledgePageWrite } from '../../storage/domains/knowledge/pages';
+import { canRepairKnowledgeLinksInBatch } from '../links';
 
 /**
  * The working copy a batched importer flush decides over (batched-flush plan v3.1 §1). The sink's
@@ -127,6 +128,8 @@ export const emptyImportOverlayRows = (): ImportOverlayRows => ({
 
 /** Store work run after the batched write, in call order, on the real transaction. */
 export type ImportDeferredWork = (storage: KnowledgeStorage, importers: KnowledgeImportersStorage) => Promise<void>;
+/** A link-index call the sink would make now: a page's body links, or the links to a page. */
+export type ImportLinkWork = { sync: KnowledgePage } | { refresh: KnowledgePage; withDescendants: boolean };
 
 interface WorkingState {
   rows: ImportOverlayRows;
@@ -136,7 +139,7 @@ interface WorkingState {
   /** Node marks and other bindings' state, before the node writes. */
   marks: ImportDeferredWork[];
   /** Link-index work, after every write. */
-  links: ImportDeferredWork[];
+  links: ImportLinkWork[];
   /** Pages moved: a batch moves each page at most once. */
   moved: Set<string>;
   /** (parent, key) pairs a move left: a batch create can't take one. */
@@ -210,13 +213,13 @@ export class ImportOverlay {
   get marks(): ImportDeferredWork[] {
     return this.#state.marks;
   }
-  get links(): ImportDeferredWork[] {
+  get links(): ImportLinkWork[] {
     return this.#state.links;
   }
 
-  /** Link-index work the sink would run now; it runs after the batched write instead. */
-  deferLinks(work: ImportDeferredWork): void {
-    this.#state.links.push(work);
+  /** Link-index work the sink would run now; it runs, in one batch, after the batched write instead. */
+  deferLinks(...work: ImportLinkWork[]): void {
+    this.#state.links.push(...work);
   }
 
   /** The node writes decided: each touched node's last record, or a delete when it ends up gone. */
@@ -816,6 +819,7 @@ export function canBatchImportFlush(storage: KnowledgeStorage, importers: Knowle
     storage.listNotesByPages &&
     storage.getPageSubtrees &&
     storage.applyPageWrites &&
+    canRepairKnowledgeLinksInBatch(storage) &&
     importers.getNodes &&
     importers.getNodesByPages &&
     importers.writeNodes
