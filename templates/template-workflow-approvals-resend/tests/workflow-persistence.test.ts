@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
+import { spawn } from 'node:child_process';
 import { cp, mkdtemp, rm, symlink } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createApprovalRuntime } from '../src/mastra/bootstrap.ts';
+import { RecoveryIO } from '../src/mastra/recovery-io.ts';
+import { REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { RecoveryWorker } from '../src/mastra/recovery-worker.ts';
 import { serviceRuntime } from './fixtures/approval-service.ts';
 import { observeChild, withinFixtureDeadline } from './fixtures/child-process.ts';
+import { startDevLauncher } from './fixtures/dev-launcher.ts';
 import { fixtureCleanup } from './fixtures/cleanup.ts';
 import {
   APPROVAL_STEP_ID,
@@ -213,25 +215,137 @@ test('approval passes continue while pending native recovery sweeps are capped',
   );
 });
 
-async function unusedPort(): Promise<number> {
-  const server = createServer();
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
-  return address.port;
-}
+test('the first configured recovery pass uses its snapshot and later passes reuse the service', async t => {
+  const root = await temporaryRoot(t);
+  const fixture = serviceRuntime(root, Date.now);
+  cleanup(t, () => fixture.mastra.shutdown());
+  let reads = 0;
+  const runtime = createApprovalRuntime({
+    storage: fixture.storage,
+    intervalMs: 50,
+    configuration: () =>
+      ++reads === 2
+        ? {
+            origin: 'https://approvals.example.test',
+            signingSecret: Buffer.alloc(32, 29),
+            sender: 'review@example.test',
+            resendApiKey: 're_fixture',
+          }
+        : undefined,
+  });
+  cleanup(t, () => runtime.mastra.shutdown());
+  await runtime.mastra.startWorkers();
+  await until(
+    async () => runtime.recoveryWorker.state,
+    state => state.passes >= 3 && !state.inFlight,
+  );
+  assert.equal(runtime.recoveryWorker.state.failures, 0);
+  assert.equal(reads, 2);
+  assert.equal(await fixture.storage.collectionExists(REQUESTS), true);
+});
 
-function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.pid !== undefined) {
-    try {
-      process.kill(-child.pid, signal);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-    }
+test('a timed-out recovery transaction rolls back and its late continuation cannot write', async t => {
+  const root = await temporaryRoot(t);
+  const runtime = serviceRuntime(root, Date.now);
+  cleanup(t, () => runtime.mastra.shutdown());
+  const request = await runtime.stage();
+  const io = new RecoveryIO(100);
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => (release = resolve));
+  let late!: Promise<void>;
+  let enter!: () => void;
+  const entered = new Promise<void>(resolve => (enter = resolve));
+  const expired = io.run(() =>
+    runtime.repository.transaction(ops => {
+      late = (async () => {
+        await ops.updateMany(REQUESTS, { id: request.id }, { state: 'expired' });
+        enter();
+        await barrier;
+        await ops.updateMany(REQUESTS, { id: request.id }, { state: 'approved' });
+      })();
+      return late;
+    }),
+  );
+  try {
+    await Promise.race([entered, expired]);
+    await assert.rejects(expired, /timed out/);
+    await io.drain();
+    assert.equal((await runtime.repository.get(request.id))?.state, 'awaiting_suspension');
+    await io.run(() =>
+      runtime.repository.transaction(ops => ops.updateMany(REQUESTS, { id: request.id }, { state: 'revoked' })),
+    );
+  } finally {
+    release();
   }
-}
+  await assert.rejects(late, /timed out/);
+  assert.equal((await runtime.repository.get(request.id))?.state, 'revoked');
+});
+
+test('a lost commit acknowledgement keeps subsequent recovery writes fenced until the driver settles', async t => {
+  const root = await temporaryRoot(t);
+  const runtime = serviceRuntime(root, Date.now);
+  cleanup(t, () => runtime.mastra.shutdown());
+  const request = await runtime.stage();
+  const io = new RecoveryIO(100);
+  let acknowledge!: () => void;
+  const delayed = new Promise<void>(resolve => (acknowledge = resolve));
+  const transaction = runtime.storage.withTransaction.bind(runtime.storage);
+  const driver = t.mock.method(runtime.storage, 'withTransaction', async (work: Parameters<typeof transaction>[0]) => {
+    const result = await transaction(work);
+    await delayed;
+    return result;
+  });
+  const update = (state: string) =>
+    io.run(() => runtime.repository.transaction(ops => ops.updateMany(REQUESTS, { id: request.id }, { state })));
+  try {
+    await assert.rejects(update('expired'), /timed out/);
+    assert.equal((await runtime.repository.get(request.id))?.state, 'expired');
+    await assert.rejects(update('approved'), /unsettled/);
+    assert.equal(driver.mock.callCount(), 1);
+  } finally {
+    acknowledge();
+    await io.drain();
+  }
+  assert.equal(await update('revoked'), 1);
+  assert.equal((await runtime.repository.get(request.id))?.state, 'revoked');
+});
+
+test('native recovery continues across stop and restart while an approval pass is stalled', async t => {
+  const root = await temporaryRoot(t);
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => (release = resolve));
+  let approvals = 0;
+  const runtime = fixtureRuntime(root, undefined, async () => {
+    approvals++;
+    await stalled;
+  });
+  cleanup(t, () => runtime.mastra.shutdown());
+  const sweeps = t.mock.method(runtime.mastra, 'restartAllActiveWorkflowRuns');
+  try {
+    await runtime.start();
+    await until(
+      async () => sweeps.mock.callCount(),
+      count => count >= 2,
+      1_000,
+    );
+    await runtime.recoveryWorker.stop({ drainTimeout: 1 });
+    const before = sweeps.mock.callCount();
+    await runtime.recoveryWorker.start();
+    await until(
+      async () => sweeps.mock.callCount(),
+      count => count >= before + 2,
+      1_000,
+    );
+    assert.equal(approvals, 1);
+  } finally {
+    release();
+  }
+  await until(
+    async () => approvals,
+    count => count >= 2,
+    1_000,
+  );
+});
 
 test('launcher runs one recovery loop before traffic and stops it on exit', { timeout: 90_000 }, async t => {
   const root = await temporaryRoot(t);
@@ -258,71 +372,32 @@ test('launcher runs one recovery loop before traffic and stops it on exit', { ti
   await cp(join(templateRoot, 'package.json'), join(app, 'package.json'));
   await cp(join(templateRoot, 'tsconfig.json'), join(app, 'tsconfig.json'));
   await symlink(join(templateRoot, 'node_modules'), join(app, 'node_modules'), 'dir');
-  const port = await unusedPort();
-  const child = spawn('npm', ['run', 'dev'], {
-    cwd: app,
-    detached: true,
-    env: {
-      ...localEnvironment(),
-      HOST: '127.0.0.1',
-      MASTRA_HOST: '127.0.0.1',
-      PORT: String(port),
-      MASTRA_STORAGE_URL: `file:${join(root, 'launcher.db')}`,
-      NO_COLOR: '1',
-      FORCE_COLOR: '0',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
+  const launcher = await startDevLauncher(app, {
+    ...localEnvironment(),
+    HOST: '127.0.0.1',
+    MASTRA_HOST: '127.0.0.1',
+    MASTRA_STORAGE_URL: `file:${join(root, 'launcher.db')}`,
+    NO_COLOR: '1',
+    FORCE_COLOR: '0',
   });
-  let output = '';
-  child.stdout!.on('data', value => (output += value));
-  child.stderr!.on('data', value => (output += value));
-  const { closed, checkError } = observeChild(child, 'Mastra dev launcher fixture');
-  cleanup(t, async () => {
-    signalGroup(child, 'SIGKILL');
-    await withinFixtureDeadline(closed, 'Mastra dev launcher to close during cleanup');
-  });
-  const base = `http://127.0.0.1:${port}`;
-  await until(
-    async () => {
-      checkError();
-      assert.equal(child.exitCode, null, output);
-      assert.equal(child.signalCode, null, output);
-      try {
-        return await fetch(`${base}/health`, { signal: AbortSignal.timeout(500) });
-      } catch {
-        return undefined;
-      }
-    },
-    response => response?.status === 200,
-    60_000,
-  );
+  cleanup(t, () => launcher.stop('SIGKILL'));
+  const { base } = launcher;
   const lifecycleCount = (event: string) =>
-    [...output.matchAll(new RegExp(`event['"]?:\\s*['"]${event}['"]`, 'g'))].length;
-  await until(
-    async () => output,
-    value => /Mastra dev server started|ready in/.test(value),
-  );
-  assert.equal(lifecycleCount('started'), 1, output);
-  assert.equal(lifecycleCount('stopped'), 0, output);
-  const workerStart = output.search(
+    [...launcher.output.matchAll(new RegExp(`event['"]?:\\s*['"]${event}['"]`, 'g'))].length;
+  assert.equal(lifecycleCount('started'), 1, launcher.output);
+  assert.equal(lifecycleCount('stopped'), 0, launcher.output);
+  const workerStart = launcher.output.search(
     /Approval recovery lifecycle[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*?\bevent['"]?:\s*['"]started['"]/,
   );
-  assert.ok(workerStart >= 0, output);
-  assert.ok(workerStart < output.search(/Mastra dev server started|ready in/), output);
+  assert.ok(workerStart >= 0, launcher.output);
+  assert.ok(workerStart < launcher.output.search(/Mastra dev server started|ready in/), launcher.output);
   assert.deepEqual(await (await fetch(`${base}/health`)).json(), { success: true });
   const studio = await fetch(base);
-  assert.equal(studio.status, 200, output);
+  assert.equal(studio.status, 200, launcher.output);
   assert.match(await studio.text(), /<html/i);
-  signalGroup(child, 'SIGTERM');
-  await until(
-    async () => lifecycleCount('stopped'),
-    count => count === 1,
-    10_000,
-  );
-  await withinFixtureDeadline(closed, 'Mastra dev launcher to close after SIGTERM');
-  checkError();
-  assert.equal(lifecycleCount('started'), 1, output);
-  assert.equal(lifecycleCount('stopped'), 1, output);
+  await launcher.stop();
+  assert.equal(lifecycleCount('started'), 1, launcher.output);
+  assert.equal(lifecycleCount('stopped'), 1, launcher.output);
   await assert.rejects(fetch(`${base}/health`, { signal: AbortSignal.timeout(500) }));
 });
 

@@ -37,7 +37,7 @@ export class ResumeCoordinator {
     return now;
   }
 
-  /** Called by the same serialized worker that owns notifications and native recovery. */
+  /** Runs after notification reconciliation in the serialized approval pass. */
   async reconcile(): Promise<void> {
     const rows = await this.options.repository.dispatches();
     const active = new Set(rows.map(row => row.approvalId));

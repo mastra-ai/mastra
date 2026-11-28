@@ -1,5 +1,6 @@
 import type { Mastra } from '@mastra/core/mastra';
 import type { WorkflowRunState } from '@mastra/core/workflows';
+import { recoveryIO } from '../recovery-io.ts';
 
 /** Correlation evidence persisted by the native approval step. */
 export interface ApprovalCheckpoint {
@@ -107,13 +108,15 @@ export class ApprovalCheckpoints {
       candidate => candidate.id === checkpoint.workflowId,
     );
     if (!workflow || workflow.id !== checkpoint.workflowId) return 'incompatible';
-    const store = await this.mastra.getStorage()?.getStore('workflows');
-    if (!store) throw new Error('Durable workflow storage is required');
-    const snapshot = await store.loadWorkflowSnapshot({
-      workflowName: checkpoint.workflowId,
-      runId: checkpoint.runId,
+    return recoveryIO('read', async () => {
+      const store = await this.mastra.getStorage()?.getStore('workflows');
+      if (!store) throw new Error('Durable workflow storage is required');
+      const snapshot = await store.loadWorkflowSnapshot({
+        workflowName: checkpoint.workflowId,
+        runId: checkpoint.runId,
+      });
+      return snapshot ? classify(snapshot, checkpoint) : 'missing';
     });
-    return snapshot ? classify(snapshot, checkpoint) : 'missing';
   }
 
   /** Cancels only the original matching suspension and verifies durable native cancellation. */
@@ -121,9 +124,12 @@ export class ApprovalCheckpoints {
     const before = await this.read(checkpoint);
     if (before !== 'suspended') return before;
     const workflow = this.mastra.getWorkflowById(checkpoint.workflowId);
-    const run = await workflow.createRun({ runId: checkpoint.runId });
     try {
-      await run.cancel();
+      await recoveryIO('write', async signal => {
+        const run = await workflow.createRun({ runId: checkpoint.runId });
+        signal?.throwIfAborted();
+        await run.cancel();
+      });
     } catch {
       const after = await this.read(checkpoint);
       if (after === 'canceled') return after;

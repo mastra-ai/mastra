@@ -1,4 +1,5 @@
 import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
+import { recoveryIO } from '../recovery-io.ts';
 import type { ApprovalCorrelation, ApprovalProposal } from './policy.ts';
 
 /** Template-owned immutable proposals and approval lifecycle rows. */
@@ -12,7 +13,7 @@ export const OUTCOMES = 'approval_outcomes';
 const RECONCILIATION_PAGE_SIZE = 32;
 const UNRESOLVED_REQUEST_PREDICATE = `"state" IN ('awaiting_suspension', 'pending')`;
 const ACTIONABLE_NOTIFICATION_PREDICATE = `"state" IN ('blocked', 'queued', 'retry_due', 'sending')`;
-const NOTIFICATION_DUE_AT = `CASE "state"
+const NOTIFICATION_DUE_AT = `CASE notification."state"
   WHEN 'retry_due' THEN COALESCE("nextAttemptAt", 0)
   WHEN 'sending' THEN COALESCE("claimExpiresAt", 0)
   ELSE 0 END`;
@@ -155,6 +156,7 @@ const schemas: CollectionSchema[] = [
       acceptedId: { type: 'text', nullable: true },
       errorCategory: { type: 'text', nullable: true },
     },
+    indexes: [{ name: 'approval_notification_state_first_attempt', columns: ['state', 'firstAttemptAt'] }],
   },
   {
     name: DISPATCHES,
@@ -175,6 +177,33 @@ const schemas: CollectionSchema[] = [
   },
 ];
 
+// A timed-out callback can resume after the pool has returned its connection. Fence every subsequent SQL call.
+function abortableTransaction<T>(
+  ops: FactoryStorageOps,
+  work: (ops: FactoryStorageOps) => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  signal.throwIfAborted();
+  const guarded = new Proxy(ops, {
+    get(target, key) {
+      const method = Reflect.get(target, key);
+      if (typeof method !== 'function') return method;
+      return (...args: unknown[]) => {
+        signal.throwIfAborted();
+        return Reflect.apply(method, target, args);
+      };
+    },
+  });
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve()
+      .then(() => work(guarded))
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 /** Owns only template tables. Transaction callbacks must use the supplied operations. */
 export class ApprovalRepository {
   private readonly storage: FactoryStorage;
@@ -187,10 +216,14 @@ export class ApprovalRepository {
 
   /** Creates or updates the approval collections on the selected database. */
   initialize(): Promise<void> {
-    return (this.ready ??= this.ensureSchema().catch(error => {
-      this.ready = undefined;
-      throw error;
-    }));
+    return recoveryIO(
+      'write',
+      () =>
+        (this.ready ??= this.ensureSchema().catch(error => {
+          this.ready = undefined;
+          throw error;
+        })),
+    );
   }
 
   private async ensureSchema(): Promise<void> {
@@ -225,7 +258,11 @@ export class ApprovalRepository {
   async transaction<T>(work: (ops: FactoryStorageOps) => Promise<T>): Promise<T> {
     await this.initialize();
     // Preserve read/write isolation across concurrent decisions, claims, and staging attempts.
-    return this.storage.withTransaction(work, { isolationLevel: 'serializable' });
+    return recoveryIO('write', signal =>
+      this.storage.withTransaction(ops => (signal ? abortableTransaction(ops, work, signal) : work(ops)), {
+        isolationLevel: 'serializable',
+      }),
+    );
   }
 
   /**
@@ -234,7 +271,7 @@ export class ApprovalRepository {
    */
   async get(id: string): Promise<ApprovalRequest | null> {
     await this.initialize();
-    return this.storage.ops.findOne<ApprovalRequest>(REQUESTS, { id });
+    return recoveryIO('read', () => this.storage.ops.findOne<ApprovalRequest>(REQUESTS, { id }));
   }
 
   /**
@@ -243,7 +280,7 @@ export class ApprovalRepository {
    */
   async dispatch(id: string): Promise<ResumeDispatch | null> {
     await this.initialize();
-    return this.storage.ops.findOne<ResumeDispatch>(DISPATCHES, { approvalId: id });
+    return recoveryIO('read', () => this.storage.ops.findOne<ResumeDispatch>(DISPATCHES, { approvalId: id }));
   }
 
   /**
@@ -252,23 +289,28 @@ export class ApprovalRepository {
    */
   async notification(id: string): Promise<ApprovalNotification | null> {
     await this.initialize();
-    return this.storage.ops.findOne(NOTIFICATIONS, { approvalId: id });
+    return recoveryIO('read', () => this.storage.ops.findOne<ApprovalNotification>(NOTIFICATIONS, { approvalId: id }));
   }
 
   /** Reads a durable logical result without performing work. */
   async outcome(id: string): Promise<ApprovalOutcome | null> {
     await this.initialize();
-    return this.storage.ops.findOne(OUTCOMES, { approvalId: id });
+    return recoveryIO('read', () => this.storage.ops.findOne(OUTCOMES, { approvalId: id }));
   }
 
   /** Lists dispatches requiring recovery, including expired leases. */
   async dispatches(): Promise<ResumeDispatch[]> {
     await this.initialize();
-    return this.storage.ops.findMany(DISPATCHES, { state: { in: ['queued', 'retry_due', 'dispatching'] } });
+    return recoveryIO('read', () =>
+      this.storage.ops.findMany<ResumeDispatch>(DISPATCHES, { state: { in: ['queued', 'retry_due', 'dispatching'] } }),
+    );
   }
 
   /** Pages overdue requests and eligible notification work as of the start of the pass, in deadline order. */
-  async *unresolved(now: number): AsyncGenerator<ApprovalRequestMetadata> {
+  async *unresolved(
+    now: number,
+    pause?: { expiresBy: number; firstAttemptBy: number },
+  ): AsyncGenerator<ApprovalRequestMetadata> {
     await this.initialize();
     // FactoryStorage list operations read every column. Use the shared database connection for this projection.
     const { parameter, query } = this.reconciliationDatabase();
@@ -283,6 +325,29 @@ export class ApprovalRepository {
       // Overdue requests expire independently of notification state or existence.
       // Once the cursor is in the future, it alone supplies the lower deadline bound for that branch.
       const futureDeadline = after && after.expiresAt > now ? '' : `AND request."expiresAt" > ${parameter}1`;
+      let eligible: string;
+      if (pause) {
+        const expiresBy = parameter + args.push(pause.expiresBy);
+        const firstAttemptBy = parameter + args.push(pause.firstAttemptBy);
+        // Start with blocked suspensions and previous attempts. Fresh queued deliveries can wait for quota.
+        eligible = `request."id" IN (
+          SELECT "approvalId" FROM "${NOTIFICATIONS}" WHERE "state" = 'blocked'
+        ) AND request."state" = 'awaiting_suspension'
+        OR request."id" IN (
+          SELECT notification."approvalId" FROM "${NOTIFICATIONS}" AS notification
+          JOIN "${REQUESTS}" AS attempted ON attempted."id" = notification."approvalId"
+          WHERE notification."firstAttemptAt" IS NOT NULL AND notification."state" IN ('queued', 'retry_due', 'sending')
+            AND (${NOTIFICATION_DUE_AT}) <= ${parameter}1
+            AND (attempted."expiresAt" <= ${expiresBy} OR notification."firstAttemptAt" <= ${firstAttemptBy})
+        )`;
+      } else {
+        eligible = `EXISTS (
+            SELECT 1 FROM "${NOTIFICATIONS}" AS notification
+            WHERE notification."approvalId" = request."id"
+              AND ${ACTIONABLE_NOTIFICATION_PREDICATE} AND (${NOTIFICATION_DUE_AT}) <= ${parameter}1
+              AND (notification."state" <> 'blocked' OR request."state" = 'awaiting_suspension')
+          )`;
+      }
       const sql = `WITH overdue AS (
         SELECT ${columns} FROM "${REQUESTS}" AS request
         WHERE ${UNRESOLVED_REQUEST_PREDICATE} AND request."expiresAt" <= ${parameter}1 ${cursor}
@@ -291,15 +356,9 @@ export class ApprovalRepository {
         SELECT * FROM overdue
         UNION ALL
         SELECT ${columns} FROM "${REQUESTS}" AS request
-        WHERE ${UNRESOLVED_REQUEST_PREDICATE} ${futureDeadline} ${cursor}
-          AND EXISTS (
-            SELECT 1 FROM "${NOTIFICATIONS}" AS notification
-            WHERE notification."approvalId" = request."id"
-              AND ${ACTIONABLE_NOTIFICATION_PREDICATE} AND (${NOTIFICATION_DUE_AT}) <= ${parameter}1
-              AND (notification."state" <> 'blocked' OR request."state" = 'awaiting_suspension')
-          )
+        WHERE ${UNRESOLVED_REQUEST_PREDICATE} ${futureDeadline} ${cursor} AND (${eligible})
         ORDER BY ${order} LIMIT ${RECONCILIATION_PAGE_SIZE}`;
-      const { rows } = await query(sql, args);
+      const { rows } = await recoveryIO('read', () => query(sql, args));
       const page = rows.map(({ id, state, expiresAt, createdAt }) => ({
         id,
         state,

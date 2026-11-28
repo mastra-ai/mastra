@@ -11,7 +11,7 @@ export interface ApprovalEvent {
   mode?: 'confirmation' | 'one-click-demo';
 }
 
-/** A logger cannot change a committed business outcome. Untrusted identifiers are hashed. */
+/** A logger cannot change a committed business outcome. IDs outside the lowercase UUID pattern are hashed. */
 export function emitApprovalEvent(log: ((event: ApprovalEvent) => void) | undefined, value: ApprovalEvent): void {
   if (!log) return;
   try {

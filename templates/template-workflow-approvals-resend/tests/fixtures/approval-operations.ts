@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { cp, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -9,9 +9,9 @@ import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { createApprovalRuntime } from '../../src/mastra/bootstrap.ts';
-import { observeChild, withinFixtureDeadline } from './child-process.ts';
+import { withinFixtureDeadline } from './child-process.ts';
 import { fixtureCleanup } from './cleanup.ts';
-import { until } from './workflow-runtime.ts';
+import { startDevLauncher } from './dev-launcher.ts';
 import { notificationProvider } from './notification-provider.ts';
 import { proposalProvider } from './proposal-provider.ts';
 
@@ -39,16 +39,6 @@ export async function command(args: string[], env: NodeJS.ProcessEnv, cwd = TEMP
   const [code] = await once(child, 'close');
   return { code, output };
 }
-function signal(child: ChildProcess, value: NodeJS.Signals) {
-  if (child.pid !== undefined) {
-    try {
-      process.kill(-child.pid, value);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-    }
-  }
-}
-
 /** Runs the shipped app with local service boundaries, a fixture clock and process exit tracking. */
 export async function standalone(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'approval-operations-'));
@@ -131,17 +121,8 @@ await startDevRecoveryWorker(mastra);
     FIXTURE_PROPOSALS: proposals.endpoint,
   };
   const start = async (settings: { interval?: number; interrupt?: 'resume' | 'cancel' } = {}) => {
-    const socket = createServer();
-    socket.listen(0, '127.0.0.1');
-    await once(socket, 'listening');
-    const address = socket.address();
-    assert.ok(address && typeof address !== 'string');
-    await new Promise<void>(resolve => socket.close(() => resolve()));
-
     // The app owns this connection until exit, including when SIGKILL skips shutdown hooks.
-    let applicationConnected = false;
     const lifetime = createServer(connection => {
-      applicationConnected = true;
       connection.on('error', () => {}); // A reset also ends the peer's connection.
     });
     lifetime.listen(0, '127.0.0.1');
@@ -155,52 +136,25 @@ await startDevRecoveryWorker(mastra);
       ));
     cleanup(() => withinFixtureDeadline(closeListener(), 'application lifetime listener to close'));
 
-    const child = spawn('npm', ['run', 'dev'], {
-      cwd: app,
-      env: {
-        ...environment(),
-        ...env,
-        PORT: String(address.port),
-        FIXTURE_LIFETIME_PORT: String(lifetimeAddress.port),
-        FIXTURE_NOW: String(clock),
-        FIXTURE_INTERVAL: String(settings.interval ?? 1000),
-        FIXTURE_INTERRUPT: settings.interrupt ?? '',
-      },
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+    const launcher = await startDevLauncher(app, {
+      ...environment(),
+      ...env,
+      FIXTURE_LIFETIME_PORT: String(lifetimeAddress.port),
+      FIXTURE_NOW: String(clock),
+      FIXTURE_INTERVAL: String(settings.interval ?? 1000),
+      FIXTURE_INTERRUPT: settings.interrupt ?? '',
     });
-    let output = '';
-    child.stdout.on('data', value => (output += value));
-    child.stderr.on('data', value => (output += value));
-    const { closed, checkError } = observeChild(child, 'Standalone Mastra launcher');
-    let stopped = false;
     const stop = async (sig: NodeJS.Signals = 'SIGTERM') => {
-      if (stopped) return;
-      signal(child, sig);
-      await withinFixtureDeadline(Promise.all([closed, closeListener()]), 'standalone Mastra application to exit');
-      stopped = true;
+      await Promise.all([
+        launcher.stop(sig),
+        withinFixtureDeadline(closeListener(), 'application lifetime listener to close'),
+      ]);
     };
     cleanup(() => stop('SIGKILL'));
-    const base = `http://127.0.0.1:${address.port}`;
-    await until(
-      async () => {
-        checkError();
-        assert.equal(child.exitCode, null, output);
-        assert.equal(child.signalCode, null, output);
-        if (!applicationConnected) return 0;
-        try {
-          return (await fetch(base + '/health', { signal: AbortSignal.timeout(500) })).status;
-        } catch {
-          return 0;
-        }
-      },
-      code => code === 200,
-      60_000,
-    );
     return {
-      base,
+      base: launcher.base,
       get output() {
-        return output;
+        return launcher.output;
       },
       stop,
     };

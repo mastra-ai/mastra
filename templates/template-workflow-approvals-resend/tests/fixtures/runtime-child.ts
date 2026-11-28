@@ -72,9 +72,11 @@ async function main() {
 }
 
 main().catch(async error => {
-  await report({ event: 'error', message: error instanceof Error ? error.message : 'Fixture failed' });
-  await runtime.mastra.shutdown({ drainTimeout: 100 });
-  await approvals?.mastra.shutdown({ drainTimeout: 100 });
   process.exitCode = 1;
-  process.disconnect();
+  await Promise.allSettled([
+    report({ event: 'error', message: error instanceof Error ? error.message : 'Fixture failed' }),
+    runtime.mastra.shutdown({ drainTimeout: 100 }),
+    approvals?.mastra.shutdown({ drainTimeout: 100 }),
+  ]);
+  if (process.connected) process.disconnect();
 });

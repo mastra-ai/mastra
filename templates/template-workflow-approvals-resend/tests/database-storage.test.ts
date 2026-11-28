@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { ApprovalRepository, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { createDatabaseStorage } from '../src/mastra/storage.ts';
@@ -43,6 +44,9 @@ test('configuration errors name variables and never echo credential values', () 
     ],
     [{ TURSO_AUTH_TOKEN: tursoToken }, /Missing database variables: TURSO_DATABASE_URL/, [tursoToken]],
     [{ TURSO_DATABASE_URL: turso.TURSO_DATABASE_URL }, /Missing database variables: TURSO_AUTH_TOKEN/, []],
+    ...['file::memory:', 'file:%3Amemory%3A', 'file:temp.db?mode=memory', 'file:%3Amemory%3A%3Fcache=shared'].map(
+      url => [{ DATABASE_PROVIDER: 'local', MASTRA_STORAGE_URL: url }, /persistent file/, []] as const,
+    ),
     [{ DATABASE_PROVIDER: 'neon' }, /Missing database variables: DATABASE_URL/, []],
     [{ DATABASE_URL: invalidDatabaseUrl }, /Invalid database variables: DATABASE_URL/, [invalidDatabaseUrl]],
     [{ DATABASE_PROVIDER: invalidProvider }, /Set DATABASE_PROVIDER/, [invalidProvider]],
@@ -61,7 +65,9 @@ test('configuration errors name variables and never echo credential values', () 
       error =>
         error instanceof Error &&
         expected.test(error.message) &&
-        canaries.every(canary => !error.message.includes(canary)),
+        canaries.every(
+          canary => !inspect(error, { depth: null, maxArrayLength: null, maxStringLength: null }).includes(canary),
+        ),
     );
   }
 });
@@ -69,7 +75,7 @@ test('configuration errors name variables and never echo credential values', () 
 test('local mode reopens a database created with the legacy setting and keeps the approval rows', async t => {
   const root = await mkdtemp(join(tmpdir(), 'approval-database-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const url = `file:${join(root, 'existing.db')}`;
+  const url = `file:${join(root, 'existing:memory:.db')}`;
   const row = {
     id: 'existing-approval',
     workflowId: 'existing-workflow',

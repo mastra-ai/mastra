@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { expandConfig, isInMemoryConfig } from '@libsql/core/config';
 import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage, PostgresStore } from '@mastra/pg';
@@ -26,9 +27,11 @@ function isDatabaseUrl(value: string | undefined, protocols: string[]): value is
 }
 
 function isPersistentFileUrl(value: string): boolean {
-  if (!value.startsWith('file:') || value.includes(':memory:')) return false;
+  if (!value.startsWith('file:')) return false;
   try {
-    return new URL(value).searchParams.get('mode') !== 'memory';
+    // Use the driver's URI parser so relative paths and percent escapes match the database SQLite opens.
+    const config = expandConfig({ url: value }, true);
+    return config.path.length > 0 && !isInMemoryConfig(config);
   } catch {
     return false;
   }
@@ -87,7 +90,12 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Fac
       configurationError(hasPostgres ? [] : ['DATABASE_URL'], hasPostgres ? ['DATABASE_URL'] : []);
     }
     try {
-      return new PgFactoryStorage({ store: new PostgresStore({ id: STORAGE_ID, connectionString: postgresUrl }) });
+      const connection = new URL(postgresUrl);
+      // Bound pool acquisition, server execution, and a lost response at the PostgreSQL driver.
+      for (const option of ['connectionTimeoutMillis', 'statement_timeout', 'query_timeout']) {
+        if (!connection.searchParams.has(option)) connection.searchParams.set(option, '30000');
+      }
+      return new PgFactoryStorage({ store: new PostgresStore({ id: STORAGE_ID, connectionString: connection.href }) });
     } catch {
       throw new Error('Invalid PostgreSQL connection configuration. Check DATABASE_URL.');
     }

@@ -1,4 +1,5 @@
 import { MastraWorker, type WorkerStopOptions } from '@mastra/core/worker';
+import { RecoveryIO } from './recovery-io.ts';
 
 /** Stable Mastra worker registration name for approval reconciliation. */
 export const RECOVERY_WORKER_NAME = 'approval-reconciliation';
@@ -24,12 +25,14 @@ export class RecoveryWorker extends MastraWorker {
   readonly name = RECOVERY_WORKER_NAME;
   private running = false;
   private timer?: ReturnType<typeof setTimeout>;
+  private nativeTimer?: ReturnType<typeof setInterval>;
   private inFlight?: Promise<void>;
   private readonly nativeSweeps = new Set<Promise<void>>();
   private starts = 0;
   private passes = 0;
   private failures = 0;
   private readonly intervalMs: number;
+  private readonly io = new RecoveryIO();
   private readonly reconcileApprovals?: () => Promise<void>;
 
   /** @param intervalMs Positive delay between settled passes in milliseconds. Defaults to one second. */
@@ -49,7 +52,7 @@ export class RecoveryWorker extends MastraWorker {
   get state(): RecoveryWorkerState {
     return {
       running: this.running,
-      inFlight: this.inFlight !== undefined || this.nativeSweeps.size > 0,
+      inFlight: this.inFlight !== undefined || this.nativeSweeps.size > 0 || this.io.unsettled,
       starts: this.starts,
       passes: this.passes,
       failures: this.failures,
@@ -63,6 +66,9 @@ export class RecoveryWorker extends MastraWorker {
     this.starts += 1;
     this.log('started');
     void this.reconcile();
+    this.sweepNative();
+    this.nativeTimer = setInterval(() => this.sweepNative(), this.intervalMs);
+    this.nativeTimer.unref();
   }
 
   /** Joins an active pass and schedules the next tick only after it settles. */
@@ -75,19 +81,9 @@ export class RecoveryWorker extends MastraWorker {
     this.inFlight = Promise.resolve()
       .then(async () => {
         if (!this.running) return;
-        const pass = ++this.passes;
+        this.passes++;
         this.log('pass-started', true);
-        // Mastra skips runs already queued for restart. A second sweep can find newly orphaned runs
-        // while the first restart is still settling.
-        if (this.nativeSweeps.size < MAX_PENDING_NATIVE_SWEEPS) {
-          const sweep = this.mastra!.restartAllActiveWorkflowRuns()
-            .catch(() => this.recordFailure('native-recovery-failed', pass))
-            .finally(() => {
-              this.nativeSweeps.delete(sweep);
-            });
-          this.nativeSweeps.add(sweep);
-        }
-        await this.reconcileApprovals?.();
+        if (this.reconcileApprovals) await this.io.run(this.reconcileApprovals);
         this.log('pass-completed', true);
       })
       .catch(() => this.recordFailure('approval-reconciliation-failed', this.passes))
@@ -107,16 +103,18 @@ export class RecoveryWorker extends MastraWorker {
    * @param options.drainTimeout Maximum milliseconds to await active work. Defaults to five seconds.
    */
   async stop({ drainTimeout = 5_000 }: WorkerStopOptions = {}): Promise<void> {
-    if (!this.running && !this.inFlight && this.nativeSweeps.size === 0) return;
+    if (!this.running && !this.state.inFlight) return;
     this.running = false;
+    clearInterval(this.nativeTimer);
+    this.nativeTimer = undefined;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
 
-    if (this.inFlight || this.nativeSweeps.size > 0) {
+    if (this.state.inFlight) {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          Promise.all([this.inFlight, ...this.nativeSweeps]),
+          Promise.all([this.inFlight, ...this.nativeSweeps]).then(() => this.io.drain()),
           new Promise<void>(resolve => {
             deadline = setTimeout(resolve, Math.max(0, drainTimeout));
           }),
@@ -126,6 +124,16 @@ export class RecoveryWorker extends MastraWorker {
       }
     }
     this.log('stopped');
+  }
+
+  private sweepNative(): void {
+    if (this.nativeSweeps.size >= MAX_PENDING_NATIVE_SWEEPS) return;
+    const pass = this.passes;
+    const sweep = Promise.resolve()
+      .then(() => (this.running ? this.mastra!.restartAllActiveWorkflowRuns() : undefined))
+      .catch(() => this.recordFailure('native-recovery-failed', pass))
+      .finally(() => this.nativeSweeps.delete(sweep));
+    this.nativeSweeps.add(sweep);
   }
 
   private recordFailure(category: string, pass: number): void {

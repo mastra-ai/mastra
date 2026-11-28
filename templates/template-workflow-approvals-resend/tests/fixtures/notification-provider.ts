@@ -38,22 +38,34 @@ export async function notificationProvider() {
       }),
     );
   };
-  const accept = (response: ServerResponse, key: string, body: string) => {
+  const accept = (response: ServerResponse, key: string, body: string, reset?: 'reset' | 'reset-before-acceptance') => {
     const previous = accepted.get(key);
     if (previous && previous.body !== body) {
-      response.writeHead(409, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ name: 'invalid_idempotent_request', statusCode: 409, message: 'Changed body' }));
+      reject(response, { status: 409, name: 'invalid_idempotent_request', message: 'Changed body' });
+      return;
+    }
+    if (reset === 'reset-before-acceptance') {
+      response.destroy();
       return;
     }
     const delivery = previous ?? { body, id: `email-fixture-${++logicalSends}` };
     accepted.set(key, delivery);
+    if (reset === 'reset') {
+      response.destroy();
+      return;
+    }
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ id: delivery.id }));
   };
   const server = createServer(async (request, response) => {
     request.setEncoding('utf8');
     let body = '';
-    for await (const chunk of request) body += chunk;
+    try {
+      for await (const chunk of request) body += chunk;
+    } catch {
+      if (!request.aborted && !response.destroyed) response.writeHead(400).end();
+      return;
+    }
     requests.push({ body, headers: request.headers });
     const key = request.headers['idempotency-key'];
     if (typeof key !== 'string' || !key) {
@@ -66,13 +78,8 @@ export async function notificationProvider() {
       else accept(response, key, body);
       return;
     }
-    if (reply === 'reset' || reply === 'reset-before-acceptance') {
-      if (reply === 'reset' && !accepted.has(key)) accepted.set(key, { body, id: `email-fixture-${++logicalSends}` });
-      request.socket.destroy();
-      return;
-    }
-    if (reply) reject(response, reply);
-    else accept(response, key, body);
+    if (typeof reply === 'object') reject(response, reply);
+    else accept(response, key, body, reply);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

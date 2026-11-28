@@ -24,6 +24,21 @@ async function useCases(t: TestContext) {
   return { ...fixture, proposals };
 }
 
+test('a proposal generator failure returns an HTTP error and the provider serves the next request', async t => {
+  const proposals = await proposalProvider(t, input => {
+    if (input.request === 'fail') throw new Error('Synthetic generation failure');
+    return proposalContent(input);
+  });
+  const failed = await fetch(proposals.endpoint, {
+    method: 'POST',
+    body: JSON.stringify({ profile: 'deployment', request: 'fail' }),
+  });
+  assert.equal(failed.status, 500);
+  assert.equal(await failed.text(), '');
+  const retry = await proposals.adapter.generate({ profile: 'deployment', request: 'retry' });
+  assert.deepEqual(retry, proposalContent({ profile: 'deployment', request: 'retry' }));
+});
+
 test('confirmation mode waits for an explicit reviewer action', async t => {
   const fixture = await useCases(t);
   const entry = await fixture.useCase('deployment');

@@ -339,7 +339,7 @@ export async function httpFixture(
             payload: JSON.parse(String(init.body)),
           });
           // DOM driver supplies the browser's Origin header; the actual request crosses both real HTTP listeners.
-          const response = await fetch(ingress.base + destination.pathname, {
+          const response = await fetch(ingress.base + destination.pathname + destination.search, {
             ...init,
             headers: { ...init.headers, ...sessionHeaders, Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
           });

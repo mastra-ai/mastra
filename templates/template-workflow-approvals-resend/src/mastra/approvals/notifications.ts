@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { RecoveryIOError, recoveryIO } from '../recovery-io.ts';
 import { emitApprovalEvent, type ApprovalEvent } from './events.ts';
 import type { ApprovalCheckpoints } from './approval-checkpoints.ts';
 import { renderApprovalEmail } from './email.ts';
@@ -91,7 +92,12 @@ export class NotificationCoordinator {
   }
 
   private async pass(): Promise<void> {
-    const requests = this.options.repository.unresolved(this.time());
+    const now = this.time();
+    const pause =
+      now < this.dailyQuotaRetryAt
+        ? { expiresBy: now + this.timeoutMs, firstAttemptBy: now + this.timeoutMs - PROVIDER_WINDOW_MS }
+        : undefined;
+    const requests = this.options.repository.unresolved(now, pause);
     const results = await Promise.allSettled(
       Array.from({ length: DELIVERY_CONCURRENCY }, async () => {
         for await (const request of requests) {
@@ -149,7 +155,10 @@ export class NotificationCoordinator {
       await service.expire(initial.id, initial.expiresAt);
       return;
     }
-    if (initial.state === 'awaiting_suspension') await service.activate(initial.id);
+    if (initial.state === 'awaiting_suspension') {
+      await service.activate(initial.id);
+      if (this.time() < this.dailyQuotaRetryAt) return;
+    }
     const previous = await repository.notification(initial.id);
     if (!previous || ['accepted', 'attention_required', 'closed', 'blocked'].includes(previous.state)) return;
     const now = this.time();
@@ -179,25 +188,28 @@ export class NotificationCoordinator {
     }
     let payload: ApprovalEmailPayload;
     try {
-      const content = await (this.options.render ?? renderApprovalEmail)({
-        title: request.proposal.title,
-        description: request.proposal.description,
-        ...(request.proposal.proposedContent === undefined
-          ? {}
-          : { proposedContent: request.proposal.proposedContent }),
-        ...(request.proposal.details ? { details: request.proposal.details } : {}),
-        workflowName: request.workflowId,
-        expiresAt: request.expiresAt,
-        approveUrl: links.approve,
-        declineUrl: links.decline,
-      });
+      const content = await recoveryIO('read', () =>
+        (this.options.render ?? renderApprovalEmail)({
+          title: request.proposal.title,
+          description: request.proposal.description,
+          ...(request.proposal.proposedContent === undefined
+            ? {}
+            : { proposedContent: request.proposal.proposedContent }),
+          ...(request.proposal.details ? { details: request.proposal.details } : {}),
+          workflowName: request.workflowId,
+          expiresAt: request.expiresAt,
+          approveUrl: links.approve,
+          declineUrl: links.decline,
+        }),
+      );
       payload = {
         from: previous.frozenInputs?.sender ?? this.options.sender,
         to: request.proposal.reviewerEmail,
         subject: request.proposal.title,
         ...content,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof RecoveryIOError) throw error;
       if (this.time() >= request.expiresAt) await service.expire(request.id, request.expiresAt);
       else await this.attention(previous, 'payload-unavailable');
       return;

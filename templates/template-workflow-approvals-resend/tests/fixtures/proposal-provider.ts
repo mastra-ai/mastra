@@ -27,13 +27,19 @@ export async function proposalProvider(
   const server = createServer(async (request, response) => {
     request.setEncoding('utf8');
     let body = '';
-    for await (const chunk of request) body += chunk;
-    assert.equal(request.url, '/proposals');
-    assert.equal(request.method, 'POST');
-    const input = JSON.parse(body) as ProposalGenerationInput;
-    requests.push(input);
-    response.writeHead(200, { 'Content-Type': 'application/json' });
-    response.end(JSON.stringify(generate(input)));
+    try {
+      for await (const chunk of request) body += chunk;
+      assert.equal(request.url, '/proposals');
+      assert.equal(request.method, 'POST');
+      const input = JSON.parse(body) as ProposalGenerationInput;
+      requests.push(input);
+      const result = JSON.stringify(await generate(input));
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(result);
+    } catch {
+      if (request.aborted || response.destroyed) return;
+      response.writeHead(500).end();
+    }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

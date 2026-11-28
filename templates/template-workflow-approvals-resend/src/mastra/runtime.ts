@@ -69,10 +69,10 @@ export function createApprovalServices(
   simulatedProfiles: readonly SimulatedApprovalProfile[] = [],
 ) {
   let approvals: ReturnType<typeof createEmailApproval> | undefined;
-  const getApprovals = () => {
-    if (!approvals) {
-      const configuration = options.configuration();
-      if (!configuration) throw new Error('Approval email is not configured');
+  const configuredApprovals = () => {
+    if (approvals) return approvals;
+    const configuration = options.configuration();
+    if (configuration) {
       approvals = createEmailApproval({
         ...configuration,
         storage: options.storage,
@@ -87,9 +87,15 @@ export function createApprovalServices(
     return approvals;
   };
 
+  const getApprovals = () => {
+    const current = configuredApprovals();
+    if (!current) throw new Error('Approval email is not configured');
+    return current;
+  };
+
   const recoveryWorker = new RecoveryWorker(options.intervalMs ?? 1_000, async () => {
-    if (!approvals && !options.configuration()) return;
-    const current = getApprovals();
+    const current = configuredApprovals();
+    if (!current) return;
     await current.repository.initialize();
     await current.coordinator.reconcile();
     await current.dispatch.reconcile();

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import type { FactoryStorageOps } from '@mastra/core/storage';
+import { format } from 'node:util';
 import { parseHTML } from 'linkedom';
 import { renderApprovalEmail } from '../src/mastra/approvals/email.ts';
 import {
@@ -222,8 +223,8 @@ test('notification retry stops on permanent failure expiry changed payload or de
       ];
       for (const scenario of cases)
         await t.test(scenario.name, async t => {
-          const output: unknown[][] = [];
-          t.mock.method(console, 'error', (...args: unknown[]) => output.push(args));
+          const output: string[] = [];
+          t.mock.method(console, 'error', (...args: unknown[]) => output.push(format(...args)));
           const fixture = await setup(t);
           const request = await fixture.pending();
           fixture.provider.replies.push({ ...scenario, message: ERROR_CANARY });
@@ -233,7 +234,7 @@ test('notification retry stops on permanent failure expiry changed payload or de
           assert.equal(row.errorCategory, scenario.category);
           assert.equal(JSON.stringify({ row, events: fixture.events }).includes(ERROR_CANARY), false);
           assert.equal(
-            JSON.stringify(output).includes(ERROR_CANARY),
+            output.join('\n').includes(ERROR_CANARY),
             false,
             'SDK diagnostic output leaked the raw provider body',
           );
@@ -445,6 +446,11 @@ test('exhausted daily quota pauses queued sends while approval deadlines still a
     assert.equal(row.attempts, 0);
     assert.equal(row.firstAttemptAt, null);
   }
+
+  const reads = t.mock.method(repository, 'notification');
+  await fixture.delivery.reconcile();
+  assert.equal(reads.mock.callCount(), 0, 'Paused passes must leave fresh queued rows in storage');
+  reads.mock.restore();
 
   fixture.setTime(midnight - 1_500);
   await fixture.delivery.reconcile();
@@ -1000,6 +1006,27 @@ test('the approval provider fixture rejects requests without an idempotency key'
     assert.equal((await response.json()).name, 'invalid_idempotency_key');
   }
   assert.equal(provider.logicalSends(), 0);
+});
+
+test('a conflicting retry gets a provider error even when an accepted reply would be lost', async t => {
+  const provider = await notificationProvider();
+  t.after(provider.close);
+  const send = (body: string) =>
+    fetch(provider.baseUrl + '/emails', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': 'same-delivery' },
+      body,
+    });
+  assert.equal((await send('first')).status, 200);
+  for (const reset of ['reset', 'reset-before-acceptance'] as const) {
+    provider.replies.push(reset);
+    const conflict = await send('changed');
+    assert.equal(conflict.status, 409);
+    assert.equal((await conflict.json()).name, 'invalid_idempotent_request');
+    provider.replies.push(reset);
+    await assert.rejects(send('first'));
+  }
+  assert.equal(provider.logicalSends(), 1);
 });
 
 test('late provider acceptance clears attention on the matching delivery claim', { timeout: 10_000 }, async t => {
