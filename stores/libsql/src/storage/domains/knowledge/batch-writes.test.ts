@@ -102,6 +102,48 @@ describe('KnowledgeLibSQL batch writes', () => {
     expect(deepest).toMatchObject({ version: 2, name: 'twenty 19' });
   });
 
+  it('adds one statement in total for pages both moved and updated', async () => {
+    const writes = batch(5, 'mixed');
+    const ids = writes.flatMap(w => (w.op === 'create' ? [w.id] : []));
+    const move = (id: string, expectedVersion: number, i: number): KnowledgePageWrite => ({
+      op: 'move',
+      id,
+      fromScopeId: scopeId,
+      expectedVersion,
+      parentId: scopeId,
+      scopeId,
+      depth: 1,
+      position: `b${i}`,
+      provenance: { author: 'mover' },
+    });
+    const edit = (id: string, expectedVersion: number): KnowledgePageWrite => ({
+      op: 'update',
+      id,
+      scopeId,
+      expectedVersion,
+      body: 'edited',
+      provenance: { author: 'editor' },
+    });
+    // Two pages moved then edited, two edited then moved: each store reorders one pair.
+    const [a, b, c, d] = ids.slice(1) as [string, string, string, string];
+    const mixed = [
+      ...writes,
+      move(a, 2, 0),
+      edit(a, 3),
+      move(b, 2, 1),
+      edit(b, 3),
+      edit(c, 2),
+      move(c, 3, 2),
+      edit(d, 2),
+      move(d, 3, 3),
+    ];
+    // 9 as above, three statements per move (paths, row, subtree), a second update round, and one
+    // updatedBy fix-up for the pages edited then moved (LibSQL runs moves before updates).
+    expect(await statementsFor(() => store.applyPageWrites({ writes: mixed }))).toBe(9 + 4 * 3 + 1 + 1);
+    expect(await store.getPage({ id: a, read: 'all' })).toMatchObject({ version: 4, updatedBy: { author: 'editor' } });
+    expect(await store.getPage({ id: d, read: 'all' })).toMatchObject({ version: 4, updatedBy: { author: 'mover' } });
+  });
+
   it("saves 20 pages' imported nodes in three statements", async () => {
     await store.importers!.registerBinding({ id: 'b1', importer: 'notion', target: 'org:acme#notion' });
     const pages = await store.listPages({ read: 'all', limit: 20 });

@@ -621,8 +621,9 @@ export interface AddKnowledgeNoteInput {
 /**
  * One write in {@link KnowledgeStorage.applyPageWrites}, with everything the matching single write
  * would work out for itself (scope, depth, position, ids) already decided by the caller, so the store
- * applies it without reading. `scopeId` is the page's scope when the write runs; `expectedVersion` is
- * the page's version when the write runs, counting earlier writes to it in the same batch.
+ * applies it without reading. `scopeId` is the page's scope as of input order (a store may group
+ * the statements, so the stored scope can differ when its statement runs); `expectedVersion` is the
+ * page's version as of input order, counting earlier writes to it in the same batch.
  *
  * @experimental
  */
