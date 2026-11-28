@@ -1,5 +1,87 @@
 # @mastra/core
 
+## 1.87.0-alpha.8
+
+### Minor Changes
+
+- Code mode now enforces per-run execution limits, so you can bound what a single program of model-authored code may consume. ([#31838](https://github.com/mastra-ai/mastra/pull/31838))
+
+  `createCodeMode()` accepts five optional limits:
+
+  - `maxCalls` caps how many `external_*` calls a program may attempt.
+  - `maxConcurrentCalls` caps how many run at once; extra calls queue instead of failing.
+  - `maxResultBytes` caps the UTF-8 size of each nested tool result.
+  - `maxLogBytes` and `maxLogLines` bound captured console logs when a log cap is configured. Each retained line costs at least one byte, so a byte cap also bounds the line count.
+
+  `maxCalls` and `maxResultBytes` fail the whole run with a `CodeModeLimitError` when exceeded, even if the program catches the rejection. The log caps truncate the captured logs and the program still succeeds. All five are unset by default, so existing behavior is unchanged.
+
+  The calling tool's abort signal now cancels the run: it reaches the transport and every nested `external_*` call, in-flight calls are aborted, and calls still queued behind `maxConcurrentCalls` are rejected without starting.
+
+  When a log cap is configured, core also replays the logs a transport returns through the same collector, so a custom transport that ignores the caps still yields bounded output.
+
+  ```ts
+  const { tool } = createCodeMode({
+    tools: { getTopProducts, getProductRatings },
+    sandbox: new LocalSandbox(),
+    timeout: 30_000,
+    maxCalls: 25,
+    maxConcurrentCalls: 5,
+    maxResultBytes: 256_000,
+    maxLogLines: 200,
+  });
+  ```
+
+  Fixes #31833.
+
+- Added automatic Knowledge identities for agents. Spread `knowledgeAgentScopes()` into your Knowledge `scopes`; runs with eligible run scopes or Memory then hold `agent:<agentId>`. Per-org identities require an `org:` run scope, and per-user identities require a Memory resource. Role and team scopes come from `metadata.persona` when those fields are present. These identities grant nothing until an access rule names them. ([#31829](https://github.com/mastra-ai/mastra/pull/31829))
+
+  ```ts
+  const knowledge = new Knowledge({ storage, scopes: { ...knowledgeMemoryScopes(), ...knowledgeAgentScopes() } });
+  const agent = new Agent({
+    ...config,
+    metadata: { persona: { name: 'Sam', role: 'support', teamId: 'billing' } },
+    knowledge,
+  });
+  ```
+
+  `knowledgePersonaScopes()` adds a read-only convention on top: each agent reads its own `#persona` page, and every agent of a role or team reads that scope's `#rules` page, pinned into context. Pass `agent:persona:role:<role>:edit` or `agent:persona:team:<teamId>:edit` in a run's scopes to let a specific agent edit those rules. Pinning to a shared role or team audience now needs editor access there.
+
+  `mergeAgentPersona(metadata, persona)` overrides `metadata.persona` field by field for static or function metadata, so a host can set a persona without losing the code's other metadata.
+
+  Knowledge reads persona metadata only when a run-identity declaration uses role or team. If metadata fails, tools and pinned context continue without persona scopes; the agent's own identity still applies.
+
+- Added a held-scopes list to the context of agents with Knowledge tools and Memory, so they know where they can read and write before they call a tool. The list names each scope the run holds and has a role on, with that role, including scopes with no pages yet. It is not every scope the agent can reach: a role in one scope can also grant access to others. The first turn gets the full list; later turns get only what changed, such as a scope added, a role changed, or a scope removed. ([#31808](https://github.com/mastra-ai/mastra/pull/31808))
+
+  ```
+  <knowledge-scopes>
+    Your session has access to:
+    - org:acme (editor)
+    - docs:acme (viewer)
+    - thread:t-1 (owner)
+  </knowledge-scopes>
+  ```
+
+  If the scopes can't be read, the turn fails instead of telling the agent it holds none.
+
+- Importers now leave alone a page that someone merged into another page, instead of refusing every later write to it as a conflict. ([#31827](https://github.com/mastra-ai/mastra/pull/31827))
+
+  When a person or agent merges an imported page into another page, the merged page's content lives on in the page it was merged into. The importer keeps tracking the item, and:
+
+  - a later upsert of that item is skipped and counted in the new `merged` count on the run's counts and flush receipts
+  - removing the item does nothing
+  - the page it was merged into is never touched
+  - an existing child of a merged item stays where the merge put it and is updated in place when the merge kept it in the importer's scope; a new child is created in the importer's folder as if its parent were missing, and nothing waits for it
+  - when the page was merged into a page in another scope, its existing children move to that scope with it and become ordinary pages there, as a page a person moves to another scope does; the importer leaves them as they are and creates the child again in its own folder on the next import
+
+  ```ts
+  const receipt = await knowledge.importers!.run('notion');
+  console.log(receipt.counts.merged); // upserts skipped because their page was merged away
+  ```
+
+### Patch Changes
+
+- Fixed commands interleaving with sandbox teardown. A command issued while a sandbox was stopping could run against a half-stopped environment, and one issued while it was destroying could run at all. Commands now wait for an in-flight stop to finish (then start the sandbox again) and fail fast with `SandboxNotReadyError` while it is destroying, while a sandbox's own teardown traffic (`onStop`/`onDestroy` hooks, and provider process listing during `stop()`/`destroy()`) still passes through instead of deadlocking. ([#31845](https://github.com/mastra-ai/mastra/pull/31845))
+
 ## 1.87.0-alpha.7
 
 ### Patch Changes
