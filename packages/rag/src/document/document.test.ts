@@ -477,13 +477,16 @@ describe('MDocument', () => {
   describe('addStartIndex', () => {
     const text = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
 
-    const expectCorrectStartIndexes = (chunks: { text: string; metadata: Record<string, any> }[]) => {
+    const expectCorrectStartIndexes = (
+      chunks: { text: string; metadata: Record<string, any> }[],
+      source: string = text,
+    ) => {
       expect(chunks.length).toBeGreaterThan(1);
       let previous = -1;
       for (const chunk of chunks) {
         const startIndex = chunk.metadata.startIndex;
         expect(startIndex).toBeGreaterThan(previous);
-        expect(text.slice(startIndex).startsWith(chunk.text)).toBe(true);
+        expect(source.slice(startIndex).startsWith(chunk.text)).toBe(true);
         previous = startIndex;
       }
     };
@@ -523,6 +526,22 @@ describe('MDocument', () => {
       const chunks = await doc.chunk({ strategy: 'token', maxSize: 50, overlap: 0, addStartIndex: true });
 
       expectCorrectStartIndexes(chunks);
+    });
+
+    it('reports the real start of every chunk with the token strategy across Unicode scripts', async () => {
+      const unicodeText = 'English 中文 हिन्दी 日本語 👋🏽🌍🚀🧪\n'.repeat(12);
+      const doc = MDocument.fromText(unicodeText);
+      const chunks = await doc.chunk({
+        strategy: 'token',
+        encodingName: 'cl100k_base',
+        maxSize: 7,
+        overlap: 2,
+        stripWhitespace: false,
+        addStartIndex: true,
+      });
+
+      expectCorrectStartIndexes(chunks, unicodeText);
+      expect(chunks.filter(chunk => chunk.text.includes('\uFFFD'))).toEqual([]);
     });
   });
 
@@ -2863,6 +2882,80 @@ describe('MDocument', () => {
 
       expect(chunks.every(chunk => chunk === chunk.trim())).toBe(true);
       expect(chunks.join('')).not.toBe(text);
+    });
+
+    describe('Unicode boundaries (#31721)', () => {
+      const unicodeSamples: Array<[string, string]> = [
+        ['Chinese', '检索增强生成需要保留原始文本。中文分块不应该损坏字符。'],
+        ['Hindi', 'पुनर्प्राप्ति संवर्धित जनरेशन मूल पाठ को सुरक्षित रखता है।'],
+        ['Japanese', '検索拡張生成では元の文字列を保持する必要があります。'],
+        ['emoji', 'Hello 👋🏽 world 🌍! Mastra 🚀 Unicode 🧪. '],
+      ];
+
+      it.each(unicodeSamples)(
+        'rejoins %s text with no overlap and without replacement characters',
+        async (_name, text) => {
+          const doc = MDocument.fromText(text, { meta: 'data' });
+
+          await doc.chunk({
+            strategy: 'token',
+            encodingName: 'cl100k_base',
+            maxSize: 7,
+            overlap: 0,
+            stripWhitespace: false,
+          });
+
+          const chunks = doc.getText();
+
+          expect(chunks.length).toBeGreaterThan(1);
+          expect(chunks.filter(chunk => chunk.includes('\uFFFD'))).toEqual([]);
+          expect(chunks.join('')).toBe(text);
+        },
+      );
+
+      it.each(unicodeSamples)('keeps overlapping %s chunks free of replacement characters', async (_name, text) => {
+        const doc = MDocument.fromText(text, { meta: 'data' });
+
+        await doc.chunk({
+          strategy: 'token',
+          encodingName: 'cl100k_base',
+          maxSize: 7,
+          overlap: 2,
+          stripWhitespace: false,
+        });
+
+        const chunks = doc.getText();
+
+        expect(chunks.length).toBeGreaterThan(1);
+        expect(chunks.filter(chunk => chunk.includes('\uFFFD'))).toEqual([]);
+        for (const chunk of chunks) {
+          expect(text).toContain(chunk);
+        }
+      });
+
+      it.each([true, false])(
+        'preserves literal replacement characters next to emoji with stripWhitespace: %s',
+        async stripWhitespace => {
+          const text = 'before\uFFFDafter👋🏽'.repeat(12);
+          const doc = MDocument.fromText(text, { meta: 'data' });
+
+          await doc.chunk({
+            strategy: 'token',
+            encodingName: 'cl100k_base',
+            maxSize: 7,
+            overlap: 0,
+            stripWhitespace,
+          });
+
+          const chunks = doc.getText();
+
+          expect(chunks.length).toBeGreaterThan(1);
+          expect(chunks.some(chunk => chunk.includes('\uFFFD'))).toBe(true);
+          for (const chunk of chunks) {
+            expect(text).toContain(chunk);
+          }
+        },
+      );
     });
 
     describe('Error cases', () => {
