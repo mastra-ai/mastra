@@ -15,6 +15,7 @@ import type { WorkspaceFilesystem } from '../filesystem/filesystem';
 import type { MountResult } from '../filesystem/mount';
 import type { ProviderStatus, SandboxStartResult } from '../lifecycle';
 
+import { SandboxNotReadyError } from './errors';
 import { MastraSandbox } from './mastra-sandbox';
 import type { MastraSandboxOptions, SandboxStartOptions } from './mastra-sandbox';
 import type { MountManager } from './mount-manager';
@@ -1314,5 +1315,321 @@ describe('MastraSandbox acquisition primitives', () => {
     Object.defineProperty(sandbox, 'connect', { value: undefined, configurable: true });
 
     await expect(sandbox._start()).rejects.toThrow(/find\(\) requires connect\(\)/);
+  });
+});
+
+/**
+ * Stop/destroy vs. ensureRunning race contract (#30683).
+ *
+ * `ensureRunning()` currently returns early while `status` is 'stopping' or
+ * 'destroying' so provider teardown can still use the sandbox. That early
+ * return is a hole: any caller OUTSIDE the provider's teardown scope also
+ * sails through, so a command issued while a stop() is mid-flight can run
+ * against a sandbox that is being torn down and silently skip the restart the
+ * caller needs. Issuing the command only after teardown settles means an
+ * aborted stop (status 'error') never spawns it.
+ *
+ * These tests drive the real path: a SandboxProcessManager subclass whose
+ * spawn/list go through the base class's `ensureRunning()` wrappers, plus the
+ * default `executeCommand` (auto-created by the base constructor), against a
+ * provider whose teardown can be held at a deferred gate.
+ */
+
+/** Provider process manager that records when its spawn implementation is entered. */
+class TeardownProbeProcessManager extends SandboxProcessManager {
+  /** Commands whose spawn implementation actually ran, in order. */
+  readonly spawned: string[] = [];
+
+  async spawn(command: string, options?: SpawnProcessOptions): Promise<ProcessHandle> {
+    this.spawned.push(command);
+    return new ExecuteCommandProcessHandle(options, `ran:${command}`);
+  }
+
+  async list(): Promise<[]> {
+    return [];
+  }
+}
+
+/** Provider whose start/stop/destroy can be gated, counted and made to fail. */
+class TeardownProbeSandbox extends MastraSandbox {
+  readonly id = 'teardown-probe-sandbox';
+  readonly name = 'TeardownProbeSandbox';
+  readonly provider = 'test';
+  status: ProviderStatus = 'pending';
+
+  /** Provider lifecycle calls in order. */
+  readonly calls: string[] = [];
+  /** How many times the provider start implementation ran. */
+  startCalls = 0;
+  /** When set, provider stop()/destroy() enumerate processes first (the real teardown path). */
+  teardownListsProcesses = false;
+  /** When set, held at a deferred gate before stop() resolves. */
+  stopGate: Promise<void> | undefined;
+  /** When set, held at a deferred gate before destroy() resolves. */
+  destroyGate: Promise<void> | undefined;
+  /** When set, stop() rejects with this after the gate opens. */
+  stopError: Error | undefined;
+
+  constructor(
+    readonly processesProbe: TeardownProbeProcessManager,
+    options?: Omit<MastraSandboxOptions, 'processes'>,
+  ) {
+    super({ ...options, name: 'TeardownProbeSandbox', processes: processesProbe });
+  }
+
+  async start(): Promise<void> {
+    this.startCalls += 1;
+    this.calls.push('start');
+  }
+
+  async stop(): Promise<void> {
+    this.calls.push('stop');
+    if (this.teardownListsProcesses) await this.processes!.list();
+    if (this.stopGate) await this.stopGate;
+    if (this.stopError) throw this.stopError;
+  }
+
+  async destroy(): Promise<void> {
+    this.calls.push('destroy');
+    if (this.teardownListsProcesses) await this.processes!.list();
+    if (this.destroyGate) await this.destroyGate;
+  }
+}
+
+/** Resolve/count a promise, rejecting with a clear message instead of hanging a regression. */
+function withDeadlockGuard<T>(promise: Promise<T>, label: string, ms = 2000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guard = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`deadlock: ${label} did not settle within ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
+}
+
+/** Resolve on the next macrotask, long enough for an ungated call to have settled. */
+function tick(ms = 20): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+describe('MastraSandbox stop/destroy race (#30683)', () => {
+  it('an external command issued during stop waits for the stop, then restarts exactly once', async () => {
+    const processes = new TeardownProbeProcessManager();
+    const sandbox = new TeardownProbeSandbox(processes);
+    await sandbox.start();
+    expect(sandbox.status).toBe('running');
+
+    let releaseStop!: () => void;
+    sandbox.stopGate = new Promise<void>(resolve => {
+      releaseStop = resolve;
+    });
+
+    const stopPromise = sandbox._stop();
+    await tick();
+    expect(sandbox.status).toBe('stopping');
+
+    let settled = false;
+    const commandPromise = sandbox.executeCommand!('echo hi').finally(() => {
+      settled = true;
+    });
+
+    // While stop is in flight the command must neither settle nor reach the
+    // provider's spawn — it is waiting for teardown to finish.
+    await tick();
+    expect(processes.spawned).toEqual([]);
+    expect(settled).toBe(false);
+    expect(sandbox.startCalls).toBe(1);
+
+    releaseStop();
+    await stopPromise;
+    const result = await commandPromise;
+
+    expect(result.exitCode).toBe(0);
+    // Exactly one restart after the completed stop, then the command ran.
+    expect(sandbox.startCalls).toBe(2);
+    expect(processes.spawned).toEqual(['echo hi']);
+    expect(sandbox.calls).toEqual(['start', 'stop', 'start']);
+  });
+
+  it('two external commands issued during stop share one restart', async () => {
+    const processes = new TeardownProbeProcessManager();
+    const sandbox = new TeardownProbeSandbox(processes);
+    await sandbox.start();
+
+    let releaseStop!: () => void;
+    sandbox.stopGate = new Promise<void>(resolve => {
+      releaseStop = resolve;
+    });
+
+    const stopPromise = sandbox._stop();
+    await tick();
+    expect(sandbox.status).toBe('stopping');
+
+    const first = sandbox.executeCommand!('echo one');
+    const second = sandbox.executeCommand!('echo two');
+    await tick();
+    expect(processes.spawned).toEqual([]);
+
+    releaseStop();
+    await stopPromise;
+    await Promise.all([first, second]);
+
+    expect(sandbox.startCalls).toBe(2);
+    expect(processes.spawned).toEqual(['echo one', 'echo two']);
+    expect(sandbox.calls).toEqual(['start', 'stop', 'start']);
+  });
+
+  it('an external command issued during destroy rejects with SandboxNotReadyError', async () => {
+    const processes = new TeardownProbeProcessManager();
+    const sandbox = new TeardownProbeSandbox(processes);
+    await sandbox.start();
+
+    let releaseDestroy!: () => void;
+    sandbox.destroyGate = new Promise<void>(resolve => {
+      releaseDestroy = resolve;
+    });
+
+    const destroyPromise = sandbox._destroy();
+    await tick();
+    expect(sandbox.status).toBe('destroying');
+
+    const outcome = await Promise.race([
+      sandbox.executeCommand!('echo hi').then(
+        () => 'resolved',
+        error => error as Error,
+      ),
+      tick(500).then(() => 'timed out'),
+    ]);
+
+    expect(outcome).toBeInstanceOf(SandboxNotReadyError);
+    expect((outcome as SandboxNotReadyError).code).toBe('NOT_READY');
+    expect(processes.spawned).toEqual([]);
+    expect(sandbox.startCalls).toBe(1);
+
+    releaseDestroy();
+    await destroyPromise;
+    expect(sandbox.status).toBe('destroyed');
+  });
+
+  it('a provider stop() may enumerate processes without deadlocking', async () => {
+    const processes = new TeardownProbeProcessManager();
+    const sandbox = new TeardownProbeSandbox(processes);
+    sandbox.teardownListsProcesses = true;
+    await sandbox.start();
+
+    await expect(withDeadlockGuard(sandbox._stop(), 'stop() with processes.list()')).resolves.toBeUndefined();
+    expect(sandbox.status).toBe('stopped');
+    expect(sandbox.startCalls).toBe(1);
+  });
+
+  it('a provider destroy() may enumerate processes without deadlocking', async () => {
+    const processes = new TeardownProbeProcessManager();
+    const sandbox = new TeardownProbeSandbox(processes);
+    sandbox.teardownListsProcesses = true;
+    await sandbox.start();
+
+    await expect(withDeadlockGuard(sandbox._destroy(), 'destroy() with processes.list()')).resolves.toBeUndefined();
+    expect(sandbox.status).toBe('destroyed');
+    expect(sandbox.startCalls).toBe(1);
+  });
+
+  it('an onStop hook may execute a command while stopping', async () => {
+    const processes = new TeardownProbeProcessManager();
+    const observed: string[] = [];
+    const sandbox = new TeardownProbeSandbox(processes, {
+      onStop: async ({ sandbox: inner }) => {
+        const result = await inner.executeCommand!('echo onStop');
+        observed.push(`status:${inner.status} exit:${result.exitCode}`);
+      },
+    });
+    await sandbox.start();
+
+    await expect(withDeadlockGuard(sandbox._stop(), 'stop() with onStop command')).resolves.toBeUndefined();
+    expect(observed).toEqual(['status:stopping exit:0']);
+    expect(processes.spawned).toEqual(['echo onStop']);
+    expect(sandbox.startCalls).toBe(1);
+  });
+
+  it('an onDestroy hook may execute a command while destroying', async () => {
+    const processes = new TeardownProbeProcessManager();
+    const observed: string[] = [];
+    const sandbox = new TeardownProbeSandbox(processes, {
+      onDestroy: async ({ sandbox: inner }) => {
+        const result = await inner.executeCommand!('echo onDestroy');
+        observed.push(`status:${inner.status} exit:${result.exitCode}`);
+      },
+    });
+    await sandbox.start();
+
+    await expect(withDeadlockGuard(sandbox._destroy(), 'destroy() with onDestroy command')).resolves.toBeUndefined();
+    expect(observed).toEqual(['status:destroying exit:0']);
+    expect(processes.spawned).toEqual(['echo onDestroy']);
+    expect(sandbox.startCalls).toBe(1);
+  });
+
+  it("one sandbox's teardown does not authorize another sandbox's command", async () => {
+    const processesA = new TeardownProbeProcessManager();
+    const sandboxA = new TeardownProbeSandbox(processesA);
+    const processesB = new TeardownProbeProcessManager();
+    const sandboxB = new TeardownProbeSandbox(processesB);
+
+    await sandboxA.start();
+    await sandboxB.start();
+    await sandboxB._stop();
+    expect(sandboxB.status).toBe('stopped');
+
+    let releaseA!: () => void;
+    sandboxA.stopGate = new Promise<void>(resolve => {
+      releaseA = resolve;
+    });
+    const stopA = sandboxA._stop();
+    await tick();
+    expect(sandboxA.status).toBe('stopping');
+
+    // B is idle, not in teardown: its command must restart it rather than
+    // inherit A's teardown authorization.
+    const result = await sandboxB.executeCommand!('echo b');
+    expect(result.exitCode).toBe(0);
+    expect(sandboxB.status).toBe('running');
+    expect(sandboxB.startCalls).toBe(2);
+    expect(processesB.spawned).toEqual(['echo b']);
+
+    releaseA();
+    await stopA;
+    expect(sandboxA.status).toBe('stopped');
+  });
+
+  it('a waiting external command observes a failed stop and does not spawn', async () => {
+    const processes = new TeardownProbeProcessManager();
+    const sandbox = new TeardownProbeSandbox(processes);
+    await sandbox.start();
+
+    let releaseStop!: () => void;
+    sandbox.stopGate = new Promise<void>(resolve => {
+      releaseStop = resolve;
+    });
+    sandbox.stopError = new Error('stop boom');
+
+    const stopPromise = sandbox._stop();
+    stopPromise.catch(() => {
+      // Asserted below; also prevents an unhandled rejection.
+    });
+    await tick();
+    expect(sandbox.status).toBe('stopping');
+
+    const commandOutcome = sandbox.executeCommand!('echo hi').then(
+      () => 'resolved',
+      error => error as Error,
+    );
+    await tick();
+    expect(processes.spawned).toEqual([]);
+
+    releaseStop();
+    await expect(stopPromise).rejects.toThrow('stop boom');
+
+    const outcome = await commandOutcome;
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toBe('stop boom');
+    expect(processes.spawned).toEqual([]);
+    expect(sandbox.status).toBe('error');
+    expect(sandbox.startCalls).toBe(1);
   });
 });
