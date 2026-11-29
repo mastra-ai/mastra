@@ -66,6 +66,9 @@ export const executeCommandWithDescriptionAndBackgroundSchema = z.object({
   ...executeCommandWithBackgroundSchema.shape,
 });
 
+// Leave headroom below Linux's 128 KiB per-argument limit for sandbox shell wrappers.
+const MAX_PIPEFAIL_DISPATCH_BYTES = 120 * 1024;
+
 /** A command whose final pipeline stage is `tail`, e.g. `make test 2>&1 | tail -20`. */
 const TRAILING_TAIL_PIPE = /(?:^|[^|])\|\s*tail(?:\s[^|;&]*)?$/;
 
@@ -214,13 +217,13 @@ function scanSimpleWord(src: string, from: number): number | undefined {
  * instead, as `pipefail` does. `tail` reads all of its input, so upstream commands are not cut off
  * by SIGPIPE.
  *
- * The guard enables native `pipefail` when available, including for earlier pipelines. The rewrite
- * also covers supported final pipelines on older dash: it collects upstream statuses on fd 9,
- * forwards stdout through fd 8, and leaves the command text and line count intact.
+ * On shells with native `pipefail`, run the original pipeline. On older dash, emulate it for
+ * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
  * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
- * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after
- * the guard. Without native `pipefail` they report only the last stage's status. Windows
- * LocalSandbox uses cmd.exe, so neither path applies.
+ * interpretation, substitutions, ambiguous or reserved file descriptors, and final pipelines spanning
+ * multiple lines or exceeding the dispatch byte budget run unchanged after the guard. Without native
+ * `pipefail` they report only the last stage's status. Windows LocalSandbox uses cmd.exe, so neither
+ * path applies.
  */
 function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
   if (sandboxProvider === 'local' && process.platform === 'win32') return command;
@@ -231,10 +234,13 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
   if (!stages) return guard + command;
 
   const before = trimmed.slice(0, stages[0]!.start);
-  // Restore the previous `$?` (or `errexit`) before expanding each stage's words, including tail.
-  // Upstream wrappers run without `errexit` so they can always send a record to fd 9.
+  const pipeline = trimmed.slice(before.length);
+  // Either branch must start on the original line, even when the command prefix spans lines.
+  if (pipeline.includes('\n')) return guard + command;
+  // Restore both the previous `$?` and `errexit` before expanding each stage's words. Protect the
+  // restoration itself from `errexit`; the stage that follows still runs with the caller's setting.
   const wrappedStages = stages.map(({ start, end }, index) => {
-    const stage = `( command eval "$__mastra_pf_init"; ${trimmed.slice(start, end)} ) 8>&- 9>&-`;
+    const stage = `( command eval "$__mastra_pf_init" && :; ${trimmed.slice(start, end)} ) 8>&- 9>&-`;
     return index === stages.length - 1 ? stage : `{ ${stage}; command printf '${index + 1}:%s ' "$?" >&9; }`;
   });
   const rightToLeft = stages
@@ -243,9 +249,9 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
     .join(' ');
   // Remove exactly one record per stage, without evaluating status data as shell code. Missing,
   // malformed or extra records report a wrapper failure instead of a successful pipeline.
-  return (
-    `${guard}${before}${/^$|\s$/.test(before) ? '' : ' '}{ __mastra_pf_init="(exit $?)"; ` +
-    `case $- in *e*) __mastra_pf_init='set -e';; esac; ` +
+  const emulated =
+    `{ __mastra_pf_init="(exit $?)"; ` +
+    `case $- in *e*) __mastra_pf_init="set -e; $__mastra_pf_init";; esac; ` +
     `if { command exec 8>&1; } 2>/dev/null; then __mastra_pf_stdout=8; else __mastra_pf_stdout=-; fi; ` +
     `__mastra_pf_status=$(set +e; { ${wrappedStages.join(' | ')}; } 9>&1 >&"$__mastra_pf_stdout"); ` +
     `( __mastra_pf_exit=$?; __mastra_pf_status=" $__mastra_pf_status"; ` +
@@ -256,8 +262,17 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
     `case $__mastra_pf_code in [0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;; *) exit 125;; esac; ` +
     `__mastra_pf_status=\${__mastra_pf_status%%"$__mastra_pf_key"*}\${__mastra_pf_value#"$__mastra_pf_code"}; ` +
     `[ "$__mastra_pf_exit" -ne 0 ] || __mastra_pf_exit=$__mastra_pf_code; done; ` +
-    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&-${command.slice(trimmed.length)}`
-  );
+    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&-`;
+
+  // Save the probe status without changing the status seen by the first user command. A case
+  // at the pipeline site preserves list operators and $? without a subshell or an eval on the
+  // native path. Share the prefix so it runs once and retains its original line numbers.
+  const dispatch =
+    `if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ` +
+    `else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ` +
+    `${before}${/^$|\s$/.test(before) ? '' : ' '}case "$__mastra_pf_probe" in ` +
+    `0) ${pipeline} ;; *) ${emulated} ;; esac${command.slice(trimmed.length)}`;
+  return Buffer.byteLength(dispatch) <= MAX_PIPEFAIL_DISPATCH_BYTES ? dispatch : guard + command;
 }
 
 const ABORTED_COMMAND_NOTE =

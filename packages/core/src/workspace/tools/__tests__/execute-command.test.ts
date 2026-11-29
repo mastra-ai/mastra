@@ -823,6 +823,24 @@ describe('executeCommandTool data chunks', () => {
       expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: '', stderr: '' });
     });
 
+    it.skipIf(!bashHasPipefail).each(['$BASH_SUBSHELL', '${BASH_SUBSHELL}'])(
+      'runs the native bash pipeline when expanding %s',
+      async parameter => {
+        const { status, stdout, stderr } = await runInShell(
+          'bash',
+          `false; printf '%s:%s\\n' "${parameter}" "$?" | tail -1`,
+        );
+        expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: '0:1\n', stderr: '' });
+      },
+    );
+
+    it.skipIf(!dashLacksPipefail)('emulates pipefail in legacy dash', async () => {
+      const command = 'exit 7 | tail -1';
+      expect(spawnSync('dash', ['-c', command]).status).toBe(0);
+      const { status, stdout, stderr } = await runInShell('dash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 7, stdout: '', stderr: '' });
+    });
+
     it.skipIf(!dashLacksPipefail)(
       'keeps the previous command status when expanding tail arguments in dash',
       async () => {
@@ -833,6 +851,18 @@ describe('executeCommandTool data chunks', () => {
         expect({ status, stdout, stderr }).toEqual({ status: expected.status, stdout: expected.stdout, stderr: '' });
       },
     );
+
+    it.skipIf(!dashLacksPipefail)('preserves the preceding status with errexit enabled in dash', async () => {
+      const command = 'set -e; false || printf x | tail -n "$?"';
+      const native = spawnSync('dash', ['-c', command], { encoding: 'utf8' });
+      expect({ status: native.status, stdout: native.stdout, stderr: native.stderr }).toEqual({
+        status: 0,
+        stdout: 'x',
+        stderr: '',
+      });
+      const { status, stdout, stderr } = await runInShell('dash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: 'x', stderr: '' });
+    });
 
     for (const { shell, available, unsupportedStatus } of [
       { shell: 'dash', available: dashLacksPipefail, unsupportedStatus: 0 },
@@ -1014,20 +1044,15 @@ describe('executeCommandTool data chunks', () => {
       return receivedCommand;
     }
 
-    it('enables native pipefail before the final pipeline rewrite', async () => {
-      expect(await receivedCommandFor(`cd src && echo "it's" | tail -5`)).toMatch(
-        /^\(set -o pipefail\) 2>\/dev\/null && set -o pipefail; cd src && \{ /,
-      );
+    it.skipIf(!dashLacksPipefail)('emulates a long UTF-8 pipeline that fits the dispatch budget', async () => {
+      const payload = `${"'".repeat(16_000)}${'é'.repeat(20_000)}`;
+      const { status, stdout, stderr } = await runInShell('dash', `false | printf '%s' "${payload}" | tail -1`);
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
     });
 
-    // The command is not repeated, so its length does not matter.
-    it('passes a long command to the shell once', async () => {
-      const payload = `${"'".repeat(16_000)}${'é'.repeat(20_000)}`;
-      const command = `echo "${payload}" | tail -1`;
-      const received = await receivedCommandFor(command);
-      expect(received.split(payload)).toHaveLength(2);
-      expect(received.length - command.length).toBeLessThan(1300);
-      expect(received).not.toContain('bash');
+    it('passes an oversized UTF-8 pipeline through with only the native guard', async () => {
+      const command = `echo "${'é'.repeat(34_000)}" | tail -1`;
+      expect(await receivedCommandFor(command)).toBe(`(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`);
     });
 
     it.each([
@@ -1040,6 +1065,7 @@ describe('executeCommandTool data chunks', () => {
 
     // The scanner gives up on these, so they keep the plain guard: pipefail where the shell has it.
     it.each([
+      ['a multiline final pipeline', 'false |\n tail -1'],
       ['a here-document', `cat <<EOF | tail -1\nhello\nEOF`],
       ['a case statement', `case a in a) echo a;; esac | tail -1`],
       ['a loop', `for f in a b; do echo "$f" | cat; done | grep a | tail -1`],
