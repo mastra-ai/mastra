@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MastraClient } from '../client';
+import { FactoryRequestError } from './factory';
 
 function mockFetch(...answers: Array<{ status?: number; body: unknown }>) {
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
@@ -173,5 +174,72 @@ describe('Factory resource', () => {
     const factory = client.getFactory('fp-1');
     await expect(factory.auditEvents()).resolves.toMatchObject({ events: [{ id: 'e1' }] });
     await expect(factory.auditEvents()).rejects.toThrow(/not a WireAuditPage/);
+  });
+
+  describe('when the server is older than the board loop', () => {
+    const phase = (id: string) => ({ id, title: id, kind: 'resting' });
+
+    it('gives Work and the retired Review board the loop that server ran by fixed phase ids', async () => {
+      mockFetch({
+        body: {
+          boards: [
+            { id: 'work', title: 'Work', initialPhase: 'triage', phases: ['triage', 'execute', 'done'].map(phase) },
+            { id: 'review', title: 'Review', initialPhase: 'review', phases: ['review', 'done'].map(phase) },
+            { id: 'custom', title: 'Custom', initialPhase: 'triage', phases: [phase('triage')] },
+          ],
+        },
+      });
+
+      const { boards } = await client.getFactory('fp-1').boardCatalog();
+
+      expect(boards.map(board => board.flow)).toEqual([
+        { triage: 'triage', build: 'execute', completed: 'done' },
+        { pullRequestReview: 'review', completed: 'done' },
+        undefined,
+      ]);
+    });
+
+    it('keeps the loop a newer server sends', async () => {
+      const flow = { triage: 'intake' };
+      mockFetch({
+        body: { boards: [{ id: 'work', title: 'Work', initialPhase: 'intake', phases: [phase('intake')], flow }] },
+      });
+
+      const { boards } = await client.getFactory('fp-1').boardCatalog();
+
+      expect(boards[0]?.flow).toEqual(flow);
+    });
+  });
+
+  it('reads the board catalog, one board and the intake routes, and saves a board', async () => {
+    const fetchMock = mockFetch({ body: { boards: [] } }, { body: {} });
+    const factory = client.getFactory('fp-1');
+    await factory.boardCatalog();
+    await factory.board('my board');
+    await factory.intakeRoutes();
+    await factory.replaceBoard('work', { name: 'Work', phases: [], expectedRevision: 3 });
+    expect(urls(fetchMock)).toEqual([
+      'http://localhost:4111/web/factory/projects/fp-1/boards',
+      'http://localhost:4111/web/factory/projects/fp-1/boards/my%20board',
+      'http://localhost:4111/web/factory/projects/fp-1/intake-routes',
+      'http://localhost:4111/web/factory/projects/fp-1/boards/work',
+    ]);
+    expect(fetchMock.mock.calls[3]![1]).toMatchObject({ method: 'PATCH' });
+  });
+
+  describe('when Factory refuses a save', () => {
+    it('keeps its error code and lists its conflicts as the reasons', async () => {
+      mockFetch({
+        status: 409,
+        body: { error: 'code_behaviour_conflict', message: 'Conflicts', conflicts: ['Build must lead to Review.'] },
+      });
+      const refused = await client
+        .getFactory('fp-1')
+        .replaceBoard('work', { name: 'Work', phases: [], expectedRevision: 3 })
+        .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(FactoryRequestError);
+      expect(refused).toMatchObject({ status: 409, code: 'code_behaviour_conflict', message: 'Conflicts' });
+      expect((refused as FactoryRequestError).reasons).toBe('Build must lead to Review.');
+    });
   });
 });
