@@ -21,6 +21,8 @@ export type TimeSignalProviderOptions = {
   interval?: 'minute' | 'hour' | 'day' | number;
   /** IANA time zone, e.g. `'America/Los_Angeles'`. Defaults to the host's time zone. */
   timeZone?: string;
+  /** IANA time zones to report with this instance, instead of `timeZone`. */
+  timeZones?: readonly string[];
   /** Locale for the default format. Defaults to `'en-US'`. */
   locale?: string;
   /**
@@ -193,41 +195,37 @@ class TimeStateProcessor {
  * const agent = new Agent({
  *   // ...
  *   memory,
- *   signals: [new TimeSignalProvider({ timeZone: 'America/New_York' })],
+ *   signals: [new TimeSignalProvider({ timeZones: ['UTC', 'America/New_York'] })],
  * });
  * ```
  */
 export class TimeSignalProvider extends SignalProvider<'time-signals'> {
   readonly id = 'time-signals';
 
-  readonly #processor: TimeStateProcessor;
+  readonly #processors: TimeStateProcessor[];
 
   constructor(options: TimeSignalProviderOptions = {}) {
     super();
-    this.#processor = new TimeStateProcessor(options);
-  }
-
-  /** The resolved IANA time zone this provider reports. */
-  get timeZone(): string {
-    return this.#processor.timeZone;
+    if (options.timeZone !== undefined && options.timeZones !== undefined) {
+      throw new Error('TimeSignalProvider: specify timeZone or timeZones, not both.');
+    }
+    const zones = options.timeZones ?? [options.timeZone];
+    if (!zones.length) throw new Error('TimeSignalProvider: timeZones must contain at least one zone.');
+    this.#processors = zones.map(timeZone => new TimeStateProcessor({ ...options, timeZone }));
+    const resolved = this.#processors.map(processor => processor.timeZone);
+    if (new Set(resolved).size !== resolved.length) throw new Error('TimeSignalProvider: duplicate time zone.');
   }
 
   connect(agent: Agent<any, any, any, any>): void {
-    // Two providers for one zone would share a lane and keep overwriting each other's snapshot.
-    const clash = agent
-      .listSignalProviders()
-      .some(
-        provider => provider !== this && provider instanceof TimeSignalProvider && provider.timeZone === this.timeZone,
-      );
-    if (clash) {
-      throw new Error(
-        `Agent "${agent.id}" has two TimeSignalProviders for the time zone ${this.timeZone}. Use one provider per time zone.`,
-      );
+    for (const provider of agent.listSignalProviders()) {
+      if (provider === this || !(provider instanceof TimeSignalProvider)) continue;
+      const clash = this.#processors.find(p => provider.#processors.some(other => other.timeZone === p.timeZone));
+      if (clash) throw new Error(`Agent "${agent.id}" has two TimeSignalProviders for the time zone ${clash.timeZone}`);
     }
     super.connect(agent);
   }
 
   getInputProcessors(): InputProcessorOrWorkflow[] {
-    return [this.#processor];
+    return [...this.#processors];
   }
 }

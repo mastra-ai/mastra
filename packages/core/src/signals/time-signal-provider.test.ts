@@ -220,6 +220,9 @@ describe('TimeSignalProvider', () => {
     expect(() => new TimeSignalProvider({ interval: 7 * MINUTE })).toThrow(/divide/);
     expect(() => new TimeSignalProvider({ interval: 2 * 24 * HOUR })).toThrow(/divide/);
     expect(() => new TimeSignalProvider({ interval: 90_000, align: false })).not.toThrow();
+    expect(() => new TimeSignalProvider({ timeZones: [] })).toThrow(/at least one zone/);
+    expect(() => new TimeSignalProvider({ timeZones: ['UTC', 'Etc/UTC'] })).toThrow(/duplicate time zone/);
+    expect(() => new TimeSignalProvider({ timeZone: 'UTC', timeZones: ['UTC'] })).toThrow(/not both/);
     expect(() => new TimeSignalProvider({ timeZone: 'Mars/Olympus' })).toThrow(/time zone/);
   });
 });
@@ -319,7 +322,7 @@ describe('TimeSignalProvider on an agent', () => {
     expect(await timeRows(memory)).toEqual(['Tuesday, November 24, 2026 at 8:15 AM UTC']);
   });
 
-  it('keeps one lane per time zone when an agent has providers for two zones', async () => {
+  it('keeps one lane per time zone when one provider reports two zones', async () => {
     const memory = new MockMemory();
     const model = new MockLanguageModelV2({
       doGenerate: async () => ({
@@ -335,7 +338,7 @@ describe('TimeSignalProvider on an agent', () => {
       instructions: 'You know the time.',
       model,
       memory,
-      signals: [new TimeSignalProvider({ timeZone: 'UTC' }), new TimeSignalProvider({ timeZone: 'America/New_York' })],
+      signals: [new TimeSignalProvider({ timeZones: ['UTC', 'America/New_York'] })],
     });
     new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
     const target = { memory: { resource: 'resource-1', thread: { id: 'thread-1' } }, maxSteps: 1 };
