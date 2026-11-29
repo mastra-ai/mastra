@@ -7,10 +7,11 @@
  * the same cards while `created_by` / stage history record who acted.
  */
 
+import { workItemSource } from '@internal/factory-contract';
 import type { ApiRoute } from '@mastra/core/server';
+
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
-
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
   boardPhaseOutcomes,
@@ -24,13 +25,13 @@ import type { BoardRegistry } from '../boards/index.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
+import type { FeedMove } from '../feed-events.js';
 import type {
   FactoryStartCoordinator,
   FactoryStartPreparedResult,
   FactoryStartRequest,
 } from '../rules/start-coordinator.js';
 import { FactoryStartTransitionError, WorkItemRepositoryError } from '../rules/start-coordinator.js';
-import { workItemSource } from '../rules/types.js';
 import type { LiveSessions } from '../session/live-sessions.js';
 import type { RunRepositoryResolution } from '../session/work-item-repository.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
@@ -90,7 +91,9 @@ export interface WorkItemRoutesDeps extends RouteDependencies {
   /** Per-project queue-health threshold config. */
   queueHealth: QueueHealthStorage;
   /** The board engine every stage move goes through. Stage moves 503 when absent. */
-  boardEngine?: Pick<FactoryBoardEngine, 'requestMove'>;
+  boardEngine?: Pick<FactoryBoardEngine, 'requestMove' | 'cardDeleted' | 'submitMove'>;
+  /** Tells the project's open boards how a move answered `202` ended. */
+  announceMove?: (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) => void;
   /** Coordinator that binds a Factory run before dispatching its kickoff. */
   startCoordinator?: Pick<FactoryStartCoordinator, 'prepare'>;
   sessionRepository?: (input: {
@@ -185,8 +188,6 @@ function parseStartBody(
   const parsed = FACTORY_ROUTE_CONTRACTS.workItemStart.bodySchema.safeParse(body);
   return parsed.success ? { ...tenant, factoryProjectId, modelScope, ...parsed.data } : null;
 }
-
-/** Where a catalog board came from, whether it can be edited, and what is wrong with it. */
 
 /** The pull request a person picked closed before the pick was written. */
 class PullRequestClosedError extends Error {}
@@ -286,6 +287,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         workItems,
         boards: this.#boards,
         boardEngine,
+        announceMove: this.deps.announceMove,
         intakeRoutes: this.deps.intakeRoutes,
         intakeEvaluator: this.deps.intakeEvaluator,
       }).routes(),
@@ -698,6 +700,12 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
           await workItems.ensureReady();
           const deleted = await workItems.delete({ orgId: tenant.orgId, id });
           if (!deleted) return c.json({ error: 'Work item not found' }, 404);
+          // The card is gone either way; what the engine kept for it is cleaned up on a best effort.
+          try {
+            await boardEngine?.cardDeleted?.({ workItemId: deleted.id });
+          } catch (error) {
+            console.warn("[Factory] Unable to end a deleted card's board run.", error);
+          }
           await audit.emit({
             context: loose(c),
             input: {
@@ -712,5 +720,3 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
     ];
   }
 }
-
-/** A board's loop parts, by phase key, as the catalog reports them. */

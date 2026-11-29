@@ -1,6 +1,6 @@
+import type { WorkItemSource } from '@internal/factory-contract';
 import type { BoardRegistry } from '../boards/index.js';
 import { decisionRetryable } from '../rules/decision-applicability.js';
-import type { WorkItemSource } from '../rules/types.js';
 import type { FactoryDeferredDecisionRecord } from '../storage/domains/work-items/base.js';
 import { factoryDecisionType } from './attention.js';
 

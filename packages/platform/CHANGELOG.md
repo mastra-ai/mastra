@@ -1,5 +1,57 @@
 # @mastra/platform
 
+## 0.3.0-alpha.3
+
+### Minor Changes
+
+- Changed `PlatformBrowser` to start hosted browsers through your project's workspace on Mastra Platform. It now drives them with the same tools as `AgentBrowser` instead of Stagehand, gives each thread its own browser by default, and ends each browser when its thread or the agent is done. It reads `MASTRA_ENVIRONMENT_ID` alongside the existing platform variables, and errors say when hosted browsers aren't available for the project or the organization has started too many. The `apiUrl` and `cdpUrl` options were removed. ([#31665](https://github.com/mastra-ai/mastra/pull/31665))
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42), [`b96acde`](https://github.com/mastra-ai/mastra/commit/b96acde59d865c3931331c890fab98e8e0b43227), [`b96acde`](https://github.com/mastra-ai/mastra/commit/b96acde59d865c3931331c890fab98e8e0b43227)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/platform-workspace@1.15.0-alpha.1
+  - @mastra/agent-browser@0.7.1-alpha.0
+
+## 0.3.0-alpha.2
+
+### Patch Changes
+
+- Signals read back from hosted Platform Memory keep their `signal` role, `type` and `metadata`, so a reloaded thread renders them the same way they streamed instead of as user messages. ([#31843](https://github.com/mastra-ai/mastra/pull/31843))
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89)]:
+  - @mastra/core@1.87.0-alpha.8
+
+## 0.3.0-alpha.1
+
+### Minor Changes
+
+- Added `PlatformKnowledge.handleImporterRun(request)`, which runs one of the app's importer classes when Mastra Platform asks for it. Mount it at `POST /_mastra/knowledge-importers/run`: ([#31527](https://github.com/mastra-ai/mastra/pull/31527))
+
+  ```ts
+  registerApiRoute('/_mastra/knowledge-importers/run', {
+    method: 'POST',
+    requiresAuth: false,
+    handler: c => knowledge.handleImporterRun(c.req.raw),
+  });
+  ```
+
+  The request's run token is its only input. The handler claims the run from the Knowledge API, reads each credential from the environment variable Platform names, and runs the import in the background with core's runner, writing pages through the run's session. It answers `202` once the run starts, `401` without a run token, and `404` for another instance's run. It never follows redirects, so the run token only goes to the configured Knowledge API. Needs a `@mastra/core` with the Knowledge importer runner; on an older core it answers `501`.
+
+  An importer never gets the app's own `MASTRA_KNOWLEDGE_ACCESS_TOKEN`, `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY`, even when Platform names one for a credential. List more names in the new `deniedCredentialEnv` option, e.g. `new PlatformKnowledge({ importers: [HelpSpotImporter], deniedCredentialEnv: ['DATABASE_URL'] })`. A run that asks for a denied variable fails with `credential_missing`, its value is never read, and the app logs a warning naming the variable.
+
+- Added an `importers` option to `PlatformKnowledge` that takes importer classes, e.g. `new PlatformKnowledge({ importers: [HelpSpotImporter] })`, and an `importerClasses` getter that returns them. This is how an app offers its importer classes to Mastra Platform, which can read each class's manifest. Listing the same class twice keeps one copy. If two different classes share an id, the first one is kept, and once the knowledge is registered with `Mastra` a warning goes to the app's logger. ([#31527](https://github.com/mastra-ai/mastra/pull/31527))
+
+  `importers` needs a `@mastra/core` with Knowledge importers; on an older core, passing it throws at startup, and apps that don't pass it are unaffected. The option is typed with `PlatformKnowledgeImporterClass`, the part of core's importer class that `PlatformKnowledge` uses, so this release still installs and typechecks with older cores. It will switch to core's own type in the next major release.
+
+## 0.2.1-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`f19b0cf`](https://github.com/mastra-ai/mastra/commit/f19b0cf20c347921358943bb70c14051493088de), [`b47a298`](https://github.com/mastra-ai/mastra/commit/b47a2988caa0d906eb344fe35455200687cb99b3), [`18439ea`](https://github.com/mastra-ai/mastra/commit/18439ea68fd5b009119e80af05cabc5ce5004c2b), [`21aee63`](https://github.com/mastra-ai/mastra/commit/21aee631dbb59e843b265706438865928185d500)]:
+  - @mastra/core@1.87.0-alpha.1
+  - @mastra/platform-workspace@1.14.1-alpha.0
+
 ## 0.2.0
 
 ### Minor Changes

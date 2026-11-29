@@ -9,9 +9,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "gemma-4-31B-it": [
+    "GLM-5.3": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "gpt-oss-120b": [
@@ -20,10 +21,9 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "GLM-5.3": [
+    "gemma-4-31B-it": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       }
     ]
   }

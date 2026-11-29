@@ -1,5 +1,5 @@
-import { externallyAuthored } from '../rules/types.js';
-import type { FactoryInvokeSkillDecision, FactoryStageRuleContext } from '../rules/types.js';
+import { externallyAuthored } from '@internal/factory-contract';
+import type { FactoryInvokeSkillDecision, FactoryStageRuleContext } from '@internal/factory-contract';
 import { FACTORY_AGENT_ID } from './define-board.js';
 import type { BoardDefinition } from './define-board.js';
 

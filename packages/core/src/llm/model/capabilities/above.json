@@ -38,7 +38,21 @@
         "values": ["high", "max"]
       }
     ],
+    "deepseek-v4-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "qwen3.8-max": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "mimo-v2.6-pro-ultraspeed": [
       {
         "type": "toggle"
       }
@@ -52,18 +66,9 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "mimo-v2.6-pro": [
+    "mimo-v2.6-flash": [
       {
         "type": "toggle"
-      }
-    ],
-    "deepseek-v4-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "glm-5.2-fast": [
@@ -78,12 +83,7 @@
         "values": ["none", "high", "max"]
       }
     ],
-    "mimo-v2.6-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "mimo-v2.6-pro-ultraspeed": [
+    "mimo-v2.6-pro": [
       {
         "type": "toggle"
       }

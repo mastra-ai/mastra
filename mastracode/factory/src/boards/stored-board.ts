@@ -1,8 +1,8 @@
+import { cardRuleGroupSchema } from '@internal/factory-contract';
 import { THINKING_LEVEL_VALUES } from '@mastra/code-sdk/thinking';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
-import { z } from 'zod';
 
-import { cardRuleGroupSchema } from '../rules/rule-group.js';
+import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
 import {
   BoardDefinitionError,

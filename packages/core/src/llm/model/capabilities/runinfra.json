@@ -33,9 +33,10 @@
         "type": "toggle"
       }
     ],
-    "ornith-ai/Ornith-1.5-35B-A3B": [
+    "deepseek-ai/DeepSeek-V4-Flash-0731": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "max"]
       }
     ],
     "deepseek-ai/DeepSeek-V4-Pro-0813": [
@@ -43,10 +44,10 @@
         "type": "toggle"
       }
     ],
-    "deepseek-ai/DeepSeek-V4-Flash-0731": [
+    "stepfun-ai/Step-5-Preview": [
       {
         "type": "effort",
-        "values": ["none", "low", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "Inferact/Qwen3.8-2.4T-A95B-NVFP4": [
@@ -61,22 +62,21 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "zai-org/GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "zai-org/GLM-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "stepfun-ai/Step-5-Preview": [
+    "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "ornith-ai/Ornith-1.5-35B-A3B": [
+      {
+        "type": "toggle"
       }
     ]
   }

@@ -11,6 +11,7 @@ import type { Context } from 'hono';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
+import type { FeedMove } from '../feed-events.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import { auditRequestOrigin } from '../storage/domains/audit/domain.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
@@ -33,7 +34,9 @@ export interface BoardWorkItemRoutesDeps extends RouteDependencies {
   workItems: WorkItemsStorage;
   boards: ProjectBoardSource;
   /** Places a filed card in its first phase and moves cards between phases; both refuse with 503 when absent. */
-  boardEngine?: Pick<FactoryBoardEngine, 'requestMove'>;
+  boardEngine?: Pick<FactoryBoardEngine, 'requestMove' | 'submitMove'>;
+  /** Tells the project's open boards how a move answered `202` ended. */
+  announceMove?: (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) => void;
   intakeRoutes?: IntakeRoutesReader;
   intakeEvaluator?: IntakeEvaluator;
 }
@@ -50,6 +53,9 @@ function parseTransitionBody(
   const parsed = FACTORY_ROUTE_CONTRACTS.workItemTransition.bodySchema.safeParse(body);
   return parsed.success ? parsed.data : null;
 }
+
+/** What a person reads when a move taken on earlier broke instead of being refused. */
+const MOVE_FAILED_REASON = 'Factory could not move the card. Try again.';
 
 async function readJson(c: Context): Promise<unknown | undefined> {
   try {
@@ -243,7 +249,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
             return c.json({ error: 'factory_transition_unavailable' }, 503);
           }
           await this.deps.workItems.ensureReady();
-          const result = await boardEngine.requestMove({
+          const request: FactoryTransitionRequest = {
             ...parsed,
             orgId: resolved.orgId,
             factoryProjectId: resolved.factoryProjectId,
@@ -254,7 +260,32 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               ...parsed.ingress,
               identity: `human:${resolved.userId}:${parsed.ingress.identity}`,
             },
-          });
+          };
+          // An engine whose moves take a while answers as soon as the move looks good, and the
+          // board hears how it ended on its feed stream, under the input id answered here. Without
+          // a way to tell the board, the move is answered in full, as before.
+          const { announceMove } = this.deps;
+          const submitted = boardEngine.submitMove && announceMove ? await boardEngine.submitMove(request) : undefined;
+          if (submitted && announceMove && 'inputId' in submitted) {
+            const { inputId } = submitted;
+            const announce = (move: FeedMove) =>
+              announceMove({ orgId: resolved.orgId, factoryProjectId: resolved.factoryProjectId }, move);
+            void submitted.settled.then(
+              settled =>
+                announce(
+                  settled.status === 'accepted'
+                    ? { inputId, status: 'accepted' }
+                    : { inputId, status: 'rejected', code: settled.code, reason: settled.reason },
+                ),
+              (error: unknown) => {
+                console.warn('[Factory] A move the board was promised an answer for failed.', error);
+                announce({ inputId, status: 'rejected', code: 'failed', reason: MOVE_FAILED_REASON });
+              },
+            );
+            return c.json({ inputId }, 202);
+          }
+          const result =
+            submitted && 'answered' in submitted ? submitted.answered : await boardEngine.requestMove(request);
           if (result.status === 'accepted') return c.json({ result });
           return c.json({ result }, result.code === 'stale' ? 409 : 422);
         },

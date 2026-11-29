@@ -3,14 +3,14 @@
  * host that serves the catalog alone needs only auth, the projects domain, and the project's boards.
  */
 
+import type { FactoryRuleBoardFlow } from '@internal/factory-contract';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
-import type { Context } from 'hono';
 
+import type { Context } from 'hono';
 import { boardFlow } from '../boards/index.js';
 import { phaseOutcomes } from '../boards/phase-outcomes.js';
 import type { ProjectBoardSource, StoredBoardDetails } from '../boards/project-boards.js';
-import type { FactoryRuleBoardFlow } from '../rules/types.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import type { RouteDependencies } from './route.js';

@@ -1,5 +1,27 @@
 # create-mastra
 
+## 1.40.3-alpha.10
+
+## 1.40.3-alpha.9
+
+## 1.40.3-alpha.8
+
+## 1.40.3-alpha.7
+
+## 1.40.3-alpha.6
+
+## 1.40.3-alpha.5
+
+## 1.40.3-alpha.4
+
+## 1.40.3-alpha.3
+
+## 1.40.3-alpha.2
+
+## 1.40.3-alpha.1
+
+## 1.40.3-alpha.0
+
 ## 1.40.2
 
 ### Patch Changes
