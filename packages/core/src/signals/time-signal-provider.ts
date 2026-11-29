@@ -201,7 +201,7 @@ class TimeStateProcessor {
     } else {
       const last = args.tracking?.updatedAt ? Date.parse(args.tracking.updatedAt) : NaN;
       if (inWindow && now.getTime() - last < this.#intervalMs) return;
-      cacheKey = `time:${now.toISOString()}`;
+      cacheKey = `time:${this.timeZones.join('|')}@${now.toISOString()}`;
     }
 
     const value = { iso: now.toISOString(), timeZones: this.timeZones, interval: this.#intervalMs };

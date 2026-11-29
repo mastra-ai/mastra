@@ -535,9 +535,14 @@ describe('TimeSignalProvider on an agent', () => {
     expect(await timeRows(memory)).toEqual([snapshot, 'UTC: 8:30 AM UTC\nAmerica/New_York: 3:30 AM EST']);
   });
 
-  it.each(['2026-11-24T08:15:30Z', '2026-11-24T08:30:00Z'])(
-    'gives an agent with other zones its own snapshot on a thread another agent wrote (%s)',
-    async next => {
+  it.each([
+    ['2026-11-24T08:15:30Z', true],
+    ['2026-11-24T08:30:00Z', true],
+    // A frozen clock: both runs read the same instant.
+    ['2026-11-24T08:15:00Z', false],
+  ] as const)(
+    'gives an agent with other zones its own snapshot on a thread another agent wrote (%s, align: %s)',
+    async (next, align) => {
       const memory = new MockMemory();
       const model = new MockLanguageModelV2({
         doGenerate: async () => ({
@@ -554,7 +559,7 @@ describe('TimeSignalProvider on an agent', () => {
           instructions: 'Tell the time.',
           model,
           memory,
-          signals: [new TimeSignalProvider({ timeZone })],
+          signals: [new TimeSignalProvider({ timeZone, align })],
         });
       const utc = make('utc', 'UTC');
       const london = make('london', 'Europe/London');
