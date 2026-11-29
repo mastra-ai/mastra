@@ -341,13 +341,15 @@ describe('Agent browser integration', () => {
 
     it('keeps the CLI CDP URL out of system text and gives it in the browser state', async () => {
       const first = await promptFor({ id: 'agent-browser-1000', providerType: 'cli', cdpUrl: 'ws://127.0.0.1:9222/a' });
-      const second = await promptFor({ id: 'agent-browser-2000', providerType: 'cli', cdpUrl: 'ws://127.0.0.1:9333/b' });
+      const second = await promptFor({
+        id: 'agent-browser-2000',
+        providerType: 'cli',
+        cdpUrl: 'ws://127.0.0.1:9333/b',
+      });
 
       expect(first.system.includes('ws://127.0.0.1:9222/a'), 'CDP URL leaked into system text').toBe(false);
       expect(first.system === second.system, 'system text differs between processes').toBe(true);
-      expect(first.rest.includes('CDP WebSocket URL: ws://127.0.0.1:9222/a'), 'CDP URL missing from state').toBe(
-        true,
-      );
+      expect(first.rest.includes('CDP WebSocket URL: ws://127.0.0.1:9222/a'), 'CDP URL missing from state').toBe(true);
     });
   });
 });

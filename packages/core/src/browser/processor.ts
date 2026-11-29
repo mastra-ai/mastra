@@ -65,10 +65,12 @@ export interface BrowserContext {
 export class BrowserContextProcessor {
   readonly id = 'browser-context';
   readonly stateId = 'browser';
+  readonly #stateSignal: boolean;
 
   constructor(options: { stateSignal?: boolean } = {}) {
+    this.#stateSignal = options.stateSignal !== false;
     // State signals are persisted per thread, so memory-less agents must not expose the hook.
-    if (options.stateSignal === false) {
+    if (!this.#stateSignal) {
       Object.defineProperty(this, 'computeStateSignal', { value: undefined });
     }
   }
@@ -86,13 +88,18 @@ export class BrowserContextProcessor {
       lines.push('The browser is running in visible mode (not headless).');
     }
 
-    if (ctx.sessionId) {
-      lines.push(`Session ID: ${ctx.sessionId}`);
-    }
+    // The session id and CDP URL change with each process or browser launch. With a state
+    // signal they travel in the browser state, so this system text stays the same and the
+    // provider's prompt cache survives a restart.
+    if (!this.#stateSignal) {
+      if (ctx.sessionId) {
+        lines.push(`Session ID: ${ctx.sessionId}`);
+      }
 
-    // For CLI providers, include CDP URL for context (injection handles the mechanics)
-    if (ctx.providerType === 'cli' && ctx.cdpUrl) {
-      lines.push(`CDP WebSocket URL: ${ctx.cdpUrl}`);
+      // For CLI providers, include CDP URL for context (injection handles the mechanics)
+      if (ctx.providerType === 'cli' && ctx.cdpUrl) {
+        lines.push(`CDP WebSocket URL: ${ctx.cdpUrl}`);
+      }
     }
 
     const systemMessages = [...args.systemMessages, { role: 'system' as const, content: lines.join(' ') }];
@@ -174,18 +181,23 @@ type BrowserState = {
   activeUrlChangeSource?: 'agent' | 'user';
   pageMetadata?: Record<string, string | number | boolean | null | undefined>;
   closeReason?: 'agent' | 'user' | 'process_restart' | 'error';
+  sessionId?: string;
+  cdpUrl?: string;
 };
 
 function getBrowserState(ctx: BrowserContext): BrowserState {
+  const open = ctx.isOpen ?? true;
   return {
     processId: BROWSER_PROCESS_ID,
-    open: ctx.isOpen ?? true,
+    open,
     ...(ctx.currentUrl ? { activeUrl: ctx.currentUrl } : {}),
     ...(ctx.pageTitle ? { pageTitle: ctx.pageTitle } : {}),
     ...(typeof ctx.tabCount === 'number' ? { tabCount: ctx.tabCount } : {}),
     ...(ctx.activeUrlChangeSource ? { activeUrlChangeSource: ctx.activeUrlChangeSource } : {}),
     ...(ctx.pageMetadata ? { pageMetadata: ctx.pageMetadata } : {}),
     ...(ctx.closeReason ? { closeReason: ctx.closeReason } : {}),
+    ...(open && ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
+    ...(open && ctx.providerType === 'cli' && ctx.cdpUrl ? { cdpUrl: ctx.cdpUrl } : {}),
   };
 }
 
@@ -330,6 +342,8 @@ function getChangedBrowserState(previous: BrowserState | undefined, current: Bro
     if (typeof current.tabCount === 'number') changed.tabCount = current.tabCount;
     if (current.pageMetadata && Object.keys(current.pageMetadata).length > 0)
       changed.pageMetadata = current.pageMetadata;
+    if (current.sessionId) changed.sessionId = current.sessionId;
+    if (current.cdpUrl) changed.cdpUrl = current.cdpUrl;
   }
 
   return changed;
@@ -344,6 +358,8 @@ function formatBrowserStateSnapshot(state: BrowserState): string {
   if (state.pageMetadata && Object.keys(state.pageMetadata).length > 0) {
     parts.push(`Page metadata: ${JSON.stringify(state.pageMetadata)}.`);
   }
+  if (state.sessionId) parts.push(`Session ID: ${state.sessionId}.`);
+  if (state.cdpUrl) parts.push(`CDP WebSocket URL: ${state.cdpUrl}.`);
   return parts.join(' ');
 }
 
@@ -362,6 +378,8 @@ function formatBrowserStateDelta(delta: Partial<BrowserState>): string {
   if (delta.pageMetadata && Object.keys(delta.pageMetadata).length > 0) {
     parts.push(`page metadata changed to ${JSON.stringify(delta.pageMetadata)}`);
   }
+  if (delta.sessionId) parts.push(`session ID changed to ${delta.sessionId}`);
+  if (delta.cdpUrl) parts.push(`CDP WebSocket URL changed to ${delta.cdpUrl}`);
   return `changed: ${parts.join('; ')}`;
 }
 

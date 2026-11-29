@@ -83,7 +83,13 @@ describe('BrowserContextProcessor', () => {
     it('keeps the system text identical when the session id and CDP URL change', () => {
       const contentFor = (sessionId: string, cdpUrl: string) => {
         const requestContext = new RequestContext();
-        requestContext.set('browser', { provider: 'agent-browser', providerType: 'cli', sessionId, cdpUrl, headless: false });
+        requestContext.set('browser', {
+          provider: 'agent-browser',
+          providerType: 'cli',
+          sessionId,
+          cdpUrl,
+          headless: false,
+        });
         return (processor.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
       };
 
