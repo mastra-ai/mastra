@@ -1,5 +1,13 @@
 # @mastra/fastify
 
+## 1.5.31-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/server@1.87.0-alpha.9
+
 ## 1.5.31-alpha.8
 
 ### Patch Changes

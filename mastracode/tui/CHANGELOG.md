@@ -1,5 +1,16 @@
 # mastracode
 
+## 0.51.0-alpha.10
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42), [`add4518`](https://github.com/mastra-ai/mastra/commit/add4518de2ee6266b83ccb7953e3736aeff560c9), [`b96acde`](https://github.com/mastra-ai/mastra/commit/b96acde59d865c3931331c890fab98e8e0b43227)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/pg@1.39.0-alpha.3
+  - @mastra/agent-browser@0.7.1-alpha.0
+  - @mastra/code-sdk@1.22.0-alpha.9
+  - @mastra/libsql@1.33.0-alpha.2
+
 ## 0.51.0-alpha.9
 
 ### Patch Changes
