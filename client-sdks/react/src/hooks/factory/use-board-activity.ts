@@ -21,7 +21,7 @@ export function useRecentAuditEvents(
   const factory = useFactory(factoryProjectId);
   const actorKey = actorIds.toSorted().join(',');
   return useQuery({
-    queryKey: factoryKeys.audit(factoryProjectId, `${group}:recent`, actorKey),
+    queryKey: factoryKeys.audit(factoryProjectId, `${group}:recent:${limit}`, actorKey),
     queryFn: factory
       ? async ({ signal }) => {
           const events: WireAuditPage['events'] = [];

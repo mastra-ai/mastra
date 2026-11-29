@@ -1,4 +1,4 @@
-import type { WorkItem } from '@internal/factory-contract';
+import type { WorkItem } from '@mastra/client-js';
 
 import { CardDescription as SharedCardDescription } from '../session';
 import { useCardPanelHost } from './card-panel-host';

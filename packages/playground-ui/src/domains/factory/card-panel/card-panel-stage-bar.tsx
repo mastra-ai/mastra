@@ -1,6 +1,5 @@
 import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
-import type { WorkItem } from '@internal/factory-contract';
-import type { InstalledBoardInfo, InstalledPhaseInfo } from '@mastra/client-js';
+import type { InstalledBoardInfo, InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
 import { useCardSessions } from '@mastra/react/hooks/factory';
 
 import {

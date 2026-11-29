@@ -1,4 +1,4 @@
-import type { PullRequestStatus } from '@internal/factory-contract';
+import type { PullRequestStatus } from '@mastra/client-js';
 import { changeRequestLinkLabel, changeRequestNumberLabel, changeRequestReference, PullRequestStatusIcon } from '..';
 import type { SessionChangeRequest } from '..';
 import { textStyle } from '@/ds/primitives/text';

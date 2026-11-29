@@ -46,9 +46,10 @@ const NO_REPOSITORIES: readonly { provider?: IntakeProvider }[] = [];
 function useIntakeProviders(
   factoryId: string,
   repositories: readonly { provider?: IntakeProvider }[],
-): readonly IntakeProvider[] | undefined {
-  const bindings = useIntakeBindingsQuery().data;
-  return useMemo(() => {
+): { providers: readonly IntakeProvider[] | undefined; failed: boolean } {
+  const bindingsQuery = useIntakeBindingsQuery();
+  const bindings = bindingsQuery.data;
+  const providers = useMemo(() => {
     if (!bindings) return undefined;
     const providers = new Set<IntakeProvider>(repositories.map(repository => repository.provider ?? 'github'));
     for (const binding of bindings) {
@@ -58,6 +59,7 @@ function useIntakeProviders(
     }
     return [...providers];
   }, [bindings, factoryId, repositories]);
+  return { providers, failed: bindingsQuery.isError };
 }
 
 /** Factory's board settings links and data, read from its router, skills and integrations. */
@@ -76,7 +78,7 @@ export function RouterBoardSettingsHost({
   const skills = useFactorySkillsQuery(factoryId).data;
   const sourceSuggestions = useSourceSuggestions(factoryId);
   const { hash } = useLocation();
-  const intakeProviders = useIntakeProviders(factoryId, repositories);
+  const { providers: intakeProviders, failed: intakeProvidersFailed } = useIntakeProviders(factoryId, repositories);
 
   const host = useMemo(
     (): BoardSettingsHost => ({
@@ -89,6 +91,7 @@ export function RouterBoardSettingsHost({
       intakeSettingsHref: () => settingsSectionPath(factoryId, 'intake'),
       hash,
       intakeProviders,
+      intakeProvidersFailed,
       boardHref: (boardId, options) =>
         options?.view === 'default' ? boardPath(factoryId, boardId) : rememberedBoardPath(factoryId, boardId),
       homeHref: () => `/factories/${factoryId}`,
@@ -104,7 +107,7 @@ export function RouterBoardSettingsHost({
       sourceSuggestions,
       useLeaveGuard: useRouterLeaveGuard,
     }),
-    [factoryId, navigate, searchParams, skills, sourceSuggestions, hash, intakeProviders],
+    [factoryId, navigate, searchParams, skills, sourceSuggestions, hash, intakeProviders, intakeProvidersFailed],
   );
 
   return <BoardSettingsHostContext.Provider value={host}>{children}</BoardSettingsHostContext.Provider>;
