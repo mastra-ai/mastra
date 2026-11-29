@@ -121,6 +121,11 @@ describe('Factory resource', () => {
     ).rejects.toThrow(/boom/);
   });
 
+  it("names the server's error when its message is empty", async () => {
+    mockFetch({ status: 500, body: { message: '', error: 'boom' } });
+    await expect(client.getFactory('fp-1').runQueue()).rejects.toThrow('boom');
+  });
+
   it('sends a new card with its provenance in the server vocabulary', async () => {
     const fetchMock = mockFetch({ body: { workItem: wireCard } });
     await client.getFactory('fp-1').createWorkItem({
