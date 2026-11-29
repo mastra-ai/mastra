@@ -36,6 +36,7 @@ import { InMemoryMemory } from '../storage/domains/memory/inmemory';
 import type {
   ObservationalMemoryRecord,
   PaginationInfo,
+  StorageCloneThreadInput,
   StorageListMessagesInput,
   StorageListMessagesOutput,
 } from '../storage/types';
@@ -85,6 +86,8 @@ import type {
   ToolCategory,
 } from './types';
 import { createEmptyTokenUsage } from './types';
+import type { ControllerRunBinding } from './worker-run-binding';
+import { CONTROLLER_RUN_BINDING_KEY, restoredWorkerControllerContexts } from './worker-run-binding';
 
 type RawThreadBranchMetadata = { state: 'pending' | 'ready'; parentThreadId: string };
 
@@ -383,9 +386,13 @@ export class AgentController<TState = {}> {
       this.#channels.__setController(this);
     }
     // Gateway manager merges configured gateways with the router defaults
-    // (custom takes precedence). Shared by listAvailableModels,
-    // getCurrentModelAuthStatus, and the OM model resolver.
-    this.#gatewayManager = new GatewayManager([...(config.gateways ?? []), ...defaultGateways]);
+    // (custom takes precedence) unless the host opts out of the defaults.
+    // Shared by listAvailableModels, getCurrentModelAuthStatus, and the OM
+    // model resolver.
+    this.#gatewayManager = new GatewayManager([
+      ...(config.gateways ?? []),
+      ...(config.includeDefaultGateways === false ? [] : defaultGateways),
+    ]);
     // The router defaults list the same models whatever the credentials (and
     // models.dev and Netlify download them), so they refresh in the background
     // on a slower schedule.
@@ -1444,13 +1451,14 @@ export class AgentController<TState = {}> {
       hasStorage: () => !!this.#resolveStorage(),
       saveThread: ({ thread }) => this.persistThreadRow(session, thread),
       deleteThread: ({ threadId, requestContext }) => this.deleteThreadRow({ session, threadId, requestContext }),
-      cloneThread: ({ sourceThreadId, resourceId, title, metadata, requestContext }) =>
+      cloneThread: ({ sourceThreadId, resourceId, title, metadata, options, requestContext }) =>
         this.cloneThreadRow({
           session,
           sourceThreadId,
           resourceId,
           title,
           metadata,
+          options,
           requestContext,
           resolveSessionMemory: getConfiguredMemory,
         }),
@@ -1564,6 +1572,7 @@ export class AgentController<TState = {}> {
     resourceId,
     title,
     metadata,
+    options,
     requestContext,
     resolveSessionMemory,
   }: {
@@ -1573,10 +1582,20 @@ export class AgentController<TState = {}> {
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
+    options?: StorageCloneThreadInput['options'];
     requestContext?: RequestContext;
     resolveSessionMemory?: () => Promise<MastraMemory | undefined>;
   }): Promise<AgentControllerThread> {
     const storage = this.#resolveStorage();
+    const { contextWindowOnly, ...storageOptions } = options ?? {};
+    if (
+      contextWindowOnly &&
+      (storageOptions.messageFilter !== undefined || storageOptions.messageLimit !== undefined)
+    ) {
+      throw new Error(
+        'contextWindowOnly copies only the messages in the context window and cannot be combined with messageFilter or messageLimit',
+      );
+    }
     const callerMemory = this.config.memory ? await this.resolveMemory(session, requestContext) : undefined;
     const memory = callerMemory ? callerMemory : storage ? await storage.getStore('memory') : undefined;
     if (!memory) {
@@ -1596,7 +1615,17 @@ export class AgentController<TState = {}> {
         }
       }
     }
-    const result = await memory.cloneThread({ sourceThreadId, newThreadId, resourceId, title, metadata });
+    // Memory reads contextWindowOnly itself; raw storage has no observations, so it copies every
+    // message and never sees the option.
+    const cloneOptions = callerMemory ? options : options && storageOptions;
+    const result = await memory.cloneThread({
+      sourceThreadId,
+      newThreadId,
+      resourceId,
+      title,
+      metadata,
+      ...(cloneOptions ? { options: cloneOptions } : {}),
+    });
     const cloned: AgentControllerThread = {
       id: result.thread.id,
       resourceId: result.thread.resourceId,
@@ -2103,9 +2132,10 @@ export class AgentController<TState = {}> {
     }
 
     // Register the agent on the resolved Mastra (the parent when registered,
-    // otherwise the internal one). Re-bind when the agent currently has no
-    // Mastra OR is bound to a different instance — e.g. an agent that built its
-    // own internal Mastra before this AgentController was registered on a parent.
+    // otherwise the internal one); with `registerAgents: false` only attach it.
+    // Re-bind when the agent currently has no Mastra OR is bound to a different
+    // instance — e.g. an agent that built its own internal Mastra before this
+    // AgentController was registered on a parent.
     // Done before workspace/browser propagation so that addAgent — which may
     // resolve agent.getWorkspace() — does not prematurely invoke a workspace
     // factory before the per-session request context is available.
@@ -2116,7 +2146,10 @@ export class AgentController<TState = {}> {
       if (this.#applicationPubSub && !agent.hasOwnPubSub()) {
         agent.__setPubSub(mastra === this.#internalMastra ? this.#applicationPubSub : mastra.pubsub);
       }
-      if (!mastra.listAgents()[agent.id]) {
+      if (this.config.registerAgents === false) {
+        agent.__registerPrimitives({ logger: mastra.getLogger(), storage: mastra.getStorage() });
+        agent.__registerMastra(mastra);
+      } else if (!mastra.listAgents()[agent.id]) {
         mastra.addAgent(agent);
       }
     }
@@ -2714,6 +2747,15 @@ export class AgentController<TState = {}> {
       ...(callTimeInstructions && { instructions: callTimeInstructions }),
     };
     streamOptions.toolsets = await this.buildToolsets(session, requestContext);
+    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, {
+      controllerId: this.id,
+      agentId: this.getCurrentAgent(session).id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId: runThreadId,
+      modeId,
+    } satisfies ControllerRunBinding);
 
     // Apply mode-level tool visibility via `activeTools` — the same mechanism
     // the execution pipeline already enforces at tool-call time.  Only set
@@ -2771,7 +2813,10 @@ export class AgentController<TState = {}> {
 
     // Auto-enable Anthropic server-side fallbacks for fable-5 so a classifier
     // block is transparently retried on the fallback model instead of failing.
-    const fableFallback = buildFableFallbackProviderOptions(context?.session.modelId ?? session.model.get());
+    const fableFallback =
+      this.config.modelFallbacks === false
+        ? undefined
+        : buildFableFallbackProviderOptions(context?.session.modelId ?? session.model.get());
     if (fableFallback) {
       shared.providerOptions = { anthropic: { ...fableFallback.anthropic } };
     }
@@ -3049,6 +3094,52 @@ export class AgentController<TState = {}> {
     }
 
     return result;
+  }
+
+  /** @internal Restore the run's execution view without opening an interactive session. */
+  async __restoreWorkerRequestContext(
+    requestContext: RequestContext,
+    binding: ControllerRunBinding,
+    abortSignal: AbortSignal,
+    runId: string | undefined,
+  ): Promise<RequestContext> {
+    const { sessionId, resourceId, threadId, ownerId, modeId } = binding;
+    const thread = await this.queryThreadById({ threadId });
+    const mode = this.config.modes.find(candidate => candidate.id === modeId);
+    if (!thread || thread.resourceId !== resourceId || !mode || this.getAgentForMode(mode).id !== binding.agentId) {
+      throw new Error('Cannot restore controller context for this durable run');
+    }
+    const previous = runId ? this.getMastra()?.__getRunScope(runId)?.get(this.#executionViewKey) : undefined;
+    const session =
+      previous?.session.identity.getId() === sessionId &&
+      previous.view.resourceId === resourceId &&
+      previous.view.threadId === threadId
+        ? previous.session
+        : this.#wireSession(
+            new Session({
+              id: sessionId,
+              resourceId,
+              ownerId,
+              state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
+            }),
+          );
+    const restored = await this.buildRequestContext(session, requestContext, {
+      resourceId,
+      threadId,
+      modeId,
+      runId,
+      abortSignal,
+    });
+    const context = restored.get('controller') as AgentControllerRequestContext<TState>;
+    restoredWorkerControllerContexts.add(context);
+    return restored;
+  }
+
+  /** @internal Rebuild worker tools from the controller's local configuration. */
+  async __restoreWorkerToolsets(requestContext: RequestContext): Promise<ToolsetsInput | undefined> {
+    const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    const execution = context && this.#executionViews.get(context);
+    if (execution) return this.buildToolsets(execution.session, requestContext);
   }
 
   /**
