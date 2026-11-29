@@ -52,6 +52,23 @@ describe('PreferencesSection', () => {
 });
 
 describe('ToolsSection', () => {
+  it('shows the scope the host gives its tools', () => {
+    withHost(
+      {
+        tools: {
+          title: 'Tools',
+          description: 'Tools',
+          connections: { status: 'success', connections: [] },
+          toolList: { status: 'success', tools: [], otherLabel: 'Other' },
+          manageHref: '/connect',
+          scope: 'factory',
+        },
+      },
+      <ToolsSection />,
+    );
+    expect(screen.getByText('Factory-wide')).toBeTruthy();
+  });
+
   it('groups host tools under their connection and links to manage them', () => {
     render(
       <FactorySettingsHostContext.Provider

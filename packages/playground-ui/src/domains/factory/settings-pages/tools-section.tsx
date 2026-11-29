@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
+import type { SettingsScope } from '../preferences/settings-scope';
 import { SettingsSubsection } from '../preferences/settings-subsection';
 
 import { useFactorySettingsSlice } from './factory-settings-host';
@@ -93,6 +94,8 @@ export interface FactorySettingsTools {
   manageHref: string;
   /** Label for the manage button. Defaults to "Manage in Platform". */
   manageLabel?: string;
+  /** Who the tools apply to. Defaults to the whole deployment. */
+  scope?: SettingsScope;
 }
 
 const SECTION_LABEL = 'Mastra Connect';
@@ -101,7 +104,7 @@ export function ToolsSection() {
   const tools = useFactorySettingsSlice('tools');
   const { connections } = tools;
   return (
-    <SettingsSubsection scope="deployment" title={tools.title} description={tools.description}>
+    <SettingsSubsection scope={tools.scope ?? 'deployment'} title={tools.title} description={tools.description}>
       {tools.notice && (
         <Notice variant="info">
           <Notice.Message>{tools.notice}</Notice.Message>
