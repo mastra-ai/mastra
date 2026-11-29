@@ -7,7 +7,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { server } from '../../../../../e2e/ui/msw-server';
-import { renderWithProviders, waitForMutationsIdle } from '../../../../../e2e/ui/render';
+import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../../e2e/ui/render';
 import { queryKeys } from '../../../../api/keys';
 import type {
   IntakeDecisionInfo,
@@ -300,15 +300,15 @@ describe('Routing page: the intake order', () => {
       serveRules({ rules: [] });
       const { saved } = serveOrder(order());
       // jsdom lays nothing out: each board in the order stands 100px tall, one under the other.
-      const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-        this: HTMLElement,
-      ) {
-        const rows = this.parentElement?.matches('[aria-label="Boards in intake order"]')
-          ? Array.from(this.parentElement.children)
-          : [];
-        const top = rows.indexOf(this) * 100;
-        return { top, bottom: top + 100, height: 100, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) };
-      });
+      const layout = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          const rows = this.parentElement?.matches('[aria-label="Boards in intake order"]')
+            ? Array.from(this.parentElement.children)
+            : [];
+          const top = rows.indexOf(this) * 100;
+          return { top, bottom: top + 100, height: 100, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) };
+        });
       onTestFinished(() => layout.mockRestore());
       const user = userEvent.setup();
       renderRouting();
@@ -455,6 +455,57 @@ describe('Routing page: the intake order', () => {
       'href',
       '/factories/fp-1/work?label=bug&sort=created-newest',
     );
+  });
+});
+
+describe('Routing page: the sources', () => {
+  const BINDINGS_URL = `${TEST_BASE_URL}/web/intake/bindings`;
+  const findSources = async () => within(await screen.findByRole('region', { name: 'Sources' }));
+
+  it('while the bound trackers load, then no lane says no source is connected, and the sources show once they do', async () => {
+    serveRules({ rules: [] });
+    const bindings = deferred();
+    onTestFinished(bindings.resolve);
+    server.use(
+      http.get(BINDINGS_URL, async () => {
+        await bindings.promise;
+        return HttpResponse.json({ bindings: [] });
+      }),
+    );
+    renderRouting();
+
+    const sources = await findSources();
+    expect(sources.getByRole('listitem', { name: 'Issue opened' })).toBeVisible();
+    expect(sources.queryAllByText('No source connected')).toHaveLength(0);
+
+    bindings.resolve();
+    expect(await within(sources.getByRole('listitem', { name: 'Issue opened' })).findByText('GitHub')).toBeVisible();
+  });
+
+  it('when the bound trackers fail to load, then the column says so and no lane says no source is connected', async () => {
+    serveRules({ rules: [] });
+    server.use(http.get(BINDINGS_URL, () => HttpResponse.json({ error: 'unavailable' }, { status: 500 })));
+    renderRouting();
+
+    const sources = await findSources();
+    expect(await sources.findByText('Sources didn’t load.')).toBeVisible();
+    expect(sources.queryAllByText('No source connected')).toHaveLength(0);
+  });
+
+  it('given no repository and no bound tracker, when the sources load, then each lane says no source is connected', async () => {
+    serveRules({ rules: [] });
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+        HttpResponse.json({
+          projects: [{ id: 'fp-1', name: 'Acme Factory', autoRunEnabled: false, repositories: [] }],
+        }),
+      ),
+    );
+    renderRouting();
+
+    const sources = await findSources();
+    await waitFor(() => expect(sources.getAllByText('No source connected')).toHaveLength(2));
+    expect(sources.queryByText('Sources didn’t load.')).not.toBeInTheDocument();
   });
 });
 

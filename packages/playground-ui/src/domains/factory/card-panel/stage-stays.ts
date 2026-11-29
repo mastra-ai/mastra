@@ -1,4 +1,4 @@
-import type { WorkItem, WorkItemStageEntry } from '@internal/factory-contract';
+import type { WorkItem, WorkItemStageEntry } from '@mastra/client-js';
 
 export interface StageStay {
   entry: WorkItemStageEntry;
