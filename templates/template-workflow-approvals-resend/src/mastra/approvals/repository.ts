@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
 import { recoveryIO } from '../recovery-io.ts';
 import type { ApprovalCorrelation, ApprovalProposal } from './policy.ts';
@@ -11,6 +12,7 @@ export const DISPATCHES = 'approval_dispatches';
 /** One logical simulated result per immutable approval. */
 export const OUTCOMES = 'approval_outcomes';
 const RECONCILIATION_PAGE_SIZE = 32;
+const SCHEMA_TIMEOUT_MS = 30_000;
 const UNRESOLVED_REQUEST_PREDICATE = `"state" IN ('awaiting_suspension', 'pending')`;
 const ACTIONABLE_NOTIFICATION_PREDICATE = `"state" IN ('blocked', 'queued', 'retry_due', 'sending')`;
 const NOTIFICATION_DUE_AT = `CASE notification."state"
@@ -208,11 +210,13 @@ function abortableTransaction<T>(
 /** Owns only template tables. Transaction callbacks must use the supplied operations. */
 export class ApprovalRepository {
   private readonly storage: FactoryStorage;
+  private readonly schemaTimeoutMs: number;
   private ready?: Promise<void>;
 
   /** @param storage Shared factory storage backing both template tables and native Mastra storage. */
-  constructor(storage: FactoryStorage) {
+  constructor(storage: FactoryStorage, schemaTimeoutMs = SCHEMA_TIMEOUT_MS) {
     this.storage = storage;
+    this.schemaTimeoutMs = schemaTimeoutMs;
   }
 
   /** Creates or updates the approval collections on the selected database. */
@@ -220,15 +224,31 @@ export class ApprovalRepository {
     return recoveryIO(
       'write',
       () =>
-        (this.ready ??= this.ensureSchema().catch(error => {
+        (this.ready ??= this.initializeSchema().catch(error => {
           this.ready = undefined;
           throw error;
         })),
     );
   }
 
-  private async ensureSchema(): Promise<void> {
+  private async initializeSchema(): Promise<void> {
+    const deadline = new AbortController();
+    const timeout = delay(this.schemaTimeoutMs, undefined, { signal: deadline.signal }).then(() => {
+      const error = new Error('Approval schema initialization timed out');
+      deadline.abort(error);
+      throw error;
+    });
+    try {
+      await Promise.race([this.ensureSchema(deadline.signal), timeout]);
+    } finally {
+      deadline.abort();
+    }
+  }
+
+  private async ensureSchema(signal: AbortSignal): Promise<void> {
     await this.storage.ensureCollections(schemas);
+    // Drivers may finish DDL after the deadline. An expired attempt must not start the next statement.
+    signal.throwIfAborted();
     // FactoryStorage's declarative indexes lack predicates. A new name also upgrades existing databases.
     const { query } = this.reconciliationDatabase();
     await query(`CREATE INDEX IF NOT EXISTS "approval_unresolved_deadline"

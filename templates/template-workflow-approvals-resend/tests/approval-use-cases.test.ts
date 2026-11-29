@@ -19,13 +19,13 @@ const configuration = () => ({
 });
 
 async function useCases(t: TestContext) {
-  const proposals = await proposalProvider(t);
+  const proposals = await proposalProvider(t.after.bind(t));
   const fixture = await httpFixture(t, { proposalProvider: proposals.adapter, useCaseConfiguration: configuration });
   return { ...fixture, proposals };
 }
 
 test('a proposal generator failure returns an HTTP error and the provider serves the next request', async t => {
-  const proposals = await proposalProvider(t, input => {
+  const proposals = await proposalProvider(t.after.bind(t), input => {
     if (input.request === 'fail') throw new Error('Synthetic generation failure');
     return proposalContent(input);
   });
@@ -35,6 +35,10 @@ test('a proposal generator failure returns an HTTP error and the provider serves
   });
   assert.equal(failed.status, 500);
   assert.equal(await failed.text(), '');
+  await assert.rejects(proposals.adapter.generate({ profile: 'deployment', request: 'fail' }), {
+    actual: 500,
+    expected: 200,
+  });
   const retry = await proposals.adapter.generate({ profile: 'deployment', request: 'retry' });
   assert.deepEqual(retry, proposalContent({ profile: 'deployment', request: 'retry' }));
 });
@@ -44,7 +48,7 @@ test(
   { timeout: 5_000 },
   async t => {
     const proposals = await proposalProvider(
-      t,
+      t.after.bind(t),
       input => (input.request === 'stall' ? new Promise(() => {}) : proposalContent(input)),
       1_000,
     );
@@ -101,7 +105,7 @@ test('confirmation mode waits for an explicit reviewer action', async t => {
 });
 
 test('a stalled confirmation response directs the reviewer back to the original link', async t => {
-  const proposals = await proposalProvider(t);
+  const proposals = await proposalProvider(t.after.bind(t));
   const fixture = await httpFixture(t, {
     proposalProvider: proposals.adapter,
     useCaseConfiguration: configuration,
@@ -275,7 +279,7 @@ test('deployment and publishing scenarios share the approval contract with oppos
 });
 
 test('simulated use cases reject identity-required policies before generating a proposal', async t => {
-  const proposals = await proposalProvider(t);
+  const proposals = await proposalProvider(t.after.bind(t));
   const fixture = await httpFixture(t, {
     proposalProvider: proposals.adapter,
     useCaseConfiguration: () => {
@@ -317,7 +321,7 @@ test('use cases reject requests that cannot be stored before calling the proposa
 test('invalid generated content cannot create an approval or override trusted policy', async t => {
   const request = 'Synthetic proposal for review';
   let output: unknown;
-  const proposals = await proposalProvider(t, () => output);
+  const proposals = await proposalProvider(t.after.bind(t), () => output);
   const fixture = await httpFixture(t, { proposalProvider: proposals.adapter, useCaseConfiguration: configuration });
   for (const candidate of [
     { title: '', description: 'Description', content: 'Content' },

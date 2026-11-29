@@ -62,7 +62,7 @@ export async function standalone(t: TestContext) {
   const app = join(root, 'app');
   const provider = await notificationProvider();
   cleanup(provider.close);
-  const proposals = await proposalProvider(t);
+  const proposals = await proposalProvider(cleanup);
   await cp(join(TEMPLATE, 'src'), join(app, 'src'), { recursive: true });
   for (const file of ['package.json', 'tsconfig.json']) await cp(join(TEMPLATE, file), join(app, file));
   await cp(join(TEMPLATE, 'scripts'), join(app, 'scripts'), { recursive: true });

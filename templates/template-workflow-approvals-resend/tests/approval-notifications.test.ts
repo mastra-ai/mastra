@@ -692,6 +692,32 @@ test('a short-lived approval gets a first send with the default timeout', async 
   assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
 });
 
+test('a four-second approval retries a confirmed rate limit within its remaining lifetime', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending(fixture.runtime, 4_000);
+  const { repository } = fixture.runtime;
+  const delivery = fixture.coordinator(fixture.runtime, { timeoutMs: undefined, leaseMs: undefined });
+  const started = fixture.time();
+  fixture.provider.replies.push({ status: 429, name: 'rate_limit_exceeded' });
+  await delivery.reconcile();
+  const retry = (await repository.notification(request.id))!;
+  assert.equal(retry.state, 'retry_due');
+  assert.equal(retry.firstAttemptAt, null);
+  assert.equal(retry.nextAttemptAt, started + 1_000);
+  fixture.setTime(retry.nextAttemptAt! - 1);
+  await delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 1);
+
+  fixture.setTime(retry.nextAttemptAt!);
+  await delivery.reconcile();
+  const accepted = (await repository.notification(request.id))!;
+  assert.equal(accepted.state, 'accepted');
+  assert.equal(accepted.attempts, 2);
+  assert.equal(accepted.firstAttemptAt, retry.nextAttemptAt);
+  assert.equal(fixture.provider.logicalSends(), 1);
+  assert.equal(fixture.provider.requests[1].headers['idempotency-key'], retry.providerKey);
+});
+
 test('a rate limit retry waits for Retry-After and still has to fit before expiry', async t => {
   const errorBodies = {
     'structured rate limit error': { name: 'rate_limit_exceeded' },
@@ -700,7 +726,7 @@ test('a rate limit retry waits for Retry-After and still has to fit before expir
   for (const [description, body] of Object.entries(errorBodies)) {
     await t.test(description, async t => {
       const fixture = await setup(t);
-      for (const lifetime of [31_000, 30_500]) {
+      for (const lifetime of [30_500, 30_000]) {
         const request = await fixture.pending(fixture.runtime, lifetime);
         const attempts = fixture.provider.requests.length;
         const sentAt = fixture.time();
@@ -708,7 +734,7 @@ test('a rate limit retry waits for Retry-After and still has to fit before expir
         await fixture.delivery.reconcile();
         const row = (await fixture.runtime.repository.notification(request.id))!;
         assert.equal(fixture.provider.requests.length, attempts + 1);
-        if (lifetime === 30_500) {
+        if (lifetime === 30_000) {
           assert.equal(row.state, 'attention_required');
           assert.equal(row.errorCategory, 'retry-window-ended');
           assert.equal(row.nextAttemptAt, null);

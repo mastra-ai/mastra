@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import type { TestContext } from 'node:test';
 import type { ProposalGenerationInput, ProposalProvider } from '../../src/mastra/workflows/proposals.ts';
 
 export const PROPOSAL_FIXTURE_TIMEOUT_MS = 8_000;
@@ -22,7 +21,7 @@ export function proposalContent({ profile, request }: ProposalGenerationInput) {
 
 /** Replaces only the paid proposal boundary; workflow execution, validation and persistence remain real. */
 export async function proposalProvider(
-  t: TestContext,
+  registerCleanup: (close: () => Promise<void>) => void,
   generate: (input: ProposalGenerationInput) => unknown = proposalContent,
   timeoutMs = PROPOSAL_FIXTURE_TIMEOUT_MS,
 ) {
@@ -49,7 +48,7 @@ export async function proposalProvider(
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const endpoint = `http://127.0.0.1:${address.port}/proposals`;
-  t.after(async () => {
+  registerCleanup(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
   });

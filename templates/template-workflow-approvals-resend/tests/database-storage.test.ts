@@ -3,9 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { ApprovalRepository, REQUESTS } from '../src/mastra/approvals/repository.ts';
+import { RecoveryIO } from '../src/mastra/recovery-io.ts';
 import { createDatabaseStorage } from '../src/mastra/storage.ts';
 
 const platform = { MASTRA_ENVIRONMENT_ID: 'test-environment' };
@@ -71,6 +73,63 @@ test('configuration errors name variables and never echo credential values', () 
     );
   }
 });
+
+test(
+  'a stalled schema attempt releases waiting calls and the same recovery worker can retry',
+  { timeout: 5_000 },
+  async t => {
+    const root = await mkdtemp(join(tmpdir(), 'approval-schema-deadline-'));
+    const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url: `file:${join(root, 'approvals.db')}` });
+    t.after(async () => {
+      await storage.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    const database = storage.authDatabase();
+    assert.equal(database.dialect, 'libsql');
+    const client = database.client as {
+      execute(input: string | { sql: string }): Promise<{ rows: Array<{ name: string }> }>;
+    };
+    const execute = client.execute.bind(client);
+    let indexAttempts = 0;
+    let rejectStale!: (error: Error) => void;
+    t.mock.method(client, 'execute', (input: Parameters<typeof execute>[0]) => {
+      if (
+        typeof input === 'object' &&
+        input.sql.startsWith('CREATE INDEX IF NOT EXISTS "approval_unresolved_deadline"')
+      ) {
+        indexAttempts++;
+        if (indexAttempts === 1) return new Promise<never>((_, reject) => (rejectStale = reject));
+      }
+      return execute(input);
+    });
+
+    const repository = new ApprovalRepository(storage, 250);
+    const recovery = new RecoveryIO(125);
+    await Promise.all([
+      assert.rejects(
+        recovery.run(() => repository.get('missing')),
+        /Approval recovery I\/O timed out/,
+      ),
+      assert.rejects(repository.initialize(), /Approval schema initialization timed out/),
+    ]);
+    assert.equal(indexAttempts, 1, 'Concurrent callers should share one attempt');
+    await recovery.run(() => repository.initialize());
+    assert.equal(await repository.get('missing'), null);
+    assert.equal(indexAttempts, 2);
+    const index = await client.execute(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'approval_unresolved_deadline'`,
+    );
+    assert.deepEqual(
+      index.rows.map(row => row.name),
+      ['approval_unresolved_deadline'],
+    );
+
+    rejectStale(new Error('The original connection closed after recovery'));
+    await nextTurn();
+    await repository.initialize();
+    assert.equal(indexAttempts, 2, 'The late failure must leave the successful schema cached');
+  },
+);
 
 test('local mode reopens a database created with the legacy setting and keeps the approval rows', async t => {
   const root = await mkdtemp(join(tmpdir(), 'approval-database-'));

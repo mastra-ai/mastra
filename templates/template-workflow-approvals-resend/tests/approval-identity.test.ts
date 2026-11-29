@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { createWorkflow } from '@mastra/core/workflows';
 import { parseHTML } from 'linkedom';
@@ -11,7 +11,7 @@ import {
 import { proposalSchema } from '../src/mastra/approvals/policy.ts';
 import { DISPATCHES, NOTIFICATIONS, OUTCOMES, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { approvalOutputSchema } from '../src/mastra/approvals/step.ts';
-import { form, httpFixture, ORIGIN } from './fixtures/approval-http.ts';
+import { form, HTTP_SIGNING_KEY, httpFixture, ORIGIN } from './fixtures/approval-http.ts';
 import { proposal, SIGNING_KEY } from './fixtures/approval-service.ts';
 
 const WORKFLOW = 'reviewer-identity-proof';
@@ -86,7 +86,11 @@ test('authenticated confirmation binds the intended reviewer on get and post', a
   const token = tokenFrom(link);
   const rawClaims = decodedPayload(token);
   const claims = JSON.parse(rawClaims) as { reviewerBinding: string };
-  assert.match(claims.reviewerBinding, /^[A-Za-z0-9_-]{43}$/);
+  const expectedBinding = createHmac('sha256', HTTP_SIGNING_KEY)
+    .update('approval-reviewer-v1\n')
+    .update(JSON.stringify([entry.request.id, REVIEWER_ID]))
+    .digest('base64url');
+  assert.equal(claims.reviewerBinding, expectedBinding);
   assert.notEqual(
     claims.reviewerBinding,
     JSON.parse(decodedPayload(tokenFrom(neighbor.links.approve))).reviewerBinding,

@@ -137,14 +137,11 @@ export class NotificationCoordinator {
     if (changed === 1) this.emit(approvalId, 'attention-required', category);
   }
 
-  private retryWindowEnded(
-    { firstAttemptAt, attempts }: Pick<ApprovalNotification, 'firstAttemptAt' | 'attempts'>,
-    expiresAt: number,
-    at: number,
-  ): boolean {
-    if (firstAttemptAt === null && attempts === 0) return false;
+  private retryWindowEnded(firstAttemptAt: number | null, expiresAt: number, at: number): boolean {
+    // A send with no uncertain predecessor can use the remaining lifetime as its timeout.
+    if (firstAttemptAt === null) return at >= expiresAt;
     const end = at + this.timeoutMs;
-    return end >= expiresAt || (firstAttemptAt !== null && end >= firstAttemptAt + PROVIDER_WINDOW_MS);
+    return end >= Math.min(expiresAt, firstAttemptAt + PROVIDER_WINDOW_MS);
   }
 
   private async pauseForProvider(
@@ -152,10 +149,16 @@ export class NotificationCoordinator {
     notification: ApprovalNotification,
   ): Promise<boolean> {
     const now = this.time();
-    if (now >= Math.max(this.providerRetryAt, this.dailyQuotaRetryAt)) return false;
-    if (now >= request.expiresAt) await this.options.service.expire(request.id, request.expiresAt);
-    else if (this.retryWindowEnded(notification, request.expiresAt, now))
-      await this.attention(notification, 'retry-window-ended');
+    const retryAt = Math.max(this.providerRetryAt, this.dailyQuotaRetryAt);
+    if (now >= retryAt) return false;
+    if (now >= request.expiresAt) {
+      await this.options.service.expire(request.id, request.expiresAt);
+    } else {
+      const { firstAttemptAt, attempts } = notification;
+      const start = firstAttemptAt === null && attempts > 0 ? retryAt : now;
+      if (this.retryWindowEnded(firstAttemptAt, request.expiresAt, start))
+        await this.attention(notification, 'retry-window-ended');
+    }
     return true;
   }
 
@@ -288,7 +291,7 @@ export class NotificationCoordinator {
         (row.state === 'retry_due' && (row.nextAttemptAt ?? 0) > at)
       )
         return null;
-      if (this.retryWindowEnded(row, current.expiresAt, at)) {
+      if (this.retryWindowEnded(row.firstAttemptAt, current.expiresAt, at)) {
         await ops.updateMany(
           NOTIFICATIONS,
           { approvalId: current.id, state: row.state, claimVersion: row.claimVersion },
@@ -340,7 +343,7 @@ export class NotificationCoordinator {
     retry?: { at: number; expiresAt: number },
   ) {
     // The provider never received this attempt. Restore its prior attempt data while preserving the claim fence.
-    const windowEnded = retry && this.retryWindowEnded(previous, retry.expiresAt, retry.at);
+    const windowEnded = retry && this.retryWindowEnded(previous.firstAttemptAt, retry.expiresAt, retry.at);
     const category = windowEnded ? 'retry-window-ended' : 'rate-limit';
     const changed = await this.options.repository.transaction(ops =>
       ops.updateMany(
@@ -470,9 +473,7 @@ export class NotificationCoordinator {
         outcome.category === 'daily-quota' || outcome.category === 'rate-limit'
           ? previousFirstAttemptAt
           : claim.firstAttemptAt;
-      const retry =
-        outcome.status === 'retry' &&
-        !this.retryWindowEnded({ firstAttemptAt, attempts: claim.attempts }, current.expiresAt, next);
+      const retry = outcome.status === 'retry' && !this.retryWindowEnded(firstAttemptAt, current.expiresAt, next);
       const category = outcome.status === 'retry' && !retry ? 'retry-window-ended' : outcome.category;
       const changed = await ops.updateMany(
         NOTIFICATIONS,

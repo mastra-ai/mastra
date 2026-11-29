@@ -9,7 +9,6 @@ import {
 } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { TestContext } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { run, isCelError } from '@bufbuild/cel';
@@ -28,6 +27,7 @@ import { SIMULATION_WORKFLOW_ID, SIMULATION_APPROVAL_STEP_ID } from '../../src/m
 import { notificationProvider } from './notification-provider.ts';
 
 export const ORIGIN = 'https://approvals.example.test';
+export const HTTP_SIGNING_KEY = Buffer.alloc(32, 29);
 export const CANARY = 'SYNTHETIC_BEARER_CANARY_NEVER_LOG';
 export const STEP = SIMULATION_APPROVAL_STEP_ID;
 export const WORKFLOW = SIMULATION_WORKFLOW_ID;
@@ -198,11 +198,6 @@ export async function httpFixture(
   });
   const provider = await notificationProvider();
   cleanups.push(provider.close);
-  const previousStudioPath = process.env.MASTRA_STUDIO_PATH;
-  cleanups.push(() => {
-    if (previousStudioPath === undefined) delete process.env.MASTRA_STUDIO_PATH;
-    else process.env.MASTRA_STUDIO_PATH = previousStudioPath;
-  });
   const logger = new CapturedLogger();
   const events: unknown[] = [];
   let now = 1_800_000_000_000;
@@ -218,7 +213,7 @@ export async function httpFixture(
     storage,
     configuration: () => ({
       origin,
-      signingSecret: Buffer.alloc(32, 29),
+      signingSecret: HTTP_SIGNING_KEY,
       sender: 'Review Team <approvals@example.test>',
     }),
     email: provider.adapter(),
@@ -231,9 +226,7 @@ export async function httpFixture(
   registerWorkflows?.(runtime);
   // Keep production composition and registered routes; choose a disposable socket and avoid process signal handlers.
   Object.assign(runtime.mastra.getServer()!, { port: 0, handleShutdownSignals: false });
-  // The CLI packages the real Studio assets; deployer's standalone module intentionally does not.
-  process.env.MASTRA_STUDIO_PATH = fileURLToPath(new URL('./studio', import.meta.resolve('mastra')));
-  const server = await createNodeServer(runtime.mastra, { tools: {}, studio: true });
+  const server = await createNodeServer(runtime.mastra, { tools: {} });
   cleanups.push(() => close(server as Server));
   if (!server.listening) await once(server, 'listening');
   await runtime.mastra.stopWorkers();

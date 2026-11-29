@@ -443,6 +443,17 @@ test('a raw HTTP response preserves UTF-8 split across chunks', async t => {
   assert.deepEqual(await rawRequest(`http://127.0.0.1:${address.port}`, '/'), { status: 200, body: expected });
 });
 
+test('two HTTP fixtures leave the Studio environment untouched throughout setup and teardown', async t => {
+  const previousStudioPath = process.env.MASTRA_STUDIO_PATH;
+  await t.test('both listeners serve requests in the same test context', async t => {
+    const first = await httpFixture(t);
+    const second = await httpFixture(t);
+    for (const fixture of [first, second]) assert.equal((await fetch(fixture.local + '/health')).status, 200);
+    assert.equal(process.env.MASTRA_STUDIO_PATH, previousStudioPath);
+  });
+  assert.equal(process.env.MASTRA_STUDIO_PATH, previousStudioPath);
+});
+
 test('public boundary forwards only approval paths and methods', async t => {
   const fixture = await httpFixture(t);
   const pending = await fixture.pending('public-path-policy');
@@ -501,13 +512,6 @@ test('public boundary forwards only approval paths and methods', async t => {
   const health = await fetch(fixture.local + '/health');
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { success: true });
-  const studio = await fetch(fixture.local + '/');
-  assert.equal(studio.status, 200);
-  const studioHtml = await studio.text();
-  assert.match(studioHtml, /<div id="root"/);
-  assert.match(studioHtml, /<script[^>]+src=/);
-  const asset = /<script[^>]+src="([^"]+)"/.exec(studioHtml)![1];
-  assert.equal((await fetch(new URL(asset, fixture.local))).status, 200);
   // The local start route was exercised by pending(); built-in resume remains reachable locally too.
   const localResume = await fetch(fixture.local + CONTROL + '/resume-async?runId=' + randomUUID(), {
     method: 'POST',

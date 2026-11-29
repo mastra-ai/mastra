@@ -14,7 +14,6 @@ import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../src/mastra/approvals/submis
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest } from './fixtures/approval-http.ts';
 import { command, SECRET, standalone } from './fixtures/approval-operations.ts';
-import { proposalProvider } from './fixtures/proposal-provider.ts';
 import { proposal } from './fixtures/approval-service.ts';
 import { until } from './fixtures/workflow-runtime.ts';
 
@@ -441,6 +440,13 @@ test('incompatible checkpoint is flagged and lifecycle telemetry redacts canarie
 test('standalone quickstart reaches both outcomes with deterministic dependencies', { timeout: 90_000 }, async t => {
   const fixture = await standalone(t);
   const server = await fixture.start({ interval: 25 });
+  const studio = await fetch(server.base + '/');
+  assert.equal(studio.status, 200);
+  const studioHtml = await studio.text();
+  assert.match(studioHtml, /<div id="root"/);
+  const script = /<script[^>]+src="([^"]+)"/.exec(studioHtml);
+  assert.ok(script, 'Studio HTML omitted its script asset');
+  assert.equal((await fetch(new URL(script[1], server.base))).status, 200);
   for (const [alias, action, effect] of [
     ['deployment', 'approve', true],
     ['publishing', 'decline', false],
