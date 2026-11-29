@@ -50,7 +50,19 @@ export interface ProviderListProps {
   auth: ProviderAuthState;
   /** Omit when the host has no custom endpoints. */
   customEndpoints?: ProviderListCustomEndpoints;
+  /**
+   * The host connects every agent to Mastra Gateway itself, so the list always
+   * shows it connected, without actions, and never offers to connect it.
+   */
+  gatewayIncluded?: boolean;
 }
+
+const INCLUDED_GATEWAY: ProviderConnection = {
+  provider: { provider: 'mastra', source: 'none', orgKey: false, connectWithMastraAccount: true },
+  status: { label: 'Connected', tone: 'success', description: 'Included with Mastra' },
+  credential: undefined,
+  signInExpired: false,
+};
 
 interface ActiveOAuthSession {
   provider: string;
@@ -74,7 +86,7 @@ function connectedProviders(providers: ProviderInfo[], scope: CredentialScope): 
     .toSorted((left, right) => left.provider.provider.localeCompare(right.provider.provider));
 }
 
-export function ProviderList({ credentialScope, auth, customEndpoints }: ProviderListProps) {
+export function ProviderList({ credentialScope, auth, customEndpoints, gatewayIncluded }: ProviderListProps) {
   const providersQuery = useProvidersQuery();
   const { authEnabled, scope, requestScope, readOnly, actionsDisabled, memberReason } = useCredentialAccess(
     credentialScope,
@@ -89,8 +101,12 @@ export function ProviderList({ credentialScope, auth, customEndpoints }: Provide
 
   // Custom endpoints have their own rows and their own form, so the built-in
   // list and its key actions never see them.
-  const providers = (providersQuery.data ?? []).filter(provider => !provider.custom);
-  const connections = connectedProviders(providers, scope);
+  const providers = (providersQuery.data ?? []).filter(
+    provider => !provider.custom && !(gatewayIncluded && provider.connectWithMastraAccount),
+  );
+  const connections = gatewayIncluded
+    ? [INCLUDED_GATEWAY, ...connectedProviders(providers, scope)]
+    : connectedProviders(providers, scope);
   const error = providersQuery.error;
 
   const openOAuth = (provider: string, session: OAuthStartResponse) => {
@@ -150,7 +166,10 @@ export function ProviderList({ credentialScope, auth, customEndpoints }: Provide
         ))}
         {customEndpoints?.rows}
       </ProviderRows>
-      {connections.some(connection => connection.provider.connectWithMastraAccount) && <MastraGatewayCreditsNotice />}
+      {/* An included Gateway's credits belong to the host, which shows them itself. */}
+      {!gatewayIncluded && connections.some(connection => connection.provider.connectWithMastraAccount) && (
+        <MastraGatewayCreditsNotice />
+      )}
       {memberReason && (
         <Txt as="p" variant="caption" tone="muted">
           {memberReason}
