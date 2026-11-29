@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +45,26 @@ async function snapshot(fixture: Awaited<ReturnType<typeof standalone>>, entry: 
   const store = await fixture.reader.mastra.getStorage()!.getStore('workflows');
   return store!.loadWorkflowSnapshot({ workflowName: entry.workflowId, runId: entry.runId });
 }
+
+test('a stalled operations command terminates with the output from its subprocess', { timeout: 10_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'approval-command-timeout-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ scripts: { stalled: 'node stalled.cjs' } }));
+  await writeFile(
+    join(dir, 'stalled.cjs'),
+    `console.log('operations command started');
+console.error('waiting for input');
+setTimeout(() => console.log('subprocess reached its fallback exit'), 5_000);`,
+  );
+  await assert.rejects(command(['run', 'stalled'], {}, dir, 2_000), error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /Timed out waiting for npm command to close/);
+    assert.match(error.message, /operations command started/);
+    assert.match(error.message, /waiting for input/);
+    assert.doesNotMatch(error.message, /subprocess reached its fallback exit/);
+    return true;
+  });
+});
 
 // Real npm launcher, localhost HTTP, SIGKILL and a separately opened persisted-state reader.
 test('restart recovers suspended decided and post effect states without duplication', { timeout: 180_000 }, async t => {

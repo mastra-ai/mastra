@@ -4,6 +4,8 @@ import { createServer } from 'node:http';
 import type { TestContext } from 'node:test';
 import type { ProposalGenerationInput, ProposalProvider } from '../../src/mastra/workflows/proposals.ts';
 
+export const PROPOSAL_FIXTURE_TIMEOUT_MS = 8_000;
+
 export function proposalContent({ profile, request }: ProposalGenerationInput) {
   return {
     title: profile === 'deployment' ? 'Review the deployment plan' : 'Review the publishing draft',
@@ -22,6 +24,7 @@ export function proposalContent({ profile, request }: ProposalGenerationInput) {
 export async function proposalProvider(
   t: TestContext,
   generate: (input: ProposalGenerationInput) => unknown = proposalContent,
+  timeoutMs = PROPOSAL_FIXTURE_TIMEOUT_MS,
 ) {
   const requests: ProposalGenerationInput[] = [];
   const server = createServer(async (request, response) => {
@@ -56,6 +59,7 @@ export async function proposalProvider(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       assert.equal(response.status, 200);
       return response.json();

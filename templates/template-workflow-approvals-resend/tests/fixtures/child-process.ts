@@ -18,12 +18,21 @@ export function observeChild(child: ChildProcess, label: string) {
   };
 }
 
-export async function withinFixtureDeadline<T>(work: Promise<T>, label: string): Promise<T> {
+export function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
+}
+
+export async function withinFixtureDeadline<T>(work: Promise<T>, label: string, timeoutMs = 10_000): Promise<T> {
   const timer = new AbortController();
   try {
     return await Promise.race([
       work,
-      delay(10_000, undefined, { signal: timer.signal }).then(() => {
+      delay(timeoutMs, undefined, { signal: timer.signal }).then(() => {
         throw new Error(`Timed out waiting for ${label}`);
       }),
     ]);

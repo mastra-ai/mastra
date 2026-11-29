@@ -74,8 +74,18 @@ export async function notificationProvider() {
     }
     const reply = replies.shift();
     if (reply === 'hold') {
-      if (holdResponses) held.push(result => (result ? reject(response, result) : accept(response, key, body)));
-      else accept(response, key, body);
+      if (!holdResponses) {
+        accept(response, key, body);
+        return;
+      }
+      const release = (result?: ProviderErrorReply) => {
+        const index = held.indexOf(release);
+        if (index === -1) return;
+        held.splice(index, 1);
+        if (result) reject(response, result);
+        else accept(response, key, body);
+      };
+      held.push(release);
       return;
     }
     if (typeof reply === 'object') reject(response, reply);
@@ -90,11 +100,13 @@ export async function notificationProvider() {
     requests,
     baseUrl,
     replies,
-    held,
+    get held(): Readonly<typeof held> {
+      return held;
+    },
     /** Releases current holds and lets later requests respond during teardown. */
     releaseHeldResponses: () => {
       holdResponses = false;
-      for (const release of held.splice(0)) release();
+      for (const release of [...held]) release();
     },
     logicalSends: () => logicalSends,
     deliveredLinks(approvalId: string, providerKey: string | null, origin: string) {

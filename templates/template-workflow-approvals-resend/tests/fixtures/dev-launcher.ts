@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { observeChild, withinFixtureDeadline } from './child-process.ts';
+import { observeChild, signalProcessGroup, withinFixtureDeadline } from './child-process.ts';
 import { until } from './workflow-runtime.ts';
 
 /** The CLI maps PORT=0 to a default port. Retry only a confirmed collision on the requested listener. */
@@ -28,13 +28,7 @@ export async function startDevLauncher(cwd: string, env: NodeJS.ProcessEnv) {
     let stopped = false;
     const stop = async (signal: NodeJS.Signals = 'SIGTERM') => {
       if (stopped) return;
-      if (child.pid !== undefined) {
-        try {
-          process.kill(-child.pid, signal);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-        }
-      }
+      signalProcessGroup(child, signal);
       await withinFixtureDeadline(closed, 'Mastra dev launcher to close');
       stopped = true;
       checkError();

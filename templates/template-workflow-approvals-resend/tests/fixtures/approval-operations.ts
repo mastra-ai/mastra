@@ -9,11 +9,11 @@ import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { createApprovalRuntime } from '../../src/mastra/bootstrap.ts';
-import { withinFixtureDeadline } from './child-process.ts';
+import { observeChild, signalProcessGroup, withinFixtureDeadline } from './child-process.ts';
 import { fixtureCleanup } from './cleanup.ts';
 import { startDevLauncher } from './dev-launcher.ts';
 import { notificationProvider } from './notification-provider.ts';
-import { proposalProvider } from './proposal-provider.ts';
+import { PROPOSAL_FIXTURE_TIMEOUT_MS, proposalProvider } from './proposal-provider.ts';
 
 export const TEMPLATE = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 export const SECRET = Buffer.alloc(32, 29).toString('base64url');
@@ -31,12 +31,27 @@ export function environment(): NodeJS.ProcessEnv {
     FORCE_COLOR: '0',
   };
 }
-export async function command(args: string[], env: NodeJS.ProcessEnv, cwd = TEMPLATE) {
-  const child = spawn('npm', args, { cwd, env: { ...environment(), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+export async function command(args: string[], env: NodeJS.ProcessEnv, cwd = TEMPLATE, timeoutMs?: number) {
+  const child = spawn('npm', args, {
+    cwd,
+    env: { ...environment(), ...env },
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   let output = '';
-  child.stdout.on('data', value => (output += value));
-  child.stderr.on('data', value => (output += value));
-  const [code] = await once(child, 'close');
+  child.stdout.setEncoding('utf8').on('data', value => (output += value));
+  child.stderr.setEncoding('utf8').on('data', value => (output += value));
+  const { closed, checkError } = observeChild(child, 'npm command');
+  const { code } = await withinFixtureDeadline(closed, 'npm command to close', timeoutMs).catch(async cause => {
+    try {
+      signalProcessGroup(child, 'SIGKILL');
+      await withinFixtureDeadline(closed, 'terminated npm command to close');
+    } catch (cleanupError) {
+      throw new AggregateError([cause, cleanupError], `Could not terminate the stalled npm command\n${output}`);
+    }
+    throw new Error(`${cause.message}\n${output}`, { cause });
+  });
+  checkError();
   return { code, output };
 }
 /** Runs the shipped app with local service boundaries, a fixture clock and process exit tracking. */
@@ -70,7 +85,12 @@ const runtime = composeApprovalRuntime(() => mastra, {
   now: () => Number(process.env.FIXTURE_NOW),
   intervalMs: Number(process.env.FIXTURE_INTERVAL ?? 1000),
   proposalProvider: { generate: async input => {
-    const response = await fetch(process.env.FIXTURE_PROPOSALS!, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+    const response = await fetch(process.env.FIXTURE_PROPOSALS!, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(${PROPOSAL_FIXTURE_TIMEOUT_MS}),
+    });
     if (!response.ok) throw new Error('Synthetic proposal unavailable');
     return response.json();
   } },

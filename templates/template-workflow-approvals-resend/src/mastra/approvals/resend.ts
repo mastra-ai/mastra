@@ -28,6 +28,7 @@ export interface ApprovalEmailAdapter {
 export class ResendApprovalAdapter implements ApprovalEmailAdapter {
   readonly identity: string;
   private readonly client: Resend;
+  private readonly renderedHtml = new WeakMap<object, Map<string, Promise<string>>>();
 
   /** The explicit client factory is a test seam; production always targets api.resend.com. */
   constructor(options: { apiKey: string; createClient?: (apiKey: string) => Resend }) {
@@ -45,13 +46,32 @@ export class ResendApprovalAdapter implements ApprovalEmailAdapter {
     if (Reflect.get(this.client, 'debug') === true) throw new Error(INVALID_CONFIGURATION);
   }
 
+  private renderReact(react: NonNullable<ApprovalEmailPayload['react']>, idempotencyKey: string): Promise<string> {
+    if (typeof react !== 'object') return render(react);
+
+    const byKey = this.renderedHtml.get(react) ?? new Map<string, Promise<string>>();
+    const cached = byKey.get(idempotencyKey);
+    if (cached) return cached;
+
+    // Share the first rendering across overlapping attempts and retries with the same key.
+    const html = render(react).catch(error => {
+      byKey.delete(idempotencyKey);
+      throw error;
+    });
+    byKey.set(idempotencyKey, html);
+    this.renderedHtml.set(react, byKey);
+    return html;
+  }
+
   async send(
     payload: ApprovalEmailPayload,
     options: { idempotencyKey: string; signal: AbortSignal },
   ): Promise<EmailSendResult> {
-    if (payload.react) {
+    const { react } = payload;
+    if (react) {
       try {
-        payload = { ...payload, html: await render(payload.react), react: undefined };
+        const html = await this.renderReact(react, options.idempotencyKey);
+        payload = { ...payload, html, react: undefined };
       } catch {
         return { status: 'stop', category: 'payload-unavailable' };
       }

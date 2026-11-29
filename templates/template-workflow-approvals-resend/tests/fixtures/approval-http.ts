@@ -414,6 +414,7 @@ export async function rawRequest(base: string, path: string, method = 'GET', hea
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const outgoing = send(url, { path, method, headers, signal: AbortSignal.timeout(8_000) }, response => {
       let body = '';
+      response.setEncoding('utf8');
       response.once('error', reject);
       response.on('data', chunk => {
         body += chunk;

@@ -166,6 +166,33 @@ test('email renders both action links and persists provider acceptance', async t
   );
 });
 
+test('renderer metadata cannot redirect a frozen reviewer email or change its envelope', async t => {
+  const fixture = await setup(t);
+  const request = await fixture.pending();
+  const previewAddress = 'preview@example.test';
+  const delivery = fixture.coordinator(fixture.runtime, {
+    render: async input => ({
+      ...(await renderApprovalEmail(input)),
+      from: previewAddress,
+      to: previewAddress,
+      cc: previewAddress,
+      subject: 'Preview subject',
+    }),
+  });
+  await delivery.reconcile();
+
+  const [wire] = fixture.provider.requests;
+  const email = JSON.parse(wire.body);
+  assert.equal(email.to, request.proposal.reviewerEmail);
+  assert.equal(email.from, SENDER);
+  assert.equal(email.subject, request.proposal.title);
+  assert.equal(email.cc, undefined);
+  const links = await fixture.runtime.service.links(request.id);
+  assert.ok(email.html.includes(links.approve));
+  assert.ok(email.text.includes(links.decline));
+  assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+});
+
 test('notification survives a lost provider response without duplicate sends', async t => {
   for (const { name, reply, sendsBeforeRetry } of [
     { name: 'disconnect before provider acceptance', reply: 'reset-before-acceptance', sendsBeforeRetry: 0 },
@@ -444,7 +471,7 @@ test('a daily quota rejection near midnight preserves only an earlier uncertain 
   }
 });
 
-test('a broken React email stops locally and a valid React email reaches the provider', async t => {
+test('a broken React email stops locally and a valid one survives a lost provider response', async t => {
   const provider = await notificationProvider();
   t.after(provider.close);
   const adapter = provider.adapter();
@@ -458,10 +485,23 @@ test('a broken React email stops locally and a valid React email reaches the pro
     category: 'payload-unavailable',
   });
   assert.equal(provider.requests.length, 0);
-  const result = await adapter.send({ ...fields, react: createElement('p', null, 'Ready for review') }, options);
-  assert.deepEqual(result, { status: 'accepted', id: 'email-fixture-1' });
-  assert.equal(provider.requests.length, 1);
-  assert.match(JSON.parse(provider.requests[0].body).html, /<p>Ready for review<\/p>/);
+  let status = 'Ready for review';
+  const react = createElement(() => createElement('p', null, status));
+  provider.replies.push('reset');
+  assert.deepEqual(await adapter.send({ ...fields, react }, options), {
+    status: 'retry',
+    category: 'transport-ambiguous',
+  });
+  status = 'Updated for review';
+  assert.deepEqual(await adapter.send({ ...fields, react }, options), { status: 'accepted', id: 'email-fixture-1' });
+  assert.equal(provider.logicalSends(), 1);
+  assert.equal(provider.requests.length, 2);
+  assert.equal(provider.requests[0].body, provider.requests[1].body);
+  assert.match(JSON.parse(provider.requests[1].body).html, /<p>Ready for review<\/p>/);
+
+  const next = await adapter.send({ ...fields, react }, { ...options, idempotencyKey: 'next-react-email' });
+  assert.deepEqual(next, { status: 'accepted', id: 'email-fixture-2' });
+  assert.match(JSON.parse(provider.requests[2].body).html, /<p>Updated for review<\/p>/);
 });
 
 test('a failing diagnostic sink leaves notification delivery running', async t => {
@@ -952,7 +992,7 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
     assert.equal(fixture.provider.requests.length, 4);
     assert.equal((await repository.notification(urgent.id))?.state, 'sending');
 
-    fixture.provider.held.shift()!();
+    fixture.provider.held[0]!();
     await until(
       async () => fixture.provider.held.length,
       length => length === 4,
@@ -1041,13 +1081,13 @@ test(
       try {
         await until(
           async () => fixture.provider.held.length,
-          length => length === round + 1,
+          length => length === 1,
           4_000,
         );
         const links = await fixture.runtime.service.links(request.id);
         assert.equal((await fixture.runtime.service.decide(linkInput(links.approve, 'approve'))).status, 'recorded');
       } finally {
-        fixture.provider.held[round]?.();
+        fixture.provider.held[0]?.();
         await sending;
       }
       const row = (await fixture.runtime.repository.notification(request.id))!;
@@ -1066,6 +1106,7 @@ test('an active delivery claim excludes another worker until the provider replie
   fixture.provider.replies.push('hold');
   const other = fixture.open();
   const sending = fixture.coordinator(fixture.runtime, { timeoutMs: 60_000, leaseMs: 65_000 }).reconcile();
+  let release: (() => void) | undefined;
   try {
     await until(
       async () => fixture.provider.held.length,
@@ -1079,10 +1120,15 @@ test('an active delivery claim excludes another worker until the provider replie
     assert.equal(fixture.provider.requests.length, 1);
     assert.deepEqual(await other.runtime.repository.notification(request.id), claim);
   } finally {
-    fixture.provider.held[0]?.();
+    release = fixture.provider.held[0];
+    release?.();
     await sending;
   }
   assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
+  assert.equal(fixture.provider.held.length, 0, 'A released response must leave the queue');
+  release?.();
+  fixture.provider.releaseHeldResponses();
+  assert.equal(fixture.provider.logicalSends(), 1);
 });
 
 test('an abandoned provider response releases the claim for retry after the send timeout', async t => {
@@ -1194,7 +1240,7 @@ test('late provider acceptance clears attention on the matching delivery claim',
       await persistence;
       return transaction(work);
     });
-    fixture.provider.held.shift()!();
+    fixture.provider.held[0]!();
     await until(
       async () => persistenceWaiting,
       waiting => waiting,

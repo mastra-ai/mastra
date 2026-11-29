@@ -426,6 +426,23 @@ test('submission rollback and recorded resume failure have different results', a
   assert.equal(await fixture.storage.ops.count!(OUTCOMES, { approvalId: pending.request.id }), 1);
 });
 
+test('a raw HTTP response preserves UTF-8 split across chunks', async t => {
+  const expected = 'Approval 🚀 ready';
+  const bytes = Buffer.from(expected);
+  const split = Buffer.byteLength('Approval ') + 2;
+  const server = createServer((_request, response) => {
+    response.write(bytes.subarray(0, split), () => {
+      setTimeout(() => response.end(bytes.subarray(split)), 25);
+    });
+  });
+  t.after(() => new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve()))));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  assert.deepEqual(await rawRequest(`http://127.0.0.1:${address.port}`, '/'), { status: 200, body: expected });
+});
+
 test('public boundary forwards only approval paths and methods', async t => {
   const fixture = await httpFixture(t);
   const pending = await fixture.pending('public-path-policy');

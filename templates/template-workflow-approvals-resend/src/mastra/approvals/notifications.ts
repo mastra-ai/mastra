@@ -216,7 +216,8 @@ export class NotificationCoordinator {
         from: previous.frozenInputs?.sender ?? this.options.sender,
         to: request.proposal.reviewerEmail,
         subject: request.proposal.title,
-        ...content,
+        html: content.html,
+        text: content.text,
       };
     } catch (error) {
       if (error instanceof RecoveryIOError) throw error;

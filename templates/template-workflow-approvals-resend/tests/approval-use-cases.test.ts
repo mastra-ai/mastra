@@ -39,6 +39,24 @@ test('a proposal generator failure returns an HTTP error and the provider serves
   assert.deepEqual(retry, proposalContent({ profile: 'deployment', request: 'retry' }));
 });
 
+test(
+  'a proposal generation deadline aborts a stalled request and leaves the provider available',
+  { timeout: 5_000 },
+  async t => {
+    const proposals = await proposalProvider(
+      t,
+      input => (input.request === 'stall' ? new Promise(() => {}) : proposalContent(input)),
+      1_000,
+    );
+    await assert.rejects(proposals.adapter.generate({ profile: 'deployment', request: 'stall' }), {
+      name: 'TimeoutError',
+    });
+    assert.equal(proposals.requests[0]?.request, 'stall');
+    const next = { profile: 'deployment', request: 'retry' } as const;
+    assert.deepEqual(await proposals.adapter.generate(next), proposalContent(next));
+  },
+);
+
 test('confirmation mode waits for an explicit reviewer action', async t => {
   const fixture = await useCases(t);
   const entry = await fixture.useCase('deployment');
