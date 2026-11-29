@@ -5,7 +5,7 @@ import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChatCommandsProvider } from '../chat/context/ChatCommandsProvider';
@@ -60,6 +60,9 @@ function readThreadModel(metadata: Record<string, unknown> | undefined): ThreadM
 const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
   ['managed-agent-session', agentId, resourceId, 'threads'] as const;
 
+const managedAgentThreadKey = (agentId: string, threadId: string | undefined) =>
+  ['managed-agent-session', agentId, 'thread', threadId] as const;
+
 /**
  * Fills the session view's contexts from a managed agent's memory thread instead of an
  * Agent Controller session. The thread id is the session id. The thread's model and thinking
@@ -109,18 +112,30 @@ export function ManagedAgentSessionProvider({
     queryFn: () => client.listMemoryThreads({ agentId, resourceId }),
   });
 
-  const currentThread = threadsQuery.data?.threads.find(thread => thread.id === threadId);
-  const threadModel = readThreadModel(currentThread?.metadata ?? undefined);
+  // The open thread itself, not the list: the list stops at one page, and the model lives on the thread.
+  const threadKey = managedAgentThreadKey(agentId, threadId);
+  const threadQuery = useQuery({
+    queryKey: threadKey,
+    queryFn: threadId ? () => client.getMemoryThread({ threadId, agentId }).get() : skipToken,
+  });
+  const threadModel = readThreadModel(threadQuery.data?.metadata ?? undefined);
   const modelId = threadModel.modelId ?? activeModelId;
   const saveThreadModel = useMutation({
     mutationFn: async (next: ThreadModel) => {
       if (!threadId) return;
-      await client.getMemoryThread({ threadId, agentId }).update({
+      const memoryThread = client.getMemoryThread({ threadId, agentId });
+      // The server replaces metadata whole, so merge into what the thread holds now, not a cached copy.
+      const latest = await memoryThread.get();
+      await memoryThread.update({
         resourceId,
-        metadata: { ...currentThread?.metadata, [THREAD_MODEL_KEY]: next },
+        metadata: { ...latest.metadata, [THREAD_MODEL_KEY]: next },
       });
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: threadKey }),
+        queryClient.invalidateQueries({ queryKey: threadsKey }),
+      ]),
   });
 
   const [omState, dispatchOm] = useReducer(runtimeReducer, initialChatRuntime);
@@ -327,7 +342,7 @@ export function ManagedAgentSessionProvider({
       selection: pickedModelId ? { kind: 'model', modelId: pickedModelId, thinkingLevel } : NO_SELECTION,
       selectedThinkingLevel: thinkingLevel,
       switching: saveThreadModel.isPending,
-      isLoading: threadsQuery.isPending,
+      isLoading: Boolean(threadId) && threadQuery.isPending,
       error: undefined,
       // Packs aren't stored for managed agents; a pick is a single model, and default drops it.
       select: threadId
@@ -339,7 +354,7 @@ export function ManagedAgentSessionProvider({
             )
         : undefined,
     }),
-    [modelId, pickedModelId, thinkingLevel, saveThreadModel.isPending, threadsQuery.isPending, threadId, saveModel],
+    [modelId, pickedModelId, thinkingLevel, saveThreadModel.isPending, threadQuery.isPending, threadId, saveModel],
   );
 
   const threadsLoaded = !threadsQuery.isPending;

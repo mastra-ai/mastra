@@ -148,6 +148,9 @@ function serveThread(history: MastraDBMessage[]) {
         hasMore: false,
       }),
     ),
+    http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+      HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE }),
+    ),
   );
   const emit = async (chunk: unknown) => {
     await act(async () => {
@@ -306,14 +309,8 @@ describe('ManagedAgentSessionProvider', () => {
     let metadata: Record<string, unknown> = { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } };
     const patches: unknown[] = [];
     server.use(
-      http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
-        HttpResponse.json({
-          threads: [{ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata }],
-          total: 1,
-          page: 0,
-          perPage: 100,
-          hasMore: false,
-        }),
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+        HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata }),
       ),
       http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
         const body = (await request.json()) as { metadata: Record<string, unknown> };
@@ -339,6 +336,43 @@ describe('ManagedAgentSessionProvider', () => {
     const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
     expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
     expect(sent).toContain('"providerOptions":{"anthropic"');
+  });
+
+  it('keeps the rest of the thread metadata when the thinking level changes on a thread past the first page', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    const patches: Array<{ metadata: Record<string, unknown> }> = [];
+    server.use(
+      // The open thread is not on the first page of the list.
+      http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
+        HttpResponse.json({ threads: [], total: 150, page: 0, perPage: 100, hasMore: true }),
+      ),
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+        HttpResponse.json({
+          id: THREAD,
+          title: 'Notes',
+          resourceId: RESOURCE,
+          metadata: { boardCardId: 'card-7', sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+        }),
+      ),
+      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+        const body = (await request.json()) as { metadata: Record<string, unknown> };
+        patches.push(body);
+        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/think high{Enter}');
+
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].metadata).toEqual({
+      boardCardId: 'card-7',
+      sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+    });
   });
 
   it('shows observational memory budgets and phase from the stream', async () => {
