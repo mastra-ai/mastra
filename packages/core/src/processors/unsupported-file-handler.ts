@@ -259,7 +259,17 @@ function omitRejectedToolMedia(messageList: MessageList, error: RejectedPartErro
   const named = rejected === undefined ? [] : found.filter(({ item }) => base64Of(item.data) === rejected);
   // The rejected file is not in a tool result, like one a user sent, so the tool results stay.
   if (rejected !== undefined && named.length === 0) return false;
-  const omitted = [...new Set([...named, ...found.filter(({ item }) => !matchesItsMediaType(item))])];
+  // When the error locates the rejected part, only its tool result may change: the one holding the named file, or
+  // the one at the error's path. A mismatched item in another result is not shown to be rejected, so it stays.
+  const located = named.length > 0 ? undefined : toolResultAt(error);
+  const scope =
+    named.length > 0
+      ? new Set(named.map(({ part }) => part))
+      : located
+        ? new Set(found.filter(({ part }) => part.toolInvocation.toolCallId === located.tool_use_id).map(e => e.part))
+        : undefined;
+  const mismatched = found.filter(({ part, item }) => (!scope || scope.has(part)) && !matchesItsMediaType(item));
+  const omitted = [...new Set([...named, ...mismatched])];
   for (const part of new Set(omitted.map(({ part }) => part))) {
     const output = toolModelOutputOf(part)!;
     const value = output.value.map((item, index) =>
@@ -333,16 +343,21 @@ function requestPathsIn(text: string): string[] {
 
 /** True only when a path into the actual rejected request identifies an Anthropic tool result. */
 function identifiesToolResult(error: RejectedPartError): boolean {
+  return toolResultAt(error) !== undefined;
+}
+
+/** The Anthropic tool result block on the path the error names in the actual rejected request, if there is one. */
+function toolResultAt(error: RejectedPartError): Record<string, unknown> | undefined {
   const body = jsonOf(error.requestBodyValues);
-  if (!isRecord(body)) return false;
+  if (!isRecord(body)) return undefined;
   let node: unknown = body;
   for (const key of errorPathOf(error, body)) {
-    if (isRecord(node) && node.type === 'tool_result') return true;
+    if (isRecord(node) && node.type === 'tool_result') return node;
     if (Array.isArray(node) && /^\d+$/.test(key)) node = node[Number(key)];
     else if (isRecord(node) && key in node) node = node[key];
-    else if (!isRecord(node) || node.type !== key) return false;
+    else if (!isRecord(node) || node.type !== key) return undefined;
   }
-  return isRecord(node) && node.type === 'tool_result';
+  return isRecord(node) && node.type === 'tool_result' ? node : undefined;
 }
 
 /** The keys of the path the error names in the request, from OpenAI's `param` or the start of Anthropic's message. */

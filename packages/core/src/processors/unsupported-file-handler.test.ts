@@ -785,6 +785,35 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
     ]);
   });
 
+  it('keeps a mismatched image in another tool result when the error names one result', async () => {
+    const named = { path: 'screenshot.png', bytes: WEBP, mediaType: 'image/png' };
+    const other = { path: 'page.png', bytes: HTML, mediaType: 'image/png' };
+    const { agent, prompts, recall } = createViewAgent([named, other], prompt =>
+      holds(prompt, WEBP, 'image/png')
+        ? providerError(
+            'anthropic',
+            prompt,
+            anthropicMismatchAt('messages.2.content.0.tool_result.content.1.image.source.base64'),
+          )
+        : undefined,
+    );
+
+    expect((await agent.generate('Look at the files', { memory: MEMORY })).text).toBe('ok');
+    expect(prompts).toHaveLength(3);
+    expect(toolTexts(prompts[2]!)).toEqual([named.path, NOTE('image/png'), other.path]);
+    expect(toolMedia(prompts[2]!)).toEqual([{ type: 'media', data: HTML.toString('base64'), mediaType: 'image/png' }]);
+    expect(await storedModelOutputs(recall)).toEqual([
+      {
+        type: 'content',
+        value: [
+          { type: 'text', text: named.path },
+          { type: 'text', text: NOTE('image/png') },
+        ],
+      },
+      viewOutput(other),
+    ]);
+  });
+
   it('parses a long malformed provider path without delaying recovery', async () => {
     const viewed = { path: 'screenshot.png', bytes: WEBP, mediaType: 'image/png' };
     const path = `A${'.A.0'.repeat(12000)}`;
