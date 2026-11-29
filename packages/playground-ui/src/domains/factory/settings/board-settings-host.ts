@@ -44,6 +44,8 @@ export interface BoardSettingsHost {
   hash: string;
   /** Where the project's new issues and pull requests come from; undefined while they load. */
   intakeProviders: readonly IntakeProvider[] | undefined;
+  /** The intake sources didn't load, so `intakeProviders` stays undefined. */
+  intakeProvidersFailed?: boolean;
   /** A board's cards, in the view the viewer last left it in; `view: 'default'` opens it unfiltered. */
   boardHref: (boardId: string, options?: { view?: 'remembered' | 'default' }) => string;
   /** Where a deleted board's page goes when no other board is left. */

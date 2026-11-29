@@ -1,5 +1,4 @@
-import type { WorkItem } from '@internal/factory-contract';
-import type { InstalledBoardInfo } from '@mastra/client-js';
+import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 
 import type { PullRequestSubscription } from '..';
 import {
