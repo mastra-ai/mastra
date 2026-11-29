@@ -478,7 +478,7 @@ describe('Global search', () => {
       'Manage Factory',
       'Connections',
       'Repositories',
-      'Work Intake',
+      'Intake',
       'Models',
       'Memory',
       'Behavior',

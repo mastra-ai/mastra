@@ -23,6 +23,7 @@ import {
   renderIntakeSection,
   openSourcePicker,
   closeSourcePicker,
+  openSource,
 } from './fixtures';
 
 const authCalls: Array<{ integrationId: string }> = [];
@@ -107,6 +108,7 @@ describe('IntakeSection linear', () => {
         http.get(LINEAR_TEAMS_URL, () => HttpResponse.json({ teams: [] })),
       );
       renderIntakeSection();
+      await openSource('Linear');
       const paused = await screen.findByRole('button', { name: 'Remove sources from Mastra' });
       expect(screen.getByRole('button', { name: 'Reconnect Mastra' })).toBeEnabled();
       expect(screen.getByText(/1 project or team paused/)).toBeInTheDocument();
@@ -139,6 +141,7 @@ describe('IntakeSection linear', () => {
       http.get(LINEAR_TEAMS_URL, () => HttpResponse.json({ teams: [] })),
     );
     renderIntakeSection();
+    await openSource('Linear');
 
     const message = 'This workspace is still disconnected. Choose Mastra when authorizing in Linear.';
     await userEvent.click(await screen.findByRole('button', { name: 'Reconnect Mastra' }));
@@ -173,6 +176,7 @@ describe('IntakeSection linear', () => {
       config: { ...baseConfig(), linear: { enabled: true, sourceIds: [pausedProject, liveProject] } },
     });
     renderIntakeSection();
+    await openSource('Linear');
 
     await userEvent.click(await screen.findByRole('button', { name: 'Reconnect Mastra' }));
     const dialog = await screen.findByRole('dialog');
@@ -216,6 +220,7 @@ describe('IntakeSection linear', () => {
       http.get(LINEAR_TEAMS_URL, () => HttpResponse.json({ teams: [] })),
     );
     renderIntakeSection();
+    await openSource('Linear');
     expect(await screen.findByText("Couldn't load sources from Mastra.")).toBeInTheDocument();
     expect(screen.getByText('Labs roadmap')).toBeInTheDocument();
     expect(screen.queryByText('Disconnected')).not.toBeInTheDocument();
@@ -307,6 +312,7 @@ describe('IntakeSection linear', () => {
       );
 
       renderIntakeSection();
+      await openSource('Linear');
 
       const mappings = await screen.findByRole('group', { name: 'Linear repository mappings' });
       expect(await within(mappings).findByRole('combobox', { name: 'Repository for Q3 Roadmap' })).toHaveTextContent(
@@ -394,6 +400,7 @@ describe('IntakeSection linear', () => {
         config: { ...baseConfig(), linear: { enabled: true, sourceIds: ['lproj-1'] } },
       });
       renderIntakeSection();
+      await openSource('Linear');
       await userEvent.click(await screen.findByRole('button', { name: 'Remove Q3 Roadmap' }));
       await waitFor(() => expect(saved).toHaveLength(1));
       expect(saved[0].linear.sourceIds).toBeNull();
@@ -444,10 +451,11 @@ describe('IntakeSection linear', () => {
       });
 
       renderIntakeSection();
+      await openSource('Linear');
 
       const project = await screen.findByRole('button', { name: 'Remove Q3 Roadmap' });
       expect(project).toBeEnabled();
-      const linearSection = screen.getByRole('region', { name: 'Linear' });
+      const linearSection = await openSource('Linear');
       const precedence = within(linearSection).getByText('project takes precedence');
       expect(within(precedence.parentElement!).getByText('Engineering')).toBeInTheDocument();
 
@@ -514,6 +522,7 @@ describe('IntakeSection linear', () => {
       useWorkspaceHandlers([liveProject, deletedProject]);
 
       renderIntakeSection();
+      await openSource('Linear');
 
       expect(await screen.findByRole('button', { name: 'Remove Unknown Linear project' })).toBeInTheDocument();
       expect(screen.queryByText(deletedProject)).not.toBeInTheDocument();
@@ -525,6 +534,7 @@ describe('IntakeSection linear', () => {
       const saved = useWorkspaceHandlers([liveProject, deletedProject, otherDeleted]);
 
       renderIntakeSection();
+      await openSource('Linear');
       expect(await screen.findByRole('button', { name: 'Remove Unknown Linear project 1' })).toBeInTheDocument();
       await userEvent.click(screen.getByRole('button', { name: 'Remove Unknown Linear project 2' }));
 
@@ -549,6 +559,7 @@ describe('IntakeSection linear', () => {
       const saved = useWorkspaceHandlers([liveProject, deletedProject, deletedTeam]);
 
       renderIntakeSection();
+      await openSource('Linear');
       expect(await screen.findByRole('button', { name: 'Remove Unknown Linear project' })).toBeInTheDocument();
       await userEvent.click(screen.getByRole('button', { name: 'Remove Unknown Linear team' }));
 
@@ -562,7 +573,7 @@ describe('IntakeSection linear', () => {
 
       renderIntakeSection();
 
-      const linearSection = await screen.findByRole('region', { name: 'Linear' });
+      const linearSection = await openSource('Linear');
       expect(await within(linearSection).findByText('Mastra Labs')).toBeInTheDocument();
       expect(within(linearSection).queryByRole('button', { name: /connect/i })).not.toBeInTheDocument();
       expect(within(linearSection).getByRole('button', { name: 'Add workspace to Linear' })).toBeEnabled();
@@ -581,9 +592,7 @@ describe('IntakeSection linear', () => {
       expect(
         await screen.findByText('Linear authorization expired. Reconnect to keep syncing issues.'),
       ).toBeInTheDocument();
-      expect(
-        within(screen.getByRole('region', { name: 'Linear' })).getByRole('button', { name: 'Reconnect Linear' }),
-      ).toBeEnabled();
+      expect(within(await openSource('Linear')).getByRole('button', { name: 'Reconnect Linear' })).toBeEnabled();
       expect(screen.queryByRole('button', { name: 'Add Q3 Roadmap' })).not.toBeInTheDocument();
     });
   });
@@ -791,6 +800,7 @@ describe('IntakeSection linear', () => {
         }),
       );
       renderIntakeSection();
+      await openSource('Linear');
 
       expect(await screen.findByText(/The platform is unavailable\./)).toBeInTheDocument();
       expect(

@@ -137,6 +137,13 @@ export function LinearIntakeSection({
       icon={<SettingsIntegrationIcon provider="linear" />}
       account={status?.workspace?.name ?? undefined}
       listed={listed}
+      attention={
+        sourceError ||
+        workspaceErrors.size > 0 ||
+        Boolean(status?.migration) ||
+        Boolean(status?.unidentified?.length) ||
+        (connected && !reauthRequired && inferredSources.disconnected.length > 0)
+      }
       connection={linearConnection()}
       description={description}
       action={

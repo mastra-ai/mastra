@@ -23,6 +23,7 @@ import {
   openSourcePicker,
   closeSourcePicker,
   holdFirstPut,
+  openSource,
 } from './fixtures';
 
 describe('IntakeSection common', () => {
@@ -32,8 +33,9 @@ describe('IntakeSection common', () => {
       useIntakeHandlers();
 
       renderIntakeSection();
+      await openSource('Linear');
 
-      const github = await screen.findByRole('region', { name: 'GitHub' });
+      const github = await openSource('GitHub');
       const sources = screen.getByRole('region', { name: 'Sources' });
       expect(sources).toContainElement(github);
       const linear = within(sources).getByRole('region', { name: 'Linear' });
@@ -51,6 +53,8 @@ describe('IntakeSection common', () => {
       useIntakeHandlers();
 
       renderIntakeSection();
+      await openSource('GitHub');
+      await openSource('Linear');
 
       expect(await screen.findByRole('button', { name: 'Add repository to Bring in issues from' })).toBeInTheDocument();
       expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
@@ -62,6 +66,7 @@ describe('IntakeSection common', () => {
     it('focuses drawer search and returns to the add action on Escape', async () => {
       useIntakeHandlers();
       renderIntakeSection();
+      await openSource('Linear');
       const trigger = await screen.findByRole('button', { name: 'Add project or team to Linear projects and teams' });
       await userEvent.click(trigger);
       await waitFor(() =>
@@ -81,6 +86,7 @@ describe('IntakeSection common', () => {
       useIntakeHandlers();
       server.use(http.get(LINEAR_PROJECTS_URL, () => HttpResponse.json({ error: 'unavailable' }, { status: 500 })));
       renderIntakeSection();
+      await openSource('Linear');
       expect(await screen.findByText("Couldn't load Linear projects and teams.")).toBeInTheDocument();
       await openSourcePicker('Linear projects and teams');
       expect(screen.queryByText('No matches')).not.toBeInTheDocument();
@@ -100,6 +106,7 @@ describe('IntakeSection common', () => {
       });
 
       renderIntakeSection();
+      await openSource('GitHub');
 
       await userEvent.click(await screen.findByRole('button', { name: 'Remove mastra' }));
 
@@ -306,7 +313,7 @@ describe('IntakeSection common', () => {
       useIntakeHandlers({ config: { ...config, linear: { ...config.linear, sourceIds: ['project-1'] } } });
       server.use(http.get(LINEAR_STATUS_URL, () => HttpResponse.json({ error: 'unavailable' }, { status: 500 })));
       renderIntakeSection();
-      const linear = await screen.findByRole('region', { name: 'Linear' });
+      const linear = await openSource('Linear');
       expect(within(linear).getByText("Couldn't load Linear status.")).toBeInTheDocument();
       expect(within(linear).queryByRole('button', { name: /^Add .* to / })).not.toBeInTheDocument();
     });
