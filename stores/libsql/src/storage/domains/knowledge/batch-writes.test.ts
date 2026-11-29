@@ -144,13 +144,13 @@ describe('KnowledgeLibSQL batch writes', () => {
     expect(await store.getPage({ id: d, read: 'all' })).toMatchObject({ version: 4, updatedBy: { author: 'mover' } });
   });
 
-  it("saves 20 pages' imported nodes in three statements", async () => {
+  it("saves 20 pages' imported nodes in four statements", async () => {
     await store.importers!.registerBinding({ id: 'b1', importer: 'notion', target: 'org:acme#notion' });
-    const pages = await store.listPages({ read: 'all', limit: 20 });
-    const saves = pages.pages.map((page, i) => ({
+    // Nodes name their pages by id only, so this test needs none of the pages the others create.
+    const saves = Array.from({ length: 20 }, (_, i) => ({
       bindingId: 'b1',
       sourceId: `s${i}`,
-      pageId: page.id,
+      pageId: createKnowledgeUlid(),
       kind: 'page' as const,
       parentSourceId: null,
       aliases: [],
@@ -161,9 +161,8 @@ describe('KnowledgeLibSQL batch writes', () => {
       adopted: false,
       unsettled: false,
     }));
-    expect(saves).toHaveLength(20);
-    // Link-row delete, node upsert, link-row insert.
-    expect(await statementsFor(() => store.importers!.writeNodes!({ deletes: [], saves }))).toBe(3);
+    // Link-row delete, node delete, node insert, link-row insert.
+    expect(await statementsFor(() => store.importers!.writeNodes!({ deletes: [], saves }))).toBe(4);
     expect(await store.importers!.getNodes!('b1', ['s19'])).toMatchObject([{ pageId: saves[19]!.pageId }]);
   });
 });

@@ -699,6 +699,36 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await store.getPageSubtrees!({ rootIds: [], limit: 10 })).toEqual({});
       });
 
+      it('batch reads key their answers by own properties, whatever the id or name', async ctx => {
+        if (!store.getPageChains || !store.listNotesByPages) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        // Ids and names that are also Object.prototype members.
+        const ctor = await store.createPage({
+          id: 'constructor',
+          parentId: acme.id,
+          key: 'ctor',
+          name: '__proto__',
+          provenance: alex,
+        });
+        await store.addNote({ pageId: ctor.id, text: 'n', stampScopeIds: [acme.id], mentions: [], provenance: alex });
+        const keys = ['__proto__', 'toString'];
+        const own = (value: object) => Object.keys(value).sort();
+        expect(own(await store.getPageChains!({ ids: keys, read: 'all' }))).toEqual([...keys].sort());
+        expect(own(await store.listNotesByPages!({ pageIds: ['other'], read: 'all' }))).toEqual(['other']);
+        expect(own(await store.listNotesByPages!({ pageIds: keys, read: 'all' }))).toEqual([...keys].sort());
+        if (store.findPagesByNames) {
+          const found = await store.findPagesByNames({ names: ['__proto__', 'toString'], read: 'all' });
+          expect(own(found)).toEqual([...keys].sort());
+          expect(found['__proto__']!.map(row => row.id)).toEqual(['constructor']);
+        }
+        if (store.getPageSubtrees) {
+          expect(own(await store.getPageSubtrees({ rootIds: keys, limit: 5 }))).toEqual([...keys].sort());
+        }
+        if (store.getLastChildPositions) {
+          expect(own(await store.getLastChildPositions({ parentIds: keys }))).toEqual([...keys].sort());
+        }
+      });
+
       it('listNotesByPages answers as every page of listNotes for each page', async ctx => {
         if (!store.listNotesByPages) ctx.skip();
         const acme = await scope('org:acme', ORG);
@@ -906,11 +936,14 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       // Everything the writes can change, without clocks and generated ids.
       const state = async (db: KnowledgeStorage, f: Fixture, since: number) => {
         const pageIds = [f.p.id, f.r.id, f.q.id, f.d.id, f.s.id, f.t.id, f.u.id, 'bw-x', 'bw-y', 'bw-z'];
-        const chains = await db.getPageChains!({ ids: pageIds, read: 'all' });
-        const pages = pageIds.map(id => {
-          const { createdAt: _c, updatedAt: _u, deletedAt, ...row } = chains[id]![0]!;
-          return { ...row, deleted: Boolean(deletedAt), parents: chains[id]!.slice(1).map(parent => parent.id) };
-        });
+        // Single reads, so a batch-read defect can't hide a batch-write one.
+        const pages = await Promise.all(
+          pageIds.map(async id => {
+            const { createdAt: _c, updatedAt: _u, deletedAt, ...row } = (await db.getPage({ id, read: 'all' }))!;
+            const parents = row.parentId ? await db.getPageParents({ parentId: row.parentId, read: 'all' }) : [];
+            return { ...row, deleted: Boolean(deletedAt), parents: parents.map(parent => parent.id) };
+          }),
+        );
         const notes = await Promise.all(
           [f.n1.id, 'bw-n2'].map(async id => {
             const note = await db.getNote({ id, read: 'all', includeDeleted: true });
@@ -939,7 +972,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       };
 
       it('applyPageWrites leaves what the single writes leave, activity in input order', async ctx => {
-        if (!store.applyPageWrites || !store.getPageChains) ctx.skip();
+        if (!store.applyPageWrites) ctx.skip();
         // The activity feed shows only committed rows, so each path commits on its own fresh fixture.
         const run = async (apply: (f: Fixture) => Promise<void>) => {
           await store.dangerouslyClearAll();
@@ -1027,6 +1060,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
             ],
           }),
         ).rejects.toThrow();
+        expect(await store.getNote({ id: f.n1.id, read: 'all' })).toMatchObject({ pageId: f.q.id });
         // Consistent within the batch, but not what is stored: only the store's own check can refuse these.
         for (const write of [
           { ...update, expectedVersion: 7 },
@@ -1087,6 +1121,34 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         ] as KnowledgePageWrite[][]) {
           await expect(store.applyPageWrites!({ writes: bad })).rejects.toThrow(/in one batch/);
         }
+        // Two writes of one note: the stores apply removals before additions, so either order differs
+        // from one by one.
+        const removeN1: KnowledgePageWrite = {
+          op: 'remove-note',
+          id: f.n1.id,
+          pageId: f.q.id,
+          scopeId: f.acme.id,
+          deletedBy: 'alex',
+          provenance: alex,
+        };
+        const addX: KnowledgePageWrite = {
+          op: 'add-note',
+          id: 'bw-nx',
+          pageId: f.q.id,
+          scopeId: f.acme.id,
+          text: 'fresh',
+          stampScopeIds: [f.acme.id],
+          mentions: [],
+          provenance: alex,
+        };
+        for (const bad of [
+          [create, removeN1, removeN1],
+          [create, addX, { ...removeN1, id: 'bw-nx' }],
+        ] as KnowledgePageWrite[][]) {
+          await expect(store.applyPageWrites!({ writes: bad })).rejects.toThrow(/in one batch/);
+        }
+        expect(await store.getNote({ id: f.n1.id, read: 'all' })).toMatchObject({ pageId: f.q.id });
+        expect(await store.getNote({ id: 'bw-nx', read: 'all', includeDeleted: true })).toBeNull();
         expect(await store.getPage({ id: 'bw-x', read: 'all' })).toBeNull();
         expect(await activityCount()).toBe(since);
         // A delete may still clear the page's links.
@@ -1097,6 +1159,36 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           ],
         });
         expect(await store.listPageBodyLinkSources({ toPageIds: [f.q.id] })).toEqual([]);
+      });
+
+      it("applyPageWrites keeps a created page's empty description as createPage does", async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        const f = await fixture();
+        const single = await store.createPage({
+          parentId: f.acme.id,
+          key: 'bw-single',
+          name: 'Single',
+          description: '',
+          provenance: alex,
+        });
+        await store.applyPageWrites!({
+          writes: [
+            {
+              op: 'create',
+              id: 'bw-batched',
+              scopeId: f.acme.id,
+              parentId: f.acme.id,
+              key: 'bw-batched',
+              name: 'Batched',
+              description: '',
+              position: between(single.position),
+              depth: 1,
+              provenance: alex,
+            },
+          ],
+        });
+        const batched = await store.getPage({ id: 'bw-batched', read: 'all' });
+        expect(batched?.description).toEqual((await store.getPage({ id: single.id, read: 'all' }))?.description);
       });
 
       it('applyPageWrites with no writes changes nothing', async ctx => {

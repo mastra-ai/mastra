@@ -853,7 +853,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const byRoot = new Map<string, KnowledgePage[]>();
       for (const row of rows) {
         const root = String(row.__root);
-        byRoot.set(root, [...(byRoot.get(root) ?? []), toPage(row)]);
+        const pages = byRoot.get(root);
+        if (pages) pages.push(toPage(row));
+        else byRoot.set(root, [toPage(row)]);
       }
       return byRoot;
     };
@@ -1309,12 +1311,20 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       `SELECT noteId, pageId FROM "${T.mentions}" WHERE noteId IN (SELECT value FROM json_each(?)) ORDER BY pageId`,
       [ids],
     );
+    const byNote = (found: Row[], column: string) => {
+      const grouped = new Map<string, string[]>();
+      for (const row of found) {
+        const noteId = String(row.noteId);
+        const values = grouped.get(noteId);
+        if (values) values.push(String(row[column]));
+        else grouped.set(noteId, [String(row[column])]);
+      }
+      return grouped;
+    };
+    const stampsByNote = byNote(stamps, 'scopeId');
+    const mentionsByNote = byNote(mentions, 'pageId');
     return rows.map(row =>
-      toNote(
-        row,
-        stamps.filter(stamp => String(stamp.noteId) === String(row.id)).map(stamp => String(stamp.scopeId)),
-        mentions.filter(mention => String(mention.noteId) === String(row.id)).map(mention => String(mention.pageId)),
-      ),
+      toNote(row, stampsByNote.get(String(row.id)) ?? [], mentionsByNote.get(String(row.id)) ?? []),
     );
   }
 

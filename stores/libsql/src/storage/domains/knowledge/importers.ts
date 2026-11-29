@@ -538,25 +538,18 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     const inKeys = `(bindingId, sourceId) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`;
     try {
       await this.#transaction(async tx => {
-        await tx.execute({
-          sql: `DELETE FROM "${T.nodeLinks}" WHERE ${inKeys}`,
-          args: [keys([...input.deletes, ...saves])],
-        });
-        if (input.deletes.length) {
-          await tx.execute({ sql: `DELETE FROM "${T.nodes}" WHERE ${inKeys}`, args: [keys(input.deletes)] });
-        }
+        // Saved keys are deleted too, so a page one of them frees is free for the others' inserts: the
+        // unique page check runs row by row, and only the final mapping must hold.
+        const all = keys([...input.deletes, ...saves]);
+        await tx.execute({ sql: `DELETE FROM "${T.nodeLinks}" WHERE ${inKeys}`, args: [all] });
+        await tx.execute({ sql: `DELETE FROM "${T.nodes}" WHERE ${inKeys}`, args: [all] });
         if (!saves.length) return;
         await tx.execute({
           sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, updatedAt)
                 SELECT json_extract(value, '$.b'), json_extract(value, '$.s'), json_extract(value, '$.page'), json_extract(value, '$.kind'),
                   json_extract(value, '$.parent'), json_extract(value, '$.aliases'), json_extract(value, '$.unresolved'), json_extract(value, '$.links'),
                   json_extract(value, '$.section'), json_extract(value, '$.stub'), json_extract(value, '$.adopted'), json_extract(value, '$.unsettled'), ?
-                FROM json_each(?) WHERE true
-                ON CONFLICT (bindingId, sourceId) DO UPDATE SET
-                  pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
-                  aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
-                  linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
-                  unsettled = excluded.unsettled, updatedAt = excluded.updatedAt`,
+                FROM json_each(?)`,
           args: [
             Date.now(),
             JSON.stringify(

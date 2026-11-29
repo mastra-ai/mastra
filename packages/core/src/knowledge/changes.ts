@@ -187,11 +187,20 @@ export function emitKnowledgeChanges(
         }
         const result = await value.call(target, input, ...rest);
         if (!listening()) return result;
+        let changes: Change[] = [];
         try {
           const change = describe(result, input, fromScopeId);
-          for (const one of Array.isArray(change) ? change : change ? [change] : []) report(one);
+          changes = Array.isArray(change) ? change : change ? [change] : [];
         } catch (error) {
           onError(error);
+        }
+        // One listener failing must not cost the rest of a batch its notifications.
+        for (const one of changes) {
+          try {
+            report(one);
+          } catch (error) {
+            onError(error);
+          }
         }
         return result;
       };

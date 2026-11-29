@@ -1131,7 +1131,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             throw new BatchFallback(`node writes: ${(error as Error).name}`);
           }
           // Link-index work fails the whole flush, as it does op by op (`syncLinks`); one that a cap
-          // could stop is saved op by op, so the cap applies as it does there.
+          // could stop, or a store without a read it needs, is saved op by op, which writes each
+          // page's links and skips only what the store can't do.
           try {
             await repairKnowledgeLinks(real.storage, {
               synced: working.links.flatMap(work => ('sync' in work ? [work.sync] : [])),
@@ -1141,7 +1142,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             });
           } catch (error) {
             if (error instanceof KnowledgeLinkRepairUnsupportedError) throw new BatchFallback(error.reason);
-            if (!(error instanceof KnowledgeUnsupportedCapabilityError)) throw error;
+            if (error instanceof KnowledgeUnsupportedCapabilityError)
+              throw new BatchFallback(`link repair: ${error.name}`);
+            throw error;
           }
           return null;
         }

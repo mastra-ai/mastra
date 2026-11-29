@@ -422,6 +422,8 @@ export async function repairKnowledgeLinks(storage: KnowledgeStorage, repair: Kn
 
   const wanted = new Map<string, Array<[string, { ref: string; count: number }]>>();
   const lookups: Array<{ ref: string; home: string }> = [];
+  // Refreshing reads every source's refs, synced or not; a sync alone doesn't count (`syncLinks` has no cap).
+  const refreshing = new Set(sources);
   let looked = 0;
   for (const [id, page] of rewrite) {
     const byKey = new Map<string, { ref: string; count: number }>();
@@ -437,7 +439,7 @@ export async function repairKnowledgeLinks(storage: KnowledgeStorage, repair: Kn
     const entries = [...byKey];
     wanted.set(id, entries);
     if (page) for (const [, { ref }] of entries) lookups.push({ ref, home: page.scopeId });
-    if (!synced.has(id)) looked += new Set(entries.map(([, { ref }]) => ref)).size;
+    if (refreshing.has(id)) looked += new Set(entries.map(([, { ref }]) => ref)).size;
   }
   if (looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) {
     throw new KnowledgeLinkRepairUnsupportedError('refs looked up past the refresh limit');

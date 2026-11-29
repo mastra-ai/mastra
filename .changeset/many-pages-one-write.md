@@ -9,8 +9,16 @@ Added batch writes to Knowledge storage, so code that writes many pages at once 
 - `applyPageWrites({ writes })`: creates, updates, moves and deletes pages, adds and removes notes, and replaces page links. The caller passes the scope, depth, position and expected version each write would work out for itself. If any write finds another version, nothing is applied.
 - `importers.writeNodes({ deletes, saves })`: deletes and saves imported nodes together. When one node is saved twice, the last save wins.
 
+A batch refuses, before it writes, writes that can't keep input order: two creates, two moves or two deletes of one page; a create, update or move of a page the batch deletes; a create that takes a key a move in the batch frees; and two writes of one note. Make those as single writes in a transaction instead.
+
+Check for the method before calling it, and fall back to single writes:
+
 ```ts
-await knowledge.applyPageWrites({
+if (!storage.applyPageWrites) {
+  // Make the single writes (createPage, updatePage, ...) in one transaction instead.
+  throw new Error('This store has no batch writes');
+}
+await storage.applyPageWrites({
   writes: [
     {
       op: 'create',

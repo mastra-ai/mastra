@@ -611,10 +611,13 @@ export function createLocalKnowledgeImporterHost(
       let embeds: KnowledgeImportEmbedJob[] = [];
       // Only a timeout after the settle slice started counts against settling (O3 §C″).
       let settling = false;
+      // Logged once the flush commits: a rollback after the op-by-op save applies nothing.
+      let fallbackWarning: string | undefined;
       try {
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
+              fallbackWarning = undefined;
               const importers = tx.importers!;
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
@@ -677,9 +680,7 @@ export function createLocalKnowledgeImporterHost(
                   : {}),
               });
               if (applied.fallback) {
-                writer.warn(
-                  `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`,
-                );
+                fallbackWarning = `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`;
               }
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
@@ -733,6 +734,7 @@ export function createLocalKnowledgeImporterHost(
             deadlineAt = Math.min(budgetAt, error.cutoff - LEASE_CUTOFF_MARGIN_MS);
           }
         }
+        if (fallbackWarning) writer.warn(fallbackWarning);
         await runEmbeds(storage, embeds);
         return receipt;
       } catch (error) {

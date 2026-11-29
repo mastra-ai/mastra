@@ -11,17 +11,18 @@ Added batch reads to Knowledge storage, so code that reads many pages at once ca
 - `getLastChildPositions({ parentIds })`: the position a new child of each parent goes after.
 - `listNotesByPages({ pageIds, read })`: every note on each page, like `listNotes`.
 - `importers.getNodesByPages(pageIds)`: the imported node of each page, like `getNodeByPage`.
+- `findPagesByNames({ names, read, scopeId?, limit? })`: the pages with each name, like `findPagesByName`.
+- `getPageSubtrees({ rootIds, limit })`: the live pages under each page, or `null` for a page with more than `limit` under it.
+
+Check for a method before calling it, and fall back to the single read:
 
 ```ts
-const chains = await knowledge.getPageChains({ ids: [docsId, guideId], read: 'all' });
-const [intro, setup] = await knowledge.getPagesByPaths({
-  scopeId,
-  paths: [
-    ['docs', 'intro'],
-    ['docs', 'setup'],
-  ],
-  read: 'all',
-});
+const ids = [docsId, guideId];
+const chains = storage.getPageChains
+  ? await storage.getPageChains({ ids, read: 'all' })
+  : Object.fromEntries(
+      await Promise.all(ids.map(async id => [id, await storage.getPageParents({ parentId: id, read: 'all' })])),
+    );
 ```
 
-`@mastra/pg` and `@mastra/libsql` implement all five, each in one query (LibSQL's notes read adds one query each for stamps and mentions).
+`@mastra/pg` and `@mastra/libsql` implement all seven, each in one query, with two exceptions: LibSQL's notes read adds one query each for stamps and mentions, and `getPageSubtrees` reads a root again on its own when the combined read reaches its row cap.

@@ -467,9 +467,9 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async getPageChains(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>> {
-    const chains: Record<string, KnowledgePage[]> = {};
-    for (const id of new Set(input.ids)) chains[id] = await this.getPageParents({ parentId: id, read: input.read });
-    return chains;
+    const ids = [...new Set(input.ids)];
+    const chains = await Promise.all(ids.map(id => this.getPageParents({ parentId: id, read: input.read })));
+    return Object.fromEntries(ids.map((id, i) => [id, chains[i]!]));
   }
 
   async getPagesByPaths(input: {
@@ -487,7 +487,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async getPageSubtrees(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>> {
-    const out: Record<string, KnowledgePage[] | null> = {};
+    const out: Record<string, KnowledgePage[] | null> = Object.fromEntries(input.rootIds.map(id => [id, null]));
     for (const rootId of new Set(input.rootIds)) {
       const pages: KnowledgePage[] = [];
       for (let i = -1; i < pages.length && pages.length <= input.limit; i++) {
@@ -505,7 +505,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }): Promise<Record<string, KnowledgeNote[]>> {
     const notes: Record<string, KnowledgeNote[]> = Object.fromEntries([...new Set(input.pageIds)].map(id => [id, []]));
     for (const note of [...this.#notes.values()].sort(oldestFirst)) {
-      if (notes[note.pageId] && !note.deletedAt && this.#noteVisible(note, input.read)) {
+      if (Object.hasOwn(notes, note.pageId) && !note.deletedAt && this.#noteVisible(note, input.read)) {
         notes[note.pageId]!.push(clone(note));
       }
     }
@@ -533,9 +533,9 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     scopeId?: string;
     limit?: number;
   }): Promise<Record<string, KnowledgePage[]>> {
-    const found: Record<string, KnowledgePage[]> = {};
-    for (const name of new Set(input.names)) found[name] = await this.findPagesByName({ ...input, name });
-    return found;
+    const names = [...new Set(input.names)];
+    const found = await Promise.all(names.map(name => this.findPagesByName({ ...input, name })));
+    return Object.fromEntries(names.map((name, i) => [name, found[i]!]));
   }
 
   async listChildPages(input: Parameters<Store['listChildPages']>[0]) {

@@ -15,6 +15,7 @@ import type {
   KnowledgeImportItem,
   KnowledgeImporterOp,
 } from '@mastra/core/knowledge';
+import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2141,6 +2142,57 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(cleanRecord?.counts).not.toHaveProperty('fallbacks');
       expect((await storage.importers!.getFlush(cleanId, cleanRecord!.generation, 1))?.receipt).not.toHaveProperty(
         'fallback',
+      );
+    });
+
+    it('saves op by op, link rows and all, when the store cannot list body-link sources', async () => {
+      const { knowledge, run, page } = setup();
+      const storage = await knowledge.getStorage();
+      const proto = Object.getPrototypeOf(storage) as Proto;
+      if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
+      expect(await run([upsert({ sourceId: 'b' })])).toMatchObject({ outcome: 'succeeded' });
+      const sources = vi
+        .spyOn(proto as { listPageBodyLinkSources: () => Promise<string[]> }, 'listPageBodyLinkSources')
+        .mockRejectedValue(new KnowledgeUnsupportedCapabilityError('listPageBodyLinkSources'));
+      let result;
+      try {
+        result = await run([upsert({ sourceId: 'a', links: [{ sourceId: 'b', rel: 'see' }] })]);
+      } finally {
+        sources.mockRestore();
+      }
+      expect(result).toMatchObject({ outcome: 'succeeded', counts: { created: 1 } });
+      const a = await page('notion/a');
+      const b = await page('notion/b');
+      const links = await storage.listPageLinks({ pageIds: [a!.id], read: 'all', direction: 'out' });
+      expect(links.map(link => link.toPageId)).toContain(b!.id);
+      const runId = (result as { runId: string }).runId;
+      expect((await storage.importers!.getRun(runId))?.counts).toMatchObject({ fallbacks: 1 });
+    });
+
+    it('warns of an op-by-op save only once the flush commits', async () => {
+      const { knowledge, run } = setup();
+      const storage = await knowledge.getStorage();
+      const proto = Object.getPrototypeOf(storage) as Proto;
+      const importerProto = Object.getPrototypeOf(storage.importers!) as Proto;
+      if (!proto.applyPageWrites || !importerProto.writeNodes) return;
+      const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+      expect(await run([upsert({ sourceId: 'seed' })])).toMatchObject({ outcome: 'succeeded' });
+      const refused = Object.assign(new Error('moved since the gather'), { name: 'KnowledgeConflictError' });
+      const writes = vi
+        .spyOn(proto as { applyPageWrites: () => Promise<void> }, 'applyPageWrites')
+        .mockRejectedValueOnce(refused);
+      // The op-by-op save then fails as it records the flush, so the flush applies nothing.
+      const record = vi
+        .spyOn(importerProto as { recordFlush: () => Promise<void> }, 'recordFlush')
+        .mockRejectedValueOnce(new Error('record failed'));
+      try {
+        await run([upsert({ sourceId: 'a' })]).catch(() => undefined);
+      } finally {
+        writes.mockRestore();
+        record.mockRestore();
+      }
+      expect(warn.mock.calls.map(([message]) => String(message))).not.toContainEqual(
+        expect.stringContaining('saved op by op'),
       );
     });
 

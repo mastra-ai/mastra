@@ -279,6 +279,15 @@ export class ImportOverlay {
     }
     return at ? { scopeId: at.id, path } : null;
   }
+  /**
+   * Live ordinary children by parent, sorted by position: built on first use, dropped on each page
+   * write, and keyed by the pages map, which a rolled-back transaction replaces.
+   */
+  #childIndex: { pages: Map<string, KnowledgePage | null>; byParent: Map<string, KnowledgePage[]> } | undefined;
+  #setPage(id: string, page: KnowledgePage): void {
+    this.#state.rows.pages.set(id, page);
+    this.#childIndex = undefined;
+  }
   /** Live ordinary children by position, once gathered. */
   #children(parentId: string): KnowledgePage[] {
     const { pages, complete } = this.#state.rows;
@@ -286,9 +295,18 @@ export class ImportOverlay {
       this.missing.subtrees.add(parentId);
       throw new KnowledgeImportNotGatheredError(`children of ${parentId}`);
     }
-    return [...pages.values()]
-      .filter((page): page is KnowledgePage => !!page && page.parentId === parentId && !page.isScope && !page.deletedAt)
-      .sort(byPosition);
+    if (this.#childIndex?.pages !== pages) {
+      const byParent = new Map<string, KnowledgePage[]>();
+      for (const page of pages.values()) {
+        if (!page || !page.parentId || page.isScope || page.deletedAt) continue;
+        const siblings = byParent.get(page.parentId);
+        if (siblings) siblings.push(page);
+        else byParent.set(page.parentId, [page]);
+      }
+      for (const siblings of byParent.values()) siblings.sort(byPosition);
+      this.#childIndex = { pages, byParent };
+    }
+    return [...(this.#childIndex.byParent.get(parentId) ?? [])];
   }
   /** The next position under a parent, as `createPage` and `movePage` would place a page. */
   #nextPosition(parentId: string): string {
@@ -440,7 +458,7 @@ export class ImportOverlay {
           updatedAt: at,
         };
         const state = rows();
-        state.pages.set(id, page);
+        this.#setPage(id, page);
         state.positions.set(parent.id, position);
         state.positions.set(id, null);
         state.notes.set(id, []);
@@ -480,7 +498,7 @@ export class ImportOverlay {
           else delete next.description;
         }
         if (input.body !== undefined) next.body = input.body;
-        rows().pages.set(page.id, next);
+        this.#setPage(page.id, next);
         this.#state.writes.push({
           op: 'update',
           id: page.id,
@@ -568,7 +586,7 @@ export class ImportOverlay {
           updatedAt: at,
         };
         const state = rows();
-        state.pages.set(page.id, moved);
+        this.#setPage(page.id, moved);
         state.positions.set(parent.id, position);
         this.#left(page.parentId, page.position);
         if (page.parentId && page.key !== undefined) this.#state.freed.add(childKey(page.parentId, page.key));
@@ -603,7 +621,7 @@ export class ImportOverlay {
           version: page.version + 1,
           updatedAt: at,
         };
-        rows().pages.set(page.id, deleted);
+        this.#setPage(page.id, deleted);
         this.#left(page.parentId, page.position);
         for (const [key, id] of rows().paths) if (id === page.id) rows().paths.set(key, null);
         this.#state.writes.push({
@@ -654,6 +672,10 @@ export class ImportOverlay {
           const note = notes.find(each => each.id === input.id);
           if (!note) continue;
           if (note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);
+          // A batch holds one write per note (`applyPageWrites`).
+          if (this.#state.writes.some(write => write.op === 'add-note' && write.id === input.id)) {
+            throw new KnowledgeImportBatchUnsupportedError('removeNote of a note this flush added');
+          }
           const page = this.#livePage(pageId);
           const at = now();
           const removed: KnowledgeNote = {

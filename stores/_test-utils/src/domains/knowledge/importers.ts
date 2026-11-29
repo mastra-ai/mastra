@@ -517,8 +517,25 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         ]) {
           await expect(writeNodes({ deletes: [{ bindingId: 'b1', sourceId: 'b' }], saves })).rejects.toThrow();
           expect(await importers.getNode('b1', 'x')).toBeNull();
+          expect(await importers.getNode('b1', 'y')).toBeNull();
           expect(await importers.getNode('b1', 'b')).toMatchObject({ pageId: 'page-b' });
+          expect(await importers.getNodeByPage('page-a')).toMatchObject({ sourceId: 'a' });
         }
+      });
+
+      it('writeNodes hands pages between saved keys as saving them in order would', async ctx => {
+        if (!importers.writeNodes) ctx.skip();
+        const writeNodes = importers.writeNodes!.bind(importers);
+        await importers.saveNode(node('a', 'page-1'));
+        await importers.saveNode(node('b', 'page-2'));
+        // One by one: a takes page-3 (freeing page-1), b takes page-1 (freeing page-2), a takes page-2.
+        await writeNodes({
+          deletes: [],
+          saves: [node('a', 'page-3'), node('b', 'page-1'), node('a', 'page-2')],
+        });
+        expect(await importers.getNode('b1', 'a')).toMatchObject({ pageId: 'page-2' });
+        expect(await importers.getNode('b1', 'b')).toMatchObject({ pageId: 'page-1' });
+        expect(await importers.getNodeByPage('page-3')).toBeNull();
       });
 
       it('maps source IDs to pages, by page and by alias, and pages through them in byte order', async () => {

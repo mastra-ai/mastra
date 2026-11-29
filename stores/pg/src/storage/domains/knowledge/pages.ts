@@ -1054,7 +1054,9 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const byRoot = new Map<string, KnowledgePage[]>();
       for (const row of rows) {
         const root = String(row.__root);
-        byRoot.set(root, [...(byRoot.get(root) ?? []), toPage(row)]);
+        const pages = byRoot.get(root);
+        if (pages) pages.push(toPage(row));
+        else byRoot.set(root, [toPage(row)]);
       }
       return byRoot;
     };
@@ -1702,7 +1704,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
               creates.map(w => w.position),
               creates.map(w => w.name),
               creates.map(w => core.canonicalKnowledgeName(w.name)),
-              creates.map(w => w.description || null),
+              creates.map(w => w.description ?? null),
               creates.map(w => w.body ?? null),
               creates.map(w => w.depth),
               creates.map(w => JSON.stringify(w.provenance)),

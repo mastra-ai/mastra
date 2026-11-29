@@ -380,11 +380,22 @@ const isRowWrite = (write: KnowledgeBatchWrite): write is KnowledgeBatchRowWrite
 
 /**
  * Throws unless the batch holds `applyPageWrites`' first rule: at most one create, one move and one
- * delete per page, and no create, update or move of a page the batch deletes.
+ * delete per page, no create, update or move of a page the batch deletes, and at most one write
+ * per note (stores apply note removals before additions, so two writes of one note can't keep
+ * input order).
  */
 export function assertKnowledgePageWritesBatchable(writes: readonly KnowledgeBatchWrite[]): void {
   const rows = new Map<string, string[]>();
-  for (const write of writes) if (isRowWrite(write)) rows.set(write.id, [...(rows.get(write.id) ?? []), write.op]);
+  const notes = new Map<string, string>();
+  for (const write of writes) {
+    if (isRowWrite(write)) rows.set(write.id, [...(rows.get(write.id) ?? []), write.op]);
+    if ((write.op === 'add-note' || write.op === 'remove-note') && write.id) {
+      const seen = notes.get(write.id);
+      if (seen)
+        throw new Error(`Knowledge page writes can't apply ${seen}, ${write.op} to note ${write.id} in one batch`);
+      notes.set(write.id, write.op);
+    }
+  }
   for (const [id, ops] of rows) {
     const count = (op: string) => ops.filter(o => o === op).length;
     if (count('create') > 1 || count('move') > 1 || count('delete') > 1 || (count('delete') === 1 && ops.length > 1)) {
