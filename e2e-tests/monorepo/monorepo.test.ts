@@ -490,9 +490,13 @@ export const environmentRoute = registerApiRoute('/environment', {
       expect(bundle.status).toBe(200);
       expect(bundle.headers.get('content-type')).toContain('javascript');
 
-      const missing = await fetch(`http://localhost:${port}/assets/missing-chunk.js`);
-      expect(missing.status).toBe(404);
-      expect(missing.headers.get('content-type') ?? '').not.toContain('text/html');
+      // Missing assets still 404 rather than falling back to the shell, including
+      // a dotted name under the shipped `/assets/` directory.
+      for (const missingPath of ['/assets/missing-chunk.js', '/assets/missing.chunk.js']) {
+        const missing = await fetch(`http://localhost:${port}${missingPath}`);
+        expect(missing.status).toBe(404);
+        expect(missing.headers.get('content-type') ?? '').not.toContain('text/html');
+      }
     });
 
     it('layers development dotenv files without overriding the shell environment', async () => {

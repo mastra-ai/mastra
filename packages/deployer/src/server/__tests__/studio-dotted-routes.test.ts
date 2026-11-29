@@ -80,7 +80,10 @@ beforeAll(async () => {
     writeFile(join(studioPath, 'fonts', 'ui.custom'), '@font-face{font-family:custom}'),
     writeFile(join(studioPath, 'data', 'robots'), 'User-agent: *'),
     writeFile(join(studioPath, 'mastra-dark-tile.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
-    writeFile(join(studioPath, 'routes-manifest.json'), '{"routes":[]}'),
+    // The real Studio build ships this manifest as a top-level file; here it also
+    // proves a real top-level JSON file keeps being served. The classifier does
+    // not read it.
+    writeFile(join(studioPath, 'routes-manifest.json'), JSON.stringify(['agents', 'workflows'])),
     // Sibling of the Studio build: reachable only by escaping it.
     writeFile(join(studioPath, '..', 'outside-studio.txt'), OUTSIDE_MARKER),
   ]);
@@ -120,6 +123,7 @@ describe('dotted Studio routes at the root', () => {
 
   it.each([
     '/agents/lead.agent',
+    '/agents/lead.agent/',
     '/agents/lead.agent/threads',
     '/agents/lead.agent/chat/thread.2024.01',
     '/workflows/billing.v2/graph',
@@ -160,7 +164,7 @@ describe('dotted Studio routes at the root', () => {
     const manifest = await get(port, '/routes-manifest.json');
     expect(manifest.status).toBe(200);
     expect(manifest.contentType).toContain('json');
-    expect(manifest.text).toContain('"routes"');
+    expect(manifest.text).toContain('agents');
   });
 
   it('serves a nested static file that lives outside /assets/', async () => {
@@ -194,13 +198,26 @@ describe('dotted Studio routes at the root', () => {
     },
   );
 
-  it('serves the shell for a missing nested path outside the asset locations', async () => {
-    // Deliberate trade-off: outside `/assets/`, hidden folders and top-level
-    // files, a missing path cannot be told apart from a client route, so the shell
-    // wins. This is what keeps dotted ids such as `/agents/release.json` working.
-    await expectShell(port, '/fonts/missing.css');
-    await expectShell(port, '/data/missing');
+  it.each([
+    '/fonts/missing.css',
+    '/fonts/missing.dat',
+    '/fonts/nested/missing.css',
+    '/fonts/missing.css/',
+    '/data/missing.dat',
+  ])('still 404s the missing nested asset %s without the shell', async path => {
+    // The build ships `fonts/` and `data/`, so a missing dotted path in them is an
+    // asset, exactly as it was before the dotted-route fix — at any depth.
+    await expectMissing(port, path);
   });
+
+  it.each(['/nonexistent-dir/missing.css', '/data/missing', '/nonexistent-dir/plain'])(
+    'serves the shell for a path with no file and no shipped directory behind it (%s)',
+    async path => {
+      // Nothing in the build could serve these: no such directory exists, and
+      // non-dotted nested paths were always routes.
+      await expectShell(port, path);
+    },
+  );
 
   it.each([
     '/assets/missing-chunk.js',
@@ -281,8 +298,19 @@ describe('dotted Studio routes under a custom base path', () => {
     expect(robots.text).not.toContain(SHELL_MARKER);
   });
 
-  it('serves the shell for a prefixed missing nested path outside the asset locations', async () => {
-    await expectShell(port, '/studio/fonts/missing.css');
+  it.each([
+    '/studio/fonts/missing.css',
+    '/studio/fonts/missing.dat',
+    '/studio/fonts/nested/missing.css',
+    '/studio/fonts/missing.css/',
+    '/studio/data/missing.dat',
+  ])('still 404s the prefixed missing nested asset %s without the shell', async path => {
+    await expectMissing(port, path);
+  });
+
+  it('serves the shell for a prefixed path with no shipped directory behind it', async () => {
+    await expectShell(port, '/studio/nonexistent-dir/missing.css');
+    await expectShell(port, '/studio/data/missing');
   });
 
   it.each(['/studio/assets/missing-chunk.js', '/studio/favicon.ico'])(
@@ -337,5 +365,51 @@ describe('dotted Studio routes with a relative Studio root', () => {
 
   it('still serves the shell for a dotted client link', async () => {
     await expectShell(port, '/agents/release.json');
+  });
+
+  it('still classifies a missing nested asset as missing', async () => {
+    await expectMissing(port, '/fonts/missing.css');
+  });
+});
+
+describe('a Studio build without routes-manifest.json', () => {
+  let server: ReturnType<typeof serve>;
+  let port: number;
+  let barePath: string;
+
+  beforeAll(async () => {
+    // Nothing in the build lists client routes, and the classifier does not
+    // depend on such a list: a real custom Studio directory keeps working.
+    barePath = await mkdtemp(join(tmpdir(), 'mastra-dotted-routes-bare-'));
+    await mkdir(join(barePath, 'fonts'), { recursive: true });
+    await writeFile(
+      join(barePath, 'index.html'),
+      `<!DOCTYPE html><html><body><div id="root" ${SHELL_MARKER}></div></body></html>`,
+    );
+    await writeFile(join(barePath, 'fonts', 'ui.css'), '@font-face{font-family:ui}');
+    vi.stubEnv('MASTRA_STUDIO_PATH', barePath);
+    ({ server, port } = await startServer(await createStudioApp('/')));
+  });
+
+  afterAll(async () => {
+    vi.stubEnv('MASTRA_STUDIO_PATH', studioPath);
+    await new Promise(resolve => server.close(resolve));
+    await rm(barePath, { recursive: true, force: true });
+  });
+
+  it('keeps dotted deep links on the shell', async () => {
+    await expectShell(port, '/agents/release.json');
+    await expectShell(port, '/agents/lead.agent');
+  });
+
+  it('still serves real nested files', async () => {
+    const css = await get(port, '/fonts/ui.css');
+    expect(css.status).toBe(200);
+    expect(css.text).toContain('font-family:ui');
+    expect(css.text).not.toContain(SHELL_MARKER);
+  });
+
+  it('still 404s a missing nested asset under a shipped directory', async () => {
+    await expectMissing(port, '/fonts/missing.css');
   });
 });

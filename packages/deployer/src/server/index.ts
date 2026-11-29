@@ -55,58 +55,29 @@ const getStudioPath = () => {
 };
 
 /**
- * Resolve a Studio-relative request path to a real file inside the Studio build,
- * or `undefined` when it is not a file (or would escape the Studio directory).
- *
- * The Studio root is normalised to an absolute path first: `getStudioPath()` can
- * return a relative value (e.g. `MASTRA_STUDIO_PATH=studio`), and the containment
- * check has to compare like with like or every lookup misses and real nested
- * files fall through to the HTML shell.
- */
-const resolveStudioFile = async (studioRelativePath: string) => {
-  const candidates = [studioRelativePath];
-  try {
-    const decoded = decodeURIComponent(studioRelativePath);
-    if (decoded !== studioRelativePath) {
-      candidates.push(decoded);
-    }
-  } catch {
-    // Malformed percent-encoding: fall back to the raw path.
-  }
-
-  const root = resolve(getStudioPath());
-  for (const candidate of candidates) {
-    const resolved = resolve(root, `.${candidate}`);
-    if (!resolved.startsWith(`${root}${sep}`)) {
-      continue;
-    }
-    try {
-      if ((await stat(resolved)).isFile()) {
-        return resolved;
-      }
-    } catch {
-      // Missing or unreadable file: not static.
-    }
-  }
-  return undefined;
-};
-
-/**
  * Classify a path that is already known to be inside the enabled Studio mount as
  * a static-file request. `studioRelativePath` is the request path with the
  * configured Studio base removed (root mounting passes the original path).
  *
  * A request is static when it lives where Studio only ever serves files from —
  * `/assets/…` (Vite's hashed chunks), a top-level hidden asset folder such as
- * `/.well-known/…`, or a top-level non-`.html` file — or when it maps to a real
- * file in the build. A *missing* asset in those locations still 404s instead of
- * silently becoming a successful HTML response.
+ * `/.well-known/…`, or a top-level non-`.html` file — when it maps to a real file
+ * in the build, or when a path with no file behind it points into a directory the
+ * build actually ships. A *missing* file in any of those locations must still
+ * 404 rather than silently become a successful HTML response, which is what the
+ * pre-fix server did for every dotted path.
  *
  * Everything else is a client-side route and must reach the injected Studio HTML
  * fallback. The classifier deliberately never keys off the *extension* of the
  * last segment: an agent id may end in anything, so `/agents/release.json` with
- * no file on disk is a route exactly like `/agents/lead.agent`. Deciding by
- * extension would 404 those ids, which is the bug this helper exists to fix.
+ * no file on disk is a route exactly like `/agents/lead.agent`. A suffix rule
+ * cannot separate a dotted id from a missing asset, and deciding by extension
+ * would 404 those ids, which is the bug this helper exists to fix.
+ *
+ * The Studio root is normalised to an absolute path before any lookup:
+ * `getStudioPath()` can return a relative value (e.g. `MASTRA_STUDIO_PATH=studio`),
+ * and the containment check has to compare like with like or every lookup misses
+ * and real nested files fall through to the HTML shell.
  */
 const isStudioStaticFileRequest = async (studioRelativePath: string) => {
   // Explicit `.html` routes always render the injected shell, matching the
@@ -124,18 +95,67 @@ const isStudioStaticFileRequest = async (studioRelativePath: string) => {
   }
   // A top-level file (no further `/`) that is not an explicit `.html` route.
   const withoutLeadingSlash = studioRelativePath.slice(1);
-  if (!withoutLeadingSlash.includes('/') && withoutLeadingSlash.includes('.')) {
+  const segments = withoutLeadingSlash.split('/');
+  if (segments.length === 1 && withoutLeadingSlash.includes('.')) {
     return true;
   }
-  // Nothing above can recognise a nested file outside those locations: such a
-  // path carries no reliable marker, whether it is extension-less (`data/robots`)
-  // or carries an extension a client id could just as easily use. The filesystem
-  // is therefore the only signal left, and it is the last resort.
-  //
-  // Trade-off: a *missing* nested file outside the asset locations cannot be told
-  // apart from a client route, so it returns the shell rather than 404. Real
-  // files are always served, which is what keeps nested public files working.
-  return (await resolveStudioFile(studioRelativePath)) !== undefined;
+
+  // Nothing above can recognise a nested file: such a path carries no reliable
+  // marker, whether it is extension-less (`data/robots`) or carries an extension
+  // a client id could just as easily use, so the build itself is the signal.
+  const root = resolve(getStudioPath());
+  const candidates = [studioRelativePath];
+  try {
+    const decoded = decodeURIComponent(studioRelativePath);
+    if (decoded !== studioRelativePath) {
+      candidates.push(decoded);
+    }
+  } catch {
+    // Malformed percent-encoding: fall back to the raw path.
+  }
+
+  for (const candidate of candidates) {
+    const resolved = resolve(root, `.${candidate}`);
+    // Never let a request escape the Studio directory.
+    if (!resolved.startsWith(`${root}${sep}`)) {
+      continue;
+    }
+    try {
+      if ((await stat(resolved)).isFile()) {
+        return true;
+      }
+    } catch {
+      // Missing or unreadable file: not static.
+    }
+  }
+
+  // No such file. Non-dotted requests are routes (the SPA resolves them, and the
+  // pre-fix server never skipped them either). The pre-fix condition looked for a
+  // dot anywhere in the path, so that is what is checked here: a trailing slash
+  // cannot slip a missing asset past it.
+  if (segments.length < 2 || !segments.some(segment => segment.includes('.'))) {
+    return false;
+  }
+
+  // A dotted path with nothing behind it addresses an asset location when the
+  // build ships the directory it starts in: `/fonts/missing.css` under a shipped
+  // `fonts/` directory is a missing asset whose 404 has to be preserved, at any
+  // depth below it. A client route never has a shipped directory behind it, so
+  // `/agents/release.json` stays a route.
+  const locationSegment = segments[0];
+  if (locationSegment) {
+    const locationRoot = resolve(root, locationSegment);
+    if (locationRoot !== root && locationRoot.startsWith(`${root}${sep}`)) {
+      try {
+        if ((await stat(locationRoot)).isDirectory()) {
+          return true;
+        }
+      } catch {
+        // No such directory: nothing in the build could serve this path.
+      }
+    }
+  }
+  return false;
 };
 
 // Use adapter type definitions
