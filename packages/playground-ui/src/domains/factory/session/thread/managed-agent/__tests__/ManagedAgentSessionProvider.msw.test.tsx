@@ -276,6 +276,29 @@ describe('ManagedAgentSessionProvider', () => {
     expect(hook).not.toHaveBeenCalled();
   });
 
+  it('leaves a thread whose history could not be read alone', async () => {
+    const user = userEvent.setup();
+    serveThread([]);
+    let subscribes = 0;
+    server.use(
+      http.post(`${AGENT_URL}/threads/subscribe`, () => {
+        subscribes += 1;
+        return HttpResponse.json({ error: 'storage unavailable' }, { status: 500 });
+      }),
+    );
+    const hook = vi.fn(() => Promise.resolve());
+    renderSession(undefined, undefined, hook);
+    await screen.findByText(/Failed to load messages/);
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'More{Enter}');
+
+    // The send subscribes again; the hook would have run before it.
+    await waitFor(() => expect(subscribes).toBe(2));
+    expect(hook).not.toHaveBeenCalled();
+  });
+
   it('stores the thinking level on the thread and sends the thread model with it', async () => {
     const user = userEvent.setup();
     const thread = serveThread([]);

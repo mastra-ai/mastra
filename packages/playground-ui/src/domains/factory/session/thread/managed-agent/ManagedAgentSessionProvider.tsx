@@ -153,7 +153,7 @@ export function ManagedAgentSessionProvider({
       const outgoing = typeof message === 'string' ? { text: message } : message;
       const sendThreadId = threadId ?? draftThreadId.current;
       draftThreadId.current = undefined;
-      if (beforeFirstSend && chat.messages.length === 0 && !historyLoading) await beforeFirstSend();
+      if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
       await chat.sendMessage({
         message: outgoing.text,
         threadId: sendThreadId,
