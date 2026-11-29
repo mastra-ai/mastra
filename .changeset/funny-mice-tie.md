@@ -1,5 +1,4 @@
 ---
-'@mastra/client-js': patch
 '@mastra/react': patch
 ---
 
