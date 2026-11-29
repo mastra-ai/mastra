@@ -171,13 +171,19 @@ async function readJsonBody(c: Context): Promise<{ body: unknown } | { response:
   }
 }
 
-export function modelPackRoutes(
-  options: ConfigRoutesDeps,
-  resolveSessionModelContext: SessionModelContextResolver,
-): ApiRoute[] {
-  const { auth } = options;
-  const defaultsContext = (c: Context) =>
-    resolveModelDefaultsContext({ c, auth, modelDefaults: options.modelDefaults });
+/**
+ * The caller's personal model defaults and model packs: `GET`/`PUT /web/config/default-model`
+ * and `PUT /web/config/model-packs`. Needs only auth and the model-defaults domain, so a
+ * host without Factory's model catalog can serve them.
+ */
+export function modelDefaultsRoutes({
+  auth,
+  modelDefaults,
+}: {
+  auth: RouteAuth;
+  modelDefaults?: ModelDefaultsStorage;
+}): ApiRoute[] {
+  const defaultsContext = (c: Context) => resolveModelDefaultsContext({ c, auth, modelDefaults });
 
   return [
     registerApiRoute('/web/config/default-model', {
@@ -239,7 +245,19 @@ export function modelPackRoutes(
         }
       },
     }),
+  ];
+}
 
+export function modelPackRoutes(
+  options: ConfigRoutesDeps,
+  resolveSessionModelContext: SessionModelContextResolver,
+): ApiRoute[] {
+  const { auth } = options;
+  const defaultsContext = (c: Context) =>
+    resolveModelDefaultsContext({ c, auth, modelDefaults: options.modelDefaults });
+
+  return [
+    ...modelDefaultsRoutes({ auth, modelDefaults: options.modelDefaults }),
     registerApiRoute('/web/config/session-model', {
       method: 'PUT',
       requiresAuth: false,
