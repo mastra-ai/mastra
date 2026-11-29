@@ -1,4 +1,4 @@
-import { isAuditActorType } from '@internal/factory-contract';
+import { isWireAuditPage } from '@internal/factory-contract';
 import type {
   AuditAction,
   AuditTarget,
@@ -11,70 +11,6 @@ export type { AuditTarget };
 export type AuditActorProfile = WireAuditActor;
 export type AuditEvent = WireAuditEvent;
 export type AuditEventPage = WireAuditPage;
-
-function isOptionalString(value: unknown): value is string | undefined {
-  return value === undefined || typeof value === 'string';
-}
-
-function isAuditTarget(value: unknown): value is AuditTarget {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  return (
-    'type' in value &&
-    typeof value.type === 'string' &&
-    'id' in value &&
-    typeof value.id === 'string' &&
-    (!('name' in value) || isOptionalString(value.name))
-  );
-}
-
-function isAuditActorProfile(value: unknown): value is AuditActorProfile {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  return (
-    'id' in value &&
-    typeof value.id === 'string' &&
-    'name' in value &&
-    typeof value.name === 'string' &&
-    (!('avatarUrl' in value) || isOptionalString(value.avatarUrl))
-  );
-}
-
-function isAuditEvent(value: unknown): value is AuditEvent {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  return (
-    'id' in value &&
-    typeof value.id === 'string' &&
-    'actorId' in value &&
-    typeof value.actorId === 'string' &&
-    'actorType' in value &&
-    isAuditActorType(value.actorType) &&
-    'action' in value &&
-    typeof value.action === 'string' &&
-    'targets' in value &&
-    Array.isArray(value.targets) &&
-    value.targets.every(isAuditTarget) &&
-    'metadata' in value &&
-    typeof value.metadata === 'object' &&
-    value.metadata !== null &&
-    !Array.isArray(value.metadata) &&
-    'occurredAt' in value &&
-    typeof value.occurredAt === 'string'
-  );
-}
-
-function isAuditEventPage(value: unknown): value is AuditEventPage {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  return (
-    'events' in value &&
-    Array.isArray(value.events) &&
-    value.events.every(isAuditEvent) &&
-    'actors' in value &&
-    typeof value.actors === 'object' &&
-    value.actors !== null &&
-    !Array.isArray(value.actors) &&
-    Object.values(value.actors).every(isAuditActorProfile) &&
-    (!('nextCursor' in value) || isOptionalString(value.nextCursor))
-  );
-}
 
 async function throwRequestError(res: Response): Promise<never> {
   let message = `Request failed (${res.status})`;
@@ -119,6 +55,6 @@ export async function fetchAuditEvents(
   if (!res.ok) return throwRequestError(res);
 
   const data: unknown = await res.json();
-  if (!isAuditEventPage(data)) throw new Error('Invalid audit event response');
+  if (!isWireAuditPage(data)) throw new Error('Invalid audit event response');
   return data;
 }
