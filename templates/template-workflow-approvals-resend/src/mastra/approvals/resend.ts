@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { render } from '@react-email/render';
 import { Resend, type CreateEmailOptions } from 'resend';
 
 const INVALID_CONFIGURATION = 'Unsafe or invalid approval email configuration';
@@ -13,7 +14,7 @@ export type EmailSendResult =
       status: 'retry';
       category: 'concurrent-request' | 'provider-unavailable' | 'transport-ambiguous';
     }
-  | { status: 'stop'; category: 'configuration' | 'payload-conflict' | 'provider-rejected' };
+  | { status: 'stop'; category: 'configuration' | 'payload-conflict' | 'payload-unavailable' | 'provider-rejected' };
 /** Injectable boundary for deterministic provider tests. Identity changes prohibit replay. */
 export interface ApprovalEmailAdapter {
   readonly identity: string;
@@ -48,6 +49,13 @@ export class ResendApprovalAdapter implements ApprovalEmailAdapter {
     payload: ApprovalEmailPayload,
     options: { idempotencyKey: string; signal: AbortSignal },
   ): Promise<EmailSendResult> {
+    if (payload.react) {
+      try {
+        payload = { ...payload, html: await render(payload.react), react: undefined };
+      } catch {
+        return { status: 'stop', category: 'payload-unavailable' };
+      }
+    }
     try {
       const result = await this.client.emails.send(payload, options);
       if (result.data && typeof result.data.id === 'string' && result.data.id.length > 0)

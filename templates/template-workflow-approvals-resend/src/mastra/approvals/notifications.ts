@@ -130,11 +130,14 @@ export class NotificationCoordinator {
     if (changed === 1) this.emit(approvalId, 'attention-required', category);
   }
 
-  private retryWindowEnded(notification: ApprovalNotification, expiresAt: number, at: number): boolean {
-    return (
-      notification.firstAttemptAt !== null &&
-      at + this.timeoutMs >= Math.min(expiresAt, notification.firstAttemptAt + PROVIDER_WINDOW_MS)
-    );
+  private retryWindowEnded(
+    { firstAttemptAt, attempts }: Pick<ApprovalNotification, 'firstAttemptAt' | 'attempts'>,
+    expiresAt: number,
+    at: number,
+  ): boolean {
+    if (firstAttemptAt === null && attempts === 0) return false;
+    const end = at + this.timeoutMs;
+    return end >= expiresAt || (firstAttemptAt !== null && end >= firstAttemptAt + PROVIDER_WINDOW_MS);
   }
 
   private async pauseForProvider(
@@ -399,7 +402,7 @@ export class NotificationCoordinator {
     }
     if (outcome.status === 'retry' && outcome.category === 'rate-limit' && outcome.retryAfterMs !== undefined)
       this.providerRetryAt = Math.max(this.providerRetryAt, outcomeAt + outcome.retryAfterMs);
-    await this.finish(request, claim, outcome, attemptAt, outcomeAt);
+    await this.finish(request, claim, outcome, attemptAt, outcomeAt, previous.firstAttemptAt);
   }
 
   private async finish(
@@ -408,6 +411,7 @@ export class NotificationCoordinator {
     outcome: EmailSendResult,
     attemptAt: number,
     outcomeAt: number,
+    previousFirstAttemptAt: number | null,
   ): Promise<void> {
     const event = await this.options.repository.transaction(async ops => {
       const row = await ops.findOne<ApprovalNotification>(NOTIFICATIONS, { approvalId: request.id });
@@ -453,13 +457,21 @@ export class NotificationCoordinator {
       } else if (outcome.category === 'rate-limit' && outcome.retryAfterMs !== undefined) {
         next = Math.max(next, outcomeAt + outcome.retryAfterMs);
       }
-      const retry = outcome.status === 'retry' && !this.retryWindowEnded(claim, current.expiresAt, next);
+      // A 429 rules out acceptance of this attempt. Earlier uncertain sends still bound the replay window.
+      const firstAttemptAt =
+        outcome.category === 'daily-quota' || outcome.category === 'rate-limit'
+          ? previousFirstAttemptAt
+          : claim.firstAttemptAt;
+      const retry =
+        outcome.status === 'retry' &&
+        !this.retryWindowEnded({ firstAttemptAt, attempts: claim.attempts }, current.expiresAt, next);
       const category = outcome.status === 'retry' && !retry ? 'retry-window-ended' : outcome.category;
       const changed = await ops.updateMany(
         NOTIFICATIONS,
         { approvalId: request.id, claimVersion: claim.claimVersion, state: 'sending' },
         {
           state: retry ? 'retry_due' : 'attention_required',
+          firstAttemptAt,
           nextAttemptAt: retry ? next : null,
           claimExpiresAt: null,
           errorCategory: category,

@@ -12,20 +12,23 @@ function report(value: unknown): Promise<void> {
   });
 }
 
+function waitForRelease(): Promise<void> {
+  return new Promise(resolve => {
+    const onMessage = (message: unknown) => {
+      if (message !== 'release') return;
+      process.off('message', onMessage);
+      resolve();
+    };
+    process.on('message', onMessage);
+  });
+}
+
+const release = mode === 'interrupt' || mode === 'recover' ? waitForRelease() : undefined;
 const runtime = fixtureRuntime(
   root,
-  mode === 'interrupt' || mode === 'recover'
+  release
     ? async runId => {
         if (mode === 'recover' && runId !== (await checkpointAt(root, checkpointName)).runId) return;
-        const release = new Promise<void>(resolve => {
-          const onMessage = (message: unknown) => {
-            if (message === 'release') {
-              process.off('message', onMessage);
-              resolve();
-            }
-          };
-          process.on('message', onMessage);
-        });
         await report({ event: 'barrier', state: runtime.recoveryWorker.state });
         await release;
       }
@@ -48,6 +51,7 @@ async function main() {
     if (mode === 'recover') {
       await runtime.start();
       await report({ event: 'worker-started', state: runtime.recoveryWorker.state });
+      await release;
       await until(
         () => snapshotAt(runtime, checkpoint.runId),
         snapshot => snapshot?.status === 'success',

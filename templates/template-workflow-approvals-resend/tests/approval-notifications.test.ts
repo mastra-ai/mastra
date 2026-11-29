@@ -7,6 +7,7 @@ import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promi
 import type { FactoryStorageOps } from '@mastra/core/storage';
 import { format } from 'node:util';
 import { parseHTML } from 'linkedom';
+import { createElement } from 'react';
 import { renderApprovalEmail } from '../src/mastra/approvals/email.ts';
 import {
   NotificationCoordinator,
@@ -403,6 +404,66 @@ test('notification retry stops on permanent failure expiry changed payload or de
   });
 });
 
+test('a daily quota rejection near midnight preserves only an earlier uncertain delivery window', async t => {
+  for (const uncertain of [false, true]) {
+    await t.test(uncertain ? 'previous response lost' : 'first send rejected', async t => {
+      const fixture = await setup(t);
+      const midnight = Date.UTC(2027, 0, 16);
+      const first = midnight - PROVIDER_WINDOW_MS + 15_000;
+      fixture.setTime(first);
+      const request = await fixture.pending();
+      const timing = { timeoutMs: 30_000, leaseMs: 35_000 };
+      const delivery = fixture.coordinator(fixture.runtime, timing);
+      if (uncertain) {
+        fixture.provider.replies.push('reset');
+        await delivery.reconcile();
+        fixture.setTime((await fixture.runtime.repository.notification(request.id))!.nextAttemptAt!);
+      }
+      fixture.provider.replies.push({ status: 429, name: 'daily_quota_exceeded' });
+      await delivery.reconcile();
+      const row = (await fixture.runtime.repository.notification(request.id))!;
+      assert.equal(row.state, uncertain ? 'attention_required' : 'retry_due');
+      assert.equal(row.errorCategory, uncertain ? 'retry-window-ended' : 'daily-quota');
+      assert.equal(row.nextAttemptAt, uncertain ? null : midnight);
+      assert.equal(row.firstAttemptAt, uncertain ? first : null);
+      await fixture.runtime.mastra.shutdown();
+
+      const restarted = fixture.open().runtime;
+      fixture.setTime(midnight);
+      await fixture.coordinator(restarted, timing).reconcile();
+      const final = (await restarted.repository.notification(request.id))!;
+      assert.equal(final.state, uncertain ? 'attention_required' : 'accepted');
+      assert.equal(final.firstAttemptAt, uncertain ? first : midnight);
+      assert.equal(final.attempts, 2);
+      assert.equal(fixture.provider.logicalSends(), 1);
+      assert.equal(fixture.provider.requests.length, 2);
+      const [before, after] = fixture.provider.requests;
+      assert.equal(before.headers['idempotency-key'], after.headers['idempotency-key']);
+      assert.equal(before.body === after.body, true);
+    });
+  }
+});
+
+test('a broken React email stops locally and a valid React email reaches the provider', async t => {
+  const provider = await notificationProvider();
+  t.after(provider.close);
+  const adapter = provider.adapter();
+  const options = { idempotencyKey: 'react-email', signal: AbortSignal.timeout(5_000) };
+  const fields = { from: SENDER, to: 'reviewer@example.test', subject: 'Review request' };
+  const broken = createElement(() => {
+    throw new Error(ERROR_CANARY);
+  });
+  assert.deepEqual(await adapter.send({ ...fields, react: broken }, options), {
+    status: 'stop',
+    category: 'payload-unavailable',
+  });
+  assert.equal(provider.requests.length, 0);
+  const result = await adapter.send({ ...fields, react: createElement('p', null, 'Ready for review') }, options);
+  assert.deepEqual(result, { status: 'accepted', id: 'email-fixture-1' });
+  assert.equal(provider.requests.length, 1);
+  assert.match(JSON.parse(provider.requests[0].body).html, /<p>Ready for review<\/p>/);
+});
+
 test('a failing diagnostic sink leaves notification delivery running', async t => {
   const fixture = await setup(t);
   const request = await fixture.pending();
@@ -426,7 +487,10 @@ test('exhausted daily quota pauses queued sends while approval deadlines still a
   const midnight = Date.UTC(2027, 0, 16);
   fixture.setTime(midnight - PROVIDER_WINDOW_MS - 1_000);
   const older = await fixture.pending();
-  fixture.provider.replies.push({ status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '86399' } });
+  fixture.provider.replies.push('reset-before-acceptance');
+  await fixture.delivery.reconcile();
+  fixture.setTime((await repository.notification(older.id))!.nextAttemptAt!);
+  fixture.provider.replies.push({ status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '86398' } });
   await fixture.coordinator(fixture.runtime).reconcile();
   assert.equal((await repository.notification(older.id))?.nextAttemptAt, midnight - 2_000);
 
@@ -439,7 +503,7 @@ test('exhausted daily quota pauses queued sends while approval deadlines still a
   const expiring = await fixture.pending(fixture.runtime, 2_000);
   const queued = await fixture.pending();
   await fixture.delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 2);
+  assert.equal(fixture.provider.requests.length, 3);
   for (const request of [expiring, queued]) {
     const row = await repository.notification(request.id);
     assert.equal(row?.state, 'queued');
@@ -459,15 +523,39 @@ test('exhausted daily quota pauses queued sends while approval deadlines still a
   const ended = await repository.notification(older.id);
   assert.equal(ended?.state, 'attention_required');
   assert.equal(ended.errorCategory, 'retry-window-ended');
-  assert.equal(ended.attempts, 1);
+  assert.equal(ended.attempts, 2);
 
   fixture.setTime(midnight - 1);
   await fixture.delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 2);
+  assert.equal(fixture.provider.requests.length, 3);
   fixture.setTime(midnight);
   await fixture.delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 3);
+  assert.equal(fixture.provider.requests.length, 4);
   assert.equal((await repository.notification(queued.id))?.state, 'accepted');
+});
+
+test('a longer quota pause respects the approval deadline after a definite rejection', async t => {
+  const fixture = await setup(t);
+  const midnight = Date.UTC(2027, 0, 16);
+  fixture.setTime(midnight - 5_000);
+  const request = await fixture.pending(fixture.runtime, 6_500);
+  fixture.provider.replies.push({ status: 429, name: 'daily_quota_exceeded' });
+  await fixture.delivery.reconcile();
+  const { repository } = fixture.runtime;
+  assert.equal((await repository.notification(request.id))?.nextAttemptAt, midnight);
+
+  fixture.setTime(midnight - 1_000);
+  await fixture.pending();
+  const delivery = fixture.coordinator(fixture.runtime);
+  fixture.provider.replies.push({ status: 429, name: 'daily_quota_exceeded', headers: { 'Retry-After': '5' } });
+  await delivery.reconcile();
+  fixture.setTime(request.expiresAt - 500);
+  await delivery.reconcile();
+  const row = (await repository.notification(request.id))!;
+  assert.equal(row.state, 'attention_required');
+  assert.equal(row.errorCategory, 'retry-window-ended');
+  assert.equal(row.firstAttemptAt, null);
+  assert.equal(fixture.provider.requests.length, 2);
 });
 
 test('a failed render cannot stop a retry scheduled by another worker', { timeout: 10_000 }, async t => {

@@ -25,6 +25,7 @@ export type ApprovalState = 'awaiting_suspension' | 'pending' | Resolution | 'ex
 export interface ApprovalNotification extends Record<string, unknown> {
   approvalId: string;
   state: 'blocked' | 'queued' | 'sending' | 'accepted' | 'retry_due' | 'attention_required' | 'closed';
+  /** Conservative start of the provider replay window. A quota or rate-limit rejection restores the previous value. */
   firstAttemptAt: number | null;
   nextAttemptAt: number | null;
   claimExpiresAt: number | null;
@@ -336,7 +337,8 @@ export class ApprovalRepository {
         OR request."id" IN (
           SELECT notification."approvalId" FROM "${NOTIFICATIONS}" AS notification
           JOIN "${REQUESTS}" AS attempted ON attempted."id" = notification."approvalId"
-          WHERE notification."firstAttemptAt" IS NOT NULL AND notification."state" IN ('queued', 'retry_due', 'sending')
+          WHERE ((notification."state" IN ('queued', 'retry_due', 'sending') AND notification."firstAttemptAt" IS NOT NULL)
+              OR (notification."state" = 'retry_due' AND notification."attempts" > 0))
             AND (${NOTIFICATION_DUE_AT}) <= ${parameter}1
             AND (attempted."expiresAt" <= ${expiresBy} OR notification."firstAttemptAt" <= ${firstAttemptBy})
         )`;

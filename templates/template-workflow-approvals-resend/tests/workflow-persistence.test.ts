@@ -222,7 +222,7 @@ test('the first configured recovery pass uses its snapshot and later passes reus
   let reads = 0;
   const runtime = createApprovalRuntime({
     storage: fixture.storage,
-    intervalMs: 50,
+    intervalMs: 60_000,
     configuration: () =>
       ++reads === 2
         ? {
@@ -237,11 +237,16 @@ test('the first configured recovery pass uses its snapshot and later passes reus
   await runtime.mastra.startWorkers();
   await until(
     async () => runtime.recoveryWorker.state,
-    state => state.passes >= 3 && !state.inFlight,
+    state => state.passes === 1 && !state.inFlight,
   );
-  assert.equal(runtime.recoveryWorker.state.failures, 0);
+  assert.equal(reads, 1);
+  assert.equal(await fixture.storage.collectionExists(REQUESTS), false);
+  await runtime.recoveryWorker.reconcile();
   assert.equal(reads, 2);
   assert.equal(await fixture.storage.collectionExists(REQUESTS), true);
+  await runtime.recoveryWorker.reconcile();
+  assert.equal(reads, 2);
+  assert.equal(runtime.recoveryWorker.state.failures, 0);
 });
 
 test('a timed-out recovery transaction rolls back and its late continuation cannot write', async t => {
