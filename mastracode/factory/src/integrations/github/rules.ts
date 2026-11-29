@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
-import { closeReason, listChange, updateEventFacts } from '../../boards/board-events.js';
-import type { BoardEventFacts } from '../../boards/board-events.js';
+import { authorTrusted, closeReason, isPullRequestEvent, listChange, primarySource, updateEventFacts, workItemBranch, workItemBranchSource } from '@internal/factory-contract';
+import type { BoardEventFacts, ExternalWorkItemSource, FactoryGithubEventName, FactoryGithubRuleContext, FactoryPullRequestHome, FactoryRuleActor, FactoryRuleDecision, FactorySignalActivityDecision, WorkItemSourceRow } from '@internal/factory-contract';
 import {
   boardEventHandlers,
   boardForWorkItem,
@@ -35,31 +35,20 @@ import {
   withPullRequestTrust,
 } from '../../rules/event-rules.js';
 import type { CardUpdateStatus, NotRoutedLookup } from '../../rules/event-rules.js';
-import type {
-  FactoryGithubEventName,
-  FactoryGithubRuleContext,
-  FactoryPullRequestHome,
-  FactoryRuleActor,
-  FactoryRuleDecision,
-  FactorySignalActivityDecision,
-} from '../../rules/types.js';
-import { authorTrusted } from '../../rules/types.js';
 import { assertFactoryDecisionTarget, validateFactoryRuleDecisions } from '../../rules/validation.js';
 import type { StoredBoardScope } from '../../storage/domains/boards/base.js';
+import type { IntakeStorage } from '../../storage/domains/intake/base.js';
 import type { IntegrationStorageHandle } from '../../storage/domains/integrations/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type {
   ExternalRepositoryProjectTarget,
   SourceControlStorageHandle,
 } from '../../storage/domains/source-control/base.js';
-import type { Card, ExternalWorkItemSource, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
+import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import {
   FACTORY_PULL_REQUEST_RECONCILIATION_KEY,
   WorkItemUpdateConflictError,
 } from '../../storage/domains/work-items/base.js';
-import { primarySource } from '../../storage/domains/work-items/work-item-schema.js';
-import type { WorkItemSourceRow } from '../../storage/domains/work-items/work-item-schema.js';
-import { workItemBranch, workItemBranchSource } from '../../work-item-branch.js';
 import type { IntegrationContext, IntegrationHooks } from '../base.js';
 import { closingIssueNumbers } from '../closing-references.js';
 import { storageCards } from '../kept-cards.js';
@@ -68,6 +57,7 @@ import { recordPullRequestHead } from '../pull-request-head.js';
 import type { GithubAppIdentity } from './app-identity.js';
 import type { GithubEventRules } from './default-rules.js';
 import type { GithubRepositoryPermission } from './integration.js';
+import { githubIssueIntakeSelected } from './issue-intake.js';
 import { isRepositoryPullRequest } from './pull-request-source.js';
 import { changeRequestTargetKey } from './subscriptions.js';
 import type { ParsedGithubWebhook } from './webhook.js';
@@ -512,6 +502,7 @@ export interface GithubRulesOptions {
   integrationStorage: IntegrationStorageHandle;
   projects: FactoryProjectsStorage;
   storage: WorkItemsStorage;
+  intake: Pick<IntakeStorage, 'getConfig'>;
   configVersion: string;
   /** The code boards, or the per-project source so a project's stored boards run its cards. */
   boards: BoardRegistry | ProjectBoardSource;
@@ -670,7 +661,12 @@ export class GithubRules {
       item,
       ingress: { identity: `${installationId}:${parsed.deliveryId}` },
       actor: { ...actor },
-      event,
+      // A pull request update carries who made it: run approval reads the actor, not the author.
+      // Factory's own app is never a collaborator; its authorship is its trust signal.
+      event:
+        isPullRequestEvent(event.type) ?
+          { ...event, actorTrusted: actor.type === 'github' && (actor.trusted || actor.factoryAuthored) }
+        : event,
       fromCardSession,
     });
     return status;
@@ -1132,6 +1128,13 @@ export class GithubRules {
       reReviewEvent ? null : provenance,
       senderIsResponder && !reviewEntryRequested,
     );
+    if (
+      event === 'issueOpened' &&
+      !resolvedItem &&
+      !(await githubIssueIntakeSelected(this.options.intake, project.orgId, repositoryName))
+    ) {
+      return { status: 'ignored' };
+    }
     // A review-entry request must never treat a branch-matched authoring Work
     // card as the PR's Review card. A missing Review card is materialized below.
     const matchedItem =
@@ -1204,7 +1207,11 @@ export class GithubRules {
     // project's intake routes decide, when it is filed, whether it joins that card.
     const relatedItem = (home?.reason === 'authored' ? home.card : undefined) ?? matchedItem;
     const pullRequestHome: FactoryPullRequestHome | undefined = home
-      ? { workItemId: home.card.id, reason: home.reason }
+      ? {
+          workItemId: home.card.id,
+          reason: home.reason,
+          ...(home.alsoCloses.length > 0 ? { alsoCloses: home.alsoCloses } : {}),
+        }
       : undefined;
     // One delivery can concern two cards — a merged pull request settles both
     // its own Review card and the Work item that authored it — and every
@@ -1388,7 +1395,10 @@ export class GithubRules {
       }
       if (context.pullRequest) {
         const trusted = githubPullRequestTrusted(context);
-        decisions = decisions.map(entry => withPullRequestTrust(entry, trusted));
+        // An unknown actor — a polled or system delivery — vouches for nothing. Factory's own
+        // app is never a collaborator, so its authorship is its trust signal, as everywhere else.
+        const actorTrusted = context.actor.type === 'github' && (context.actor.trusted || context.actor.factoryAuthored);
+        decisions = decisions.map(entry => withPullRequestTrust(entry, trusted, actorTrusted));
       }
 
       const committed = await this.options.storage.commitRuleEvaluation({
@@ -1703,7 +1713,7 @@ export class GithubRules {
     factoryAuthored: boolean;
     authorTrusted: boolean;
     body: string | undefined;
-  }): Promise<{ card: Card; reason: FactoryPullRequestHome['reason'] } | undefined> {
+  }): Promise<{ card: Card; reason: FactoryPullRequestHome['reason']; alsoCloses: string[] } | undefined> {
     const items = await this.options.storage.listShared({
       orgId: input.orgId,
       factoryProjectId: input.factoryProjectId,
@@ -1725,6 +1735,18 @@ export class GithubRules {
       !isTerminalWorkItem(this.#boards(input), card) &&
       (card.externalSource.integrationId !== 'github' ||
         cardBelongsToRepository(card, input.repositoryId, input.repositoryName));
+    const closed = closingIssueNumbers(input.body, { provider: 'github', repository: input.repositoryName }).flatMap(
+      issueNumber => {
+        const card = items.find(
+          item =>
+            (item.externalSource?.externalId === canonicalSourceKey('issue', issueNumber) ||
+              item.externalSource?.externalId === legacySourceKey(input.repositoryId, 'issue', issueNumber)) &&
+            eligible(item),
+        );
+        return card ? [card] : [];
+      },
+    );
+    const alsoCloses = (home: Card) => [...new Set(closed.map(card => card.id))].filter(id => id !== home.id);
     // Resolution can match a card by branch alone, so only a trusted (or Factory's) pull request
     // is taken as that card's own.
     if (
@@ -1733,18 +1755,11 @@ export class GithubRules {
       eligible(input.matchedItem) &&
       cardBoardFlow(this.#boards(input), input.matchedItem).pullRequestReview !== undefined
     ) {
-      return { card: input.matchedItem, reason: 'authored' };
+      return { card: input.matchedItem, reason: 'authored', alsoCloses: alsoCloses(input.matchedItem) };
     }
-    for (const issueNumber of closingIssueNumbers(input.body, { provider: 'github', repository: input.repositoryName })) {
-      const card = items.find(
-        item =>
-          (item.externalSource?.externalId === canonicalSourceKey('issue', issueNumber) ||
-            item.externalSource?.externalId === legacySourceKey(input.repositoryId, 'issue', issueNumber)) &&
-          eligible(item),
-      );
-      if (card) return { card: structuredClone(card), reason: 'closes' };
-    }
-    return undefined;
+    // It is held by the first issue it closes; the others link to it.
+    const first = closed[0];
+    return first ? { card: structuredClone(first), reason: 'closes', alsoCloses: alsoCloses(first) } : undefined;
   }
 
   async #relatedItem(
@@ -2728,6 +2743,7 @@ export function githubRulesOptions(
     github,
     sourceControl: context.storage.sourceControl,
     integrationStorage: context.storage.generic,
+    intake: context.storage.intake,
     projects: context.storage.projects,
     storage: context.runtime.workItems,
     configVersion: context.runtime.configVersion,

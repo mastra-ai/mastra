@@ -1,5 +1,8 @@
-import { DEFAULT_BOARD_ID } from '@mastra/factory/boards/default-board';
-import type { ProviderPerson } from '@mastra/factory/work-items/card-people';
+import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
+import type { ProviderPerson, WorkItem } from '@internal/factory-contract';
+import { PhaseSetup } from '../../domains/factory/components/PhaseSetup';
+import { PhaseSetupHoverCard } from '../../domains/factory/components/PhaseSetupHoverCard';
+import { createHoverCardHandle } from '@mastra/playground-ui/components/HoverCard';
 import { boardLoop } from '../../domains/factory/boardFlow';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { toast } from '@mastra/playground-ui/components/Toaster';
@@ -10,11 +13,11 @@ import type { InstalledBoardInfo } from '../../../api/types';
 import { useRecentAuditEvents } from '../../../hooks/useAuditEvents';
 import { useFactoryAuth } from '../../../hooks/useFactoryAuth';
 import { useGithubStatusQuery } from '../../../hooks/useGithubStatus';
-import { useRunQueue } from '../../../hooks/useFactoryDecisions';
-import { useBoardPhasesQuery, useWorkItemFilterOptionsQuery } from '../../../hooks/useWorkItems';
+import { useRunQueue, useBoardPhasesQuery, useWorkItemFilterOptionsQuery } from '@mastra/react/hooks/factory';
+import { useCardSessions } from '../../../hooks/useSessionRows';
 import { shownBoardPhases } from '../../domains/factory/boardPhases';
 import type { ShownPhase } from '../../domains/factory/boardPhases';
-import { boardPhasesRequest, deeperPhaseWindow, isCardId } from '../../domains/factory/boardPhasesRequest';
+import { boardPhasesRequest, deeperPhaseWindow } from '../../domains/factory/boardPhasesRequest';
 import { boardLoadingStages } from '../../domains/factory/boardStages';
 import type { BoardKind } from '../../domains/factory/boardStages';
 import { ConfigureBoardButton } from '../../domains/boardConfig/components/ConfigureBoardButton';
@@ -22,7 +25,6 @@ import { RunQueueIndicator } from '../../domains/factory/components/RunQueueIndi
 import { BoardItemsSkeleton } from '../../domains/factory/components/BoardItemsSkeleton';
 import { BoardStageCards } from '../../domains/factory/components/BoardStageCards';
 import { BoardEmptyStateActions } from '../../domains/factory/components/BoardEmptyStateActions';
-import { BoardStageCreateButton } from '../../domains/factory/components/BoardStageCreateButton';
 import { BoardViewControls } from '../../domains/factory/components/BoardViewControls';
 import { LoadMoreSentinel } from '../../domains/factory/components/LoadMoreSentinel';
 import { useBoardComposer } from '../../domains/factory/hooks/useBoardComposer';
@@ -30,28 +32,22 @@ import { useBoardDeepLink } from '../../domains/factory/hooks/useBoardDeepLink';
 import { useCollapsedStages } from '../../domains/factory/hooks/useCollapsedStages';
 import { useBoardDecisions } from '../../domains/factory/hooks/useBoardDecisions';
 import { useBoardIntakeSetup } from '../../domains/factory/hooks/useBoardIntakeSetup';
-import { useItemSessionStatuses } from '../../domains/factory/hooks/useItemSessionStatuses';
 import { useBoardItems } from '../../domains/factory/hooks/useBoardItems';
-import { useBoardRuns } from '../../domains/factory/hooks/useBoardRuns';
-import { useOpenCardState } from '../../domains/factory/hooks/useOpenCardState';
 import { boardParticipants, boardPersonIdentity, withPeopleUnfolded } from '../../domains/factory/boardPeople';
 import { boardFiltersActive } from '../../domains/factory/boardFilters';
 import { useBoardView } from '../../domains/factory/hooks/useBoardView';
 import { BUSY_CARD_MOVE_REFUSAL, canMoveTo } from '../../domains/factory/boardCardState';
 import type { DragPayload } from '../../domains/factory/boardDrag';
-import type { WorkItem } from '../../domains/factory/services/workItems';
 import { relatedWorkItemIndex } from '../../domains/factory/services/relationships';
-import type { FactoryProject, LinkedRepositoryPayload } from '../../domains/workspaces/services/github';
+import type { FactoryProject } from '../../domains/workspaces/services/github';
 
 import { VirtualBoardItems } from '../../domains/factory/components/VirtualBoardItems';
 import { WorkItemCard } from '../../domains/factory/components/WorkItemCard';
 import { InlineWorkItemComposer } from '../../domains/factory/components/InlineWorkItemComposer';
 import { BoardStages } from './BoardStages';
-import { cardProjectRepositoryId } from '../../domains/factory/boardRepository';
 
 const NO_CARDS: WorkItem[] = [];
 const NO_WINDOWS: Readonly<Record<string, number>> = {};
-const NO_SESSIONS: readonly string[] = [];
 const NO_ACTORS: string[] = [];
 const NO_PEOPLE: readonly ProviderPerson[] = [];
 const NO_LABELS: readonly string[] = [];
@@ -60,20 +56,12 @@ const NO_PHASE: ShownPhase = { cards: NO_CARDS, total: 0, listed: 0, listedAll: 
 // One item can sit in several stages; each copy is its own card.
 const workItemCardKey = (stageId: string, itemId: string) => `${stageId}/${itemId}`;
 
-/** The card a row's key names: a card id holds no `/`. */
-function keyedCardId(key: string | undefined): string | undefined {
-  const id = key?.slice(key.lastIndexOf('/') + 1);
-  return id !== undefined && isCardId(id) ? id : undefined;
-}
-
 export function BoardContent({
   factory,
-  repository,
   kind,
   definition,
 }: {
   factory: FactoryProject;
-  repository: LinkedRepositoryPayload;
   kind: BoardKind;
   definition: InstalledBoardInfo;
 }) {
@@ -108,8 +96,7 @@ export function BoardContent({
   const viewKey = JSON.stringify([view.sort, view.q, view.filters]);
   const [deepened, setDeepened] = useState({ viewKey, windows: NO_WINDOWS });
   const windows = deepened.viewKey === viewKey ? deepened.windows : NO_WINDOWS;
-  const openCard = useOpenCardState();
-  const phasesRead = useBoardPhasesQuery(factoryProjectId, { ...view, windows }, keyedCardId(openCard.openKey));
+  const phasesRead = useBoardPhasesQuery(factoryProjectId, { ...view, windows });
   const snapshot = phasesRead.data;
   const cards = snapshot?.workItems ?? NO_CARDS;
 
@@ -131,13 +118,8 @@ export function BoardContent({
     items.handleDrop(payload, stage, cause);
   };
   const intake = useBoardIntakeSetup({ factoryProjectId, repositories: factory.repositories, definition });
-  const runs = useBoardRuns({ factoryProjectId });
   const relatedItemsFor = useMemo(() => relatedWorkItemIndex(cards), [cards]);
-  const sessionStatuses = useItemSessionStatuses({
-    factoryProjectId,
-    items: cards,
-    parkedSessionIds: snapshot?.parkedSessionIds ?? NO_SESSIONS,
-  });
+  const cardSessions = useCardSessions(factoryProjectId);
   const decisions = useBoardDecisions(factoryProjectId);
   const runQueue = useRunQueue(factoryProjectId);
   // Keyed by card, not by the card's board decision: the board reads the newest
@@ -175,7 +157,7 @@ export function BoardContent({
   const targetListed = targetStages.length > 0;
   const viewAnswered = phasesRead.data !== undefined && !phasesRead.isPlaceholderData;
   // Only with every read that says who holds a card answered does the board refuse a move itself.
-  const ownerCurrent = viewAnswered && decisions.isCurrent && runQueue.isSuccess;
+  const ownerCurrent = viewAnswered && decisions.isCurrent && runQueue.isSuccess && cardSessions.current;
   const targetReady = !phasesRead.isPending && (!targetItemId || targetListed);
   const loadingStages = boardLoadingStages({
     board: definition,
@@ -188,6 +170,7 @@ export function BoardContent({
     targetItemId,
     targetReady,
   });
+  const [phaseCard] = useState(() => createHoverCardHandle<string>());
   const collapsedStages = useCollapsedStages(
     targetItemId && targetListed ? { itemId: targetItemId, stages: targetStages } : undefined,
   );
@@ -206,7 +189,7 @@ export function BoardContent({
     );
   }
 
-  const mutationError = runs.error ?? decisions.error ?? items.mutationError;
+  const mutationError = decisions.error ?? items.mutationError;
   const totalTaskCount = snapshot?.matchingTotal ?? 0;
   const unfilteredTaskCount = snapshot?.boardTotal ?? 0;
   const anyFilterActive = boardFiltersActive(filters) || view.q !== '';
@@ -232,23 +215,30 @@ export function BoardContent({
     return {
       stage,
       phaseKind: definition.id === DEFAULT_BOARD_ID ? undefined : stage.kind,
-      exitTool: stage.exitTool,
+      setup: (
+        <PhaseSetup
+          handle={phaseCard}
+          factoryId={factoryProjectId}
+          boardId={definition.id}
+          phase={stage}
+          phases={definition.phases}
+        />
+      ),
       loading,
       taskCount,
       collapsed,
       groupOpen: collapsedStages.isStageOpen(stage.id),
       onGroupOpenChange: (open: boolean) => collapsedStages.setStageOpen(stage.id, open),
-      createButton: canCreate ? (
-        <BoardStageCreateButton
-          stage={stage}
-          expanded={composerOpen}
-          triggerRef={composer.registerTrigger(stage.id)}
-          onOpen={() => {
-            collapsedStages.setStageOpen(stage.id, true);
-            composer.open(stage.id);
-          }}
-        />
-      ) : undefined,
+      create: canCreate
+        ? {
+            expanded: composerOpen,
+            triggerRef: composer.registerTrigger(stage.id),
+            onOpen: () => {
+              collapsedStages.setStageOpen(stage.id, true);
+              composer.open(stage.id);
+            },
+          }
+        : undefined,
       cards: (
         <BoardStageCards
           stage={stage}
@@ -294,15 +284,10 @@ export function BoardContent({
                 highlighted={targetItemId === item.id}
                 columnStage={stage.id}
                 relatedItems={relatedItemsFor(item)}
-                sessionStatus={sessionStatuses.get(item.id)}
+                sessionStatus={cardSessions.statuses.get(item.id)}
+                sessionHolds={cardSessions.held.has(item.id)}
                 ownerCurrent={ownerCurrent}
-                projectRepositoryId={cardProjectRepositoryId(
-                  factory.repositories,
-                  item,
-                  repository.projectRepositoryId,
-                )}
                 activityPage={activityPage}
-                preparing={runs.preparingFor(item.id)}
                 evaluatingStage={items.evaluatingStages.get(item.id)}
                 transitionReason={items.transitionReasons[item.id]}
                 decision={decisions.effectByItem.get(item.id)}
@@ -313,8 +298,8 @@ export function BoardContent({
                 onApproveProposal={decisions.approve}
                 onDismissProposal={decisions.dismiss}
                 onRetryDecision={decisions.retry}
-                onCreateSession={() => void runs.openOrCreateSession(item)}
                 onMove={toStage => items.move(item.id, toStage)}
+                onMoveToBoard={(toBoard, toStage) => items.moveToBoard(item.id, toBoard, toStage)}
                 onRemove={() => items.remove(item.id)}
               />
             )}
@@ -358,7 +343,6 @@ export function BoardContent({
         layout={layout}
         stages={stageViews}
         totalTaskCount={totalTaskCount}
-        openCard={openCard}
         onDrop={drop}
         toolbar={
           <BoardViewControls
@@ -375,6 +359,12 @@ export function BoardContent({
             }
           />
         }
+      />
+      <PhaseSetupHoverCard
+        handle={phaseCard}
+        factoryId={factoryProjectId}
+        boardId={definition.id}
+        phases={definition.phases}
       />
     </div>
   );

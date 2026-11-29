@@ -1,5 +1,5 @@
-import { closeReason, listChange, updateEventFacts } from '../../boards/board-events.js';
-import type { BoardEventFacts } from '../../boards/board-events.js';
+import { authorTrusted, closeReason, listChange, updateEventFacts } from '@internal/factory-contract';
+import type { BoardEventFacts, FactoryGitLabEventName, FactoryGitLabRuleContext, FactoryPullRequestHome, FactoryRuleActor, FactoryRuleDecision, FactoryRuleIntakeTarget, FactorySignalActivityDecision } from '@internal/factory-contract';
 import {
   boardEventHandlers,
   boardForWorkItem,
@@ -30,16 +30,6 @@ import {
   withPullRequestTrust,
 } from '../../rules/event-rules.js';
 import type { NotRoutedLookup } from '../../rules/event-rules.js';
-import { authorTrusted } from '../../rules/types.js';
-import type {
-  FactoryGitLabEventName,
-  FactoryGitLabRuleContext,
-  FactoryPullRequestHome,
-  FactoryRuleIntakeTarget,
-  FactoryRuleActor,
-  FactoryRuleDecision,
-  FactorySignalActivityDecision,
-} from '../../rules/types.js';
 import { assertFactoryDecisionTarget, validateFactoryRuleDecisions } from '../../rules/validation.js';
 import type { StoredBoardScope } from '../../storage/domains/boards/base.js';
 import type { IntakeStorage } from '../../storage/domains/intake/base.js';
@@ -601,7 +591,21 @@ export class GitLabRules {
       card.externalSource.type !== 'pull-request' &&
       !isTerminalWorkItem(this.#boards(card), card);
     let home: { card: Card; reason: FactoryPullRequestHome['reason'] } | undefined;
+    let closed: Card[] = [];
     if (event === 'mergeRequestOpened' && mergeRequestKey && !reviewItem && !attachedItem) {
+      closed = closingIssueNumbers(string(mergeRequest?.description), {
+        provider: 'gitlab',
+        repository: projectPath,
+      }).flatMap(iid => {
+        const key = encodeIssueReference({ host, projectId: String(projectId), issueIid: iid });
+        const card = items.find(
+          item =>
+            item.externalSource?.integrationId === 'gitlab' &&
+            item.externalSource.externalId === key &&
+            eligibleHome(item),
+        );
+        return card ? [card] : [];
+      });
       // The Factory's own merge requests come under a trusted account.
       if (
         authoringItem &&
@@ -610,27 +614,14 @@ export class GitLabRules {
         cardBoardFlow(this.#boards(authoringItem), authoringItem).pullRequestReview !== undefined
       ) {
         home = { card: authoringItem, reason: 'authored' };
-      } else {
-        for (const iid of closingIssueNumbers(string(mergeRequest?.description), {
-          provider: 'gitlab',
-          repository: projectPath,
-        })) {
-          const key = encodeIssueReference({ host, projectId: String(projectId), issueIid: iid });
-          const card = items.find(
-            item =>
-              item.externalSource?.integrationId === 'gitlab' &&
-              item.externalSource.externalId === key &&
-              eligibleHome(item),
-          );
-          if (card) {
-            home = { card, reason: 'closes' };
-            break;
-          }
-        }
+      } else if (closed[0]) {
+        // It is held by the first issue it closes; the others link to it.
+        home = { card: closed[0], reason: 'closes' };
       }
     }
+    const alsoCloses = home ? [...new Set(closed.map(card => card.id))].filter(id => id !== home.card.id) : [];
     const pullRequestHome: FactoryPullRequestHome | undefined = home
-      ? { workItemId: home.card.id, reason: home.reason }
+      ? { workItemId: home.card.id, reason: home.reason, ...(alsoCloses.length > 0 ? { alsoCloses } : {}) }
       : undefined;
     // An attached merge request's state lives on its own source, never the issue's.
     if ((event === 'mergeRequestMerged' || event === 'mergeRequestClosed') && attachedItem && mergeRequestKey) {
@@ -1102,7 +1093,10 @@ export class GitLabRules {
     }
     if (context.mergeRequest) {
       const trusted = gitlabMergeRequestTrusted(context);
-      decisions = decisions.map(entry => withPullRequestTrust(entry, trusted));
+      // An unknown actor — a polled or system delivery — vouches for nothing. Factory's own
+      // account counts by authorship, whatever its membership lookup says.
+      const actorTrusted = context.actor.type === 'gitlab' && (context.actor.trusted || context.actor.factoryAuthored);
+      decisions = decisions.map(entry => withPullRequestTrust(entry, trusted, actorTrusted));
     }
 
     // The item's current labels and assignees go on its own card in the same write as the update,

@@ -1,5 +1,5 @@
 import type { ActivityStatus } from '@mastra/playground-ui/components/Activity';
-import { Txt } from '@mastra/playground-ui/components/Txt';
+import { ListRowLabels, ListRowLinks, ListRowStatus, ListRowTitle } from '@mastra/playground-ui/domains/factory';
 import type { ReactNode } from 'react';
 
 import { useBoardCatalog } from '../../../../hooks/useBoardCatalog';
@@ -8,13 +8,19 @@ import { boardOf } from '../boardFlow';
 import type { DragPayload } from '../boardDrag';
 import { sourceCreatedAt, sourceMetadata } from '../boardItems';
 import type { CardAction } from '../cardPrimaryAction';
-import type { CardMorph } from '../hooks/useCardMorph';
-import { useBoardRepository } from '../hooks/useBoardRepository';
 import type { AuditActorProfile } from '../services/audit';
-import type { WorkItem } from '../services/workItems';
+import { workItemShortReference } from '../services/relationships';
+import type { WorkItem } from '@internal/factory-contract';
 import type { BoardStageId } from '../stages';
 import type { WorkItemActivity as WorkItemActivityData } from '../workItemActivity';
-import { CardActions, CardKey, CardStatus, MetadataLabels, SourceTitle, WorkItemSourceIcon } from './BoardCardParts';
+import {
+  CardActions,
+  CardStatus,
+  MetadataLabels,
+  SessionBadge,
+  SourceTitle,
+  WorkItemSourceIcon,
+} from './BoardCardParts';
 import { BoardListRow } from './BoardListRow';
 import { SourceStateBadge } from './SourceStateBadge';
 import { WorkItemActivity } from './WorkItemActivity';
@@ -23,12 +29,14 @@ import { columnReviewVerdict, ReviewVerdictBadge, ReworkLine } from './WorkItemC
 
 export function WorkItemListRow({
   item,
+  href,
   columnStage,
-  morph,
   deepLinkRef,
   highlighted,
   activityStatus,
+  hasSession,
   relatedLinks,
+  upstreamLinks,
   locked,
   busy,
   dragPayload,
@@ -40,12 +48,14 @@ export function WorkItemListRow({
   rework,
 }: {
   item: WorkItem;
+  href: string;
   columnStage: BoardStageId;
-  morph: CardMorph;
   deepLinkRef: (element: HTMLElement | null) => void;
   highlighted: boolean;
   activityStatus?: ActivityStatus;
+  hasSession: boolean;
   relatedLinks: ReactNode;
+  upstreamLinks: ReactNode;
   locked: boolean;
   busy: boolean;
   dragPayload: DragPayload | undefined;
@@ -57,15 +67,14 @@ export function WorkItemListRow({
   rework?: ReworkReason;
 }) {
   const board = boardOf(useBoardCatalog(item.githubProjectId).data, item);
-  const repository = useBoardRepository(item.githubProjectId);
   const verdict = columnReviewVerdict(item, columnStage, board);
+  // Native cards have no upstream link to carry their key, so the row shows it as text.
+  const nativeKey = item.url === null ? workItemShortReference(item) : undefined;
   return (
     <BoardListRow
       title={item.title}
-      cardRef={morph.setCardElement}
-      detailsRef={deepLinkRef}
-      expanded={morph.open}
-      onToggleDetails={morph.toggleDetails}
+      href={href}
+      linkRef={deepLinkRef}
       dragPayload={dragPayload}
       locked={locked}
       busy={busy}
@@ -75,30 +84,30 @@ export function WorkItemListRow({
       createdAt={sourceCreatedAt(sourceMetadata(item)) ?? item.createdAt}
       cells={{
         icon: <WorkItemSourceIcon item={item} />,
-        key: <CardKey item={item} contextRepository={repository} />,
         title: (
-          <Txt as="span" variant="label" tone="ink" className="truncate font-[550] tracking-tight">
+          <ListRowTitle>
             <SourceTitle source={item.source} title={item.title} />
-          </Txt>
+          </ListRowTitle>
         ),
-        links: relatedLinks,
+        links: (
+          <ListRowLinks nativeKey={nativeKey}>
+            {upstreamLinks}
+            {relatedLinks}
+          </ListRowLinks>
+        ),
         labels: (
-          <span className="flex items-center gap-2">
-            {item.workItem?.author && (
-              <Txt as="span" variant="meta" tone="faint">
-                {item.workItem.author}
-              </Txt>
-            )}
+          <ListRowLabels author={item.workItem?.author}>
             <SourceStateBadge item={item} />
             <MetadataLabels metadata={sourceMetadata(item)} />
-          </span>
+          </ListRowLabels>
         ),
-        status: (status.kind !== 'idle' || verdict || rework) && (
-          <span className="flex min-w-0 items-center gap-2">
+        status: (status.kind !== 'idle' || hasSession || verdict || rework) && (
+          <ListRowStatus>
             <CardStatus status={status} compact />
+            {hasSession && <SessionBadge />}
             {verdict && <ReviewVerdictBadge verdict={verdict} />}
             {rework && <ReworkLine rework={rework} />}
-          </span>
+          </ListRowStatus>
         ),
         action: <CardActions actions={actions} />,
         activity: <WorkItemActivity activity={activity} actors={actors} board={board} showName={false} />,

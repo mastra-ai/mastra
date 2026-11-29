@@ -1,4 +1,4 @@
-import { DEFAULT_BOARD_ID } from '@mastra/factory/boards/default-board';
+import { DEFAULT_BOARD_ID, PULL_REQUEST_SOURCE_FILTER } from '@internal/factory-contract';
 import { CommandGroup } from '@mastra/playground-ui/components/Command';
 import { CommandPaletteItem } from '@mastra/playground-ui/components/CommandPalette';
 import { IconBrain } from '@mastra/playground-ui/icons/central/IconBrain';
@@ -6,7 +6,6 @@ import { IconChecklist } from '@mastra/playground-ui/icons/central/IconChecklist
 import { IconKanbanView } from '@mastra/playground-ui/icons/central/IconKanbanView';
 import { IconPullRequest } from '@mastra/playground-ui/icons/central/IconPullRequest';
 
-import { PULL_REQUEST_SOURCE_FILTER } from '@mastra/factory/work-items/card-source-filters';
 import { rememberedBoardPath } from '../../factory/services/boardViews';
 import type { GlobalSearchSelectHandler } from '../services/searchNavigation';
 import { SETTINGS_SECTION_LABELS, settingsSectionPath } from '../../settings/settingsSections';
@@ -51,10 +50,10 @@ export function GlobalSearchNavigationResults({
       />
       <CommandPaletteItem
         icon={<IconSettingsGear5 />}
-        title={SETTINGS_SECTION_LABELS.preferences}
+        title={SETTINGS_SECTION_LABELS.account}
         subtitle="Settings"
-        value={`Preferences Settings preferences ${settingsSectionPath(factoryId, 'preferences')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'preferences'), true)}
+        value={`My account Settings account profile preferences theme ${settingsSectionPath(factoryId, 'account')}`}
+        onSelect={() => onSelect(settingsSectionPath(factoryId, 'account'), true)}
       />
       <CommandPaletteItem
         icon={<IconSettingsGear5 />}
@@ -97,6 +96,13 @@ export function GlobalSearchNavigationResults({
         subtitle="Settings"
         value={`Memory Settings memory personal factory shared observational ${settingsSectionPath(factoryId, 'memory')}`}
         onSelect={() => onSelect(settingsSectionPath(factoryId, 'memory'), true)}
+      />
+      <CommandPaletteItem
+        icon={<IconSettingsGear5 />}
+        title={SETTINGS_SECTION_LABELS.skills}
+        subtitle="Settings"
+        value={`Skills Settings skills instructions phases new skill ${settingsSectionPath(factoryId, 'skills')}`}
+        onSelect={() => onSelect(settingsSectionPath(factoryId, 'skills'), true)}
       />
       <CommandPaletteItem
         icon={<IconSettingsGear5 />}

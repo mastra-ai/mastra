@@ -1,4 +1,4 @@
-import { DEFAULT_BOARD_ID } from '@mastra/factory/boards/default-board';
+import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
 import { queryOptions, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useApiConfig } from '../api/config';
@@ -15,6 +15,11 @@ export class BoardRequestError extends Error {
   ) {
     super(message);
     this.name = 'BoardRequestError';
+  }
+
+  /** The server's own reasons when it lists them, its message otherwise. */
+  get reasons() {
+    return this.conflicts.length > 0 ? this.conflicts.join(' ') : this.message;
   }
 }
 
@@ -39,6 +44,8 @@ async function sendBoardRequest(
     credentials: 'include',
     headers: { 'content-type': 'application/json', Accept: 'application/json' },
     ...(init ? { body: JSON.stringify(init.body) } : {}),
+  }).catch(() => {
+    throw new BoardRequestError(0, undefined, 'Factory could not be reached.');
   });
   const body = (await res.json().catch(() => undefined)) as (Partial<StoredBoardResponse> & BoardRefusal) | undefined;
   if (!res.ok || !body?.board) throw refusal(res.status, body);

@@ -7,10 +7,13 @@
  * the same cards while `created_by` / stage history record who acted.
  */
 
+import { workItemSource } from '@internal/factory-contract';
+import type { FactoryRuleBoardFlow, WorkItemSource } from '@internal/factory-contract';
 import type { ApiRoute } from '@mastra/core/server';
+
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
-
+import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
   boardFlow,
   boardPhaseOutcomes,
@@ -22,8 +25,10 @@ import {
 } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
+import { phaseOutcomes } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource, StoredBoardDetails } from '../boards/project-boards.js';
+import type { FeedMove } from '../feed-events.js';
 import { EXTERNAL_SOURCE_MISSING_KEY } from '../integrations/issue-reconciler.js';
 import { decisionRetryable, overtakenDecisionIds } from '../rules/decision-applicability.js';
 import type {
@@ -32,10 +37,9 @@ import type {
   FactoryStartRequest,
 } from '../rules/start-coordinator.js';
 import { FactoryStartTransitionError, WorkItemRepositoryError } from '../rules/start-coordinator.js';
-import type { FactoryTransitionRequest, FactoryTransitionService } from '../rules/transition-service.js';
-import { workItemSource } from '../rules/types.js';
-import type { FactoryRuleBoardFlow, WorkItemSource } from '../rules/types.js';
+import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { LiveSessions } from '../session/live-sessions.js';
+import type { RunRepositoryResolution } from '../session/work-item-repository.js';
 import { auditRequestOrigin } from '../storage/domains/audit/domain.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { IntakeEvaluator } from '../storage/domains/boards/base.js';
@@ -71,10 +75,9 @@ import {
   movedBody,
   namedBody,
   scopedSnapshot,
+  etagDigest,
   sendJson,
   sendRevalidated,
-  sessionIdsWhere,
-  sha1,
 } from './board-snapshot.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import type { ProjectSessionsReader } from './project-sessions.js';
@@ -106,12 +109,19 @@ export interface WorkItemRoutesDeps extends RouteDependencies {
   intakeEvaluator?: IntakeEvaluator;
   /** Per-project queue-health threshold config. */
   queueHealth: QueueHealthStorage;
-  /** Governed stage-transition service. Stage moves 503 when absent. */
-  transitionService?: Pick<FactoryTransitionService, 'transition' | 'configVersion'>;
+  /** The board engine every stage move goes through. Stage moves 503 when absent. */
+  boardEngine?: Pick<FactoryBoardEngine, 'requestMove' | 'cardDeleted' | 'submitMove'>;
+  /** Tells the project's open boards how a move answered `202` ended. */
+  announceMove?: (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) => void;
   /** Coordinator that binds a Factory run before dispatching its kickoff. */
   startCoordinator?: Pick<FactoryStartCoordinator, 'prepare'>;
-  /** Materialized sessions, read to report which of the listed cards are being worked or wait on someone. */
-  liveSessions: Pick<LiveSessions, 'isRunning' | 'parked' | 'parkedIn'>;
+  sessionRepository?: (input: {
+    orgId: string;
+    factoryProjectId: string;
+    item: Card;
+  }) => Promise<RunRepositoryResolution>;
+  /** Materialized sessions, read to report which sessions wait on someone and which session a run's thread is on. */
+  liveSessions: Pick<LiveSessions, 'parked' | 'parkedIn' | 'sessionOnThread'>;
   /** This process's dispatcher run slots; absent or `undefined` while it runs no dispatcher. */
   runSlots?: () => { inUse: number; cap: number; interactive: { inUse: number; cap: number } } | undefined;
   projectSessions?: ProjectSessionsReader;
@@ -137,7 +147,7 @@ const wireVersions = new WeakMap<Card, string>();
  */
 function wireVersion(card: Card): string {
   let version = wireVersions.get(card);
-  if (version === undefined) wireVersions.set(card, (version = sha1(JSON.stringify(toWireWorkItem(card)))));
+  if (version === undefined) wireVersions.set(card, (version = etagDigest(JSON.stringify(toWireWorkItem(card)))));
   return version;
 }
 
@@ -195,6 +205,8 @@ function listQueryError(field: PropertyKey | undefined): string {
   }
 }
 
+/** What a person reads when a move taken on earlier broke instead of being refused. */
+const MOVE_FAILED_REASON = 'Factory could not move the card. Try again.';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function publicWorkItemMetadata(value: Record<string, unknown> | null): Record<string, unknown> | null {
@@ -428,16 +440,8 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
 
   /** Build the Factory work-item routes as Mastra `apiRoutes`. */
   routes(): ApiRoute[] {
-    const {
-      audit,
-      workItems,
-      queueHealth,
-      transitionService,
-      startCoordinator,
-      liveSessions,
-      projectSessions,
-      activeRuns,
-    } = this.deps;
+    const { audit, workItems, queueHealth, boardEngine, startCoordinator, liveSessions, projectSessions, activeRuns } =
+      this.deps;
     return [
       registerApiRoute(FACTORY_ROUTE_CONTRACTS.boardCatalog.path, {
         method: FACTORY_ROUTE_CONTRACTS.boardCatalog.method,
@@ -484,6 +488,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
                           }
                         : {}),
                       ...(phase.tools ? { tools: [...phase.tools] } : {}),
+                      outcomes: phaseOutcomes(board, phaseId).map(({ key, label, to }) => ({ key, label, to })),
                     }
                   : {}),
                 transitions: (board.transitions[phaseId] ?? []).map(({ outcome, to }) => ({ outcome, to })),
@@ -493,7 +498,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
           });
         },
       }),
-      // ── List the org's work items for a project, and which are being worked ─
+      // ── List the org's work items for a project ─────────────────────────────
       registerApiRoute(FACTORY_ROUTE_CONTRACTS.workItemList.path, {
         method: FACTORY_ROUTE_CONTRACTS.workItemList.method,
         requiresAuth: false,
@@ -531,21 +536,16 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
                 : source
                   ? cardsFiledFrom(board, source)
                   : ids && cardsWithIds(board, ids));
-          const items = part ?? board;
-          const running = sessionIdsWhere(items, sessionId => liveSessions.isRunning(sessionId));
-          const parked = sessionIdsWhere(items, sessionId => liveSessions.parked(sessionId) !== undefined);
           // A tab that kept the board gets what moved since its cursor: a body the size of the change.
           if (list.changed) {
             const workItems = list.changed.map(toWireWorkItem);
             const moved = { workItems, removedIds: list.removed, check: listCheck(board), cursor: list.cursor };
-            return sendJson(context, movedBody({ ...moved, runningSessionIds: running, parkedSessionIds: parked }), {
-              'Cache-Control': 'no-store',
-            });
+            return sendJson(context, movedBody(moved), { 'Cache-Control': 'no-store' });
           }
           const snapshot = part
             ? // A reader asks for cards by id to hold the bodies a phases answer names by version.
-              scopedSnapshot(part, ids ? toVersionedWireWorkItem : toWireWorkItem, running, parked, unstarted?.total)
-            : boardSnapshot(board, toWireWorkItem, running, parked, list.cursor);
+              scopedSnapshot(part, ids ? toVersionedWireWorkItem : toWireWorkItem, unstarted?.total)
+            : boardSnapshot(board, toWireWorkItem, list.cursor);
           // Every open tab refetches its list on each feed frame; most frames leave it unchanged.
           return sendRevalidated(context, snapshot);
         },
@@ -651,6 +651,8 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
             source: context.req.queries('source'),
             linearProject: context.req.queries('linearProject'),
             label: context.req.queries('label'),
+            pullRequest: context.req.queries('pullRequest'),
+            trust: context.req.queries('trust'),
             teammate: context.req.queries('teammate'),
             author: context.req.queries('author'),
             assignee: context.req.queries('assignee'),
@@ -677,15 +679,10 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
             resolved.userId,
             wireVersion,
           );
-          const names = {
-            ...body,
-            runningSessionIds: sessionIdsWhere(named, sessionId => liveSessions.isRunning(sessionId)),
-            parkedSessionIds: sessionIdsWhere(named, sessionId => liveSessions.parked(sessionId) !== undefined),
-          };
           // The board asks again on each feed frame; most frames change nothing it shows.
           return sendRevalidated(
             context,
-            namedBody(names, withBodies ? () => ({ workItems: named.map(toVersionedWireWorkItem) }) : undefined),
+            namedBody(body, withBodies ? () => ({ workItems: named.map(toVersionedWireWorkItem) }) : undefined),
           );
         },
       }),
@@ -851,7 +848,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
             const created = await createFactoryWorkItem({
               workItems,
               boards: await this.#boards.load(resolved),
-              transitionService,
+              boardEngine,
               intakeRoutes: this.deps.intakeRoutes,
               intakeEvaluator: this.deps.intakeEvaluator,
               audit: auditInput => audit.emit({ context: loose(c), input: auditInput }),
@@ -908,11 +905,11 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
           const { workItemId } = parsedPath.data;
           const parsed = parseTransitionBody(await readJson(context));
           if (!parsed) return c.json({ error: 'invalid_transition_request' }, 400);
-          if (!transitionService) {
+          if (!boardEngine) {
             return c.json({ error: 'factory_transition_unavailable' }, 503);
           }
           await workItems.ensureReady();
-          const result = await transitionService.transition({
+          const request: FactoryTransitionRequest = {
             ...parsed,
             orgId: resolved.orgId,
             factoryProjectId: resolved.factoryProjectId,
@@ -923,9 +920,70 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
               ...parsed.ingress,
               identity: `human:${resolved.userId}:${parsed.ingress.identity}`,
             },
-          });
+          };
+          // An engine whose moves take a while answers as soon as the move looks good, and the
+          // board hears how it ended on its feed stream, under the input id answered here. Without
+          // a way to tell the board, the move is answered in full, as before.
+          const { announceMove } = this.deps;
+          const submitted = boardEngine.submitMove && announceMove ? await boardEngine.submitMove(request) : undefined;
+          if (submitted && announceMove && 'inputId' in submitted) {
+            const { inputId } = submitted;
+            const announce = (move: FeedMove) =>
+              announceMove({ orgId: resolved.orgId, factoryProjectId: resolved.factoryProjectId }, move);
+            void submitted.settled.then(
+              settled =>
+                announce(
+                  settled.status === 'accepted'
+                    ? { inputId, status: 'accepted' }
+                    : { inputId, status: 'rejected', code: settled.code, reason: settled.reason },
+                ),
+              (error: unknown) => {
+                console.warn('[Factory] A move the board was promised an answer for failed.', error);
+                announce({ inputId, status: 'rejected', code: 'failed', reason: MOVE_FAILED_REASON });
+              },
+            );
+            return c.json({ inputId }, 202);
+          }
+          const result =
+            submitted && 'answered' in submitted ? submitted.answered : await boardEngine.requestMove(request);
           if (result.status === 'accepted') return c.json({ result });
           return c.json({ result }, result.code === 'stale' ? 409 : 422);
+        },
+      }),
+
+      registerApiRoute(FACTORY_ROUTE_CONTRACTS.workItemSessionRepository.path, {
+        method: FACTORY_ROUTE_CONTRACTS.workItemSessionRepository.method,
+        requiresAuth: false,
+        handler: async c => {
+          const context = loose(c);
+          const resolved = await this.#resolveProject(context);
+          if ('response' in resolved) return resolved.response;
+          const parsedPath = FACTORY_ROUTE_CONTRACTS.workItemSessionRepository.pathSchema.safeParse({
+            id: resolved.factoryProjectId,
+            workItemId: context.req.param('workItemId'),
+          });
+          if (!parsedPath.success) return c.json({ error: 'Work item not found' }, 404);
+          await workItems.ensureReady();
+          const item = await workItems.get({ orgId: resolved.orgId, id: parsedPath.data.workItemId });
+          if (!item || item.factoryProjectId !== resolved.factoryProjectId) {
+            return c.json({ error: 'Work item not found' }, 404);
+          }
+          const { sessionRepository } = this.deps;
+          if (!sessionRepository) return c.json({ error: 'factory_session_repository_unavailable' }, 503);
+          const resolution = await sessionRepository({
+            orgId: resolved.orgId,
+            factoryProjectId: resolved.factoryProjectId,
+            item,
+          });
+          return c.json(
+            resolution.status === 'resolved'
+              ? {
+                  status: resolution.status,
+                  projectRepositoryId: resolution.projectRepositoryId,
+                  slug: resolution.slug,
+                }
+              : { status: resolution.status, hint: resolution.hint },
+          );
         },
       }),
 
@@ -1123,6 +1181,12 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
           await workItems.ensureReady();
           const deleted = await workItems.delete({ orgId: tenant.orgId, id });
           if (!deleted) return c.json({ error: 'Work item not found' }, 404);
+          // The card is gone either way; what the engine kept for it is cleaned up on a best effort.
+          try {
+            await boardEngine?.cardDeleted?.({ workItemId: deleted.id });
+          } catch (error) {
+            console.warn("[Factory] Unable to end a deleted card's board run.", error);
+          }
           await audit.emit({
             context: loose(c),
             input: {

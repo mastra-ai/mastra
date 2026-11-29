@@ -1,6 +1,7 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '@mastra/playground-ui/components/Popover';
+import { SessionPanelToggle } from '@mastra/playground-ui/domains/factory';
 import { useState } from 'react';
 
 import { useWorkspacePanel } from '../context/useWorkspacePanel';
@@ -10,30 +11,17 @@ import { WorkspaceFilesContent } from './WorkspaceFilesContent';
 import { IconSidebarSimpleRightWide } from '@mastra/playground-ui/icons/central/IconSidebarSimpleRightWide';
 
 export function WorkspaceFilesToggle() {
-  const { open, setOpen, workspacePath, canDock } = useWorkspacePanel();
+  const { open, setOpen, hasContent, canDock } = useWorkspacePanel();
   const [size, setSize] = useState<WorkspacePanelSize>('compact');
 
-  if (!workspacePath) return null;
+  if (!hasContent) return null;
 
   const setPopoverOpen = (next: boolean) => {
     if (next) setSize('compact');
     setOpen(next);
   };
 
-  if (canDock) {
-    return (
-      <Button
-        size="icon-sm"
-        variant={open ? 'default' : 'ghost'}
-        tooltip={open ? 'Hide session panel' : 'Show session panel'}
-        aria-label="Session panel"
-        aria-pressed={open}
-        onClick={() => setOpen(!open)}
-      >
-        <IconSidebarSimpleRightWide />
-      </Button>
-    );
-  }
+  if (canDock) return <SessionPanelToggle open={open} onOpenChange={setOpen} />;
 
   return (
     <Popover open={open} onOpenChange={setPopoverOpen}>

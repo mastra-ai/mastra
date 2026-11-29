@@ -11,16 +11,15 @@ import {
   useUpdateAgentControllerSettingsMutation,
 } from '../../../../hooks/useUpdateAgentControllerSettingsMutation';
 import { AGENT_CONTROLLER_ID } from '../../chat/services/constants';
+import { FactorySkillsSection } from '../../boardConfig/components/skills/FactorySkillsSection';
 import { DebugSection } from './DebugSection';
 import { ConnectionsSection } from './ConnectionsSection';
 import { AccountSettingsSection } from './AccountSettingsSection';
 import { ConnectToolsSection } from './ConnectToolsSection';
 import { FactoryManagementSection } from './FactoryManagementSection';
-import { IntakeOrderSection } from './IntakeOrderSection';
 import { IntakeSection } from './IntakeSection';
-import { NotRoutedSection } from './NotRoutedSection';
 import { RepositoriesSection } from './RepositoriesSection';
-import { BehaviorSettings, GeneralSettings } from './SettingsPanel.parts';
+import { BehaviorSettings } from './SettingsPanel.parts';
 import { MemorySettings } from './MemorySettings';
 import { ModelsSettings } from './models/ModelsSettings';
 
@@ -58,15 +57,12 @@ export function SettingsPanel() {
   return (
     <>
       {section === 'account' && <AccountSettingsSection />}
-      {section === 'preferences' && <GeneralSettings />}
       {section === 'factory' && <FactoryManagementSection />}
       {section === 'connections' && <ConnectionsSection />}
       {section === 'repositories' && <RepositoriesSection />}
       {section === 'intake' && (
         <div className="flex flex-col gap-8">
           <IntakeSection />
-          {factoryId && <IntakeOrderSection factoryId={factoryId} />}
-          {factoryId && <NotRoutedSection factoryId={factoryId} />}
         </div>
       )}
       {section === 'models' && factoryId && <ModelsSettings factoryId={factoryId} />}
@@ -79,6 +75,7 @@ export function SettingsPanel() {
         />
       )}
       {section === 'tools' && <ConnectToolsSection />}
+      {section === 'skills' && factoryId && <FactorySkillsSection factoryId={factoryId} />}
       {section === 'debug' && <DebugSection />}
       {section === 'behavior' && (
         <BehaviorSettings

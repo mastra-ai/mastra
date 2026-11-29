@@ -1,16 +1,12 @@
-import type { CardContextSession } from '@mastra/factory/work-items/card-context-sessions';
+import type { CardContextSession, WorkItemSessionRef } from '@internal/factory-contract';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { Link } from 'react-router';
 
 import { useSessionActivityQuery } from '../../../../hooks/useSessionRows';
-import type { WorkItemSessionRef } from '../services/workItems';
+import { threadPath } from '../../workspaces/services/factoryPaths';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconChevronDownMedium } from '@mastra/playground-ui/icons/central/IconChevronDownMedium';
-
-export function cardSessionPath(factoryId: string, session: CardContextSession<WorkItemSessionRef>): string {
-  return `/factories/${factoryId}/workspaces/${session.ref.sessionId}/threads/${session.ref.threadId}`;
-}
 
 export function SessionContextMenu({
   factoryId,
@@ -39,7 +35,7 @@ export function SessionContextMenu({
             <DropdownMenu.Item
               key={session.context}
               aria-label={name}
-              render={<Link to={cardSessionPath(factoryId, session)} />}
+              render={<Link to={threadPath(factoryId, session.ref)} />}
             >
               <span
                 aria-hidden

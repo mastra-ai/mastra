@@ -112,6 +112,10 @@ export async function mountGCS(mountPath: string, config: E2BGCSMountConfig, ctx
 
   logger.debug(`${LOG_PREFIX} Mounting GCS:`, mountCmd);
 
+  // Last chance to notice that this mount lost the path while it was preparing:
+  // a stale call must not issue its FUSE mount after a newer one succeeded.
+  ctx.assertMountStillOwned?.();
+
   try {
     const result = await sandbox.commands.run(mountCmd, { timeoutMs: 60_000 });
     logger.debug(`${LOG_PREFIX} gcsfuse result:`, {

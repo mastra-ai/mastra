@@ -1,7 +1,5 @@
-import type {
-  FactoryDispatchFailureCode,
-  StoredFactoryDispatchFailureCode,
-} from '../storage/domains/work-items/base.js';
+import type { FactoryRuleRejectionCode, FactoryDispatchFailureCode } from '@internal/factory-contract';
+import type { StoredFactoryDispatchFailureCode } from '../storage/domains/work-items/base.js';
 
 interface FactoryDispatchFailureMetadata {
   /** A person may retry the failed decision. */
@@ -57,6 +55,19 @@ export class FactoryDispatchError extends Error {
   ) {
     super(message, options);
     this.name = 'FactoryDispatchError';
+  }
+}
+
+/** A transition the board's rules rejected while a decision was being applied. */
+export class FactoryRuleRejectedError extends Error {
+  constructor(
+    readonly code: FactoryRuleRejectionCode,
+    reason: string,
+    /** Every retry would replay this same refusal, so only a person can move the work on. */
+    readonly settled = false,
+  ) {
+    super(`${code}: ${reason}`);
+    this.name = 'FactoryRuleRejectedError';
   }
 }
 

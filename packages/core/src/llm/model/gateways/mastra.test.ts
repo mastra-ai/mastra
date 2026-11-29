@@ -80,6 +80,29 @@ describe('MastraGateway', () => {
     expect(providers.mastra?.models).toEqual(['openai/chat-model']);
   });
 
+  it.each([
+    ['https://gateway.example', 'https://gateway.example/v1/models'],
+    ['https://gateway.example///', 'https://gateway.example/v1/models'],
+    ['https://gateway.example/v1///', 'https://gateway.example/v1/models'],
+    ['https://gateway.example/api/', 'https://gateway.example/api/v1/models'],
+  ])('normalizes the base URL %s', async (baseUrl, expected) => {
+    process.env.MASTRA_GATEWAY_VERSION = 'v2';
+    const customFetch = vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }));
+    await new MastraGateway({ apiKey: 'deployment-key', baseUrl, customFetch }).fetchProviders();
+    expect(customFetch).toHaveBeenCalledWith(expected, expect.anything());
+  });
+
+  it('normalizes a base URL with a pathological run of slashes in linear time', async () => {
+    process.env.MASTRA_GATEWAY_VERSION = 'v2';
+    const customFetch = vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }));
+    const slashes = '/'.repeat(100_000);
+    const baseUrl = `https://gateway.example${slashes}api${slashes}`;
+    const started = performance.now();
+    await new MastraGateway({ apiKey: 'deployment-key', baseUrl, customFetch }).fetchProviders();
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(customFetch).toHaveBeenCalledWith(`https://gateway.example${slashes}api/v1/models`, expect.anything());
+  });
+
   it('preserves the Gateway key when customFetch replaces Authorization with OAuth', async () => {
     process.env.MASTRA_GATEWAY_VERSION = 'v2';
     const customFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -165,12 +188,15 @@ describe('MastraGateway', () => {
         });
     }
 
-    it('ignores a caller header that targets the reserved gateway header', async () => {
+    it.each([
+      ['ignores a caller header that targets the reserved gateway header', 'gpt-4o', 'openai'],
+      ['ignores a caller override on the anthropic path', 'claude-sonnet-4-20250514', 'anthropic'],
+    ] as const)('%s', async (_title, modelId, providerId) => {
       const { gateway, getHeaders } = createCapturingGateway();
 
       const model = gateway.resolveLanguageModel({
-        modelId: 'gpt-4o',
-        providerId: 'openai',
+        modelId,
+        providerId,
         apiKey: 'gateway-key',
         headers: { [GATEWAY_AUTH_HEADER]: 'Bearer caller-value', 'X-Custom': 'keep' },
       });
@@ -192,21 +218,6 @@ describe('MastraGateway', () => {
       await callModel(model);
 
       expect(getHeaders()?.get(GATEWAY_AUTH_HEADER)).toBe('Bearer gateway-key');
-    });
-
-    it('ignores a caller override on the anthropic path', async () => {
-      const { gateway, getHeaders } = createCapturingGateway();
-
-      const model = gateway.resolveLanguageModel({
-        modelId: 'claude-sonnet-4-20250514',
-        providerId: 'anthropic',
-        apiKey: 'gateway-key',
-        headers: { [GATEWAY_AUTH_HEADER]: 'Bearer caller-value', 'X-Custom': 'keep' },
-      });
-      await callModel(model);
-
-      expect(getHeaders()?.get(GATEWAY_AUTH_HEADER)).toBe('Bearer gateway-key');
-      expect(getHeaders()?.get('X-Custom')).toBe('keep');
     });
 
     it('still lets callers override User-Agent', async () => {
