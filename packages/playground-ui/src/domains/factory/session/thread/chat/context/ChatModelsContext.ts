@@ -1,4 +1,4 @@
-import type { ModelPack, ModelSelectionRequest } from '@internal/factory-contract';
+import type { ModelPack, ModelSelectionRequest } from '@mastra/client-js';
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { createContext } from 'react';
 

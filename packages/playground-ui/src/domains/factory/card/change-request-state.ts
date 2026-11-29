@@ -1,5 +1,9 @@
-import type { ChangeRequestProvider, PullRequestSubscription } from '@internal/factory-contract';
-import type { CardChangeRequest, PullRequestStatus } from '@mastra/client-js';
+import type {
+  CardChangeRequest,
+  ChangeRequestProvider,
+  PullRequestStatus,
+  PullRequestSubscription,
+} from '@mastra/client-js';
 
 export type { ChangeRequestProvider, PullRequestSubscription };
 

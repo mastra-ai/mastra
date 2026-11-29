@@ -1,4 +1,4 @@
-import type { ModelSelectionRequest } from '@internal/factory-contract';
+import type { ModelSelectionRequest } from '@mastra/client-js';
 import type { PendingImage } from '../context/ComposerImagesContext';
 import { DEFAULT_MODEL_SELECTION, readModelSelection } from './modelSelection';
 

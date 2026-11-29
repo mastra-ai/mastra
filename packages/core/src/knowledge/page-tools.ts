@@ -229,7 +229,7 @@ type HeldScope = { address: string; page?: KnowledgePage; role: KnowledgeRole | 
  * that write would link it under: without it a model sees no scopes on its first turn and concludes it
  * has nowhere to write. A stored scope it can't read keeps only its address.
  */
-async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
+export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
   const stored = await run.storage.getScopesByAddress(run.principals);
   return Promise.all(
     run.principals.map(async address => {
@@ -283,11 +283,15 @@ async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: Knowl
   return { note, page };
 }
 
-/** Pin authority over an audience entry: the run holds it, or rules give it editor+ there. */
+/** Shared persona audiences need editor authority even when the run holds them. */
 async function requireAudienceAuthority(run: KnowledgeRun, audience: string[]): Promise<void> {
   for (const address of audience) {
-    if (run.principals.includes(address)) continue;
-    if (!run.runtime.compiled.match(address)) {
+    const match = run.runtime.compiled.match(address);
+    const sharedPersona =
+      match?.compiled.declaration.mint === 'run-identity' &&
+      match.compiled.pattern.params.some(param => param === 'role' || param === 'teamId');
+    if (run.principals.includes(address) && !sharedPersona) continue;
+    if (!match) {
       throw new Error(`Pin audience "${address}" does not match a declared scope type.`);
     }
     const [scope] = await run.storage.getScopesByAddress([address]);

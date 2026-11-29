@@ -1,10 +1,5 @@
 import { defaultModelPack } from '@internal/factory-contract';
-import type {
-  ModelPackSet,
-  FactoryModelScope,
-  FactoryProject,
-  PersonalModelDefaultsResponse,
-} from '@internal/factory-contract';
+import type { ModelPackSet, FactoryModelScope, FactoryProject, PersonalModelDefaultsResponse } from '@mastra/client-js';
 
 import type { AvailableModelsTarget } from '@mastra/react/hooks/factory';
 

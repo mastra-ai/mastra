@@ -1,4 +1,4 @@
-import type { FactoryUserSession } from '@internal/factory-contract';
+import type { FactoryUserSession } from '@mastra/client-js';
 import type { UseQueryResult } from '@tanstack/react-query';
 
 import type { FailedDraft } from './handoffFiles';

@@ -11,4 +11,4 @@ export function selectionPack(selection: ModelSelectionRequest, set: ModelPackSe
   return picked ?? defaultModelPack(set);
 }
 import { defaultModelPack, modelSelectionRequestSchema } from '@internal/factory-contract';
-import type { ModelPack, ModelPackSet, ModelSelectionRequest } from '@internal/factory-contract';
+import type { ModelPack, ModelPackSet, ModelSelectionRequest } from '@mastra/client-js';

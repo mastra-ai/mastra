@@ -1,4 +1,4 @@
-import type { FactoryModelScope } from '@internal/factory-contract';
+import type { FactoryModelScope } from '@mastra/client-js';
 import { MODEL_DEFAULTS_ANCHORS, MODEL_ROUTES } from '@/domains/factory';
 
 export type SettingsSection =
