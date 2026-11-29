@@ -5,6 +5,7 @@ import type { ModelRoutingViewProps } from '../models/model-routing-view';
 
 import type { FactorySettingsBehavior } from './behavior-section';
 import type { FactorySettingsIntake } from './intake-section';
+import type { FactorySettingsRepositories } from './repositories-section';
 import type { FactorySettingsSkills } from './skills-section';
 import type { FactorySettingsTools } from './tools-section';
 
@@ -24,6 +25,7 @@ export interface FactorySettingsHost {
   behavior?: FactorySettingsBehavior;
   skills?: FactorySettingsSkills;
   intake?: FactorySettingsIntake;
+  repositories?: FactorySettingsRepositories;
 }
 
 export const FactorySettingsHostContext = createContext<FactorySettingsHost | null>(null);

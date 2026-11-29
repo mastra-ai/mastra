@@ -9,3 +9,4 @@ export * from './behavior-section';
 export * from './skills-section';
 export * from './intake-section';
 export * from './intake-source-listing';
+export * from './repositories-section';

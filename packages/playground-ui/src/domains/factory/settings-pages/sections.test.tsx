@@ -9,6 +9,7 @@ import { FactorySettingsHostContext } from './factory-settings-host';
 import { IntakeSection } from './intake-section';
 import { ModelsSection } from './models-section';
 import { PreferencesSection } from './preferences-section';
+import { RepositoriesSection } from './repositories-section';
 import { SkillsSection } from './skills-section';
 import { ToolsSection } from './tools-section';
 
@@ -174,5 +175,31 @@ describe('IntakeSection', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(onRetry).toHaveBeenCalled();
+  });
+});
+
+describe('RepositoriesSection', () => {
+  it('renders the host list under its own title and links to setup', () => {
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{
+          repositories: {
+            title: 'Repositories',
+            repositories: {
+              status: 'success',
+              ownerName: 'Coder',
+              panel: <p>repo list</p>,
+              setup: { href: '/agents/coder/edit', label: 'the agent' },
+            },
+            LinkComponent: 'a',
+          },
+        }}
+      >
+        <RepositoriesSection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    expect(screen.getByText('repo list')).toBeTruthy();
+    expect(screen.getByText(/Repositories agents in Coder can edit/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'the agent' }).getAttribute('href')).toBe('/agents/coder/edit');
   });
 });
