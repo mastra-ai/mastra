@@ -1,7 +1,7 @@
 import type { ModelSelectionRequest } from '@internal/factory-contract';
 import { useChat, useMastraClient } from '@mastra/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { ChatCommandsProvider } from '../chat/context/ChatCommandsProvider';
@@ -70,6 +70,8 @@ export function ManagedAgentSessionProvider({
   const [notices, setNotices] = useState<NoticeEntry[]>([]);
   const [resolvedPrompts, setResolvedPrompts] = useState<ReadonlySet<string>>(() => new Set());
   const [images, setImages] = useState<PendingImage[]>([]);
+  // A draft's composer creates the thread, then sends before the route catches up: that send goes to it.
+  const draftThreadId = useRef<string | undefined>(undefined);
   const historyError = chat.threadSubscriptionError;
   const historyLoading =
     Boolean(threadId) && !historyError && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
@@ -83,9 +85,11 @@ export function ManagedAgentSessionProvider({
   const sendMutation = useMutation({
     mutationFn: async (message: OutgoingMessage | string) => {
       const outgoing = typeof message === 'string' ? { text: message } : message;
+      const sendThreadId = threadId ?? draftThreadId.current;
+      draftThreadId.current = undefined;
       await chat.sendMessage({
         message: outgoing.text,
-        threadId,
+        threadId: sendThreadId,
         coreUserMessages: outgoing.files?.length
           ? [
               {
@@ -125,6 +129,7 @@ export function ManagedAgentSessionProvider({
   const createThreadMutation = useMutation({
     mutationFn: async () => {
       const thread = await client.createMemoryThread({ agentId, resourceId });
+      draftThreadId.current = thread.id;
       return { id: thread.id };
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: threadsKey }),

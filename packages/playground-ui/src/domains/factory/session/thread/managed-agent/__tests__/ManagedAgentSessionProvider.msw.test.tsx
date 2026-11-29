@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
+import type { CreateMemoryThreadResponse } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { useQuery } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -125,6 +126,10 @@ function serveThread(history: MastraDBMessage[]) {
       await record('send-message', request);
       return HttpResponse.json({ runId: 'run-1', signal: { id: 'signal-1' } });
     }),
+    http.post(`${AGENT_URL}/stream`, async ({ request }) => {
+      await record('stream', request);
+      return new HttpResponse(null, { status: 500 });
+    }),
     http.post(`${AGENT_URL}/send-tool-approval`, async ({ request }) => {
       await record('send-tool-approval', request);
       return HttpResponse.json({ accepted: true, runId: 'run-0', toolCallId: 'call-1' });
@@ -152,12 +157,20 @@ function serveThread(history: MastraDBMessage[]) {
   return { emit, ready, requests };
 }
 
-function renderSession(children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />) {
+function renderSession(
+  children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
+  sessionHost: SessionHost = host,
+) {
   return renderWithProviders(
-    <SessionHostContext.Provider value={host}>
+    <SessionHostContext.Provider value={sessionHost}>
       <SidebarProvider>
         <OverlaysProvider>
-          <ManagedAgentSessionProvider agentId={AGENT} resourceId={RESOURCE} threadId={THREAD} baseUrl={TEST_BASE_URL}>
+          <ManagedAgentSessionProvider
+            agentId={AGENT}
+            resourceId={RESOURCE}
+            threadId={sessionHost.threadId}
+            baseUrl={TEST_BASE_URL}
+          >
             {children}
           </ManagedAgentSessionProvider>
         </OverlaysProvider>
@@ -211,6 +224,35 @@ describe('ManagedAgentSessionProvider', () => {
     await thread.emit({ type: 'finish', runId: 'run-1', from: 'AGENT', payload: { stepResult: { reason: 'stop' } } });
 
     expect(await screen.findByText('Hi, ready.')).toBeTruthy();
+  });
+
+  it('stores the first message of a new session on the thread the draft created', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    const created: CreateMemoryThreadResponse = {
+      id: 'thread-new',
+      resourceId: RESOURCE,
+      createdAt: at(0),
+      updatedAt: at(0),
+    };
+    server.use(http.post(`${TEST_BASE_URL}/api/memory/threads`, () => HttpResponse.json(created)));
+    const draftHost: SessionHost = {
+      ...host,
+      threadId: undefined,
+      routeKind: 'draft',
+      location: { pathname: '/sessions/new', search: '', state: null },
+    };
+    renderSession(undefined, draftHost);
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await user.type(composer, 'Start the notes{Enter}');
+
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    expect(thread.requests.map(request => request.path)).not.toContain('stream');
+    expect(thread.requests.find(request => request.path === 'send-message')?.body).toMatchObject({
+      resourceId: RESOURCE,
+      threadId: 'thread-new',
+    });
   });
 
   it('stops loading and shows the failure when the thread history cannot be read', async () => {
