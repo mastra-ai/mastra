@@ -27,14 +27,14 @@ export function RoutingSourcesColumn({
   routeList: boolean;
 }) {
   const host = useBoardSettingsHost();
-  const providers = host.intakeProviders ?? [];
+  const providers = host.intakeProviders;
 
   const lanes = ARRIVAL_EVENTS.map(event => ({
     event,
     label: laneText(event).label,
     icon: <LaneIcon event={event} className="size-icon-sm text-foreground" />,
     filed: filed && (filed.get(event) ?? 0),
-    sources: providers
+    sources: (providers ?? [])
       .filter(provider => event !== 'pull_request.opened' || CODE_HOSTS.includes(provider))
       .map(provider => ({
         key: provider,
@@ -46,6 +46,8 @@ export function RoutingSourcesColumn({
   return (
     <SharedSourcesColumn
       lanes={lanes}
+      pending={providers === undefined && !host.intakeProvidersFailed}
+      error={providers === undefined && host.intakeProvidersFailed === true}
       routeList={routeList}
       intakeHref={host.intakeSettingsHref()}
       LinkComponent={host.SettingsLinkComponent ?? host.LinkComponent}
