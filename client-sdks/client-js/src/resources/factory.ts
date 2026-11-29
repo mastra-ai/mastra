@@ -1,4 +1,4 @@
-import { fromWireWorkItem, toWireCreateInput } from '@internal/factory-contract';
+import { fromWireWorkItem, isWireAuditPage, toWireCreateInput } from '@internal/factory-contract';
 import type {
   BoardPhasesRequest,
   BoardPhasesResponse,
@@ -252,7 +252,7 @@ export class Factory extends BaseResource {
   }
 
   /** Audit events of the project, newest first; `before` takes the previous page's `nextCursor`. */
-  auditEvents(
+  async auditEvents(
     options: { actorIds?: string[]; before?: string; limit?: number } = {},
     { signal }: Read = {},
   ): Promise<WireAuditPage> {
@@ -260,7 +260,9 @@ export class Factory extends BaseResource {
     if (options.actorIds?.length) query.set('actorIds', options.actorIds.join(','));
     if (options.before) query.set('before', options.before);
     if (options.limit) query.set('limit', String(options.limit));
-    return this.request(`${this.project}/audit${query.size > 0 ? `?${query}` : ''}`, { signal });
+    const page: unknown = await this.request(`${this.project}/audit${query.size > 0 ? `?${query}` : ''}`, { signal });
+    if (!isWireAuditPage(page)) throw new Error('Factory sent an audit page that is not a WireAuditPage');
+    return page;
   }
 
   /** Which sessions are running or parked, and which cards they hold. */

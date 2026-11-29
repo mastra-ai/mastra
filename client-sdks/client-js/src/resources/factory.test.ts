@@ -166,4 +166,14 @@ describe('Factory resource', () => {
       'http://localhost:4111/web/factory/projects/fp-1/session-activity',
     ]);
   });
+
+  it('refuses an audit page whose events lack targets', async () => {
+    mockFetch({
+      body: {
+        events: [{ id: 'e1', actorId: 'u1', actorType: 'user', action: 'card.moved', metadata: {}, occurredAt: 'x' }],
+        actors: {},
+      },
+    });
+    await expect(client.getFactory('fp-1').auditEvents()).rejects.toThrow(/not a WireAuditPage/);
+  });
 });
