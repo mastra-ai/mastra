@@ -104,6 +104,14 @@ export type {
   ProviderPerson,
   PullRequestFacts,
   PullRequestStatus,
+  ChangeRequestProvider,
+  PullRequestSubscription,
+  FactoryModelScope,
+  FactoryProject,
+  FactoryProjectPayload,
+  FactoryUserSession,
+  LinkedRepositoryPayload,
+  ModelPack,
   SessionRowStatus,
   SourceFilters,
   WireAuditActor,
@@ -202,13 +210,26 @@ export class FactoryRequestError extends MastraClientError {
   }
 }
 
-/** Factory answers failures with `{ message }` or `{ error }`; that text, not the raw body, becomes the error's message. */
+/** A failure with no answer from Factory, status 0, keeping what threw as its cause. */
+function unanswered(message: string, cause: Error): FactoryRequestError {
+  return Object.assign(new FactoryRequestError(0, '', message), { cause });
+}
+
+/**
+ * Factory answers failures with `{ message }` or `{ error }`; that text, not the raw body, becomes the error's message.
+ * A request Factory never answered, or answered with something unreadable, fails as a {@link FactoryRequestError}
+ * too, so a caller reads one error. A cancellation stays one, so React Query can tell it from a failure.
+ */
 export function toFactoryRequestError(error: unknown): unknown {
-  if (!(error instanceof MastraClientError)) return error;
-  const body = error.body as { message?: unknown; error?: unknown } | undefined;
-  const said = typeof body?.message === 'string' ? body.message : body?.error;
-  const message = typeof said === 'string' && said ? said : `Request failed (${error.status})`;
-  return new FactoryRequestError(error.status, error.statusText, message, error.body);
+  if (error instanceof MastraClientError) {
+    const body = error.body as { message?: unknown; error?: unknown } | undefined;
+    const said = [body?.message, body?.error].find((text): text is string => typeof text === 'string' && text !== '');
+    const message = said ?? `Request failed (${error.status})`;
+    return new FactoryRequestError(error.status, error.statusText, message, error.body);
+  }
+  if (error instanceof TypeError) return unanswered('Factory could not be reached.', error);
+  if (error instanceof SyntaxError) return unanswered("Factory's answer could not be read.", error);
+  return error;
 }
 
 /**

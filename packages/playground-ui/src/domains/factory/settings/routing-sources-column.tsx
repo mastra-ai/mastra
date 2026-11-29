@@ -46,8 +46,8 @@ export function RoutingSourcesColumn({
   return (
     <SharedSourcesColumn
       lanes={lanes}
-      pending={providers === undefined && !host.intakeProvidersFailed}
-      error={providers === undefined && host.intakeProvidersFailed === true}
+      pending={providers === undefined}
+      error={host.intakeProvidersFailed === true}
       routeList={routeList}
       intakeHref={host.intakeSettingsHref()}
       LinkComponent={host.SettingsLinkComponent ?? host.LinkComponent}

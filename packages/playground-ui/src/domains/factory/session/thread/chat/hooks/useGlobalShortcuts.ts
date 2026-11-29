@@ -17,7 +17,8 @@ export function useGlobalShortcuts() {
     if (overlays.isOpen('search')) return closeSearch;
     if (overlays.isOpen('shortcuts')) return () => overlays.close('shortcuts');
     if (overlays.isOpen('sidebar')) return () => overlays.close('sidebar');
-    if (busy) return () => void abort();
+    // A refused abort leaves the run going, and the transcript still shows it busy.
+    if (busy) return () => void abort().catch(() => undefined);
     return undefined;
   }
   const onEscape = escapeAction();

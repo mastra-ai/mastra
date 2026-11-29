@@ -1,6 +1,13 @@
 export {
   BOARD_PHASES_SORTS,
   boardPhasesResponseSchema,
+  intakeDryRunBodySchema,
+  intakeOrderBodySchema,
+  intakeRouteInputSchema,
+  intakeRoutePatchSchema,
+  intakeRouteReorderBodySchema,
+  intakeTestBodySchema,
+  replaceBoardBodySchema,
   runQueueResponseSchema,
   workItemActivityResponseSchema,
   workItemFilterOptionsResponseSchema,

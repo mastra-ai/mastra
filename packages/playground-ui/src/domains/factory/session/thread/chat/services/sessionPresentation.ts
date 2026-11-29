@@ -5,7 +5,7 @@ import {
   isPullRequestSource,
 } from '@internal/factory-contract';
 
-import type { WorkItem, WorkItemBoardSource as WorkItemSource, FactoryUserSession } from '@internal/factory-contract';
+import type { WorkItem, WorkItemBoardSource as WorkItemSource, FactoryUserSession } from '@mastra/client-js';
 
 const GITHUB_REVIEW_BRANCH = /^factory\/pr-([1-9]\d*)$/;
 const GITLAB_REVIEW_BRANCH = /^factory\/gitlab-mr-([1-9]\d*)-[a-z0-9]+$/;

@@ -51,10 +51,16 @@ export abstract class TextTransformer implements Transformer {
         if (this.addStartIndex) {
           const offset = index + previousChunkLen - this.overlap;
           let found = text.indexOf(chunk, Math.max(0, offset));
-          if (found === -1) {
+          // A chunk starts after the previous chunk and never past its end, so a match
+          // beyond that window is a later duplicate rather than this chunk's position.
+          const lastPossibleStart = previousIndex + previousChunkLen;
+          if (found === -1 || found > lastPossibleStart) {
             // overlap is measured by lengthFunction (e.g. tokens), not characters, so the
             // character offset can overshoot; retry from just after the previous chunk's start
-            found = text.indexOf(chunk, previousIndex + 1);
+            const retry = text.indexOf(chunk, previousIndex + 1);
+            if (retry !== -1 && (found === -1 || retry <= lastPossibleStart)) {
+              found = retry;
+            }
           }
           metadata.startIndex = found;
           if (found !== -1) {

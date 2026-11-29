@@ -1,4 +1,4 @@
-import type { ModelSelectionRequest } from '@internal/factory-contract';
+import type { ModelSelectionRequest } from '@mastra/client-js';
 import { useEffect, useRef } from 'react';
 import { useChatCommands } from '../context/ChatCommandsContext';
 

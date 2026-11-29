@@ -477,13 +477,16 @@ describe('MDocument', () => {
   describe('addStartIndex', () => {
     const text = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
 
-    const expectCorrectStartIndexes = (chunks: { text: string; metadata: Record<string, any> }[]) => {
+    const expectCorrectStartIndexes = (
+      chunks: { text: string; metadata: Record<string, any> }[],
+      source: string = text,
+    ) => {
       expect(chunks.length).toBeGreaterThan(1);
       let previous = -1;
       for (const chunk of chunks) {
         const startIndex = chunk.metadata.startIndex;
         expect(startIndex).toBeGreaterThan(previous);
-        expect(text.slice(startIndex).startsWith(chunk.text)).toBe(true);
+        expect(source.slice(startIndex).startsWith(chunk.text)).toBe(true);
         previous = startIndex;
       }
     };
@@ -523,6 +526,46 @@ describe('MDocument', () => {
       const chunks = await doc.chunk({ strategy: 'token', maxSize: 50, overlap: 0, addStartIndex: true });
 
       expectCorrectStartIndexes(chunks);
+    });
+
+    it('reports the real start of every chunk with the token strategy across Unicode scripts', async () => {
+      const unicodeText = 'English 中文 हिन्दी 日本語 👋🏽🌍🚀🧪\n'.repeat(12);
+      const doc = MDocument.fromText(unicodeText);
+      const chunks = await doc.chunk({
+        strategy: 'token',
+        encodingName: 'cl100k_base',
+        maxSize: 7,
+        overlap: 2,
+        stripWhitespace: false,
+        addStartIndex: true,
+      });
+
+      expectCorrectStartIndexes(chunks, unicodeText);
+      expect(chunks.filter(chunk => chunk.text.includes('\uFFFD'))).toEqual([]);
+    });
+
+    it('reports the real start of every chunk for mixed scripts without repeated sections', async () => {
+      const unicodeText =
+        'English 中文 हिन्दी 日本語 👋🏽🌍🚀🧪 ' +
+        'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ' +
+        '检索增强生成 हिन्दी पाठ 👋🏽🌍 ' +
+        'nu xi omicron pi rho sigma tau upsilon phi chi psi omega ' +
+        '日本語 中文 हिन्दी English 🚀🧪🌍👋🏽 ' +
+        'one two three four five six seven eight nine ten ' +
+        'अल्फा बीटा गामा डेल्टा 中文 日本語 ' +
+        'eleven twelve thirteen fourteen fifteen sixteen seventeen';
+      const doc = MDocument.fromText(unicodeText);
+      const chunks = await doc.chunk({
+        strategy: 'token',
+        encodingName: 'cl100k_base',
+        maxSize: 7,
+        overlap: 2,
+        stripWhitespace: false,
+        addStartIndex: true,
+      });
+
+      expectCorrectStartIndexes(chunks, unicodeText);
+      expect(chunks.filter(chunk => chunk.text.includes('\uFFFD'))).toEqual([]);
     });
   });
 
@@ -2865,6 +2908,80 @@ describe('MDocument', () => {
       expect(chunks.join('')).not.toBe(text);
     });
 
+    describe('Unicode boundaries (#31721)', () => {
+      const unicodeSamples: Array<[string, string]> = [
+        ['Chinese', '检索增强生成需要保留原始文本。中文分块不应该损坏字符。'],
+        ['Hindi', 'पुनर्प्राप्ति संवर्धित जनरेशन मूल पाठ को सुरक्षित रखता है।'],
+        ['Japanese', '検索拡張生成では元の文字列を保持する必要があります。'],
+        ['emoji', 'Hello 👋🏽 world 🌍! Mastra 🚀 Unicode 🧪. '],
+      ];
+
+      it.each(unicodeSamples)(
+        'rejoins %s text with no overlap and without replacement characters',
+        async (_name, text) => {
+          const doc = MDocument.fromText(text, { meta: 'data' });
+
+          await doc.chunk({
+            strategy: 'token',
+            encodingName: 'cl100k_base',
+            maxSize: 7,
+            overlap: 0,
+            stripWhitespace: false,
+          });
+
+          const chunks = doc.getText();
+
+          expect(chunks.length).toBeGreaterThan(1);
+          expect(chunks.filter(chunk => chunk.includes('\uFFFD'))).toEqual([]);
+          expect(chunks.join('')).toBe(text);
+        },
+      );
+
+      it.each(unicodeSamples)('keeps overlapping %s chunks free of replacement characters', async (_name, text) => {
+        const doc = MDocument.fromText(text, { meta: 'data' });
+
+        await doc.chunk({
+          strategy: 'token',
+          encodingName: 'cl100k_base',
+          maxSize: 7,
+          overlap: 2,
+          stripWhitespace: false,
+        });
+
+        const chunks = doc.getText();
+
+        expect(chunks.length).toBeGreaterThan(1);
+        expect(chunks.filter(chunk => chunk.includes('\uFFFD'))).toEqual([]);
+        for (const chunk of chunks) {
+          expect(text).toContain(chunk);
+        }
+      });
+
+      it.each([true, false])(
+        'preserves literal replacement characters next to emoji with stripWhitespace: %s',
+        async stripWhitespace => {
+          const text = 'before\uFFFDafter👋🏽'.repeat(12);
+          const doc = MDocument.fromText(text, { meta: 'data' });
+
+          await doc.chunk({
+            strategy: 'token',
+            encodingName: 'cl100k_base',
+            maxSize: 7,
+            overlap: 0,
+            stripWhitespace,
+          });
+
+          const chunks = doc.getText();
+
+          expect(chunks.length).toBeGreaterThan(1);
+          expect(chunks.some(chunk => chunk.includes('\uFFFD'))).toBe(true);
+          for (const chunk of chunks) {
+            expect(text).toContain(chunk);
+          }
+        },
+      );
+    });
+
     describe('Error cases', () => {
       it('should throw error for invalid chunk maxSize and overlap', async () => {
         const text = '  This has whitespace   ';
@@ -4485,6 +4602,45 @@ With some additional content to test the hierarchy.`;
       expect(secondChunk).toContain('### A Real Subsection');
       expect(secondChunk).not.toContain('# Real Header');
       expect(secondChunk).not.toContain('# This is not a real header');
+    });
+
+    it('should preserve a heading-only final section at EOF', async () => {
+      const text = `# Doc
+Body
+
+## Empty final section
+`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 500,
+      });
+
+      // The final heading has no body; it must still be retained. Do not assert
+      // an exact chunk count or heading-marker serialization because merging may
+      // legitimately combine the retained title with a neighbouring chunk.
+      expect(doc.getText().join('\n')).toContain('Empty final section');
+    });
+
+    it('should preserve a final section with a body at EOF', async () => {
+      const text = `# Doc
+Body
+
+## Final section
+Final body.`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 500,
+      });
+
+      const output = doc.getText().join('\n');
+      expect(output).toContain('Final section');
+      expect(output).toContain('Final body.');
     });
   });
 });

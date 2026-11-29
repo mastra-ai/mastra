@@ -6,6 +6,9 @@ import { BoardDefinitionError, compileBoardDefinition, declarationOf } from './d
 import type { AnyBoardConfig, BoardPhase, BoardPhaseDefinition } from './define-board.js';
 import type { InstalledBoard } from './registry.js';
 
+// Defined in @internal/factory-contract now; `@mastra/factory/boards/stored-board` keeps offering them.
+export { storedBoardDefinitionSchema, storedPhaseInputSchema };
+
 /**
  * A board as the API accepts it. Beyond the shape, it holds every rule `defineBoard()` enforces
  * (identifiers, lengths, phase kinds, runners, exit tools, conditions, targets), reported with
