@@ -4173,6 +4173,138 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
       await resetMockDefaults();
     }
   });
+
+  it('releases each path claim once the mount is done', async () => {
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      const paths = ['/data/a', '/data/b', '/data/c'];
+      const filesystems = paths.map((_, index) => ({ ...mockFilesystem(), id: `cycle-${index}` }));
+
+      for (const [index, mountPath] of paths.entries()) {
+        const result = await sandbox.mount(filesystems[index]!, mountPath);
+        expect(result.success).toBe(true);
+      }
+
+      expect(sandbox.mounts.entries.size).toBe(3);
+
+      for (const mountPath of paths) {
+        await sandbox.unmount(mountPath);
+      }
+
+      // A finished mount does not keep its path claimed: with the registrations
+      // gone there is nothing left holding those filesystems.
+      expect(sandbox.mounts.entries.size).toBe(0);
+      expect((sandbox as any)._mountClaims.size).toBe(0);
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      await resetMockDefaults();
+    }
+  });
+
+  it('does not keep a claim when the mount preflight fails', async () => {
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      // The preflight is a remote command; when it rejects the operation ends
+      // without an outcome, and the path must not stay claimed by it.
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        if (cmd.includes('mountpoint -q "/data"')) {
+          return Promise.reject(new Error('mountpoint failed'));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      await expect(sandbox.mount(mockFilesystem(), '/data')).rejects.toThrow();
+
+      expect((sandbox as any)._mountClaims.size).toBe(0);
+      expect(sandbox.mounts.get('/data')).toBeUndefined();
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      await resetMockDefaults();
+    }
+  });
+
+  it('keeps rejecting an operation superseded by a mount that already finished', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      const issued: string[] = [];
+      let holdOlderSetup = true;
+      let releaseOlder!: () => void;
+      const olderReleased = new Promise<void>(resolve => (releaseOlder = resolve));
+      let olderReached!: () => void;
+      const olderReachedPromise = new Promise<void>(resolve => (olderReached = resolve));
+
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        issued.push(cmd);
+        if (holdOlderSetup && cmd.includes('which s3fs')) {
+          holdOlderSetup = false;
+          olderReached();
+          return olderReleased.then(() => ({ exitCode: 0, stdout: 's3fs\n', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const older = {
+        ...mockFilesystem(),
+        id: 'older-claim-released',
+        getMountConfig: () => ({
+          type: 's3',
+          bucket: 'older-released-bucket',
+          region: 'us-east-1',
+          accessKeyId: 'k',
+          secretAccessKey: 's',
+        }),
+      };
+      const newer = {
+        ...mockFilesystem(),
+        id: 'newer-claim-released',
+        getMountConfig: () => ({
+          type: 's3',
+          bucket: 'newer-released-bucket',
+          region: 'us-east-1',
+          accessKeyId: 'k',
+          secretAccessKey: 's',
+        }),
+      };
+
+      const mountingOlder = sandbox.mount(older, '/data');
+      await olderReachedPromise;
+
+      const newerResult = await sandbox.mount(newer, '/data');
+      expect(newerResult.success).toBe(true);
+
+      // The newer operation is done and has released its claim, and the older
+      // call is still in its provider setup: it is still not its path to mount.
+      expect((sandbox as any)._mountClaims.size).toBe(0);
+
+      releaseOlder();
+      const olderResult = await mountingOlder;
+
+      expect(olderResult.success).toBe(false);
+      const fuseCommands = issued.filter(cmd => cmd.includes('sudo s3fs'));
+      expect(fuseCommands).toHaveLength(1);
+      expect(fuseCommands[0]).toContain('newer-released-bucket');
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+      expect((sandbox as any)._mountClaims.size).toBe(0);
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
 });
 
 /**

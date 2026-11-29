@@ -30,7 +30,8 @@ type InstructionsOption = string | ((opts: { defaultInstructions: string; reques
 /**
  * One mount() call's claim on a path. Identity is what matters: the newest call
  * for a path is the one whose claim the mount manager holds (see
- * `_mountClaims`), and every older claim is stale.
+ * `_mountClaims`), and every older claim is stale — including after the newest
+ * call finishes and releases its own.
  */
 type MountClaim = { filesystem: WorkspaceFilesystem };
 
@@ -304,6 +305,11 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * registration or issue its mount command, so a slower earlier call cannot win
    * over a later one, and a stale completion cannot delete or overwrite the
    * newer claim.
+   *
+   * An operation releases its own claim when it records its outcome (guarded by
+   * identity, so it never drops a newer claim), and destroy() clears the map. A
+   * call that started earlier keeps being rejected after the release: an absent
+   * claim never equals that call's own.
    */
   private _mountClaims = new Map<string, MountClaim>();
 
@@ -832,7 +838,15 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     }
 
     // Check if already mounted with matching config (e.g., when reconnecting to existing sandbox)
-    const existingMount = await this.checkExistingMount(mountPath, config);
+    let existingMount: 'not_mounted' | 'matching' | 'mismatched';
+    try {
+      existingMount = await this.checkExistingMount(mountPath, config);
+    } catch (error) {
+      // The preflight is a remote command and can reject. The operation ends
+      // without an outcome to record, so its claim must not outlive it.
+      this.releaseMountClaim(mountPath, operation.claim);
+      throw error;
+    }
 
     // checkExistingMount() runs a remote command, so a stop() and an explicit
     // unmount() can land while it is in flight. Nothing below may recreate the
@@ -854,7 +868,14 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       // so losing it here (an explicit unmount() deletes it) would drop the
       // desired mount when the artifact cleanup fails.
       this.logger.debug(`${LOG_PREFIX} Config mismatch, unmounting to re-mount with new config...`);
-      await this.unmountRemote(mountPath);
+      try {
+        await this.unmountRemote(mountPath);
+      } catch (error) {
+        // Detaching is a remote command too, and a stopped sandbox rejects here.
+        // Nothing is recorded for this operation, so release its claim as well.
+        this.releaseMountClaim(mountPath, operation.claim);
+        throw error;
+      }
       try {
         await this.cleanupMountArtifacts(mountPath);
       } catch (error) {
@@ -1060,10 +1081,10 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       return lostPath;
     }
 
-    // This call is the newest for the path when it finishes, but the claim stays:
-    // a call that started earlier and is still running has to be able to see that
-    // a newer one took the path, even after that newer one is done. The next
-    // mount() of the path replaces the claim with its own.
+    // The operation is over, so its claim goes with it. Holding it would keep the
+    // filesystem object alive for a path the caller may have finished with, and
+    // nothing reads it again.
+    this.releaseMountClaim(mountPath, operation.claim);
 
     if (operation.stoppingAtEntry || this._lifecycleGeneration !== operation.generation) {
       this.logger.debug(`${LOG_PREFIX} Sandbox stopped while mounting "${mountPath}"; remounting on the next start()`);
@@ -1105,6 +1126,20 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
   ): void {
     this.mounts.delete(mountPath);
     this.mounts.set(mountPath, { filesystem, state, config, error });
+  }
+
+  /**
+   * Drop a claim while this call still holds it, leaving a newer claim alone.
+   *
+   * mount() takes its claim before its first await and gives it up whenever it
+   * stops being the newest call for the path. A release can be skipped without
+   * harm: an absent claim never matches one still in flight, so the calls it
+   * superseded stay superseded.
+   */
+  private releaseMountClaim(mountPath: string, claim: MountClaim): void {
+    if (this._mountClaims.get(mountPath) === claim) {
+      this._mountClaims.delete(mountPath);
+    }
   }
 
   /**
@@ -1153,7 +1188,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     );
 
     if (!supersededBy) {
-      this._mountClaims.delete(mountPath);
+      this.releaseMountClaim(mountPath, claim);
     }
 
     return {
