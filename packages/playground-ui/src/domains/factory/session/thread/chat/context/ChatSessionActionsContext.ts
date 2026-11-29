@@ -1,5 +1,4 @@
-import type { ModelSelectionRequest } from '@internal/factory-contract';
-import type { PlanResume } from '@mastra/client-js';
+import type { ModelSelectionRequest, PlanResume } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { createContext } from 'react';
 

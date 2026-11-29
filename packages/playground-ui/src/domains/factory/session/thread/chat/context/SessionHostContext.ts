@@ -6,7 +6,7 @@ import type {
   WorkItem,
   ChangeRequestProvider,
   PullRequestSubscription,
-} from '@internal/factory-contract';
+} from '@mastra/client-js';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { createContext, useContext } from 'react';
 import type { AnchorHTMLAttributes, ForwardRefExoticComponent, RefAttributes } from 'react';

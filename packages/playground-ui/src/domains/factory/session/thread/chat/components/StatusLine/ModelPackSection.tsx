@@ -1,4 +1,4 @@
-import type { ModelPack } from '@internal/factory-contract';
+import type { ModelPack } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import { ModelPackTimeline } from '@/domains/factory';
 import { Badge } from '@/ds/components/Badge';

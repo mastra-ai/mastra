@@ -1,5 +1,5 @@
 import { DEFAULT_THINKING_LEVEL } from '@internal/factory-contract';
-import type { FactoryModelScope } from '@internal/factory-contract';
+import type { FactoryModelScope } from '@mastra/client-js';
 import type { ModelReasoningOption } from '@mastra/core/llm';
 import { getAvailableThinkingLevelsForModel, runThinkingLevel } from '@mastra/core/llm/reasoning';
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
