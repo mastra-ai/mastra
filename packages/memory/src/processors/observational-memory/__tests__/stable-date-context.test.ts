@@ -87,18 +87,21 @@ describe('stable observation date prefix', () => {
       }
       expect(prompts).toHaveLength(instants.length);
       const systems = prompts.map(prompt => prompt.filter(message => message.role === 'system'));
+      const isChunk = (message: { content: unknown }) =>
+        typeof message.content === 'string' && message.content.startsWith('<observations>\n');
+      const lastChunk = (messages: { content: unknown }[]) => messages.map(isChunk).lastIndexOf(true);
       const prefix = systems.map(messages => {
-        const closing = messages.findIndex(message => message.content === '</observations>');
+        const closing = lastChunk(messages);
         expect(closing).toBeGreaterThan(-1);
         return JSON.stringify(messages.slice(0, closing + 1));
       });
       expect(prefix[0]).toBe(prefix[1]);
       expect(prefix[1]).toBe(prefix[2]);
       for (const messages of systems) {
-        const closing = messages.findIndex(message => message.content === '</observations>');
-        const opening = messages.findIndex(message => message.content === '<observations>');
-        expect(messages.slice(opening + 1, closing)).toHaveLength(2);
-        const observationText = JSON.stringify(messages.slice(opening + 1, closing));
+        const closing = lastChunk(messages);
+        const opening = messages.findIndex(isChunk);
+        expect(messages.slice(opening, closing + 1).filter(isChunk)).toHaveLength(2);
+        const observationText = JSON.stringify(messages.slice(opening, closing + 1));
         expect(observationText).toContain('[3 days later]');
         expect(observationText).toContain('Date: Nov 18, 2026');
         expect(observationText).toContain('November 20, 2026');
