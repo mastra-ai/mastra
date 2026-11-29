@@ -4,6 +4,7 @@ import type { Components, ExtraProps } from 'react-markdown';
 
 import { bodyHeadings } from '../lib/bodyHeadings';
 import { scopeTitle } from '../lib/pageAddress';
+import { pageKindLabel } from '../lib/pageKind';
 import {
   KNOWLEDGE_NOTE,
   KNOWLEDGE_PAGE_ARTICLE,
@@ -369,7 +370,7 @@ export function KnowledgePageDetail({
     : (ancestors.find(candidate => candidate.id === page.scopeId) ?? pagesById.get(page.scopeId));
   const path = knowledgePagePath(page, ancestors);
 
-  const kind = page.isScope ? (page.displayLabel ?? 'Scope') : 'Page';
+  const kind = pageKindLabel(page);
   // Core's `related` leaves out the page and its ancestors, so notes mentioning them resolve against these too.
   const notePages = useMemo(
     () => new Map([...pagesById, ...[...ancestors, page].map(entry => [entry.id, entry] as const)]),

@@ -2,14 +2,17 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
 import { scopeSource, scopeTitle } from '../lib/pageAddress';
+import { sequenceItemCountLabel } from '../lib/pageKind';
 import { buildPageTree, childCountLabel, pageAncestorIds, visiblePageRows } from '../lib/pageTree';
 import { prefersMotion } from '../lib/useLeavingNodes';
 import type { KnowledgePagePayload } from '../pageTypes';
 import { KnowledgeSourceIcon } from './KnowledgeSourceIcon';
 
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { IconClock } from '@/ds/icons/central/IconClock';
 import { IconFileText } from '@/ds/icons/central/IconFileText';
 import { IconFolder1 } from '@/ds/icons/central/IconFolder1';
+import { IconListNumbers } from '@/ds/icons/central/IconListNumbers';
 import { IconPin } from '@/ds/icons/central/IconPin';
 import { cn } from '@/utils/cn';
 
@@ -262,7 +265,13 @@ export function KnowledgePageTree({
               <span className="flex shrink-0 items-center text-muted-foreground [&>svg]:size-icon-sm" aria-hidden>
                 {scopeSource(row.page)?.icon ? (
                   <KnowledgeSourceIcon page={row.page} />
-                ) : row.page.isScope || row.hasChildren ? (
+                ) : row.page.isScope ? (
+                  <IconFolder1 />
+                ) : row.page.sequence?.orderBy === 'timeline' ? (
+                  <IconClock data-testid="knowledge-tree-icon-timeline" />
+                ) : row.page.sequence ? (
+                  <IconListNumbers data-testid="knowledge-tree-icon-ordered" />
+                ) : row.hasChildren ? (
                   <IconFolder1 />
                 ) : (
                   <IconFileText />
@@ -271,6 +280,14 @@ export function KnowledgePageTree({
               <span className={cn('min-w-0 flex-1 truncate', row.page.isScope && 'font-medium')}>
                 {scopeTitle(row.page)}
               </span>
+              {sequenceItemCountLabel(row.page) ? (
+                <span
+                  data-testid="knowledge-tree-item-count"
+                  className="shrink-0 text-caption text-subtle-foreground tabular-nums"
+                >
+                  {sequenceItemCountLabel(row.page)}
+                </span>
+              ) : null}
               {row.page.childCount ? (
                 <span
                   data-testid="knowledge-tree-count"
