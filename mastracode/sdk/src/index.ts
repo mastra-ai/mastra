@@ -1561,10 +1561,12 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     },
     inputProcessors: async ({ requestContext }) => {
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
-      const skills = mastraCodeSkillsProcessor({
-        workspace: await baseCodeAgent.getWorkspace({ requestContext }),
-        requestContext,
-      });
+      // The lane also runs outside requests, where a throw drops every processor: without a workspace,
+      // leave the catalog to the Agent's default processor.
+      const workspace = await Promise.resolve()
+        .then(() => baseCodeAgent.getWorkspace({ requestContext }))
+        .catch(() => undefined);
+      const skills = mastraCodeSkillsProcessor({ workspace, requestContext });
       const resolveProcessors = (configured: InputProcessor[]) => [
         ...(skills ? [skills] : []),
         ...configured,
