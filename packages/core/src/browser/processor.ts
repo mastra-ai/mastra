@@ -1,3 +1,4 @@
+import { parseMemoryRequestContext } from '../memory/types';
 import type {
   ComputeStateSignalArgs,
   ComputeStateSignalResult,
@@ -88,10 +89,12 @@ export class BrowserContextProcessor {
       lines.push('The browser is running in visible mode (not headless).');
     }
 
-    // The session id and CDP URL change with each process or browser launch. With a state
-    // signal they travel in the browser state, so this system text stays the same and the
-    // provider's prompt cache survives a restart.
-    if (!this.#stateSignal) {
+    // The session id and CDP URL change with each process or browser launch. When a thread can
+    // carry the browser state signal they travel there, so this system text stays the same and
+    // the provider's prompt cache survives a restart.
+    const memoryContext = parseMemoryRequestContext(args.requestContext);
+    const stateCarriesIds = this.#stateSignal && Boolean(memoryContext?.thread?.id && memoryContext.resourceId);
+    if (!stateCarriesIds) {
       if (ctx.sessionId) {
         lines.push(`Session ID: ${ctx.sessionId}`);
       }
