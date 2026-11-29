@@ -36,7 +36,9 @@ import { Agent } from '@mastra/core/agent';
 import { PlatformBrowser } from '@mastra/platform';
 
 const agent = new Agent({
-  name: 'browser-agent',
+  id: 'browser-agent',
+  name: 'Browser Agent',
+  instructions: 'You browse the web to answer questions.',
   model: 'openai/gpt-4o-mini',
   browser: new PlatformBrowser(),
 });
