@@ -220,7 +220,7 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
     }
   });
 
-  it('reruns 5, 20 or 40 pages in place by path in at most two statements more than by parent', async () => {
+  it('reruns 5, 20 or 40 pages in place by path in at most one statement more than by parent', async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
     await pool.query(`CREATE SCHEMA ${schemaName}`);
     const knowledge = new Knowledge({
@@ -273,10 +273,13 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
         counts[`${mode} ${n}`] = rerun.statements;
       }
       // By path reads the node of the folder the binding made, which by parent's items name, once per gather read.
-      expect(counts[`path ${n}`]).toBeLessThanOrEqual(counts[`parent ${n}`]! + 2);
-      // No path, position or note read for a page in place: 32 and 34 where reading them cost 6 more each.
-      expect(counts[`parent ${n}`]).toBeLessThanOrEqual(32);
-      expect(counts[`path ${n}`]).toBeLessThanOrEqual(34);
+      // By path also reads the node of the folder the binding made, which by parent's items name.
+      expect(counts[`path ${n}`]).toBeLessThanOrEqual(counts[`parent ${n}`]! + 1);
+      // No path, position or note read for a page in place, and no second read when the lock finds
+      // every page at the version read, the target page's included: 28 and 29, where reading them
+      // cost 38 and 40.
+      expect(counts[`parent ${n}`]).toBeLessThanOrEqual(28);
+      expect(counts[`path ${n}`]).toBeLessThanOrEqual(29);
     }
     console.info('in-place rerun save statements', counts);
   });

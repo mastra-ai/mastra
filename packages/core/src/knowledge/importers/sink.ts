@@ -29,6 +29,7 @@ import {
   canBatchImportFlush,
   emptyImportOverlayMissing,
   gatherImportRows,
+  KnowledgeImportRereadRequiredError,
 } from './overlay';
 import type { ImportGatherPlan, ImportOverlayMissing, ImportOverlayRows } from './overlay';
 import type {
@@ -363,16 +364,20 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   }
 
   // The page's key path from its scope, or null when its chain is broken.
-  const keyPath = async (page: KnowledgePage): Promise<{ keys: string[]; ids: string[] } | null> => {
+  const keyPath = async (
+    page: KnowledgePage,
+  ): Promise<{ keys: string[]; ids: string[]; versions: number[] } | null> => {
     const keys: string[] = [];
     const ids: string[] = [];
-    if (page.isScope) return page.id === scope.id ? { keys, ids } : null;
+    const versions: number[] = [];
+    if (page.isScope) return page.id === scope.id ? { keys, ids, versions } : null;
     const parents = page.parentId ? await storage.getPageParents({ parentId: page.parentId, read: 'all' }) : [];
     for (const at of [page, ...parents]) {
-      if (at.isScope) return at.id === scope.id ? { keys, ids } : null;
+      if (at.isScope) return at.id === scope.id ? { keys, ids, versions } : null;
       if (!live(at) || at.key === undefined) return null;
       keys.unshift(at.key);
       ids.unshift(at.id);
+      versions.unshift(at.version);
     }
     return null;
   };
@@ -415,7 +420,13 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       // Where no other writer runs beside this transaction, the page and its chain can't change.
       if (page && path && storage.getCapabilities().serializedWriteTransactions) return { page, keys: path.keys };
       if (page && path) {
-        await storage.lockPages(path.ids);
+        // Locked at the versions read, the page and its chain stand: a move, rename or delete of any
+        // of them bumps its version, and a page gone since the read is missing from the lock.
+        const read = new Map(path.ids.map((id, i) => [id, path.versions[i]]));
+        const locked = await storage.lockPages(path.ids);
+        if (locked.length === read.size && locked.every(row => read.get(row.id) === row.version)) {
+          return { page, keys: path.keys };
+        }
         const fresh = await storage.getPage({ id: page.id, read: 'all' });
         const freshPath = live(fresh) ? await keyPath(fresh) : null;
         if (fresh && freshPath) return { page: fresh, keys: freshPath.keys };
@@ -1262,6 +1273,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         subtrees: [],
         linkTargets: removed,
         bindings: removed.length > 0,
+        inPlace: removed.length === 0,
       };
       const nodeAt = (sourceId: string) => rows.nodes.get(`${binding.id}\u0000${sourceId}`);
       const left = new Set<string>();
@@ -1281,6 +1293,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           if (op.item.path && op.item.path.length > 1) out.holders!.push(destination.id);
           continue;
         }
+        out.inPlace = false;
         out.paths.push({ scopeId: scope.id, path: leaf });
         if (destination.id) out.positions.push(destination.id);
         // An item whose page isn't under its destination (or, by path, at its key) moves, with its subtree.
@@ -1358,6 +1371,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     };
     const missing: ImportOverlayMissing = emptyImportOverlayMissing();
     let locked = new Set<string>();
+    // Set once a decide pass on rows read once went to create, move or delete: every later gather reads twice.
+    let reread = false;
     try {
       return await real.storage.transaction(async () => {
         for (let pass = 0; pass < BATCH_DECIDE_PASSES; pass++) {
@@ -1370,6 +1385,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             plan,
             missing,
             locked,
+            reread,
           });
           if (!rows) throw new BatchFallback('lock-churn');
           locked = rows.locked;
@@ -1387,6 +1403,10 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                 if (into instanceof Map) for (const [k, v] of set as Map<string, never>) into.set(k, v);
                 else for (const k of set as Set<string>) (into as Set<string>).add(k);
               }
+              continue;
+            }
+            if (error instanceof KnowledgeImportRereadRequiredError) {
+              reread = true;
               continue;
             }
             if (error instanceof KnowledgeImportBatchUnsupportedError) throw new BatchFallback(error.call);

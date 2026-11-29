@@ -2504,9 +2504,8 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         ((...args: never[]) => Promise<unknown>) | undefined
       >;
       if (!proto.applyPageWrites || !proto.getPagesByPaths || !importersProto.getNodesByPages) return;
-      // The reads one run makes. getNodes starts each gather read: one decide pass is one read and,
-      // where another writer could run beside the flush, the read again under the lock.
-      const reads = storage.getCapabilities().serializedWriteTransactions ? 1 : 2;
+      // The reads one run makes. getNodes starts each gather read: a rerun in place is one read, on a
+      // store that runs one transaction at a time or one whose lock finds the pages as read.
       const counted = async (ops: KnowledgeImporterOp[]) => {
         const spies = Object.fromEntries(
           ['getPagesByPaths', 'getLastChildPositions', 'listNotesByPages'].map(name => [
@@ -2550,10 +2549,10 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         counts: { created: 0, updated: 0, unchanged: 5, moved: 0 },
       });
       expect(rerun.reads).toEqual({ getPagesByPaths: 0, getLastChildPositions: 0, listNotesByPages: 0 });
-      expect(rerun.getNodes).toBe(reads);
+      expect(rerun.getNodes).toBe(1);
       // Only the folder the binding made, at each gather read: its holder is its child's parent
       // source. The other folders are items, whose nodes the gather read by source ID.
-      expect(rerun.byPage).toEqual(Array(reads).fill(start));
+      expect(rerun.byPage).toEqual([start]);
       expect(await node('x')).toMatchObject({ parentSourceId: 't' });
       expect(await node('t')).toMatchObject({ parentSourceId: 'a' });
       expect(await node('leaf')).toMatchObject({ parentSourceId: '~path:guides/start' });

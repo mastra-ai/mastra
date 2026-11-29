@@ -43,8 +43,10 @@ export interface KnowledgeStorageCapabilities {
    */
   supportsPageRekey?: boolean;
   /**
-   * Transactions run one at a time and `lockPages` holds nothing, so reading pages again after
-   * locking them returns what the first read did. Importer flushes then read their rows once.
+   * A write transaction excludes every other writer from its start (one at a time in process, or the
+   * database's write lock held from BEGIN, as SQLite's write transactions do) and `lockPages` holds
+   * nothing, so reading pages again after locking them returns what the first read did. Importer
+   * flushes then read their rows once.
    */
   serializedWriteTransactions?: boolean;
 }
@@ -249,14 +251,15 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /**
-   * On a {@link transaction} view: locks the pages' rows against other writers until commit. A no-op
-   * on stores whose transactions already exclude every other writer (one write transaction at a
-   * time).
+   * On a {@link transaction} view: locks the pages' rows against other writers until commit, and
+   * returns the id and version of each row it locked (a page that is gone has none). A no-op that
+   * returns nothing on stores whose transactions already exclude every other writer (one write
+   * transaction at a time).
    *
    * @experimental
    */
-  lockPages(_ids: string[]): Promise<void> {
-    return Promise.resolve();
+  lockPages(_ids: string[]): Promise<{ id: string; version: number }[]> {
+    return Promise.resolve([]);
   }
 
   /**

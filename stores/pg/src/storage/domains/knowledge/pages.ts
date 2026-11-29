@@ -905,12 +905,17 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   // Pages ----------------------------------------------------------------------------------------
 
-  /** Inside a transaction: locks the pages' rows until commit, in id order. */
-  async lockPages(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    await this.#client.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`, [
-      [...new Set(ids)],
-    ]);
+  /** Inside a transaction: locks the pages' rows until commit, in id order, and returns their versions. */
+  async lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
+    if (ids.length === 0) return [];
+    const result = await this.#client.query(
+      `SELECT "id", "version" FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`,
+      [[...new Set(ids)]],
+    );
+    return (result.rows as { id: string; version: number | string }[]).map(row => ({
+      id: row.id,
+      version: Number(row.version),
+    }));
   }
 
   async lockSubtree(rootId: string): Promise<string[]> {

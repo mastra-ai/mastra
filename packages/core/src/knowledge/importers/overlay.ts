@@ -45,6 +45,17 @@ export class KnowledgeImportNotGatheredError extends Error {
 }
 
 /** The flush needs a call the overlay doesn't model: it falls back to the per-op path. */
+/**
+ * The gather read the rows once, its plan writing pages only in place, and the decide pass went to
+ * create, move or delete a page anyway: one more pass reads them again under the lock.
+ */
+export class KnowledgeImportRereadRequiredError extends Error {
+  constructor(what: string) {
+    super(`The batched import flush needs its rows read again under the lock: ${what}`);
+    this.name = 'KnowledgeImportRereadRequiredError';
+  }
+}
+
 export class KnowledgeImportBatchUnsupportedError extends Error {
   constructor(readonly call: string) {
     super(`Not supported by the batched import flush: ${call}`);
@@ -135,6 +146,13 @@ export interface ImportOverlayRows {
   tooManyLinkers: Set<string>;
   /** The binding list, once read. */
   bindings?: KnowledgeImporterBindingRecord[];
+  /** The last plan wrote pages only in place. */
+  inPlace?: boolean;
+  /**
+   * Read once: locking changed none of the pages, so the rows stand for pages written in place.
+   * A create, move or delete needs them read again.
+   */
+  readOnce?: boolean;
 }
 
 export const emptyImportOverlayRows = (): ImportOverlayRows => ({
@@ -189,6 +207,8 @@ const copyRows = (rows: ImportOverlayRows): ImportOverlayRows => ({
   linkTargets: new Set(rows.linkTargets),
   tooManyLinkers: new Set(rows.tooManyLinkers),
   ...(rows.bindings ? { bindings: rows.bindings } : {}),
+  ...(rows.inPlace ? { inPlace: true } : {}),
+  ...(rows.readOnce ? { readOnce: true } : {}),
 });
 const copyState = (state: WorkingState): WorkingState => ({
   rows: copyRows(state.rows),
@@ -439,6 +459,7 @@ export class ImportOverlay {
           for (const id of unlocked) this.missing.locks.add(id);
           throw new KnowledgeImportNotGatheredError(`locks ${unlocked.join(', ')}`);
         }
+        return [];
       },
       listNotes: async ({ pageId }) => {
         if (!rows().notes.has(pageId)) {
@@ -452,6 +473,7 @@ export class ImportOverlay {
         };
       },
       createPage: async input => {
+        if (rows().readOnce) throw new KnowledgeImportRereadRequiredError('createPage');
         if (input.id !== undefined || input.position !== undefined) {
           throw new KnowledgeImportBatchUnsupportedError('createPage with id or position');
         }
@@ -580,6 +602,7 @@ export class ImportOverlay {
         return ids;
       },
       movePage: async input => {
+        if (rows().readOnce) throw new KnowledgeImportRereadRequiredError('movePage');
         if (input.position !== undefined) throw new KnowledgeImportBatchUnsupportedError('movePage with a position');
         const page = this.#livePage(input.id);
         if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
@@ -656,6 +679,7 @@ export class ImportOverlay {
         return structuredClone(moved);
       },
       deletePage: async input => {
+        if (rows().readOnce) throw new KnowledgeImportRereadRequiredError('deletePage');
         const page = this.#livePage(input.id);
         if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
@@ -887,6 +911,11 @@ export interface ImportGatherPlan {
   holders?: string[];
   /** Pages that may move or be removed: their subtrees are read. */
   subtrees: string[];
+  /**
+   * Every op writes a live page already where it goes, nothing is created, moved, taken over or
+   * removed: a lock that finds the same pages at the same versions needs no second read.
+   */
+  inPlace?: boolean;
   /** This binding's source IDs whose linking nodes may be listed. */
   linkTargets: string[];
   /** The binding list may be read. */
@@ -967,6 +996,8 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
   let plan = input.plan(rows);
   const carried: string[] = [];
   let held: string[] = [];
+  // The last plan saw every row the stages read: only then does its inPlace hold.
+  let settled = false;
   for (let stage = 0; stage < GATHER_PLAN_STAGES; stage++) {
     if (stage) plan = input.plan(rows);
     const before = rows.pages.size + rows.paths.size + rows.complete.size;
@@ -1036,7 +1067,10 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
       }
     }
 
-    if (rows.pages.size + rows.paths.size + rows.complete.size === before) break;
+    if (rows.pages.size + rows.paths.size + rows.complete.size === before) {
+      settled = true;
+      break;
+    }
   }
   const targets = new Set(plan.linkTargets);
   for (const id of carried) {
@@ -1089,6 +1123,7 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
     const last = await storage.getLastChildPositions!({ parentIds: positions });
     for (const id of positions) rows.positions.set(id, last[id] ?? null);
   }
+  rows.inPlace = settled && !!plan.inPlace;
   return rows;
 }
 
@@ -1111,7 +1146,7 @@ const lockable = (rows: ImportOverlayRows) =>
  * second read finds that the first didn't are locked too, and read again, up to `rounds` times.
  */
 export async function gatherImportRows(
-  input: ImportGatherInput & { locked?: Set<string>; rounds?: number },
+  input: ImportGatherInput & { locked?: Set<string>; rounds?: number; reread?: boolean },
 ): Promise<ImportOverlayRows | null> {
   const locked = new Set(input.locked ?? []);
   let rows = await readImportRows(input);
@@ -1128,8 +1163,19 @@ export async function gatherImportRows(
       rows.locked = locked;
       return rows;
     }
-    await input.storage.lockPages(unlocked.sort());
+    const versions = await input.storage.lockPages(unlocked.sort());
     for (const id of unlocked) locked.add(id);
+    // Writing only in place, and the lock found every page read, each at the version read: what a
+    // second read could change is what a version can't show (new children, notes), and an in-place
+    // write reads neither. A page gone since the read is missing from the lock, so the sets must match.
+    if (round === 0 && !input.reread && rows.inPlace && rows.notes.size === 0 && versions.length === unlocked.length) {
+      const read = new Map(versions.map(row => [row.id, row.version]));
+      if (unlocked.every(id => read.get(id) === rows.pages.get(id)?.version)) {
+        rows.locked = locked;
+        rows.readOnce = true;
+        return rows;
+      }
+    }
     rows = await readImportRows(input);
   }
   return null;
