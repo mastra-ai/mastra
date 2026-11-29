@@ -27,11 +27,6 @@ import type {
  */
 type InstructionsOption = string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string);
 
-/**
- * A mount registration as held by {@link MountManager}. Derived from the manager
- * itself to avoid importing a type core does not export from `@mastra/core/workspace`.
- */
-type MountEntrySnapshot = NonNullable<ReturnType<MountManager['get']>>;
 import { MastraSandbox, SandboxError, SandboxNotReadyError, assertModesUnsupported } from '@mastra/core/workspace';
 import { Sandbox, Template } from 'e2b';
 import type {
@@ -257,6 +252,23 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
   protected _sandbox: Sandbox | null = null;
   private _createdAt: Date | null = null;
   private _isRetrying = false;
+
+  /**
+   * Bumped at the start and at the end of every {@link stop}. A mount() call
+   * that sees a different value when it finishes overlapped a stop: stop()
+   * detaches every mount before pausing, so that call must not report the path
+   * as mounted.
+   */
+  private _lifecycleGeneration = 0;
+
+  /**
+   * True from the moment {@link stop} starts detaching until it has requeued the
+   * registrations. A mount() call that started while this is true is detached by
+   * that stop no matter how long it takes, so it must not report the path as
+   * mounted either.
+   */
+  private _stopping = false;
+
   private _filesystem?: E2BSandboxFilesystem;
   private readonly timeout: number;
   protected readonly templateSpec?: TemplateSpec;
@@ -551,7 +563,11 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     // start() begin with no mounts at all. The registrations are requeued as
     // pending below so the base class's processPending() remounts them on the
     // next start().
-    const registered = this.snapshotMountRegistrations();
+    //
+    // Opening lifecycle bump: mounts already in flight are detached by this
+    // stop(), so they must not report themselves as mounted when they finish.
+    this._lifecycleGeneration += 1;
+    this._stopping = true;
 
     try {
       // Detach all filesystems before pausing.
@@ -584,41 +600,31 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       // remounts them. This runs even when the pause failed: the mounts were
       // already detached, so the manager must still describe them if the
       // sandbox is started again.
-      this.requeueMountRegistrations(registered);
+      this.requeueMountRegistrations();
+      // Closing lifecycle bump: a mount that began while this stop() was in
+      // flight is just as stale as one that began before it, so it must not be
+      // able to report itself as mounted after this point either.
+      this._lifecycleGeneration += 1;
+      this._stopping = false;
     }
-  }
-
-  /**
-   * Capture the mount path → entry pairs currently known to the manager, so
-   * {@link stop} can describe them again after detaching them. The entry
-   * reference is kept to tell afterwards whether a path was re-registered
-   * while stop() was in flight.
-   */
-  private snapshotMountRegistrations(): Map<string, MountEntrySnapshot> {
-    const registrations = new Map<string, MountEntrySnapshot>();
-    for (const [mountPath, entry] of this.mounts.entries) {
-      registrations.set(mountPath, entry);
-    }
-    return registrations;
   }
 
   /**
    * Mark the mounts {@link stop} detached as pending for the next start().
    *
-   * A path whose entry is no longer the snapshotted one was re-registered
-   * (or removed) while stop() was in flight. That newer desired state wins:
-   * overwriting it with the snapshot would mount a stale filesystem on the
-   * next start().
+   * stop() detaches every mount before pausing (FUSE mounts do not survive a
+   * pause), so nothing is attached when it returns and every registration has to
+   * come back up on the next start(). That includes a path registered while
+   * stop() was in flight: skipping it would leave the entry in whatever state
+   * the concurrent mount() left behind — `mounted` for a mount stop() already
+   * detached — and processPending() only remounts pending entries.
+   *
+   * The newer registration still wins: MountManager.set() only refreshes state
+   * and error on an existing entry, so the filesystem the next start() mounts is
+   * the one the newer registration described.
    */
-  private requeueMountRegistrations(snapshot: Map<string, MountEntrySnapshot>): void {
-    for (const [mountPath, entry] of snapshot) {
-      if (this.mounts.get(mountPath) !== entry) {
-        this.logger.debug(`${LOG_PREFIX} Keeping mount re-registered during stop() at ${mountPath}`);
-        continue;
-      }
-      // Pending so the next start() remounts it. A mount that is still attached
-      // because its detach failed is detected (and remounted) by mount() via
-      // checkExistingMount().
+  private requeueMountRegistrations(): void {
+    for (const mountPath of [...this.mounts.entries.keys()]) {
       this.mounts.set(mountPath, { state: 'pending', error: undefined });
     }
   }
@@ -748,13 +754,29 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
 
     this.logger.debug(`${LOG_PREFIX} Mounting "${mountPath}"...`);
 
+    // Whatever this call ends up doing, the mount manager has to describe the
+    // filesystem being mounted here. See rememberMountFilesystem().
+    this.rememberMountFilesystem(mountPath, filesystem);
+
+    // Captured before the first await: if stop() is running now, or moves the
+    // generation while this mount is in flight, the path is detached by that
+    // stop and this call must not report it as mounted.
+    const lifecycleGeneration = this._lifecycleGeneration;
+    const stoppingAtEntry = this._stopping;
+
     // Get mount config - MountManager validates this exists before calling mount()
     const config = filesystem.getMountConfig?.() as E2BMountConfig | undefined;
     if (!config) {
       const error = `Filesystem "${filesystem.id}" does not provide a mount config`;
       this.logger.error(`${LOG_PREFIX} ${error}`);
-      this.mounts.set(mountPath, { filesystem, state: 'error', error });
-      return { success: false, mountPath, error };
+      return this.recordMountOutcome(
+        mountPath,
+        filesystem,
+        undefined,
+        { state: 'error', error },
+        lifecycleGeneration,
+        stoppingAtEntry,
+      );
     }
 
     // Check if already mounted with matching config (e.g., when reconnecting to existing sandbox)
@@ -763,23 +785,33 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       this.logger.debug(
         `${LOG_PREFIX} Detected existing mount for ${filesystem.provider} ("${filesystem.id}") at "${mountPath}" with correct config, skipping`,
       );
-      // Already mounted with the wanted config, so skip the mount. Record which
-      // filesystem is mounted here anyway: a retained registration for a
-      // different filesystem must not outlive a successful mount at this path.
-      this.rememberMountFilesystem(mountPath, filesystem);
-      this.mounts.set(mountPath, { filesystem, state: 'mounted', config });
-      return { success: true, mountPath };
+      // Already mounted with the wanted config, so skip the mount.
+      return this.recordMountOutcome(
+        mountPath,
+        filesystem,
+        config,
+        { state: 'mounted' },
+        lifecycleGeneration,
+        stoppingAtEntry,
+      );
     } else if (existingMount === 'mismatched') {
-      // Different config - unmount and re-mount
+      // Different config: detach the existing mount and mount over it. The
+      // registration is deliberately kept - this call is bringing the path up,
+      // so losing it here (an explicit unmount() deletes it) would drop the
+      // desired mount when the artifact cleanup fails.
       this.logger.debug(`${LOG_PREFIX} Config mismatch, unmounting to re-mount with new config...`);
-      await this.unmount(mountPath);
+      await this.unmountRemote(mountPath);
+      try {
+        await this.cleanupMountArtifacts(mountPath);
+      } catch (error) {
+        // Best-effort: the mount below recreates the directory and rewrites the
+        // marker.
+        this.logger.debug(`${LOG_PREFIX} Cleanup after the mismatched unmount failed for "${mountPath}":`, error);
+      }
     }
     this.logger.debug(`${LOG_PREFIX} Config type: ${config.type}`);
 
     // Mark as mounting (handles direct mount() calls; MountManager also sets this for processPending).
-    // Recreate the entry first when it still describes another filesystem, so a
-    // retained registration cannot outlive the filesystem mounted now.
-    this.rememberMountFilesystem(mountPath, filesystem);
     this.mounts.set(mountPath, { filesystem, state: 'mounting', config });
 
     // Check if directory exists and is non-empty (would shadow existing files)
@@ -790,8 +822,14 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       if (checkResult.stdout.trim() === 'non-empty') {
         const error = `Cannot mount at ${mountPath}: directory exists and is not empty. Mounting would hide existing files. Use a different path or empty the directory first.`;
         this.logger.error(`${LOG_PREFIX} ${error}`);
-        this.mounts.set(mountPath, { filesystem, state: 'error', config, error });
-        return { success: false, mountPath, error };
+        return this.recordMountOutcome(
+          mountPath,
+          filesystem,
+          config,
+          { state: 'error', error },
+          lifecycleGeneration,
+          stoppingAtEntry,
+        );
       }
     } catch {
       // Check failed, proceed anyway
@@ -809,8 +847,14 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       this.logger.debug(`${LOG_PREFIX} Created mount directory for mount path "${mountPath}":`, mkdirResult);
     } catch (mkdirError) {
       this.logger.debug(`${LOG_PREFIX} mkdir error for "${mountPath}":`, mkdirError);
-      this.mounts.set(mountPath, { filesystem, state: 'error', config, error: String(mkdirError) });
-      return { success: false, mountPath, error: String(mkdirError) };
+      return this.recordMountOutcome(
+        mountPath,
+        filesystem,
+        config,
+        { state: 'error', error: String(mkdirError) },
+        lifecycleGeneration,
+        stoppingAtEntry,
+      );
     }
 
     // Create mount context for mount operations
@@ -836,25 +880,31 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
           await mountAzure(mountPath, config as E2BAzureBlobMountConfig, mountCtx);
           this.logger.debug(`${LOG_PREFIX} Mounted Azure Blob container at ${mountPath}`);
           break;
-        default:
-          this.mounts.set(mountPath, {
-            filesystem,
-            state: 'unsupported',
-            config,
-            error: `Unsupported mount type: ${(config as FilesystemMountConfig).type}`,
-          });
-          return {
-            success: false,
+        default: {
+          const error = `Unsupported mount type: ${(config as FilesystemMountConfig).type}`;
+          return this.recordMountOutcome(
             mountPath,
-            error: `Unsupported mount type: ${(config as FilesystemMountConfig).type}`,
-          };
+            filesystem,
+            config,
+            { state: 'unsupported', error },
+            lifecycleGeneration,
+            stoppingAtEntry,
+          );
+        }
       }
     } catch (error) {
       this.logger.error(
         `${LOG_PREFIX} Error mounting "${filesystem.provider}" (${filesystem.id}) at "${mountPath}":`,
         error,
       );
-      this.mounts.set(mountPath, { filesystem, state: 'error', config, error: String(error) });
+      const failure = this.recordMountOutcome(
+        mountPath,
+        filesystem,
+        config,
+        { state: 'error', error: String(error) },
+        lifecycleGeneration,
+        stoppingAtEntry,
+      );
 
       // Clean up the directory we created since mount failed
       try {
@@ -864,17 +914,26 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
         // Ignore cleanup errors
       }
 
-      return { success: false, mountPath, error: String(error) };
+      return failure;
     }
 
-    // Mark as mounted
-    this.mounts.set(mountPath, { state: 'mounted', config });
+    const mounted = this.recordMountOutcome(
+      mountPath,
+      filesystem,
+      config,
+      { state: 'mounted' },
+      lifecycleGeneration,
+      stoppingAtEntry,
+    );
+    if (!mounted.success) {
+      return mounted;
+    }
 
     // Write marker file so we can detect config changes on reconnect
     await this.writeMarkerFile(mountPath);
 
     this.logger.debug(`${LOG_PREFIX} Mounted ${mountPath}`);
-    return { success: true, mountPath };
+    return mounted;
   }
 
   /**
@@ -883,11 +942,70 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * The registration is dropped as soon as the remote mount is gone, before the
    * marker file and directory cleanup: a cleanup failure must not leave a mount
    * the caller explicitly removed registered, or the next start() remounts it.
+   * While the sandbox is stopped there is nothing attached to detach, so the
+   * registration is dropped straight away (see {@link stop}).
    */
   async unmount(mountPath: string): Promise<void> {
+    validateMountPath(mountPath);
+
+    if (!this._sandbox) {
+      // Nothing is attached while the sandbox is stopped and no command can run
+      // against it, so there is nothing to detach and no artifacts to clean up.
+      // Forget the registration anyway: the caller asked for this path to be
+      // unmounted, and keeping it would remount the filesystem on the next
+      // start().
+      this.mounts.delete(mountPath);
+      this.logger.debug(`${LOG_PREFIX} Forgot the mount registration for "${mountPath}" (sandbox is not running)`);
+      return;
+    }
+
     await this.unmountRemote(mountPath);
     this.mounts.delete(mountPath);
     await this.cleanupMountArtifacts(mountPath);
+  }
+
+  /**
+   * Record the outcome of a mount() call, unless a {@link stop} crossed it.
+   *
+   * stop() detaches every mount before pausing, so a mount that overlapped it is
+   * not attached when it finishes. Recording `mounted` would make the next
+   * start() skip the path (processPending() only remounts pending entries), and
+   * recording `error` or `unsupported` would take it out of play for good. In
+   * both cases the path is re-registered as a fresh pending entry instead, so the
+   * next start() retries the mount, and the caller is told the mount did not
+   * survive the stop.
+   *
+   * `stoppingAtEntry` covers a mount that began while a stop was already running
+   * (it captured the generation that stop had just bumped), and the generation
+   * covers one that began before the stop and finished after it.
+   */
+  private recordMountOutcome(
+    mountPath: string,
+    filesystem: WorkspaceFilesystem,
+    config: E2BMountConfig | undefined,
+    outcome: { state: 'mounted' | 'error' | 'unsupported'; error?: string },
+    lifecycleGeneration: number,
+    stoppingAtEntry: boolean,
+  ): MountResult {
+    if (stoppingAtEntry || this._lifecycleGeneration !== lifecycleGeneration) {
+      this.logger.debug(`${LOG_PREFIX} Sandbox stopped while mounting "${mountPath}"; remounting on the next start()`);
+      // A fresh entry rather than an in-place update: MountManager's
+      // processPending() writes its result onto the entry object it captured, so
+      // replacing the object keeps this pending state from being overwritten by
+      // the remount that called mount().
+      this.mounts.delete(mountPath);
+      this.mounts.set(mountPath, { filesystem, state: 'pending', error: undefined });
+      return {
+        success: false,
+        mountPath,
+        error: 'Sandbox stopped while mounting; the filesystem will be remounted on the next start()',
+      };
+    }
+
+    this.mounts.set(mountPath, { filesystem, state: outcome.state, config, error: outcome.error });
+    return outcome.state === 'mounted'
+      ? { success: true, mountPath }
+      : { success: false, mountPath, error: outcome.error };
   }
 
   /**
