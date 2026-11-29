@@ -210,8 +210,53 @@ describe('Factory resource', () => {
     ]);
   });
 
+  it('refuses an audit page whose events lack targets', async () => {
+    mockFetch({
+      body: {
+        events: [{ id: 'e1', actorId: 'u1', actorType: 'user', action: 'card.moved', metadata: {}, occurredAt: 'x' }],
+        actors: {},
+      },
+    });
+    await expect(client.getFactory('fp-1').auditEvents()).rejects.toThrow(/not a WireAuditPage/);
+  });
+
+  describe('when the server is older than the board loop', () => {
+    const phase = (id: string) => ({ id, title: id, kind: 'resting' });
+
+    it('gives Work and the retired Review board the loop that server ran by fixed phase ids', async () => {
+      mockFetch({
+        body: {
+          boards: [
+            { id: 'work', title: 'Work', initialPhase: 'triage', phases: ['triage', 'execute', 'done'].map(phase) },
+            { id: 'review', title: 'Review', initialPhase: 'review', phases: ['review', 'done'].map(phase) },
+            { id: 'custom', title: 'Custom', initialPhase: 'triage', phases: [phase('triage')] },
+          ],
+        },
+      });
+
+      const { boards } = await client.getFactory('fp-1').boardCatalog();
+
+      expect(boards.map(board => board.flow)).toEqual([
+        { triage: 'triage', build: 'execute', completed: 'done' },
+        { pullRequestReview: 'review', completed: 'done' },
+        undefined,
+      ]);
+    });
+
+    it('keeps the loop a newer server sends', async () => {
+      const flow = { triage: 'intake' };
+      mockFetch({
+        body: { boards: [{ id: 'work', title: 'Work', initialPhase: 'intake', phases: [phase('intake')], flow }] },
+      });
+
+      const { boards } = await client.getFactory('fp-1').boardCatalog();
+
+      expect(boards[0]?.flow).toEqual(flow);
+    });
+  });
+
   it('reads the board catalog, one board and the intake routes, and saves a board', async () => {
-    const fetchMock = mockFetch({ body: {} });
+    const fetchMock = mockFetch({ body: { boards: [] } }, { body: {} });
     const factory = client.getFactory('fp-1');
     await factory.boardCatalog();
     await factory.board('my board');
