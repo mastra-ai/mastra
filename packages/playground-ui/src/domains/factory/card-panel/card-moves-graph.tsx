@@ -1,5 +1,4 @@
-import type { WorkItemStageEntry } from '@internal/factory-contract';
-import type { InstalledBoardInfo } from '@mastra/client-js';
+import type { InstalledBoardInfo, WorkItemStageEntry } from '@mastra/client-js';
 
 import type { MovesGraphLabels } from '..';
 import { MovesGraph as SharedMovesGraph, elapsedLabel } from '../session';
