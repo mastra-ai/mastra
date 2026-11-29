@@ -397,7 +397,8 @@ export function KnowledgePageTree({
                   aria-label={`${childCountLabel(row.page)} below`}
                   className="shrink-0 text-caption text-subtle-foreground tabular-nums"
                 >
-                  {childCountLabel(row.page)}
+                  {/* Beside a sequence's item count, say what the second number counts. */}
+                  {row.page.sequence ? `${childCountLabel(row.page)} below` : childCountLabel(row.page)}
                 </span>
               ) : null}
               {pinned.has(row.page.id) ? (

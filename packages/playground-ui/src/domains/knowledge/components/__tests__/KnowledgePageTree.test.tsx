@@ -136,7 +136,7 @@ describe('KnowledgePageTree', () => {
     expect(within(row('Release log')).queryByTestId('knowledge-tree-count')).toBeNull();
     expect(within(row('Refund runbook')).getByTestId('knowledge-tree-icon-ordered')).toBeTruthy();
     expect(within(row('Refund runbook')).getByTestId('knowledge-tree-item-count').textContent).toBe('7 items');
-    expect(within(row('Refund runbook')).getByTestId('knowledge-tree-count').textContent).toBe('1');
+    expect(within(row('Refund runbook')).getByTestId('knowledge-tree-count').textContent).toBe('1 below');
     expect(within(row('Empty list')).getByTestId('knowledge-tree-item-count').textContent).toBe('0 items');
     expect(within(row('Plain')).queryByTestId('knowledge-tree-item-count')).toBeNull();
     expect(within(row('Acme')).queryByTestId('knowledge-tree-icon-timeline')).toBeNull();

@@ -551,7 +551,7 @@ export function KnowledgePageDetail({
             </Txt>
           ) : null}
           <div className={KNOWLEDGE_PAGE_BADGES}>
-            <Badge variant={page.isScope ? 'info' : 'neutral'} size="sm">
+            <Badge variant={page.isScope ? 'info' : 'neutral'} size="sm" data-testid="knowledge-page-kind">
               {kind}
             </Badge>
             {pin ? (

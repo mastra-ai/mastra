@@ -136,8 +136,8 @@ export interface KnowledgeExplorerSequencePropertiesSchema {
 }
 
 /**
- * Set on a page that is a sequence: how it orders its items. The page read adds the schemas it
- * declares; tree levels and the graph add `itemCount` instead.
+ * How a sequence page orders its items. Tree levels and the graph set it on the page with `itemCount`.
+ * The page read returns it beside the page, with the schemas it declares and no `itemCount`.
  */
 export interface KnowledgeExplorerSequenceInfo {
   orderBy: 'timeline' | 'position';

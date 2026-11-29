@@ -87,8 +87,10 @@ function setup() {
       if (!pageId) return idle;
       const target = [runbook, log, plain, approve].find(candidate => candidate.id === pageId);
       if (!target) return idle;
+      // Like the server's page read: the sequence comes beside the page, not on it.
+      const { sequence: _sequence, ...bare } = target;
       return ok({
-        page: target,
+        page: bare,
         notes: [],
         ancestors: [org],
         related: [],
@@ -256,5 +258,14 @@ describe('KnowledgePageExplorer sequence preview beside the graph', () => {
     expect(within(preview).getByTestId('knowledge-sequence-more-count').textContent).toBe('2 more');
     expect(onSelect).toHaveBeenLastCalledWith('runbook');
     expect(onViewChange).toHaveBeenLastCalledWith('page');
+  });
+
+  it.each([
+    ['runbook', 'Ordered'],
+    ['log', 'Timeline'],
+  ])("names a %s page's kind in the panel from the read's sequence", async (pageId, label) => {
+    const { source } = setup();
+    render(source, { selectedPageId: pageId, view: 'page' });
+    expect((await screen.findByTestId('knowledge-page-kind')).textContent).toBe(label);
   });
 });

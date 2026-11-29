@@ -787,7 +787,8 @@ function SelectedPage({
     <KnowledgePageDetail
       compact={compact}
       onOpenPage={onOpenPage}
-      page={detail.data.page}
+      // The page read returns a sequence beside its page, not on it.
+      page={detail.data.sequence ? { ...detail.data.page, sequence: detail.data.sequence } : detail.data.page}
       notes={detail.data.notes}
       pin={detail.data.pin ?? undefined}
       pagesById={known}
