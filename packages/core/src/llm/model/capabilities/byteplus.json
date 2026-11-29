@@ -37,16 +37,25 @@
     "seed-2-0-mini-260428"
   ],
   "reasoning": {
-    "deepseek-v4-pro-260425": [
+    "deepseek-v4-flash-ga-260731": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "deepseek-v4-1-flash-261017": [
+    "glm-5-2-260617": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high"]
+      }
+    ],
+    "deepseek-v4-flash-260425": [
       {
         "type": "toggle"
       },
@@ -61,7 +70,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash-ga-260731": [
+    "seed-2-0-mini-260428": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "deepseek-v4-pro-ga-260813": [
       {
         "type": "toggle"
       },
@@ -76,6 +91,15 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "deepseek-v4-1-flash-261017": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "seed-2-0-code-preview-260328": [
       {
         "type": "effort",
@@ -88,37 +112,10 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "glm-5-2-260617": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
-    "deepseek-v4-1-flash-economy-261017": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "seed-2-0-pro-260328": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "deepseek-v4-flash-260425": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4-1-flash-260910": [
@@ -130,19 +127,22 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-pro-ga-260813": [
+    "deepseek-v4-1-flash-economy-261017": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "seed-2-0-mini-260428": [
+    "deepseek-v4-pro-260425": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ]
   }

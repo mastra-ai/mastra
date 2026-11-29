@@ -16,6 +16,7 @@ import type {
   KnowledgeScopeDeclaration as ScopeDeclaration,
   KnowledgeScopeDeclarationInfo,
 } from './declarations';
+import type { HeldScopeEntry } from './held-scopes-state-processor';
 import {
   addKnowledgeNote,
   moveKnowledgePage,
@@ -49,7 +50,7 @@ let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
 import { reindexKnowledgeLinks } from './links';
-import { buildKnowledgePageTools } from './page-tools';
+import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
@@ -438,6 +439,16 @@ export class Knowledge extends MastraBase {
     return { read, write };
   }
 
+  /** Whether the resolved mint declarations need metadata.persona. @internal */
+  async __needsAgentPersona(): Promise<boolean> {
+    await this.#runtime.resolve();
+    return [...this.#runtime.compiled.declarations.values()].some(
+      declaration =>
+        declaration.declaration.mint === 'run-identity' &&
+        declaration.pattern.params.some(param => param === 'role' || param === 'teamId'),
+    );
+  }
+
   /**
    * The run's principals as a stable key, or `undefined` when the run has no Knowledge view (no scopes,
    * or an undeclared scope). Loads the store's declarations first, so a scope only the store declares
@@ -481,6 +492,12 @@ export class Knowledge extends MastraBase {
     if (!budget) return [];
     const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), context);
     return knowledgeDeliveredPins(run, budget, this.#groups().read);
+  }
+
+  /** The scopes a run holds a role on this turn, with that role. @internal */
+  async __heldScopes(context: KnowledgeRunContext): Promise<HeldScopeEntry[]> {
+    const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), context);
+    return (await heldScopes(run)).flatMap(({ address, role }) => (role ? [{ address, role }] : []));
   }
 
   /** @internal */
@@ -647,6 +664,7 @@ export type {
 } from './explorer-pages';
 export type { KnowledgeConfig } from './config';
 export type { PinEntry as KnowledgePinnedEntry } from './pinned';
+export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
 export type {

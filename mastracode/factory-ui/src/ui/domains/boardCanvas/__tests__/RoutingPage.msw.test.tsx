@@ -482,13 +482,16 @@ describe('Routing page: the sources', () => {
     expect(await within(sources.getByRole('listitem', { name: 'Issue opened' })).findByText('GitHub')).toBeVisible();
   });
 
-  it('when the bound trackers fail to load, then the column says so and no lane says no source is connected', async () => {
+  it('when the bound trackers fail to load, then the repository still shows as a source and the column says the rest didn’t load', async () => {
     serveRules({ rules: [] });
     server.use(http.get(BINDINGS_URL, () => HttpResponse.json({ error: 'unavailable' }, { status: 500 })));
     renderRouting();
 
     const sources = await findSources();
-    expect(await sources.findByText('Sources didn’t load.')).toBeVisible();
+    for (const lane of ['Issue opened', 'Pull request opened']) {
+      expect(await within(sources.getByRole('listitem', { name: lane })).findByText('GitHub')).toBeVisible();
+    }
+    expect(await sources.findByText('Some sources didn’t load.')).toBeVisible();
     expect(sources.queryAllByText('No source connected')).toHaveLength(0);
   });
 
@@ -505,7 +508,7 @@ describe('Routing page: the sources', () => {
 
     const sources = await findSources();
     await waitFor(() => expect(sources.getAllByText('No source connected')).toHaveLength(2));
-    expect(sources.queryByText('Sources didn’t load.')).not.toBeInTheDocument();
+    expect(sources.queryByText('Some sources didn’t load.')).not.toBeInTheDocument();
   });
 });
 

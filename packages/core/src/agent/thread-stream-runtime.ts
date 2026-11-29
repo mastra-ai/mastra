@@ -5559,6 +5559,16 @@ export class AgentThreadStreamRuntime {
       record.lifecycle = 'completed';
       this.#clearSuspendedRun(state, record.runId);
       state.threadRunsByStreamId.delete(record.streamId);
+      // A same-instance resume leaves the run's suspended half registered under
+      // its older streamId. Once the run ends both halves are saved, so drop it,
+      // or a later subscriber is handed that half again as if it were new.
+      if (state.threadRunsById.get(record.runId) === record) {
+        for (const [streamId, other] of state.threadRunsByStreamId) {
+          if (other.runId !== record.runId || other.lifecycle !== 'suspended') continue;
+          state.threadRunsByStreamId.delete(streamId);
+          state.watchedThreadStreamIds.delete(streamId);
+        }
+      }
       if (state.threadRunsById.get(record.runId) === record) {
         state.threadRunsById.delete(record.runId);
         state.threadKeysByRunId.delete(record.runId);

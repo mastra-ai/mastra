@@ -34,6 +34,7 @@ vi.mock('@temporalio/workflow', async importOriginal => {
     defineSignal: (name: string) => name,
     setHandler: vi.fn(),
     executeChild: vi.fn(),
+    patched: vi.fn(() => true),
     proxyActivities: vi.fn(),
     sleep: vi.fn(),
     log: { info: vi.fn() },

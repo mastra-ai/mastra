@@ -37,6 +37,10 @@ import {
 } from '../rules/validation.js';
 import type { BoardTransitionPolicy } from './transition-policy.js';
 
+// Defined in @internal/factory-contract now; `@mastra/factory/boards/define-board` keeps offering them.
+export { FACTORY_PHASE_TOOLS };
+export type { FactoryPhaseTool };
+
 /** Runs when an agent seated on this board completes the named tool. */
 export type BoardToolResultRuleHandler = FactoryRuleHandler<FactoryToolResultRuleContext>;
 export type BoardToolRule = { readonly onResult: BoardToolResultRuleHandler };
