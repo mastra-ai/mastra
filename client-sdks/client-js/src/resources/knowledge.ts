@@ -135,7 +135,8 @@ export class Knowledge extends BaseResource {
    * A sequence page's items in the sequence's order (newest first on a timeline, first position first on a
    * position sequence), paged with `cursor`, narrowed to `since`/`until` (ISO date-times, timeline sequences
    * only), one `parent` item, or item `types` and `untyped`. With `q`, the items matching those keywords
-   * instead, best first and not paged. Rejects with 400 for a date range on a position sequence, 404 when the
+   * instead, best first and not paged. List results include tombstones unless `includeDeleted: false`.
+   * Rejects with 400 for `q` with `parent` or a date range on a position sequence, 404 when the
    * page is not a sequence, and 501 where the store has no sequences.
    */
   sequence(
@@ -147,13 +148,19 @@ export class Knowledge extends BaseResource {
       parent?: string;
       types?: string[];
       untyped?: boolean;
+      includeDeleted?: boolean;
       q?: string;
       cursor?: string;
       limit?: number;
     } = {},
   ): Promise<KnowledgeSequenceResponse> {
-    const { types, untyped, ...rest } = params;
-    const search = query({ ...rest, type: types, untyped: untyped === undefined ? undefined : String(untyped) });
+    const { types, untyped, includeDeleted, ...rest } = params;
+    const search = query({
+      ...rest,
+      type: types,
+      untyped: untyped === undefined ? undefined : String(untyped),
+      includeDeleted: includeDeleted === undefined ? undefined : String(includeDeleted),
+    });
     return this.request(`${this.base}/pages/${encodeURIComponent(pageId)}/sequence${search}`);
   }
 

@@ -13791,13 +13791,15 @@ export type GetKnowledgeKnowledgeKeyPagesPageIdSequence_QueryParams = {
   until?: string | undefined;
   /** Along the sequence order: newest first on a timeline and first position first on a position sequence by default */
   order?: ('desc' | 'asc') | undefined;
+  /** Include deleted items in list results (default true); previews use false */
+  includeDeleted?: ('true' | 'false') | undefined;
   /** One parent item's externalId: that item and the items under it */
   parent?: string | undefined;
   /** Only items of these types; repeat the param for each, at most 20 */
   type?: (string | string[]) | undefined;
   /** Only untyped items, or with type also the untyped ones */
   untyped?: ('true' | 'false') | undefined;
-  /** Keywords to match in item titles, bodies, link titles and property values; results are ranked, not paged */
+  /** Keywords to match in item titles, bodies, link titles and property values; results are ranked, not paged. Cannot combine with parent (400). */
   q?: string | undefined;
   cursor?: string | undefined;
   limit?: number | undefined;

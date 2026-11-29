@@ -259,9 +259,10 @@ export function useKnowledgeSequencePreviews(knowledgeKey: string | undefined, p
   const client = useMastraClient();
   return useQueries({
     queries: pageIds.map(pageId => ({
-      queryKey: ['knowledge', knowledgeKey, 'sequence', pageId, { limit }],
+      queryKey: ['knowledge', knowledgeKey, 'sequence', pageId, { limit, includeDeleted: false }],
       queryFn: knowledgeKey
-        ? async (): Promise<KnowledgeSequenceResponse> => client.getKnowledge(knowledgeKey).sequence(pageId, { limit })
+        ? async (): Promise<KnowledgeSequenceResponse> =>
+            client.getKnowledge(knowledgeKey).sequence(pageId, { limit, includeDeleted: false })
         : skipToken,
       staleTime: 30_000,
     })),

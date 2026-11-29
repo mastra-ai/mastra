@@ -101,6 +101,23 @@ describe('Knowledge sequence route', () => {
     expect(ids(ranged)).toEqual(['m3']);
   });
 
+  it('excludes tombstones before limiting live-only previews and retains them in the full list', async () => {
+    const { mastra, knowledge, channel } = await setup();
+    const sequences = (await knowledge.getStorage()).sequences!;
+    await sequences.removeItem({ sequenceId: channel.id, externalId: 'm4', writtenBy });
+    const args = { mastra, knowledgeKey: 'main', pageId: channel.id, limit: 3 };
+    const preview = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, includeDeleted: false });
+    expect(ids(preview)).toEqual(['m3', 'm2', 'm1']);
+    expect(preview.nextCursor).toBeNull();
+    expect(ids(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, args))).toEqual(['m4', 'm3', 'm2']);
+  });
+
+  it('rejects keyword search combined with a parent instead of silently ignoring the parent', () => {
+    expect(knowledgeSequenceQuerySchema.safeParse({ q: 'refund', parent: 'm4' }).success).toBe(false);
+    expect(knowledgeSequenceQuerySchema.safeParse({ q: 'refund' }).success).toBe(true);
+    expect(knowledgeSequenceQuerySchema.safeParse({ parent: 'm4' }).success).toBe(true);
+  });
+
   it('rejects malformed sequence cursors at the HTTP boundary', () => {
     for (const cursor of ['bad', 'tNaN_id', 't9007199254740992_id', 't0_']) {
       expect(knowledgeSequenceQuerySchema.safeParse({ cursor }).success).toBe(false);

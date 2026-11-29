@@ -435,6 +435,7 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
     parent,
     type,
     untyped,
+    includeDeleted,
     q,
     cursor,
     limit,
@@ -473,7 +474,7 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
         order,
         externalParentId: parent,
         cursor: cursor || undefined,
-        includeDeleted: true,
+        includeDeleted: includeDeleted ?? true,
         limit: limit ?? 50,
       });
       return { items: result.items.map(item => ({ ...item })), nextCursor: result.nextCursor };
