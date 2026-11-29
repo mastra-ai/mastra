@@ -499,7 +499,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       await this.#client.tx(async tx => {
         // Saved keys are deleted too, so a page one of them frees is free for the others' inserts: the
         // unique page check runs row by row, and only the final mapping must hold. The insert still
-        // upserts: a concurrent batch can commit the same key after this delete ran.
+        // upserts: a concurrent batch can commit the same key after this delete ran, and so the saved
+        // keys' link rows are deleted again once the upsert holds their rows, before new ones go in.
         const keys = [...input.deletes, ...saves];
         await tx.none(
           `WITH k AS (SELECT * FROM unnest($1::text[], $2::text[]) AS k(b, s)),
@@ -532,6 +533,11 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
             saves.map(n => n.adopted),
             saves.map(n => n.unsettled),
           ],
+        );
+        await tx.none(
+          `DELETE FROM ${this.#t.nodeLinks} l USING unnest($1::text[], $2::text[]) AS k(b, s)
+           WHERE l.binding_id = k.b AND l.source_id = k.s`,
+          [saves.map(n => n.bindingId), saves.map(n => n.sourceId)],
         );
         const targets = saves.flatMap(n => [...new Set(n.links.map(link => link.sourceId))].map(t => [n, t] as const));
         if (targets.length) {

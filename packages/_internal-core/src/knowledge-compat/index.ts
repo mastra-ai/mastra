@@ -389,9 +389,9 @@ export function assertKnowledgePageWritesBatchable(writes: readonly KnowledgeBat
   const notes = new Map<string, string>();
   for (const write of writes) {
     if (isRowWrite(write)) rows.set(write.id, [...(rows.get(write.id) ?? []), write.op]);
-    if ((write.op === 'add-note' || write.op === 'remove-note') && write.id) {
+    if ((write.op === 'add-note' || write.op === 'remove-note') && write.id !== undefined) {
       const seen = notes.get(write.id);
-      if (seen)
+      if (seen !== undefined)
         throw new Error(`Knowledge page writes can't apply ${seen}, ${write.op} to note ${write.id} in one batch`);
       notes.set(write.id, write.op);
     }

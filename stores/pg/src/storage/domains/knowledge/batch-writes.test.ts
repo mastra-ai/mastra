@@ -162,14 +162,14 @@ describe('KnowledgePG batch writes', () => {
       adopted: false,
       unsettled: false,
     }));
-    // Node and link-row delete in one statement, node insert, link-row insert.
-    expect(await statementsFor(() => store.importers!.writeNodes!({ deletes: [], saves }))).toBe(3);
+    // Node and link-row delete in one statement, node upsert, link-row delete, link-row insert.
+    expect(await statementsFor(() => store.importers!.writeNodes!({ deletes: [], saves }))).toBe(4);
     expect(await store.importers!.getNodes!('b1', ['s19'])).toMatchObject([{ pageId: saves[19]!.pageId }]);
   });
 
   it('lets two concurrent batches save one node, as two concurrent saveNode calls do', async () => {
     await store.importers!.registerBinding({ id: 'race', importer: 'notion', target: 'org:acme#race' });
-    const node = (pageId: string) => ({
+    const node = (pageId: string, links: { sourceId: string; rel: null }[] = []) => ({
       bindingId: 'race',
       sourceId: 'n',
       pageId,
@@ -177,7 +177,7 @@ describe('KnowledgePG batch writes', () => {
       parentSourceId: null,
       aliases: [],
       unresolvedLinks: [],
-      links: [],
+      links,
       linkSection: null,
       stub: false,
       adopted: false,
@@ -191,11 +191,15 @@ describe('KnowledgePG batch writes', () => {
       await holder.query(
         `SELECT 1 FROM ${schemaName}.mastra_knowledge_importer_nodes WHERE binding_id = 'race' AND source_id = 'n' FOR UPDATE`,
       );
-      const second = createKnowledgeUlid();
-      const writes = [createKnowledgeUlid(), second].map(pageId =>
-        store.importers!.writeNodes!({ deletes: [], saves: [node(pageId)] }),
+      // Each batch points n somewhere else; whichever lands last, n's link rows are its links only.
+      const writes = ['x', 'y'].map(target =>
+        store.importers!.writeNodes!({
+          deletes: [],
+          saves: [node(createKnowledgeUlid(), [{ sourceId: target, rel: null }])],
+        }),
       );
-      for (let waiting = 0; waiting < 2;) {
+      for (let waiting = 0, polls = 0; waiting < 2; polls++) {
+        if (polls > 250) throw new Error('both batches never queued on the held row');
         await new Promise(resolve => setTimeout(resolve, 20));
         const { rows } = await pool.query(
           `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%importer_nodes%'`,
@@ -205,7 +209,15 @@ describe('KnowledgePG batch writes', () => {
       await holder.query('COMMIT');
       const results = await Promise.allSettled(writes);
       expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
-      expect((await store.importers!.getNode('race', 'n'))?.pageId).toBeDefined();
+      const final = await store.importers!.getNode('race', 'n');
+      const [target] = final!.links.map(link => link.sourceId);
+      expect(['x', 'y']).toContain(target);
+      const other = target === 'x' ? 'y' : 'x';
+      expect((await store.importers!.listLinkingNodes('race', [target!])).items).toEqual(['n']);
+      expect((await store.importers!.listLinkingNodes('race', [other])).items).toEqual([]);
+    } catch (error) {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      throw error;
     } finally {
       holder.release();
     }

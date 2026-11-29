@@ -1143,6 +1143,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         };
         for (const bad of [
           [create, removeN1, removeN1],
+          [create, { ...removeN1, id: '' }, { ...removeN1, id: '' }],
           [create, addX, { ...removeN1, id: 'bw-nx' }],
         ] as KnowledgePageWrite[][]) {
           await expect(store.applyPageWrites!({ writes: bad })).rejects.toThrow(/in one batch/);
