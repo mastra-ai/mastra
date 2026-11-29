@@ -1006,7 +1006,11 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const started = await host.startRun('b1');
       if (started.status !== 'started') throw new Error('not started');
       const { runId, generation } = started;
-      const record = async (seq: number, ops: KnowledgeImporterOp[], receipt: Record<string, unknown>) => {
+      const record = async (
+        seq: number,
+        ops: Parameters<typeof knowledgeImporterFlushDigest>[0]['ops'],
+        receipt: Record<string, unknown>,
+      ) => {
         const digest = await knowledgeImporterFlushDigest({ ops });
         await storage.transaction(tx =>
           tx.importers!.recordFlush({
