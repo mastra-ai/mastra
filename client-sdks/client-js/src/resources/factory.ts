@@ -217,8 +217,8 @@ function unanswered(message: string, cause: Error): FactoryRequestError {
 export function toFactoryRequestError(error: unknown): unknown {
   if (error instanceof MastraClientError) {
     const body = error.body as { message?: unknown; error?: unknown } | undefined;
-    const said = typeof body?.message === 'string' ? body.message : body?.error;
-    const message = typeof said === 'string' && said ? said : `Request failed (${error.status})`;
+    const said = [body?.message, body?.error].find((text): text is string => typeof text === 'string' && text !== '');
+    const message = said ?? `Request failed (${error.status})`;
     return new FactoryRequestError(error.status, error.statusText, message, error.body);
   }
   if (error instanceof TypeError) return unanswered('Factory could not be reached.', error);
