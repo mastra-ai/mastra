@@ -211,13 +211,11 @@ describe('Factory resource', () => {
   });
 
   it('refuses an audit page whose events lack targets', async () => {
-    mockFetch({
-      body: {
-        events: [{ id: 'e1', actorId: 'u1', actorType: 'user', action: 'card.moved', metadata: {}, occurredAt: 'x' }],
-        actors: {},
-      },
-    });
-    await expect(client.getFactory('fp-1').auditEvents()).rejects.toThrow(/not a WireAuditPage/);
+    const event = { id: 'e1', actorId: 'u1', actorType: 'human', action: 'card.moved', metadata: {}, occurredAt: 'x' };
+    mockFetch({ body: { events: [{ ...event, targets: [] }], actors: {} } }, { body: { events: [event], actors: {} } });
+    const factory = client.getFactory('fp-1');
+    await expect(factory.auditEvents()).resolves.toMatchObject({ events: [{ id: 'e1' }] });
+    await expect(factory.auditEvents()).rejects.toThrow(/not a WireAuditPage/);
   });
 
   describe('when the server is older than the board loop', () => {
