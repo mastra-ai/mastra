@@ -204,7 +204,9 @@ export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): L
     // the older ones, then date hints and the current task, which change more often. A mark on
     // the last chunk lets a memory update that only adds chunks still read the older ones back.
     // It is the one optional mark, so it is left out when it would be the fifth.
-    if (memoryContextIdx >= 0 && countCacheMarks(prompt, params.tools) < MAX_ANTHROPIC_CACHE_MARKS) {
+    // Request-level `cacheControl` (automatic caching) takes a slot too.
+    const automaticMarks = hasCacheMark(params.providerOptions) ? 1 : 0;
+    if (memoryContextIdx >= 0 && countCacheMarks(prompt, params.tools) + automaticMarks < MAX_ANTHROPIC_CACHE_MARKS) {
       for (let i = lastSystemIdx; i > memoryContextIdx; i--) {
         if (!isObservationChunk(prompt[i] as any)) continue;
         if (!hasCacheMark((prompt[i] as any).providerOptions)) prompt[i] = addCacheToMessage(prompt[i]);
