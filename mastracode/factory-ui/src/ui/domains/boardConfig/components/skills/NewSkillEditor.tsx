@@ -1,7 +1,5 @@
-import { InlineText } from '@mastra/playground-ui/domains/factory';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useState } from 'react';
 
 import { useFactorySkillCreateMutation } from '../../../../../hooks/useFactorySkills';
@@ -9,8 +7,7 @@ import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import { DiscardChangesDialog } from '../DiscardChangesDialog';
 import { SaveBar } from '../SaveBar';
 import { composeSkillMarkdown } from './skillMarkdown';
-import { SkillDescription } from './SkillDescription';
-import { SkillInstructions } from './SkillInstructions';
+import { SkillEditorFields } from '@mastra/playground-ui/domains/skills/skill-editor-fields';
 
 const SKILL_FOLDER_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_SKILL_NAME_LENGTH = 64;
@@ -51,30 +48,14 @@ export function NewSkillEditor({ factoryId, onCreated }: { factoryId: string; on
 
   return (
     <div className="flex flex-col gap-8">
-      <div inert={create.isPending} className="flex flex-col gap-8">
-        <div className="flex flex-col gap-3">
-          <Txt as="p" variant="body" tone="ink" className="min-w-0 break-words">
-            <InlineText
-              value={name}
-              label="Name"
-              placeholder="skill-name"
-              readOnly={false}
-              autoFocus
-              variant="body"
-              tone="ink"
-              className="zoom-safe-text"
-              onChange={value => setName(value.trim())}
-            />
-          </Txt>
-          {invalidName && (
-            <Txt as="p" variant="caption" className="text-destructive-foreground">
-              {invalidName}
-            </Txt>
-          )}
-          <SkillDescription value={description} required={false} readOnly={false} onChange={setDescription} />
-        </div>
-
-        <SkillInstructions value={instructions} readOnly={false} onChange={setInstructions} />
+      <div inert={create.isPending}>
+        <SkillEditorFields
+          name={{ value: name, onChange: value => setName(value.trim()), problem: invalidName, autoFocus: true }}
+          description={description}
+          onDescriptionChange={setDescription}
+          instructions={instructions}
+          onInstructionsChange={setInstructions}
+        />
       </div>
 
       {changed && (

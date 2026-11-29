@@ -1,5 +1,5 @@
+import { SkillEditorFields } from './skill-editor-fields';
 import { SkillSaveButton } from './skill-save-button';
-import { SkillSimpleForm } from './skill-simple-form';
 import type { SkillSimpleFormProps } from './skill-simple-form';
 import { Button } from '@/ds/components/Button';
 import {
@@ -40,7 +40,18 @@ export function SkillCreateDialog({
           </DrawerDescription>
         </DrawerHeader>
         <DrawerBody>
-          <SkillSimpleForm {...fields} />
+          <SkillEditorFields
+            name={
+              fields.readOnly || fields.nameReadOnly
+                ? undefined
+                : { value: fields.name, onChange: fields.onNameChange, placeholder: 'Skill name', autoFocus: true }
+            }
+            readOnly={fields.readOnly}
+            description={fields.description}
+            onDescriptionChange={fields.onDescriptionChange}
+            instructions={fields.instructions}
+            onInstructionsChange={fields.onInstructionsChange}
+          />
           {error && <Notice variant="warning" title={error} role="alert" />}
         </DrawerBody>
         <DrawerFooter>

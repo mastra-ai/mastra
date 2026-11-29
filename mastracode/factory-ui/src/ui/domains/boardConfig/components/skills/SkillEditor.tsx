@@ -10,8 +10,7 @@ import { DiscardChangesDialog } from '../DiscardChangesDialog';
 import { SaveBar } from '../SaveBar';
 import { composeSkillMarkdown } from './skillMarkdown';
 import { SkillBadges } from '@mastra/playground-ui/domains/factory';
-import { SkillDescription } from './SkillDescription';
-import { SkillInstructions } from './SkillInstructions';
+import { SkillEditorFields } from '@mastra/playground-ui/domains/skills/skill-editor-fields';
 
 export function SkillEditor({
   factoryId,
@@ -69,89 +68,89 @@ export function SkillEditor({
 
   return (
     <div className="flex flex-col gap-8">
-      <div className="flex flex-col gap-3">
-        <div className="flex min-h-8 flex-wrap items-center gap-2 empty:hidden">
-          <SkillBadges skill={skill} />
-          {(!canEdit || revertable || deletable) && (
-            <div className="ml-auto flex items-center gap-1">
-              {!canEdit && (
-                <Txt variant="caption" tone="muted">
-                  Only organization admins can edit skills.
-                </Txt>
-              )}
-              {revertable && (
-                <Button size="sm" variant="ghost" onClick={revert} disabled={pending} loading={remove.isPending}>
-                  Revert to original
-                </Button>
-              )}
-              {deletable && (
-                <Button
-                  ref={deleteButton}
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setConfirmingDelete(true)}
-                  disabled={pending}
-                >
-                  Delete
-                </Button>
+      <SkillEditorFields
+        readOnly={!canEdit}
+        description={description}
+        descriptionRequired
+        onDescriptionChange={value => setEditedDescription(asEdit(value, skill.description))}
+        instructions={instructions}
+        onInstructionsChange={value => setEditedInstructions(asEdit(value, skill.content))}
+        notices={
+          <>
+            <div className="flex min-h-8 flex-wrap items-center gap-2 empty:hidden">
+              <SkillBadges skill={skill} />
+              {(!canEdit || revertable || deletable) && (
+                <div className="ml-auto flex items-center gap-1">
+                  {!canEdit && (
+                    <Txt variant="caption" tone="muted">
+                      Only organization admins can edit skills.
+                    </Txt>
+                  )}
+                  {revertable && (
+                    <Button size="sm" variant="ghost" onClick={revert} disabled={pending} loading={remove.isPending}>
+                      Revert to original
+                    </Button>
+                  )}
+                  {deletable && (
+                    <Button
+                      ref={deleteButton}
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setConfirmingDelete(true)}
+                      disabled={pending}
+                    >
+                      Delete
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
-        {confirmingDelete && (
-          <Notice
-            variant="warning"
-            title={`Delete ${skill.name}?`}
-            actionPlacement="end"
-            action={
-              <>
-                <Button size="sm" onClick={keep} disabled={pending} autoFocus>
-                  Keep
-                </Button>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  onClick={deleteSkill}
-                  disabled={pending}
-                  loading={remove.isPending}
-                >
-                  Delete skill
-                </Button>
-              </>
-            }
-          >
-            <Notice.Message>
-              Cards entering a phase that runs it won't start until the phase gets another skill.
-            </Notice.Message>
-          </Notice>
-        )}
-        {remove.error && (
-          <Notice variant="destructive" role="alert">
-            <Notice.Message>{remove.error.message}</Notice.Message>
-          </Notice>
-        )}
-        {skill.error && (
-          <Notice variant="destructive" role="alert">
-            <Notice.Message>Agents cannot load this skill: {skill.error}</Notice.Message>
-          </Notice>
-        )}
-        {skill.edited && skill.originalChanged && (
-          <Notice variant="info" role="note">
-            <Notice.Message>The original changed since this was edited. Revert to use the new original.</Notice.Message>
-          </Notice>
-        )}
-        <SkillDescription
-          value={description}
-          required
-          readOnly={!canEdit}
-          onChange={value => setEditedDescription(asEdit(value, skill.description))}
-        />
-      </div>
-
-      <SkillInstructions
-        value={instructions}
-        readOnly={!canEdit}
-        onChange={value => setEditedInstructions(asEdit(value, skill.content))}
+            {confirmingDelete && (
+              <Notice
+                variant="warning"
+                title={`Delete ${skill.name}?`}
+                actionPlacement="end"
+                action={
+                  <>
+                    <Button size="sm" onClick={keep} disabled={pending} autoFocus>
+                      Keep
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={deleteSkill}
+                      disabled={pending}
+                      loading={remove.isPending}
+                    >
+                      Delete skill
+                    </Button>
+                  </>
+                }
+              >
+                <Notice.Message>
+                  Cards entering a phase that runs it won't start until the phase gets another skill.
+                </Notice.Message>
+              </Notice>
+            )}
+            {remove.error && (
+              <Notice variant="destructive" role="alert">
+                <Notice.Message>{remove.error.message}</Notice.Message>
+              </Notice>
+            )}
+            {skill.error && (
+              <Notice variant="destructive" role="alert">
+                <Notice.Message>Agents cannot load this skill: {skill.error}</Notice.Message>
+              </Notice>
+            )}
+            {skill.edited && skill.originalChanged && (
+              <Notice variant="info" role="note">
+                <Notice.Message>
+                  The original changed since this was edited. Revert to use the new original.
+                </Notice.Message>
+              </Notice>
+            )}
+          </>
+        }
       />
 
       {changed && (
