@@ -3022,6 +3022,16 @@ async function getObjectiveAgent({
   return { agent, threadId: effectiveThreadId, resourceId: effectiveResourceId };
 }
 
+/** A record only stores fields the caller set; report the run budget the judge will enforce. */
+function withEffectiveRunBudget<TGoal extends NonNullable<Parameters<typeof resolveEffectiveGoalSettings>[0]>>(
+  agent: Awaited<ReturnType<typeof getObjectiveAgent>>['agent'],
+  goal: TGoal | null | undefined,
+): TGoal | undefined {
+  if (!goal) return undefined;
+  const { maxRuns } = resolveEffectiveGoalSettings(goal, { maxRuns: agent.__getGoalConfig()?.maxRuns });
+  return { ...goal, maxRuns };
+}
+
 export const GET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
   method: 'GET',
   path: '/agents/:agentId/threads/:threadId/objective',
@@ -3045,11 +3055,7 @@ export const GET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
         permission: MastraFGAPermissions.MEMORY_READ,
       });
       const goal = await target.agent.getObjective({ threadId: target.threadId });
-      if (!goal) return { goal: undefined };
-      // A record only stores fields the caller set; report the run budget the judge will enforce.
-      const config = target.agent.__getGoalConfig();
-      const { maxRuns } = resolveEffectiveGoalSettings(goal, { maxRuns: config?.maxRuns });
-      return { goal: { ...goal, maxRuns } };
+      return { goal: withEffectiveRunBudget(target.agent, goal) };
     } catch (error) {
       return handleError(error, 'error reading thread goal');
     }
@@ -3085,7 +3091,7 @@ export const SET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
         ...(judgeModelId ? { judgeModelId } : {}),
         ...(maxRuns != null ? { maxRuns } : {}),
       });
-      return { goal: record ?? undefined };
+      return { goal: withEffectiveRunBudget(target.agent, record) };
     } catch (error) {
       return handleError(error, 'error setting thread goal');
     }
@@ -3121,7 +3127,7 @@ export const UPDATE_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
         ...(maxRuns !== undefined ? { maxRuns } : {}),
         ...(status !== undefined ? { status } : {}),
       });
-      return { goal: record ?? undefined };
+      return { goal: withEffectiveRunBudget(target.agent, record) };
     } catch (error) {
       return handleError(error, 'error updating thread goal');
     }
