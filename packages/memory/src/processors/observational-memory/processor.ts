@@ -9,11 +9,14 @@ import type {
   ProcessAPIErrorArgs,
   ProcessAPIErrorResult,
   ProcessInputStepArgs,
+  ProcessLLMRequestArgs,
+  ProcessLLMRequestResult,
   ProcessOutputResultArgs,
   ProcessorSpanPhase,
 } from '@mastra/core/processors';
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 
+import { markObservationCacheBoundary } from './cache-boundary';
 import { runOMCommit } from './commit-queue';
 import { OBSERVATION_CONTINUATION_HINT } from './constants';
 import { omDebug } from './debug';
@@ -572,6 +575,13 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
 
       return messageList;
     });
+  }
+
+  /** Hints memory's cache boundary on this model call's prompt only, so the hint is never stored. */
+  processLLMRequest({ prompt, model, apiProviderId }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
+    const provider = apiProviderId ?? (typeof model?.provider === 'string' ? model.provider : undefined);
+    const hinted = markObservationCacheBoundary(prompt, provider);
+    return hinted ? { prompt: hinted } : undefined;
   }
 
   async processOutputResult(args: ProcessOutputResultArgs): Promise<MessageList | MastraDBMessage[]> {
