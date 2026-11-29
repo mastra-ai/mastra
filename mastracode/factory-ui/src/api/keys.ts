@@ -160,7 +160,7 @@ export const queryKeys = {
   voiceSettings: factoryWebKeys.voiceSettings,
   om: (sessionId: string | undefined, factoryId?: string, threadId?: string, resourceId?: string) =>
     ['om', sessionId ?? null, factoryId ?? null, threadId ?? null, resourceId ?? null] as const,
-  factorySkills: (factoryProjectId?: string) => ['factory', 'skills', factoryProjectId ?? null] as const,
+  factorySkills: factoryKeys.skills,
   fsList: factoryWebKeys.fsList,
   artifactsList: factoryWebKeys.artifactsList,
   workspaceRenderedList: factoryWebKeys.workspaceRenderedList,
