@@ -32,9 +32,14 @@ export function hasServerModelOutput(part: { providerMetadata?: unknown }): bool
 }
 
 // Every part field the message adapters carry into stored `providerMetadata`:
-// stored and UI parts use `providerMetadata`, UI tool parts `callProviderMetadata`,
-// model-message parts `providerOptions`.
-const PART_METADATA_KEYS = ['providerMetadata', 'callProviderMetadata', 'providerOptions'] as const;
+// stored and UI parts use `providerMetadata`, v6 UI tool parts `callProviderMetadata` and
+// `resultProviderMetadata` (merged into one slot by the v6 adapter), model-message parts `providerOptions`.
+const PART_METADATA_KEYS = [
+  'providerMetadata',
+  'callProviderMetadata',
+  'resultProviderMetadata',
+  'providerOptions',
+] as const;
 
 function stripPart(part: unknown): unknown {
   if (!part || typeof part !== 'object') return part;
