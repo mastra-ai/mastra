@@ -41,6 +41,9 @@ type MountClaim = { filesystem: WorkspaceFilesystem };
  */
 type MountOperation = { claim: MountClaim; generation: number; stoppingAtEntry: boolean };
 
+/** Registration states this sandbox writes to the mount manager. */
+type MountRegistrationState = 'pending' | 'mounting' | 'mounted' | 'error' | 'unsupported';
+
 import { MastraSandbox, SandboxError, SandboxNotReadyError, assertModesUnsupported } from '@mastra/core/workspace';
 import { Sandbox, Template } from 'e2b';
 import type {
@@ -704,6 +707,8 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     }
 
     this.mounts.clear();
+    this._mountClaims.clear();
+    this._removedMounts.clear();
   }
 
   async getInfo(): Promise<SandboxInfo> {
@@ -808,9 +813,15 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     // before it started no longer blocks it.
     this._removedMounts.delete(mountPath);
 
-    // Whatever this call ends up doing, the mount manager has to describe the
-    // filesystem being mounted here. See rememberMountFilesystem().
-    this.rememberMountFilesystem(mountPath, filesystem);
+    // A registration left behind by an older actor describes a filesystem this
+    // call is not mounting, so it goes: whatever this call ends up doing, the
+    // manager has to describe the filesystem asked for here. An older mount()
+    // still running cannot write its own filesystem back — its claim is not the
+    // one in _mountClaims — and a registration that lands after this point is
+    // caught by the ownership checks below.
+    if (this.mounts.get(mountPath)?.filesystem !== filesystem) {
+      this.mounts.delete(mountPath);
+    }
 
     // Get mount config - MountManager validates this exists before calling mount()
     const config = filesystem.getMountConfig?.() as E2BMountConfig | undefined;
@@ -899,12 +910,23 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     }
 
     // Mark as mounting (handles direct mount() calls; MountManager also sets this for processPending).
-    this.mounts.set(mountPath, { filesystem, state: 'mounting', config });
+    this.setMountRegistration(mountPath, filesystem, 'mounting', config);
 
-    // Create mount context for mount operations
+    // Create mount context for mount operations. `assertMountStillOwned` is the
+    // provider's last chance to detect that this call lost the path: it runs
+    // immediately before the FUSE mount command, so a call replaced while it was
+    // preparing cannot issue a stale mount after a newer one has already
+    // succeeded. A stop() crossing this call is caught when it records its
+    // outcome instead, which leaves the path pending for the next start().
     const mountCtx: MountContext = {
       sandbox: this._sandbox,
       logger: this.logger,
+      assertMountStillOwned: () => {
+        const lost = this.abortedMount(mountPath, filesystem, operation.claim);
+        if (lost) {
+          throw new Error(lost.error);
+        }
+      },
     };
 
     try {
@@ -934,6 +956,11 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
         `${LOG_PREFIX} Error mounting "${filesystem.provider}" (${filesystem.id}) at "${mountPath}":`,
         error,
       );
+      // Whether the cleanup below may run has to be read before
+      // recordMountOutcome() finishes with the claim: only the call that still
+      // owns the path may remove the directory its failure left behind. A
+      // superseded call must not remove the directory the newer mount is using.
+      const stillOwned = this.ownsMountPath(mountPath, filesystem, operation.claim);
       const failure = this.recordMountOutcome(
         mountPath,
         filesystem,
@@ -942,12 +969,14 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
         operation,
       );
 
-      // Clean up the directory we created since mount failed
-      try {
-        await this._sandbox!.commands.run(`sudo rmdir "${mountPath}" 2>/dev/null || true`);
-        this.logger.debug(`${LOG_PREFIX} Cleaned up directory after failed mount: ${mountPath}`);
-      } catch {
-        // Ignore cleanup errors
+      if (stillOwned) {
+        // Clean up the directory we created since mount failed
+        try {
+          await this._sandbox!.commands.run(`sudo rmdir "${mountPath}" 2>/dev/null || true`);
+          this.logger.debug(`${LOG_PREFIX} Cleaned up directory after failed mount: ${mountPath}`);
+        } catch {
+          // Ignore cleanup errors
+        }
       }
 
       return failure;
@@ -1031,9 +1060,10 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       return lostPath;
     }
 
-    // This call is the newest for the path and it is finished, so its claim goes
-    // with it: a later mount() of the same path takes a fresh one.
-    this._mountClaims.delete(mountPath);
+    // This call is the newest for the path when it finishes, but the claim stays:
+    // a call that started earlier and is still running has to be able to see that
+    // a newer one took the path, even after that newer one is done. The next
+    // mount() of the path replaces the claim with its own.
 
     if (operation.stoppingAtEntry || this._lifecycleGeneration !== operation.generation) {
       this.logger.debug(`${LOG_PREFIX} Sandbox stopped while mounting "${mountPath}"; remounting on the next start()`);
@@ -1041,8 +1071,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       // processPending() writes its result onto the entry object it captured, so
       // replacing the object keeps this pending state from being overwritten by
       // the remount that called mount().
-      this.mounts.delete(mountPath);
-      this.mounts.set(mountPath, { filesystem, state: 'pending', error: undefined });
+      this.setMountRegistration(mountPath, filesystem, 'pending');
       return {
         success: false,
         mountPath,
@@ -1050,26 +1079,32 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       };
     }
 
-    this.mounts.set(mountPath, { filesystem, state: outcome.state, config, error: outcome.error });
+    this.setMountRegistration(mountPath, filesystem, outcome.state, config, outcome.error);
     return outcome.state === 'mounted'
       ? { success: true, mountPath }
       : { success: false, mountPath, error: outcome.error };
   }
 
   /**
-   * Point the manager at the filesystem being mounted at a path.
+   * Write a registration as a fresh entry object.
    *
-   * `MountManager.set()` only updates state and config on an existing entry and
-   * keeps its original `filesystem`. A path that still has a retained
-   * registration for another filesystem — for example a direct mount after a
-   * failed remount — would otherwise keep describing the old filesystem and
-   * remount it on the next start(). Recreating the entry makes the replacement
-   * stick.
+   * MountManager hands its entry objects to whatever it is doing at the time:
+   * `processPending()` writes the result of a remount onto the object it captured
+   * after awaiting it, and an explicit `unmount()` or a newer `mount()` can land
+   * in the middle. Merging into an existing object would let a slower, older
+   * actor write its outcome onto the live registration after a newer one
+   * succeeded, so the live entry is always a new object that no other actor
+   * holds.
    */
-  private rememberMountFilesystem(mountPath: string, filesystem: WorkspaceFilesystem): void {
-    if (this.mounts.get(mountPath)?.filesystem !== filesystem) {
-      this.mounts.delete(mountPath);
-    }
+  private setMountRegistration(
+    mountPath: string,
+    filesystem: WorkspaceFilesystem,
+    state: MountRegistrationState,
+    config?: E2BMountConfig,
+    error?: string,
+  ): void {
+    this.mounts.delete(mountPath);
+    this.mounts.set(mountPath, { filesystem, state, config, error });
   }
 
   /**
@@ -1106,7 +1141,8 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       return undefined;
     }
 
-    const supersededBy = this._mountClaims.get(mountPath);
+    const currentClaim = this._mountClaims.get(mountPath);
+    const supersededBy = currentClaim === claim ? undefined : currentClaim;
     const current = this.mounts.get(mountPath);
     this.logger.debug(
       `${LOG_PREFIX} Not mounting "${mountPath}": ${

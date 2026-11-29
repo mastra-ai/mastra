@@ -4031,6 +4031,148 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
       await resetMockDefaults();
     }
   });
+  it('does not issue a stale mount when a newer mount takes the path', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      // The older call is held in its provider setup (before its FUSE mount
+      // command), so it has already passed the ownership checks mount() makes.
+      const issued: string[] = [];
+      let holdOlderSetup = true;
+      let releaseOlder!: () => void;
+      const olderReleased = new Promise<void>(resolve => (releaseOlder = resolve));
+      let olderReached!: () => void;
+      const olderReachedPromise = new Promise<void>(resolve => (olderReached = resolve));
+
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        issued.push(cmd);
+        if (holdOlderSetup && cmd.includes('which s3fs')) {
+          holdOlderSetup = false;
+          olderReached();
+          return olderReleased.then(() => ({ exitCode: 0, stdout: 's3fs\n', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const older = {
+        ...mockFilesystem(),
+        id: 'older-provider',
+        getMountConfig: () => ({
+          type: 's3',
+          bucket: 'older-bucket',
+          region: 'us-east-1',
+          accessKeyId: 'k',
+          secretAccessKey: 's',
+        }),
+      };
+      const newer = {
+        ...mockFilesystem(),
+        id: 'newer-provider',
+        getMountConfig: () => ({
+          type: 's3',
+          bucket: 'newer-bucket',
+          region: 'us-east-1',
+          accessKeyId: 'k',
+          secretAccessKey: 's',
+        }),
+      };
+
+      const mountingOlder = sandbox.mount(older, '/data');
+      await olderReachedPromise;
+
+      const newerResult = await sandbox.mount(newer, '/data');
+      expect(newerResult.success).toBe(true);
+
+      releaseOlder();
+      const olderResult = await mountingOlder;
+
+      // The newer mount owns the path, so the older call must not issue its FUSE
+      // mount after the newer one already succeeded.
+      expect(olderResult.success).toBe(false);
+      const fuseCommands = issued.filter(cmd => cmd.includes('sudo s3fs'));
+      expect(fuseCommands).toHaveLength(1);
+      expect(fuseCommands[0]).toContain('newer-bucket');
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+
+      // A restart mounts the filesystem the path now describes.
+      const callsBeforeRestart = mountSpy.mock.calls.length;
+      await sandbox._stop();
+      await sandbox._start();
+
+      expect(mountSpy.mock.calls.length).toBeGreaterThan(callsBeforeRestart);
+      expect(mountSpy.mock.calls.at(-1)?.[0]).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
+
+  it('keeps a direct mount when an older manager remount finishes later', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      // The manager's remount is held in its provider setup, so processPending()
+      // has already captured the registration it will write its result onto.
+      const issued: string[] = [];
+      let holdManagerSetup = true;
+      let releaseManager!: () => void;
+      const managerReleased = new Promise<void>(resolve => (releaseManager = resolve));
+      let managerReached!: () => void;
+      const managerReachedPromise = new Promise<void>(resolve => (managerReached = resolve));
+
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        issued.push(cmd);
+        if (holdManagerSetup && cmd.includes('which s3fs')) {
+          holdManagerSetup = false;
+          managerReached();
+          return managerReleased.then(() => ({ exitCode: 0, stdout: 's3fs\n', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const shared = mockFilesystem();
+      sandbox.mounts.add({ '/data': shared });
+
+      const managerRemount = sandbox.mounts.processPending();
+      await managerReachedPromise;
+
+      const directResult = await sandbox.mount(shared, '/data');
+      expect(directResult.success).toBe(true);
+
+      releaseManager();
+      await managerRemount;
+
+      // The manager's older call lost the path, so its completion may not write
+      // over the mount that succeeded here.
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(shared);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+      expect(issued.filter(cmd => cmd.includes('sudo s3fs'))).toHaveLength(1);
+
+      const callsBeforeRestart = mountSpy.mock.calls.length;
+      await sandbox._stop();
+      await sandbox._start();
+
+      expect(mountSpy.mock.calls.length).toBeGreaterThan(callsBeforeRestart);
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(shared);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
 });
 
 /**
