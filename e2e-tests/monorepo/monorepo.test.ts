@@ -308,6 +308,16 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
       expect(saved.content.metadata).toEqual({ source: 'e2e' });
       expect(JSON.stringify(messages)).not.toContain('userTurn');
     });
+
+    // Factory's optional JSON APIs live under /web; an unmatched /web GET that accepts JSON must get
+    // the ordinary 404, not the deployer's Studio/welcome HTML catch-all (which would be a false 200).
+    it('returns 404 instead of HTML for unmatched /web JSON requests (#30943)', async () => {
+      const res = await fetch(`http://localhost:${port}/web/integrations/platform/jira/connections`, {
+        headers: { Accept: 'application/json' },
+      });
+      expect(res.status).toBe(404);
+      expect(res.headers.get('content-type') ?? '').not.toContain('text/html');
+    });
   }
 
   describe('dev', { concurrent: false }, async () => {
@@ -458,6 +468,49 @@ export const environmentRoute = registerApiRoute('/environment', {
       const res = await fetch(`http://localhost:${port}/stack`);
       const { stack } = await res.json();
       expect(stack).toContain(join('src', 'mastra', 'api', 'route', 'stack.ts'));
+    });
+
+    it('Studio dotted route fallback (#30296)', async () => {
+      const shell = await fetch(`http://localhost:${port}/agents/anything`);
+      expect(shell.status).toBe(200);
+      expect(shell.headers.get('content-type')).toContain('text/html');
+      const html = await shell.text();
+
+      // Extract the emitted bundle URL so we can prove the shell references a real, loadable asset.
+      const bundlePath = html.match(/\/assets\/[A-Za-z0-9._-]+\.js/)?.[0];
+      expect(bundlePath).toBeTruthy();
+
+      const dottedRoutes = [
+        '/agents/lead.agent',
+        '/agents/lead.agent/threads',
+        '/agents/lead.agent/chat/thread.2024.01',
+        '/agents/list.v2.json/threads',
+        '/workflows/billing.v2/graph',
+      ];
+      for (const route of dottedRoutes) {
+        const res = await fetch(`http://localhost:${port}${route}`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toContain('text/html');
+        expect(await res.text()).toContain(bundlePath!);
+      }
+
+      // A route whose *last* segment names a file type is treated as a missing
+      // file: 404 by design, not the shell.
+      const suffixed = await fetch(`http://localhost:${port}/agents/release.json`);
+      expect(suffixed.status).toBe(404);
+      expect(suffixed.headers.get('content-type') ?? '').not.toContain('text/html');
+
+      const bundle = await fetch(`http://localhost:${port}${bundlePath}`);
+      expect(bundle.status).toBe(200);
+      expect(bundle.headers.get('content-type')).toContain('javascript');
+
+      // Missing assets still 404 rather than falling back to the shell, including
+      // a dotted name under the shipped `/assets/` directory.
+      for (const missingPath of ['/assets/missing-chunk.js', '/assets/missing.chunk.js']) {
+        const missing = await fetch(`http://localhost:${port}${missingPath}`);
+        expect(missing.status).toBe(404);
+        expect(missing.headers.get('content-type') ?? '').not.toContain('text/html');
+      }
     });
 
     it('layers development dotenv files without overriding the shell environment', async () => {

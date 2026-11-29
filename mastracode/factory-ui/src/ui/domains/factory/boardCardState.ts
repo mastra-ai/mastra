@@ -1,17 +1,11 @@
-import { phaseMayStartRun } from '@mastra/factory/boards/busy-card';
-import type { SessionRowStatus } from '@mastra/factory/session/session-row-status';
+import { phaseMayStartRun } from '@internal/factory-contract';
+import type { SessionRowStatus, FactoryDecisionSummary } from '@internal/factory-contract';
+export { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
+import type { BoardCardStatus } from '@mastra/playground-ui/domains/factory';
 
 import type { InstalledPhaseInfo } from '../../../api/types';
-import type { FactoryDecisionSummary } from './services/decisions';
 
-/** A card has one status row, so every announcement it could make resolves to one of these. */
-export type BoardCardStatus =
-  | { kind: 'idle' }
-  | { kind: 'waiting'; label: string; decisionId: string }
-  /** Triage classed the card as non-bug work, so it waits on a maintainer's call. */
-  | { kind: 'held'; label: string }
-  | { kind: 'busy'; label: string }
-  | { kind: 'error'; label: string; detail?: string; retryDecisionId?: string };
+export type { BoardCardStatus };
 
 export type BoardCardOwner =
   | { kind: 'free' }
@@ -80,8 +74,6 @@ export function boardCardState(input: BoardCardStateInput): BoardCardState {
     wick: sessionStatus,
   };
 }
-
-export { BUSY_CARD_MOVE_REFUSAL } from '@mastra/factory/boards/busy-card';
 
 export function canStartRun(ownerKind: BoardCardOwner['kind']): boolean {
   return ownerKind === 'free';
