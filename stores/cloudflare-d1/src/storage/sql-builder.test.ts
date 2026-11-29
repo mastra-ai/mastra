@@ -317,6 +317,9 @@ describe('SQL Builder', () => {
     // longer than 37 characters produces a name past PostgreSQL's 63-byte ceiling. SQLite accepts
     // the identifier, so table names must be validated by their character allowlist alone.
     const ownersTable = `${'p'.repeat(39)}mastra_workflow_run_owners`;
+    // Deliberately 66 characters, i.e. past the 63-character boundary the old length limit enforced,
+    // so the allowlist is proven to reject invalid characters on names that are now accepted.
+    const malformedOwnersTable = `${ownersTable};`;
 
     it('should accept a long table name in from', () => {
       const { sql } = createSqlBuilder().select().from(ownersTable).build();
@@ -349,11 +352,7 @@ describe('SQL Builder', () => {
     });
 
     it('should still reject a long table name containing invalid characters', () => {
-      expect(() =>
-        createSqlBuilder()
-          .select()
-          .from(`${'p'.repeat(39)}bad;name`),
-      ).toThrow(/Invalid table name/);
+      expect(() => createSqlBuilder().select().from(malformedOwnersTable)).toThrow(/Invalid table name/);
     });
 
     it('should still enforce the 63-character limit on column names', () => {
