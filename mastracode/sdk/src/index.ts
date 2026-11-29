@@ -75,6 +75,7 @@ import {
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
 import { createPlanMode } from './agents/modes/plan.js';
+import { pluginSkillRootsOf } from './agents/plugin-skill-roots.js';
 import {
   createGitRefReminderReader,
   createGitRefReminderReaderAsync,
@@ -88,7 +89,7 @@ import { attachOMThreadStatePersistence, restoreOMThreadStateForCurrentThread } 
 import { createDynamicTools, createToolHooks } from './agents/tools.js';
 import type { PostToolObserver, ToolLike } from './agents/tools.js';
 
-import { getDynamicWorkspace, getGoalJudgeTools } from './agents/workspace.js';
+import { getDynamicWorkspace, getGoalJudgeTools, mastraCodeSkillsProcessor } from './agents/workspace.js';
 import {
   AccountRotationProcessor,
   AccountStartNoticeProcessor,
@@ -1558,8 +1559,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // per-request from the active workspace (mirrors `judge`).
       tools: getGoalJudgeTools,
     },
-    inputProcessors: ({ requestContext }) => {
+    inputProcessors: async ({ requestContext }) => {
+      // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
+      const skills = mastraCodeSkillsProcessor({
+        workspace: await baseCodeAgent.getWorkspace({ requestContext }),
+        requestContext,
+      });
       const resolveProcessors = (configured: InputProcessor[]) => [
+        ...(skills ? [skills] : []),
         ...configured,
         ...mastraCodeInputProcessors,
         // Input-lane notice ONLY (no processAPIError — see the class doc): the
@@ -1909,6 +1916,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       projectName: project.name,
       gitBranch: project.gitBranch,
       pluginSkillPaths: loadedPlugins.flatMap(plugin => (plugin.status === 'active' ? (plugin.skillPaths ?? []) : [])),
+      pluginSkillRoots: pluginSkillRootsOf(loadedPlugins),
       pluginCommandPaths: loadedPlugins.flatMap(plugin =>
         plugin.status === 'active' ? (plugin.commandPaths ?? []) : [],
       ),

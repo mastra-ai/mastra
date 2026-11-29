@@ -7,6 +7,7 @@ import type { ChildProcess } from 'node:child_process';
 import type { Component } from '@earendil-works/pi-tui';
 import type { BackgroundCompletionEvent } from '@mastra/code-sdk/agents/background-completion-events';
 import { onEmbedderPackageMissing } from '@mastra/code-sdk/agents/fastembed-subprocess';
+import { pluginSkillRootsOf } from '@mastra/code-sdk/agents/plugin-skill-roots';
 import { getOAuthProviders } from '@mastra/code-sdk/auth/storage';
 import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
 import type { PendingModelFallback } from '@mastra/code-sdk/model-fallback';
@@ -777,6 +778,7 @@ export class MastraTUI {
     const activePlugins = plugins.filter(plugin => plugin.status === 'active');
     this.state.session.state.set({
       pluginSkillPaths: activePlugins.flatMap(plugin => plugin.skillPaths ?? []),
+      pluginSkillRoots: pluginSkillRootsOf(activePlugins),
       pluginCommandPaths: activePlugins.flatMap(plugin => plugin.commandPaths ?? []),
       pluginInstructions: activePlugins.flatMap(plugin => (plugin.instructions ? [plugin.instructions] : [])),
     });
