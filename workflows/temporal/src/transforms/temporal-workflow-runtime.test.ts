@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const executeChild = vi.fn();
 const proxyActivities = vi.fn();
-const sleep = vi.fn(async () => {});
+const sleep = vi.fn(async (_duration: number) => {});
 const logInfo = vi.fn();
 const defineQuery = vi.fn((name: string) => name);
 const defineSignal = vi.fn((name: string) => name);
@@ -14,6 +14,7 @@ const setHandler = vi.fn((signal: string, handler: (...args: unknown[]) => void)
 const condition = vi.fn(async (predicate: () => boolean) => {
   await vi.waitFor(() => expect(predicate()).toBe(true));
 });
+const patched = vi.fn((_patchId: string) => true);
 
 vi.mock('@temporalio/workflow', async importOriginal => {
   const { ApplicationFailure, TemporalFailure } = await importOriginal<typeof import('@temporalio/workflow')>();
@@ -25,6 +26,7 @@ vi.mock('@temporalio/workflow', async importOriginal => {
     defineQuery,
     defineSignal,
     executeChild,
+    patched,
     proxyActivities,
     setHandler,
     sleep,
@@ -53,6 +55,8 @@ describe('temporal workflow runtime helper module', () => {
     defineSignal.mockClear();
     setHandler.mockClear();
     condition.mockClear();
+    patched.mockReset();
+    patched.mockReturnValue(true);
     signalHandlers.clear();
   });
 
@@ -692,5 +696,116 @@ describe('temporal workflow runtime helper module', () => {
     expect(continueWhile).toHaveBeenCalledTimes(2);
     expect(incrementUntil).toHaveBeenCalledTimes(2);
     expect(stopUntil).toHaveBeenCalledTimes(2);
+  });
+
+  // Ids that read as a date *or* as an activity name: the ambiguity behind #31830.
+  const DATE_LIKE_IDS = ['jan1', 'may1', 'march5', '2024-01-01'];
+
+  // Regression for #31830: "jan1" parses as a date, so a deadline activity with that name was
+  // never invoked. The transform now marks the identifier as an activity, and the runtime must
+  // invoke it and sleep until the deadline it returns.
+  it.each(DATE_LIKE_IDS)('invokes the date-like activity id %s and sleeps until its returned deadline', async name => {
+    const deadline = Date.now() + 5_000;
+    const activity = vi.fn(async () => new Date(deadline).toISOString());
+    proxyActivities.mockReturnValue({ [name]: activity });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleepUntil({ fn: name }).commit();
+    const startedAt = Date.now();
+    const result = await workflow({ inputData: { orderId: 'order-1' }, runId: 'run-1' });
+    const finishedAt = Date.now();
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(activity).toHaveBeenCalledOnce();
+    expect(activity).toHaveBeenCalledWith({
+      inputData: { orderId: 'order-1' },
+      runId: 'run-1',
+      validateInputs: true,
+      workflowId: 'parent',
+    });
+    const slept = sleep.mock.calls.map(([duration]) => duration);
+    expect(slept).toHaveLength(1);
+    // The activity ran between `startedAt` and `finishedAt`, so the slept duration is the returned
+    // deadline minus a now inside that window.
+    expect(slept[0]).toBeGreaterThanOrEqual(deadline - finishedAt);
+    expect(slept[0]).toBeLessThanOrEqual(deadline - startedAt);
+  });
+
+  it('still invokes a legacy bare non-date activity id', async () => {
+    const lookupDeadline = vi.fn(async () => new Date(Date.now() + 5_000).toISOString());
+    proxyActivities.mockReturnValue({ lookupDeadline });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleepUntil('lookupDeadline').commit();
+    const result = await workflow({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(lookupDeadline).toHaveBeenCalledOnce();
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  // The neighboring `.sleep(identifier)` path must stay on its activity branch for a date-like id.
+  it('still invokes a sleep activity whose id parses as a date', async () => {
+    const jan1 = vi.fn(async () => 5);
+    proxyActivities.mockReturnValue({ jan1 });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleep('jan1').commit();
+    const result = await workflow({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(jan1).toHaveBeenCalledOnce();
+    expect(sleep).toHaveBeenCalledWith(5);
+  });
+
+  it.each([
+    ['an ISO date string', '2099-01-01T00:00:00.000Z'],
+    ['a Date instance', new Date('2099-01-01T00:00:00.000Z')],
+    ['a numeric timestamp', 4070908800000],
+  ])('keeps %s on the direct timer path without invoking a deadline activity', async (_label, deadline) => {
+    const deadlineActivity = vi.fn(async () => new Date(Date.now() + 5_000).toISOString());
+    proxyActivities.mockReturnValue({ deadlineActivity });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleepUntil(deadline).commit();
+    const result = await workflow({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(deadlineActivity).not.toHaveBeenCalled();
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  // Runs started before the activity fix recorded a Timer for a date-like id, so replaying them
+  // with the activity would fail the Workflow Task as non-deterministic. `patched` returning false
+  // stands in for those histories; `true` (the default in this file) for runs that recorded the
+  // patch marker.
+  it.each(DATE_LIKE_IDS)('keeps replaying pre-fix histories of the date-like id %s as a timer', async name => {
+    patched.mockReturnValue(false);
+    const activity = vi.fn(async () => new Date(Date.now() + 5_000).toISOString());
+    proxyActivities.mockReturnValue({ [name]: activity });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleepUntil({ fn: name }).commit();
+    const result = await workflow({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(patched).toHaveBeenCalledWith('mastra.sleep-until-identifier-activity');
+    expect(activity).not.toHaveBeenCalled();
+    // Every id here resolves to a deadline in the past, the timer the pre-fix runtime started.
+    expect(sleep).toHaveBeenCalledWith(0);
+  });
+
+  it('invokes a non-date-like activity id without asking for a version marker', async () => {
+    const lookupDeadline = vi.fn(async () => new Date(Date.now() + 5_000).toISOString());
+    proxyActivities.mockReturnValue({ lookupDeadline });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent').sleepUntil({ fn: 'lookupDeadline' }).commit();
+    const result = await workflow({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'success' });
+    expect(lookupDeadline).toHaveBeenCalledOnce();
+    // Only ids that a pre-fix run could have read as a deadline need the replay-safe branch.
+    expect(patched).not.toHaveBeenCalled();
   });
 });

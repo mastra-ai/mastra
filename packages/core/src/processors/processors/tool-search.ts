@@ -584,7 +584,7 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
   }
 
   async processInputStep(args: ProcessInputStepArgs) {
-    const { tools, messageList } = args;
+    const { tools, messageList, activeTools } = args;
     const catalog = this.catalogForStep(tools);
     const storeContext = this.makeStoreContext(args);
     // Snapshot of names already loaded as of this step. Newly activated tools are
@@ -593,20 +593,38 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
 
     const autoLoad = this.searchConfig.autoLoad;
 
-    // Add system instruction about the meta-tools
-    messageList.addSystem(
-      autoLoad
-        ? 'To discover available tools, call search_tools with a keyword query. ' +
-            'Matching tools are loaded automatically and become available on your next turn — ' +
-            'there is no separate load step. After searching, use the tool directly.'
-        : 'To discover available tools, call search_tools with a keyword query. ' +
-            'To add one or more tools to the conversation, call load_tool with a toolName or toolNames array. ' +
-            'Tools must be loaded before they can be used.',
-    );
+    // Gate each meta-tool on the caller's activeTools allowlist: when a caller
+    // removes a meta-tool, the model must never be told it exists. `activeTools`
+    // is optional — undefined means unrestricted.
+    const searchAvailable = !activeTools || activeTools.includes('search_tools');
+    const loadAvailable = !autoLoad && (!activeTools || activeTools.includes('load_tool'));
+
+    // Add system instruction about the meta-tools, mentioning only those the
+    // model can actually call.
+    const instructionParts: string[] = [];
+    if (searchAvailable) {
+      instructionParts.push(
+        autoLoad
+          ? 'To discover available tools, call search_tools with a keyword query. ' +
+              'Matching tools are loaded automatically and become available on your next turn — ' +
+              'there is no separate load step. After searching, use the tool directly.'
+          : 'To discover available tools, call search_tools with a keyword query.',
+      );
+    }
+    if (loadAvailable) {
+      instructionParts.push(
+        'To add one or more tools to the conversation, call load_tool with a toolName or toolNames array. ' +
+          'Tools must be loaded before they can be used.',
+      );
+    }
+    if (instructionParts.length > 0) {
+      messageList.addSystem(instructionParts.join(' '));
+    }
 
     // Optionally inject the catalog so the model can skip the search step and
-    // load tools directly. `search_tools` stays available as a keyword fallback.
-    if (this.injectCatalog) {
+    // load tools directly. Only inject when a meta-tool can act on it: load_tool
+    // in manual mode, search_tools in auto-load mode.
+    if (this.injectCatalog && (autoLoad ? searchAvailable : loadAvailable)) {
       const catalogList = await this.formatCatalog(catalog, args.requestContext);
       if (catalogList) {
         messageList.addSystem(
@@ -614,8 +632,8 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
             ? 'The following tools are available. Call search_tools with a keyword to load one — ' +
               'matching tools are loaded automatically and become available on your next turn.'
             : 'The following tools are available to load. Call load_tool with a toolName or toolNames array ' +
-              'to add one or more before using them — no search step is required. ' +
-              'search_tools is also available if you need to rediscover tools by keyword.') +
+              'to add one or more before using them — no search step is required.' +
+              (searchAvailable ? ' search_tools is also available if you need to rediscover tools by keyword.' : '')) +
             '\n\nAvailable tools:\n' +
             catalogList,
         );
@@ -632,8 +650,8 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
           'become available on your next turn — no separate load step is required.'
         : 'Search for available tools by keyword. ' +
           "Use this when you need a capability you don't currently have. " +
-          'Returns a list of matching tools with their names and descriptions. ' +
-          'After finding a useful tool, use load_tool to make it available.',
+          'Returns a list of matching tools with their names and descriptions.' +
+          (loadAvailable ? ' After finding a useful tool, use load_tool to make it available.' : ''),
       inputSchema: z.object({
         query: z.string().describe('Search keywords (e.g., "weather", "github issue", "database query")'),
       }),
@@ -684,7 +702,9 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
 
         return {
           results,
-          message: `Found ${results.length} tool(s). Use load_tool with an exact toolName or a toolNames array to make them available.`,
+          message: loadAvailable
+            ? `Found ${results.length} tool(s). Use load_tool with an exact toolName or a toolNames array to make them available.`
+            : `Found ${results.length} tool(s): ${results.map(r => r.name).join(', ')}.`,
         };
       },
     });
@@ -695,7 +715,7 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
       id: 'load_tool',
       description:
         'Load one or more tools into your context. ' +
-        'Call this after finding tools with search_tools. ' +
+        (searchAvailable ? 'Call this after finding tools with search_tools. ' : '') +
         'Once loaded, tools will be available for use. ' +
         'Pass a single toolName or an array of toolNames to load multiple tools at once.',
       inputSchema: z.object({
@@ -781,7 +801,7 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
             let message = `Tool "${name}" not found.`;
             if (suggestions.length > 0) {
               message += ` Did you mean: ${suggestions.slice(0, 3).join(', ')}?`;
-            } else {
+            } else if (searchAvailable) {
               message += ' Use search_tools to find available tools.';
             }
             return { success: false, message, toolName: name };
@@ -827,9 +847,12 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
     // not invalidated when a tool is loaded mid-conversation.
     return {
       tools: {
-        search_tools: searchTool,
+        // Meta-tools are gated on the caller's activeTools allowlist. When a
+        // meta-tool is excluded the model is not offered it; loaded tools below
+        // are always preserved.
+        ...(searchAvailable ? { search_tools: searchTool } : {}),
         // load_tool is omitted in auto-load mode — search_tools activates matches directly.
-        ...(autoLoad ? {} : { load_tool: loadTool }),
+        ...(loadAvailable ? { load_tool: loadTool } : {}),
         // When request-resolved tools are searchable they are withheld here:
         // leaving them in would defeat the point, since they would still occupy
         // prompt space. They come back through `loadedTools` once loaded.
