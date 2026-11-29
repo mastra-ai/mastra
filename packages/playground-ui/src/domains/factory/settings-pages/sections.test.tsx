@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { BehaviorSection } from './behavior-section';
 import type { FactorySettingsHost } from './factory-settings-host';
 import { FactorySettingsHostContext } from './factory-settings-host';
 import { ModelsSection } from './models-section';
@@ -82,5 +83,28 @@ describe('ToolsSection', () => {
     );
     expect(screen.getByText('Connect tools')).toBeTruthy();
     expect(screen.getByText('Linear')).toBeTruthy();
+  });
+});
+
+describe('BehaviorSection', () => {
+  it('changes a tool permission through the host', () => {
+    const setPermissionForCategory = vi.fn(() => Promise.resolve());
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{
+          behavior: {
+            settings: null,
+            onBehaviorChange: () => Promise.resolve(),
+            permissions: { categories: { execute: 'ask' }, tools: {} },
+            setPermissionForCategory,
+          },
+        }}
+      >
+        <BehaviorSection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    const execute = screen.getByRole('radiogroup', { name: 'Execute permission' });
+    fireEvent.click(within(execute).getByRole('radio', { name: 'Deny' }));
+    expect(setPermissionForCategory).toHaveBeenCalledWith('execute', 'deny');
   });
 });

@@ -5,3 +5,4 @@ export * from './factory-settings-host';
 export * from './models-section';
 export * from './preferences-section';
 export * from './tools-section';
+export * from './behavior-section';
