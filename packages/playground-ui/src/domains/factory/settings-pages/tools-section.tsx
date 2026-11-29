@@ -91,6 +91,8 @@ export interface FactorySettingsTools {
   toolList: SettingsToolList;
   /** Where connections are managed. */
   manageHref: string;
+  /** Label for the manage button. Defaults to "Manage in Platform". */
+  manageLabel?: string;
 }
 
 const SECTION_LABEL = 'Mastra Connect';
@@ -123,10 +125,17 @@ export function ToolsSection() {
         </SettingsContainer>
       ) : connections.connections.length === 0 ? (
         <SettingsContainer>
-          <SettingsEmptyRow action={<ManageLink href={tools.manageHref} />}>No connections</SettingsEmptyRow>
+          <SettingsEmptyRow action={<ManageLink href={tools.manageHref} label={tools.manageLabel} />}>
+            No connections
+          </SettingsEmptyRow>
         </SettingsContainer>
       ) : (
-        <ConnectionList connections={connections.connections} toolList={tools.toolList} manageHref={tools.manageHref} />
+        <ConnectionList
+          connections={connections.connections}
+          toolList={tools.toolList}
+          manageHref={tools.manageHref}
+          manageLabel={tools.manageLabel}
+        />
       )}
     </SettingsSubsection>
   );
@@ -136,10 +145,12 @@ function ConnectionList({
   connections,
   toolList,
   manageHref,
+  manageLabel,
 }: {
   connections: SettingsToolConnection[];
   toolList: SettingsToolList;
   manageHref: string;
+  manageLabel?: string;
 }) {
   const groups = toolList.tools
     ? groupConnectTools(
@@ -151,7 +162,7 @@ function ConnectionList({
 
   return (
     <SettingsContainer>
-      <SettingsListHeader action={<ManageLink href={manageHref} />}>
+      <SettingsListHeader action={<ManageLink href={manageHref} label={manageLabel} />}>
         {connections.length === 1 ? '1 connection' : `${connections.length} connections`}
       </SettingsListHeader>
       {connections.map(connection => (
@@ -198,10 +209,10 @@ function RetryRow({ label, errorMsg, onRetry }: { label: string; errorMsg: strin
   );
 }
 
-function ManageLink({ href }: { href: string }) {
+function ManageLink({ href, label = 'Manage in Platform' }: { href: string; label?: string }) {
   return (
     <Button size="sm" iconEnd={<IconSquareArrowTopRight />} render={<a href={href} target="_blank" rel="noreferrer" />}>
-      Manage in Platform
+      {label}
     </Button>
   );
 }
