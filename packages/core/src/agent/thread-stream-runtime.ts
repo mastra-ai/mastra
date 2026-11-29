@@ -7706,7 +7706,7 @@ export class AgentThreadStreamRuntime {
               if (status.chunk.payload.status === 'suspended' && isAnsweredHalf(status.chunk.runId, status.streamId))
                 continue;
               if (status.failure && !failureYieldedStreamIds.has(status.streamId)) {
-                yield status.failure as AgentChunkType<OUTPUT>;
+                yield status.failure as ChunkType<OUTPUT>;
               }
               yield status.chunk;
             }
