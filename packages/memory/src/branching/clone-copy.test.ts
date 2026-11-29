@@ -150,4 +150,42 @@ describe('clone and copy of branch-tree participants', () => {
     await memory.copyThread({ sourceThreadId: 'ordinary', newThreadId: 'ordinary-copy' });
     expect(copySpy).toHaveBeenCalledOnce();
   });
+
+  it('contextWindowOnly copies only the unobserved part of a branch path', async () => {
+    memory = new Memory({
+      storage: new InMemoryStore(),
+      options: { observationalMemory: { model: 'test-model', scope: 'thread' } } as any,
+    });
+    store = (await memory.storage.getStore('memory'))!;
+    await memory.createThread({ threadId: 'root', resourceId, title: 'Source' });
+    await memory.saveMessages({ messages: [message('a', 'root'), message('b', 'root'), message('c', 'root', 1)] });
+    const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'b' });
+    await memory.saveMessages({
+      messages: [message('tail-a', branch.thread.id, 2), message('tail-b', branch.thread.id, 3)],
+    });
+    const record = await store.initializeObservationalMemory({
+      threadId: branch.thread.id,
+      resourceId,
+      scope: 'thread',
+      config: {},
+    });
+    Object.assign(record, {
+      activeObservations: '* Observed a, b and tail-a',
+      lastObservedAt: new Date(time.getTime() + 2),
+    });
+
+    const cloned = await memory.cloneThread({
+      sourceThreadId: branch.thread.id,
+      newThreadId: 'context-only',
+      options: { contextWindowOnly: true },
+    });
+    expect(cloned.clonedMessages.map(item => (item.content.parts[0] as { text: string }).text)).toEqual(['tail-b']);
+
+    await expect(
+      memory.cloneThread({
+        sourceThreadId: branch.thread.id,
+        options: { contextWindowOnly: true, messageLimit: 1 },
+      }),
+    ).rejects.toThrow('contextWindowOnly');
+  });
 });
