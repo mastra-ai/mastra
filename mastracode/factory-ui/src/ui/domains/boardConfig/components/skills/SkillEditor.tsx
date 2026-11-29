@@ -11,7 +11,7 @@ import { composeSkillMarkdown } from './skillMarkdown';
 import { SkillBadges } from '@mastra/playground-ui/domains/factory';
 import { SkillEditor as SharedSkillEditor } from '@mastra/playground-ui/domains/skills/skill-editor';
 import { useSkillEdits } from '@mastra/playground-ui/domains/skills/use-skill-edits';
-import type { SavedSkill } from '@mastra/playground-ui/domains/skills/skill-editor';
+import type { SavedSkill } from '@mastra/playground-ui/domains/skills/use-skill-edits';
 
 export function SkillEditor({
   factoryId,
