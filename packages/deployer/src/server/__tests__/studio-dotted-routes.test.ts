@@ -48,6 +48,7 @@ const createStudioApp = (studioBase: string) =>
 beforeAll(async () => {
   studioPath = await mkdtemp(join(tmpdir(), 'mastra-dotted-routes-'));
   await mkdir(join(studioPath, 'assets', 'nested'), { recursive: true });
+  await mkdir(join(studioPath, 'fonts'), { recursive: true });
   await writeFile(
     join(studioPath, 'index.html'),
     `<!DOCTYPE html>
@@ -71,6 +72,7 @@ beforeAll(async () => {
     writeFile(join(studioPath, 'assets', 'index-abc123.js'), BUNDLE_MARKER),
     writeFile(join(studioPath, 'assets', 'style-xyz789.css'), 'body{color:#000}'),
     writeFile(join(studioPath, 'assets', 'nested', 'chunk-def456.js'), 'export const chunk = true;'),
+    writeFile(join(studioPath, 'fonts', 'ui.css'), '@font-face{font-family:ui}'),
     writeFile(join(studioPath, 'mastra-dark-tile.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
     writeFile(join(studioPath, 'routes-manifest.json'), '{"routes":[]}'),
   ]);
@@ -152,9 +154,18 @@ describe('dotted Studio routes at the root', () => {
     expect(manifest.text).toContain('"routes"');
   });
 
+  it('serves a nested static file that lives outside /assets/', async () => {
+    const css = await get(port, '/fonts/ui.css');
+    expect(css.status).toBe(200);
+    expect(css.contentType).toContain('css');
+    expect(css.text).toContain('font-family:ui');
+    expect(css.text).not.toContain(SHELL_MARKER);
+  });
+
   it.each([
     '/assets/missing-chunk.js',
     '/assets/nested/missing.css',
+    '/fonts/missing.css',
     '/favicon.ico',
     '/.well-known/appspecific/com.chrome.devtools.json',
   ])('still 404s the missing static path %s without the shell', async path => {
@@ -199,7 +210,15 @@ describe('dotted Studio routes under a custom base path', () => {
     expect(svg.contentType).toContain('svg');
   });
 
-  it.each(['/studio/assets/missing-chunk.js', '/studio/favicon.ico'])(
+  it('serves a prefixed nested static file outside /assets/', async () => {
+    const css = await get(port, '/studio/fonts/ui.css');
+    expect(css.status).toBe(200);
+    expect(css.contentType).toContain('css');
+    expect(css.text).toContain('font-family:ui');
+    expect(css.text).not.toContain(SHELL_MARKER);
+  });
+
+  it.each(['/studio/assets/missing-chunk.js', '/studio/fonts/missing.css', '/studio/favicon.ico'])(
     'still 404s the prefixed missing static path %s without the shell',
     async path => {
       await expectMissing(port, path);

@@ -1,7 +1,8 @@
+import { statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { Server as HttpServer } from 'node:http';
 import * as https from 'node:https';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -55,17 +56,105 @@ const getStudioPath = () => {
 };
 
 /**
+ * Extensions that identify a Studio static file. A dotted path inside the Studio
+ * mount is a client-side route when its last segment ends in anything else — for
+ * example `/agents/lead.agent`, where `.agent` is part of the id, not a file type.
+ */
+const STUDIO_STATIC_FILE_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.css',
+  '.map',
+  '.json',
+  '.txt',
+  '.xml',
+  '.webmanifest',
+  '.svg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.avif',
+  '.ico',
+  '.bmp',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.eot',
+  '.wasm',
+  '.mp4',
+  '.webm',
+  '.mp3',
+  '.wav',
+  '.pdf',
+  '.zip',
+]);
+
+const hasStaticFileExtension = (pathname: string) => {
+  const lastSegment = pathname.slice(pathname.lastIndexOf('/') + 1);
+  const dot = lastSegment.lastIndexOf('.');
+  return dot > 0 && STUDIO_STATIC_FILE_EXTENSIONS.has(lastSegment.slice(dot).toLowerCase());
+};
+
+/**
+ * Resolve a Studio-relative request path to a real file inside the Studio build,
+ * or `undefined` when it is not a file (or would escape the Studio directory).
+ */
+const resolveStudioFile = (studioRelativePath: string) => {
+  const candidates = [studioRelativePath];
+  try {
+    const decoded = decodeURIComponent(studioRelativePath);
+    if (decoded !== studioRelativePath) {
+      candidates.push(decoded);
+    }
+  } catch {
+    // Malformed percent-encoding: fall back to the raw path.
+  }
+
+  const root = getStudioPath();
+  for (const candidate of candidates) {
+    const resolved = resolve(root, `.${candidate}`);
+    if (!resolved.startsWith(`${root}${sep}`)) {
+      continue;
+    }
+    try {
+      if (statSync(resolved).isFile()) {
+        return resolved;
+      }
+    } catch {
+      // Missing or unreadable file: not static.
+    }
+  }
+  return undefined;
+};
+
+/**
  * Classify a path that is already known to be inside the enabled Studio mount as
  * a static-file request. `studioRelativePath` is the request path with the
  * configured Studio base removed (root mounting passes the original path).
  *
  * Studio's Vite build writes hashed chunks under `/assets/` and public files at
- * the top level. Anything else — including nested paths whose segments contain a
- * dot, such as `/agents/lead.agent/threads` — is a client-side route and must
- * reach the injected Studio HTML fallback instead of being skipped as a file.
+ * the top level, but may also ship nested files elsewhere (fonts, images,
+ * manifests). A path is static when it is an explicit asset location, when it
+ * maps to a real file in the build, or when its last segment looks like a file;
+ * anything else — including nested routes whose segments contain a dot, such as
+ * `/agents/lead.agent/threads` — is a client-side route and must reach the
+ * injected Studio HTML fallback instead of being skipped as a file.
+ *
+ * Known trade-off: a client-side route whose last segment ends in a static asset
+ * extension (e.g. an agent id of `report.csv`) cannot be told apart from a
+ * missing file here, so it 404s instead of returning the shell.
  */
 const isStudioStaticFileRequest = (studioRelativePath: string) => {
-  // Hashed Vite chunks and nested assets always live under `/assets/`.
+  // Explicit `.html` routes always render the injected shell, matching the
+  // pre-existing behaviour (e.g. `/index.html`, `/docs.html`).
+  if (studioRelativePath.endsWith('.html')) {
+    return false;
+  }
+  // Hashed Vite chunks and nested assets live under `/assets/`.
   if (studioRelativePath.startsWith('/assets/')) {
     return true;
   }
@@ -73,10 +162,19 @@ const isStudioStaticFileRequest = (studioRelativePath: string) => {
   if (studioRelativePath.startsWith('/.')) {
     return true;
   }
+  // Any path that maps to a real file in the Studio build is static, wherever it
+  // lives — this keeps nested files outside `/assets/` working.
+  if (resolveStudioFile(studioRelativePath) !== undefined) {
+    return true;
+  }
   // A top-level file (no further `/`) that is not an explicit `.html` route.
   const withoutLeadingSlash = studioRelativePath.slice(1);
-  const isTopLevel = !withoutLeadingSlash.includes('/');
-  return isTopLevel && withoutLeadingSlash.includes('.') && !studioRelativePath.endsWith('.html');
+  if (!withoutLeadingSlash.includes('/') && withoutLeadingSlash.includes('.')) {
+    return true;
+  }
+  // Otherwise a file-looking last segment is a static request, so a missing
+  // asset 404s instead of silently becoming the HTML shell.
+  return hasStaticFileExtension(studioRelativePath);
 };
 
 // Use adapter type definitions
