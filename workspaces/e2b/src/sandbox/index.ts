@@ -269,6 +269,16 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    */
   private _stopping = false;
 
+  /**
+   * Paths an explicit {@link unmount} removed while a mount() of the same path
+   * may still have been in flight.
+   *
+   * mount() drops its own path on entry — an earlier removal does not affect a
+   * new mount — and a mount that finishes while its path is still listed must
+   * not re-register it: the caller asked for that mount to be gone.
+   */
+  private _removedMounts = new Set<string>();
+
   private _filesystem?: E2BSandboxFilesystem;
   private readonly timeout: number;
   protected readonly templateSpec?: TemplateSpec;
@@ -754,6 +764,10 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
 
     this.logger.debug(`${LOG_PREFIX} Mounting "${mountPath}"...`);
 
+    // This call is the newest word on the path, so a removal that happened
+    // before it started no longer blocks it.
+    this._removedMounts.delete(mountPath);
+
     // Whatever this call ends up doing, the mount manager has to describe the
     // filesystem being mounted here. See rememberMountFilesystem().
     this.rememberMountFilesystem(mountPath, filesystem);
@@ -954,12 +968,14 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       // Forget the registration anyway: the caller asked for this path to be
       // unmounted, and keeping it would remount the filesystem on the next
       // start().
+      this._removedMounts.add(mountPath);
       this.mounts.delete(mountPath);
       this.logger.debug(`${LOG_PREFIX} Forgot the mount registration for "${mountPath}" (sandbox is not running)`);
       return;
     }
 
     await this.unmountRemote(mountPath);
+    this._removedMounts.add(mountPath);
     this.mounts.delete(mountPath);
     await this.cleanupMountArtifacts(mountPath);
   }
@@ -978,6 +994,11 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * `stoppingAtEntry` covers a mount that began while a stop was already running
    * (it captured the generation that stop had just bumped), and the generation
    * covers one that began before the stop and finished after it.
+   *
+   * Only a registration this call still owns is requeued. A path the caller
+   * removed while the mount was in flight stays removed, and one that now
+   * describes another filesystem keeps that newer registration: neither is this
+   * mount's to rewrite.
    */
   private recordMountOutcome(
     mountPath: string,
@@ -988,6 +1009,22 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     stoppingAtEntry: boolean,
   ): MountResult {
     if (stoppingAtEntry || this._lifecycleGeneration !== lifecycleGeneration) {
+      const current = this.mounts.get(mountPath);
+      if (this._removedMounts.has(mountPath) || (current && current.filesystem !== filesystem)) {
+        // This path is not ours to requeue any more: unmount() removed it while
+        // the mount was in flight, or a newer registration for another
+        // filesystem replaced it. Requeuing here would remount a filesystem the
+        // caller removed, or undo the newer desired state, on the next start().
+        this.logger.debug(
+          `${LOG_PREFIX} Sandbox stopped while mounting "${mountPath}"; keeping the ${current ? `newer registration for "${current.filesystem.id}"` : 'removal'}`,
+        );
+        return {
+          success: false,
+          mountPath,
+          error: 'Sandbox stopped while mounting; the filesystem will not be mounted on the next start()',
+        };
+      }
+
       this.logger.debug(`${LOG_PREFIX} Sandbox stopped while mounting "${mountPath}"; remounting on the next start()`);
       // A fresh entry rather than an in-place update: MountManager's
       // processPending() writes its result onto the entry object it captured, so

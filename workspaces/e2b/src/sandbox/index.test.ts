@@ -3547,6 +3547,163 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
     }
   });
 
+  it('does not resurrect a path removed while its mount was in flight', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      const original = mockFilesystem();
+      sandbox.mounts.add({ '/data': original });
+      await sandbox._start();
+
+      // Hold the FUSE mount itself, so the mount only completes after stop().
+      let mountReached!: () => void;
+      const mountReachedPromise = new Promise<void>(resolve => (mountReached = resolve));
+      let releaseMount!: () => void;
+      const mountReleased = new Promise<void>(resolve => (releaseMount = resolve));
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        if (cmd.includes('sudo s3fs')) {
+          mountReached();
+          return mountReleased.then(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const replacement = { ...mockFilesystem(), id: 'replacement' };
+      const mounting = sandbox.mount(replacement, '/data');
+      await mountReachedPromise;
+
+      // stop() crosses the in-flight mount; the caller then removes the path while
+      // the mount is still on its way back.
+      await sandbox._stop();
+      await sandbox.unmount('/data');
+      expect(sandbox.mounts.get('/data')).toBeUndefined();
+
+      releaseMount();
+      const result = await mounting;
+
+      expect(result.success).toBe(false);
+      // The mount that finished after the removal must not bring the path back.
+      expect(sandbox.mounts.get('/data')).toBeUndefined();
+
+      const callsBeforeRestart = mountSpy.mock.calls.length;
+      await sandbox._start();
+
+      expect(mountSpy.mock.calls.length).toBe(callsBeforeRestart);
+      expect(sandbox.mounts.get('/data')).toBeUndefined();
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
+
+  it('keeps a newer registration when an older mount finishes after stop()', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      const original = mockFilesystem();
+      sandbox.mounts.add({ '/data': original });
+      await sandbox._start();
+
+      // Hold the FUSE mount itself, so the mount only completes after stop().
+      let mountReached!: () => void;
+      const mountReachedPromise = new Promise<void>(resolve => (mountReached = resolve));
+      let releaseMount!: () => void;
+      const mountReleased = new Promise<void>(resolve => (releaseMount = resolve));
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        if (cmd.includes('sudo s3fs')) {
+          mountReached();
+          return mountReleased.then(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const older = { ...mockFilesystem(), id: 'older' };
+      const mounting = sandbox.mount(older, '/data');
+      await mountReachedPromise;
+
+      await sandbox._stop();
+      // A newer desired registration for the same path lands while the older
+      // mount is still in flight.
+      const newer = { ...mockFilesystem(), id: 'newer' };
+      sandbox.mounts.add({ '/data': newer });
+
+      releaseMount();
+      const result = await mounting;
+
+      expect(result.success).toBe(false);
+      // The late completion must not replace the newer registration.
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('pending');
+
+      const callsBeforeRestart = mountSpy.mock.calls.length;
+      await sandbox._start();
+
+      expect(mountSpy.mock.calls.length).toBeGreaterThan(callsBeforeRestart);
+      expect(mountSpy.mock.calls.at(-1)?.[0]).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
+
+  it('does not let an earlier unmount() block a later mount of the same path', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      const original = mockFilesystem();
+      sandbox.mounts.add({ '/data': original });
+      await sandbox._start();
+
+      // Remove the path, then mount a replacement: that removal is behind us, so
+      // a stop crossing the new mount must still requeue it for the next start().
+      await sandbox.unmount('/data');
+      expect(sandbox.mounts.get('/data')).toBeUndefined();
+
+      let mountReached!: () => void;
+      const mountReachedPromise = new Promise<void>(resolve => (mountReached = resolve));
+      let releaseMount!: () => void;
+      const mountReleased = new Promise<void>(resolve => (releaseMount = resolve));
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        if (cmd.includes('sudo s3fs')) {
+          mountReached();
+          return mountReleased.then(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const replacement = { ...mockFilesystem(), id: 'replacement' };
+      const mounting = sandbox.mount(replacement, '/data');
+      await mountReachedPromise;
+
+      await sandbox._stop();
+      releaseMount();
+      const result = await mounting;
+
+      expect(result.success).toBe(false);
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(replacement);
+      expect(sandbox.mounts.get('/data')?.state).toBe('pending');
+
+      await sandbox._start();
+
+      expect(mountSpy.mock.calls.at(-1)?.[0]).toBe(replacement);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
+
   it('keeps a path pending when a matching response arrives after stop() requeued it', async () => {
     const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
     const originalRun = mockSandbox.commands.run.getMockImplementation();
