@@ -159,6 +159,7 @@ function serveThread(history: MastraDBMessage[]) {
 function renderSession(
   children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
   onActivityChange?: (threadId: string, status: string | undefined) => void,
+  beforeFirstSend?: () => Promise<void>,
 ) {
   return renderWithProviders(
     <SessionHostContext.Provider value={host}>
@@ -170,6 +171,7 @@ function renderSession(
             threadId={THREAD}
             baseUrl={TEST_BASE_URL}
             onActivityChange={onActivityChange}
+            beforeFirstSend={beforeFirstSend}
           >
             {children}
           </ManagedAgentSessionProvider>
@@ -233,6 +235,39 @@ describe('ManagedAgentSessionProvider', () => {
     await thread.emit({ type: 'finish', runId: 'run-1', from: 'AGENT', payload: { stepResult: { reason: 'stop' } } });
 
     expect(await screen.findByText('Hi, ready.')).toBeTruthy();
+  });
+
+  it('runs the host hook before the message that starts the thread', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    const sentBefore: number[] = [];
+    renderSession(undefined, undefined, async () => {
+      sentBefore.push(thread.requests.length);
+    });
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'Start the card{Enter}');
+
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    expect(sentBefore).toEqual([0]);
+  });
+
+  it('leaves a thread that already has messages alone', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([question]);
+    const hook = vi.fn(() => Promise.resolve());
+    renderSession(undefined, undefined, hook);
+    await thread.ready();
+    await screen.findByText('Write the notes file');
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'More{Enter}');
+
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    expect(hook).not.toHaveBeenCalled();
   });
 
   it('stores the thinking level on the thread and sends the thread model with it', async () => {

@@ -73,6 +73,7 @@ export function ManagedAgentSessionProvider({
   baseUrl,
   activeModelId,
   onActivityChange,
+  beforeFirstSend,
   children,
 }: {
   agentId: string;
@@ -83,6 +84,8 @@ export function ManagedAgentSessionProvider({
   activeModelId?: string;
   /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
   onActivityChange?: (threadId: string, status: ActivityStatus | undefined) => void;
+  /** Runs before the message that creates the thread, e.g. to tie the new thread to a board card. A rejection stops the send. */
+  beforeFirstSend?: () => Promise<void>;
   children: ReactNode;
 }) {
   const client = useMastraClient();
@@ -144,6 +147,7 @@ export function ManagedAgentSessionProvider({
   const sendMutation = useMutation({
     mutationFn: async (message: OutgoingMessage | string) => {
       const outgoing = typeof message === 'string' ? { text: message } : message;
+      if (beforeFirstSend && chat.messages.length === 0 && !historyLoading) await beforeFirstSend();
       await chat.sendMessage({
         message: outgoing.text,
         threadId,
