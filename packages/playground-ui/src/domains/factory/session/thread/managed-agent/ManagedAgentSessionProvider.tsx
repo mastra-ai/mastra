@@ -125,14 +125,16 @@ export function ManagedAgentSessionProvider({
   const threadModel = readThreadModel(threadQuery.data?.metadata ?? undefined);
   const modelId = threadModel.modelId ?? activeModelId;
   const saveThreadModel = useMutation({
-    mutationFn: async (next: ThreadModel) => {
+    // Callers pass a change, not a whole value: the cached thread may not have loaded yet.
+    mutationFn: async (change: (current: ThreadModel) => ThreadModel) => {
       if (!threadId) return;
       const memoryThread = client.getMemoryThread({ threadId, agentId });
       // The server replaces metadata whole, so merge into what the thread holds now, not a cached copy.
       const latest = await memoryThread.get();
+      const metadata = latest.metadata ?? undefined;
       await memoryThread.update({
         resourceId,
-        metadata: { ...latest.metadata, [THREAD_MODEL_KEY]: next },
+        metadata: { ...metadata, [THREAD_MODEL_KEY]: change(readThreadModel(metadata)) },
       });
     },
     onSuccess: () =>
@@ -359,10 +361,10 @@ export function ManagedAgentSessionProvider({
       // Packs aren't stored for managed agents; a pick is a single model, and default drops it.
       select: threadId
         ? selection =>
-            saveModel(
+            saveModel(current =>
               selection.kind === 'model'
-                ? { modelId: selection.modelId, thinkingLevel: selection.thinkingLevel ?? thinkingLevel }
-                : { thinkingLevel },
+                ? { modelId: selection.modelId, thinkingLevel: selection.thinkingLevel ?? current.thinkingLevel }
+                : { thinkingLevel: current.thinkingLevel },
             )
         : undefined,
     }),
@@ -378,11 +380,11 @@ export function ManagedAgentSessionProvider({
       thinkingDefault: { level: DEFAULT_THINKING_LEVEL, origin: 'built-in' },
       loadError: undefined,
       override: thinkingLevel,
-      setLevel: level => saveModel({ modelId: pickedModelId, thinkingLevel: level }),
-      resetLevel: () => saveModel({ modelId: pickedModelId }),
+      setLevel: level => saveModel(current => ({ ...current, thinkingLevel: level })),
+      resetLevel: () => saveModel(current => ({ modelId: current.modelId })),
       sessionLevel: { loaded: threadsLoaded, level: thinkingLevel, load: async () => thinkingLevel },
     }),
-    [thinkingLevel, pickedModelId, saveModel, threadsLoaded],
+    [thinkingLevel, saveModel, threadsLoaded],
   );
 
   const threadList = threadsQuery.data?.threads;

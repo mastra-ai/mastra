@@ -406,6 +406,44 @@ describe('ManagedAgentSessionProvider', () => {
     expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
   });
 
+  it('keeps the thread model when the thinking level changes before the thread has loaded', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let releaseThread = () => {};
+    const threadLoaded = new Promise<void>(resolve => {
+      releaseThread = resolve;
+    });
+    const patches: Array<{ metadata: Record<string, unknown> }> = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
+        await threadLoaded;
+        return HttpResponse.json({
+          id: THREAD,
+          title: 'Notes',
+          resourceId: RESOURCE,
+          metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+        });
+      }),
+      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+        const body = (await request.json()) as { metadata: Record<string, unknown> };
+        patches.push(body);
+        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/think high{Enter}');
+    releaseThread();
+
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].metadata).toEqual({
+      sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+    });
+  });
+
   it('shows observational memory budgets and phase from the stream', async () => {
     const user = userEvent.setup();
     const thread = serveThread([]);
