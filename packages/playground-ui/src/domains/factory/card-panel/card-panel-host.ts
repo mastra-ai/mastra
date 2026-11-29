@@ -1,4 +1,4 @@
-import type { PullRequestStatus, WorkItem } from '@internal/factory-contract';
+import type { PullRequestStatus, WorkItem } from '@mastra/client-js';
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardNavigation } from '..';

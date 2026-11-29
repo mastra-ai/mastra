@@ -20,6 +20,9 @@ import type {
 } from '@internal/factory-contract';
 import type { BoardRegistry } from '../boards/registry.js';
 
+// Kept so `@mastra/factory/rules/validation` still exports them after they moved to the shared contract.
+export { BOARD_IDENTIFIER_RE, IDENTIFIER_RE, MAX_BOARD_IDENTIFIER_LENGTH };
+
 export const MAX_FACTORY_RULE_CAUSAL_DEPTH = 8;
 
 const MAX_VERSION_LENGTH = 128;

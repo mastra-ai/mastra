@@ -1,7 +1,6 @@
 import { cardChangeRequest, contextLabel, phaseContext, isPullRequestSource } from '@internal/factory-contract';
 
-import type { WorkItem } from '@internal/factory-contract';
-import type { InstalledPhaseInfo } from '@mastra/client-js';
+import type { InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
 import {
   allowsMove,
   boardLoop,
