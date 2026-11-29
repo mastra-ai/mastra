@@ -559,12 +559,10 @@ async function executeEntryBody(
 
     execResults = buildResumedBlockResult(entry.steps, stepResults, executionContext);
 
-    return {
-      result: execResults,
-      stepResults,
-      mutableContext: engine.buildMutableContext(executionContext),
-      requestContext: resumedStepResult.requestContext,
-    };
+    // Keep the resumed step's context for the shared entry tail below. Returning the
+    // block's result here used to skip that tail, so the resumed block never persisted
+    // its own completion and a restart replayed it (issue #31873).
+    entryRequestContext = resumedStepResult.requestContext;
   } else if (entry.type === 'parallel') {
     execResults = await engine.executeParallel({
       workflowId,
@@ -678,12 +676,9 @@ async function executeEntryBody(
     // Branches whose conditions were false during initial execution should be ignored.
     execResults = buildResumedBlockResult(entry.steps, stepResults, executionContext, { onlyExecutedSteps: true });
 
-    return {
-      result: execResults,
-      stepResults,
-      mutableContext: engine.buildMutableContext(executionContext),
-      requestContext: branchResult.requestContext,
-    };
+    // Same as the parallel resume branch above: fall through to the shared entry tail
+    // so the resumed block persists its own completion (issue #31873).
+    entryRequestContext = branchResult.requestContext;
   } else if (entry.type === 'conditional') {
     execResults = await engine.executeConditional({
       workflowId,

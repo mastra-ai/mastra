@@ -1,0 +1,346 @@
+/**
+ * Regression for https://github.com/mastra-ai/mastra/issues/31873
+ *
+ * Resuming a step that suspended inside a parallel or conditional entry
+ * re-executes the block and returns the block's result straight out of
+ * `executeEntry` — it never runs the shared entry tail that persists the
+ * top-level `entry-end` checkpoint. Storage therefore stops at the nested
+ * resumed step, still pointing at the block, and the next entry only writes
+ * over that state when it starts. A crash in between leaves a checkpoint where
+ * the block looks unfinished, so `restart()` replays it: the branch re-runs, or
+ * the parallel block is entered again.
+ *
+ * Each test runs the block, resumes the suspended step, and keeps the run's
+ * tables after every write the resume makes. It selects the checkpoint a
+ * completed block should have left, restores that exact state into fresh
+ * storage with a freshly built workflow, and restarts there. Copying the store's
+ * tables (rather than a snapshot) keeps the tests on both storage versions.
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
+import { Mastra } from '../mastra';
+import { cloneRunData } from '../storage/domains/workflows/inmemory';
+import { MockStore } from '../storage/mock';
+import { createWorkflow } from './create';
+import type { WorkflowRunState } from './types';
+import { createStep } from './workflow';
+
+const anySchema = z.any();
+
+type Fn = ReturnType<typeof vi.fn>;
+type Built = { workflow: any; fns: Record<string, Fn> };
+
+function step(id: string, execute: (params: { inputData: any }) => Promise<any>) {
+  const fn = vi.fn(execute);
+  return { fn, step: createStep({ id, inputSchema: anySchema, outputSchema: anySchema, execute: fn }) };
+}
+
+/** A step that suspends on its first run and returns the resume payload on the second. */
+function approvalStep(id: string) {
+  const fn = vi.fn(async ({ resumeData, suspend }: any) => {
+    if (resumeData === undefined) {
+      await suspend({});
+      return { approved: false };
+    }
+    return { approved: Boolean(resumeData) };
+  });
+  return {
+    fn,
+    step: createStep({ id, inputSchema: anySchema, outputSchema: anySchema, resumeSchema: anySchema, execute: fn }),
+  };
+}
+
+const RUN_TABLES = ['workflows', 'workflowRunHeaders', 'workflowRunEntries'] as const;
+const WRITE_METHODS = [
+  'persistWorkflowSnapshot',
+  'updateWorkflowResults',
+  'updateWorkflowState',
+  'updateWorkflowRunHeader',
+  'writeWorkflowRunCheckpoint',
+  'appendWorkflowRunEntries',
+  'appendWorkflowRunStateDraft',
+  'deleteWorkflowRunById',
+] as const;
+
+type RunTables = Record<(typeof RUN_TABLES)[number], Map<string, any>>;
+
+async function runTablesOf(storage: InstanceType<typeof MockStore>): Promise<RunTables> {
+  return ((await storage.getStore('workflows')) as any).db;
+}
+
+function copyRunTables(tables: RunTables): RunTables {
+  return Object.fromEntries(RUN_TABLES.map(table => [table, cloneRunData(tables[table])])) as RunTables;
+}
+
+/** Makes `tables` hold exactly what `copy` holds. */
+function restoreRunTables(tables: RunTables, copy: RunTables) {
+  for (const table of RUN_TABLES) {
+    tables[table].clear();
+    for (const [key, value] of copy[table]) tables[table].set(key, value);
+  }
+}
+
+type Capture = { tables: RunTables; snapshot: WorkflowRunState | undefined };
+
+/**
+ * Copies the run's tables after every write made while the returned callback runs.
+ * Covers the writes of both storage versions.
+ */
+async function captureWrites(
+  storage: InstanceType<typeof MockStore>,
+  workflowId: string,
+  runId: string,
+  run: () => Promise<unknown>,
+): Promise<Capture[]> {
+  const store: any = (await storage.getStore('workflows'))!;
+  const tables = await runTablesOf(storage);
+  const load = store.loadWorkflowSnapshot.bind(store);
+  const captures: Capture[] = [];
+  const spies: Array<{ mockRestore: () => void }> = [];
+
+  try {
+    for (const method of WRITE_METHODS) {
+      const write = store[method].bind(store);
+      spies.push(
+        vi.spyOn(store, method).mockImplementation(async (args: any) => {
+          const result = await write(args);
+          if (args?.workflowName !== workflowId) return result;
+          const snapshot = await load({ workflowName: workflowId, runId });
+          captures.push({
+            tables: copyRunTables(tables),
+            snapshot: snapshot ? JSON.parse(JSON.stringify(snapshot)) : undefined,
+          });
+          return result;
+        }),
+      );
+    }
+
+    await run();
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+
+  return captures;
+}
+
+/**
+ * The checkpoint a finished block should have left: the top-level pointer at the
+ * block, nothing in flight, every step of the block done and the next entry not started.
+ */
+function completedBlockCapture(
+  captures: Capture[],
+  index: number,
+  blockStepIds: string[],
+  nextStepId: string,
+): Capture | undefined {
+  return captures.findLast(capture => {
+    const snapshot = capture.snapshot;
+    if (!snapshot || snapshot.status !== 'running') return false;
+    if (snapshot.activePaths.length !== 1 || snapshot.activePaths[0] !== index) return false;
+    if (Object.keys(snapshot.activeStepsPath ?? {}).length > 0) return false;
+    if (!blockStepIds.every(id => snapshot.context[id]?.status === 'success')) return false;
+    return snapshot.context[nextStepId] === undefined;
+  });
+}
+
+/** Restores a captured state into fresh storage and restarts the run there. */
+async function restartFromCapture(build: () => Built, runId: string, capture: Capture) {
+  const next = build();
+  const storage = new MockStore();
+  new Mastra({ logger: false, storage, workflows: { wf: next.workflow } });
+  restoreRunTables(await runTablesOf(storage), capture.tables);
+
+  const store = (await storage.getStore('workflows'))!;
+  const stored = await store.loadWorkflowSnapshot({ workflowName: next.workflow.id, runId });
+  expect(stored?.status).toBe('running');
+
+  const restarted = await (await next.workflow.createRun({ runId })).restart();
+  return { restarted: restarted as any, stored, fns: next.fns };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe.each([1, 2] as const)(
+  'resume of a step inside a parallel or conditional entry (issue #31873, storage v%s)',
+  storageVersion => {
+    const workflowOf = (id: string) =>
+      createWorkflow({ id, inputSchema: anySchema, outputSchema: anySchema, options: { storageVersion } });
+
+    /** Starts the block, resumes the suspended arm, and returns the writes the resume made. */
+    async function resumeBlock(
+      build: () => Built,
+      suspendedStep: string,
+      resumeData: unknown = true,
+      resumeOptions: Record<string, unknown> = {},
+    ) {
+      const first = build();
+      const storage = new MockStore();
+      new Mastra({ logger: false, storage, workflows: { wf: first.workflow } });
+
+      const run = await first.workflow.createRun();
+      const started = await run.start({ inputData: {} });
+      expect(started.status).toBe('suspended');
+
+      const base = (await storage.getStore('workflows'))!;
+      let resumed: any;
+      const captures = await captureWrites(storage, first.workflow.id, run.runId, async () => {
+        resumed = await run.resume({ step: suspendedStep, resumeData, ...resumeOptions });
+      });
+
+      return { first, run, resumed, captures, store: base };
+    }
+
+    it('does not re-run a resumed branch once the conditional entry completed', async () => {
+      const build = (): Built => {
+        const start = step('start', async () => ({}));
+        const gate = approvalStep('gate');
+        const skipped = step('skipped', async () => ({ skipped: true }));
+        const after = step('after', async ({ inputData }) => ({ after: inputData.gate.approved }));
+        const takeBranch = vi.fn(async () => true);
+        const skipBranch = vi.fn(async () => false);
+        const workflow = workflowOf('resume-conditional-boundary')
+          .then(start.step)
+          .branch([
+            [takeBranch, gate.step],
+            [skipBranch, skipped.step],
+          ])
+          .then(after.step)
+          .commit();
+        return {
+          workflow,
+          fns: {
+            start: start.fn,
+            gate: gate.fn,
+            skipped: skipped.fn,
+            after: after.fn,
+            takeBranch,
+            skipBranch,
+          },
+        };
+      };
+
+      const { first, run, resumed, captures } = await resumeBlock(build, 'gate');
+      expect(resumed.status).toBe('success');
+      expect(first.fns.gate).toHaveBeenCalledTimes(2);
+      // Both branches are evaluated on the first run, and only then.
+      expect(first.fns.takeBranch).toHaveBeenCalledTimes(1);
+      expect(first.fns.skipBranch).toHaveBeenCalledTimes(1);
+      expect(first.fns.skipped).not.toHaveBeenCalled();
+
+      const boundary = completedBlockCapture(captures, 1, ['gate'], 'after');
+      expect(boundary, 'the resumed conditional entry never persisted its own completion').toBeDefined();
+
+      const { restarted, fns } = await restartFromCapture(build, run.runId, boundary!);
+      expect(fns.gate).not.toHaveBeenCalled();
+      expect(fns.skipped).not.toHaveBeenCalled();
+      // A restart from the finished block runs the next entry; it must not pick a branch again.
+      expect(fns.takeBranch).not.toHaveBeenCalled();
+      expect(fns.skipBranch).not.toHaveBeenCalled();
+      expect(fns.after).toHaveBeenCalledTimes(1);
+      expect(restarted.status).toBe('success');
+      expect(restarted.result).toEqual(resumed.result);
+    });
+
+    it('does not re-run a parallel entry once it completed after a resume', async () => {
+      const build = (): Built => {
+        const start = step('start', async () => ({}));
+        const gate = approvalStep('gate');
+        const other = step('other', async () => ({ other: true }));
+        const after = step('after', async ({ inputData }) => ({
+          after: inputData.gate.approved && inputData.other.other,
+        }));
+        const workflow = workflowOf('resume-parallel-boundary')
+          .then(start.step)
+          .parallel([gate.step, other.step])
+          .then(after.step)
+          .commit();
+        return { workflow, fns: { start: start.fn, gate: gate.fn, other: other.fn, after: after.fn } };
+      };
+
+      const { first, run, resumed, captures } = await resumeBlock(build, 'gate');
+      expect(resumed.status).toBe('success');
+      expect(first.fns.gate).toHaveBeenCalledTimes(2);
+      expect(first.fns.other).toHaveBeenCalledTimes(1);
+
+      const boundary = completedBlockCapture(captures, 1, ['gate', 'other'], 'after');
+      expect(boundary, 'the resumed parallel entry never persisted its own completion').toBeDefined();
+
+      const { restarted, fns } = await restartFromCapture(build, run.runId, boundary!);
+      expect(fns.gate).not.toHaveBeenCalled();
+      expect(fns.other).not.toHaveBeenCalled();
+      expect(fns.after).toHaveBeenCalledTimes(1);
+      expect(restarted.status).toBe('success');
+      expect(restarted.result).toEqual(resumed.result);
+    });
+
+    it('keeps a parallel entry suspended when only one of its arms resumes', async () => {
+      const build = (): Built => {
+        const start = step('start', async () => ({}));
+        const gateA = approvalStep('gateA');
+        const gateB = approvalStep('gateB');
+        const after = step('after', async ({ inputData }) => ({
+          after: inputData.gateA.approved && inputData.gateB.approved,
+        }));
+        const workflow = workflowOf('resume-parallel-partial')
+          .then(start.step)
+          .parallel([gateA.step, gateB.step])
+          .then(after.step)
+          .commit();
+        return { workflow, fns: { start: start.fn, gateA: gateA.fn, gateB: gateB.fn, after: after.fn } };
+      };
+
+      const { first, run, resumed, store } = await resumeBlock(build, 'gateA');
+      expect(resumed.status).toBe('suspended');
+
+      const stored = await store.loadWorkflowSnapshot({
+        workflowName: first.workflow.id,
+        runId: run.runId,
+      });
+      expect(stored?.status).toBe('suspended');
+      expect(stored?.activePaths).toEqual([1]);
+      expect(stored?.context.gateA.status).toBe('success');
+      expect(stored?.context.gateB.status).toBe('suspended');
+      expect(stored?.context.after).toBeUndefined();
+
+      const armsBefore = first.fns.gateA.mock.calls.length;
+      const final = await run.resume({ step: 'gateB', resumeData: true });
+      expect(final.status).toBe('success');
+      // Resuming the second arm continues the block; it does not replay the first.
+      expect(first.fns.gateA.mock.calls.length).toBe(armsBefore);
+      expect(first.fns.gateB).toHaveBeenCalledTimes(2);
+      expect(first.fns.after).toHaveBeenCalledTimes(1);
+    });
+
+    it('still pauses at the block boundary when the resume uses perStep', async () => {
+      const build = (): Built => {
+        const start = step('start', async () => ({}));
+        const gate = approvalStep('gate');
+        const other = step('other', async () => ({ other: true }));
+        const after = step('after', async () => ({ after: true }));
+        const workflow = workflowOf('resume-per-step')
+          .then(start.step)
+          .parallel([gate.step, other.step])
+          .then(after.step)
+          .commit();
+        return { workflow, fns: { start: start.fn, gate: gate.fn, other: other.fn, after: after.fn } };
+      };
+
+      const { first, run, resumed, store } = await resumeBlock(build, 'gate', true, { perStep: true });
+      expect(resumed.status).toBe('paused');
+
+      const stored = await store.loadWorkflowSnapshot({ workflowName: first.workflow.id, runId: run.runId });
+      expect(stored?.status).toBe('paused');
+      expect(stored?.activePaths).toEqual([1]);
+      expect(stored?.context.gate.status).toBe('success');
+      expect(stored?.context.other.status).toBe('success');
+      expect(stored?.context.after).toBeUndefined();
+
+      expect(first.fns.gate).toHaveBeenCalledTimes(2);
+      expect(first.fns.other).toHaveBeenCalledTimes(1);
+      expect(first.fns.after).not.toHaveBeenCalled();
+    });
+  },
+);
