@@ -418,6 +418,13 @@ const { messages, initialHistoryPagination } = useChat({
     description:
       'Reconnects the subscription stream after it closes or a reconnect request fails. `true` retries indefinitely with a one-second delay. A 4xx (other than `408` and `429`) or `501` response stops reconnecting and rejects with that error.',
   },
+  {
+    name: 'processDataStream().idleTimeoutMs',
+    type: 'number',
+    isOptional: true,
+    description:
+      'Closes the subscription stream when it sends nothing, heartbeats included, for this many milliseconds. `processDataStream()` then rejects, or reconnects with `reconnect`. The Mastra server sends a heartbeat every 25 seconds on an idle thread stream, so `60_000` detects a connection that stopped without closing. Without it, `processDataStream()` waits however long the stream stays silent.',
+  },
 ]}
 />
 
