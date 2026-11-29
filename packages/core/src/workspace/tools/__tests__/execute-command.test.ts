@@ -814,6 +814,63 @@ describe('executeCommandTool data chunks', () => {
       expect(result).toBe('previous=1\n');
     });
 
+    const bashHasPipefail = spawnSync('bash', ['-c', 'set -o pipefail']).status === 0;
+    const dashLacksPipefail = spawnSync('dash', ['-c', 'set -o pipefail']).status === 2;
+
+    async function runInShell(shell: string, command: string) {
+      return spawnSync(shell, ['-c', await receivedCommandFor(command)], { encoding: 'utf8' });
+    }
+
+    it.skipIf(!bashHasPipefail)('keeps native pipefail active for earlier pipelines in bash', async () => {
+      const { status, stdout, stderr } = await runInShell('bash', 'false | true && printf ok | tail -1');
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: '', stderr: '' });
+    });
+
+    it.skipIf(!dashLacksPipefail)(
+      'keeps the previous command status when expanding tail arguments in dash',
+      async () => {
+        const command = 'false; printf x | tail -n "$?"';
+        const expected = spawnSync('dash', ['-c', command], { encoding: 'utf8' });
+        const { status, stdout, stderr } = await runInShell('dash', command);
+        expect(expected.stdout).toBe('x');
+        expect({ status, stdout, stderr }).toEqual({ status: expected.status, stdout: expected.stdout, stderr: '' });
+      },
+    );
+
+    for (const { shell, available, unsupportedStatus } of [
+      { shell: 'dash', available: dashLacksPipefail, unsupportedStatus: 0 },
+      { shell: 'bash', available: bashHasPipefail, unsupportedStatus: 7 },
+    ]) {
+      it.skipIf(!available)(`keeps caller-defined echo out of pipeline bookkeeping in ${shell}`, async () => {
+        const { status, stdout, stderr } = await runInShell(
+          shell,
+          `echo() { printf 'E:%s\\n' "$@"; }; false | tail -1`,
+        );
+        expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: '', stderr: '' });
+      });
+
+      it.skipIf(!available)(
+        `uses the configured shell status for an unsupported case pipeline in ${shell}`,
+        async () => {
+          const { status, stdout, stderr } = await runInShell(shell, 'case yes in yes) exit 7;; esac | tail -1');
+          expect({ status, stdout, stderr }).toEqual({ status: unsupportedStatus, stdout: '', stderr: '' });
+        },
+      );
+    }
+
+    it.skipIf(!dashLacksPipefail).each(['', '1:bad ', '1:0', '1:256 ', '1:0 1:0 '])(
+      'reports an internal failure in dash when stage status data is %j',
+      async record => {
+        const wrapped = await receivedCommandFor('true | tail -1');
+        // Simulate a lost or damaged status record without changing either pipeline stage.
+        const emission = `command printf '1:%s ' "$?" >&9`;
+        expect(wrapped).toContain(emission);
+        const damaged = wrapped.replace(emission, `command printf '%s' '${record}' >&9`);
+        const { status, stdout, stderr } = spawnSync('dash', ['-c', damaged], { encoding: 'utf8' });
+        expect({ status, stdout, stderr }).toEqual({ status: 125, stdout: '', stderr: '' });
+      },
+    );
+
     it('keeps shell error line numbers in a pipeline ending in tail', async () => {
       const command = `echo one\nmastra-missing-command-xyz | tail -1`;
       const expected = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' }).stderr;
@@ -917,13 +974,9 @@ describe('executeCommandTool data chunks', () => {
       return receivedCommand;
     }
 
-    it('rewrites the final pipeline ending in tail in POSIX sh, without bash', async () => {
-      expect(await receivedCommandFor(`cd src && echo "it's" | tail -5`)).toBe(
-        `cd src && { __mastra_pf_init="(exit $?)"; case $- in *e*) __mastra_pf_init='set -e';; esac; ` +
-          `__mastra_pf_status=$(set +e; { { ( eval "$__mastra_pf_init";  echo "it's"  ) 8>&- 9>&-; ` +
-          `echo "__mastra_pf_1=$?" >&9; } |  tail -5 8>&- 9>&-; } 9>&1 >&8); __mastra_pf_exit=$?; ` +
-          `eval "$__mastra_pf_status"; [ "$__mastra_pf_exit" -ne 0 ] || __mastra_pf_exit=\${__mastra_pf_1:-0}; ` +
-          `(exit "$__mastra_pf_exit"); } 8>&1`,
+    it('enables native pipefail before the final pipeline rewrite', async () => {
+      expect(await receivedCommandFor(`cd src && echo "it's" | tail -5`)).toMatch(
+        /^\(set -o pipefail\) 2>\/dev\/null && set -o pipefail; cd src && \{ /,
       );
     });
 
@@ -933,7 +986,7 @@ describe('executeCommandTool data chunks', () => {
       const command = `echo "${payload}" | tail -1`;
       const received = await receivedCommandFor(command);
       expect(received.split(payload)).toHaveLength(2);
-      expect(received.length - command.length).toBeLessThan(500);
+      expect(received.length - command.length).toBeLessThan(1300);
       expect(received).not.toContain('bash');
     });
 
@@ -946,13 +999,14 @@ describe('executeCommandTool data chunks', () => {
       ['bash [[ ... && ... ]]', `[[ -n a && -n b ]] && echo a | tail -1`, 1],
     ])('splits only the final top-level pipeline for %s', async (_label, command, stages) => {
       const received = await receivedCommandFor(command);
-      expect(received.match(/echo "__mastra_pf_\d+=\$\?"/g)).toHaveLength(stages);
+      expect(received.match(/command printf '\d+:%s '/g)).toHaveLength(stages);
     });
 
     // The scanner gives up on these, so they keep the plain guard: pipefail where the shell has it.
     it.each([
       ['a here-document', `cat <<EOF | tail -1\nhello\nEOF`],
       ['a case statement', `case a in a) echo a;; esac | tail -1`],
+      ['a comment inside a compound stage', `if true; then # unmatched )\n  false; fi | tail -1`],
       ['a trailing comment', `false | tail -1 # last line`],
       ['a negated pipeline', `! false | tail -1`],
       ['fd 9', `exec 9>/dev/null; false | tail -1`],

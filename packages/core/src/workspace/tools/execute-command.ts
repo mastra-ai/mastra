@@ -139,7 +139,7 @@ function scanCommandList(src: string, from: number, nested: boolean): CommandLis
     } else if (c === '\\' && src[i + 1] === '\n') {
       i += 2;
     } else if (c === '#') {
-      if (closers.length === 0) commentInPipeline = true;
+      commentInPipeline = true;
       while (i < src.length && src[i] !== '\n') i++;
     } else if (c === '\n') {
       // A newline right after `|`, `&&`, `||`, `;` or a reserved word only continues the line.
@@ -300,43 +300,47 @@ function scanUntil(src: string, from: number, close: string, inDoubleQuotes: boo
  * instead, as `pipefail` does. `tail` reads all of its input, so upstream commands are not cut off
  * by SIGPIPE.
  *
- * dash (`/bin/sh` on Debian and Ubuntu before 26.04) has no `pipefail`, so the final pipeline is
- * rewritten in POSIX `sh` for every shell: each stage before `tail` runs in a subshell, and its
- * wrapper writes the stage's status to fd 9, which a command substitution collects. Output reaches
- * the original stdout through fd 8. The configured shell still parses and expands every word, the
- * command text appears once, and no newlines are added, so error line numbers do not change.
- * Commands the scanner does not follow keep the `set -o pipefail` guard, which works where the
- * shell has `pipefail`. LocalSandbox on Windows runs commands through cmd.exe, which has neither.
+ * The guard enables native `pipefail` when available, including for earlier pipelines. The rewrite
+ * also covers supported final pipelines on older dash: it collects upstream statuses on fd 9,
+ * forwards stdout through fd 8, and leaves the command text and line count intact.
+ * Unsupported syntax (such as `case`, here-documents or comments in a pipeline) and commands
+ * that use fd 8 or 9 run unchanged after the guard. On shells without `pipefail`, such pipelines
+ * report the last stage's status only. Windows LocalSandbox uses cmd.exe, so neither path applies.
  */
 function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
   if (sandboxProvider === 'local' && process.platform === 'win32') return command;
   const trimmed = command.trimEnd();
   if (!TRAILING_TAIL_PIPE.test(trimmed.trim())) return command;
+  const guard = '(set -o pipefail) 2>/dev/null && set -o pipefail; ';
   const stages = USES_WRAPPER_FDS.test(trimmed) ? undefined : findTailPipelineStages(trimmed);
-  if (!stages) return `(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`;
+  if (!stages) return guard + command;
 
-  const pipelineStart = stages[0]!.start;
-  const before = trimmed.slice(0, pipelineStart);
-  const tailStage = stages[stages.length - 1]!;
-  const upstream = stages.slice(0, -1);
-  // Each stage runs in its own subshell, which restores `set -e` or else the previous `$?`. The
-  // wrapper around it runs without `set -e`, so it still reports the status to fd 9.
-  const wrappedStages = upstream.map(
-    ({ start, end }, index) =>
-      `{ ( eval "$__mastra_pf_init"; ${trimmed.slice(start, end)} ) 8>&- 9>&-; echo "__mastra_pf_${index + 1}=$?" >&9; }`,
-  );
-  // pipefail semantics: the rightmost failing stage sets the status; `tail` is the rightmost.
-  const rightmostFailure = upstream
-    .map((_, index) => upstream.length - index)
-    .map(n => `[ "$__mastra_pf_exit" -ne 0 ] || __mastra_pf_exit=\${__mastra_pf_${n}:-0}; `)
-    .join('');
+  const before = trimmed.slice(0, stages[0]!.start);
+  // Restore the previous `$?` (or `errexit`) before expanding each stage's words, including tail.
+  // Upstream wrappers run without `errexit` so they can always send a record to fd 9.
+  const wrappedStages = stages.map(({ start, end }, index) => {
+    const stage = `( command eval "$__mastra_pf_init"; ${trimmed.slice(start, end)} ) 8>&- 9>&-`;
+    return index === stages.length - 1 ? stage : `{ ${stage}; command printf '${index + 1}:%s ' "$?" >&9; }`;
+  });
+  const rightToLeft = stages
+    .slice(1)
+    .map((_, index) => stages.length - index - 1)
+    .join(' ');
+  // Remove exactly one record per stage, without evaluating status data as shell code. Missing,
+  // malformed or extra records report a wrapper failure instead of a successful pipeline.
   return (
-    `${before}${/^$|\s$/.test(before) ? '' : ' '}{ __mastra_pf_init="(exit $?)"; ` +
+    `${guard}${before}${/^$|\s$/.test(before) ? '' : ' '}{ __mastra_pf_init="(exit $?)"; ` +
     `case $- in *e*) __mastra_pf_init='set -e';; esac; ` +
-    `__mastra_pf_status=$(set +e; { ${wrappedStages.join(' | ')} | ` +
-    `${trimmed.slice(tailStage.start, tailStage.end)} 8>&- 9>&-; } 9>&1 >&8); ` +
-    `__mastra_pf_exit=$?; eval "$__mastra_pf_status"; ${rightmostFailure}` +
-    `(exit "$__mastra_pf_exit"); } 8>&1${command.slice(trimmed.length)}`
+    `__mastra_pf_status=$(set +e; { ${wrappedStages.join(' | ')}; } 9>&1 >&8); ` +
+    `( __mastra_pf_exit=$?; __mastra_pf_status=" $__mastra_pf_status"; ` +
+    `for __mastra_pf_n in ${rightToLeft}; do __mastra_pf_key=" $__mastra_pf_n:"; ` +
+    `__mastra_pf_value=\${__mastra_pf_status#*"$__mastra_pf_key"}; ` +
+    `case $__mastra_pf_value in "$__mastra_pf_status") exit 125;; esac; ` +
+    `__mastra_pf_code=\${__mastra_pf_value%% *}; ` +
+    `case $__mastra_pf_code in [0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;; *) exit 125;; esac; ` +
+    `__mastra_pf_status=\${__mastra_pf_status%%"$__mastra_pf_key"*}\${__mastra_pf_value#"$__mastra_pf_code"}; ` +
+    `[ "$__mastra_pf_exit" -ne 0 ] || __mastra_pf_exit=$__mastra_pf_code; done; ` +
+    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&1${command.slice(trimmed.length)}`
   );
 }
 

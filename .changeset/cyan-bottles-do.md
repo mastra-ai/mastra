@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed `execute_command` reporting exit code 0 when a command piped to `tail` failed and `/bin/sh` is a dash without `pipefail` (Debian, Ubuntu 22.04 and 24.04). The last pipeline of the command now reports the exit code of its last failing stage, as `pipefail` does. The command still runs in the configured shell, so its words expand the same way, and bash is not needed.
+Fixed `execute_command` masking upstream failures in supported final `... | tail` pipelines on legacy dash. The tool uses the configured shell and still enables native `pipefail` wherever available. On shells without `pipefail`, pipelines the tool cannot safely rewrite (for example, `case` statements, commented stages, or commands using file descriptors 8 or 9) still report only the final stage's status. Use the tool's `tail` output option instead of appending `| tail` when you need to preserve a command's exit status without a shell pipeline.
