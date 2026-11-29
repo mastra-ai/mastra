@@ -254,11 +254,12 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * On a {@link transaction} view: locks the pages' rows against other writers until commit, and
    * returns the id and version of each row it locked (a page that is gone has none). A no-op that
    * returns nothing on stores whose transactions already exclude every other writer (one write
-   * transaction at a time).
+   * transaction at a time). A store may also return nothing (`undefined`, its contract before
+   * versions were returned): callers then have no versions to check and read the rows again.
    *
    * @experimental
    */
-  lockPages(_ids: string[]): Promise<{ id: string; version: number }[]> {
+  lockPages(_ids: string[]): Promise<{ id: string; version: number }[] | void> {
     return Promise.resolve([]);
   }
 

@@ -297,4 +297,32 @@ describe('a rerun in place when a person writes a page between the gather read a
       .map(([path]) => path);
     expect(order).toEqual(['agents/x', 'agents/y', 'agents/mine', 'agents/z']);
   });
+
+  // An older store's `lockPages` locks and returns nothing (its contract before versions were
+  // returned). Core then has no versions to compare, so it reads again under the lock.
+  it('reads again under the lock when the store returns no locked versions, by path and by parent', async () => {
+    const ctx = await setup();
+    const byParent: KnowledgeImporterOp = {
+      op: 'upsert',
+      item: { sourceId: 'p', parent: 'a', title: 'P', body: 'body of p' } as KnowledgeImportItem,
+    };
+    expect(await ctx.run([...ops, byParent])).toMatchObject({ outcome: 'succeeded', counts: { created: 1 } });
+    const before = await ctx.tree();
+    const lockPages = PgKnowledgePages.prototype.lockPages;
+    vi.spyOn(PgKnowledgePages.prototype, 'lockPages').mockImplementation(async function (
+      this: PgKnowledgePages,
+      ids: string[],
+    ) {
+      await lockPages.call(this, ids);
+      return undefined as unknown as { id: string; version: number }[];
+    });
+    const chains = vi.spyOn(PgKnowledgePages.prototype, 'getPageChains');
+    const y = (await ctx.page('notion/agents/y'))!;
+    const receipt = await ctx.run([...ops, byParent]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 0, updated: 0, refused: 0 } });
+    expect(receipt).not.toHaveProperty('counts.fallbacks');
+    expect(saveReads(chains, y.id)).toBe(2);
+    vi.restoreAllMocks();
+    expect(await ctx.tree()).toEqual(before);
+  });
 });

@@ -1163,12 +1163,20 @@ export async function gatherImportRows(
       rows.locked = locked;
       return rows;
     }
+    // A store whose lock returns no versions (its older contract) gets the read again.
     const versions = await input.storage.lockPages(unlocked.sort());
     for (const id of unlocked) locked.add(id);
     // Writing only in place, and the lock found every page read, each at the version read: what a
     // second read could change is what a version can't show (new children, notes), and an in-place
     // write reads neither. A page gone since the read is missing from the lock, so the sets must match.
-    if (round === 0 && !input.reread && rows.inPlace && rows.notes.size === 0 && versions.length === unlocked.length) {
+    if (
+      round === 0 &&
+      !input.reread &&
+      rows.inPlace &&
+      rows.notes.size === 0 &&
+      Array.isArray(versions) &&
+      versions.length === unlocked.length
+    ) {
       const read = new Map(versions.map(row => [row.id, row.version]));
       if (unlocked.every(id => read.get(id) === rows.pages.get(id)?.version)) {
         rows.locked = locked;

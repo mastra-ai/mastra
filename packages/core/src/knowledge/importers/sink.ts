@@ -423,8 +423,13 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         // Locked at the versions read, the page and its chain stand: a move, rename or delete of any
         // of them bumps its version, and a page gone since the read is missing from the lock.
         const read = new Map(path.ids.map((id, i) => [id, path.versions[i]]));
+        // A store whose lock returns no versions (its older contract) gets the read again.
         const locked = await storage.lockPages(path.ids);
-        if (locked.length === read.size && locked.every(row => read.get(row.id) === row.version)) {
+        if (
+          Array.isArray(locked) &&
+          locked.length === read.size &&
+          locked.every(row => read.get(row.id) === row.version)
+        ) {
           return { page, keys: path.keys };
         }
         const fresh = await storage.getPage({ id: page.id, read: 'all' });
