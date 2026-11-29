@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '../../storage/domains/knowledge';
 import { Knowledge } from '../index';
@@ -45,7 +45,21 @@ function setup() {
   return { knowledge, run, page };
 }
 
+/** The in-memory store can re-key pages; hide that to stand in for MySQL and MongoDB. */
+async function withoutRekey(knowledge: Knowledge) {
+  const storage = await knowledge.getStorage();
+  const capabilities = storage.getCapabilities();
+  vi.spyOn(Object.getPrototypeOf(storage), 'getCapabilities').mockReturnValue({
+    ...capabilities,
+    supportsPageRekey: false,
+  });
+}
+
 describe('importer item paths', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('carries path through the flush body and its digest', () => {
     const body = { ops: [{ op: 'upsert', item: { ...item({ sourceId: 'a' }), path: ['agents', 'tools'] } }] };
     expect(parseKnowledgeImporterFlushBody(body).ops[0]).toEqual(body.ops[0]);
@@ -96,6 +110,7 @@ describe('importer item paths', () => {
 
   it('refuses path items invalid on a store without page re-key, warns once per run, and lands the rest', async () => {
     const { knowledge, run, page } = setup();
+    await withoutRekey(knowledge);
     const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
     const receipt = await run([
       { op: 'upsert', item: item({ sourceId: 'kept' }) },
@@ -116,6 +131,7 @@ describe('importer item paths', () => {
 
   it('warns once for a run whose path items span several flushes', async () => {
     const { knowledge, run } = setup();
+    await withoutRekey(knowledge);
     const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
     // 250 ops is two flushes at the runner's default buffer of 200.
     const ops = Array.from(
@@ -131,24 +147,15 @@ describe('importer item paths', () => {
     expect(warn.mock.calls.filter(([message]) => /placed by path/.test(String(message)))).toHaveLength(2);
   });
 
-  it('refuses path items without the re-key warning on a store that can re-key, until placement lands', async () => {
+  it('refuses path items without the re-key warning on the in-memory store, which can re-key, until placement lands', async () => {
     const { knowledge, run, page } = setup();
-    const storage = await knowledge.getStorage();
-    const capabilities = storage.getCapabilities();
-    vi.spyOn(Object.getPrototypeOf(storage), 'getCapabilities').mockReturnValue({
-      ...capabilities,
-      supportsPageRekey: true,
-    });
+    expect((await knowledge.getStorage()).getCapabilities().supportsPageRekey).toBe(true);
     const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
-    try {
-      const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'p1', path: ['agents'] }) }]);
-      expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 0, refused: 1 } });
-      expect(await page('notion/agents')).toBeNull();
-      expect(await page('notion/p1')).toBeNull();
-      expect(warn.mock.calls.some(([message]) => /placed by path/.test(String(message)))).toBe(false);
-    } finally {
-      vi.restoreAllMocks();
-    }
+    const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'p1', path: ['agents'] }) }]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 0, refused: 1 } });
+    expect(await page('notion/agents')).toBeNull();
+    expect(await page('notion/p1')).toBeNull();
+    expect(warn.mock.calls.some(([message]) => /placed by path/.test(String(message)))).toBe(false);
   });
 
   it('does not warn about re-key when only malformed path items were refused', async () => {

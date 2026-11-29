@@ -279,6 +279,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
     } as const;
   }
 
