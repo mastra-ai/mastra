@@ -26,7 +26,10 @@ export function WorkspaceFilesProvider({
   renderViewer?: WorkspaceViewerRenderer;
   children: ReactNode;
 }) {
-  const { workspacePath, threadId } = useThreadWorkspacePath();
+  const thread = useThreadWorkspacePath();
+  // Only a host that draws workspaces has one to show.
+  const workspacePath = renderViewer ? thread.workspacePath : undefined;
+  const { threadId } = thread;
   const chatRef = useRef<HTMLDivElement>(null);
   const scrollbarGutters = useScrollbarGutters();
   const { wider: canDock, revision: layoutRevision } = useWiderThan(
