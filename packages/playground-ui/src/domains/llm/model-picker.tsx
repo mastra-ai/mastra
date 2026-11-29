@@ -143,21 +143,37 @@ export function ModelPicker({
               tabIndex={0}
               aria-disabled="true"
               aria-label={`${name}. ${unavailableReason}`}
-              className={cn('inline-flex max-w-full min-w-0 cursor-not-allowed rounded-full', focusRing)}
+              className={cn(
+                'inline-flex max-w-full min-w-0 cursor-not-allowed rounded-full',
+                field && 'w-full',
+                focusRing,
+              )}
             />
           }
         >
           {/* Inert so the wrapper takes the pointer: a disabled button swallows the hover the tooltip needs. */}
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled
-            aria-hidden
-            tabIndex={-1}
-            className={cn(triggerClass, 'pointer-events-none')}
-          >
-            {triggerContent}
-          </Button>
+          {field ? (
+            <button
+              type="button"
+              disabled
+              aria-hidden
+              tabIndex={-1}
+              className={cn(triggerClass, 'pointer-events-none')}
+            >
+              {triggerContent}
+            </button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled
+              aria-hidden
+              tabIndex={-1}
+              className={cn(triggerClass, 'pointer-events-none')}
+            >
+              {triggerContent}
+            </Button>
+          )}
         </TooltipTrigger>
         <TooltipContent side={side} className="max-w-64">
           {unavailableReason}

@@ -33,6 +33,7 @@ import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { MainCard } from '@/ds/new/layout/app-shell/main-card';
 import { SettingsContainer } from '@/ds/new/settings/settings-container';
 import { SettingsRow } from '@/ds/new/settings/settings-row';
+import { formatModelName } from '@/utils/model';
 
 const TEMPLATES = {
   basic: `## Role
@@ -182,8 +183,13 @@ const MODELS: ModelPickerProvider[] = [
   { id: 'anthropic', name: 'Anthropic', connected: true, models: [{ id: 'claude-sonnet-4-6' }] },
 ];
 
-function ModelField() {
-  const [model, setModel] = useState<ModelPickerValue>({ provider: 'openai', model: 'gpt-5-mini' });
+function ModelField({
+  model,
+  onModelChange,
+}: {
+  model: ModelPickerValue;
+  onModelChange: (model: ModelPickerValue) => void;
+}) {
   return (
     <ModelPicker
       appearance="field"
@@ -193,12 +199,14 @@ function ModelField() {
       triggerClassName="w-72"
       providers={MODELS}
       value={model}
-      onValueChange={setModel}
+      onValueChange={onModelChange}
     />
   );
 }
 
 function Onboarding() {
+  const [model, setModel] = useState<ModelPickerValue>({ provider: 'openai', model: 'gpt-5-mini' });
+  const modelName = formatModelName(model.model);
   const [current, setCurrent] = useState(0);
   const last = current === 3;
   return (
@@ -220,7 +228,7 @@ function Onboarding() {
           asidePlacement="start"
           aside={
             <Steps headingLevel={2}>
-              <Steps.Step title="Basics" description="Kit, GPT-5 mini" done={current > 0} current={current === 0} />
+              <Steps.Step title="Basics" description={`Kit, ${modelName}`} done={current > 0} current={current === 0} />
               <Steps.Step
                 title="Instructions"
                 description="Coding agent template"
@@ -256,7 +264,7 @@ function Onboarding() {
                   <Input defaultValue="Kit" />
                 </SettingsRow>
                 <SettingsRow label="Model">
-                  <ModelField />
+                  <ModelField model={model} onModelChange={setModel} />
                 </SettingsRow>
               </SettingsContainer>
             </StepDeck.Step>
@@ -276,7 +284,7 @@ function Onboarding() {
             </StepDeck.Step>
             <StepDeck.Step key="review" title="Review">
               <Txt variant="body-sm" tone="muted">
-                Kit uses GPT-5 mini, the Coding agent instructions, GitHub and web search. You can change any of this
+                Kit uses {modelName}, the Coding agent instructions, GitHub and web search. You can change any of this
                 later from Edit.
               </Txt>
             </StepDeck.Step>

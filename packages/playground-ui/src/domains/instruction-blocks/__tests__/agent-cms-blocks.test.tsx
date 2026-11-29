@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentCMSBlocks } from '../agent-cms-blocks';
 import { createInstructionBlock } from '../types';
@@ -19,5 +19,15 @@ describe('AgentCMSBlocks', () => {
 
     expect(screen.queryByRole('button', { name: 'Save as prompt block' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Delete block' })).toBeTruthy();
+  });
+
+  it('closes an open Save as prompt block dialog when the host turns saving off', () => {
+    const { rerender } = renderWithProviders(<AgentCMSBlocks items={blocks} onChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Save as prompt block' }));
+    expect(screen.getByRole('dialog', { name: 'Save as prompt block' })).toBeTruthy();
+
+    rerender(<AgentCMSBlocks items={blocks} onChange={vi.fn()} canSaveAsPromptBlock={false} />);
+
+    expect(screen.queryByRole('dialog', { name: 'Save as prompt block' })).toBeNull();
   });
 });

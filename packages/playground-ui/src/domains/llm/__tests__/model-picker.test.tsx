@@ -392,4 +392,21 @@ describe('ModelPicker', () => {
 
     expect(onValueChange).toHaveBeenCalledWith({ provider: 'openai', model: 'gpt-5' });
   });
+
+  it('keeps the field look and explains itself when models are unavailable', () => {
+    render(
+      <ModelPicker
+        appearance="field"
+        aria-label="Model"
+        providers={[anthropic]}
+        value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+        onValueChange={() => {}}
+        unavailableReason="Couldn’t load models."
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Model. Couldn’t load models.' });
+    expect(trigger.getAttribute('tabindex')).toBe('0');
+    expect(trigger.querySelector('button[data-variant]')).toBeNull();
+  });
 });

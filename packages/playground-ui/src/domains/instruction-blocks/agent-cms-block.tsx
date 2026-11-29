@@ -261,7 +261,7 @@ const InlineBlockContent = ({
       </div>
 
       <SaveAsPromptBlockDialog
-        open={saveDialogOpen}
+        open={saveDialogOpen && Boolean(onConvertToRef)}
         onOpenChange={open => {
           setSaveDialogOpen(open);
           if (open) setSaveError(null);
