@@ -258,6 +258,60 @@ function getRouteCorsConfig(apiRoutes: ApiRoute[] | undefined, pathname: string,
   return route && !isSchemaApiRoute(route) ? route.cors : undefined;
 }
 
+// Split a comma- or semicolon-separated header value only at delimiters outside a quoted string.
+// RFC 9110 allows delimiters inside quoted parameter values, so `text/html;profile="x,
+// application/json, y"` is one media range rather than three, and the quoted `q=0` inside
+// `application/json;profile="x;q=0;y"` is part of a parameter value rather than a quality parameter.
+// One pass over the value, so the cost stays linear in the header length.
+const splitOnUnquoted = (headerValue: string, delimiter: string): string[] => {
+  const parts: string[] = [];
+  let currentPart = '';
+  let quoted = false;
+
+  for (let index = 0; index < headerValue.length; index += 1) {
+    const character = headerValue.charAt(index);
+    if (quoted && character === '\\') {
+      // A backslash-escaped character inside a quoted string never ends it.
+      currentPart += character + headerValue.charAt(index + 1);
+      index += 1;
+      continue;
+    }
+    if (character === '"') {
+      quoted = !quoted;
+    } else if (character === delimiter && !quoted) {
+      parts.push(currentPart);
+      currentPart = '';
+      continue;
+    }
+    currentPart += character;
+  }
+
+  parts.push(currentPart);
+  return parts;
+};
+
+// A client explicitly asks for a JSON payload when its Accept header carries an `application/json`
+// media range that is not excluded with `q=0`. Media types are case-insensitive and their parameters
+// never change the type, so `Application/JSON;charset=utf-8` matches while `application/json-seq` (a
+// distinct media type) and wildcards such as `*/*` do not. Quoted parameter values are inert: their
+// contents never become a media range or a quality parameter of their own.
+function explicitlyAcceptsJson(acceptHeader: string | undefined): boolean {
+  if (!acceptHeader) return false;
+
+  return splitOnUnquoted(acceptHeader, ',').some(mediaRange => {
+    const [mediaType, ...parameters] = splitOnUnquoted(mediaRange, ';');
+    if (mediaType?.trim().toLowerCase() !== 'application/json') return false;
+
+    const quality = parameters
+      .map(parameter => parameter.trim().toLowerCase())
+      .find(parameter => parameter.startsWith('q='));
+    if (quality === undefined) return true;
+
+    const qualityValue = Number.parseFloat(quality.slice(2));
+    return Number.isNaN(qualityValue) || qualityValue > 0;
+  });
+}
+
 export function getToolExports(tools: Record<string, Function>[]) {
   try {
     return tools.reduce((acc, toolModule) => {
@@ -643,6 +697,15 @@ export async function createHonoServer(
       requestPath.startsWith('/swagger-ui') ||
       requestPath.startsWith('/openapi.json')
     ) {
+      return await next();
+    }
+
+    // Factory serves its optional JSON APIs under /web and only mounts them when Platform
+    // credentials are configured. An unmatched /web request from a client that explicitly accepts
+    // JSON must fall through to the ordinary 404 instead of the Studio/welcome HTML below, which
+    // would otherwise answer a missing API route with a false HTML 200 (#30943). Match /web exactly
+    // or as a /web/ prefix so unrelated paths like /webhooks are untouched.
+    if ((requestPath === '/web' || requestPath.startsWith('/web/')) && explicitlyAcceptsJson(c.req.header('Accept'))) {
       return await next();
     }
 
