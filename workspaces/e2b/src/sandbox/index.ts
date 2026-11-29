@@ -772,7 +772,10 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     }
     this.logger.debug(`${LOG_PREFIX} Config type: ${config.type}`);
 
-    // Mark as mounting (handles direct mount() calls; MountManager also sets this for processPending)
+    // Mark as mounting (handles direct mount() calls; MountManager also sets this for processPending).
+    // Recreate the entry first when it still describes another filesystem, so a
+    // retained registration cannot outlive the filesystem mounted now.
+    this.rememberMountFilesystem(mountPath, filesystem);
     this.mounts.set(mountPath, { filesystem, state: 'mounting', config });
 
     // Check if directory exists and is non-empty (would shadow existing files)
@@ -881,6 +884,22 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     await this.unmountRemote(mountPath);
     this.mounts.delete(mountPath);
     await this.cleanupMountArtifacts(mountPath);
+  }
+
+  /**
+   * Point the manager at the filesystem being mounted at a path.
+   *
+   * `MountManager.set()` only updates state and config on an existing entry and
+   * keeps its original `filesystem`. A path that still has a retained
+   * registration for another filesystem — for example a direct mount after a
+   * failed remount — would otherwise keep describing the old filesystem and
+   * remount it on the next start(). Recreating the entry makes the replacement
+   * stick.
+   */
+  private rememberMountFilesystem(mountPath: string, filesystem: WorkspaceFilesystem): void {
+    if (this.mounts.get(mountPath)?.filesystem !== filesystem) {
+      this.mounts.delete(mountPath);
+    }
   }
 
   /**

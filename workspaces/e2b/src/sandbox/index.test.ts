@@ -3298,6 +3298,38 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
     expect(sandbox.mounts.get('/data')).toBeUndefined();
     expect(sandbox.mounts.entries.size).toBe(0);
   });
+
+  it('restores the replacement filesystem after a failed remount', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+
+    try {
+      const sandbox = new E2BSandbox();
+      const original = mockFilesystem();
+      const replacement = { ...mockFilesystem(), id: 'replacement' };
+      sandbox.mounts.add({ '/data': original });
+      await sandbox._start();
+      await sandbox._stop();
+
+      // The remount fails, so the original registration is retained in error.
+      mountSpy.mockRejectedValueOnce(new Error('remount failed'));
+      await sandbox._start();
+      expect(sandbox.mounts.get('/data')?.state).toBe('error');
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(original);
+
+      // A direct mount then replaces it. The manager must describe the
+      // replacement, not the retained original, or restart remounts the old one.
+      await sandbox.mount(replacement, '/data');
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(replacement);
+
+      await sandbox._stop();
+      await sandbox._start();
+
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(replacement);
+      expect(mountSpy.mock.calls.at(-1)?.[0]).toBe(replacement);
+    } finally {
+      mountSpy.mockRestore();
+    }
+  });
 });
 
 /**
