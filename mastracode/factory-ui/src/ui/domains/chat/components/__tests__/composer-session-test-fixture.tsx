@@ -1,23 +1,27 @@
+import type { ModelSelectionRequest } from '@internal/factory-contract';
 import type { AgentControllerEvent, AgentControllerTaskSnapshot } from '@mastra/client-js';
 import { SidebarProvider } from '@mastra/playground-ui/components/Sidebar';
 import type { QueryClient } from '@tanstack/react-query';
 import { screen, waitFor } from '@testing-library/react';
+import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { Link, MemoryRouter, Navigate, Outlet, Route, Routes, useLocation, useParams } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { expect } from 'vitest';
 
 import { listedRepository } from '../../../../../../e2e/ui/factory-projects';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
-import { OverlaysProvider } from '../../../../lib/overlays';
+import type { SessionModelTarget } from '../../../../../hooks/useSessionModel';
+import { OverlaysProvider } from '@mastra/playground-ui/domains/factory/session/thread/chat/overlays';
 import { ChatSessionRouteProvider } from '../../Chat';
 import { ChatSessionBoundary } from '../../context/ChatSessionProvider';
 import { ChatSessionTestProvider } from '../../context/ChatSessionTestProvider';
 import { DraftSessionCreateError } from '../../../workspaces/services/user-sessions';
-import { useHandoffPrompt } from '../../hooks/useHandoffPrompt';
-import { failedDraftState } from '../../services/handoffFiles';
-import { useThreadWorkspacePath } from '../../../workspace-viewer/hooks/useThreadWorkspacePath';
-import { SessionChatSurface } from '../SessionChatSurface';
+import { useHandoffPrompt } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useHandoffPrompt';
+import { failedDraftState } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/handoffFiles';
+import { useThreadWorkspacePath } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/hooks/useThreadWorkspacePath';
+import { SessionChatSurface } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/SessionChatSurface';
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
@@ -112,7 +116,6 @@ export function stubPreparingSession({
             repositories: [
               listedRepository(PROJECT_REPOSITORY_ID, 'octo/hello', {
                 branch: 'main',
-                sandboxWorkdir: '/workspace/preparing',
               }),
             ],
           },
@@ -126,6 +129,10 @@ export function stubPreparingSession({
           name: 'Preparing',
           defaultModelId: 'openai/gpt-4o-mini',
           defaultThinkingLevel: 'medium',
+          modelPacks: [
+            { id: 'factory', name: 'Factory', models: [{ modelId: 'openai/gpt-4o-mini', thinkingLevel: 'medium' }] },
+          ],
+          defaultModelPackId: 'factory',
         },
       }),
     ),
@@ -146,7 +153,14 @@ export function stubPreparingSession({
       } catch {
         return HttpResponse.json({ message: 'Model settings unavailable' }, { status: 500 });
       }
-      return HttpResponse.json({ modelId: 'openai/gpt-4o-mini', thinkingLevel: null });
+      return HttpResponse.json({
+        modelId: 'openai/gpt-4o-mini',
+        thinkingLevel: null,
+        modelPacks: [
+          { id: 'personal', name: 'Personal', models: [{ modelId: 'openai/gpt-4o-mini', thinkingLevel: 'medium' }] },
+        ],
+        defaultModelPackId: 'personal',
+      });
     }),
     http.get(`${TEST_BASE_URL}/web/user-sessions/:sessionId`, () => {
       result.sessionLookups += 1;
@@ -221,11 +235,22 @@ export function stubPreparingSession({
       result.operations.push(`mode:${body.modeId}`);
       return HttpResponse.json({ ok: true });
     }),
-    http.post(`${API}/sessions/:resourceId/model`, async ({ request }) => {
-      const body = (await request.json()) as { modelId?: string };
-      result.operations.push(`model:${body.modelId}`);
-      return HttpResponse.json({ ok: true });
-    }),
+    http.put<never, SessionModelTarget & { selection: ModelSelectionRequest }>(
+      `${TEST_BASE_URL}/web/config/session-model`,
+      async ({ request }) => {
+        const { selection } = await request.json();
+        result.operations.push(
+          selection.kind === 'model'
+            ? `model:${selection.modelId}`
+            : selection.kind === 'pack'
+              ? `pack:${selection.packId}`
+              : 'default',
+        );
+        return HttpResponse.json({
+          modelSelection: selection.kind === 'pack' ? { kind: 'pack', packId: selection.packId } : { kind: 'model' },
+        });
+      },
+    ),
     http.post(`${API}/sessions/:resourceId/messages`, async ({ request }) => {
       const body = await request.json();
       result.operations.push('message');
@@ -270,30 +295,38 @@ function ThreadSurface() {
 export function renderThread() {
   return renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/user/threads/${SESSION_ID}`]}>
-      <Routes>
-        <Route
-          path="/factories/:factoryId/user/threads/:threadId"
-          element={
-            <SidebarProvider storageKey="preparing-test">
-              <ChatSessionTestProvider threadId={SESSION_ID} userScoped deferUntilMessagesReady={false}>
-                <OverlaysProvider>
-                  <ThreadSurface />
-                </OverlaysProvider>
-              </ChatSessionTestProvider>
-            </SidebarProvider>
-          }
-        />
-        <Route
-          path="/away"
-          element={<Link to={`/factories/${FACTORY_ID}/user/threads/${SESSION_ID}`}>go-thread</Link>}
-        />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route
+            path="/factories/:factoryId/user/threads/:threadId"
+            element={
+              <SidebarProvider storageKey="preparing-test">
+                <ChatSessionTestProvider threadId={SESSION_ID} userScoped deferUntilMessagesReady={false}>
+                  <OverlaysProvider>
+                    <ThreadSurface />
+                  </OverlaysProvider>
+                </ChatSessionTestProvider>
+              </SidebarProvider>
+            }
+          />
+          <Route
+            path="/away"
+            element={<Link to={`/factories/${FACTORY_ID}/user/threads/${SESSION_ID}`}>go-thread</Link>}
+          />
+          <Route path="/factories/:factoryId/settings/:section" element={<LocationProbe />} />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>,
   );
 }
 
 function PathnameProbe() {
   return <output data-testid="pathname">{useLocation().pathname}</output>;
+}
+
+function LocationProbe() {
+  const { pathname, hash } = useLocation();
+  return <output data-testid="location">{`${pathname}${hash}`}</output>;
 }
 
 /** Shows the route's error notice like `NewPage`, where a failed create returns. */
@@ -342,13 +375,15 @@ function ChatRouteShell() {
 export function renderDraft() {
   return renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/user/new/${SESSION_ID}`]}>
-      <Routes>
-        <Route element={<ChatRouteShell />}>
-          <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<DraftRouteSurface />} />
-          <Route path="/factories/:factoryId/user/threads/:threadId" element={<UserThreadRouteSurface />} />
-        </Route>
-      </Routes>
-      <PathnameProbe />
+      <RouterSessionHost>
+        <Routes>
+          <Route element={<ChatRouteShell />}>
+            <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<DraftRouteSurface />} />
+            <Route path="/factories/:factoryId/user/threads/:threadId" element={<UserThreadRouteSurface />} />
+          </Route>
+        </Routes>
+        <PathnameProbe />
+      </RouterSessionHost>
     </MemoryRouter>,
   );
 }
@@ -369,4 +404,11 @@ export function createdDraftSession(title: string) {
     createdAt: '2026-07-23T00:00:00.000Z',
     updatedAt: '2026-07-23T00:00:00.000Z',
   };
+}
+
+/** Opens the composer's "+" attach menu and picks `file` from Photos. */
+export async function pickImage(user: UserEvent, file: File) {
+  await user.click(screen.getByRole('button', { name: 'Attach images' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Photos' }));
+  await user.upload(screen.getByLabelText('Photos'), file);
 }

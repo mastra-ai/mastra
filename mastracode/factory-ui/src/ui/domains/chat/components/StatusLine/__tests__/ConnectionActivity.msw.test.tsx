@@ -1,19 +1,23 @@
 import { ComposerHeader } from '@mastra/playground-ui/components/Composer';
 import { act, cleanup, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { RouterSessionHost } from '../../../context/RouterSessionHost';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders, TEST_BASE_URL } from '../../../../../../../e2e/ui/render';
-import { ChatConnectionContext } from '../../../context/ChatConnectionContext';
-import type { ChatConnectionApi } from '../../../context/ChatConnectionContext';
-import { ChatSessionContext } from '../../../context/ChatSessionContext';
-import type { ChatSessionContextApi } from '../../../context/ChatSessionContext';
-import { ChatTranscriptContext } from '../../../context/ChatTranscriptContext';
-import type { ChatTranscriptApi } from '../../../context/ChatTranscriptContext';
-import { RECONNECT_NOTICE_DELAY_MS, useComposerConnectionNotice } from '../../../hooks/useComposerConnectionNotice';
-import { initialTranscript } from '../../../services/transcript';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
+import type { ChatConnectionApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import type { ChatTranscriptApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import {
+  RECONNECT_NOTICE_DELAY_MS,
+  useComposerConnectionNotice,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useComposerConnectionNotice';
+import { initialTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { ComposerConnectionNotice } from '../../ComposerConnectionNotice';
-import { ConnectionActivity } from '../ConnectionActivity';
+import { ConnectionActivity } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ConnectionActivity';
 
 const session: ChatSessionContextApi = {
   sessionId: 'session-1',
@@ -34,7 +38,7 @@ function ActivityFixture({ status, busy }: { status: ChatConnectionApi['status']
     busy,
     phase: busy ? 'working' : 'awaiting',
     initializing: false,
-    historyInitializing: false,
+    loadingHistory: false,
     initialHistoryReady: true,
     localUser: vi.fn(),
     failLocalUser: vi.fn(),
@@ -46,16 +50,18 @@ function ActivityFixture({ status, busy }: { status: ChatConnectionApi['status']
   };
   return (
     <MemoryRouter>
-      <ChatSessionContext.Provider value={session}>
-        <ChatConnectionContext.Provider value={{ status }}>
-          <ChatTranscriptContext.Provider value={transcript}>
-            <ComposerHeader open={notice !== undefined}>
-              {notice && <ComposerConnectionNotice notice={notice} />}
-            </ComposerHeader>
-            <ConnectionActivity />
-          </ChatTranscriptContext.Provider>
-        </ChatConnectionContext.Provider>
-      </ChatSessionContext.Provider>
+      <RouterSessionHost>
+        <ChatSessionContext.Provider value={session}>
+          <ChatConnectionContext.Provider value={{ status }}>
+            <ChatTranscriptContext.Provider value={transcript}>
+              <ComposerHeader open={notice !== undefined}>
+                {notice && <ComposerConnectionNotice notice={notice} />}
+              </ComposerHeader>
+              <ConnectionActivity />
+            </ChatTranscriptContext.Provider>
+          </ChatConnectionContext.Provider>
+        </ChatSessionContext.Provider>
+      </RouterSessionHost>
     </MemoryRouter>
   );
 }

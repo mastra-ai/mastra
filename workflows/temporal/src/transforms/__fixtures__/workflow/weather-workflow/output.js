@@ -1,7 +1,46 @@
-import { defineSignal, defineQuery, proxyActivities, setHandler, condition, log, sleep, executeChild } from '@temporalio/workflow';
+import { defineSignal, defineQuery, proxyActivities, setHandler, isCancellation, TemporalFailure, ApplicationFailure, condition, log, patched, sleep, executeChild } from '@temporalio/workflow';
 
 const resumeSignal = defineSignal('mastra.resume');
 const statusQuery = defineQuery('mastra.status');
+const SLEEP_UNTIL_ACTIVITY_PATCH = 'mastra.sleep-until-identifier-activity';
+// The step error an Activity or child Workflow put in its failure details. Failures without them
+// (timeouts, Activities from an older Worker) give the innermost cause's type and message.
+function readStepFailure(error) {
+  let current = error;
+  while (current) {
+    const details = current.details?.[0];
+    if (details?.error) {
+      return {
+        error: details.error,
+        ...(details.tripwire && {
+          tripwire: details.tripwire
+        })
+      };
+    }
+    if (!current.cause) {
+      break;
+    }
+    current = current.cause;
+  }
+  return {
+    error: {
+      name: current?.type ?? current?.name ?? 'Error',
+      message: current?.message ?? String(error)
+    }
+  };
+}
+
+// Records a step as failed, in the core StepResult shape, before its failure ends the run.
+function recordFailure(stepResults, id, payload, startedAt, error) {
+  stepResults[id] = {
+    __temporalStepResult: true,
+    status: 'failed',
+    payload,
+    ...readStepFailure(error),
+    startedAt,
+    endedAt: Date.now()
+  };
+}
 class TemporalExecutionEngine {
   startToCloseTimeout;
   activityHandle;
@@ -53,8 +92,29 @@ class TemporalExecutionEngine {
       state: params.initialState,
       steps: stepResults
     };
-    for (const entry of params.graph.steps) {
-      result = await this.executeEntry(entry, result, stepResults);
+    try {
+      for (const entry of params.graph.steps) {
+        result = await this.executeEntry(entry, result, stepResults);
+      }
+    } catch (error) {
+      // An error that isn't a Temporal failure comes from Workflow code. It fails only the Workflow
+      // Task, which Temporal retries, so a fixed Worker can still finish the run.
+      if (isCancellation(error) || !(error instanceof TemporalFailure)) {
+        throw error;
+      }
+
+      // The run still fails in Temporal. The details let start() return step records and the
+      // step's own error, which a thrown ActivityFailure would lose.
+      const failure = readStepFailure(error);
+      throw ApplicationFailure.create({
+        message: failure.error.message,
+        type: failure.error.name,
+        cause: error,
+        details: [{
+          ...failure,
+          steps: stepResults
+        }]
+      });
     }
     this.currentResult = {
       status: 'success',
@@ -77,9 +137,17 @@ class TemporalExecutionEngine {
   }
 
   // Record steps in the core StepResult shape ({ status, payload, output, startedAt, endedAt }).
-  async recordStep(stepResults, id, payload, run) {
+  async recordStep(stepResults, id, payload, run, group) {
     const startedAt = Date.now();
-    let output = await run();
+    const attempt = async resumeData => {
+      try {
+        return await run(resumeData);
+      } catch (error) {
+        recordFailure(stepResults, id, payload, startedAt, error);
+        throw error;
+      }
+    };
+    let output = await attempt();
     let suspendPayload;
     let resumeData;
     while (output?.__temporalSuspension === true) {
@@ -111,7 +179,11 @@ class TemporalExecutionEngine {
       };
       this.suspendedSteps.add(id);
       try {
-        await condition(() => this.resumePayloads.has(id));
+        await condition(() => this.resumePayloads.has(id) || group?.failed === true);
+        // A failed sibling branch ends the run, so the step stays suspended in the records.
+        if (!this.resumePayloads.has(id)) {
+          return output;
+        }
         resumeData = this.resumePayloads.get(id)?.resumeData;
         this.resumePayloads.delete(id);
       } finally {
@@ -128,7 +200,7 @@ class TemporalExecutionEngine {
         state: this.initialState,
         steps: stepResults
       };
-      output = await run(resumeData);
+      output = await attempt(resumeData);
     }
     stepResults[id] = {
       __temporalStepResult: true,
@@ -159,7 +231,7 @@ class TemporalExecutionEngine {
       ...this.executionContext
     };
   }
-  async executeEntry(entry, inputData, stepResults) {
+  async executeEntry(entry, inputData, stepResults, group) {
     switch (entry.type) {
       case 'step':
         {
@@ -171,7 +243,7 @@ class TemporalExecutionEngine {
             ...(resumeData !== undefined && {
               resumeData
             })
-          })));
+          })), group);
         }
       case 'childWorkflow':
         {
@@ -209,7 +281,19 @@ class TemporalExecutionEngine {
         }
       case 'sleepUntil':
         {
-          const date = entry.date != null ? new Date(entry.date) : entry.fn ? new Date(await this.activityHandle[entry.fn](this.activityParams(inputData))) : new Date();
+          let date;
+          if (entry.date != null) {
+            date = new Date(entry.date);
+          } else if (entry.fn && entry.legacyDate != null && !patched(SLEEP_UNTIL_ACTIVITY_PATCH)) {
+            // Replaying a run recorded before the fix: that run started a Timer for this date-like
+            // identifier name, so scheduling the activity here would fail the Workflow Task as
+            // non-deterministic. `legacyDate` is the deadline that same name used to resolve to.
+            date = new Date(entry.legacyDate);
+          } else if (entry.fn) {
+            date = new Date(await this.activityHandle[entry.fn](this.activityParams(inputData)));
+          } else {
+            date = new Date();
+          }
           log.info('sleepUntil', {
             id: entry.id,
             date: date.toISOString()
@@ -224,10 +308,26 @@ class TemporalExecutionEngine {
           log.info('parallel', {
             steps: entry.steps.map(entryId)
           });
-          const results = await Promise.all(entry.steps.map(step => this.executeEntry(step, inputData, stepResults)));
+          // Waits for every branch, as a local run does, so a failed run keeps the others' records.
+          // A failed branch also ends the wait of a suspended one, which would otherwise keep the run
+          // open until a resume. The flag is per group so a later parallel starts clean.
+          const group = {
+            failed: false
+          };
+          const settled = await Promise.allSettled(entry.steps.map(step => this.executeEntry(step, inputData, stepResults, group).catch(error => {
+            group.failed = true;
+            throw error;
+          })));
+          const failures = settled.filter(outcome => outcome.status === 'rejected');
+          // Same order as in execute(), whatever the branch order: a cancelled run ends Canceled, and
+          // an error from Workflow code wins so Temporal retries the Workflow Task.
+          const rejected = failures.find(outcome => isCancellation(outcome.reason)) ?? failures.find(outcome => !(outcome.reason instanceof TemporalFailure)) ?? failures[0];
+          if (rejected) {
+            throw rejected.reason;
+          }
           const out = {};
           entry.steps.forEach((step, i) => {
-            out[entryId(step)] = results[i];
+            out[entryId(step)] = settled[i].value;
           });
           return out;
         }
@@ -302,7 +402,12 @@ class TemporalExecutionEngine {
               }));
             }
           });
-          await Promise.all(workers);
+          try {
+            await Promise.all(workers);
+          } catch (error) {
+            recordFailure(stepResults, entry.step.id, inputData, startedAt, error);
+            throw error;
+          }
           stepResults[entry.step.id] = {
             __temporalStepResult: true,
             status: 'success',
@@ -383,7 +488,21 @@ function createWorkflow(workflowId, options) {
       return workflow;
     },
     sleepUntil(dateOrFnId) {
-      if (dateOrFnId instanceof Date) {
+      if (dateOrFnId && typeof dateOrFnId === 'object' && typeof dateOrFnId.fn === 'string') {
+        // Transform-emitted `{ fn }` wrapper: the identifier is always a deadline activity, even when
+        // its name parses as a date (e.g. "jan1"), which the string branch below would misread.
+        // Runs recorded before that fix read such a name as a literal deadline, so carry the
+        // deadline it used to resolve to for the replay-safe fallback in executeEntry.
+        const name = dateOrFnId.fn;
+        stepFlow.push({
+          type: 'sleepUntil',
+          id: nextId('sleepUntil'),
+          fn: name,
+          ...(isNaN(Date.parse(name)) ? {} : {
+            legacyDate: new Date(name).toISOString()
+          })
+        });
+      } else if (dateOrFnId instanceof Date) {
         stepFlow.push({
           type: 'sleepUntil',
           id: nextId('sleepUntil'),

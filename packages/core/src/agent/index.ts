@@ -2,6 +2,7 @@ export { TripWire } from './trip-wire';
 export { MessageList, convertMessages, aiV5ModelMessageToV2PromptMessage, TypeDetector } from './message-list';
 export type { OutputFormat } from './message-list';
 export * from './types';
+export type { AgentStreamsConfig } from './streams/types';
 export * from './signals';
 export * from '../signals/signal-provider';
 export * from '../signals/webhook-signal-provider';
@@ -29,6 +30,8 @@ export {
   type ListSchedulesFilter,
 } from '../schedules';
 export * from './agent';
+export { mergeAgentPersona } from './merge-persona';
+export type { AgentPersona } from './merge-persona';
 export { getGoalActivityDurationMs } from './goal';
 export { DEFAULT_TOOL_DECLINE_REASON, resolveDeclineReason } from './tool-approval';
 export * from './utils';
@@ -41,6 +44,7 @@ export * from './fs-routing';
 export type {
   AgentExecutionOptions,
   AgentExecutionOptionsBase,
+  AgentStreamOutput,
   InnerAgentExecutionOptions,
   MultiPrimitiveExecutionOptions,
   // Delegation hook types

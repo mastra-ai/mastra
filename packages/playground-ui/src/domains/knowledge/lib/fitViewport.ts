@@ -15,21 +15,46 @@ interface FitInput {
   ring?: boolean;
   /** The focus (or the layout's centre): what stays centred when a floor stops the fit. */
   anchor?: { position: { x: number; y: number }; width?: number; height?: number };
+  insets?: PaneInsets;
+}
+
+export interface PaneInsets {
+  left: number;
+  right: number;
+  top?: number;
+}
+
+const NO_INSETS: PaneInsets = { left: 0, right: 0 };
+
+export function uncoveredInsets(width: number, insets: PaneInsets): PaneInsets {
+  return width > insets.left + insets.right ? insets : NO_INSETS;
+}
+
+export function uncoveredTopInset(height: number, top = 0): number {
+  return height > top ? top : 0;
 }
 
 /**
  * The viewport that frames `bounds`. Zoom stops at the readable floor, so what is cropped is the edge, not
  * the page being looked at; only Fit view, with an outer ring, goes lower so the whole ring shows.
  */
-export function fitViewport({ bounds, width, height, ring, anchor }: FitInput): Viewport {
+export function fitViewport({ bounds, width, height, ring, anchor, insets: drawers = NO_INSETS }: FitInput): Viewport {
+  const insets = uncoveredInsets(width, drawers);
+  const top = uncoveredTopInset(height, drawers.top);
   const floor = ring ? RING_MIN_ZOOM : READABLE_MIN_ZOOM;
-  const viewport = getViewportForBounds(bounds, width, height, floor, 2, 0.1);
+  const visible = width - insets.left - insets.right;
+  const visibleHeight = height - top;
+  const viewport = getViewportForBounds(bounds, visible, visibleHeight, floor, 2, 0.1);
   if (anchor && viewport.zoom <= floor) {
     const cx = anchor.position.x + (anchor.width ?? 0) / 2;
     const cy = anchor.position.y + (anchor.height ?? 0) / 2;
-    return { zoom: viewport.zoom, x: width / 2 - cx * viewport.zoom, y: height / 2 - cy * viewport.zoom };
+    return {
+      zoom: viewport.zoom,
+      x: insets.left + visible / 2 - cx * viewport.zoom,
+      y: top + visibleHeight / 2 - cy * viewport.zoom,
+    };
   }
-  return viewport;
+  return { ...viewport, x: viewport.x + insets.left, y: viewport.y + top };
 }
 
 /** Margin around the drawn nodes on the first view, as a share of the pane. */
@@ -53,17 +78,21 @@ export function fitAllViewport({
   width,
   height,
   legend,
+  insets: drawers = NO_INSETS,
 }: {
   bounds: Rect;
   nodes: Rect[];
   width: number;
   height: number;
   legend?: { right: number; bottom: number };
+  insets?: PaneInsets;
 }): Viewport {
+  const insets = uncoveredInsets(width, drawers);
+  const topInset = uncoveredTopInset(height, drawers.top);
   const fitIn = (left: number, top: number): Viewport => {
     const view = getViewportForBounds(
       bounds,
-      width - left,
+      width - left - insets.right,
       height - top,
       RING_MIN_ZOOM,
       INITIAL_FIT_MAX_ZOOM,
@@ -71,7 +100,7 @@ export function fitAllViewport({
     );
     return { zoom: view.zoom, x: view.x + left, y: view.y + top };
   };
-  const plain = fitIn(0, 0);
+  const plain = fitIn(insets.left, topInset);
   if (!legend) return plain;
   const covered = nodes.some(node => {
     const left = node.x * plain.zoom + plain.x;
@@ -79,8 +108,8 @@ export function fitAllViewport({
     return left < legend.right && top < legend.bottom;
   });
   if (!covered) return plain;
-  const beside = fitIn(legend.right, 0);
-  const below = fitIn(0, legend.bottom);
+  const beside = fitIn(legend.right, topInset);
+  const below = fitIn(insets.left, legend.bottom);
   return beside.zoom >= below.zoom ? beside : below;
 }
 

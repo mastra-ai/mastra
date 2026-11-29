@@ -1,5 +1,5 @@
 import type { Card } from '@mastra/factory/storage/domains/work-items/base';
-import type { FactoryDecisionSummary } from '../../domains/factory/services/decisions';
+import type { FactoryDecisionSummary } from '@internal/factory-contract';
 import type { GithubPullRequest } from '../../domains/factory/services/factory';
 
 export const reviewCandidate: GithubPullRequest = {
@@ -60,7 +60,7 @@ export const reviewItem: Card = {
   id: 'review-item',
   orgId: 'org-1',
   factoryProjectId: 'fp-1',
-  board: 'review',
+  board: 'work',
   externalSource: {
     integrationId: 'github',
     type: 'pull-request',
@@ -76,7 +76,7 @@ export const reviewItem: Card = {
   triageType: null,
   autonomyArmedAt: null,
   acceptedAt: null,
-  commentCount: 0,
+  description: null,
   revision: 1,
   createdBy: 'user-1',
   createdAt: new Date(reviewCandidate.createdAt),

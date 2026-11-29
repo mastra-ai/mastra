@@ -2,29 +2,23 @@ import { AppRenderer } from '@mcp-ui/client';
 import type { AppRendererHandle, SandboxConfig } from '@mcp-ui/client';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolRequest, CallToolResult, JSONRPCRequest } from '@modelcontextprotocol/sdk/types.js';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
+import type { McpAppModelContextParams } from '../context/mcp-app-host-context-value';
+import { installMcpAppSandboxLock, sandboxAttributeForProxy, sandboxProxyHtml } from './mcp-app-sandbox';
 import { useTheme } from '@/ds/components/ThemeProvider';
 
 type HostCapabilities = NonNullable<ComponentProps<typeof AppRenderer>['hostCapabilities']>;
 
-const SANDBOX_PROXY_HTML = `<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><style>html,body{margin:0;padding:0;width:100%;height:100%}</style></head>
-<body><script>
-window.addEventListener('message',function(e){
-  var d=e.data;if(!d||typeof d!=='object')return;
-  if(d.method==='ui/notifications/sandbox-resource-ready'){
-    var h=(d.params||{}).html;if(h){document.open();document.write(h);document.close()}
-  }
-});
-window.parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/sandbox-proxy-ready',params:{}},'*');
-<\/script></body></html>`;
-
 let _blobUrl: URL | null = null;
+let _blobOrigin: string | null = null;
 function getSandboxBlobUrl(): URL {
-  if (!_blobUrl) {
-    const blob = new Blob([SANDBOX_PROXY_HTML], { type: 'text/html' });
+  const origin = window.location.origin;
+  if (!_blobUrl || _blobOrigin !== origin) {
+    // Opaque to Studio: the proxy document does not inherit this page's origin.
+    const blob = new Blob([sandboxProxyHtml(origin)], { type: 'text/html' });
     _blobUrl = new URL(URL.createObjectURL(blob));
+    _blobOrigin = origin;
   }
   return _blobUrl;
 }
@@ -43,6 +37,16 @@ function modelContextText(toolName: string, params: JSONRPCRequest['params']): s
   }
   if (text.length === 0) return undefined;
   return [`Context from the "${toolName}" MCP App shown in this conversation:`, ...text].join('\n');
+}
+
+function modelContextParams(params: JSONRPCRequest['params']): McpAppModelContextParams {
+  const { content, structuredContent } = params ?? {};
+  const isRecord =
+    structuredContent !== null && typeof structuredContent === 'object' && !Array.isArray(structuredContent);
+  return {
+    ...(Array.isArray(content) && { content }),
+    ...(isRecord && { structuredContent: structuredContent as Record<string, unknown> }),
+  };
 }
 
 export interface McpAppViewerProps {
@@ -65,6 +69,10 @@ export interface McpAppViewerProps {
    * text for the agent's next turn, or `undefined` when the app clears it.
    */
   onUpdateModelContext?: (context: string | undefined) => void;
+  /** Callback with the raw params of each updateModelContext, alongside `onUpdateModelContext`. */
+  onModelContext?: (params: McpAppModelContextParams) => void;
+  /** Extra host-context keys sent to the app; `theme` stays the viewer's own. Changes reach the running app. */
+  hostContext?: Record<string, unknown>;
   /** Sandbox configuration — URL to the sandbox proxy HTML. If omitted, a blob URL is generated automatically. */
   sandboxUrl?: URL;
   /** Optional className for the container */
@@ -87,9 +95,14 @@ export function McpAppViewer({
   onToolCall,
   onSendMessage,
   onUpdateModelContext,
+  onModelContext,
+  hostContext: extraHostContext,
   sandboxUrl,
   className,
 }: McpAppViewerProps) {
+  // Only while this viewer is mounted, and only for iframes that set a sandbox attribute.
+  // @mcp-ui/client 7.1.1 sets that attribute with setAttribute before assigning src.
+  useLayoutEffect(() => installMcpAppSandboxLock(), []);
   const appRef = useRef<AppRendererHandle>(null);
   const [height, setHeight] = useState(400);
 
@@ -101,7 +114,7 @@ export function McpAppViewer({
   // Memoized for the same reason as hostInfo.
   const canCallTools = Boolean(onToolCall);
   const canSendMessages = Boolean(onSendMessage);
-  const canUpdateModelContext = Boolean(onUpdateModelContext);
+  const canUpdateModelContext = Boolean(onUpdateModelContext || onModelContext);
   const hostCapabilities: HostCapabilities = useMemo(
     () => ({
       openLinks: {},
@@ -112,7 +125,8 @@ export function McpAppViewer({
     [canCallTools, canSendMessages, canUpdateModelContext],
   );
   const { resolvedTheme } = useTheme();
-  const hostContext = useMemo(() => ({ theme: resolvedTheme }), [resolvedTheme]);
+  // Not a bridge dependency: AppRenderer sends only the keys that changed, to the running app.
+  const hostContext = useMemo(() => ({ ...extraHostContext, theme: resolvedTheme }), [extraHostContext, resolvedTheme]);
 
   const normalizedToolResult: CallToolResult | undefined = useMemo(() => {
     if (toolResult === undefined) return undefined;
@@ -129,7 +143,19 @@ export function McpAppViewer({
   }, [toolResult]);
 
   const resolvedSandboxUrl = useMemo(() => sandboxUrl ?? getSandboxBlobUrl(), [sandboxUrl]);
-  const sandbox: SandboxConfig = useMemo(() => ({ url: resolvedSandboxUrl }), [resolvedSandboxUrl]);
+  // `@mcp-ui/client` currently ignores `permissions` and hardcodes allow-same-origin.
+  // `installMcpAppSandboxLock` applies this value before the frame navigates.
+  const sandbox: SandboxConfig = useMemo(
+    () => ({
+      url: resolvedSandboxUrl,
+      permissions: sandboxAttributeForProxy(
+        'allow-scripts allow-forms',
+        resolvedSandboxUrl.href,
+        typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
+      ),
+    }),
+    [resolvedSandboxUrl],
+  );
 
   const handleCallTool = useCallback(
     async (params: CallToolRequest['params']): Promise<CallToolResult> => {
@@ -175,13 +201,14 @@ export function McpAppViewer({
   // AppRenderer has no prop for ui/update-model-context, so it arrives as an unhandled request.
   const handleFallbackRequest = useCallback(
     async (request: JSONRPCRequest) => {
-      if (request.method !== 'ui/update-model-context' || !onUpdateModelContext) {
+      if (request.method !== 'ui/update-model-context' || !canUpdateModelContext) {
         throw new McpError(ErrorCode.MethodNotFound, `No handler for method: ${request.method}`);
       }
-      onUpdateModelContext(modelContextText(toolName, request.params));
+      onUpdateModelContext?.(modelContextText(toolName, request.params));
+      onModelContext?.(modelContextParams(request.params));
       return {};
     },
-    [onUpdateModelContext, toolName],
+    [canUpdateModelContext, onUpdateModelContext, onModelContext, toolName],
   );
 
   const handleOpenLink = useCallback(async (params: { url: string }) => {
@@ -212,6 +239,10 @@ export function McpAppViewer({
         height: `${height}px`,
         overflow: 'hidden',
         borderRadius: '8px',
+        // The app sets its root `color-scheme` from the theme we send it. If the iframe's own scheme
+        // differs, the browser paints an opaque canvas behind the app instead of letting it show
+        // through, so the frame declares the same scheme.
+        colorScheme: resolvedTheme,
       }}
     >
       <AppRenderer

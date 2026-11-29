@@ -27,6 +27,7 @@ import type {
   McpSubscription,
   ReadResourceResult,
   ClientCapabilities,
+  JSONObject,
   PriorDiscovery,
   SubscriptionFilter,
   VersionNegotiationMode,
@@ -63,7 +64,7 @@ import { EventClientActions } from './actions/events';
 import { ProgressClientActions } from './actions/progress';
 import { PromptClientActions } from './actions/prompt';
 import { ResourceClientActions } from './actions/resource';
-import { isReconnectableMCPError, isRecoverableTaskPollError } from './error-utils';
+import { isReconnectableMCPError, isRecoverableTaskPollError, isUnsentRequestError } from './error-utils';
 import type { DeliveryDriver } from './events/mode';
 import { EventStreamRouter } from './events/stream-router';
 import { EventSubscription } from './events/subscription';
@@ -83,6 +84,7 @@ import type {
   ProgressHandler,
   MastraMCPServerDefinition,
   InternalMastraMCPClientOptions,
+  MCPClientCapabilities,
   MCPClientProtocolVersion,
   MCPClientTasksOptions,
   MCPServerImplementation,
@@ -115,6 +117,31 @@ export type {
 type MCPToolListEntry = Awaited<ReturnType<Client['listTools']>>['tools'][0];
 
 const DEFAULT_SERVER_CONNECT_TIMEOUT_MSEC = 3000;
+
+/** MCP Apps extension id, advertised by default so servers know we can render UI resources. */
+const UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
+
+/**
+ * Builds the SDK `extensions` capability from a server's configured extensions.
+ *
+ * `false`, `null` and `undefined` are opt-out sentinels: they drop the extension (including the
+ * MCP Apps extension Mastra advertises by default) rather than being sent, since the SDK only
+ * accepts JSON objects. Any other value passes through untouched, so a caller can customise an
+ * extension's settings. A configured entry always wins over the default `{}`.
+ */
+function resolveExtensions(
+  configured: MCPClientCapabilities['extensions'] | undefined,
+  taskOptions: MCPClientTasksOptions | undefined,
+): Record<string, JSONObject> {
+  const extensions: Record<string, JSONObject> = {};
+  for (const [id, value] of Object.entries(configured ?? {})) {
+    if (value !== undefined && value !== null && value !== false) extensions[id] = value;
+  }
+  // Advertise MCP Apps support unless the caller opted out of it above.
+  if (configured?.[UI_EXTENSION_ID] === undefined) extensions[UI_EXTENSION_ID] = {};
+  if (taskOptions) Object.assign(extensions, tasksCapabilityEntry());
+  return extensions;
+}
 
 const SUPPORTED_DIALECTS = new Set([
   JSON_SCHEMA_2020_12,
@@ -179,6 +206,24 @@ function shouldDetachPersistentTransportRequest(init?: RequestInit): boolean {
       'method' in message &&
       typeof message.method === 'string' &&
       PERSISTENT_REQUEST_METHODS.includes(message.method)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a request body is a single JSON-RPC response: the client's reply to a server request. */
+function isJsonRpcResponseBody(body: RequestInit['body']): boolean {
+  if (typeof body !== 'string') return false;
+  try {
+    const message: unknown = JSON.parse(body);
+    return (
+      typeof message === 'object' &&
+      message !== null &&
+      !Array.isArray(message) &&
+      !('method' in message) &&
+      'id' in message &&
+      ('result' in message || 'error' in message)
     );
   } catch {
     return false;
@@ -479,6 +524,19 @@ export class InternalMastraMCPClient extends MastraBase {
   private clientConnectionOnClose?: () => void;
   private _authState?: MCPServerAuthState;
   private operationContextStore = new AsyncLocalStorage<RequestContext | null>();
+  /**
+   * The requestContext of the tool call whose execution opened the connection. Only the
+   * transport's fetch reads it, so the handshake and the streams the connection keeps open are
+   * sent as that call. Messages arriving on those streams are delivered outside it, so server logs
+   * are not labelled with it and requests their handlers send are not sent as that call.
+   */
+  private connectionContextStore = new AsyncLocalStorage<RequestContext | null>();
+  /**
+   * The connection context of the transport a server message arrived on, as it was when that
+   * transport was created, set while the message is delivered. The transport's fetch reads it only for the client's replies to server requests,
+   * which belong to the connection rather than to the handler that produced them.
+   */
+  private replyContextStore = new AsyncLocalStorage<RequestContext | null>();
   private exitHookUnsubscribe?: () => void;
   private sigTermHandler?: () => void;
   private sigHupHandler?: () => void;
@@ -543,12 +601,7 @@ export class InternalMastraMCPClient extends MastraBase {
     }
     const clientCapabilities: ClientCapabilities = {
       ...(server.inputRequests ? { elicitation: configured.elicitation ?? { form: {} } } : {}),
-      // Advertise MCP Apps extension support so servers know we can render UI resources
-      extensions: {
-        ...(configured.extensions ?? {}),
-        'io.modelcontextprotocol/ui': {},
-        ...(this.taskOptions ? tasksCapabilityEntry() : {}),
-      },
+      extensions: resolveExtensions(configured.extensions, this.taskOptions),
     };
 
     this.client = new Client(
@@ -704,7 +757,7 @@ export class InternalMastraMCPClient extends MastraBase {
     const policyUserFetch =
       userFetch && allowedHosts !== undefined ? wrapFetchWithHostPolicy(userFetch, allowedHosts) : undefined;
     const fetch: FetchLike = (requestUrl: string | URL, init?: RequestInit) => {
-      const requestContext = this.operationContextStore.getStore() ?? null;
+      const requestContext = this.fetchRequestContext(init);
       const executeFetch = (): Promise<Response> => {
         if (allowedHosts === undefined) {
           return userFetch ? userFetch(requestUrl, init, requestContext) : globalThis.fetch(requestUrl, init);
@@ -729,6 +782,7 @@ export class InternalMastraMCPClient extends MastraBase {
     // transport that started the authorization flow (finishAuth must run on it).
     const transport = new StreamableHTTPClientTransport(url, { requestInit, authProvider, fetch });
     observeEventStreamRequests(transport, this.noteEventStreamSent);
+    this.deliverOutsideConnectionContext(transport);
     this.connectingTransport = transport;
     try {
       this.assertSameLifecycle(generation);
@@ -756,6 +810,64 @@ export class InternalMastraMCPClient extends MastraBase {
     } finally {
       if (this.connectingTransport === transport) this.connectingTransport = undefined;
     }
+  }
+
+  /**
+   * Connects as a tool call: the handshake and the streams the connection keeps open reach the
+   * transport's fetch with the call's requestContext, through the connection context. Any enclosing
+   * operation scope is exited first. It would take priority in fetch, and the new streams and stdio
+   * child would deliver every later server message in it.
+   */
+  private connectAsCall<T>(requestContext: RequestContext | null, connect: () => Promise<T>): Promise<T> {
+    return this.operationContextStore.exit(() => this.connectionContextStore.run(requestContext, connect));
+  }
+
+  /**
+   * The requestContext the transport's fetch passes on for an outgoing request. An operation scope
+   * owns its requests, even when its requestContext is null. Outside one, the handshake and the
+   * streams the connection keeps open use the connection context, and a reply to a server request
+   * uses the context of the connection that delivered the request.
+   */
+  private fetchRequestContext(init?: RequestInit): RequestContext | null {
+    const operationContext = this.operationContextStore.getStore();
+    if (operationContext !== undefined) return operationContext;
+    const connectionContext = this.connectionContextStore.getStore();
+    if (connectionContext !== undefined) return connectionContext;
+    const replyContext = this.replyContextStore.getStore();
+    if (replyContext !== undefined && isJsonRpcResponseBody(init?.body)) return replyContext;
+    return null;
+  }
+
+  /**
+   * Delivers every message the server sends outside the connection context, from the handshake on.
+   * A server log, notification or request arriving on a stream the opening call started belongs to
+   * no call, so a request its handler sends must not be sent as that call. The client's reply to a
+   * server request still is, through `replyContextStore`.
+   *
+   * The reply context is the connection context this transport was created in, captured once. Read
+   * at delivery time, it would carry over to a connection that a handler of an older connection's
+   * message opens, such as a `reconnectServer()` from a server log callback.
+   *
+   * The SDK assigns `onmessage` during `connect()` and swaps it while probing the server, so every
+   * assignment is wrapped. A handler that wraps an already wrapped one (`interceptTaskResults`, or
+   * the probe restoring its saved handler) runs with the same reply context.
+   */
+  private deliverOutsideConnectionContext(transport: Transport): void {
+    const replyContext = this.connectionContextStore.getStore() ?? null;
+    let deliver: Transport['onmessage'];
+    Object.defineProperty(transport, 'onmessage', {
+      configurable: true,
+      enumerable: true,
+      get: () => deliver,
+      set: (handler: Transport['onmessage']) => {
+        deliver =
+          handler &&
+          ((message, extra) => {
+            const dispatch = () => handler.call(transport, message, extra);
+            this.connectionContextStore.exit(() => this.replyContextStore.run(replyContext, dispatch));
+          });
+      },
+    });
   }
 
   /**
@@ -999,20 +1111,27 @@ export class InternalMastraMCPClient extends MastraBase {
         this.clientConnectionOnClose = connectionOnClose;
         this.client.onclose = connectionOnClose;
       } catch (e) {
+        // Deliver the connect failure first: the cleanup below can fail in a host that
+        // refuses it, and it must not leave the caller's connect() pending forever with the
+        // connect error lost to an unhandled rejection (#30820).
+        reject(e);
         // A newer attempt that abandoned this one already owns the connection state
         // and the process hooks, so leave both to it.
         if (this.isConnected === attempt) {
-          // A connect that never reached a transport leaves nothing for disconnect() to
-          // tear down, so the process hooks must not outlive the failed attempt. A live
-          // transport means an earlier connection still owns them.
+          // Drop the rejected attempt before the release, because the release can fail and a
+          // host logger can throw while it is reported. A cached rejected attempt would answer
+          // the next connect() with the old rejection instead of a fresh connection (#30820).
+          this.isConnected = null;
+          // A connect that never reached a transport leaves nothing for disconnect() to tear
+          // down, so the process hooks must not outlive the failed attempt. A live transport
+          // means an earlier connection still owns them. The release reports a refusal itself
+          // and never throws, so it cannot undo the rejection above.
           if (!this.transport) {
             this.unregisterProcessHooks();
           }
-          this.isConnected = null;
         }
         // A failed connect invalidates the cached verdict so a legacy verdict cannot stick.
         this.priorDiscovery = undefined;
-        reject(e);
       }
     });
     this.isConnected = attempt;
@@ -1058,19 +1177,51 @@ export class InternalMastraMCPClient extends MastraBase {
    * Removes whatever {@link registerProcessHooks} installed. Keyed on the handlers this
    * client actually registered rather than on connection state, so a client that never
    * reached a transport still releases its process listeners.
+   *
+   * Each release is attempted on its own: a host that refuses one `process.off` call must not
+   * keep the other listeners installed, and must not make this throw at its callers (#30820).
+   * A handler whose listener could not be removed stays tracked, so a later connect registers
+   * no duplicate of it.
    */
   private unregisterProcessHooks() {
     if (this.exitHookUnsubscribe) {
-      this.exitHookUnsubscribe();
-      this.exitHookUnsubscribe = undefined;
+      try {
+        this.exitHookUnsubscribe();
+        this.exitHookUnsubscribe = undefined;
+      } catch (error) {
+        this.reportHookReleaseFailure('process exit hook', error);
+      }
     }
     if (this.sigTermHandler) {
-      process.off('SIGTERM', this.sigTermHandler);
-      this.sigTermHandler = undefined;
+      try {
+        process.off('SIGTERM', this.sigTermHandler);
+        this.sigTermHandler = undefined;
+      } catch (error) {
+        this.reportHookReleaseFailure('SIGTERM handler', error);
+      }
     }
     if (this.sigHupHandler) {
-      process.off('SIGHUP', this.sigHupHandler);
-      this.sigHupHandler = undefined;
+      try {
+        process.off('SIGHUP', this.sigHupHandler);
+        this.sigHupHandler = undefined;
+      } catch (error) {
+        this.reportHookReleaseFailure('SIGHUP handler', error);
+      }
+    }
+  }
+
+  /**
+   * Reports a process hook that could not be released. The report is guarded because the host
+   * supplies the logger: a logger that throws while receiving this message must not turn a
+   * failed release into a thrown one (#30820).
+   */
+  private reportHookReleaseFailure(hook: string, error: unknown) {
+    try {
+      this.log('error', `Failed to release the MCP client process hooks (${hook})`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } catch {
+      // The host logger is the thing that failed, so there is nowhere left to report it.
     }
   }
 
@@ -1212,7 +1363,12 @@ export class InternalMastraMCPClient extends MastraBase {
       }
 
       this.assertSameLifecycle(generation);
-      await this.connect(generation);
+      // A reconnect inside a tool call opens the connection as that call, like a hydrated tool's
+      // first connect.
+      const callContext = this.operationContextStore.getStore();
+      await (callContext === undefined
+        ? this.connect(generation)
+        : this.connectAsCall(callContext, () => this.connect(generation)));
       this.log('debug', 'Successfully reconnected to MCP server');
     })();
     this.reconnectPromise = reconnectPromise;
@@ -1820,13 +1976,15 @@ export class InternalMastraMCPClient extends MastraBase {
             workflow?: ToolSuspendHost;
           },
         ) => {
-          // A hydrated tool was rebuilt from cache without ever opening a connection, so the
-          // first execution is what establishes it. `connect()` is memoised.
-          if (serverMeta.connectFirst) {
-            await this.connect();
-          }
-
           const operationContext = context?.requestContext ?? null;
+
+          // A hydrated tool was rebuilt from cache without ever opening a connection, so the
+          // first execution is what establishes it. The connection context lets a custom fetch
+          // authenticate that handshake, and the streams the connection keeps open, as this call.
+          // `connect()` is memoised: concurrent first calls share the handshake of the first one.
+          if (serverMeta.connectFirst) {
+            await this.connectAsCall(operationContext, () => this.connect());
+          }
 
           return this.operationContextStore.run(operationContext, async () => {
             const suspendHost = context?.agent ?? context?.workflow;
@@ -1965,6 +2123,36 @@ export class InternalMastraMCPClient extends MastraBase {
               const isToolExecutionError =
                 e instanceof MastraError &&
                 (e.id === 'MCP_CLIENT_TOOL_EXECUTION_FAILED' || e.id.startsWith('MCP_CLIENT_TOOL_TASK_'));
+
+              if (!isToolExecutionError && isReconnectableMCPError(e) && !isUnsentRequestError(e)) {
+                // Closing a transport that is still open would abort healthy calls in flight on
+                // it, so only reconnect when this failure already closed or replaced it.
+                if (annotations?.readOnlyHint === true || annotations?.idempotentHint === true) {
+                  this.log('debug', `Retrying replay-safe tool ${tool.name} after a transport error`, {
+                    error: errorKind(e),
+                  });
+                  // A reconnect already in flight is closing this transport, so wait for its replacement.
+                  if (this.transport !== failedTransport || this.reconnectPromise) {
+                    await this.reconnectAfterTransportFailure(failedTransport, lifecycleGeneration);
+                  }
+                  return await executeToolCall();
+                }
+
+                // The server may already have run the tool, so sending it again could repeat a write.
+                this.log('error', `Lost the connection during tool ${tool.name}; it may have run`, {
+                  error: errorKind(e),
+                });
+                throw new MastraError(
+                  {
+                    id: 'MCP_CLIENT_TOOL_CALL_OUTCOME_UNKNOWN',
+                    domain: ErrorDomain.MCP,
+                    category: ErrorCategory.THIRD_PARTY,
+                    text: `The connection to MCP server "${this.name}" failed before tool "${tool.name}" returned a result. The tool may have run on the server, so it was not called again.`,
+                    details: { toolName: tool.name, serverName: this.name },
+                  },
+                  e,
+                );
+              }
 
               if (!isToolExecutionError && isReconnectableMCPError(e)) {
                 this.log('debug', `Transport error detected for tool ${tool.name}, attempting reconnection...`, {

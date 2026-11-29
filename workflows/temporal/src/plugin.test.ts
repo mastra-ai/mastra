@@ -51,6 +51,7 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
   await writeFile(
     path.join(temporalWorkflowDir, 'index.js'),
     `
+      export { ApplicationFailure, TemporalFailure, isCancellation } from ${JSON.stringify(import.meta.resolve('@temporalio/workflow'))};
       const getMock = () => globalThis.__temporalWorkflowMock;
       export const condition = (...args) => getMock().condition(...args);
       export const defineQuery = (...args) => getMock().defineQuery(...args);
@@ -59,6 +60,7 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
       export const proxyActivities = (...args) => getMock().proxyActivities(...args);
       export const setHandler = (...args) => getMock().setHandler(...args);
       export const sleep = (...args) => getMock().sleep(...args);
+      export const patched = (...args) => getMock().patched(...args);
       export const log = { info: (...args) => getMock().log.info(...args) };
     `,
   );
@@ -252,6 +254,7 @@ describe('Temporal prebuild integration', () => {
       defineQuery: vi.fn((name: string) => name),
       defineSignal: vi.fn((name: string) => name),
       executeChild,
+      patched: vi.fn(() => true),
       proxyActivities,
       setHandler: vi.fn(),
       sleep,
@@ -369,6 +372,7 @@ describe('Temporal prebuild integration', () => {
         defineQuery: (name: string) => name,
         defineSignal: (name: string) => name,
         proxyActivities: () => activities,
+        patched: () => true,
         executeChild: (workflowType: string, { args }: { args: [never] }) => workflows[workflowType]!(...args),
         setHandler: () => {},
         sleep: async () => {},
@@ -384,17 +388,16 @@ describe('Temporal prebuild integration', () => {
 
       // `read` returns a string where `increment` declares a number. Unchecked, the run
       // succeeded with { value: '51' }.
+      // The run fails with the Activity's failure as its cause.
       await expect(workflows.readWorkflow!({ inputData: { text: '5' } })).rejects.toMatchObject({
-        type: 'WORKFLOW_STEP_INPUT_VALIDATION_FAILED',
-        nonRetryable: true,
+        cause: { type: 'WORKFLOW_STEP_INPUT_VALIDATION_FAILED', nonRetryable: true },
       });
       await expect(workflows.incrementWorkflow!({ inputData: { value: 5, note: ' hi ' } })).resolves.toMatchObject({
         result: { value: 6, note: 'hi' },
       });
 
       await expect(workflows.tenantWorkflow!({ inputData: {}, requestContext: {} })).rejects.toMatchObject({
-        type: 'WORKFLOW_STEP_REQUEST_CONTEXT_VALIDATION_FAILED',
-        nonRetryable: true,
+        cause: { type: 'WORKFLOW_STEP_REQUEST_CONTEXT_VALIDATION_FAILED', nonRetryable: true },
       });
       await expect(
         workflows.tenantWorkflow!({ inputData: {}, requestContext: { tenantId: 'tenant-1' } }),

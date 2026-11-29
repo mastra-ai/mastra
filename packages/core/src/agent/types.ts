@@ -7,7 +7,6 @@ import type { ZodType as ZodTypev4 } from 'zod/v4';
 import type { ActorSignal } from '../auth/ee';
 import type { AgentBackgroundConfig } from '../background-tasks';
 import type { MastraBrowser } from '../browser';
-import type { MastraServerCache } from '../cache/base';
 import type { AgentChannels } from '../channels/agent-channels';
 import type { ChannelConfig } from '../channels/types';
 import type { WaitUntilFn } from '../channels/wait-until';
@@ -77,15 +76,15 @@ import type { ToolPayloadTransformPolicy } from '../tools/types';
 import type { DynamicArgument } from '../types';
 import type { IMastraVoice } from '../voice';
 import type { Workflow } from '../workflows';
-import type { ShouldPersistSnapshotFn } from '../workflows/types';
 import type { AnyWorkspace } from '../workspace';
 import type { SkillFormat } from '../workspace/skills';
 import type { Agent } from './agent';
-import type { AgentExecutionOptions, NetworkOptions } from './agent.types';
+import type { AgentExecutionOptions, NetworkOptions, PublicAgentExecutionOptions } from './agent.types';
 import type { AgentStreamEvent } from './durable/types';
 import type { MessageList } from './message-list/index';
 import type { AgentScopesConfig } from './scopes';
 import type { AgentSignalAttributes, AgentSignalType, CreatedAgentSignal } from './signals';
+import type { AgentStreamsConfig } from './streams/types';
 import type { SubAgent } from './subagent';
 export type {
   MastraDBMessage,
@@ -618,41 +617,8 @@ export interface GoalConfig {
   scorer?: MastraScorer | string;
 }
 
-/**
- * Options for opting an {@link Agent} into durable execution via
- * {@link AgentConfigBase.durable}.
- *
- * - `true`  → wrap with `createDurableAgent` using defaults on Mastra registration.
- * - object  → forwarded to `createDurableAgent` (cache, pubsub, maxSteps,
- *   cleanupTimeoutMs, shouldCache, shouldPersistSnapshot, id, name).
- *
- * See `packages/core/src/agent/durable/create-durable-agent.ts`.
- */
-export type AgentDurableOption =
-  | boolean
-  | {
-      /** See createDurableAgent options: cache backend for resumable streams. */
-      cache?: MastraServerCache | false;
-      /** See createDurableAgent options: pubsub instance for streaming events. */
-      pubsub?: PubSub;
-      /** See createDurableAgent options: maximum steps for the agentic loop. */
-      maxSteps?: number;
-      /** Auto-cleanup timer for durable stream state (ms). */
-      cleanupTimeoutMs?: number;
-      /** See createDurableAgent options: per-topic opt-out of the replay cache. */
-      shouldCache?: (topic: string) => boolean;
-      /**
-       * See createDurableAgent options: overrides the snapshot-persistence
-       * policy. By default `pending | paused | suspended` are always
-       * persisted and `running` checkpoints only when the Mastra instance
-       * sets `recovery: { durableAgents: 'auto' }`.
-       */
-      shouldPersistSnapshot?: ShouldPersistSnapshotFn;
-      /** Optional id override (defaults to agent.id). */
-      id?: string;
-      /** Optional name override (defaults to agent.name). */
-      name?: string;
-    };
+/** Resumable streams and execution-engine selection. See {@link AgentStreamsConfig}. */
+export type AgentDurableOption = boolean | AgentStreamsConfig;
 
 interface AgentConfigBase<
   TAgentId extends string = string,
@@ -785,21 +751,16 @@ interface AgentConfigBase<
    */
   workflows?: DynamicArgument<Record<string, Workflow<any, any, any, any, any, any, any, any>>, TRequestContext>;
   /**
-   * Opt this agent into durable execution.
+   * Resumable streams and execution-engine selection. Publish run events so
+   * observe() and reconnecting clients can follow a run. Set executionEngine
+   * to 'default' or 'evented' to enable checkpointed execution.
    *
-   * - `true` → wraps with `createDurableAgent` using defaults when the agent is
-   *   registered on a `Mastra` instance.
-   * - object → forwarded to `createDurableAgent` (cache, pubsub, maxSteps,
-   *   cleanupTimeoutMs, id, name).
-   *
-   * Ignored when the agent is used standalone (not attached to a `Mastra`
-   * instance). See {@link AgentDurableOption}.
-   *
-   * @example
-   * ```typescript
-   * new Agent({ id: 'my-agent', instructions: '…', model, durable: true });
-   * new Agent({ id: 'my-agent', instructions: '…', model, durable: { maxSteps: 10 } });
-   * ```
+   * - Omitted: on when registered on Mastra, off standalone.
+   * - true: on, using the Mastra pubsub and server cache when registered.
+   * - false: off; HTTP disconnects abort the run. Also opts out of inherited engine policy.
+   * - An object: on, with custom pubsub, cache, shouldCache or cleanupTimeoutMs.
+   *   cache: false keeps publishing but disables replay.
+   *   executionEngine selects the backend; shouldPersistSnapshot controls its snapshots.
    */
   durable?: AgentDurableOption;
   /**
@@ -813,7 +774,7 @@ interface AgentConfigBase<
   /**
    * Default options used when calling `stream()` in vNext mode.
    */
-  defaultOptions?: DynamicArgument<AgentExecutionOptions<TOutput>, TRequestContext>;
+  defaultOptions?: DynamicArgument<PublicAgentExecutionOptions<TOutput>, TRequestContext>;
   /**
    * Default options used when calling `network()`.
    * These are merged with options passed to each network() call.
@@ -1092,6 +1053,31 @@ type AgentEditableFieldConfig<
     ? { tools?: never }
     : { tools?: DynamicArgument<TTools, TRequestContext> });
 
+/**
+ * Options for `new Agent(config)`.
+ *
+ * - Required: `id`, `name`, `model`, and `instructions` (unless Studio owns instructions via
+ *   `editor`).
+ * - Common optional fields: `tools`, `memory`, `agents` (sub-agents), `workflows`,
+ *   `defaultOptions` (default per-call options such as `maxSteps`), `inputProcessors`,
+ *   `outputProcessors`, `maxRetries`.
+ * - `model`, `instructions`, `tools`, and most other fields also accept a function of
+ *   `{ requestContext }` resolved per call. `model` also accepts an array of fallbacks.
+ *
+ * @example
+ * ```ts
+ * const agent = new Agent({
+ *   id: 'weather-agent',
+ *   name: 'Weather Agent',
+ *   instructions: 'You answer weather questions.',
+ *   model: 'openai/gpt-5.6-sol',
+ *   tools: { weatherTool },
+ *   defaultOptions: { maxSteps: 5 },
+ * });
+ * ```
+ *
+ * @see [Agent constructor reference](https://mastra.ai/reference/agents/agent)
+ */
 export type AgentConfig<
   TAgentId extends string = string,
   TTools extends ToolsInput = ToolsInput,
@@ -1443,4 +1429,15 @@ export function isDurableAgentLike(obj: any): obj is DurableAgentLike {
     typeof obj.recover === 'function' &&
     typeof obj.recoverActiveRuns === 'function'
   );
+}
+
+/**
+ * Whether runs of `agent` publish on their stream topic, so another reader can
+ * follow them with `observe()`. True for durable wrappers and for agents with
+ * streams on.
+ */
+export function hasResumableStreams(agent: any): boolean {
+  if (!agent) return false;
+  if (typeof agent.hasResumableStreams === 'function') return agent.hasResumableStreams();
+  return isDurableAgentLike(agent);
 }

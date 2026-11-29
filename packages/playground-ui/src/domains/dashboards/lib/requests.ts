@@ -1,4 +1,10 @@
 import type { AggregateSpansArgs, AggregateTracesArgs, DashboardQuery, MastraClient } from '@mastra/client-js';
+import {
+  countTraceAggregateBuckets,
+  TRACE_AGGREGATE_DEFAULT_LIMIT,
+  TRACE_AGGREGATE_MAX_ROWS,
+} from '@mastra/core/storage';
+import type { TraceAggregateInterval } from '@mastra/core/storage';
 import type { MetricsQueryFilters } from '@mastra/react/hooks/metrics';
 import { bucketPlan } from '../../metrics/lib/metrics-buckets';
 import { AGGREGATE_PRIORITY } from '../../metrics/lib/request-limiter';
@@ -23,7 +29,8 @@ type Call =
   | { method: 'getScoreAggregate'; args: Args<'getScoreAggregate'> }
   | { method: 'getScoreBreakdown'; args: Args<'getScoreBreakdown'> }
   | { method: 'getScoreTimeSeries'; args: Args<'getScoreTimeSeries'> }
-  | { method: 'getScorePercentiles'; args: Args<'getScorePercentiles'> };
+  | { method: 'getScorePercentiles'; args: Args<'getScorePercentiles'> }
+  | { method: 'listScores'; args: Args<'listScores'> };
 
 /** One call a dashboard query makes, with the args it sends. */
 export type DashboardRequest = Call & {
@@ -39,6 +46,18 @@ type Answers = { [M in DashboardRequestMethod]: Awaited<ReturnType<MastraClient[
 export type DashboardAnswer = {
   [M in DashboardRequestMethod]: { method: M; data: Answers[M] };
 }[DashboardRequestMethod];
+
+/**
+ * Where a request's answer stands, as plain data: what a widget renders from, whoever fetched it.
+ * `isLoading` has no answer yet; `isRefetching` has one and is fetching it again.
+ */
+export type DashboardResult = {
+  data?: DashboardAnswer;
+  isLoading: boolean;
+  isRefetching: boolean;
+  isError: boolean;
+  error?: unknown;
+};
 
 type TraceWhere = NonNullable<AggregateTracesArgs['where']>;
 type SpanWhere = NonNullable<AggregateSpansArgs['where']>;
@@ -88,9 +107,40 @@ function valuesArgs<Q extends ValuesQuery>(query: Q, page: DashboardPageContext,
   };
 }
 
+/**
+ * The query with the page's filter bar ANDed in, as `buildRequest` applies it, but without the time
+ * window: trace and span predicates joined with `and`, metrics and scores filters intersected.
+ * `'unsatisfiable'` when the filters contradict, so nothing can match.
+ */
+export function pageQuery(query: DashboardQuery, page: DashboardPageContext): DashboardQuery | 'unsatisfiable' {
+  if (query.source === 'traceAggregate') {
+    const where = andTrace(query.where, page.traceWhere);
+    return where ? { ...query, where } : query;
+  }
+  if (query.source === 'spanAggregate') {
+    const where = andSpan(query.where, page.spanWhere);
+    return where ? { ...query, where } : query;
+  }
+  const combined = intersectFilters(page.filters, query.filters);
+  if (combined === undefined) return 'unsatisfiable';
+  const { timestamp: _timestamp, ...filters } = combined;
+  const { filters: _own, ...rest } = query;
+  return Object.keys(filters).length > 0 ? { ...rest, filters } : rest;
+}
+
 /** A bucketed request's interval: its own, else the kind's, else the bar charts' for `window`. */
 function bucketOf<I extends string>(own: I | undefined, interval: Interval | undefined, window: Window) {
   return own ?? interval ?? bucketPlan(window.start, window.end).interval;
+}
+
+/**
+ * The groups a bucketed trace or span query asks for when it sets no limit: the server's default,
+ * lowered so `limit × buckets` stays under its row cap (an hourly week fits 59 groups).
+ */
+function seriesLimit(limit: number | undefined, interval: TraceAggregateInterval | undefined, window: Window) {
+  if (limit !== undefined || interval === undefined) return limit;
+  const buckets = countTraceAggregateBuckets(window.start.getTime(), window.end.getTime(), interval);
+  return Math.max(1, Math.min(TRACE_AGGREGATE_DEFAULT_LIMIT, Math.floor(TRACE_AGGREGATE_MAX_ROWS / buckets)));
 }
 
 /**
@@ -107,26 +157,32 @@ export function buildRequest(
   priority?: AggregatePriority,
 ): DashboardRequest | undefined {
   if (query.source === 'traceAggregate') {
-    const { source: _source, id: _id, compare: _compare, where, interval: own, ...rest } = query;
+    const { source: _source, id: _id, compare: _compare, where, interval: own, limit, ...rest } = query;
+    const bucket = own ?? interval;
+    const capped = seriesLimit(limit, bucket, window);
     return {
       method: 'aggregateTraces',
       args: {
         timeRange: toTraceAggregateTimeRange(window),
         ...rest,
-        interval: own ?? interval,
+        interval: bucket,
+        ...(capped !== undefined && { limit: capped }),
         where: andTrace(where, page.traceWhere),
       },
       priority,
     };
   }
   if (query.source === 'spanAggregate') {
-    const { source: _source, id: _id, compare: _compare, where, interval: own, ...rest } = query;
+    const { source: _source, id: _id, compare: _compare, where, interval: own, limit, ...rest } = query;
+    const bucket = own ?? interval;
+    const capped = seriesLimit(limit, bucket, window);
     return {
       method: 'aggregateSpans',
       args: {
         timeRange: toTraceAggregateTimeRange(window),
         ...rest,
-        interval: own ?? interval,
+        interval: bucket,
+        ...(capped !== undefined && { limit: capped }),
         where: andSpan(where, page.spanWhere),
       },
       priority,
@@ -195,7 +251,7 @@ export function buildPreviousRequest(
 }
 
 /** What an unsatisfiable request answers: nothing matched. */
-function emptyAnswer(method: DashboardRequestMethod): DashboardAnswer {
+export function emptyAnswer(method: DashboardRequestMethod): DashboardAnswer {
   switch (method) {
     case 'aggregateTraces':
     case 'aggregateSpans':
@@ -211,6 +267,8 @@ function emptyAnswer(method: DashboardRequestMethod): DashboardAnswer {
     case 'getScoreTimeSeries':
     case 'getScorePercentiles':
       return { method, data: { series: [] } };
+    case 'listScores':
+      return { method, data: { scores: [], pagination: { total: 0, page: 0, perPage: 0, hasMore: false } } };
   }
 }
 
@@ -238,6 +296,8 @@ export async function sendRequest(client: MastraClient, request: DashboardReques
       return { method: request.method, data: await client.getScoreTimeSeries(request.args) };
     case 'getScorePercentiles':
       return { method: request.method, data: await client.getScorePercentiles(request.args) };
+    case 'listScores':
+      return { method: request.method, data: await client.listScores(request.args) };
   }
 }
 

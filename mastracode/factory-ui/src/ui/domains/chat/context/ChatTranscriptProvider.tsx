@@ -1,24 +1,33 @@
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 import type { AgentControllerEvent } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import type { ReactNode } from 'react';
-import { useContext, useEffect, useEffectEvent, useReducer } from 'react';
+import { useContext, useEffectEvent, useLayoutEffect, useReducer } from 'react';
 
-import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
-import { chatSessionPhase } from '../../workspaces/services/sessionStatus';
+import { chatSessionPhase } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionStatus';
 import { useAgentControllerTranscript } from '../hooks/useAgentControllerTranscript';
-import { initialChatRuntime, runtimeReducer } from '../services/runtime';
-import type { ChatRuntimeState, SessionStateSnapshot } from '../services/runtime';
-import type { TranscriptState } from '../services/transcript';
+import {
+  initialChatRuntime,
+  runtimeReducer,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/runtime';
+import type {
+  ChatRuntimeState,
+  SessionStateSnapshot,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/runtime';
+import type { TranscriptState } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { SessionFavicon } from '../components/SessionFavicon';
 import { ChatConnectionProvider } from './ChatConnectionProvider';
-import { ChatRuntimeContext } from './ChatRuntimeContext';
-import { ChatThreadMessagesContext } from './ChatThreadMessagesContext';
-import { ChatTranscriptContext } from './ChatTranscriptContext';
-import type { ChatTranscriptApi, LoadMoreHistory } from './ChatTranscriptContext';
-import { useChatConnection } from './useChatConnection';
+import { ChatRuntimeContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatRuntimeContext';
+import { ChatThreadMessagesContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatThreadMessagesContext';
+import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import type {
+  ChatTranscriptApi,
+  LoadMoreHistory,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import { useChatConnection } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatConnection';
 import { useChatMessagesError } from './useChatMessagesError';
 import { useChatMessagesInitializing } from './useChatMessagesInitializing';
-import { useChatSessionContext } from './useChatSessionContext';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 
 export function ChatTranscriptProvider({
   children,
@@ -35,11 +44,11 @@ export function ChatTranscriptProvider({
   isLoadingMoreHistory?: boolean;
   loadMoreHistory?: () => void;
 }) {
-  const viewerId = useFactoryAuth().data?.user?.userId;
+  const viewerId = useSessionHost().data.useViewer().data?.user?.userId;
   const transcriptApi = useAgentControllerTranscript({ initialThreadId: threadId, initialMessages, viewerId });
   const [runtime, dispatchRuntime] = useReducer(runtimeReducer, initialChatRuntime);
-  const onEvent = (event: AgentControllerEvent) => {
-    transcriptApi.onEvent(event);
+  const onEvent = (event: AgentControllerEvent, opensStream: boolean) => {
+    transcriptApi.onEvent(event, opensStream);
     dispatchRuntime({ type: 'event', event });
   };
   const reset = (nextThreadId?: string, state?: SessionStateSnapshot) => {
@@ -47,7 +56,8 @@ export function ChatTranscriptProvider({
     dispatchRuntime({ type: 'reset', threadId: nextThreadId, state });
   };
   const mergeWindow = useEffectEvent((messages: MastraDBMessage[]) => transcriptApi.mergeWindow(messages));
-  useEffect(() => {
+  // Before paint: a transcript continued into another thread would show its empty state until the merge.
+  useLayoutEffect(() => {
     if (initialMessages === undefined) return;
     mergeWindow(initialMessages);
   }, [initialMessages]);
@@ -135,8 +145,9 @@ function ChatTranscriptValueProvider({
     tasks: connection.state?.tasks ?? transcript.tasks,
   };
   const busy = connection.state?.running === true || effectiveTranscript.pending;
-  const historyInitializing = Boolean(messagesThreadId) && !messagesError && !initialHistoryReady;
-  const initializing = sandboxPreparing || messagesInitializing || historyInitializing;
+  const historyMerging = Boolean(messagesThreadId) && !messagesError && !initialHistoryReady;
+  const loadingHistory = messagesInitializing || historyMerging;
+  const initializing = sandboxPreparing || loadingHistory;
   const phase = chatSessionPhase({
     sessionError: Boolean(sessionError),
     threadError: messagesError || connection.status === 'error',
@@ -151,7 +162,7 @@ function ChatTranscriptValueProvider({
     busy,
     phase,
     initializing,
-    historyInitializing,
+    loadingHistory,
     initialHistoryReady,
     localUser,
     failLocalUser,

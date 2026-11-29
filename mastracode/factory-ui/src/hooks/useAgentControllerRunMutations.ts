@@ -1,11 +1,18 @@
-import type { PlanResume } from '@mastra/client-js';
+import type { AgentControllerCommandAck, PlanResume } from '@mastra/client-js';
+import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from '../api/keys';
 import {
+  RejectedReplyError,
+  isEndedPrompt,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionActionsContext';
+import {
   createAgentControllerClient,
   requireAgentControllerSession,
 } from '../ui/domains/chat/services/agentControllerClient';
+
+export { RejectedReplyError, isEndedPrompt };
 
 interface AgentControllerRunMutationArgs {
   agentControllerId: string;
@@ -67,8 +74,9 @@ export function useApproveAgentControllerToolMutation(args: AgentControllerRunMu
   const invalidateSession = useSessionInvalidation(args);
   return useMutation({
     mutationFn: ({ toolCallId, approved }: { toolCallId: string; approved: boolean }) =>
-      requireAgentControllerSession(session).approveTool(toolCallId, approved),
+      requireAgentControllerSession(session).approveTool(toolCallId, approved).then(requireAccepted),
     onSuccess: invalidateSession,
+    onError: reportRejectedReply,
   });
 }
 
@@ -76,8 +84,30 @@ export function useRespondAgentControllerSuspensionMutation(args: AgentControlle
   const { session } = createAgentControllerClient(args);
   const invalidateSession = useSessionInvalidation(args);
   return useMutation({
-    mutationFn: ({ toolCallId, resumeData }: { toolCallId: string; resumeData: string | string[] | PlanResume }) =>
-      requireAgentControllerSession(session).respondToToolSuspension(toolCallId, resumeData),
+    mutationFn: ({
+      toolCallId,
+      resumeData,
+    }: {
+      toolCallId: string;
+      resumeData: string | string[] | PlanResume;
+      /** The caller handles a reply to an ended prompt itself, so don't report it. */
+      quietWhenEnded?: boolean;
+    }) => requireAgentControllerSession(session).respondToToolSuspension(toolCallId, resumeData).then(requireAccepted),
     onSuccess: invalidateSession,
+    onError: (error, { quietWhenEnded }) => {
+      if (!(quietWhenEnded && isEndedPrompt(error))) reportRejectedReply(error);
+      // Refetch so a prompt nothing is waiting on stops offering buttons.
+      void invalidateSession();
+    },
   });
+}
+
+/** The server answers a reply it can't deliver with 200 and `ok: false`. */
+function requireAccepted(ack: AgentControllerCommandAck): AgentControllerCommandAck {
+  if (ack.ok) return ack;
+  throw new RejectedReplyError(ack.reason);
+}
+
+function reportRejectedReply(error: Error) {
+  toast.error(error.message, { id: 'agent-controller-reply-rejected' });
 }
