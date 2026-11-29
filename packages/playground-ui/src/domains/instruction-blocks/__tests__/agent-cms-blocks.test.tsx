@@ -27,7 +27,9 @@ describe('AgentCMSBlocks', () => {
     expect(screen.getByRole('dialog', { name: 'Save as prompt block' })).toBeTruthy();
 
     rerender(<AgentCMSBlocks items={blocks} onChange={vi.fn()} canSaveAsPromptBlock={false} />);
+    expect(screen.queryByRole('dialog', { name: 'Save as prompt block' })).toBeNull();
 
+    rerender(<AgentCMSBlocks items={blocks} onChange={vi.fn()} />);
     expect(screen.queryByRole('dialog', { name: 'Save as prompt block' })).toBeNull();
   });
 });

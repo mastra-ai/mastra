@@ -138,6 +138,53 @@ const SaveAsPromptBlockDialog = ({
   );
 };
 
+/** The Save as prompt block button and its dialog. Mounted only while saving is allowed, so turning it off drops the dialog. */
+const SaveAsPromptBlockAction = ({
+  block,
+  onConvertToRef,
+}: {
+  block: InlineInstructionBlock;
+  onConvertToRef: (blockId: string) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+
+  const save = (name: string, description: string) => {
+    setSaveError(null);
+    createStoredPromptBlock.mutate(
+      { name, description: description || undefined, content: block.content, rules: block.rules },
+      {
+        onSuccess: data => {
+          setOpen(false);
+          onConvertToRef(data.id);
+        },
+        onError: (err: Error) => setSaveError(err.message || 'Failed to create prompt block'),
+      },
+    );
+  };
+
+  return (
+    <>
+      {block.content.trim().length > 0 && (
+        <Button variant="ghost" size="icon-sm" onClick={() => setOpen(true)} tooltip="Save as prompt block">
+          <IconBookmarkPlus />
+        </Button>
+      )}
+      <SaveAsPromptBlockDialog
+        open={open}
+        onOpenChange={next => {
+          setOpen(next);
+          if (next) setSaveError(null);
+        }}
+        onSave={save}
+        isPending={createStoredPromptBlock.isPending}
+        error={saveError}
+      />
+    </>
+  );
+};
+
 const InlineBlockContent = ({
   index,
   block,
@@ -152,10 +199,6 @@ const InlineBlockContent = ({
 }: InlineBlockContentProps) => {
   const editorRef = useRef<ReactCodeMirrorRef>(null);
 
-  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
-
   useEffect(() => {
     if (autoFocus) {
       editorRef.current?.editor?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -169,30 +212,6 @@ const InlineBlockContent = ({
   const handleRulesChange = (ruleGroup: RuleGroup | undefined) => {
     onBlockChange({ ...block, rules: ruleGroup });
   };
-
-  const handleSaveAsPromptBlock = useCallback(
-    (name: string, description: string) => {
-      setSaveError(null);
-      createStoredPromptBlock.mutate(
-        {
-          name,
-          description: description || undefined,
-          content: block.content,
-          rules: block.rules,
-        },
-        {
-          onSuccess: data => {
-            setSaveDialogOpen(false);
-            onConvertToRef?.(data.id);
-          },
-          onError: (err: Error) => {
-            setSaveError(err.message || 'Failed to create prompt block');
-          },
-        },
-      );
-    },
-    [block.content, block.rules, createStoredPromptBlock, onConvertToRef],
-  );
 
   return (
     <>
@@ -224,16 +243,7 @@ const InlineBlockContent = ({
               onRulesChange={handleRulesChange}
             />
 
-            {onConvertToRef && block.content.trim().length > 0 && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setSaveDialogOpen(true)}
-                tooltip="Save as prompt block"
-              >
-                <IconBookmarkPlus />
-              </Button>
-            )}
+            {onConvertToRef && <SaveAsPromptBlockAction block={block} onConvertToRef={onConvertToRef} />}
 
             {onDelete && (
               <Button variant="ghost" size="icon-sm" onClick={onDelete} tooltip="Delete block">
@@ -259,17 +269,6 @@ const InlineBlockContent = ({
           editable={!readOnly}
         />
       </div>
-
-      <SaveAsPromptBlockDialog
-        open={saveDialogOpen && Boolean(onConvertToRef)}
-        onOpenChange={open => {
-          setSaveDialogOpen(open);
-          if (open) setSaveError(null);
-        }}
-        onSave={handleSaveAsPromptBlock}
-        isPending={createStoredPromptBlock.isPending}
-        error={saveError}
-      />
     </>
   );
 };

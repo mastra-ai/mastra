@@ -5,7 +5,7 @@
 Polished the parts behind new agent onboarding:
 
 - `StepDeck` step titles use the `heading` text role, so a card's title is no longer smaller than the sections inside it.
-- `AgentAvatarUpload` only offers PNG, JPEG, WebP and GIF, the formats it can shrink in every browser, instead of failing after someone picks a HEIC.
+- `AgentAvatarUpload` only offers formats browsers can shrink (PNG, JPEG, WebP, GIF, AVIF and BMP), instead of failing after someone picks a HEIC.
 - `AgentCMSBlocks` takes `canSaveAsPromptBlock={false}` to leave Save as prompt block off each block, for places like a first draft where a shared block would be premature.
 - `StepDeck.Step` takes a `description`, shown right under the step's title as part of the card's header.
 - `Steps.Step` takes `current`: its marker fills in and it sets `aria-current="step"`, so a step list shows where the person is.

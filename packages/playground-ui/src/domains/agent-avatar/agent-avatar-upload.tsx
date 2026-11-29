@@ -8,7 +8,7 @@ import { cn } from '@/utils/cn';
 import { toast } from '@/utils/toast';
 
 // Formats browsers can decode for the downscale; HEIC and the like would fail after picking.
-const AVATAR_IMAGE_TYPES = 'image/png,image/jpeg,image/webp,image/gif,image/avif';
+const AVATAR_IMAGE_TYPES = 'image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp';
 
 export interface AgentAvatarUploadProps {
   name: string;
