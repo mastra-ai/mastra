@@ -133,7 +133,7 @@ A path item is refused as `invalid` when:
 - The target's path and the item's path together are more than ten keys deep, or a segment is too long for a page key.
 - Its `sourceId` starts with `~path:`. Knowledge keeps that prefix for the folders it creates.
 
-A path item is refused as `occupied` when another item of the same importer already sits at the path, or when its path changes to one that another page holds. The exception is a folder Knowledge created for this importer: the folder's children move under the item's page, and the folder is deleted. This is refused as `occupied` when a person left notes on the folder, or when the folder's body would replace a body the item's page already keeps. A page a person moved out of the target stays where they put it.
+A path item is refused as `occupied` when another item of the same importer already sits at the path, or when its path changes to one that another page holds. The exception is a folder Knowledge created for this importer: its children move under the item's page. When the item already has a page and its path changes onto such a folder, the folder is deleted to free the key. That move is refused as `occupied` if a person left notes on the folder, or if its body would replace a body the item's page keeps. On an item's first save, the folder's page becomes the item's page. Its notes stay, and no body is lost. A page a person moved out of the target stays where they put it.
 
 Placing by path needs a store that can change a page's key: PostgreSQL, LibSQL and the in-memory store. MySQL and MongoDB refuse every path item as `invalid`, and the run logs a warning once.
 
