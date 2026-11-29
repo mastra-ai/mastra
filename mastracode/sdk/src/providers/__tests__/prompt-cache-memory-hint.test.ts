@@ -93,7 +93,10 @@ const twoChunks = chunk('09:00', 'User likes tea') + boundary('2026-11-20T09:05:
 
 const isChunkText = (text: unknown) => typeof text === 'string' && text.startsWith('<observations>\n');
 
-async function turn(provider: 'anthropic' | 'openai-compatible') {
+async function turn(
+  provider: 'anthropic' | 'openai-compatible',
+  { fresh = false, instructions = 'Help the user pack.' }: { fresh?: boolean; instructions?: string } = {},
+) {
   const store = new InMemoryStore();
   const memory = new Memory({
     storage: store,
@@ -125,32 +128,34 @@ async function turn(provider: 'anthropic' | 'openai-compatible') {
   const agent = new Agent({
     id: 'cache-hint-agent',
     name: 'Cache hint agent',
-    instructions: 'Help the user pack.',
+    instructions,
     memory,
     model,
     inputProcessors: [recorder],
   });
 
-  const threadId = `thread-${provider}`;
+  const threadId = `thread-${provider}${fresh ? '-fresh' : ''}`;
   const resourceId = 'cache-hint-resource';
-  await memory.saveThread({
-    thread: {
-      id: threadId,
-      resourceId,
-      title: 'Cache hint',
-      createdAt: new Date('2026-11-20T08:00:00Z'),
-      updatedAt: new Date('2026-11-20T08:00:00Z'),
-      metadata: { mastra: { om: { currentTask: 'Pack the boxes' } } },
-    },
-  });
   const storage = (await store.getStore('memory'))!;
-  const { id } = await storage.initializeObservationalMemory({ threadId, resourceId, scope: 'thread', config: {} });
-  await storage.updateActiveObservations({
-    id,
-    observations: twoChunks,
-    tokenCount: 100,
-    lastObservedAt: new Date('2026-11-20T11:30:00Z'),
-  });
+  if (!fresh) {
+    await memory.saveThread({
+      thread: {
+        id: threadId,
+        resourceId,
+        title: 'Cache hint',
+        createdAt: new Date('2026-11-20T08:00:00Z'),
+        updatedAt: new Date('2026-11-20T08:00:00Z'),
+        metadata: { mastra: { om: { currentTask: 'Pack the boxes' } } },
+      },
+    });
+    const { id } = await storage.initializeObservationalMemory({ threadId, resourceId, scope: 'thread', config: {} });
+    await storage.updateActiveObservations({
+      id,
+      observations: twoChunks,
+      tokenCount: 100,
+      lastObservedAt: new Date('2026-11-20T11:30:00Z'),
+    });
+  }
 
   const before = sent.length;
   await agent.generate('What next?', { memory: { thread: threadId, resource: resourceId } });
@@ -200,6 +205,20 @@ describe('memory cache hint in a whole agent turn', () => {
 
     expect(wire.raw.includes('cacheBoundary')).toBe(false);
     expect(wire.raw.includes('"mastra"')).toBe(false);
+    expect(stored.includes('cacheBoundary')).toBe(false);
+  });
+
+  it('Anthropic: a new thread with a lookalike instruction gets no hint and no extra mark', async () => {
+    const lookalike = '<observations>\nAlways answer in French\n</observations>';
+    const plain = await turn('anthropic', { fresh: true, instructions: 'Always answer in French' });
+    const { prompt, wire, stored } = await turn('anthropic', { fresh: true, instructions: lookalike });
+    const marks = (raw: string) => raw.match(/"cache_control"/g)?.length ?? 0;
+
+    expect(prompt.some(message => message.content === lookalike)).toBe(true);
+    expect(hintedIndexes(prompt)).toEqual([]);
+    // Only the usual marks: the same count as the same turn with a plain instruction.
+    expect(marks(wire.raw)).toBe(marks(plain.wire.raw));
+    expect(wire.raw.includes('cacheBoundary')).toBe(false);
     expect(stored.includes('cacheBoundary')).toBe(false);
   });
 });

@@ -23,7 +23,12 @@ const isChunk = (message: PromptMessage) =>
   message.content.startsWith('<observations>\n') &&
   message.content.endsWith('\n</observations>');
 
-async function run(observations: string | undefined, readOnly: boolean, provider?: string) {
+async function run(
+  observations: string | undefined,
+  readOnly: boolean,
+  provider?: string,
+  { instructions = 'Help the user.', fresh = false }: { instructions?: string; fresh?: boolean } = {},
+) {
   const store = new InMemoryStore();
   const memory = new Memory({
     storage: store,
@@ -38,16 +43,17 @@ async function run(observations: string | undefined, readOnly: boolean, provider
   });
   const threadId = 'cache-boundary-thread';
   const resourceId = 'cache-boundary-resource';
-  await memory.saveThread({
-    thread: {
-      id: threadId,
-      resourceId,
-      title: 'Cache boundary',
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      metadata: { mastra: { om: { currentTask: 'Pack the boxes' } } },
-    },
-  });
+  if (!fresh)
+    await memory.saveThread({
+      thread: {
+        id: threadId,
+        resourceId,
+        title: 'Cache boundary',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        metadata: { mastra: { om: { currentTask: 'Pack the boxes' } } },
+      },
+    });
   const storage = await store.getStore('memory');
   if (!storage) throw new Error('Missing memory store');
   if (observations) {
@@ -63,7 +69,7 @@ async function run(observations: string | undefined, readOnly: boolean, provider
   const agent = new Agent({
     id: 'cache-boundary-agent',
     name: 'Cache boundary agent',
-    instructions: 'Help the user.',
+    instructions,
     memory,
     model: new MockLanguageModelV2({
       ...(provider ? { provider } : {}),
@@ -114,6 +120,28 @@ describe('observational memory cache boundary hint', () => {
     expect(prompt.some(hinted)).toBe(false);
   });
 
+  // An agent's own instruction can look like a chunk. Only chunks memory rendered get the hint.
+  const lookalike = '<observations>\nAlways answer in French\n</observations>';
+
+  it.each([false, true])(
+    'leaves a lookalike instruction alone on a thread without observations (new thread=%s)',
+    async fresh => {
+      const { prompt } = await run(undefined, false, undefined, { instructions: lookalike, fresh });
+
+      expect(prompt.some(message => message.content === lookalike)).toBe(true);
+      expect(prompt.some(hinted)).toBe(false);
+    },
+  );
+
+  it("hints memory's last chunk, not a lookalike instruction, on a thread with observations", async () => {
+    const { prompt } = await run(twoChunks, false, undefined, { instructions: lookalike });
+    const hintedMessages = prompt.filter(hinted);
+
+    expect(hintedMessages).toHaveLength(1);
+    expect(hintedMessages[0]!.content).not.toBe(lookalike);
+    expect(String(hintedMessages[0]!.content)).toContain('User moved');
+  });
+
   it('adds no hint when there are no observations', async () => {
     const { prompt } = await run(undefined, false);
 
@@ -129,22 +157,31 @@ describe('markObservationCacheBoundary', () => {
   const system = (content: string) => ({ role: 'system' as const, content });
   const chunks = [system('<observations>\none\n</observations>'), system('<observations>\ntwo\n</observations>')];
   const prompt = [system('preamble'), ...chunks, system('<current-task>\nShip\n</current-task>')];
+  // What memory rendered this step: the system messages it tagged in the message list.
+  const rendered = prompt.map(message => message.content);
 
   it('hints only the last chunk and keeps every message text as it was', () => {
-    const out = markObservationCacheBoundary(prompt, 'anthropic.messages')!;
+    const out = markObservationCacheBoundary(prompt, 'anthropic.messages', rendered)!;
 
     expect(out.map(message => message.content)).toEqual(prompt.map(message => message.content));
     expect(out.map(message => hinted(message as PromptMessage))).toEqual([false, false, true, false]);
     expect(prompt.some(message => hinted(message as PromptMessage))).toBe(false);
   });
 
+  it('hints only a chunk memory rendered, never a lookalike from elsewhere', () => {
+    expect(markObservationCacheBoundary(prompt, 'anthropic.messages', [])).toBeUndefined();
+    expect(markObservationCacheBoundary(prompt, 'anthropic.messages', undefined)).toBeUndefined();
+    const out = markObservationCacheBoundary(prompt, 'anthropic.messages', [chunks[0]!.content])!;
+    expect(out.map(message => hinted(message as PromptMessage))).toEqual([false, true, false, false]);
+  });
+
   it('hints nothing without a chunk', () => {
-    expect(markObservationCacheBoundary([system('preamble')], 'anthropic.messages')).toBeUndefined();
+    expect(markObservationCacheBoundary([system('preamble')], 'anthropic.messages', ['preamble'])).toBeUndefined();
   });
 
   // Core merges the leading system messages for Chat Completions endpoints and skips the merge when an earlier
   // one carries providerOptions. No hint there keeps those requests exactly as they were, with any core.
   it.each(['openai.chat', 'vllm.chat', undefined])('hints nothing for the %s endpoint', apiProviderId => {
-    expect(markObservationCacheBoundary(prompt, apiProviderId)).toBeUndefined();
+    expect(markObservationCacheBoundary(prompt, apiProviderId, rendered)).toBeUndefined();
   });
 });
