@@ -1,5 +1,14 @@
 # @mastra/rag
 
+## 2.8.3-alpha.2
+
+### Patch Changes
+
+- Preserve the final section in `semantic-markdown` chunking when a Markdown document ends with a heading and no body content. ([#31854](https://github.com/mastra-ai/mastra/pull/31854))
+
+- Updated dependencies [[`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1)]:
+  - @mastra/core@1.87.0-alpha.10
+
 ## 2.8.3-alpha.1
 
 ### Patch Changes
