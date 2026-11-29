@@ -799,14 +799,9 @@ describe('executeCommandTool data chunks', () => {
       expect(chunks.find(chunk => chunk.type === 'data-sandbox-exit')?.data).toMatchObject({ exitCode: 1 });
     });
 
-    it('reports the failing stage of a compound command piped to tail', async () => {
-      const { result } = await runCommand(`for i in 1 2; do echo "$i"; done | sh -c 'cat; exit 6' | tail -1`);
-      expect(result).toBe('2\n\nExit code: 6');
-    });
-
-    it('keeps set -e inside the stages of a pipeline ending in tail', async () => {
-      const { result } = await runCommand(`set -e; { echo one; sh -c 'exit 4'; echo two; } | tail -2`);
-      expect(result).toBe('one\n\nExit code: 4');
+    it('keeps set -e for an ordinary pipeline ending in tail', async () => {
+      const { result } = await runCommand(`set -e; false | tail -1`);
+      expect(result).toBe('Exit code: 1');
     });
 
     it('keeps $? from the previous command in a pipeline ending in tail', async () => {
@@ -841,6 +836,14 @@ describe('executeCommandTool data chunks', () => {
       { shell: 'dash', available: dashLacksPipefail, unsupportedStatus: 0 },
       { shell: 'bash', available: bashHasPipefail, unsupportedStatus: 7 },
     ]) {
+      it.skipIf(!available)(`reports the rightmost failure in an ordinary pipeline in ${shell}`, async () => {
+        const { status, stdout, stderr } = await runInShell(
+          shell,
+          `sh -c 'exit 7' | sh -c 'printf x >&2; exit 4' 2>&1 | tail -1`,
+        );
+        expect({ status, stdout, stderr }).toEqual({ status: 4, stdout: 'x', stderr: '' });
+      });
+
       it.skipIf(!available)(`preserves a redirected tail when the prefix closes stdout in ${shell}`, async () => {
         const directory = await mkdtemp(join(tmpdir(), 'mastra-command-'));
         try {
@@ -856,12 +859,19 @@ describe('executeCommandTool data chunks', () => {
         }
       });
 
-      it.skipIf(!available)(`keeps caller-defined echo out of pipeline bookkeeping in ${shell}`, async () => {
-        const { status, stdout, stderr } = await runInShell(
-          shell,
-          `echo() { printf 'E:%s\\n' "$@"; }; false | tail -1`,
-        );
-        expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: '', stderr: '' });
+      it.skipIf(!available).each([
+        ['a dynamically expanded descriptor', `fd=8; eval "exec $fd>&1"; printf x >&"$fd" | tail -1`, 'x'],
+        ['a quoted descriptor', `fd=8; eval "exec $fd>&1"; printf x >&'8' | tail -1`, 'x'],
+        ['an expanded command name', `cmd=false; "$cmd" | tail -1`, ''],
+        ['a command substitution', `printf '%s' "$(printf x)" | false | tail -1`, ''],
+        ['backticks', 'printf %s `printf x` | false | tail -1', ''],
+        ['caller-defined echo', `echo() { printf 'E:%s\\n' "$@"; }; echo x | false | tail -1`, ''],
+      ])(`leaves %s to the configured ${shell} shell`, async (_label, command, output) => {
+        const expected = spawnSync(shell, ['-c', `(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`], {
+          encoding: 'utf8',
+        });
+        const { status, stdout, stderr } = await runInShell(shell, command);
+        expect({ status, stdout, stderr }).toEqual({ status: expected.status, stdout: output, stderr: '' });
       });
 
       it.skipIf(!available)(
@@ -1007,11 +1017,7 @@ describe('executeCommandTool data chunks', () => {
 
     it.each([
       ['a quoted pipe', `printf '%s\\n' "a | b" | tail -1`, 1],
-      ['a pipe inside $(...)', `echo "$(echo a | cat)" | tail -1`, 1],
-      ['a pipe inside backquotes', 'echo `echo a | cat` | tail -1', 1],
-      ['a loop', `for f in a b; do echo "$f" | cat; done | grep a | tail -1`, 2],
-      ['a group after &&', `cd . && { echo a; echo b; } | sort | tail -1`, 2],
-      ['bash [[ ... && ... ]]', `[[ -n a && -n b ]] && echo a | tail -1`, 1],
+      ['a simple multi-stage pipeline', `cd . && printf x 2>&1 | cat | tail -1`, 2],
     ])('splits only the final top-level pipeline for %s', async (_label, command, stages) => {
       const received = await receivedCommandFor(command);
       expect(received.match(/command printf '\d+:%s '/g)).toHaveLength(stages);
@@ -1021,6 +1027,15 @@ describe('executeCommandTool data chunks', () => {
     it.each([
       ['a here-document', `cat <<EOF | tail -1\nhello\nEOF`],
       ['a case statement', `case a in a) echo a;; esac | tail -1`],
+      ['a loop', `for f in a b; do echo "$f" | cat; done | grep a | tail -1`],
+      ['a group after &&', `cd . && { echo a; echo b; } | sort | tail -1`],
+      ['bash [[ ... && ... ]]', `[[ -n a && -n b ]] && echo a | tail -1`],
+      ['a dynamic descriptor without eval', `fd=1; false >&"$fd" | tail -1`],
+      ['a quoted descriptor without eval', `false >&'1' | tail -1`],
+      ['a bash named descriptor', `exec {fd}>out; false | tail -1`],
+      ['an fd path', `false >/dev/fd/8 | tail -1`],
+      ['eval without descriptor syntax', `eval false | tail -1`],
+      ['an opaque parameter expansion', 'echo "${value:-fallback}" | tail -1'],
       ['a comment inside a compound stage', `if true; then # unmatched )\n  false; fi | tail -1`],
       ['a trailing comment', `false | tail -1 # last line`],
       ['a negated pipeline', `! false | tail -1`],

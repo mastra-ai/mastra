@@ -67,231 +67,140 @@ export const executeCommandWithDescriptionAndBackgroundSchema = z.object({
 /** A command whose final pipeline stage is `tail`, e.g. `make test 2>&1 | tail -20`. */
 const TRAILING_TAIL_PIPE = /(?:^|[^|])\|\s*tail(?:\s[^|;&]*)?$/;
 
-/** The rewrite below claims file descriptors 8 and 9; commands that use them keep the plain guard. */
-const USES_WRAPPER_FDS = /(?:^|[^\w])[89][<>]|[<>]&\s*[89](?!\d)/;
-
 /** Text spans of the final top-level pipeline's stages; the last stage is `tail`. */
 type PipelineStages = { start: number; end: number }[];
 
-/** Reserved words that open a compound command, mapped to the word that closes it. */
-const COMPOUND_CLOSERS = new Map([
-  ['if', 'fi'],
-  ['while', 'done'],
-  ['until', 'done'],
-  ['{', '}'],
+const OPAQUE_COMMANDS = new Set([
+  'if',
+  'then',
+  'elif',
+  'else',
+  'fi',
+  'for',
+  'while',
+  'until',
+  'do',
+  'done',
+  'case',
+  'esac',
+  'select',
+  'function',
+  'time',
+  'coproc',
+  'eval',
+  '.',
+  'source',
+  'alias',
+  'unalias',
+  'trap',
+  'command',
+  'builtin',
+  'enable',
+  'shopt',
+  'local',
+  'declare',
+  'typeset',
+  'readonly',
 ]);
 
-/** Reserved words after which the next word starts a command again. */
-const COMMAND_CONTINUERS = new Set(['then', 'elif', 'else', 'do']);
-
-/**
- * Find the stages of the final top-level pipeline of `command`, scanning it with POSIX `sh` rules.
- * Returns `undefined` when that pipeline is not a plain `... | tail ...` or when the command uses
- * syntax the scanner does not follow (here-documents, `case`, a trailing comment, unbalanced
- * quotes). Those commands keep the plain `set -o pipefail` guard.
- */
-function findTailPipelineStages(command: string): PipelineStages | undefined {
-  const scan = scanCommandList(command, 0, false);
-  if (!scan || scan.end !== command.length) return undefined;
-  const { stageStarts, negated, commentInPipeline } = scan;
-  if (stageStarts.length < 2 || negated || commentInPipeline) return undefined;
-  const lastStage = command.slice(stageStarts[stageStarts.length - 1]!);
-  if (!/^\s*tail(?:\s|$)/.test(lastStage)) return undefined;
-  return stageStarts.map((start, index) => ({
-    start,
-    end: index + 1 < stageStarts.length ? stageStarts[index + 1]! - 1 : command.length,
-  }));
-}
-
-interface CommandListScan {
-  end: number;
-  /** Start offsets of the stages of the last pipeline at the outer level. */
-  stageStarts: number[];
-  negated: boolean;
-  commentInPipeline: boolean;
-}
-
-/**
- * Scan a command list from `from`. With `nested`, stop at the `)` closing a `$(...)` and return
- * its offset. Returns `undefined` for syntax the scanner does not follow.
- */
-function scanCommandList(src: string, from: number, nested: boolean): CommandListScan | undefined {
-  const closers: string[] = [];
-  let i = from;
-  let commandPosition = true;
-  let stageStarts = [from];
-  let negated = false;
-  let commentInPipeline = false;
-  let forState: 'none' | 'name' | 'afterName' = 'none';
-
-  const endPipeline = (next: number) => {
-    commandPosition = true;
-    if (closers.length > 0) return;
-    stageStarts = [next];
-    negated = false;
-    commentInPipeline = false;
-  };
-
+/** Recognize only simple commands, list separators, and statically known redirections. */
+function findTailPipelineStages(src: string): PipelineStages | undefined {
+  const redirection = /(\d*)(>>|>\||>&|<&|<>|[<>])/y;
+  if (src.includes('__mastra_pf_')) return undefined;
+  let stageStarts = [0];
+  let commandName: string | undefined;
+  let hasStage = false;
+  let i = 0;
   while (i < src.length) {
     const c = src[i]!;
     if (c === ' ' || c === '\t') {
       i++;
-    } else if (c === '\\' && src[i + 1] === '\n') {
-      i += 2;
-    } else if (c === '#') {
-      commentInPipeline = true;
-      while (i < src.length && src[i] !== '\n') i++;
-    } else if (c === '\n') {
-      // A newline right after `|`, `&&`, `||`, `;` or a reserved word only continues the line.
-      if (!commandPosition) endPipeline(i + 1);
+      continue;
+    }
+    if (c === '\n' && !hasStage) {
       i++;
-    } else if (c === ';') {
-      if (src[i + 1] === ';') return undefined;
-      endPipeline(i + 1);
-      i++;
-    } else if (c === '&') {
-      // bash reads `&>` as a redirection, POSIX sh as `&` then `>`.
-      if (src[i + 1] === '>') return undefined;
-      i += src[i + 1] === '&' ? 2 : 1;
-      endPipeline(i);
-    } else if (c === '|') {
-      if (src[i + 1] === '|') {
-        i += 2;
-        endPipeline(i);
-      } else if (src[i + 1] === '&') {
+      continue;
+    }
+    if (c === '|' || c === '&' || c === ';' || c === '\n') {
+      if (!hasStage) return undefined;
+      const next = src[i + 1];
+      if ((c === '&' && next !== '&') || (c === '|' && next === '&') || (c === ';' && next === ';')) {
         return undefined;
-      } else {
-        i++;
-        commandPosition = true;
-        if (closers.length === 0) stageStarts.push(i);
       }
-    } else if (c === '(') {
-      if (!commandPosition) {
-        // `name()` of a function definition; its body follows.
-        i++;
-        while (src[i] === ' ' || src[i] === '\t') i++;
-        if (src[i] !== ')') return undefined;
-      } else {
-        closers.push(')');
-      }
-      i++;
-      commandPosition = true;
-    } else if (c === ')') {
-      if (closers.length === 0) {
-        if (!nested) return undefined;
-        return { end: i, stageStarts, negated, commentInPipeline };
-      }
-      if (closers.pop() !== ')') return undefined;
-      i++;
-      commandPosition = false;
-    } else if (c === '<' || c === '>') {
-      if (src.startsWith('<<', i)) return undefined;
-      i += /^(?:>>|>&|>\||<&|<>)/.test(src.slice(i, i + 2)) ? 2 : 1;
+      i += (c === '|' || c === '&') && next === c ? 2 : 1;
+      if (c === '|' && next !== '|') stageStarts.push(i);
+      else stageStarts = [i];
+      commandName = undefined;
+      hasStage = false;
+      continue;
+    }
+    if ('#()'.includes(c)) return undefined;
+
+    redirection.lastIndex = i;
+    const redirect = redirection.exec(src);
+    if (redirect) {
+      const [, fd, operator] = redirect;
+      if (!/^[0-7]?$/.test(fd!) || src.startsWith('<<', i + fd!.length)) return undefined;
+      i = redirection.lastIndex;
       while (src[i] === ' ' || src[i] === '\t') i++;
-      const targetEnd = scanWord(src, i);
-      if (targetEnd === undefined || targetEnd === i) return undefined;
-      i = targetEnd;
-      commandPosition = false;
-    } else {
-      const wordEnd = scanWord(src, i);
-      if (wordEnd === undefined) return undefined;
-      const word = src.slice(i, wordEnd);
-      i = wordEnd;
-      if (forState === 'name') {
-        forState = 'afterName';
-        continue;
+      const end = scanSimpleWord(src, i);
+      if (end === undefined || end === i) return undefined;
+      const target = src.slice(i, end);
+      if (operator === '>&' || operator === '<&') {
+        if (!/^[0-7-]$/.test(target)) return undefined;
+      } else if (!/^[\w./-]+$/.test(target) || target.includes('/fd/')) {
+        return undefined;
       }
-      const afterForName = forState === 'afterName';
-      forState = 'none';
-      if (afterForName && word === 'do') {
-        commandPosition = true;
-        continue;
-      }
-      if (word === ']]' && closers[closers.length - 1] === ']]') {
-        closers.pop();
-        commandPosition = false;
-        continue;
-      }
-      if (!commandPosition) continue;
-      if (word === 'case') return undefined;
-      if (word === '[[') {
-        // bash's conditional command can hold `&&`, `||` and `<`; keep it together.
-        closers.push(']]');
-        commandPosition = false;
-      } else if (word === 'for') {
-        closers.push('done');
-        forState = 'name';
-        commandPosition = false;
-      } else if (COMPOUND_CLOSERS.has(word)) {
-        closers.push(COMPOUND_CLOSERS.get(word)!);
-      } else if (COMMAND_CONTINUERS.has(word)) {
-        if (closers.length === 0) return undefined;
-      } else if (word === 'fi' || word === 'done' || word === '}') {
-        if (closers.pop() !== word) return undefined;
-        commandPosition = false;
-      } else if (word === '!') {
-        if (closers.length === 0) negated = true;
-      } else {
-        commandPosition = false;
-      }
+      i = end;
+      hasStage = true;
+      continue;
     }
+
+    const end = scanSimpleWord(src, i);
+    if (end === undefined || end === i) return undefined;
+    const word = src.slice(i, end);
+    // Bash can allocate a dynamic descriptor with `{name}>file`.
+    if (/^\{\w+\}$/.test(word) && (src[end] === '>' || src[end] === '<')) return undefined;
+    if (!commandName && !/^[A-Za-z_]\w*=/.test(word)) {
+      if (!/^(?::|[\w./-]+)$/.test(word) || OPAQUE_COMMANDS.has(word)) return undefined;
+      commandName = word;
+    } else if (commandName === 'exec' || (commandName === 'set' && word !== '-e' && word !== '+e')) {
+      return undefined;
+    }
+    hasStage = true;
+    i = end;
   }
-  if (nested || closers.length > 0) return undefined;
-  return { end: i, stageStarts, negated, commentInPipeline };
+  if (stageStarts.length < 2 || commandName !== 'tail') return undefined;
+  return stageStarts.map((start, index) => ({
+    start,
+    end: index + 1 < stageStarts.length ? stageStarts[index + 1]! - 1 : src.length,
+  }));
 }
 
-/** Return the offset after the shell word starting at `from`, or `undefined` if it is unterminated. */
-function scanWord(src: string, from: number): number | undefined {
-  let i = from;
-  while (i < src.length) {
+/** Skip ordinary quotes, escapes and simple parameters, but not embedded shell programs. */
+function scanSimpleWord(src: string, from: number): number | undefined {
+  const parameter = /\$(?:\{(?:[A-Za-z_]\w*|\d+|[?#!*@$_-])\}|[A-Za-z_]\w*|[0-9?#!*@$_-])/y;
+  let doubleQuoted = false;
+  for (let i = from; i < src.length; i++) {
     const c = src[i]!;
-    if (' \t\n;&|()<>'.includes(c)) return i;
-    const next = scanQuotedPart(src, i, false);
-    if (next === undefined) return undefined;
-    i = next;
-  }
-  return i;
-}
-
-/**
- * Skip one character or quoted part of a word at `i`: a backslash escape, '...', "...", `...`,
- * $(...) or ${...}. Inside double quotes, single quotes are literal.
- */
-function scanQuotedPart(src: string, i: number, inDoubleQuotes: boolean): number | undefined {
-  const c = src[i]!;
-  if (c === '\\') return i + 1 < src.length ? i + 2 : undefined;
-  // bash's $'...' and $"..." quote differently from POSIX sh.
-  if (c === '$' && (src[i + 1] === "'" || src[i + 1] === '"') && !inDoubleQuotes) return undefined;
-  if (c === "'" && !inDoubleQuotes) {
-    const close = src.indexOf("'", i + 1);
-    return close === -1 ? undefined : close + 1;
-  }
-  if (c === '"') return scanUntil(src, i + 1, '"', true);
-  if (c === '`') {
-    for (let j = i + 1; j < src.length; j++) {
-      if (src[j] === '\\') j++;
-      else if (src[j] === '`') return j + 1;
+    if (!doubleQuoted && ' \t\n;&|()<>'.includes(c)) return i;
+    if (c === '"') {
+      doubleQuoted = !doubleQuoted;
+    } else if (c === "'" && !doubleQuoted) {
+      i = src.indexOf("'", i + 1);
+      if (i === -1) return undefined;
+    } else if (c === '\\') {
+      if (i + 1 === src.length || src[i + 1] === '\n') return undefined;
+      i++;
+    } else if (c === '`') {
+      return undefined;
+    } else if (c === '$') {
+      parameter.lastIndex = i;
+      if (!parameter.test(src)) return undefined;
+      i = parameter.lastIndex - 1;
     }
-    return undefined;
   }
-  if (c === '$' && src[i + 1] === '(') {
-    const scan = scanCommandList(src, i + 2, true);
-    return scan ? scan.end + 1 : undefined;
-  }
-  if (c === '$' && src[i + 1] === '{') return scanUntil(src, i + 2, '}', inDoubleQuotes);
-  return i + 1;
-}
-
-/** Return the offset after the first unquoted `close` at or after `from`. */
-function scanUntil(src: string, from: number, close: string, inDoubleQuotes: boolean): number | undefined {
-  let i = from;
-  while (i < src.length) {
-    if (src[i] === close) return i + 1;
-    const next = scanQuotedPart(src, i, inDoubleQuotes);
-    if (next === undefined) return undefined;
-    i = next;
-  }
-  return undefined;
+  return doubleQuoted ? undefined : src.length;
 }
 
 /**
@@ -303,16 +212,17 @@ function scanUntil(src: string, from: number, close: string, inDoubleQuotes: boo
  * The guard enables native `pipefail` when available, including for earlier pipelines. The rewrite
  * also covers supported final pipelines on older dash: it collects upstream statuses on fd 9,
  * forwards stdout through fd 8, and leaves the command text and line count intact.
- * Unsupported syntax (such as `case`, here-documents or comments in a pipeline) and commands
- * that use fd 8 or 9 run unchanged after the guard. On shells without `pipefail`, such pipelines
- * report the last stage's status only. Windows LocalSandbox uses cmd.exe, so neither path applies.
+ * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
+ * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after
+ * the guard. Without native `pipefail` they report only the last stage's status. Windows
+ * LocalSandbox uses cmd.exe, so neither path applies.
  */
 function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
   if (sandboxProvider === 'local' && process.platform === 'win32') return command;
   const trimmed = command.trimEnd();
   if (!TRAILING_TAIL_PIPE.test(trimmed.trim())) return command;
   const guard = '(set -o pipefail) 2>/dev/null && set -o pipefail; ';
-  const stages = USES_WRAPPER_FDS.test(trimmed) ? undefined : findTailPipelineStages(trimmed);
+  const stages = findTailPipelineStages(trimmed);
   if (!stages) return guard + command;
 
   const before = trimmed.slice(0, stages[0]!.start);
