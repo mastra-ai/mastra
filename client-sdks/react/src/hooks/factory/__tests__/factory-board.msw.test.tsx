@@ -240,4 +240,22 @@ describe('when the board reads who is working on its cards', () => {
     expect(asked).toEqual(['', 'c1', 'c2']);
     expect(result.current.data?.events).toHaveLength(3);
   });
+
+  it('reads 200 events for a caller that asks for 200, even after another read only 10', async () => {
+    const limits: string[] = [];
+    server.use(
+      http.get(`${API}/audit`, ({ request }) => {
+        const limit = new URL(request.url).searchParams.get('limit') ?? '';
+        limits.push(limit);
+        return HttpResponse.json({ ...auditPage(limits.length), nextCursor: undefined });
+      }),
+    );
+    const { wrapper } = setup();
+    const few = renderHook(() => useRecentAuditEvents('fp-1', 'board', 10, ['u1']), { wrapper });
+    await waitFor(() => expect(few.result.current.isSuccess).toBe(true));
+
+    const many = renderHook(() => useRecentAuditEvents('fp-1', 'board', 200, ['u1']), { wrapper });
+    await waitFor(() => expect(limits).toEqual(['10', '200']));
+    await waitFor(() => expect(many.result.current.data?.events[0]?.id).toBe('e-2'));
+  });
 });
