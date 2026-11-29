@@ -98,10 +98,19 @@ describe('stable observation date prefix', () => {
       expect(prefix[0]).toBe(prefix[1]);
       expect(prefix[1]).toBe(prefix[2]);
       for (const messages of systems) {
-        const closing = lastChunk(messages);
-        const opening = messages.findIndex(isChunk);
-        expect(messages.slice(opening, closing + 1).filter(isChunk)).toHaveLength(2);
-        const observationText = JSON.stringify(messages.slice(opening, closing + 1));
+        const blocks = messages.filter(
+          message =>
+            typeof message.content === 'string' &&
+            message.content.startsWith('<observations>') &&
+            message.content.endsWith('</observations>'),
+        );
+        expect(blocks).toHaveLength(2);
+        expect(blocks.map(block => block.content)).toEqual([
+          '<observations>\nDate: Nov 18, 2026\n- Event on November 20, 2026\n</observations>',
+          '<observations>\n[3 days later]\n\nDate: Nov 21, 2026\n- User will visit (estimated November 18, 2026)\n</observations>',
+        ]);
+        const closing = messages.indexOf(blocks.at(-1)!);
+        const observationText = JSON.stringify(blocks);
         expect(observationText).toContain('[3 days later]');
         expect(observationText).toContain('Date: Nov 18, 2026');
         expect(observationText).toContain('November 20, 2026');
