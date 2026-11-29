@@ -3,7 +3,7 @@
  * and a retaining pubsub: stored history must cover everything a finished run
  * published, so nothing from it replays after the `thread-history` chunk.
  */
-import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { Mastra } from '../../mastra';
@@ -183,6 +183,31 @@ describe.each([
     expect(chunks[1]).toMatchObject({ runId: failed.runId });
     expect(String(chunks[1]!.payload.error?.message ?? chunks[1]!.payload.error)).toContain(OVERLOADED);
     expect(chunks[2]).toMatchObject({ runId: failed.runId, payload: { status: 'failed' } });
+  });
+
+  // Core trims a failed run's unsaved output 30 seconds after it ends and keeps only its outcome. A phone offline for
+  // longer, or a stream reopened after a minute of silence, reopened after that: it learned the reply failed, not why.
+  it('tells a subscriber that reopens once the failed run output was trimmed why it failed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { agent, pubsub } = setup(delayBacklog);
+      const failed = await agent.stream('fail please', { memory, maxRetries: 0 });
+      await drain(failed);
+
+      await vi.advanceTimersByTimeAsync(31_000);
+      const retained = pubsub.retainedTopics().flatMap(topic => pubsub.retainedEvents(topic));
+      expect(
+        retained.filter(event => event.data?.type === 'stream-part' && event.data?.runId === failed.runId),
+      ).toEqual([]);
+      const chunks = await historyThenChunks(agent);
+
+      expect(chunks.map(chunk => chunk.type)).toEqual(['thread-history', 'error', 'thread-run-status']);
+      expect(chunks[1]).toMatchObject({ runId: failed.runId });
+      expect(JSON.stringify(chunks[1]!.payload)).toContain(OVERLOADED);
+      expect(chunks[2]).toMatchObject({ runId: failed.runId, payload: { status: 'failed' } });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('tells a subscriber that followed the run live why it failed only once', async () => {

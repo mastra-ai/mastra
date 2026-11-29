@@ -276,6 +276,19 @@ const isAbortError = (error: unknown) => getErrorName(error) === 'AbortError';
 // a connection left on a dead network (a phone that switched networks), and is reopened.
 const THREAD_STREAM_IDLE_TIMEOUT_MS = 60_000;
 
+// The text a failure shows, as the accumulator writes it.
+const failureText = (error: unknown) => (typeof error === 'string' ? error : JSON.stringify(error));
+
+// Whether the conversation already shows this failure of the run: a stream that reopens after a run failed replays it.
+const showsFailure = (conversation: MastraDBMessage[], runId: string, error: unknown) =>
+  conversation.some(
+    message =>
+      message.role === 'assistant' &&
+      message.content.metadata?.status === 'error' &&
+      message.content.metadata?.runId === runId &&
+      message.content.parts.some(part => part.type === 'text' && part.text === failureText(error)),
+  );
+
 const isThreadSignalUnsupportedError = (error: unknown) => {
   if (!isObject(error)) return false;
 
@@ -550,11 +563,23 @@ export const useChat = ({
   const processStreamChunk = useCallback(
     async (chunk: ChunkType, onChunk?: (chunk: ChunkType) => Promise<void>) => {
       const isTerminal = chunk.type === 'finish' || chunk.type === 'abort' || chunk.type === 'error';
+      const runId = 'runId' in chunk && typeof chunk.runId === 'string' ? chunk.runId : undefined;
+      // Why an older run failed, replayed when the stream reopened after a newer run took over: shown, once, without
+      // finishing the newer run.
+      if (chunk.type === 'error' && runId && liveRunId.current && runId !== liveRunId.current) {
+        setMessages(prev =>
+          showsFailure(prev, runId, chunk.payload.error)
+            ? prev
+            : accumulateChunk({ chunk, conversation: prev, metadata: { mode: 'stream' as const, runId } }),
+        );
+        return;
+      }
       // A delayed terminal event must not finish another run's message, clear
       // its approvals, or trigger its completion callback.
       if (isTerminal && liveRunId.current && chunk.runId !== liveRunId.current) return;
-      const runId = 'runId' in chunk && typeof chunk.runId === 'string' ? chunk.runId : undefined;
       setMessages(prev => {
+        // A failure already shown is replayed when the stream reopens: once is enough.
+        if (chunk.type === 'error' && runId && showsFailure(prev, runId, chunk.payload.error)) return prev;
         const metadata = { mode: 'stream' as const, runId };
         const next = accumulateChunk({ chunk, conversation: prev, metadata });
         // A resumed response can already exist in history; explicit framing
@@ -729,8 +754,19 @@ export const useChat = ({
                       !liveRunFinished.current &&
                       activeRunId !== liveRunId.current
                     ) {
-                      liveRunFinished.current = true;
-                      setIsRunning(false);
+                      if (activeRunId) {
+                        // Another run took the thread over, so the interrupted one and the approvals it waited on are
+                        // over.
+                        for (const toolCallId of pendingToolApprovalIdsRef.current)
+                          liveApprovalIds.current.add(toolCallId);
+                        pendingToolApprovalIdsRef.current.clear();
+                        setIsAwaitingToolApproval(false);
+                      }
+                      // With no run, one waiting on an approval may still wait: its outcome will say.
+                      if (activeRunId || pendingToolApprovalIdsRef.current.size === 0) {
+                        liveRunFinished.current = true;
+                        setIsRunning(false);
+                      }
                     }
                     if (
                       activeRunId &&

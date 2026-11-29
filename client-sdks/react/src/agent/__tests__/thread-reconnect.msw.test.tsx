@@ -185,6 +185,97 @@ describe('useChat when the thread stream drops mid-reply', () => {
     }
   });
 
+  // Core replays why a run failed to every subscription that reopens after it: a second drop must not show it twice.
+  it('shows why the reply failed once, however many times the stream reopens', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    const failures = () => result.current.messages.filter(message => message.content.metadata?.status === 'error');
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+      for (const stream of [1, 2]) {
+        await streams[stream]!.emit(history(null));
+        await streams[stream]!.emit(chunk('error', { error: { name: 'Error', message: 'The model is overloaded' } }));
+        await streams[stream]!.emit(chunk('thread-run-status', { status: 'failed' }));
+        await waitFor(() => expect(failures()).toHaveLength(1));
+        if (stream === 1) {
+          await streams[1]!.drop(new TypeError('network error'));
+          await waitFor(() => expect(streams).toHaveLength(3), { timeout: 3000 });
+        }
+      }
+
+      expect(failures()).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('shows why the interrupted reply failed while a newer reply that started meanwhile runs', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+      await streams[1]!.emit(history('run-2'));
+      await streams[1]!.emit(chunk('error', { error: { name: 'Error', message: 'The model is overloaded' } }));
+      await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }));
+
+      const failures = result.current.messages.filter(message => message.content.metadata?.status === 'error');
+      expect(failures).toHaveLength(1);
+      expect(JSON.stringify(failures[0]!.content.parts)).toContain('The model is overloaded');
+      expect(result.current.isRunning).toBe(true);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('drops the approval the interrupted reply waited on once a newer reply took over', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.emit(chunk('tool-call-approval', { toolCallId: 'approval-1', toolName: 'refund', args: {} }));
+      await waitFor(() => expect(result.current.isAwaitingToolApproval).toBe(true));
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+
+      await streams[1]!.emit(history('run-2'));
+
+      await waitFor(() => expect(result.current.isAwaitingToolApproval).toBe(false));
+      expect(result.current.isRunning).toBe(true);
+    } finally {
+      unmount();
+    }
+  });
+
+  it.each([
+    ['names no run', null],
+    ['names the same run', 'run-1'],
+  ])('keeps the approval the reply waits on when the reopened history %s', async (_case, activeRunId) => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.emit(chunk('tool-call-approval', { toolCallId: 'approval-1', toolName: 'refund', args: {} }));
+      await waitFor(() => expect(result.current.isAwaitingToolApproval).toBe(true));
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+
+      await streams[1]!.emit(history(activeRunId));
+
+      expect(result.current.isAwaitingToolApproval).toBe(true);
+      expect(result.current.isRunning).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
   it('shows a newer reply that started while the network was down as running', async () => {
     const { streams } = givenThreadStreams();
     const { result, unmount } = renderChat();
