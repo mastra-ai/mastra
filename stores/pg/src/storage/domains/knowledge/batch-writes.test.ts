@@ -166,4 +166,48 @@ describe('KnowledgePG batch writes', () => {
     expect(await statementsFor(() => store.importers!.writeNodes!({ deletes: [], saves }))).toBe(3);
     expect(await store.importers!.getNodes!('b1', ['s19'])).toMatchObject([{ pageId: saves[19]!.pageId }]);
   });
+
+  it('lets two concurrent batches save one node, as two concurrent saveNode calls do', async () => {
+    await store.importers!.registerBinding({ id: 'race', importer: 'notion', target: 'org:acme#race' });
+    const node = (pageId: string) => ({
+      bindingId: 'race',
+      sourceId: 'n',
+      pageId,
+      kind: 'page' as const,
+      parentSourceId: null,
+      aliases: [],
+      unresolvedLinks: [],
+      links: [],
+      linkSection: null,
+      stub: false,
+      adopted: false,
+      unsettled: false,
+    });
+    await store.importers!.saveNode(node(createKnowledgeUlid()));
+    // Hold the row so both batches queue behind it, then let them go one after the other.
+    const holder = await pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(
+        `SELECT 1 FROM ${schemaName}.mastra_knowledge_importer_nodes WHERE binding_id = 'race' AND source_id = 'n' FOR UPDATE`,
+      );
+      const second = createKnowledgeUlid();
+      const writes = [createKnowledgeUlid(), second].map(pageId =>
+        store.importers!.writeNodes!({ deletes: [], saves: [node(pageId)] }),
+      );
+      for (let waiting = 0; waiting < 2;) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const { rows } = await pool.query(
+          `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%importer_nodes%'`,
+        );
+        waiting = rows[0].n;
+      }
+      await holder.query('COMMIT');
+      const results = await Promise.allSettled(writes);
+      expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect((await store.importers!.getNode('race', 'n'))?.pageId).toBeDefined();
+    } finally {
+      holder.release();
+    }
+  });
 });

@@ -539,7 +539,8 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     try {
       await this.#transaction(async tx => {
         // Saved keys are deleted too, so a page one of them frees is free for the others' inserts: the
-        // unique page check runs row by row, and only the final mapping must hold.
+        // unique page check runs row by row, and only the final mapping must hold. The insert still
+        // upserts, as the PG writer must for a concurrent batch saving the same key.
         const all = keys([...input.deletes, ...saves]);
         await tx.execute({ sql: `DELETE FROM "${T.nodeLinks}" WHERE ${inKeys}`, args: [all] });
         await tx.execute({ sql: `DELETE FROM "${T.nodes}" WHERE ${inKeys}`, args: [all] });
@@ -549,7 +550,12 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
                 SELECT json_extract(value, '$.b'), json_extract(value, '$.s'), json_extract(value, '$.page'), json_extract(value, '$.kind'),
                   json_extract(value, '$.parent'), json_extract(value, '$.aliases'), json_extract(value, '$.unresolved'), json_extract(value, '$.links'),
                   json_extract(value, '$.section'), json_extract(value, '$.stub'), json_extract(value, '$.adopted'), json_extract(value, '$.unsettled'), ?
-                FROM json_each(?)`,
+                FROM json_each(?) WHERE true
+                ON CONFLICT (bindingId, sourceId) DO UPDATE SET
+                  pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
+                  aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
+                  linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
+                  unsettled = excluded.unsettled, updatedAt = excluded.updatedAt`,
           args: [
             Date.now(),
             JSON.stringify(
