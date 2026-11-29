@@ -2,7 +2,6 @@ import { changeRequestsHeading, changeRequestsNoun } from '../card/change-reques
 import { sessionChangeRequests } from '../card/session-change-requests';
 import { SectionLoadError } from '../session/card-overview';
 import { overviewSectionClass } from '../session/session-layout';
-import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import { CardPanelOverview, CardPanelOverviewSkeleton } from './card-overview';
 import type { CardWorkspaceSlot } from './card-panel-host';
 import { ChangeRequestList } from './change-request-list';
@@ -10,7 +9,6 @@ import { useHostSessionCard, useSessionSubscriptions } from './use-session-panel
 
 /** The session panel's overview: the card the thread works on, else the pull requests it follows. */
 export function SessionPanelOverview({ workspace }: { workspace: CardWorkspaceSlot | undefined }) {
-  const { factoryProjectId } = useSessionHost();
   const { session, links } = useSessionSubscriptions();
   const { repository, provider } = session;
   const card = useHostSessionCard();
@@ -21,7 +19,7 @@ export function SessionPanelOverview({ workspace }: { workspace: CardWorkspaceSl
     return <CardPanelOverviewSkeleton workspace={workspace !== undefined} />;
   }
 
-  if (card.failed || !card.item || !factoryProjectId) {
+  if (card.failed || !card.item) {
     const requests = sessionChangeRequests({ subscriptions: links.subscriptions, provider });
     const providers = repository ? [provider] : [];
     return (
