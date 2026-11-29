@@ -290,7 +290,12 @@ describe('Agent browser integration', () => {
   describe('prompt-cache stability across processes', () => {
     // Each process gives its browser a new id (agent-browser uses `agent-browser-${Date.now()}`).
     // A new process must send the same system text, or the provider cache after it is lost.
-    async function promptFor(options: { id: string; providerType: 'sdk' | 'cli'; cdpUrl?: string }) {
+    async function promptFor(options: {
+      id: string;
+      providerType: 'sdk' | 'cli';
+      cdpUrl?: string;
+      withThread?: boolean;
+    }) {
       const browser = createMockBrowser(['browser_navigate'], {
         id: options.id,
         provider: 'agent-browser',
@@ -320,7 +325,10 @@ describe('Agent browser integration', () => {
         memory: new MockMemory(),
         ...browserConfig,
       });
-      await agent.generate('Hello', { memory: { thread: 'thread-1', resource: 'resource-1' } });
+      await agent.generate(
+        'Hello',
+        options.withThread === false ? {} : { memory: { thread: 'thread-1', resource: 'resource-1' } },
+      );
 
       const prompt = model.doGenerateCalls[0]!.prompt as Array<{ role: string; content: unknown }>;
       const system = prompt.filter(message => message.role === 'system').map(message => JSON.stringify(message));
@@ -337,6 +345,12 @@ describe('Agent browser integration', () => {
       expect(first.rest.includes('Session ID: agent-browser-1000:thread-1'), 'session id missing from state').toBe(
         true,
       );
+    });
+
+    it('keeps the session id in the prompt when memory has no thread to carry the state', async () => {
+      // Memory is configured but this call names no thread, so the runner skips the state signal.
+      const { system } = await promptFor({ id: 'agent-browser-1000', providerType: 'sdk', withThread: false });
+      expect(system.includes('Session ID: agent-browser-1000'), 'session id missing from the prompt').toBe(true);
     });
 
     it('keeps the CLI CDP URL out of system text and gives it in the browser state', async () => {

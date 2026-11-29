@@ -37,6 +37,13 @@ describe('BrowserContextProcessor', () => {
     ...overrides,
   });
 
+  // A thread and resource in the request context let the state signal carry per-process values.
+  const threadContext = () => {
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+    return requestContext;
+  };
+
   // Helper to create a mock messageList
   const createMockMessageList = (existingMessages: MastraDBMessage[] = []) => {
     const messages = [...existingMessages];
@@ -61,7 +68,7 @@ describe('BrowserContextProcessor', () => {
     });
 
     it('should add system message with browser info', () => {
-      const requestContext = new RequestContext();
+      const requestContext = threadContext();
       const browserCtx: BrowserContext = {
         provider: 'agent-browser',
         sessionId: 'test-session-123',
@@ -82,7 +89,7 @@ describe('BrowserContextProcessor', () => {
 
     it('keeps the system text identical when the session id and CDP URL change', () => {
       const contentFor = (sessionId: string, cdpUrl: string) => {
-        const requestContext = new RequestContext();
+        const requestContext = threadContext();
         requestContext.set('browser', {
           provider: 'agent-browser',
           providerType: 'cli',
@@ -97,6 +104,19 @@ describe('BrowserContextProcessor', () => {
       const second = contentFor('agent-browser-2', 'ws://127.0.0.1:9333/b');
       expect(first === second, 'browser system text changed with session id or CDP URL').toBe(true);
       expect(first.includes('CDP WebSocket URL'), 'CDP URL in system text').toBe(false);
+    });
+
+    it('keeps the session id and CDP URL in system text when no thread can carry the state', () => {
+      const requestContext = new RequestContext();
+      requestContext.set('browser', {
+        provider: 'agent-browser',
+        providerType: 'cli',
+        sessionId: 'agent-browser-1',
+        cdpUrl: 'ws://127.0.0.1:9222/a',
+      });
+      const content = (processor.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
+      expect(content).toContain('Session ID: agent-browser-1');
+      expect(content).toContain('CDP WebSocket URL: ws://127.0.0.1:9222/a');
     });
 
     it('keeps the session id and CDP URL in system text when there is no state signal', () => {
