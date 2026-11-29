@@ -59,7 +59,15 @@ export function SettingsPanel() {
     <SettingsSections
       active={section}
       sections={{
-        account: <AccountSettingsSection />,
+        account: (
+          <AccountSettingsSection
+            notifications={{
+              mode: settings?.notifications ?? 'off',
+              disabled: !settings,
+              onChange: notifications => void onBehaviorChange({ notifications }),
+            }}
+          />
+        ),
         factory: <FactoryManagementSection />,
         connections: <ConnectionsSection />,
         repositories: <RepositoriesSection />,

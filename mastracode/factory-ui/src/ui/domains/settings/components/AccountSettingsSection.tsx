@@ -3,6 +3,7 @@ import { CopyField } from '@mastra/playground-ui/components/CopyField';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { PreferencesSection } from '@mastra/playground-ui/domains/factory';
+import type { PreferencesNotifications } from '@mastra/playground-ui/domains/factory';
 import { useApiConfig } from '../../../../api/config';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import { clearMastraCodeStorage, redirectToLogout } from '../../auth/services/auth';
@@ -36,7 +37,7 @@ function AccountValue({ children }: { children: string }) {
   );
 }
 
-export function AccountSettingsSection() {
+export function AccountSettingsSection({ notifications }: { notifications?: PreferencesNotifications }) {
   const auth = useFactoryAuth();
   const { baseUrl } = useApiConfig();
   const signedIn = !!auth.data?.authEnabled && auth.data.authenticated;
@@ -50,7 +51,7 @@ export function AccountSettingsSection() {
   return (
     <>
       <ProfileSubsection auth={auth} />
-      <PreferencesSection />
+      <PreferencesSection notifications={notifications} />
       {signedIn && (
         <SettingsSubsection scope="personal" title="Session">
           <SettingsContainer>

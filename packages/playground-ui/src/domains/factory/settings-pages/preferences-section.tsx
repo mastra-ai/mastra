@@ -1,6 +1,9 @@
 import { PreferencesSettings } from '../preferences/preferences-settings';
+import type { PreferencesNotifications } from '../preferences/preferences-settings';
 
-/** Theme and completion sound. Stored in the browser, so it needs nothing from the host. */
-export function PreferencesSection() {
-  return <PreferencesSettings />;
+export type { PreferencesNotifications };
+
+/** Theme, completion sound and, when the host has session settings, how completion alerts are delivered. */
+export function PreferencesSection({ notifications }: { notifications?: PreferencesNotifications }) {
+  return <PreferencesSettings notifications={notifications} />;
 }

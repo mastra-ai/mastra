@@ -13,7 +13,7 @@ import { SegmentedControl, SegmentedControlItem } from '@/ds/components/Segmente
 import { Switch } from '@/ds/components/Switch';
 import { SettingsContainer, SettingsRow } from '@/ds/new/settings';
 
-/** What the Behavior section reads: session settings and tool permissions, plus how to change them. */
+/** What the Behavior section reads: session settings (notifications live in Preferences) and tool permissions, plus how to change them. */
 export interface FactorySettingsBehavior {
   settings: AgentControllerSessionSettings | null;
   onBehaviorChange: (updates: Partial<AgentControllerSessionSettings>) => Promise<unknown>;
@@ -23,7 +23,6 @@ export interface FactorySettingsBehavior {
 
 export function BehaviorSection() {
   const { settings, onBehaviorChange, permissions, setPermissionForCategory } = useFactorySettingsSlice('behavior');
-  const notificationMode = settings?.notifications ?? 'off';
   return (
     <>
       <SettingsSubsection
@@ -47,19 +46,6 @@ export function BehaviorSection() {
               disabled={!settings}
               onChange={v => onBehaviorChange({ smartEditing: v })}
             />
-          </SettingsRow>
-          <SettingsRow label="Notifications" description="How completion alerts are delivered.">
-            <SegmentedControl
-              aria-label="Notifications"
-              value={notificationMode}
-              disabled={!settings}
-              onValueChange={v => onBehaviorChange({ notifications: v })}
-            >
-              <SegmentedControlItem value="off">Off</SegmentedControlItem>
-              <SegmentedControlItem value="bell">Bell</SegmentedControlItem>
-              <SegmentedControlItem value="system">System</SegmentedControlItem>
-              <SegmentedControlItem value="both">Both</SegmentedControlItem>
-            </SegmentedControl>
           </SettingsRow>
         </SettingsContainer>
       </SettingsSubsection>
