@@ -86,7 +86,8 @@ describe('Mastra Code agent skills catalog (r722)', () => {
     expect(configuredSkills.length, 'R722-WIRING: the code agent configures no skills processor').toBe(1);
 
     // The Agent skips its own default skills processor when one is configured, so the catalog has one source.
-    const all = await agent.listInputProcessors(requestContext);
+    // listInputProcessors folds the lane into one workflow, so read the lane before that step.
+    const all = await (agent as any).resolveInputProcessors(requestContext);
     expect(all.filter((p: any) => p.id === 'skills-processor').length, 'skills processors in the full lane').toBe(1);
 
     const messageList = new MessageList();
