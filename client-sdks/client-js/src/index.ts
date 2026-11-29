@@ -166,6 +166,8 @@ export type {
   ProviderPerson,
   PullRequestFacts,
   PullRequestStatus,
+  ChangeRequestProvider,
+  PullRequestSubscription,
   SessionRowStatus,
   SourceFilters,
   WireAuditActor,
