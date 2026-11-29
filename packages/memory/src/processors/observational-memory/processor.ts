@@ -578,9 +578,10 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
   }
 
   /** Hints memory's cache boundary on this model call's prompt only, so the hint is never stored. */
-  processLLMRequest({ prompt, model, apiProviderId }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
+  processLLMRequest({ prompt, model, apiProviderId, messageList }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
     const provider = apiProviderId ?? (typeof model?.provider === 'string' ? model.provider : undefined);
-    const hinted = markObservationCacheBoundary(prompt, provider);
+    const rendered = messageList?.getSystemMessages('observational-memory').map(message => message.content);
+    const hinted = markObservationCacheBoundary(prompt, provider, rendered);
     return hinted ? { prompt: hinted } : undefined;
   }
 

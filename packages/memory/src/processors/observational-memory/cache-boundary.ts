@@ -14,13 +14,23 @@ type Prompt = ProcessLLMRequestArgs['prompt'];
  * turn it into a real cache mark within its own limits.
  *
  * Chat Completions endpoints (`*.chat`) get no hint: core merges their leading system messages into one and skips the
- * merge when an earlier message carries `providerOptions`. Returns `undefined` when nothing is hinted.
+ * merge when an earlier message carries `providerOptions`. Only a chunk memory rendered itself is hinted: `rendered` is the
+ * text of the system messages memory tagged in the message list this step, so an instruction that only looks like a
+ * chunk is never hinted. Returns `undefined` when nothing is hinted.
  */
-export function markObservationCacheBoundary(prompt: Prompt, apiProviderId: string | undefined): Prompt | undefined {
+export function markObservationCacheBoundary(
+  prompt: Prompt,
+  apiProviderId: string | undefined,
+  rendered: readonly unknown[] | undefined,
+): Prompt | undefined {
   if (!apiProviderId || apiProviderId.endsWith('.chat')) return undefined;
+  const chunks = new Set(
+    rendered?.filter((content): content is string => typeof content === 'string' && isObservationChunk(content)),
+  );
+  if (chunks.size === 0) return undefined;
   let boundary = -1;
   prompt.forEach((message, index) => {
-    if (message.role === 'system' && isObservationChunk(message.content)) boundary = index;
+    if (message.role === 'system' && chunks.has(message.content)) boundary = index;
   });
   if (boundary < 0) return undefined;
   return prompt.map((message, index) =>
