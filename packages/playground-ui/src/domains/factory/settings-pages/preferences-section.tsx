@@ -7,9 +7,11 @@ export type { PreferencesNotifications };
 export function PreferencesSection({
   notifications,
   title,
+  showTheme,
 }: {
   notifications?: PreferencesNotifications;
   title?: string;
+  showTheme?: boolean;
 }) {
-  return <PreferencesSettings notifications={notifications} title={title} />;
+  return <PreferencesSettings notifications={notifications} title={title} showTheme={showTheme} />;
 }

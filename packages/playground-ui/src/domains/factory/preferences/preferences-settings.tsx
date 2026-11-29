@@ -21,10 +21,13 @@ export interface PreferencesNotifications {
 export function PreferencesSettings({
   notifications,
   title = 'Preferences',
+  showTheme = true,
 }: {
   notifications?: PreferencesNotifications;
   /** Group heading. Override when the page itself is already titled Preferences. */
   title?: string;
+  /** Hide when the host already offers a theme control elsewhere. */
+  showTheme?: boolean;
 }) {
   const doneSound = useDoneSound();
   const changeDoneSound = (next: DoneSound) => {
@@ -38,9 +41,11 @@ export function PreferencesSettings({
       description={notifications ? undefined : 'Stored in this browser.'}
     >
       <SettingsContainer>
-        <SettingsRow label="Theme" description="Color scheme for the interface.">
-          <ThemeToggle />
-        </SettingsRow>
+        {showTheme && (
+          <SettingsRow label="Theme" description="Color scheme for the interface.">
+            <ThemeToggle />
+          </SettingsRow>
+        )}
         <SettingsRow label="Completion sound" description="Played when an agent run finishes.">
           <SoundPicker value={doneSound} onChange={changeDoneSound} />
         </SettingsRow>
