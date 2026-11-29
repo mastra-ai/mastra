@@ -4,3 +4,4 @@ export * from './settings-sections';
 export * from './factory-settings-host';
 export * from './models-section';
 export * from './preferences-section';
+export * from './tools-section';

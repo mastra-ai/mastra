@@ -7,6 +7,7 @@ import type { FactorySettingsHost } from './factory-settings-host';
 import { FactorySettingsHostContext } from './factory-settings-host';
 import { ModelsSection } from './models-section';
 import { PreferencesSection } from './preferences-section';
+import { ToolsSection } from './tools-section';
 
 afterEach(cleanup);
 
@@ -42,5 +43,44 @@ describe('PreferencesSection', () => {
   it('renders without host data', () => {
     withHost({}, <PreferencesSection />);
     expect(screen.getAllByRole('heading').length).toBeGreaterThan(0);
+  });
+});
+
+describe('ToolsSection', () => {
+  it('groups host tools under their connection and links to manage them', () => {
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{
+          tools: {
+            title: 'Connect tools',
+            description: 'Tools from connections.',
+            connections: {
+              status: 'success',
+              connections: [
+                {
+                  id: 'c1',
+                  integrationId: 'linear',
+                  providerName: 'Linear',
+                  logoUrl: null,
+                  accountLabel: null,
+                  status: 'active',
+                },
+              ],
+            },
+            toolList: {
+              status: 'success',
+              tools: [{ name: 'linear_create_issue', description: null, requiresApproval: false }],
+              otherLabel: 'Other tools',
+              onRetry: () => {},
+            },
+            manageHref: 'https://example.com/connect',
+          },
+        }}
+      >
+        <ToolsSection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    expect(screen.getByText('Connect tools')).toBeTruthy();
+    expect(screen.getByText('Linear')).toBeTruthy();
   });
 });

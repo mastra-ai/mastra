@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 
 import type { ModelRoutingViewProps } from '../models/model-routing-view';
 
+import type { FactorySettingsTools } from './tools-section';
+
 /** What the Models section shows: the routing cards and, when the host has it, voice input. */
 export interface FactorySettingsModels {
   routing: ModelRoutingViewProps;
@@ -15,6 +17,7 @@ export interface FactorySettingsModels {
  */
 export interface FactorySettingsHost {
   models?: FactorySettingsModels;
+  tools?: FactorySettingsTools;
 }
 
 export const FactorySettingsHostContext = createContext<FactorySettingsHost | null>(null);
