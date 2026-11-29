@@ -1,39 +1,14 @@
 import { useBoardCatalog } from '@mastra/react/hooks/factory';
-import {
-  boardName,
-  FactorySettingsHostContext,
-  installedPhaseName,
-  orderedBoards,
-  SkillsSection,
-} from '@mastra/playground-ui/domains/factory';
-import type { SettingsSkills, SettingsSkillUse } from '@mastra/playground-ui/domains/factory';
+import { FactorySettingsHostContext, SkillsSection, skillUses } from '@mastra/playground-ui/domains/factory';
+import type { SettingsSkills } from '@mastra/playground-ui/domains/factory';
 import { useMemo } from 'react';
 import type { AnchorHTMLAttributes } from 'react';
 import { Link } from 'react-router';
 
-import type { InstalledBoardInfo } from '../../../../../api/types';
 import { useFactorySkillsQuery } from '../../../../../hooks/useFactorySkills';
 import { useSettingsLinkState } from '../../../settings/hooks/useSettingsOpen';
 import { newSkillPath, skillPath } from '../../../settings/settingsSections';
 import { boardConfigPath } from '../../boardConfigPaths';
-
-/** The phases that run each skill, in board order. */
-function skillUses(factoryId: string, boards: readonly InstalledBoardInfo[]): Map<string, SettingsSkillUse[]> {
-  const uses = new Map<string, SettingsSkillUse[]>();
-  for (const board of orderedBoards(boards)) {
-    for (const phase of board.phases) {
-      if (!phase.skill) continue;
-      const use = {
-        key: `${board.id}/${phase.id}`,
-        board: boardName(board),
-        phase: installedPhaseName(phase),
-        href: boardConfigPath(factoryId, board.id, phase.id),
-      };
-      uses.set(phase.skill, [...(uses.get(phase.skill) ?? []), use]);
-    }
-  }
-  return uses;
-}
 
 /** Skill and new-skill links carry the settings state so closing the skill returns to this page. */
 function settingsLink(state: unknown) {
@@ -52,7 +27,10 @@ export function FactorySkillsSection({ factoryId }: { factoryId: string }) {
   const linkState = useSettingsLinkState();
   // A stable component type, so a render mid-click doesn't remount the links.
   const LinkComponent = useMemo(() => settingsLink(linkState), [linkState]);
-  const uses = catalog.data === undefined ? undefined : skillUses(factoryId, catalog.data);
+  const uses =
+    catalog.data === undefined
+      ? undefined
+      : skillUses(catalog.data, (boardId, phaseId) => boardConfigPath(factoryId, boardId, phaseId));
 
   const skills: SettingsSkills = skillsQuery.isPending
     ? { status: 'pending' }
