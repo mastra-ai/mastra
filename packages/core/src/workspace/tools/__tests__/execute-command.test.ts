@@ -876,6 +876,19 @@ describe('executeCommandTool data chunks', () => {
         expect({ status, stdout, stderr }).toEqual({ status: expected.status, stdout: output, stderr: '' });
       });
 
+      it.skipIf(!available).each([`"$_"`, `"\${_}"`])(
+        `keeps the previous command's last argument for %s in ${shell}`,
+        async parameter => {
+          const command = `: marker; printf '%s\\n' ${parameter} | tail -1`;
+          const expected = spawnSync(shell, ['-c', `(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`], {
+            encoding: 'utf8',
+          });
+          if (shell === 'bash') expect(expected.stdout).toBe('marker\n');
+          const { status, stdout, stderr } = await runInShell(shell, command);
+          expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: expected.stdout, stderr: '' });
+        },
+      );
+
       it.skipIf(!available)(
         `uses the configured shell status for an unsupported case pipeline in ${shell}`,
         async () => {

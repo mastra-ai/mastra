@@ -179,9 +179,12 @@ function findTailPipelineStages(src: string): PipelineStages | undefined {
   }));
 }
 
-/** Skip ordinary quotes, escapes and simple parameters, but not embedded shell programs. */
+/**
+ * Skip ordinary quotes, escapes and simple parameters, but not embedded shell programs. `$_` is not
+ * simple: the stage wrapper runs a command first, so bash would expand it to the wrapper's argument.
+ */
 function scanSimpleWord(src: string, from: number): number | undefined {
-  const parameter = /\$(?:\{(?:[A-Za-z_]\w*|\d+|[?#!*@$_-])\}|[A-Za-z_]\w*|[0-9?#!*@$_-])/y;
+  const parameter = /\$(?:\{(?:[A-Za-z]\w*|_\w+|\d+|[?#!*@$-])\}|[A-Za-z]\w*|_\w+|[0-9?#!*@$-])/y;
   let doubleQuoted = false;
   for (let i = from; i < src.length; i++) {
     const c = src[i]!;
