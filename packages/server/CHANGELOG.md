@@ -1,5 +1,24 @@
 # @mastra/server
 
+## 1.87.0-alpha.11
+
+### Minor Changes
+
+- Added `options.contextWindowOnly` to the clone-thread endpoint. Send `contextWindowOnly: true` to copy only the observations and the messages still in the context window of a thread with observational memory; without it the clone copies every message, as before. A body that combines `contextWindowOnly: true` with `messageFilter` or `messageLimit` gets a 400 `Invalid request body` response on `options.contextWindowOnly`, and nothing is cloned. ([#31794](https://github.com/mastra-ai/mastra/pull/31794))
+
+  ```ts
+  await client.getMemoryThread({ threadId: 'thread-123', agentId: 'my-agent' }).clone({
+    options: { contextWindowOnly: true },
+  });
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+  - @mastra/mcp-apps-components@0.3.0
+  - @mastra/mcp@2.11.1-alpha.1
+
 ## 1.87.0-alpha.10
 
 ### Patch Changes

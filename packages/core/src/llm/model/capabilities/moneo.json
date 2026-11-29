@@ -28,6 +28,20 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "deepseek-v4-flash:web": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen3-235b:web": [
+      {
+        "type": "toggle"
+      }
+    ],
     "nvidia-nemotron-3-5-super-vl-120b-a12b": [
       {
         "type": "toggle"
@@ -52,20 +66,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "qwen3-235b:web": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-v4-flash:web": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }
