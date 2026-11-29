@@ -488,6 +488,21 @@ describe('useChat forwards clientTools', () => {
       withoutSignals.unmount();
     });
 
+    it('reports a failed subscription for the open thread until the next attempt succeeds', async () => {
+      const failure = Object.assign(new Error('HTTP error! status: 500'), { status: 500 });
+      subscribeToThreadMock.mockRejectedValueOnce(failure);
+      const { result, rerender, unmount } = renderChat({ withInitialHistory: true });
+
+      await waitFor(() => expect(result.current.threadSubscriptionError).toBe(failure));
+      expect(result.current.initialHistoryPagination).toBeUndefined();
+
+      nextSubscribeChunks = [historyChunk(false)];
+      rerender({ withInitialHistory: true, threadId: 'thread-2' });
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: false }));
+      expect(result.current.threadSubscriptionError).toBeUndefined();
+      unmount();
+    });
+
     it('uses the agent id as the default resource id', async () => {
       nextSubscribeChunks = [historyChunk(true)];
       const { result, unmount } = renderChat({ resourceId: undefined, withInitialHistory: true });

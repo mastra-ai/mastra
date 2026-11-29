@@ -6,7 +6,7 @@ import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChatCommandsProvider } from '../chat/context/ChatCommandsProvider';
 
@@ -97,7 +97,11 @@ export function ManagedAgentSessionProvider({
   const [evaluation, setEvaluation] = useState<GoalSnapshot>();
   const objective = useAgentObjective({ agentId, threadId, resourceId });
   const objectiveActions = useAgentObjectiveActions({ agentId, threadId, resourceId });
-  const historyLoading = Boolean(threadId) && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
+  // A draft's composer creates the thread, then sends before the route catches up: that send goes to it.
+  const draftThreadId = useRef<string | undefined>(undefined);
+  const historyError = chat.threadSubscriptionError;
+  const historyLoading =
+    Boolean(threadId) && !historyError && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
 
   const threadsKey = managedAgentThreadsKey(agentId, resourceId);
   const threadsQuery = useQuery({
@@ -147,10 +151,12 @@ export function ManagedAgentSessionProvider({
   const sendMutation = useMutation({
     mutationFn: async (message: OutgoingMessage | string) => {
       const outgoing = typeof message === 'string' ? { text: message } : message;
+      const sendThreadId = threadId ?? draftThreadId.current;
+      draftThreadId.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading) await beforeFirstSend();
       await chat.sendMessage({
         message: outgoing.text,
-        threadId,
+        threadId: sendThreadId,
         onChunk,
         ...(threadModel.modelId ? { model: threadModel.modelId } : {}),
         modelSettings: {
@@ -195,6 +201,7 @@ export function ManagedAgentSessionProvider({
   const createThreadMutation = useMutation({
     mutationFn: async () => {
       const thread = await client.createMemoryThread({ agentId, resourceId });
+      draftThreadId.current = thread.id;
       return { id: thread.id };
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
@@ -275,7 +282,7 @@ export function ManagedAgentSessionProvider({
       busy: running || chat.isAwaitingToolApproval,
       phase: chatSessionPhase({
         sessionError: false,
-        threadError: false,
+        threadError: Boolean(historyError),
         hasThread: Boolean(threadId),
         running,
         initializing: historyLoading,
@@ -304,6 +311,7 @@ export function ManagedAgentSessionProvider({
     notices,
     resolvedPrompts,
     historyLoading,
+    historyError,
     resolvePrompt,
     pushNotice,
   ]);
@@ -381,7 +389,7 @@ export function ManagedAgentSessionProvider({
     },
   };
 
-  const messages = { threadId, isPending: historyLoading, error: undefined };
+  const messages = { threadId, isPending: historyLoading, error: historyError };
 
   return (
     <ChatSessionContext.Provider value={session}>
