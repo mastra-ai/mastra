@@ -19,6 +19,18 @@
     "qwen3.8-27b"
   ],
   "reasoning": {
+    "gemma-4-26b-a4b": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
+      }
+    ],
     "gpt-oss-120b": [
       {
         "type": "effort",
@@ -29,18 +41,6 @@
       {
         "type": "effort",
         "values": ["low", "high"]
-      }
-    ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "gemma-4-26b-a4b": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
       }
     ],
     "gemma-4-31b": [
