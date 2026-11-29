@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FactorySettingsHost } from './factory-settings-host';
 import { FactorySettingsHostContext } from './factory-settings-host';
 import { ModelsSection } from './models-section';
+import { PreferencesSection } from './preferences-section';
 
 afterEach(cleanup);
 
@@ -34,5 +35,12 @@ describe('ModelsSection', () => {
 
   it('fails loudly when the host omits the section', () => {
     expect(() => withHost({}, <ModelsSection />)).toThrow(/does not supply "models"/);
+  });
+});
+
+describe('PreferencesSection', () => {
+  it('renders without host data', () => {
+    withHost({}, <PreferencesSection />);
+    expect(screen.getAllByRole('heading').length).toBeGreaterThan(0);
   });
 });

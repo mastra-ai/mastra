@@ -2,7 +2,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { CopyField } from '@mastra/playground-ui/components/CopyField';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { PreferencesSettings } from '@mastra/playground-ui/domains/factory';
+import { PreferencesSection } from '@mastra/playground-ui/domains/factory';
 import { useApiConfig } from '../../../../api/config';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import { clearMastraCodeStorage, redirectToLogout } from '../../auth/services/auth';
@@ -50,7 +50,7 @@ export function AccountSettingsSection() {
   return (
     <>
       <ProfileSubsection auth={auth} />
-      <PreferencesSettings />
+      <PreferencesSection />
       {signedIn && (
         <SettingsSubsection scope="personal" title="Session">
           <SettingsContainer>
