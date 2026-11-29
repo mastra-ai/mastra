@@ -474,10 +474,8 @@ export const environmentRoute = registerApiRoute('/environment', {
         '/agents/lead.agent',
         '/agents/lead.agent/threads',
         '/agents/lead.agent/chat/thread.2024.01',
+        '/agents/list.v2.json/threads',
         '/workflows/billing.v2/graph',
-        // An agent id whose last segment looks like a file: still a client route,
-        // so it must serve the shell rather than being treated as an asset.
-        '/agents/release.json',
       ];
       for (const route of dottedRoutes) {
         const res = await fetch(`http://localhost:${port}${route}`);
@@ -485,6 +483,12 @@ export const environmentRoute = registerApiRoute('/environment', {
         expect(res.headers.get('content-type')).toContain('text/html');
         expect(await res.text()).toContain(bundlePath!);
       }
+
+      // A route whose *last* segment names a file type is treated as a missing
+      // file: 404 by design, not the shell.
+      const suffixed = await fetch(`http://localhost:${port}/agents/release.json`);
+      expect(suffixed.status).toBe(404);
+      expect(suffixed.headers.get('content-type') ?? '').not.toContain('text/html');
 
       const bundle = await fetch(`http://localhost:${port}${bundlePath}`);
       expect(bundle.status).toBe(200);

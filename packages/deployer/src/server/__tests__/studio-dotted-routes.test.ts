@@ -24,6 +24,12 @@ const OUTSIDE_MARKER = 'outside-studio-marker';
 
 let studioPath: string;
 
+// The Studio build lives in a unique parent directory rather than directly under
+// `tmpdir()`, so the sibling file used by the traversal tests gets a unique path
+// too: a fixed `tmpdir()/outside-studio.txt` would be overwritten by any
+// concurrent run of this file and deleted by its teardown.
+let studioParent: string;
+
 const startServer = async (app: Awaited<ReturnType<typeof createHonoServer>>) => {
   const server = serve({ fetch: app.fetch, port: 0 });
   await new Promise<void>(resolve => server.once('listening', () => resolve()));
@@ -47,10 +53,16 @@ const createStudioApp = (studioBase: string) =>
   createHonoServer(new Mastra({ server: { studioBase } }), { tools: {}, studio: true });
 
 beforeAll(async () => {
-  studioPath = await mkdtemp(join(tmpdir(), 'mastra-dotted-routes-'));
+  studioParent = await mkdtemp(join(tmpdir(), 'mastra-dotted-routes-'));
+  studioPath = join(studioParent, 'studio');
+  await mkdir(studioPath, { recursive: true });
   await mkdir(join(studioPath, 'assets', 'nested'), { recursive: true });
   await mkdir(join(studioPath, 'fonts'), { recursive: true });
   await mkdir(join(studioPath, 'data'), { recursive: true });
+  // A real directory the build can ship next to the client routes of the same
+  // name: an unrelated public file puts `agents/` in the build, and dotted routes
+  // under `/agents/` must keep working anyway.
+  await mkdir(join(studioPath, 'agents'), { recursive: true });
   await writeFile(
     join(studioPath, 'index.html'),
     `<!DOCTYPE html>
@@ -79,21 +91,23 @@ beforeAll(async () => {
     // lookup — not any extension rule — can explain it being served.
     writeFile(join(studioPath, 'fonts', 'ui.custom'), '@font-face{font-family:custom}'),
     writeFile(join(studioPath, 'data', 'robots'), 'User-agent: *'),
+    // A real file inside the shipped `agents/` directory: a file request under a
+    // route directory must still be served when the file exists.
+    writeFile(join(studioPath, 'agents', 'manifest.json'), JSON.stringify({ agents: [] })),
     writeFile(join(studioPath, 'mastra-dark-tile.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
     // The real Studio build ships this manifest as a top-level file; here it also
     // proves a real top-level JSON file keeps being served. The classifier does
     // not read it.
     writeFile(join(studioPath, 'routes-manifest.json'), JSON.stringify(['agents', 'workflows'])),
     // Sibling of the Studio build: reachable only by escaping it.
-    writeFile(join(studioPath, '..', 'outside-studio.txt'), OUTSIDE_MARKER),
+    writeFile(join(studioParent, 'outside-studio.txt'), OUTSIDE_MARKER),
   ]);
   vi.stubEnv('MASTRA_STUDIO_PATH', studioPath);
 });
 
 afterAll(async () => {
   vi.unstubAllEnvs();
-  await rm(join(studioPath, '..', 'outside-studio.txt'), { force: true });
-  await rm(studioPath, { recursive: true, force: true });
+  await rm(studioParent, { recursive: true, force: true });
 });
 
 const expectShell = async (port: number, path: string) => {
@@ -126,8 +140,12 @@ describe('dotted Studio routes at the root', () => {
     '/agents/lead.agent/',
     '/agents/lead.agent/threads',
     '/agents/lead.agent/chat/thread.2024.01',
+    '/agents/list.v2.json/threads',
     '/workflows/billing.v2/graph',
   ])('serves the shell for the dotted deep link %s', async path => {
+    // The fixture ships a real `agents/` directory (see `beforeAll`), so this is
+    // also the regression guard for a shipped directory whose name is a route
+    // prefix: the directory must not turn these routes into asset 404s.
     await expectShell(port, path);
   });
 
@@ -191,10 +209,29 @@ describe('dotted Studio routes at the root', () => {
     expect(robots.text).not.toContain(SHELL_MARKER);
   });
 
-  it.each(['/agents/release.json', '/agents/report.csv', '/agents/list.v2.json/threads'])(
-    'serves the shell for a dotted client link with a file-like last segment %s',
+  it.each(['/agents/report.csv/threads', '/agents/v1.2/report.csv/threads'])(
+    'serves the shell when only an intermediate segment looks like a file (%s)',
     async path => {
       await expectShell(port, path);
+    },
+  );
+
+  it('still serves a real file inside the shipped `agents/` directory', async () => {
+    const res = await get(port, '/agents/manifest.json');
+    expect(res.status).toBe(200);
+    expect(res.contentType).toContain('json');
+    expect(res.text).toContain('agents');
+    expect(res.text).not.toContain(SHELL_MARKER);
+  });
+
+  it.each(['/agents/release.json', '/agents/report.csv'])(
+    '404s a client link whose last segment names a file type (%s)',
+    async path => {
+      // Maintainer decision, 2026-11-29: the static-extension rule stays, so a
+      // terminal suffix naming a known file type is a missing file rather than a
+      // route. `/agents/release.json` and `/agents/report.csv` 404 by design;
+      // only an intermediate segment may look like a file.
+      await expectMissing(port, path);
     },
   );
 
@@ -205,19 +242,25 @@ describe('dotted Studio routes at the root', () => {
     '/fonts/missing.css/',
     '/data/missing.dat',
   ])('still 404s the missing nested asset %s without the shell', async path => {
-    // The build ships `fonts/` and `data/`, so a missing dotted path in them is an
-    // asset, exactly as it was before the dotted-route fix — at any depth.
+    // A last segment naming a served file type is a file request wherever it
+    // sits, at any depth and with or without a trailing slash.
     await expectMissing(port, path);
   });
 
-  it.each(['/nonexistent-dir/missing.css', '/data/missing', '/nonexistent-dir/plain'])(
-    'serves the shell for a path with no file and no shipped directory behind it (%s)',
+  it.each(['/data/missing', '/nonexistent-dir/plain'])(
+    'serves the shell for a path with no file and no file-like suffix (%s)',
     async path => {
-      // Nothing in the build could serve these: no such directory exists, and
-      // non-dotted nested paths were always routes.
+      // Nothing in the build could serve these, and their last segment names no
+      // file type, so they stay client routes.
       await expectShell(port, path);
     },
   );
+
+  it('404s a file-like suffix even when the directory does not exist', async () => {
+    // The extension rule does not depend on the location or on a directory the
+    // build ships: a suffixed last segment is a missing file either way.
+    await expectMissing(port, '/nonexistent-dir/missing.css');
+  });
 
   it.each([
     '/assets/missing-chunk.js',
@@ -259,11 +302,18 @@ describe('dotted Studio routes under a custom base path', () => {
     '/studio/agents/lead.agent/threads',
     '/studio/agents/lead.agent/chat/thread.2024.01',
     '/studio/workflows/billing.v2/graph',
-    '/studio/agents/release.json',
-    '/studio/agents/report.csv',
   ])('serves the shell for the prefixed dotted deep link %s', async path => {
     await expectShell(port, path);
   });
+
+  it.each(['/studio/agents/release.json', '/studio/agents/report.csv'])(
+    '404s a prefixed client link whose last segment names a file type (%s)',
+    async path => {
+      // Same contract under a custom base path: the terminal suffix decides, and
+      // a file type means a missing file rather than a route.
+      await expectMissing(port, path);
+    },
+  );
 
   it('serves existing prefixed assets and top-level files', async () => {
     const bundle = await get(port, '/studio/assets/index-abc123.js');
@@ -308,9 +358,12 @@ describe('dotted Studio routes under a custom base path', () => {
     await expectMissing(port, path);
   });
 
-  it('serves the shell for a prefixed path with no shipped directory behind it', async () => {
-    await expectShell(port, '/studio/nonexistent-dir/missing.css');
+  it('serves the shell for a prefixed path with no file and no file-like suffix', async () => {
     await expectShell(port, '/studio/data/missing');
+  });
+
+  it('404s a prefixed path whose directory does not exist but whose suffix is file-like', async () => {
+    await expectMissing(port, '/studio/nonexistent-dir/missing.css');
   });
 
   it.each(['/studio/assets/missing-chunk.js', '/studio/favicon.ico'])(
@@ -363,8 +416,8 @@ describe('dotted Studio routes with a relative Studio root', () => {
     expect(robots.text).not.toContain(SHELL_MARKER);
   });
 
-  it('still serves the shell for a dotted client link', async () => {
-    await expectShell(port, '/agents/release.json');
+  it('still 404s a client link whose last segment names a file type', async () => {
+    await expectMissing(port, '/agents/release.json');
   });
 
   it('still classifies a missing nested asset as missing', async () => {
@@ -398,8 +451,11 @@ describe('a Studio build without routes-manifest.json', () => {
   });
 
   it('keeps dotted deep links on the shell', async () => {
-    await expectShell(port, '/agents/release.json');
     await expectShell(port, '/agents/lead.agent');
+  });
+
+  it('404s a client link whose last segment names a file type', async () => {
+    await expectMissing(port, '/agents/release.json');
   });
 
   it('still serves real nested files', async () => {

@@ -54,6 +54,51 @@ const getStudioPath = () => {
   return studioPath;
 };
 
+const STUDIO_STATIC_FILE_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.css',
+  '.map',
+  '.json',
+  '.txt',
+  '.xml',
+  '.webmanifest',
+  '.svg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.avif',
+  '.ico',
+  '.bmp',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.eot',
+  '.wasm',
+  '.mp4',
+  '.webm',
+  '.mp3',
+  '.wav',
+  '.pdf',
+  '.zip',
+  // Document and data types a file request can carry. They are listed so a
+  // missing file of one of these types 404s instead of being answered with the
+  // shell, together with the plan's asset extensions above.
+  '.csv',
+  '.tsv',
+  '.dat',
+  '.yml',
+  '.yaml',
+  '.toml',
+  '.ini',
+  '.log',
+  '.md',
+]);
+
 /**
  * Classify a path that is already known to be inside the enabled Studio mount as
  * a static-file request. `studioRelativePath` is the request path with the
@@ -61,23 +106,29 @@ const getStudioPath = () => {
  *
  * A request is static when it lives where Studio only ever serves files from —
  * `/assets/…` (Vite's hashed chunks), a top-level hidden asset folder such as
- * `/.well-known/…`, or a top-level non-`.html` file — when it maps to a real file
- * in the build, or when a path with no file behind it points into a directory the
- * build actually ships. A *missing* file in any of those locations must still
- * 404 rather than silently become a successful HTML response, which is what the
- * pre-fix server did for every dotted path.
+ * `/.well-known/…`, or a top-level non-`.html` file — when its last segment ends
+ * in an extension the build serves files with, or when it maps to a real file in
+ * the build. A *missing* file in any of those locations must still 404 rather
+ * than silently become a successful HTML response, which is what the pre-fix
+ * server did for every dotted path.
  *
- * Everything else is a client-side route and must reach the injected Studio HTML
- * fallback. The classifier deliberately never keys off the *extension* of the
- * last segment: an agent id may end in anything, so `/agents/release.json` with
- * no file on disk is a route exactly like `/agents/lead.agent`. A suffix rule
- * cannot separate a dotted id from a missing asset, and deciding by extension
- * would 404 those ids, which is the bug this helper exists to fix.
+ * Everything else is a client-side route and reaches the injected Studio HTML
+ * fallback, so `/agents/lead.agent` and `/workflows/billing.v2/graph` work on a
+ * hard load, as does any route that merely *contains* a dotted segment. The
+ * decision never looks at the directories the build ships: a route may sit in a
+ * directory whose name the build also uses, so `/agents/lead.agent` keeps working
+ * even when a real `agents/` directory is part of the Studio build.
+ *
+ * Trade-off (maintainer decision, 2026-11-29, #30296): with no file behind it, a
+ * suffixed last segment cannot be told apart from a missing asset. The decision
+ * keeps the file: a route whose *last* segment names a file type is treated as a
+ * missing file, so `/agents/release.json` and `/agents/report.csv` 404 by design.
  *
  * The Studio root is normalised to an absolute path before any lookup:
- * `getStudioPath()` can return a relative value (e.g. `MASTRA_STUDIO_PATH=studio`),
- * and the containment check has to compare like with like or every lookup misses
- * and real nested files fall through to the HTML shell.
+ * `getStudioPath()` can return a relative value (e.g. `MASTRA_STUDIO_PATH=studio`)
+ * or one with a trailing separator, and the containment check has to compare like
+ * with like or every lookup misses and real nested files fall through to the
+ * HTML shell.
  */
 const isStudioStaticFileRequest = async (studioRelativePath: string) => {
   // Explicit `.html` routes always render the injected shell, matching the
@@ -100,9 +151,25 @@ const isStudioStaticFileRequest = async (studioRelativePath: string) => {
     return true;
   }
 
-  // Nothing above can recognise a nested file: such a path carries no reliable
-  // marker, whether it is extension-less (`data/robots`) or carries an extension
-  // a client id could just as easily use, so the build itself is the signal.
+  // A terminal extension the build serves files with names a file wherever it
+  // sits: `/fonts/missing.dat` is a missing asset whose 404 must be preserved,
+  // and so is a path like that outside the directories the build ships. Only the
+  // *last* segment counts, so a route that merely contains a dotted segment
+  // (`/agents/list.v2.json/threads`) is unaffected, and taking the last non-empty
+  // segment stops a trailing slash from slipping a missing asset past the check.
+  const lastSegment = [...segments].reverse().find(segment => segment.length > 0) ?? '';
+  const extensionIndex = lastSegment.lastIndexOf('.');
+  if (
+    extensionIndex > 0 &&
+    extensionIndex < lastSegment.length - 1 &&
+    STUDIO_STATIC_FILE_EXTENSIONS.has(lastSegment.slice(extensionIndex).toLowerCase())
+  ) {
+    return true;
+  }
+
+  // Nothing above can recognise a nested file without a served extension
+  // (`data/robots`, `fonts/ui.custom`), so the build itself is the signal: a path
+  // that maps to a real file is static, anything else is a client-side route.
   const root = resolve(getStudioPath());
   const candidates = [studioRelativePath];
   try {
@@ -129,32 +196,11 @@ const isStudioStaticFileRequest = async (studioRelativePath: string) => {
     }
   }
 
-  // No such file. Non-dotted requests are routes (the SPA resolves them, and the
-  // pre-fix server never skipped them either). The pre-fix condition looked for a
-  // dot anywhere in the path, so that is what is checked here: a trailing slash
-  // cannot slip a missing asset past it.
-  if (segments.length < 2 || !segments.some(segment => segment.includes('.'))) {
-    return false;
-  }
-
-  // A dotted path with nothing behind it addresses an asset location when the
-  // build ships the directory it starts in: `/fonts/missing.css` under a shipped
-  // `fonts/` directory is a missing asset whose 404 has to be preserved, at any
-  // depth below it. A client route never has a shipped directory behind it, so
-  // `/agents/release.json` stays a route.
-  const locationSegment = segments[0];
-  if (locationSegment) {
-    const locationRoot = resolve(root, locationSegment);
-    if (locationRoot !== root && locationRoot.startsWith(`${root}${sep}`)) {
-      try {
-        if ((await stat(locationRoot)).isDirectory()) {
-          return true;
-        }
-      } catch {
-        // No such directory: nothing in the build could serve this path.
-      }
-    }
-  }
+  // No real file behind the path and no served extension: it is a client-side
+  // route and must reach the injected Studio shell. Deliberately unconditional —
+  // a route may live under a directory whose name the build also ships, so
+  // `/agents/lead.agent` still serves the shell when an unrelated public file has
+  // put a real `agents/` directory in the Studio build.
   return false;
 };
 
