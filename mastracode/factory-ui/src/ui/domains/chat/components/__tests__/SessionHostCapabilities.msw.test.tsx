@@ -133,7 +133,21 @@ describe('Session host without optional capabilities', () => {
   });
 
   it('titles the tab from the card when the host has one', async () => {
-    renderTitle({ useSessionCard: () => ({ item: CARD }) }, THREADS);
+    renderTitle(
+      {
+        useSessionCard: () => ({
+          item: CARD,
+          sessionItems: [CARD],
+          board: undefined,
+          boards: [],
+          loading: false,
+          failed: false,
+          boardsLoading: false,
+          boardsFailed: false,
+        }),
+      },
+      THREADS,
+    );
     await waitFor(() => expect(document.title).toBe('ENG-123 | Mastra Factory'));
   });
 
