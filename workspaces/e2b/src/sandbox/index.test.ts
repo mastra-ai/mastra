@@ -2936,6 +2936,33 @@ describe('E2BSandbox stop/destroy only unmount managed mounts', () => {
     await resetMockDefaults();
   });
 
+  const makeS3Filesystem = () =>
+    ({
+      id: 'fs1',
+      name: 'FS1',
+      provider: 's3',
+      status: 'ready',
+      getMountConfig: () => ({
+        type: 's3',
+        bucket: 'test-bucket',
+        region: 'us-east-1',
+        accessKeyId: 'k',
+        secretAccessKey: 's',
+      }),
+    }) as any;
+
+  /** Make every commands.run() call whose command matches reject. */
+  const failCommandsMatching = async (match: string) => {
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+    mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) =>
+      cmd.includes(match)
+        ? Promise.reject(new Error(`command failed: ${cmd}`))
+        : originalRun
+          ? originalRun(cmd, ...args)
+          : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' }),
+    );
+  };
+
   it('stop() only unmounts mounts in the manager, not all FUSE mounts', async () => {
     const sandbox = new E2BSandbox();
     await sandbox._start();
@@ -2990,6 +3017,55 @@ describe('E2BSandbox stop/destroy only unmount managed mounts', () => {
 
     // Destroy is terminal: registrations are not preserved for a restart.
     expect(sandbox.mounts.get('/data/managed')).toBeUndefined();
+  });
+
+  it('unmount() forgets the registration before artifact cleanup', async () => {
+    // Either cleanup step can fail; neither may leave the removed mount registered.
+    for (const failingCommand of ['rm -f "/tmp/.mastra-mounts/', 'sudo rmdir "/data"']) {
+      await resetMockDefaults();
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+      await sandbox.mount(makeS3Filesystem(), '/data');
+      await failCommandsMatching(failingCommand);
+
+      // The remote failure still surfaces to the caller...
+      await expect(sandbox.unmount('/data')).rejects.toThrow();
+
+      // ...but the mount is no longer wanted, so the registration must be gone.
+      // Otherwise the next start() remounts a filesystem the caller removed.
+      expect(sandbox.mounts.has('/data'), `after ${failingCommand} failed`).toBe(false);
+    }
+  });
+
+  it('unmount() keeps the registration when the remote unmount itself fails', async () => {
+    const sandbox = new E2BSandbox();
+    await sandbox._start();
+    await sandbox.mount(makeS3Filesystem(), '/data');
+    await failCommandsMatching('umount');
+
+    await expect(sandbox.unmount('/data')).rejects.toThrow();
+
+    // The mount may still be attached, so it stays registered for a retry.
+    expect(sandbox.mounts.has('/data')).toBe(true);
+  });
+
+  it('stop() keeps the registration pending when detaching fails', async () => {
+    for (const failingCommand of ['umount', 'sudo rmdir "/data"']) {
+      await resetMockDefaults();
+      const sandbox = new E2BSandbox();
+      const fs = makeS3Filesystem();
+      await sandbox._start();
+      await sandbox.mount(fs, '/data');
+      await failCommandsMatching(failingCommand);
+
+      await sandbox._stop();
+
+      // stop() is best-effort per path: the sandbox is paused and the mount is
+      // still described as pending so the next start() retries it.
+      const afterStop = sandbox.mounts.get('/data');
+      expect(afterStop?.state).toBe('pending');
+      expect(afterStop?.filesystem).toBe(fs);
+    }
   });
 });
 

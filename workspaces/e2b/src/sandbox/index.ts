@@ -872,10 +872,15 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
 
   /**
    * Unmount a filesystem from a path in the sandbox and forget the registration.
+   *
+   * The registration is dropped as soon as the remote mount is gone, before the
+   * marker file and directory cleanup: a cleanup failure must not leave a mount
+   * the caller explicitly removed registered, or the next start() remounts it.
    */
   async unmount(mountPath: string): Promise<void> {
-    await this.detachMount(mountPath);
+    await this.unmountRemote(mountPath);
     this.mounts.delete(mountPath);
+    await this.cleanupMountArtifacts(mountPath);
   }
 
   /**
@@ -884,6 +889,15 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * detach a mount while the manager keeps describing it.
    */
   private async detachMount(mountPath: string): Promise<void> {
+    await this.unmountRemote(mountPath);
+    await this.cleanupMountArtifacts(mountPath);
+  }
+
+  /**
+   * Unmount the filesystem at a path in the sandbox, leaving the mount manager
+   * and the on-disk marker/directory artifacts alone.
+   */
+  private async unmountRemote(mountPath: string): Promise<void> {
     validateMountPath(mountPath);
 
     if (!this._sandbox) {
@@ -904,6 +918,16 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       this.logger.debug(`${LOG_PREFIX} Unmount error:`, error);
       // Try lazy unmount as last resort
       await this._sandbox.commands.run(`sudo umount -l "${mountPath}" 2>/dev/null || true`);
+    }
+  }
+
+  /**
+   * Drop the marker file and the now-empty mount directory for a path that has
+   * been unmounted. Failures propagate; the registration is already gone.
+   */
+  private async cleanupMountArtifacts(mountPath: string): Promise<void> {
+    if (!this._sandbox) {
+      throw new SandboxNotReadyError(this.id);
     }
 
     // Clean up marker file
