@@ -227,10 +227,12 @@ class TimeStateProcessor {
 /**
  * Keeps the agent aware of the current time through a `<current-time>` state signal.
  *
- * The time is read at each model step and a new snapshot is added only when the configured
- * interval has moved on, so idle threads cost nothing and no timers run. Every snapshot is a
- * persisted signal row that stays in the prompt: a long run at `'minute'` carries one
- * `<current-time>` message per minute it spans. Requires agent memory, like every state lane.
+ * The time is read at each model step. The model gets one full `<current-time>` snapshot, then a
+ * short `<current-time-update>` delta each time the configured interval moves on: the time of day,
+ * or the full date when the local date rolls over. When the snapshot leaves the context window, the
+ * next step appends a fresh snapshot for the deltas that follow. Idle threads cost nothing and no
+ * timers run. Every snapshot and delta is a persisted signal row that stays in the prompt: a long
+ * run at `'minute'` carries one delta per minute it spans. Requires agent memory, like every state lane.
  *
  * @example
  * ```ts
