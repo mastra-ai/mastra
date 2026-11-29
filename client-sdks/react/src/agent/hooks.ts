@@ -272,6 +272,10 @@ const getErrorName = (error: unknown) => (isObject(error) && typeof error.name =
 
 const isAbortError = (error: unknown) => getErrorName(error) === 'AbortError';
 
+// A Mastra server writes a heartbeat every 25 seconds on a quiet thread stream: one that sends nothing for a minute is
+// a connection left on a dead network (a phone that switched networks), and is reopened.
+const THREAD_STREAM_IDLE_TIMEOUT_MS = 60_000;
+
 const isThreadSignalUnsupportedError = (error: unknown) => {
   if (!isObject(error)) return false;
 
@@ -347,6 +351,8 @@ export const useChat = ({
   // Backoff belongs to one subscription target; another thread starts fresh.
   const _threadReconnectKeyRef = useRef<string | undefined>(undefined);
   const _threadReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Reopens the thread stream at once, while a reopen waits out its backoff.
+  const _threadReconnectNowRef = useRef<(() => void) | undefined>(undefined);
   // Key of the last subscription that opened; a repeat means this is a reconnect.
   const _threadOpenedKeyRef = useRef<string | undefined>(undefined);
   const _threadSubscriptionRef = useRef<{ abort?: () => Promise<boolean> | boolean; unsubscribe?: () => void } | null>(
@@ -527,6 +533,7 @@ export const useChat = ({
   const closeThreadSubscription = useCallback(() => {
     clearTimeout(_threadReconnectTimerRef.current);
     _threadReconnectTimerRef.current = undefined;
+    _threadReconnectNowRef.current = undefined;
     const subscription = _threadSubscriptionRef.current;
     if (subscription?.unsubscribe) {
       subscription.unsubscribe();
@@ -668,14 +675,15 @@ export const useChat = ({
       const scheduleReconnect = (owned: boolean) => {
         if (!owned || subscriptionAbort.signal.aborted) return;
         const attempt = _threadReconnectAttemptsRef.current++;
-        _threadReconnectTimerRef.current = setTimeout(
-          () => {
-            _threadReconnectTimerRef.current = undefined;
-            if (_threadSubscriptionAbortRef.current !== null) return;
-            void ensureThreadSubscription({ threadId, resourceId }).catch(() => {});
-          },
-          Math.min(500 * 2 ** attempt, 10_000),
-        );
+        const reopen = () => {
+          clearTimeout(_threadReconnectTimerRef.current);
+          _threadReconnectTimerRef.current = undefined;
+          _threadReconnectNowRef.current = undefined;
+          if (_threadSubscriptionAbortRef.current !== null) return;
+          void ensureThreadSubscription({ threadId, resourceId }).catch(() => {});
+        };
+        _threadReconnectTimerRef.current = setTimeout(reopen, Math.min(500 * 2 ** attempt, 10_000));
+        _threadReconnectNowRef.current = reopen;
       };
 
       const clientWithAbort = new MastraClient({
@@ -702,6 +710,7 @@ export const useChat = ({
           _threadSubscriptionRef.current = subscription;
           void subscription
             .processDataStream({
+              idleTimeoutMs: THREAD_STREAM_IDLE_TIMEOUT_MS,
               onChunk: chunk => {
                 // History arrives on every reopen, so only live chunks prove the
                 // stream is healthy; otherwise accept-then-close never backs off.
@@ -832,6 +841,21 @@ export const useChat = ({
     _threadSignalsUnsupportedRef.current = false;
     return closeThreadSubscription;
   }, [agentId, resourceId, threadId, closeThreadSubscription]);
+
+  // The network came back, or the page came back to the foreground (a phone pauses pages in the background): a reopen
+  // waiting out its backoff goes now.
+  useEffect(() => {
+    const reopenNow = () => _threadReconnectNowRef.current?.();
+    const reopenIfVisible = () => {
+      if (document.visibilityState === 'visible') reopenNow();
+    };
+    window.addEventListener('online', reopenNow);
+    document.addEventListener('visibilitychange', reopenIfVisible);
+    return () => {
+      window.removeEventListener('online', reopenNow);
+      document.removeEventListener('visibilitychange', reopenIfVisible);
+    };
+  }, []);
 
   useEffect(() => {
     if (!threadId || threadSignalsDisabled) {

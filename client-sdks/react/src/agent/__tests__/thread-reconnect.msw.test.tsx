@@ -11,6 +11,7 @@ const SUBSCRIBE_URL = `${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`;
 type ThreadStream = {
   request: Record<string, unknown>;
   emit: (chunk: unknown) => Promise<void>;
+  heartbeat: () => Promise<void>;
   drop: (error: Error) => Promise<void>;
 };
 
@@ -37,13 +38,16 @@ function givenThreadStreams() {
           await dropped.catch(error => value.error(error));
         },
       });
+      const write = async (text: string) => {
+        await act(async () => {
+          controller.enqueue(new TextEncoder().encode(text));
+        });
+      };
       streams.push({
         request: body,
-        emit: async chunk => {
-          await act(async () => {
-            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`));
-          });
-        },
+        emit: chunk => write(`data: ${JSON.stringify(chunk)}\n\n`),
+        // What the server writes after 25 seconds without a chunk.
+        heartbeat: () => write(': heartbeat\n\n'),
         drop: async error => {
           await act(async () => drop(error));
         },
@@ -51,11 +55,15 @@ function givenThreadStreams() {
       return new HttpResponse(stream, { headers: { 'content-type': 'text/event-stream' } });
     }),
   );
+  let refused = 0;
   return {
     streams,
     refuse: (count: number) => {
       refusals += count;
+      refused += count;
     },
+    // How many refused requests came in.
+    refusedYet: () => refused - refusals,
   };
 }
 
@@ -167,6 +175,114 @@ describe('useChat when the thread stream drops mid-reply', () => {
       expect(result.current.isRunning).toBe(true);
       await streams[1]!.emit(chunk('thread-run-status', { status: 'success' }, 'run-2'));
       await waitFor(() => expect(result.current.isRunning).toBe(false));
+    } finally {
+      unmount();
+    }
+  });
+});
+
+// A connection a phone leaves on a dead network can stay open without failing, and nothing more arrives on it: the
+// server writes at least a heartbeat every 25 seconds, so a stream silent for a minute is dead.
+describe('useChat when the thread stream goes silent', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('reopens a thread stream that sent nothing for a minute, and keeps the reply running', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount, sinceItRan } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+      await act(() => vi.advanceTimersByTimeAsync(59_000));
+      expect(streams).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+      await waitFor(() => expect(streams).toHaveLength(2));
+      expect(streams[1]!.request).toMatchObject({ withInitialHistory: true });
+      await streams[1]!.emit(history('run-1'));
+      expect(sinceItRan()).not.toContain(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a thread stream open while the server writes heartbeats', async () => {
+    const { streams } = givenThreadStreams();
+    const { unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      for (let beat = 0; beat < 6; beat++) {
+        await act(() => vi.advanceTimersByTimeAsync(25_000));
+        await streams[0]!.heartbeat();
+      }
+
+      expect(streams).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+// Reopening backs off up to 10 seconds while the network is down. When the browser says it is back, or the page comes
+// back to the foreground (a phone pauses pages in the background), waiting out the rest only delays the reply.
+describe('useChat when the network comes back', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function droppedWhileOffline() {
+    const threadStreams = givenThreadStreams();
+    const chat = renderChat();
+    await waitFor(() => expect(threadStreams.streams).toHaveLength(1));
+    await threadStreams.streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+    // Offline: the first reopens fail, until the next one waits 2 seconds.
+    threadStreams.refuse(2);
+    await threadStreams.streams[0]!.drop(new TypeError('network error'));
+    await waitFor(() => expect(threadStreams.refusedYet()).toBe(2), { timeout: 3000 });
+    return { ...threadStreams, ...chat };
+  }
+
+  it('reopens the thread stream at once when the browser is back online', async () => {
+    const { streams, unmount } = await droppedWhileOffline();
+    try {
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 300 });
+    } finally {
+      unmount();
+    }
+  });
+
+  it('reopens the thread stream at once when the page comes back to the foreground, not when it leaves it', async () => {
+    const { streams, unmount } = await droppedWhileOffline();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    try {
+      visibility.mockReturnValue('hidden');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(streams).toHaveLength(1);
+
+      visibility.mockReturnValue('visible');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 300 });
     } finally {
       unmount();
     }
