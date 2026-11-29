@@ -53,7 +53,7 @@ export function ChatSessionActionsProvider({ children }: { children: ReactNode }
   const clearGoal = useClearAgentControllerGoalMutation(args);
   const switchingThread = useIsMutating({ mutationKey: switchThreadMutationKey(AGENT_CONTROLLER_ID, sessionId) }) > 0;
 
-  // mutateAsync is stable per mutation, so only the pending flags change this value.
+  // mutateAsync is stable per mutation, so only the pending flags and the thread list change this value.
   const value = useMemo<ChatSessionActionsApi>(
     () => ({
       send: send.mutateAsync,
