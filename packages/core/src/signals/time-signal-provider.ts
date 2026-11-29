@@ -126,11 +126,10 @@ function localClock(date: Date, timeZone: string): { date: string; msOfDay: numb
   };
 }
 
-/** When the time the model last saw was read: the latest delta, or else the snapshot. */
-function lastShownIso(args: ComputeStateSignalArgs): string | undefined {
+/** The time the model last saw (the latest delta, or else the snapshot) and the zones it listed. */
+function lastShown(args: ComputeStateSignalArgs): { iso?: unknown; timeZones?: unknown } | undefined {
   const shown = args.deltasSinceSnapshot.at(-1) ?? args.lastSnapshot;
-  const iso = (shown?.metadata?.value as { iso?: unknown } | undefined)?.iso;
-  return typeof iso === 'string' ? iso : undefined;
+  return shown?.metadata?.value as { iso?: unknown; timeZones?: unknown } | undefined;
 }
 
 function pad(value: number): string {
@@ -183,13 +182,21 @@ class TimeStateProcessor {
 
   computeStateSignal(args: ComputeStateSignalArgs): ComputeStateSignalResult {
     const now = new Date();
-    // Deltas only make sense next to their snapshot, so the base must be visible to the model.
-    const inWindow = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
+    // Deltas only make sense next to their snapshot, so the base must be visible to the model. It
+    // must also list these zones, in this order: another agent on the thread may have written it.
+    const shown = args.contextWindow.hasSnapshot ? lastShown(args) : undefined;
+    const shownZones = shown?.timeZones;
+    const inWindow =
+      typeof shown?.iso === 'string' &&
+      Array.isArray(shownZones) &&
+      shownZones.length === this.timeZones.length &&
+      shownZones.every((zone, i) => zone === this.timeZones[i]);
     let cacheKey: string;
 
     if (this.#align) {
-      // The lane moves on when any zone enters a new bucket.
-      cacheKey = `time:${this.timeZones.map(timeZone => this.#bucket(now, timeZone)).join('|')}`;
+      // The lane moves on when any zone enters a new bucket. The key names the zones, since the
+      // runner drops a row whose key repeats, and another zone list can share these buckets.
+      cacheKey = `time:${this.timeZones.map(timeZone => `${timeZone}=${this.#bucket(now, timeZone)}`).join('|')}`;
       if (inWindow && args.tracking?.currentCacheKey === cacheKey) return;
     } else {
       const last = args.tracking?.updatedAt ? Date.parse(args.tracking.updatedAt) : NaN;
@@ -200,8 +207,7 @@ class TimeStateProcessor {
     const value = { iso: now.toISOString(), timeZones: this.timeZones, interval: this.#intervalMs };
     const line = (timeZone: string, format: TimeSignalFormatter) =>
       `${timeZone}: ${format(now, { timeZone, locale: this.#locale })}`;
-    const shownIso = inWindow ? lastShownIso(args) : undefined;
-    if (!shownIso) {
+    if (!inWindow) {
       return {
         id: this.stateId,
         tagName: TIME_TAG,
@@ -212,9 +218,9 @@ class TimeStateProcessor {
       };
     }
 
-    const shown = new Date(shownIso);
+    const shownAt = new Date(shown.iso as string);
     const rolled = this.timeZones.filter(
-      timeZone => localClock(shown, timeZone).date !== localClock(now, timeZone).date,
+      timeZone => localClock(shownAt, timeZone).date !== localClock(now, timeZone).date,
     );
     const changed = rolled.length ? 'date' : 'time';
     return {

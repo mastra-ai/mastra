@@ -59,9 +59,10 @@ function lane(provider: TimeSignalProvider, processor = processorOf(provider)) {
     return result;
   };
   return {
-    async step() {
+    async step(other?: TimeSignalProvider) {
+      const current = other ? processorOf(other) : processor;
       return record(
-        await processor.computeStateSignal(args(history, { hasSnapshot: history.length > 0, cacheKey, updatedAt })),
+        await current.computeStateSignal(args(history, { hasSnapshot: history.length > 0, cacheKey, updatedAt })),
       );
     },
     async dropWindow() {
@@ -93,7 +94,7 @@ describe('TimeSignalProvider', () => {
     vi.setSystemTime(new Date('2026-11-24T08:14:59Z'));
     const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
     expect(await time.step()).toMatchObject({
-      cacheKey: 'time:2026-11-24T08:00+00:00',
+      cacheKey: 'time:UTC=2026-11-24T08:00+00:00',
       value: { interval: 15 * MINUTE },
     });
     vi.setSystemTime(new Date('2026-11-24T08:15:00Z'));
@@ -101,7 +102,7 @@ describe('TimeSignalProvider', () => {
       id: 'current-time',
       tagName: 'current-time-update',
       mode: 'delta',
-      cacheKey: 'time:2026-11-24T08:15+00:00',
+      cacheKey: 'time:UTC=2026-11-24T08:15+00:00',
       contents: 'UTC: 8:15 AM UTC',
       attributes: { changed: 'time' },
       value: { iso: '2026-11-24T08:15:00.000Z', timeZones: ['UTC'], interval: 15 * MINUTE },
@@ -118,7 +119,7 @@ describe('TimeSignalProvider', () => {
       id: 'current-time',
       tagName: 'current-time',
       mode: 'snapshot',
-      cacheKey: 'time:2026-11-24T00:15-08:00',
+      cacheKey: 'time:America/Los_Angeles=2026-11-24T00:15-08:00',
       contents: 'America/Los_Angeles: Tuesday, November 24, 2026 at 12:15 AM PST',
       value: { iso: '2026-11-24T08:15:30.000Z', timeZones: ['America/Los_Angeles'], interval: MINUTE },
     });
@@ -178,7 +179,7 @@ describe('TimeSignalProvider', () => {
       id: 'current-time',
       tagName: 'current-time',
       mode: 'snapshot',
-      cacheKey: 'time:2026-11-24T08:15+00:00|2026-11-24T03:15-05:00',
+      cacheKey: 'time:UTC=2026-11-24T08:15+00:00|America/New_York=2026-11-24T03:15-05:00',
       contents: [
         'UTC: Tuesday, November 24, 2026 at 8:15 AM UTC',
         'America/New_York: Tuesday, November 24, 2026 at 3:15 AM EST',
@@ -284,18 +285,18 @@ describe('TimeSignalProvider', () => {
     const time = lane(new TimeSignalProvider({ interval: 6 * HOUR, timeZone: 'America/Los_Angeles' }));
     // 2026-11-01, local bucket 00:00-06:00. 00:30 PDT (07:30Z), then the clocks go back at 09:00Z.
     vi.setSystemTime(new Date('2026-11-01T07:30:00Z'));
-    expect((await time.step())?.cacheKey).toBe('time:2026-11-01T00:00-07:00');
+    expect((await time.step())?.cacheKey).toBe('time:America/Los_Angeles=2026-11-01T00:00-07:00');
     // 02:00 PST (10:00Z): same local bucket, new offset, one extra snapshot with the right time.
     vi.setSystemTime(new Date('2026-11-01T10:00:00Z'));
     const after = await time.step();
-    expect(after?.cacheKey).toBe('time:2026-11-01T00:00-08:00');
+    expect(after?.cacheKey).toBe('time:America/Los_Angeles=2026-11-01T00:00-08:00');
     expect(after?.contents).toBe('America/Los_Angeles: 2 AM PST');
     // 04:00 PST (12:00Z): no further snapshot in that bucket.
     vi.setSystemTime(new Date('2026-11-01T12:00:00Z'));
     expect(await time.step()).toBeUndefined();
     // 06:00 PST (14:00Z): the next bucket.
     vi.setSystemTime(new Date('2026-11-01T14:00:00Z'));
-    expect((await time.step())?.cacheKey).toBe('time:2026-11-01T06:00-08:00');
+    expect((await time.step())?.cacheKey).toBe('time:America/Los_Angeles=2026-11-01T06:00-08:00');
   });
 
   it('keeps one day bucket across spring-forward', async () => {
@@ -308,7 +309,7 @@ describe('TimeSignalProvider', () => {
     // Next local day.
     vi.setSystemTime(new Date('2026-03-09T07:00:00Z'));
     expect(await time.step()).toMatchObject({
-      cacheKey: 'time:2026-03-09',
+      cacheKey: 'time:America/Los_Angeles=2026-03-09',
       mode: 'delta',
       contents: 'America/Los_Angeles: Monday, March 9, 2026 (PDT)',
       attributes: { changed: 'date' },
@@ -326,6 +327,43 @@ describe('TimeSignalProvider', () => {
     expect((await time.step())?.contents).toBe('UTC: 8:17 AM UTC');
     vi.setSystemTime(new Date('2026-11-24T08:18:00Z'));
     expect((await time.dropWindow())?.mode).toBe('snapshot');
+  });
+
+  it('starts a fresh snapshot when the thread last saw a different zone list', async () => {
+    // Another agent on the same thread wrote the lane for UTC; London has the same offset in winter.
+    vi.setSystemTime(new Date('2026-11-24T08:15:00Z'));
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    await time.step();
+    const london = new TimeSignalProvider({ timeZone: 'Europe/London' });
+    vi.setSystemTime(new Date('2026-11-24T08:15:30Z'));
+    expect(await time.step(london)).toMatchObject({
+      mode: 'snapshot',
+      contents: 'Europe/London: Tuesday, November 24, 2026 at 8:15 AM GMT',
+    });
+    // Back on London's own base: a time delta in the next bucket, nothing within this one.
+    expect(await time.step(london)).toBeUndefined();
+    vi.setSystemTime(new Date('2026-11-24T08:30:00Z'));
+    expect(await time.step(london)).toMatchObject({ mode: 'delta', contents: 'Europe/London: 8:30 AM GMT' });
+    // Adding a zone, reordering, or a different name for the same zone each start over.
+    for (const timeZones of [
+      ['Europe/London', 'UTC'],
+      ['UTC', 'Europe/London'],
+      ['Etc/UTC', 'Europe/London'],
+    ]) {
+      expect((await time.step(new TimeSignalProvider({ timeZones })))?.mode).toBe('snapshot');
+    }
+  });
+
+  it('with align: false, starts a fresh snapshot for a different zone list inside the interval', async () => {
+    vi.setSystemTime(new Date('2026-11-24T08:07:00Z'));
+    const time = lane(new TimeSignalProvider({ interval: 10 * MINUTE, align: false, timeZone: 'UTC' }));
+    await time.step();
+    vi.setSystemTime(new Date('2026-11-24T08:08:00Z'));
+    const london = new TimeSignalProvider({ interval: 10 * MINUTE, align: false, timeZone: 'Europe/London' });
+    expect(await time.step(london)).toMatchObject({
+      mode: 'snapshot',
+      contents: 'Europe/London: Tuesday, November 24, 2026 at 8:08 AM GMT',
+    });
   });
 
   it('rejects intervals and time zones it cannot honour', () => {
@@ -496,6 +534,41 @@ describe('TimeSignalProvider on an agent', () => {
     await agent.generate('fourth', target);
     expect(await timeRows(memory)).toEqual([snapshot, 'UTC: 8:30 AM UTC\nAmerica/New_York: 3:30 AM EST']);
   });
+
+  it.each(['2026-11-24T08:15:30Z', '2026-11-24T08:30:00Z'])(
+    'gives an agent with other zones its own snapshot on a thread another agent wrote (%s)',
+    async next => {
+      const memory = new MockMemory();
+      const model = new MockLanguageModelV2({
+        doGenerate: async () => ({
+          content: [{ type: 'text', text: 'done' }],
+          finishReason: 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          warnings: [],
+        }),
+      });
+      const make = (id: string, timeZone: string) =>
+        new Agent({
+          id,
+          name: id,
+          instructions: 'Tell the time.',
+          model,
+          memory,
+          signals: [new TimeSignalProvider({ timeZone })],
+        });
+      const utc = make('utc', 'UTC');
+      const london = make('london', 'Europe/London');
+      new Mastra({ agents: { utc, london }, storage: new InMemoryStore(), logger: false });
+      const target = { memory: { resource: 'resource-1', thread: { id: 'thread-1' } }, maxSteps: 1 };
+
+      await utc.generate('first', target);
+      vi.setSystemTime(new Date(next));
+      await london.generate('second', target);
+      const rows = await timeRows(memory);
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toMatch(/^Europe\/London: Tuesday, November 24, 2026 at 8:(15|30) AM GMT$/);
+    },
+  );
 
   it('rejects a second TimeSignalProvider on one agent, whatever its zones', () => {
     const create = () =>
