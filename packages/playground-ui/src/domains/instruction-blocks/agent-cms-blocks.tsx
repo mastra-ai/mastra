@@ -21,7 +21,10 @@ export interface AgentCMSBlocksProps {
   placeholder?: string;
   schema?: JsonSchema;
   readOnly?: boolean;
-  /** Offers Save as prompt block on each block. Turn it off where a shared block would be premature, like a first draft. */
+  /**
+   * Offers Save as prompt block on each block. Turn it off where a shared block would be premature, like a first draft.
+   * Set it once per page: turning it off mid-save leaves the new prompt block unlinked from the inline one.
+   */
   canSaveAsPromptBlock?: boolean;
 }
 

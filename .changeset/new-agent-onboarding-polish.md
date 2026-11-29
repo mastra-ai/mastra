@@ -12,3 +12,10 @@ Polished the parts behind new agent onboarding:
 - `ModelPicker` takes `appearance="field"` for forms: a full-width select trigger that opens the same model list as the composer.
 - `AgentCMSBlocks` leaves a narrower gutter for its drag handles.
 - The managed agents cards (`StepDeck`, `DetailsCard`, the threads card) use the shared raised surface instead of their own rim, and the side drawers use the Drawer's own width.
+
+```tsx
+<Steps.Step title="Tools" description="Optional" current />
+<StepDeck.Step title="Tools" description="What the agent can use.">…</StepDeck.Step>
+<ModelPicker appearance="field" aria-label="Model" providers={providers} value={model} onValueChange={setModel} />
+<AgentCMSBlocks items={blocks} onChange={setBlocks} canSaveAsPromptBlock={false} />
+```
