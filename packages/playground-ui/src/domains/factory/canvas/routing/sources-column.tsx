@@ -96,7 +96,7 @@ export function SourcesColumn({
       </ul>
 
       {/* Under the lanes, so they stay level with the order cards they link to. */}
-      {error && <Notice variant="warning">Sources didn’t load.</Notice>}
+      {error && <Notice variant="warning">Some sources didn’t load.</Notice>}
 
       {/* With the old route list still in charge, the order's notice says so instead. */}
       {!routeList && (
