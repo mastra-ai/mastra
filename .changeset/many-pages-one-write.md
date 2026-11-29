@@ -11,11 +11,10 @@ Added batch writes to Knowledge storage, so code that writes many pages at once 
 
 A batch refuses, before it writes, writes that can't keep input order: two creates, two moves or two deletes of one page; a create, update or move of a page the batch deletes; a create that takes a key a move in the batch frees; and two writes of one note. Make those as single writes in a transaction instead.
 
-Check for the method before calling it, and fall back to single writes:
+Check for the method before calling it. This example stops when the store has none; to support such stores, make the single writes (`createPage`, `updatePage`, ...) in one transaction there instead:
 
 ```ts
 if (!storage.applyPageWrites) {
-  // Make the single writes (createPage, updatePage, ...) in one transaction instead.
   throw new Error('This store has no batch writes');
 }
 await storage.applyPageWrites({

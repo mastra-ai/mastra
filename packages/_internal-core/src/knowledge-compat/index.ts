@@ -389,6 +389,7 @@ export function assertKnowledgePageWritesBatchable(writes: readonly KnowledgeBat
   const notes = new Map<string, string>();
   for (const write of writes) {
     if (isRowWrite(write)) rows.set(write.id, [...(rows.get(write.id) ?? []), write.op]);
+    // '' is a valid note id (stores accept it), so compare against undefined, not truthiness.
     if ((write.op === 'add-note' || write.op === 'remove-note') && write.id !== undefined) {
       const seen = notes.get(write.id);
       if (seen !== undefined)

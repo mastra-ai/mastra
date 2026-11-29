@@ -540,7 +540,9 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       await this.#transaction(async tx => {
         // Saved keys are deleted too, so a page one of them frees is free for the others' inserts: the
         // unique page check runs row by row, and only the final mapping must hold. The insert still
-        // upserts, as the PG writer must for a concurrent batch saving the same key.
+        // upserts, as the PG writer must for a concurrent batch saving the same key. Unlike PG, no second
+        // link-row delete is needed: the writer serializes, so no other transaction can commit a link row
+        // for these keys between the delete and the insert.
         const all = keys([...input.deletes, ...saves]);
         await tx.execute({ sql: `DELETE FROM "${T.nodeLinks}" WHERE ${inKeys}`, args: [all] });
         await tx.execute({ sql: `DELETE FROM "${T.nodes}" WHERE ${inKeys}`, args: [all] });
