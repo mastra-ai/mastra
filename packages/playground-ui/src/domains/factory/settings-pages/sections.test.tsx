@@ -8,6 +8,7 @@ import type { FactorySettingsHost } from './factory-settings-host';
 import { FactorySettingsHostContext } from './factory-settings-host';
 import { ModelsSection } from './models-section';
 import { PreferencesSection } from './preferences-section';
+import { SkillsSection } from './skills-section';
 import { ToolsSection } from './tools-section';
 
 afterEach(cleanup);
@@ -106,5 +107,35 @@ describe('BehaviorSection', () => {
     const execute = screen.getByRole('radiogroup', { name: 'Execute permission' });
     fireEvent.click(within(execute).getByRole('radio', { name: 'Deny' }));
     expect(setPermissionForCategory).toHaveBeenCalledWith('execute', 'deny');
+  });
+});
+
+describe('SkillsSection', () => {
+  it('links each skill and the phases that run it, and offers a new skill when the host allows it', () => {
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{
+          skills: {
+            skills: {
+              status: 'success',
+              skills: [
+                {
+                  skill: { name: 'triage', description: 'Sort issues', content: '' },
+                  href: '/skills/triage',
+                  uses: [{ key: 'b/p', board: 'Work', phase: 'Build', href: '/boards/b/p' }],
+                },
+              ],
+            },
+            newSkillHref: '/skills/new',
+            LinkComponent: 'a',
+          },
+        }}
+      >
+        <SkillsSection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    expect(screen.getByRole('link', { name: 'triage' }).getAttribute('href')).toBe('/skills/triage');
+    expect(screen.getByRole('link', { name: 'Work › Build' }).getAttribute('href')).toBe('/boards/b/p');
+    expect(screen.getByText('New skill')).toBeTruthy();
   });
 });

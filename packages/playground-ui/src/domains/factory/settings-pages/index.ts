@@ -6,3 +6,4 @@ export * from './models-section';
 export * from './preferences-section';
 export * from './tools-section';
 export * from './behavior-section';
+export * from './skills-section';
