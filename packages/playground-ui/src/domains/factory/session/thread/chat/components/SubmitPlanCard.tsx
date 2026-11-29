@@ -124,7 +124,7 @@ export function SubmitPlanCard({ toolCallId, input, output, isSubmitting = false
           {onRespond ? (
             <PlanControls>
               <>
-                <PlanActionGroup>
+                <PlanActionGroup className="justify-end">
                   <Button
                     type="button"
                     size="sm"
