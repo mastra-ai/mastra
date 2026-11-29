@@ -7,10 +7,11 @@ import type { FactorySkillInfo } from '../../../../../api/types';
 import { useFactorySkillEditMutation } from '../../../../../hooks/useFactorySkills';
 import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import { DiscardChangesDialog } from '../DiscardChangesDialog';
-import { SaveBar } from '../SaveBar';
 import { composeSkillMarkdown } from './skillMarkdown';
 import { SkillBadges } from '@mastra/playground-ui/domains/factory';
-import { SkillEditorFields } from '@mastra/playground-ui/domains/skills/skill-editor-fields';
+import { SkillEditor as SharedSkillEditor } from '@mastra/playground-ui/domains/skills/skill-editor';
+import { useSkillEdits } from '@mastra/playground-ui/domains/skills/use-skill-edits';
+import type { SavedSkill } from '@mastra/playground-ui/domains/skills/skill-editor';
 
 export function SkillEditor({
   factoryId,
@@ -23,42 +24,34 @@ export function SkillEditor({
   canEdit: boolean;
   onDeleted: () => void;
 }) {
-  const [editedDescription, setEditedDescription] = useState<string>();
-  const [editedInstructions, setEditedInstructions] = useState<string>();
-  const description = editedDescription ?? skill.description;
-  const instructions = editedInstructions ?? skill.content;
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const deleteButton = useRef<HTMLButtonElement>(null);
   const save = useFactorySkillEditMutation(factoryId);
   const remove = useFactorySkillEditMutation(factoryId);
   const pending = save.isPending || remove.isPending;
-  const changed = canEdit && (description !== skill.description || instructions !== skill.content);
+  const edits = useSkillEdits({ description: skill.description, instructions: skill.content }, { pending });
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const changed = canEdit && edits.changed;
   const { blocker, leave } = useLeaveGuard(changed);
   const revertable = canEdit && Boolean(skill.edited);
   const deletable = canEdit && skill.origin === 'project';
 
-  const asEdit = (value: string, saved: string) => (value === saved && !pending ? undefined : value);
-  const keepEditsMadeSince = (sent: { description: string; instructions: string }) => () => {
-    setEditedDescription(current => (current === sent.description ? undefined : current));
-    setEditedInstructions(current => (current === sent.instructions ? undefined : current));
-  };
-  const discard = () => {
-    setEditedDescription(undefined);
-    setEditedInstructions(undefined);
-    save.reset();
-  };
-  const submit = () =>
+  const submit = (sent: SavedSkill) =>
     save.mutate(
       {
         name: skill.name,
-        content: composeSkillMarkdown({ name: skill.name, description, frontmatter: skill.frontmatter, instructions }),
+        content: composeSkillMarkdown({
+          name: skill.name,
+          description: sent.description,
+          frontmatter: skill.frontmatter,
+          instructions: sent.instructions,
+        }),
       },
-      { onSuccess: keepEditsMadeSince({ description, instructions }) },
+      { onSuccess: edits.keepEditsMadeSince(sent) },
     );
   const revert = () =>
     remove.mutate(
       { name: skill.name, content: null },
-      { onSuccess: keepEditsMadeSince({ description, instructions }) },
+      { onSuccess: edits.keepEditsMadeSince({ description: edits.description, instructions: edits.instructions }) },
     );
   const deleteSkill = () => remove.mutate({ name: skill.name, content: null }, { onSuccess: () => leave(onDeleted) });
   const keep = () => {
@@ -67,14 +60,16 @@ export function SkillEditor({
   };
 
   return (
-    <div className="flex flex-col gap-8">
-      <SkillEditorFields
+    <>
+      <SharedSkillEditor
+        edits={edits}
         readOnly={!canEdit}
-        description={description}
-        descriptionRequired
-        onDescriptionChange={value => setEditedDescription(asEdit(value, skill.description))}
-        instructions={instructions}
-        onInstructionsChange={value => setEditedInstructions(asEdit(value, skill.content))}
+        status="Unsaved changes for this Factory. Running sessions keep the version they started with."
+        saving={save.isPending}
+        busy={remove.isPending}
+        error={save.error?.message}
+        onSave={submit}
+        onDiscard={save.reset}
         notices={
           <>
             <div className="flex min-h-8 flex-wrap items-center gap-2 empty:hidden">
@@ -153,31 +148,11 @@ export function SkillEditor({
         }
       />
 
-      {changed && (
-        <SaveBar
-          status="Unsaved changes for this Factory. Running sessions keep the version they started with."
-          notices={
-            save.error && (
-              <Notice variant="destructive" role="alert">
-                <Notice.Message>{save.error.message}</Notice.Message>
-              </Notice>
-            )
-          }
-        >
-          <Button size="sm" variant="ghost" onClick={discard} disabled={pending}>
-            Discard
-          </Button>
-          <Button size="sm" variant="primary" onClick={submit} disabled={pending} loading={save.isPending}>
-            Save
-          </Button>
-        </SaveBar>
-      )}
-
       <DiscardChangesDialog
         blocker={blocker}
         title={`Discard changes to ${skill.name}?`}
         description="Your unsaved changes to this skill will be lost."
       />
-    </div>
+    </>
   );
 }
