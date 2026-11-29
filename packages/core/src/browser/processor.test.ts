@@ -301,10 +301,38 @@ describe('BrowserContextProcessor', () => {
     });
 
     it('leaves the session id out of a closed browser state', async () => {
+      const closed = createSignal({
+        type: 'state',
+        contents: 'The browser was closed because the chat process restarted.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          browser: { processId: 'old-process', open: false, closeReason: 'process_restart' },
+        },
+      });
+
       const result = await processor.computeStateSignal(
-        createStateArgs({ provider: 'agent-browser', sessionId: 'agent-browser-1', isOpen: false }),
+        createStateArgs(
+          { provider: 'agent-browser', sessionId: 'agent-browser-2', isOpen: false, closeReason: 'process_restart' },
+          [closed as any],
+        ),
       );
       expect(result).toBeUndefined();
+    });
+
+    it('names the session id when the browser opens from a closed state', async () => {
+      const closed = createSignal({
+        type: 'state',
+        contents: 'Browser is closed.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          browser: { open: false, closeReason: 'agent' },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', sessionId: 'agent-browser-2', isOpen: true }, [closed as any]),
+      );
+      expect(result?.contents).toBe('changed: browser opened; session ID changed to agent-browser-2');
     });
 
     it('refreshes browser state before computing the signal', async () => {

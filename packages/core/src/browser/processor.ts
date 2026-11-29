@@ -342,8 +342,6 @@ function getChangedBrowserState(previous: BrowserState | undefined, current: Bro
     if (typeof current.tabCount === 'number') changed.tabCount = current.tabCount;
     if (current.pageMetadata && Object.keys(current.pageMetadata).length > 0)
       changed.pageMetadata = current.pageMetadata;
-    if (current.sessionId) changed.sessionId = current.sessionId;
-    if (current.cdpUrl) changed.cdpUrl = current.cdpUrl;
   }
 
   return changed;
