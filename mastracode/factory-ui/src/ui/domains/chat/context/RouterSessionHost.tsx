@@ -105,6 +105,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
   const cardDraftMatch = useMatch('/factories/:factoryId/cards/:workItemId/new/:draftSessionId');
   const userThreadMatch = useMatch('/factories/:factoryId/user/threads/:threadId');
   const threadMatch = useMatch('/factories/:factoryId/workspaces/:sessionId/threads/:threadId');
+  const sessionMatch = useMatch('/factories/:factoryId/workspaces/:sessionId');
 
   const factoryProjectId = factoryMatch?.params.factoryId;
   const routeKind: SessionRouteKind = threadMatch
@@ -118,7 +119,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
           : draftMatch
             ? 'draft'
             : 'none';
-  const sessionId = threadMatch?.params.sessionId;
+  const sessionId = (threadMatch ?? sessionMatch)?.params.sessionId;
   const threadId = threadMatch?.params.threadId ?? userThreadMatch?.params.threadId;
   const draftSessionId = (userDraftMatch ?? cardDraftMatch)?.params.draftSessionId;
 
