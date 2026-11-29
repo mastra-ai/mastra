@@ -8,6 +8,7 @@ import type {
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceRecord,
+  KnowledgeSequenceSummary,
   KnowledgeSequencesStorage,
   ListKnowledgeSequenceItemsInput,
   MarkKnowledgeSequenceInput,
@@ -408,13 +409,21 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
-  async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
+  async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
-    const rows = await this.#client.any(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = ANY($1::text[])`, [
-      pageIds,
-    ]);
-    const found = new Set(rows.map(row => String(row.pageId)));
-    return pageIds.filter(id => found.has(id));
+    const rows = await this.#client.any(
+      `SELECT s."pageId", s."orderBy",
+        (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = s."pageId" AND i."deletedAt" IS NULL) AS "itemCount"
+      FROM ${this.#t.sequences} s WHERE s."pageId" = ANY($1::text[])`,
+      [pageIds],
+    );
+    const found = new Map(rows.map(row => [String(row.pageId), row]));
+    return pageIds.flatMap(pageId => {
+      const row = found.get(pageId);
+      return row
+        ? [{ pageId, orderBy: row.orderBy as KnowledgeSequenceOrderBy, itemCount: Number(row.itemCount) }]
+        : [];
+    });
   }
 
   async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {

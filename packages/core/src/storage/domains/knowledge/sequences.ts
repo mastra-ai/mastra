@@ -99,6 +99,14 @@ export interface KnowledgeSequenceRecord {
   itemTypes: KnowledgeSequenceItemTypes | null;
 }
 
+/** One sequence in {@link KnowledgeSequencesStorage.listSequenceSummaries}. */
+export interface KnowledgeSequenceSummary {
+  pageId: string;
+  orderBy: KnowledgeSequenceOrderBy;
+  /** Items not deleted, page items and nested items included. */
+  itemCount: number;
+}
+
 /** The input to {@link KnowledgeSequencesStorage.markSequence}. */
 export interface MarkKnowledgeSequenceInput {
   pageId: string;
@@ -458,8 +466,12 @@ export abstract class KnowledgeSequencesStorage {
   abstract markSequence(input: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }>;
   /** What the page was marked with, live or deleted, or null when it isn't a sequence. For the host; no read scope. */
   abstract getSequence(input: { pageId: string }): Promise<KnowledgeSequenceRecord | null>;
-  /** The sequences among `pageIds`, live or deleted. */
-  abstract listSequenceIds(input: { pageIds: string[] }): Promise<string[]>;
+  /**
+   * The sequences among `pageIds`, live or deleted, in input order: each with its order and the
+   * number of its items not deleted (page items and nested items count). Other pages are left out.
+   * One read per call; callers batch large lists.
+   */
+  abstract listSequenceSummaries(input: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]>;
   /**
    * Upserts by `(sequenceId, externalId)`. Unchanged fields are `unchanged` and write nothing. The
    * sequence must be live; refuses with {@link KnowledgeSequenceItemInvalidError},

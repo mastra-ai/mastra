@@ -8,6 +8,7 @@ import type {
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceRecord,
+  KnowledgeSequenceSummary,
   KnowledgeSequencesStorage,
   ListKnowledgeSequenceItemsInput,
   MarkKnowledgeSequenceInput,
@@ -426,14 +427,21 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
-  async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
+  async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
     const { rows } = await this.#read.execute({
-      sql: `SELECT pageId FROM "${T.sequences}" WHERE pageId IN (SELECT value FROM json_each(?))`,
+      sql: `SELECT s.pageId, s.orderBy,
+        (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.deletedAt IS NULL) AS itemCount
+      FROM "${T.sequences}" s WHERE s.pageId IN (SELECT value FROM json_each(?))`,
       args: [JSON.stringify(pageIds)],
     });
-    const found = new Set(rows.map(row => String(row.pageId)));
-    return pageIds.filter(id => found.has(id));
+    const found = new Map(rows.map(row => [String(row.pageId), row]));
+    return pageIds.flatMap(pageId => {
+      const row = found.get(pageId);
+      return row
+        ? [{ pageId, orderBy: String(row.orderBy) as KnowledgeSequenceOrderBy, itemCount: Number(row.itemCount) }]
+        : [];
+    });
   }
 
   async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {

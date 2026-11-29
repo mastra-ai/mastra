@@ -37,6 +37,7 @@ import type {
   KnowledgeSequenceItemRemoveResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequencePurgeResult,
+  KnowledgeSequenceSummary,
   ListKnowledgeSequenceItemsInput,
   SearchKnowledgeSequenceItemsInput,
   UpsertKnowledgeSequenceItemInput,
@@ -274,8 +275,17 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     });
   }
 
-  async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
-    return pageIds.filter(id => this.#s.sequences.has(id));
+  async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
+    const counts = new Map(pageIds.filter(id => this.#s.sequences.has(id)).map(id => [id, 0]));
+    if (counts.size === 0) return [];
+    for (const item of this.#s.items.values()) {
+      const count = counts.get(item.sequenceId);
+      if (count !== undefined && !item.deletedAt) counts.set(item.sequenceId, count + 1);
+    }
+    return pageIds.flatMap(pageId => {
+      const sequence = this.#s.sequences.get(pageId);
+      return sequence ? [{ pageId, orderBy: sequence.orderBy, itemCount: counts.get(pageId) ?? 0 }] : [];
+    });
   }
 
   /** Refuses a parent that isn't an item of this sequence, is itself under one, or an item with items under it. */
