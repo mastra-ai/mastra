@@ -2504,8 +2504,9 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         ((...args: never[]) => Promise<unknown>) | undefined
       >;
       if (!proto.applyPageWrites || !proto.getPagesByPaths || !importersProto.getNodesByPages) return;
-      // The reads one run makes. getNodes starts each gather read: 2 is one read and the read again
-      // under the lock, so one decide pass.
+      // The reads one run makes. getNodes starts each gather read: one decide pass is one read and,
+      // where another writer could run beside the flush, the read again under the lock.
+      const reads = storage.getCapabilities().serializedWriteTransactions ? 1 : 2;
       const counted = async (ops: KnowledgeImporterOp[]) => {
         const spies = Object.fromEntries(
           ['getPagesByPaths', 'getLastChildPositions', 'listNotesByPages'].map(name => [
@@ -2549,25 +2550,29 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         counts: { created: 0, updated: 0, unchanged: 5, moved: 0 },
       });
       expect(rerun.reads).toEqual({ getPagesByPaths: 0, getLastChildPositions: 0, listNotesByPages: 0 });
-      expect(rerun.getNodes).toBe(2);
-      // Only the folder the binding made, once per gather read: its holder is its child's parent
+      expect(rerun.getNodes).toBe(reads);
+      // Only the folder the binding made, at each gather read: its holder is its child's parent
       // source. The other folders are items, whose nodes the gather read by source ID.
-      expect(rerun.byPage).toEqual([start, start]);
+      expect(rerun.byPage).toEqual(Array(reads).fill(start));
       expect(await node('x')).toMatchObject({ parentSourceId: 't' });
       expect(await node('t')).toMatchObject({ parentSourceId: 'a' });
       expect(await node('leaf')).toMatchObject({ parentSourceId: '~path:guides/start' });
       expect(await node('d')).toMatchObject({ parentSourceId: null });
 
       // A page whose key changes under the same folder isn't in place: its new path is read, in the
-      // same one pass.
+      // same one pass. Moving it reads its notes, and notes are read again under the lock on every
+      // store, so that pass is two reads everywhere.
       const renamed = await counted([...ops.slice(0, 2), at('x', ['agents', 'tools', 'x2']), ...ops.slice(3)]);
       expect(renamed.receipt).toMatchObject({ outcome: 'succeeded', counts: { moved: 1, refused: 0 } });
+      expect(renamed.reads.listNotesByPages).toBeGreaterThan(0);
       expect(renamed.getNodes).toBe(2);
       expect((await page('notion/agents/tools/x2'))!.name).toBe('X');
 
-      // A new item under the folder the binding made reads its paths, and lands batched in one pass.
+      // A new item under the folder the binding made reads its paths, and the notes of each page a
+      // path read finds, so it too reads twice. It lands batched in one pass.
       const added = await counted([...ops, at('next', ['guides', 'start', 'next'])]);
       expect(added.receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 1, refused: 0 } });
+      expect(added.reads.listNotesByPages).toBeGreaterThan(0);
       expect(added.getNodes).toBe(2);
       expect((await page('notion/guides/start/next'))!.parentId).toBe(start);
       expect(await node('next')).toMatchObject({ parentSourceId: '~path:guides/start' });
@@ -2823,6 +2828,12 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       await run([at('x', ['guide', 'x'])]);
       expect((await page('notion/guide/x'))!.parentId).toBe(guide.id);
       // Under a page no node of this binding holds, the item's parent node is null, as at the anchor.
+      expect(await node('x')).toMatchObject({ parentSourceId: null });
+      // Sent again in place under the person's page, it stays put and still has no parent node.
+      expect(await run([at('x', ['guide', 'x'])])).toMatchObject({
+        counts: { created: 0, updated: 0, unchanged: 1, moved: 0, refused: 0 },
+      });
+      expect((await page('notion/guide/x'))!.parentId).toBe(guide.id);
       expect(await node('x')).toMatchObject({ parentSourceId: null });
       expect(await run([at('x', ['x'])])).toMatchObject({ counts: { moved: 1, refused: 0 } });
       expect((await page('notion/x'))!.parentId).toBe(anchor.id);

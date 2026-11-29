@@ -1115,6 +1115,13 @@ export async function gatherImportRows(
 ): Promise<ImportOverlayRows | null> {
   const locked = new Set(input.locked ?? []);
   let rows = await readImportRows(input);
+  // Where no other writer runs beside the transaction, a second read finds what the first did. Notes
+  // are read again all the same: a note's change isn't a page's (plan R4).
+  if (input.storage.getCapabilities().serializedWriteTransactions && rows.notes.size === 0) {
+    for (const id of lockable(rows)) locked.add(id);
+    rows.locked = locked;
+    return rows;
+  }
   for (let round = 0; round < (input.rounds ?? 3); round++) {
     const unlocked = lockable(rows).filter(id => !locked.has(id));
     if (!unlocked.length) {

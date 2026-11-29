@@ -285,7 +285,7 @@ describe('importer flush statements (LibSQL)', () => {
       pathClient.close();
     }
   });
-  it('reruns 5, 20 or 40 pages in place by path in at most two statements more than by parent', async () => {
+  it('reruns 5, 20 or 40 pages in place by path in at most one statement more than by parent', async () => {
     const pathClient = createClient({ url: `file:${join(dir, 'rerun.db')}` });
     const knowledge = new Knowledge({
       scopes: { 'docs:$orgId': {} },
@@ -359,11 +359,12 @@ describe('importer flush statements (LibSQL)', () => {
           expect(rerun.receipt).not.toHaveProperty('fallback');
           counts[`${mode} ${n}`] = rerun.save;
         }
-        // By path reads the node of the folder the binding made, which by parent's items name, once per gather read.
-        expect(counts[`path ${n}`]).toBeLessThanOrEqual(counts[`parent ${n}`]! + 2);
-        // No path, position or note read for a page in place: 27 and 29 where reading them cost 6 more each.
-        expect(counts[`parent ${n}`]).toBeLessThanOrEqual(27);
-        expect(counts[`path ${n}`]).toBeLessThanOrEqual(29);
+        // By path reads the node of the folder the binding made, which by parent's items name.
+        expect(counts[`path ${n}`]).toBeLessThanOrEqual(counts[`parent ${n}`]! + 1);
+        // No path, position or note read for a page in place, one gather read and one read of the target
+        // page (no second read under a lock LibSQL doesn't take): 23 and 24, where reading them cost 33 and 35.
+        expect(counts[`parent ${n}`]).toBeLessThanOrEqual(23);
+        expect(counts[`path ${n}`]).toBeLessThanOrEqual(24);
       }
       console.info('in-place rerun save statements', counts);
     } finally {

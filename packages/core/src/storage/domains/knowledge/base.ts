@@ -42,6 +42,11 @@ export interface KnowledgeStorageCapabilities {
    * it, since a path change renames the page's key; adapters without it refuse those items.
    */
   supportsPageRekey?: boolean;
+  /**
+   * Transactions run one at a time and `lockPages` holds nothing, so reading pages again after
+   * locking them returns what the first read did. Importer flushes then read their rows once.
+   */
+  serializedWriteTransactions?: boolean;
 }
 
 /** @experimental */

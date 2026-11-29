@@ -412,6 +412,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     if (binding.anchorPageId) {
       const page = await storage.getPage({ id: binding.anchorPageId, read: 'all' });
       const path = live(page) ? await keyPath(page) : null;
+      // Where no other writer runs beside this transaction, the page and its chain can't change.
+      if (page && path && storage.getCapabilities().serializedWriteTransactions) return { page, keys: path.keys };
       if (page && path) {
         await storage.lockPages(path.ids);
         const fresh = await storage.getPage({ id: page.id, read: 'all' });
