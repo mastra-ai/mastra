@@ -40,26 +40,16 @@ import { effectiveModelScope } from '../storage/domains/projects/base.js';
 import type { EffectiveModelScope, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { QueueHealthStorage } from '../storage/domains/queue-health/base.js';
 import { thresholdsOrDefault } from '../storage/domains/queue-health/base.js';
-import type { UpdateWorkItemInput, Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import { WorkItemRelationError, WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
+import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import { computeFactoryMetrics, parseMetricsRange } from '../storage/domains/work-items/metrics.js';
-import { relatedCardsIn } from '../work-items/list-related-cards.js';
 import { buildAttentionRoutes } from './attention.js';
 import { BoardCatalogRoutes } from './board-catalog.js';
 import { BoardLiveStateRoutes } from './board-live-state.js';
-import {
-  boardSnapshot,
-  hashedBody,
-  listCheck,
-  matchesEtag,
-  movedBody,
-  scopedSnapshot,
-  sendJson,
-  sendRevalidated,
-} from './board-snapshot.js';
-import { BoardWorkItemRoutes } from './board-work-items.js';
-export { parseCreateWorkItem } from './board-work-items.js';
-import { toVersionedWireWorkItem, toWireWorkItem } from './card-wire.js';
+import { hashedBody, matchesEtag } from './board-snapshot.js';
+import { BoardWorkItemRoutes, allSessionCards, auditWorkItemPatch } from './board-work-items.js';
+export { parseCreateWorkItem, parseUpdateWorkItem } from './board-work-items.js';
+import { toWireWorkItem } from './card-wire.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { decisionSummary } from './decision-wire.js';
 import type { ProjectSessionsReader } from './project-sessions.js';
@@ -67,7 +57,6 @@ import type { RouteDependencies } from './route.js';
 import { loose, Route } from './route.js';
 import { buildSessionRowRoutes } from './session-rows.js';
 import { workItemActivity } from './work-item-activity.js';
-import { cardsFiledFrom, cardsWithIds, unstartedCards } from './work-item-selection.js';
 import {
   CARD_DECISION_PAGE_SIZE,
   CARD_DECISION_STATUSES,
@@ -109,55 +98,6 @@ export interface WorkItemRoutesDeps extends RouteDependencies {
   activeRuns?: () => readonly { threadId: string; resourceId?: string }[];
 }
 
-// One list per board version, so every tab's sidebar shares its serialization.
-const cardsInSessions = new WeakMap<readonly Card[], Card[]>();
-
-/** The cards `holds` picks, and the cards related to them, in board order. */
-function withRelatedCards(board: readonly Card[], holds: (card: Card) => boolean): Card[] {
-  const relatedTo = relatedCardsIn(board);
-  const picked = new Set<Card>();
-  for (const card of board) {
-    if (!holds(card)) continue;
-    picked.add(card);
-    for (const related of relatedTo(card)) picked.add(related);
-  }
-  return board.filter(card => picked.has(card));
-}
-
-/** The cards that hold one of the sessions, and the cards related to them, in board order. */
-function sessionCards(board: readonly Card[], sessionIds: readonly string[]): Card[] {
-  const wanted = new Set(sessionIds);
-  return withRelatedCards(board, card => Object.values(card.sessions).some(session => wanted.has(session.sessionId)));
-}
-
-/** The cards that hold any session, and the cards related to them, in board order. */
-function allSessionCards(board: readonly Card[]): Card[] {
-  let cards = cardsInSessions.get(board);
-  if (!cards) {
-    cards = withRelatedCards(board, card => Object.keys(card.sessions).length > 0);
-    cardsInSessions.set(board, cards);
-  }
-  return cards;
-}
-
-/** The error a list query is refused with, named after the parameter that failed to parse. */
-function listQueryError(field: PropertyKey | undefined): string {
-  switch (field) {
-    case 'scope':
-      return 'invalid_scope';
-    case 'started':
-      return 'invalid_started';
-    case 'q':
-      return 'invalid_search';
-    case 'source':
-      return 'invalid_source';
-    case 'workItemId':
-      return 'invalid_work_item_id';
-    default:
-      return 'invalid_session_id';
-  }
-}
-
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function readJson(c: Context): Promise<unknown | undefined> {
@@ -166,17 +106,6 @@ async function readJson(c: Context): Promise<unknown | undefined> {
   } catch {
     return undefined;
   }
-}
-
-/** Validate an untrusted patch body. Unknown keys are dropped. */
-export function parseUpdateWorkItem(body: unknown): UpdateWorkItemInput | null {
-  const parsed = FACTORY_ROUTE_CONTRACTS.workItemUpdate.bodySchema.safeParse(body);
-  return parsed.success ? parsed.data : null;
-}
-
-/** Fields a PATCH touched, for the bounded `updated` event summary. */
-function patchedFields(patch: Record<string, unknown>): string[] {
-  return Object.keys(patch).filter(key => patch[key] !== undefined);
 }
 
 function parseStartBody(
@@ -254,26 +183,6 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
     };
   }
 
-  async #auditWorkItemPatch({
-    context,
-    item,
-    patch,
-  }: {
-    context: Context;
-    item: Card;
-    patch: Record<string, unknown>;
-  }): Promise<void> {
-    await this.deps.audit.emit({
-      context,
-      input: {
-        action: 'factory.work_item.updated',
-        factoryProjectId: item.factoryProjectId,
-        targets: [{ type: 'work_item', id: item.id, name: item.title }],
-        metadata: { fields: patchedFields(patch) },
-      },
-    });
-  }
-
   /** Build the Factory work-item routes as Mastra `apiRoutes`. */
   routes(): ApiRoute[] {
     const { audit, workItems, queueHealth, boardEngine, startCoordinator, liveSessions, projectSessions, activeRuns } =
@@ -299,59 +208,6 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         boards: this.#boards,
         runSlots: this.deps.runSlots,
       }).routes(),
-      // ── List the org's work items for a project ─────────────────────────────
-      registerApiRoute(FACTORY_ROUTE_CONTRACTS.workItemList.path, {
-        method: FACTORY_ROUTE_CONTRACTS.workItemList.method,
-        requiresAuth: false,
-        handler: async c => {
-          const context = loose(c);
-          const resolved = await this.#resolveProject(context);
-          if ('response' in resolved) return resolved.response;
-          const query = FACTORY_ROUTE_CONTRACTS.workItemList.querySchema.safeParse({
-            sessionId: context.req.queries('sessionId'),
-            scope: context.req.query('scope'),
-            started: context.req.query('started'),
-            q: context.req.query('q'),
-            limit: context.req.query('limit'),
-            source: context.req.queries('source'),
-            workItemId: context.req.queries('workItemId'),
-            since: context.req.query('since'),
-          });
-          // A filter that fails to parse must not widen to the whole board.
-          if (!query.success) return c.json({ error: listQueryError(query.error.issues[0]?.path[0]) }, 400);
-          await workItems.ensureReady();
-          const { sessionId: sessionIds, scope, started, q, limit, source, workItemId: ids, since } = query.data;
-          const list = await workItems.listSharedSince({
-            orgId: resolved.orgId,
-            factoryProjectId: resolved.factoryProjectId,
-            since,
-          });
-          const board = list.items;
-          const unstarted = started ? unstartedCards(board, q ?? '', limit) : undefined;
-          const part =
-            unstarted?.cards ??
-            (scope
-              ? allSessionCards(board)
-              : sessionIds
-                ? sessionCards(board, sessionIds)
-                : source
-                  ? cardsFiledFrom(board, source)
-                  : ids && cardsWithIds(board, ids));
-          // A tab that kept the board gets what moved since its cursor: a body the size of the change.
-          if (list.changed) {
-            const workItems = list.changed.map(toWireWorkItem);
-            const moved = { workItems, removedIds: list.removed, check: listCheck(board), cursor: list.cursor };
-            return sendJson(context, movedBody(moved), { 'Cache-Control': 'no-store' });
-          }
-          const snapshot = part
-            ? // A reader asks for cards by id to hold the bodies a phases answer names by version.
-              scopedSnapshot(part, ids ? toVersionedWireWorkItem : toWireWorkItem, unstarted?.total)
-            : boardSnapshot(board, toWireWorkItem, list.cursor);
-          // Every open tab refetches its list on each feed frame; most frames leave it unchanged.
-          return sendRevalidated(context, snapshot);
-        },
-      }),
-
       // ── Flow metrics aggregated over the project's work items ───────────────
       registerApiRoute(FACTORY_ROUTE_CONTRACTS.metricsGet.path, {
         method: FACTORY_ROUTE_CONTRACTS.metricsGet.method,
@@ -563,7 +419,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
               },
             });
             if (!updated) return c.json({ error: 'Work item not found' }, 404);
-            await this.#auditWorkItemPatch({ context, item: updated.item, patch });
+            await auditWorkItemPatch({ audit, context, item: updated.item, patch });
             return c.json({ workItem: toWireWorkItem(updated.item) });
           } catch (error) {
             if (error instanceof PullRequestClosedError) return closed();
@@ -606,115 +462,6 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
             throw error;
           }
           return c.json({ prepared }, 202);
-        },
-      }),
-
-      // ── Patch non-stage metadata / sessions / title ──────────────────────────
-      registerApiRoute(FACTORY_ROUTE_CONTRACTS.workItemUpdate.path, {
-        method: FACTORY_ROUTE_CONTRACTS.workItemUpdate.method,
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
-
-          const context = loose(c);
-          const parsedPath = FACTORY_ROUTE_CONTRACTS.workItemUpdate.pathSchema.safeParse({
-            id: context.req.param('id'),
-          });
-          if (!parsedPath.success) return c.json({ error: 'Work item not found' }, 404);
-          const { id } = parsedPath.data;
-
-          const body = await readJson(context);
-          if (body === undefined) return c.json({ error: 'Invalid JSON body' }, 400);
-          const patch = parseUpdateWorkItem(body);
-          if (!patch) return c.json({ error: 'invalid_work_item_patch' }, 400);
-
-          await workItems.ensureReady();
-          const existing = await workItems.get({ orgId: tenant.orgId, id });
-          if (!existing) return c.json({ error: 'Work item not found' }, 404);
-          if (patch.board !== undefined) {
-            const boards = await this.#boards.load({
-              orgId: tenant.orgId,
-              factoryProjectId: existing.factoryProjectId,
-            });
-            const board = boards.get(patch.board);
-            const stage = patch.stages?.length === 1 ? patch.stages[0] : undefined;
-            if (existing.board !== null) {
-              return c.json({ error: 'board_already_assigned' }, 409);
-            }
-            if (!board) {
-              return c.json({ error: 'board_not_installed' }, 400);
-            }
-            if (!stage || !Object.prototype.hasOwnProperty.call(board.phases, stage)) {
-              return c.json({ error: 'invalid_board_migration_phase' }, 400);
-            }
-          } else if (patch.stages !== undefined) {
-            return c.json(
-              { error: 'governed_transition_required', message: 'Use the Factory transition endpoint to move stages.' },
-              409,
-            );
-          }
-
-          try {
-            const updated = await workItems.update({
-              orgId: tenant.orgId,
-              id,
-              userId: tenant.userId,
-              patch,
-              ...(patch.board !== undefined ? { expectedRevision: existing.revision, expectedBoard: null } : {}),
-            });
-            if (!updated) return c.json({ error: 'Work item not found' }, 404);
-            await this.#auditWorkItemPatch({
-              context: loose(c),
-              item: updated.item,
-              patch: patch as Record<string, unknown>,
-            });
-            return c.json({ workItem: toWireWorkItem(updated.item) });
-          } catch (error) {
-            if (error instanceof WorkItemRelationError) {
-              return c.json({ error: error.code, message: error.message }, 400);
-            }
-            if (error instanceof WorkItemUpdateConflictError) {
-              return c.json({ error: error.reason === 'board' ? 'board_already_assigned' : error.code }, 409);
-            }
-            throw error;
-          }
-        },
-      }),
-
-      // ── Remove a work item ───────────────────────────────────────────────────
-      registerApiRoute(FACTORY_ROUTE_CONTRACTS.workItemDelete.path, {
-        method: FACTORY_ROUTE_CONTRACTS.workItemDelete.method,
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
-
-          const context = loose(c);
-          const parsedPath = FACTORY_ROUTE_CONTRACTS.workItemDelete.pathSchema.safeParse({
-            id: context.req.param('id'),
-          });
-          if (!parsedPath.success) return c.json({ error: 'Work item not found' }, 404);
-          const { id } = parsedPath.data;
-
-          await workItems.ensureReady();
-          const deleted = await workItems.delete({ orgId: tenant.orgId, id });
-          if (!deleted) return c.json({ error: 'Work item not found' }, 404);
-          // The card is gone either way; what the engine kept for it is cleaned up on a best effort.
-          try {
-            await boardEngine?.cardDeleted?.({ workItemId: deleted.id });
-          } catch (error) {
-            console.warn("[Factory] Unable to end a deleted card's board run.", error);
-          }
-          await audit.emit({
-            context: loose(c),
-            input: {
-              action: 'factory.work_item.deleted',
-              factoryProjectId: deleted.factoryProjectId,
-              targets: [{ type: 'work_item', id: deleted.id, name: deleted.title }],
-            },
-          });
-          return c.json({ ok: true });
         },
       }),
     ];
