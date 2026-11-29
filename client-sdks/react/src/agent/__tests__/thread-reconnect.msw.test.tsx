@@ -159,6 +159,32 @@ describe('useChat when the thread stream drops mid-reply', () => {
     }
   });
 
+  // The server tells why the reply failed with its outcome when the stream reopens: the app shows it as it would have
+  // live, instead of a reply that just stopped.
+  it('shows why the reply failed while the network was down', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.emit(chunk('text-delta', { id: 'text-1', text: 'Here is the first half' }));
+      await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+      await streams[1]!.emit(history(null));
+      await streams[1]!.emit(chunk('error', { error: { name: 'Error', message: 'The model is overloaded' } }));
+      await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }));
+
+      await waitFor(() => expect(result.current.isRunning).toBe(false));
+      const failures = result.current.messages.filter(message => message.content.metadata?.status === 'error');
+      expect(failures).toHaveLength(1);
+      expect(JSON.stringify(failures[0]!.content.parts)).toContain('The model is overloaded');
+    } finally {
+      unmount();
+    }
+  });
+
   it('shows a newer reply that started while the network was down as running', async () => {
     const { streams } = givenThreadStreams();
     const { result, unmount } = renderChat();
