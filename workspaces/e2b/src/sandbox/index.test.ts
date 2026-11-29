@@ -3599,6 +3599,66 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
     }
   });
 
+  it('does not recreate a path removed while the mount was checking the sandbox', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+    const issued: string[] = [];
+
+    try {
+      const sandbox = new E2BSandbox();
+      const original = mockFilesystem();
+      sandbox.mounts.add({ '/data': original });
+      await sandbox._start();
+
+      // Hold the preflight command checkExistingMount() runs, so the mount stays
+      // suspended inside its directory checks until after stop(), unmount() and
+      // a restart have all happened.
+      let preflightReached!: () => void;
+      const preflightReachedPromise = new Promise<void>(resolve => (preflightReached = resolve));
+      let releasePreflight!: () => void;
+      const preflightReleased = new Promise<void>(resolve => (releasePreflight = resolve));
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        issued.push(cmd);
+        if (cmd.includes('mountpoint -q "/data"')) {
+          preflightReached();
+          return preflightReleased.then(() => ({ exitCode: 0, stdout: 'not mounted\n', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const replacement = { ...mockFilesystem(), id: 'replacement' };
+      const mounting = sandbox.mount(replacement, '/data');
+      await preflightReachedPromise;
+
+      await sandbox._stop();
+      await sandbox.unmount('/data');
+      await sandbox._start();
+      expect(sandbox.mounts.get('/data')).toBeUndefined();
+
+      // Everything from here on is the stale mount's own tail: stop(), the
+      // removal and the restart already ran, so nothing may create the mount
+      // directory or run the FUSE mount for a path the caller removed.
+      issued.length = 0;
+      releasePreflight();
+      const result = await mounting;
+
+      expect(result.success).toBe(false);
+      expect(sandbox.mounts.get('/data')).toBeUndefined();
+      expect(issued.some(cmd => cmd.includes('sudo mkdir -p "/data"'))).toBe(false);
+      expect(issued.some(cmd => cmd.includes('sudo s3fs'))).toBe(false);
+
+      const callsBeforeRestart = mountSpy.mock.calls.length;
+      await sandbox._start();
+
+      expect(mountSpy.mock.calls.length).toBe(callsBeforeRestart);
+      expect(sandbox.mounts.get('/data')).toBeUndefined();
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
+
   it('keeps a newer registration when an older mount finishes after stop()', async () => {
     const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
     const originalRun = mockSandbox.commands.run.getMockImplementation();
