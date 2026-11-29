@@ -545,6 +545,8 @@ export class ImportOverlay {
       },
       movePage: async input => {
         if (input.position !== undefined) throw new KnowledgeImportBatchUnsupportedError('movePage with a position');
+        // Re-keying moves (path placement) take the op-by-op path until the working copy models keys.
+        if (input.key !== undefined) throw new KnowledgeImportBatchUnsupportedError('movePage with a new key');
         const page = this.#livePage(input.id);
         if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
