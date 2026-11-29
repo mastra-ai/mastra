@@ -28,7 +28,8 @@ export interface SettingsNavigationProps {
   groups: SettingsNavGroup[];
   /** Id of the section on screen; link-outs never match. */
   activeId?: string;
-  onBack: () => void;
+  /** Omit when the host already draws its own back control, e.g. a nav stack header. */
+  onBack?: () => void;
   backLabel?: string;
   LinkComponent?: LinkComponent;
 }
@@ -55,14 +56,16 @@ export function SettingsNavigation({
 
   return (
     <>
-      <Sidebar.NavList>
-        <Sidebar.NavLink asChild link={{ name: backLabel, url: '#', icon: <IconArrowLeft /> }}>
-          <button type="button" aria-label={backLabel} onClick={onBack}>
-            <IconArrowLeft aria-hidden="true" />
-            <Sidebar.NavLabel>{backLabel}</Sidebar.NavLabel>
-          </button>
-        </Sidebar.NavLink>
-      </Sidebar.NavList>
+      {onBack && (
+        <Sidebar.NavList>
+          <Sidebar.NavLink asChild link={{ name: backLabel, url: '#', icon: <IconArrowLeft /> }}>
+            <button type="button" aria-label={backLabel} onClick={onBack}>
+              <IconArrowLeft aria-hidden="true" />
+              <Sidebar.NavLabel>{backLabel}</Sidebar.NavLabel>
+            </button>
+          </Sidebar.NavLink>
+        </Sidebar.NavList>
+      )}
       {state === 'default' && (
         <div className="py-2">
           <SearchInput label="Search settings" placeholder="Search settings" value={query} onValueChange={setQuery} />
