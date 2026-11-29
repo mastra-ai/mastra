@@ -21,6 +21,8 @@ export interface AgentCMSBlocksProps {
   placeholder?: string;
   schema?: JsonSchema;
   readOnly?: boolean;
+  /** Offers Save as prompt block on each block. Turn it off where a shared block would be premature, like a first draft. */
+  canSaveAsPromptBlock?: boolean;
 }
 
 interface AddBlockButtonProps {
@@ -75,6 +77,7 @@ export const AgentCMSBlocks = ({
   placeholder,
   schema,
   readOnly = false,
+  canSaveAsPromptBlock = true,
 }: AgentCMSBlocksProps) => {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [insertIndex, setInsertIndex] = useState<number | null>(null);
@@ -127,7 +130,7 @@ export const AgentCMSBlocks = ({
   return (
     <div className={cn('flex size-full flex-col overflow-y-auto', className)}>
       {items.length > 0 && (
-        <div className="h-full overflow-y-auto pr-2 pl-10">
+        <div className="h-full overflow-y-auto pr-2 pl-7">
           <ContentBlocks items={items} onChange={onChange} className="flex w-full flex-col">
             {items.map((block, index) => (
               <div key={block.id}>
@@ -144,7 +147,7 @@ export const AgentCMSBlocks = ({
                   onBlockChange={updatedBlock => handleBlockChange(index, updatedBlock)}
                   onDelete={readOnly ? undefined : handleDelete}
                   onDereference={readOnly ? undefined : handleDereference}
-                  onConvertToRef={readOnly ? undefined : handleConvertToRef}
+                  onConvertToRef={readOnly || !canSaveAsPromptBlock ? undefined : handleConvertToRef}
                   placeholder={placeholder}
                   schema={schema}
                   readOnly={readOnly}
@@ -156,7 +159,7 @@ export const AgentCMSBlocks = ({
       )}
 
       {!readOnly && (
-        <div className="pr-2 pl-10">
+        <div className="pr-2 pl-7">
           <AddBlockButton
             onAddInline={() => handleAddInlineAt(items.length)}
             onPickRef={() => handlePickRefAt(items.length)}

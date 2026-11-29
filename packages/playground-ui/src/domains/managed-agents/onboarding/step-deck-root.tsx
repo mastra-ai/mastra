@@ -101,22 +101,29 @@ export function StepDeckRoot({ children, current, label = 'Steps', actions }: St
                 !active && 'opacity-0',
               )}
             >
-              <div className="flex items-baseline justify-between gap-3">
-                <Txt
-                  as="h2"
-                  variant="card-title"
-                  tone="ink"
-                  tabIndex={-1}
-                  ref={(node: HTMLHeadingElement | null) => {
-                    headings.current[index] = node ?? undefined;
-                  }}
-                  className="outline-none"
-                >
-                  {step.props.title}
-                </Txt>
-                <Txt as="span" variant="caption" tone="muted" className="shrink-0 tabular-nums @4xl:hidden">
-                  Step {index + 1} of {steps.length}
-                </Txt>
+              <div className="flex flex-col gap-1">
+                <div className="flex items-baseline justify-between gap-3">
+                  <Txt
+                    as="h2"
+                    variant="heading"
+                    tone="ink"
+                    tabIndex={-1}
+                    ref={(node: HTMLHeadingElement | null) => {
+                      headings.current[index] = node ?? undefined;
+                    }}
+                    className="outline-none"
+                  >
+                    {step.props.title}
+                  </Txt>
+                  <Txt as="span" variant="caption" tone="muted" className="shrink-0 tabular-nums @4xl:hidden">
+                    Step {index + 1} of {steps.length}
+                  </Txt>
+                </div>
+                {step.props.description ? (
+                  <Txt variant="body-sm" tone="muted">
+                    {step.props.description}
+                  </Txt>
+                ) : null}
               </div>
               {step}
               {actions ? <div className="flex items-center justify-end gap-2">{actions}</div> : null}

@@ -198,7 +198,7 @@ const InlineBlockContent = ({
     <>
       <div className="group relative rounded-md hover:bg-fill-subtle">
         {!readOnly && (
-          <div className="absolute top-1 -left-8 flex flex-col items-center opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
+          <div className="absolute top-1 -left-6 flex flex-col items-center opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
             <div
               {...dragHandleProps}
               className={cn('cursor-grab active:cursor-grabbing', quietTextHover, controlStateColorTransition)}

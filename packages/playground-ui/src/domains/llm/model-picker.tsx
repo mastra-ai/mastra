@@ -4,6 +4,7 @@ import { ModelPickerPanel } from './model-picker-panel';
 import type { ModelPickerAddProvider, ModelPickerProvider, ModelPickerValue } from './model-picker-types';
 import { ProviderLogo } from './provider-logo';
 import { Button } from '@/ds/components/Button';
+import { comboboxTriggerClass } from '@/ds/components/Combobox/combobox-styles';
 import { DIALOG_DRAWER_BREAKPOINT_PX } from '@/ds/components/Dialog/dialog-shell';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from '@/ds/components/Drawer';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
@@ -44,6 +45,8 @@ export interface ModelPickerProps {
   side?: 'top' | 'bottom';
   align?: 'start' | 'end';
   chevron?: boolean;
+  /** `inline`: a ghost button sized to the model, for composers. `field`: a full-width select, for forms. */
+  appearance?: 'inline' | 'field';
   triggerClassName?: string;
   'aria-label'?: string;
 }
@@ -73,6 +76,7 @@ export function ModelPicker({
   side = 'top',
   align = 'end',
   chevron = true,
+  appearance = 'inline',
   triggerClassName,
   'aria-label': ariaLabel,
 }: ModelPickerProps) {
@@ -92,17 +96,20 @@ export function ModelPicker({
     'aria-busy': busy,
     title: value ? `${value.provider}/${value.model}` : undefined,
   };
-  const triggerClass = cn('max-w-full min-w-0 gap-1.5', triggerClassName);
+  const field = appearance === 'field';
+  const triggerClass = field
+    ? comboboxTriggerClass({ variant: 'default', size: 'md', className: cn('gap-1.5', triggerClassName) })
+    : cn('max-w-full min-w-0 gap-1.5', triggerClassName);
   const triggerContent = (
     <>
       {children ?? (
-        <>
+        <span className="flex min-w-0 items-center gap-1.5">
           <span className="sr-only">Model: </span>
           {value?.provider ? <span className="flex shrink-0">{renderProviderIcon(value.provider)}</span> : null}
           <span className="truncate max-sm:max-w-28" data-composer-line-hidden={value?.provider ? true : undefined}>
             {value?.model ? formatModelName(value.model) : 'Select model'}
           </span>
-        </>
+        </span>
       )}
       {chevron && (
         <IconChevronDownMedium
@@ -112,6 +119,17 @@ export function ModelPicker({
         />
       )}
     </>
+  );
+
+  // A form field reuses the combobox trigger's look; elsewhere it's a ghost button sized to the model.
+  const triggerElement = field ? (
+    <button type="button" className={triggerClass}>
+      {triggerContent}
+    </button>
+  ) : (
+    <Button variant="ghost" size="sm" className={triggerClass}>
+      {triggerContent}
+    </Button>
   );
 
   if (unavailableReason) {
@@ -177,14 +195,9 @@ export function ModelPicker({
   if (sheet) {
     return (
       <Drawer open={open} onOpenChange={setOpen}>
-        <DrawerTrigger
-          {...triggerProps}
-          render={
-            <Button variant="ghost" size="sm" className={triggerClass}>
-              {triggerContent}
-            </Button>
-          }
-        />
+        <DrawerTrigger {...triggerProps} render={triggerElement}>
+          {triggerContent}
+        </DrawerTrigger>
         {/* Focusing search on open would raise the keyboard over the sheet; it stays one tap away. */}
         <DrawerContent
           showCloseButton={false}
@@ -202,9 +215,7 @@ export function ModelPicker({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger {...triggerProps} variant="ghost" size="sm" className={triggerClass}>
-        {triggerContent}
-      </PopoverTrigger>
+      <PopoverTrigger {...triggerProps} render={triggerElement} />
       <PopoverContent
         side={side}
         align={align}

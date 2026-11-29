@@ -371,4 +371,25 @@ describe('ModelPicker', () => {
       expect(optionNames(list)[0]).toBe('Claude 3 Opus');
     });
   });
+
+  it('opens the same list from a full-width field trigger', () => {
+    const onValueChange = vi.fn();
+    render(
+      <ModelPicker
+        appearance="field"
+        aria-label="Model"
+        providers={[anthropic, openai]}
+        value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+        onValueChange={onValueChange}
+        renderProviderIcon={id => <span data-testid={`icon-${id}`} />}
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Model' });
+    expect(trigger.getAttribute('data-variant')).toBeNull();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: /GPT-5/ }));
+
+    expect(onValueChange).toHaveBeenCalledWith({ provider: 'openai', model: 'gpt-5' });
+  });
 });
