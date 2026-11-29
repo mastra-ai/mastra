@@ -254,6 +254,20 @@ export function useKnowledgeSequence(
   });
 }
 
+/** The first `limit` items of each sequence page, for the tree and graph previews. Fetched once and kept for 30 s, never polled. */
+export function useKnowledgeSequencePreviews(knowledgeKey: string | undefined, pageIds: string[], limit: number) {
+  const client = useMastraClient();
+  return useQueries({
+    queries: pageIds.map(pageId => ({
+      queryKey: ['knowledge', knowledgeKey, 'sequence', pageId, { limit }],
+      queryFn: knowledgeKey
+        ? async (): Promise<KnowledgeSequenceResponse> => client.getKnowledge(knowledgeKey).sequence(pageId, { limit })
+        : skipToken,
+      staleTime: 30_000,
+    })),
+  });
+}
+
 export function useKnowledgeSearch(knowledgeKey: string | undefined, query: string) {
   const client = useMastraClient();
   const trimmed = query.trim();

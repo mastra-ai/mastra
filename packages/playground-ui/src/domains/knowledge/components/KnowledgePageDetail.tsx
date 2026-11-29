@@ -332,6 +332,7 @@ export function KnowledgePageDetail({
   notesMore,
   childPages,
   sequence,
+  sequencePreview,
   activity,
   links,
   onOpenPage,
@@ -358,6 +359,8 @@ export function KnowledgePageDetail({
   childPages?: ReactNode;
   /** A sequence page's items, shown under the body. */
   sequence?: ReactNode;
+  /** In the compact panel: a sequence page's first items, shown in place of an empty body. */
+  sequencePreview?: ReactNode;
   activity?: KnowledgePageActivityPayload[];
 }) {
   const firstHighlighted = useRef<HTMLLIElement | null>(null);
@@ -582,16 +585,19 @@ export function KnowledgePageDetail({
             <PeekCount label="Links out" value={linksTo.length} />
             <PeekCount label="Notes" value={notesMore ? `${notes.length}+` : notes.length} />
           </dl>
+          {sequencePreview ? <KnowledgeDetailSection label="Items">{sequencePreview}</KnowledgeDetailSection> : null}
           {/* The preview takes the panel's free height: a long body scrolls inside it, down to 12rem. */}
-          <KnowledgeDetailSection label="Preview" className={KNOWLEDGE_PEEK_PREVIEW}>
-            {page.body ? (
-              <ScrollArea className="min-h-0">
-                <div data-testid="knowledge-page-body">{body}</div>
-              </ScrollArea>
-            ) : (
-              noBody
-            )}
-          </KnowledgeDetailSection>
+          {sequencePreview && !page.body ? null : (
+            <KnowledgeDetailSection label="Preview" className={KNOWLEDGE_PEEK_PREVIEW}>
+              {page.body ? (
+                <ScrollArea className="min-h-0">
+                  <div data-testid="knowledge-page-body">{body}</div>
+                </ScrollArea>
+              ) : (
+                noBody
+              )}
+            </KnowledgeDetailSection>
+          )}
           {connections}
           {peekNotes.length > 0 ? (
             <KnowledgeDetailSection label={highlightMentionOf ? 'Notes that mention it' : 'Latest note'}>

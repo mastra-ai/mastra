@@ -23,6 +23,7 @@ import {
   useKnowledgePageGraph,
   useKnowledgeSearch,
   useKnowledgeSequence,
+  useKnowledgeSequencePreviews,
   useKnowledgeLinkedPages,
   useKnowledgeTreeLevels,
 } from '@/domains/knowledge/use-studio-knowledge';
@@ -68,6 +69,7 @@ function Explorer({
       useLinkedPages: keys => useKnowledgeLinkedPages(knowledgeKey, keys),
       useActivity: pageId => useKnowledgeActivity(knowledgeKey, live, pageId),
       useSequence: (pageId, requests) => useKnowledgeSequence(knowledgeKey, live, pageId, requests),
+      useSequencePreviews: (pageIds, limit) => useKnowledgeSequencePreviews(knowledgeKey, pageIds, limit),
     }),
     [knowledgeKey, live],
   );

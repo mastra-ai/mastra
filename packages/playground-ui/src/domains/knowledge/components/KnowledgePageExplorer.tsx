@@ -16,6 +16,8 @@ import { bodyLinkEdges, bodyLinkRefs, knowledgePageRefIndex } from '../lib/pageR
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { childCountLabel } from '../lib/pageTree';
 import { mentionPopupPlacement } from '../lib/popupPlacement';
+import { SEQUENCE_PREVIEW_LIMIT } from '../lib/sequencePreview';
+import type { SequencePreview } from '../lib/sequencePreview';
 import { useStableWhile } from '../lib/useStableWhile';
 
 import type {
@@ -39,6 +41,7 @@ import { KnowledgePageGraph } from './KnowledgePageGraph';
 import { KnowledgeNotesSkeleton, KnowledgePageSkeleton } from './KnowledgePageSkeleton';
 import { KNOWLEDGE_TREE_ROOT, KnowledgePageTree } from './KnowledgePageTree';
 import { KnowledgeSequenceItems } from './KnowledgeSequenceItems';
+import { KnowledgeSequencePreviewCard, KnowledgeSequencePreviewList } from './KnowledgeSequencePreview';
 import { KnowledgeSourceIcon } from './KnowledgeSourceIcon';
 import { KnowledgeTooltip } from './KnowledgeTooltip';
 
@@ -144,6 +147,8 @@ export interface KnowledgeExplorerSequenceRequest {
   untyped?: boolean;
   q?: string;
   cursor?: string;
+  /** Items per read; the host's default without it. */
+  limit?: number;
 }
 
 /** One level of the tree: a parent's child scopes then its child pages, paged. */
@@ -213,6 +218,15 @@ export interface KnowledgeExplorerSource {
   useSequence?: (
     pageId: string,
     requests: KnowledgeExplorerSequenceRequest[],
+  ) => Array<KnowledgeExplorerQueryState<KnowledgeExplorerSequence>>;
+  /**
+   * The first `limit` items of each sequence page, in its own order, one result per id. The tree lists them
+   * under an opened sequence and the graph under a focused one; they need not poll. Without it sequences
+   * open like plain pages.
+   */
+  useSequencePreviews?: (
+    pageIds: string[],
+    limit: number,
   ) => Array<KnowledgeExplorerQueryState<KnowledgeExplorerSequence>>;
 }
 
@@ -734,6 +748,7 @@ function SelectedPage({
   highlightMentionOf,
   compact,
   onOpenPage,
+  sequencePreview,
 }: {
   source: KnowledgeExplorerSource;
   pageId: string;
@@ -742,6 +757,7 @@ function SelectedPage({
   highlightMentionOf?: string;
   compact?: boolean;
   onOpenPage?: () => void;
+  sequencePreview?: ReactNode;
 }) {
   const detail = source.usePage(pageId);
   const activity = (source.useActivity ?? noActivity)(pageId);
@@ -781,6 +797,7 @@ function SelectedPage({
       mentionedBy={detail.data.mentionedBy}
       links={links}
       activity={activity.data?.events}
+      sequencePreview={detail.data.sequence ? sequencePreview : undefined}
       sequence={
         detail.data.sequence && source.useSequence ? (
           <KnowledgeSequenceItems
@@ -1045,6 +1062,25 @@ export function KnowledgePageExplorer({
   const [allLinks, setAllLinks] = useState(false);
   const [dotCounts, setDotCounts] = useState(true);
   const lazy = useLazyTree(source, graph, selected.data, graphOpened);
+  // Pages open in the tree: an opened sequence lists its first items under it.
+  const [treeExpanded, setTreeExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const knownPages = useRef<ReadonlyMap<string, KnowledgePagePayload>>(new Map());
+  const lazyExpandedChange = lazy.onExpandedChange;
+  const onTreeExpandedChange = useCallback(
+    (ids: ReadonlySet<string>) => {
+      setTreeExpanded(ids);
+      // A sequence counted with no child pages has no level to load: opening it only lists its items.
+      lazyExpandedChange(
+        new Set(
+          [...ids].filter(id => {
+            const page = knownPages.current.get(id);
+            return !(page?.sequence && !page.isScope && page.childCount === 0 && !page.childCountCapped);
+          }),
+        ),
+      );
+    },
+    [lazyExpandedChange],
+  );
   const moreRoots = lazy.loadMore.has(KNOWLEDGE_TREE_ROOT);
   // With tree levels the graph loads like the tree: the focus (or the root scopes) and what sits around
   // it, never the whole instance. Without them it draws the host's bounded graph as it is.
@@ -1185,6 +1221,34 @@ export function KnowledgePageExplorer({
     return { ...drawnGraph, pages: extra.length ? [...drawnGraph.pages, ...extra] : drawnGraph.pages };
   }, [drawnGraph, focusLinks.pages]);
   const pagesById = useMemo(() => new Map(drawn.pages.map(page => [page.id, page])), [drawn.pages]);
+  const pageLookup = useMemo(
+    () => new Map([...lazy.pages, ...graph.pages, ...drawn.pages].map(page => [page.id, page])),
+    [lazy.pages, graph.pages, drawn.pages],
+  );
+  knownPages.current = pageLookup;
+  // Sequences whose first items show: those open in the tree, and the one focused in the graph.
+  const focusedSequence = view === 'graph' && selectedPageId ? pageLookup.get(selectedPageId) : undefined;
+  const focusedSequenceId = focusedSequence?.sequence && !focusedSequence.isScope ? focusedSequence.id : undefined;
+  const previewIds = useMemo(() => {
+    const ids = [...treeExpanded].filter(id => {
+      const page = pageLookup.get(id);
+      return !!page?.sequence && !page.isScope;
+    });
+    if (focusedSequenceId && !ids.includes(focusedSequenceId)) ids.push(focusedSequenceId);
+    return ids;
+  }, [treeExpanded, pageLookup, focusedSequenceId]);
+  const previewStates = source.useSequencePreviews?.(previewIds, SEQUENCE_PREVIEW_LIMIT);
+  const sequencePreviews = new Map<string, SequencePreview>();
+  previewIds.forEach((id, index) => {
+    const data = previewStates?.[index]?.data;
+    const info = pageLookup.get(id)?.sequence;
+    if (!data || !info) return;
+    // A store that can't count items yet: count what was read when that is all of it, else only offer the list.
+    const itemCount =
+      info.itemCount ?? (data.nextCursor ? Math.min(data.items.length, SEQUENCE_PREVIEW_LIMIT) : data.items.length);
+    sequencePreviews.set(id, { orderBy: info.orderBy, items: data.items, itemCount });
+  });
+  const previewPending = (id: string) => !!previewStates?.[previewIds.indexOf(id)]?.isPending;
   const previewParent = (parentId: string) =>
     // The last few only, so hovering around the graph never keeps an unbounded set of levels loading.
     setPreviewed(current => (current.includes(parentId) ? current : [...current, parentId].slice(-8)));
@@ -1313,6 +1377,18 @@ export function KnowledgePageExplorer({
     leaveScopeFocusFor(pageId);
     openPage(pageId);
   };
+  // An item opens its child page when it places one, else its sequence's full list on the Page tab.
+  const openSequenceItem = (sequence: KnowledgePagePayload, item: KnowledgeExplorerSequenceItem) =>
+    openAnywhere(item.pageId ?? sequence.id);
+  const openSequenceList = (sequence: KnowledgePagePayload) => openAnywhere(sequence.id);
+  const sequencePreviewList = (sequence: KnowledgePagePayload) => (
+    <KnowledgeSequencePreviewList
+      preview={sequencePreviews.get(sequence.id)}
+      pending={previewPending(sequence.id)}
+      onOpenItem={item => openSequenceItem(sequence, item)}
+      onOpenList={() => openSequenceList(sequence)}
+    />
+  );
   // From search: in the graph, a first pick frames the page there and a second pick of the focused page opens
   // it, like the tree. A fixed graph that lacks the page has nothing to frame, so it opens as a page.
   const selectFromSearch = (pageId: string) => {
@@ -1424,11 +1500,13 @@ export function KnowledgePageExplorer({
             selectedPageId={selectedPageId}
             onSelect={selectFromTree}
             initiallyExpanded={focusScope ? [focusScope.id] : undefined}
-            {...(source.useTreeLevels
+            onExpandedChange={onTreeExpandedChange}
+            {...(source.useTreeLevels ? { mayHaveChildren: lazy.mayHaveChildren, loadMore: lazy.loadMore } : {})}
+            {...(source.useSequencePreviews
               ? {
-                  mayHaveChildren: lazy.mayHaveChildren,
-                  onExpandedChange: lazy.onExpandedChange,
-                  loadMore: lazy.loadMore,
+                  sequencePreviews,
+                  onOpenSequenceItem: openSequenceItem,
+                  onOpenSequenceList: openSequenceList,
                 }
               : {})}
           />
@@ -1657,6 +1735,17 @@ export function KnowledgePageExplorer({
                   onMentionSelect={setMention}
                 />
               ) : null}
+              {/* No page panel opens over a narrow graph: a focused sequence's items dock under it instead. */}
+              {!overlay && graphShown && focusedSequence && focusedSequenceId && source.useSequencePreviews ? (
+                <KnowledgeSequencePreviewCard
+                  className="absolute inset-x-2 bottom-2 z-10"
+                  sequence={focusedSequence}
+                  preview={sequencePreviews.get(focusedSequenceId)}
+                  pending={previewPending(focusedSequenceId)}
+                  onOpenItem={item => openSequenceItem(focusedSequence, item)}
+                  onOpenList={() => openSequenceList(focusedSequence)}
+                />
+              ) : null}
               {overlay ? (
                 <div
                   inert={!drawerPageId}
@@ -1709,6 +1798,11 @@ export function KnowledgePageExplorer({
                             focusTabOnPageOpen.current = true;
                             openPage(drawerShownId);
                           }}
+                          sequencePreview={
+                            source.useSequencePreviews && drawerPage?.sequence
+                              ? sequencePreviewList(drawerPage)
+                              : undefined
+                          }
                         />
                       </div>
                     </DataPanel>
