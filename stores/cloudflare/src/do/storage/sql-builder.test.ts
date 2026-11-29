@@ -7,6 +7,7 @@ describe('SQL Builder long table names (Durable Objects)', () => {
   // longer than 37 characters produces a name past PostgreSQL's 63-byte ceiling. SQLite accepts
   // the identifier, so table names must be validated by their character allowlist alone.
   const ownersTable = `${'p'.repeat(39)}mastra_workflow_run_owners`;
+  const malformedOwnersTable = `${'p'.repeat(39)}bad;name`;
 
   it('should accept a long table name in from', () => {
     const { sql } = createSqlBuilder().select().from(ownersTable).build();
@@ -38,12 +39,32 @@ describe('SQL Builder long table names (Durable Objects)', () => {
     expect(sql).toBe(`CREATE INDEX IF NOT EXISTS idx_owners ON ${ownersTable}(runId)`);
   });
 
-  it('should still reject a long table name containing invalid characters', () => {
-    expect(() =>
-      createSqlBuilder()
-        .select()
-        .from(`${'p'.repeat(39)}bad;name`),
-    ).toThrow(/Invalid table name/);
+  it('should still reject a long table name containing invalid characters in from', () => {
+    expect(() => createSqlBuilder().select().from(malformedOwnersTable)).toThrow(/Invalid table name/);
+  });
+
+  it('should still reject a long table name containing invalid characters in insert', () => {
+    expect(() => createSqlBuilder().insert(malformedOwnersTable, ['id'], [1])).toThrow(/Invalid table name/);
+  });
+
+  it('should still reject a long table name containing invalid characters in update', () => {
+    expect(() => createSqlBuilder().update(malformedOwnersTable, ['generation'], [2])).toThrow(/Invalid table name/);
+  });
+
+  it('should still reject a long table name containing invalid characters in delete', () => {
+    expect(() => createSqlBuilder().delete(malformedOwnersTable)).toThrow(/Invalid table name/);
+  });
+
+  it('should still reject a long table name containing invalid characters in createTable', () => {
+    expect(() => createSqlBuilder().createTable(malformedOwnersTable, ['runId TEXT PRIMARY KEY'])).toThrow(
+      /Invalid table name/,
+    );
+  });
+
+  it('should still reject a long table name containing invalid characters in createIndex', () => {
+    expect(() => createSqlBuilder().createIndex('idx_owners', malformedOwnersTable, 'runId')).toThrow(
+      /Invalid table name/,
+    );
   });
 
   it('should still enforce the 63-character limit on column names', () => {
