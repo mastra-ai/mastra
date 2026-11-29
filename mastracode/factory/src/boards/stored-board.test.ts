@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import type { FactoryRuleItemContext, FactoryStageRuleContext } from '@internal/factory-contract';
 
+import { describe, expect, it } from 'vitest';
 import { FactoryTransitionService } from '../rules/transition-service.js';
-import type { FactoryRuleItemContext, FactoryStageRuleContext } from '../rules/types.js';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { createFactoryStorageForTests, createProviderWorkItemForTests } from '../storage/test-utils.js';
 import { BoardDefinitionError, codeBoardOf, declarationOf, defineBoard } from './define-board.js';
@@ -721,6 +721,7 @@ describe('serving a stored row that fell out of step with code', () => {
     const row = editWork('planning', phase => ({
       ...phase,
       nextPhases: workBoard.phases.planning.nextPhases.filter(next => next !== 'execute'),
+      outcomes: phase.outcomes?.filter(outcome => outcome.to !== 'execute'),
       exitTool: undefined,
     }));
 
