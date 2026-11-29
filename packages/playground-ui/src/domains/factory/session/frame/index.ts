@@ -9,3 +9,4 @@ export * from './workspace-files-content';
 export * from './workspace-files-toggle';
 export * from './workspace-panel-dock';
 export * from './workspace-panel-dock-card';
+export * from './workspace-section';
