@@ -77,7 +77,34 @@ describe('BrowserContextProcessor', () => {
       expect(systemMessages[0].role).toBe('system');
       expect(systemMessages[0].content).toContain('agent-browser');
       expect(systemMessages[0].content).toContain('not headless');
-      expect(systemMessages[0].content).toContain('test-session-123');
+      expect(systemMessages[0].content).not.toContain('test-session-123');
+    });
+
+    it('keeps the system text identical when the session id and CDP URL change', () => {
+      const contentFor = (sessionId: string, cdpUrl: string) => {
+        const requestContext = new RequestContext();
+        requestContext.set('browser', { provider: 'agent-browser', providerType: 'cli', sessionId, cdpUrl, headless: false });
+        return (processor.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
+      };
+
+      const first = contentFor('agent-browser-1', 'ws://127.0.0.1:9222/a');
+      const second = contentFor('agent-browser-2', 'ws://127.0.0.1:9333/b');
+      expect(first === second, 'browser system text changed with session id or CDP URL').toBe(true);
+      expect(first.includes('CDP WebSocket URL'), 'CDP URL in system text').toBe(false);
+    });
+
+    it('keeps the session id and CDP URL in system text when there is no state signal', () => {
+      const stateless = new BrowserContextProcessor({ stateSignal: false });
+      const requestContext = new RequestContext();
+      requestContext.set('browser', {
+        provider: 'agent-browser',
+        providerType: 'cli',
+        sessionId: 'agent-browser-1',
+        cdpUrl: 'ws://127.0.0.1:9222/a',
+      });
+      const content = (stateless.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
+      expect(content).toContain('Session ID: agent-browser-1');
+      expect(content).toContain('CDP WebSocket URL: ws://127.0.0.1:9222/a');
     });
 
     it('should not mention headless mode when headless is true', () => {
@@ -194,6 +221,84 @@ describe('BrowserContextProcessor', () => {
           }),
         }),
       );
+    });
+
+    it('names the session id and CDP URL in the open browser snapshot', async () => {
+      const result = await processor.computeStateSignal(
+        createStateArgs({
+          provider: 'agent-browser',
+          providerType: 'cli',
+          sessionId: 'agent-browser-1',
+          cdpUrl: 'ws://127.0.0.1:9222/a',
+          isOpen: true,
+        }),
+      );
+
+      expect(result?.contents).toContain('Session ID: agent-browser-1.');
+      expect(result?.contents).toContain('CDP WebSocket URL: ws://127.0.0.1:9222/a.');
+      expect(result?.value).toEqual(
+        expect.objectContaining({ sessionId: 'agent-browser-1', cdpUrl: 'ws://127.0.0.1:9222/a' }),
+      );
+    });
+
+    it('does not emit again while the session id and CDP URL stay the same', async () => {
+      const ctx: BrowserContext = {
+        provider: 'agent-browser',
+        providerType: 'cli',
+        sessionId: 'agent-browser-1',
+        cdpUrl: 'ws://127.0.0.1:9222/a',
+        isOpen: true,
+      };
+      const first = await processor.computeStateSignal(createStateArgs(ctx));
+      const active = createSignal({
+        type: 'state',
+        contents: first!.contents as string,
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: first!.cacheKey, version: 1 },
+          browser: first!.value,
+        },
+      });
+
+      expect(await processor.computeStateSignal(createStateArgs(ctx, [active as any]))).toBeUndefined();
+    });
+
+    it('sends a delta when the CDP URL changes', async () => {
+      const active = createSignal({
+        type: 'state',
+        contents: 'Browser is open.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          browser: { open: true, sessionId: 'agent-browser-1', cdpUrl: 'ws://127.0.0.1:9222/a' },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs(
+          {
+            provider: 'agent-browser',
+            providerType: 'cli',
+            sessionId: 'agent-browser-1',
+            cdpUrl: 'ws://127.0.0.1:9333/b',
+            isOpen: true,
+          },
+          [active as any],
+        ),
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          mode: 'delta',
+          contents: 'changed: CDP WebSocket URL changed to ws://127.0.0.1:9333/b',
+          delta: { cdpUrl: 'ws://127.0.0.1:9333/b' },
+        }),
+      );
+    });
+
+    it('leaves the session id out of a closed browser state', async () => {
+      const result = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', sessionId: 'agent-browser-1', isOpen: false }),
+      );
+      expect(result).toBeUndefined();
     });
 
     it('refreshes browser state before computing the signal', async () => {
