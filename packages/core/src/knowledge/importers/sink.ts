@@ -1245,7 +1245,15 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         outcome = await settleWindow(budget, visit, end, fromStart);
       },
     );
-    if (fallback === null && outcome) return outcome;
+    if (fallback === null && outcome) {
+      const settledSlice: KnowledgeImportSettleResult = outcome;
+      // The window's recheck reads the real store, so it waits for the batched node writes to land.
+      if (!settledSlice.pending && deferredLinkers) {
+        const behind = await input.importers.listNodes(binding.id, { unsettled: true, limit: 1 });
+        if (behind.items.length > 0) return { ...settledSlice, pending: true };
+      }
+      return settledSlice;
+    }
     result.fallback = result.fallback ? `${result.fallback}; settle: ${fallback}` : `settle: ${fallback}`;
     return settleNodeByNode(budget);
   }
@@ -1280,10 +1288,6 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       }
     }
     if (!end) return { pending: true, cursor: resumeAt(), settled, fromStart };
-    if (deferredLinkers) {
-      const behind = await input.importers.listNodes(binding.id, { unsettled: true, limit: 1 });
-      if (behind.items.length > 0) return { pending: true, cursor: null, settled, fromStart };
-    }
     return { pending: false, cursor: null, settled, fromStart };
   }
 

@@ -410,6 +410,34 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect((await storage.importers!.listNodes('b1', { unsettled: true })).items).toEqual([]);
     });
 
+    it('reports nothing pending, and does not chain, when its own settle slice clears the last waiting node', async () => {
+      const { knowledge } = setup();
+      const host = knowledge.importers!.host;
+      const flushAndFinish = async (ops: KnowledgeImporterOp[]) => {
+        const started = await host.startRun('b1');
+        if (started.status !== 'started') throw new Error('not started');
+        const receipt = await flushOnce(host, started.runId, started.generation, 1, ops);
+        const finished = await host.finishRun({
+          runId: started.runId,
+          generation: started.generation,
+          outcome: 'succeeded',
+          backlog: false,
+          lastSeq: 1,
+        });
+        return { receipt, finished };
+      };
+      const linkers = Array.from({ length: 105 }, (_, i) =>
+        upsert({ sourceId: `a${String(i).padStart(3, '0')}`, links: [{ sourceId: 'b' }] }),
+      );
+      await flushAndFinish([...linkers, upsert({ sourceId: 'b' }), upsert({ sourceId: 'q' })]);
+      // Moving b rewrites 100 of its linkers and leaves 5 for the flush's settle slice, which repairs them.
+      const { receipt, finished } = await flushAndFinish([upsert({ sourceId: 'b', parent: 'q' })]);
+      expect(receipt).toMatchObject({ moved: 1, refused: [], pending: false });
+      expect(finished).toMatchObject({ outcome: 'succeeded', chain: false });
+      const storage = await knowledge.getStorage();
+      expect((await storage.importers!.listNodes('b1', { unsettled: true })).items).toEqual([]);
+    });
+
     it('a run that imports nothing does not chain on a parent that never arrives', async () => {
       const { run, page } = setup();
       await run([upsert({ sourceId: 'orphan', parent: 'never' })]);
