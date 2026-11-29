@@ -755,6 +755,7 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
                   content: [
                     {
                       type: 'tool_result',
+                      tool_use_id: 'call-0',
                       content: [
                         { type: 'text', text: viewed.path },
                         { type: 'image', source: { data: WEBP.toString('base64') } },
@@ -812,6 +813,75 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
       },
       viewOutput(other),
     ]);
+  });
+
+  it('keeps the same bytes in another tool result when the error path names one result', async () => {
+    const named = { path: 'before.png', bytes: PNG, mediaType: 'image/png' };
+    const other = { path: 'after.png', bytes: PNG, mediaType: 'image/png' };
+    let rejections = 0;
+    const { agent, prompts, recall } = createViewAgent([named, other], prompt =>
+      rejections++ === 0
+        ? providerError(
+            'anthropic',
+            prompt,
+            anthropicMismatchAt('messages.2.content.0.tool_result.content.1.image.source.base64'),
+          )
+        : undefined,
+    );
+
+    expect((await agent.generate('Look at the files', { memory: MEMORY })).text).toBe('ok');
+    expect(prompts).toHaveLength(3);
+    expect(toolTexts(prompts[2]!)).toEqual([named.path, NOTE('image/png'), other.path]);
+    expect(toolMedia(prompts[2]!)).toEqual([{ type: 'media', data: PNG.toString('base64'), mediaType: 'image/png' }]);
+    expect(await storedModelOutputs(recall)).toEqual([
+      {
+        type: 'content',
+        value: [
+          { type: 'text', text: named.path },
+          { type: 'text', text: NOTE('image/png') },
+        ],
+      },
+      viewOutput(other),
+    ]);
+  });
+
+  it('leaves a tool file alone when a user file in the request has the same bytes', async () => {
+    const notes = file(CORRUPT_PDF, 'notes.txt', 'text/plain');
+    const viewed = { path: 'scan.pdf', bytes: CORRUPT_PDF, mediaType: 'application/pdf' };
+    const base64 = CORRUPT_PDF.toString('base64');
+    const { agent, prompts, recall } = createViewAgent([viewed], prompt =>
+      holds(prompt, CORRUPT_PDF, 'application/pdf')
+        ? new APICallError({
+            message: OPENAI_INVALID_FILE.error.message,
+            url: 'https://api.openai.com/v1/responses',
+            requestBodyValues: {
+              input: [
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'input_file', filename: 'notes.txt', file_data: `data:text/plain;base64,${base64}` },
+                  ],
+                },
+                {
+                  type: 'function_call_output',
+                  call_id: 'call-0',
+                  output: [
+                    { type: 'input_file', filename: 'scan.pdf', file_data: `data:application/pdf;base64,${base64}` },
+                  ],
+                },
+              ],
+            },
+            statusCode: 400,
+            responseBody: JSON.stringify(OPENAI_INVALID_FILE),
+            isRetryable: false,
+          })
+        : undefined,
+    );
+
+    // Two files share the bytes, so the error doesn't say which one it means: no tool history is changed.
+    await expect(agent.generate(turnWith(notes), { memory: MEMORY })).rejects.toThrow('badly formatted or corrupted');
+    expect(prompts).toHaveLength(2);
+    expect(await storedModelOutputs(recall)).toEqual([viewOutput(viewed)]);
   });
 
   it('parses a long malformed provider path without delaying recovery', async () => {

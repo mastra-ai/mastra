@@ -255,20 +255,19 @@ function omitRejectedToolMedia(messageList: MessageList, error: RejectedPartErro
       });
     }
   }
+  // When the error's path points at a tool result, only that result may change, even if another result holds the
+  // same bytes: identical bytes don't say which attachment the provider rejected.
+  const located = toolResultAt(error);
+  const candidates = located
+    ? found.filter(({ part }) => part.toolInvocation.toolCallId === located.tool_use_id)
+    : found;
   const rejected = rejectedPayloadOf(error);
-  const named = rejected === undefined ? [] : found.filter(({ item }) => base64Of(item.data) === rejected);
+  const named = rejected === undefined ? [] : candidates.filter(({ item }) => base64Of(item.data) === rejected);
   // The rejected file is not in a tool result, like one a user sent, so the tool results stay.
   if (rejected !== undefined && named.length === 0) return false;
-  // When the error locates the rejected part, only its tool result may change: the one holding the named file, or
-  // the one at the error's path. A mismatched item in another result is not shown to be rejected, so it stays.
-  const located = named.length > 0 ? undefined : toolResultAt(error);
-  const scope =
-    named.length > 0
-      ? new Set(named.map(({ part }) => part))
-      : located
-        ? new Set(found.filter(({ part }) => part.toolInvocation.toolCallId === located.tool_use_id).map(e => e.part))
-        : undefined;
-  const mismatched = found.filter(({ part, item }) => (!scope || scope.has(part)) && !matchesItsMediaType(item));
+  // A mismatched item in a result the error doesn't point at is not shown to be rejected, so it stays.
+  const scope = located || named.length === 0 ? undefined : new Set(named.map(({ part }) => part));
+  const mismatched = candidates.filter(({ part, item }) => (!scope || scope.has(part)) && !matchesItsMediaType(item));
   const omitted = [...new Set([...named, ...mismatched])];
   for (const part of new Set(omitted.map(({ part }) => part))) {
     const output = toolModelOutputOf(part)!;
@@ -300,8 +299,9 @@ function rejectedPayloadOf(error: RejectedPartError): string | null | undefined 
   if (!isRecord(body)) return undefined;
   const scope = requestNodeAt(body, errorPathOf(error, body));
   if (scope === undefined) return undefined;
-  const payloads = new Set(mediaBlocksIn(scope).map(block => payloadOf(block)));
-  return payloads.size === 1 ? [...payloads][0] : undefined;
+  // Count blocks, not distinct payloads: a user file and a tool file can carry the same bytes.
+  const blocks = mediaBlocksIn(scope);
+  return blocks.length === 1 ? payloadOf(blocks[0]) : undefined;
 }
 
 /** Paths naming a request node in an error message, followed by a colon (e.g. `messages.2.content.0.image.source.base64:`). */
