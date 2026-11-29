@@ -1,7 +1,7 @@
-import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Txt } from '@mastra/playground-ui/components/Txt';
+import type { CustomProviderCheckFailure, CustomProviderModelTestResult } from '@mastra/client-js';
+import { Notice } from '@/ds/components/Notice';
 
-import type { CustomProviderCheckFailure, CustomProviderModelTestResult } from '../../../../api/types';
+import { Txt } from '@/ds/components/Txt';
 
 /** The last connection test the form ran, from Test, Send test message or a refused Test & save. */
 export type ConnectionOutcome =

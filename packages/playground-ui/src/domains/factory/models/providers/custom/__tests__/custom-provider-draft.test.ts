@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { serverHeaderProblemTarget } from './custom-provider-draft';
+import { serverHeaderProblemTarget } from '../custom-provider-draft';
 
 /** A plain header row keyed by its name, so the expected target reads plainly. */
 function header(name: string) {

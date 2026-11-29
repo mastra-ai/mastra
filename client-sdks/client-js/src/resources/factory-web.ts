@@ -1,5 +1,8 @@
 import type {
   ArtifactListing,
+  CustomProviderHeaderBody,
+  CustomProviderModelsResult,
+  CustomProviderModelTestResult,
   CheckCustomProviderBody,
   CustomProviderCheckFailedResponse,
   CustomProviderCheckFailure,
@@ -40,6 +43,9 @@ import { toFactoryRequestError } from './factory';
 
 export type {
   ArtifactListing,
+  CustomProviderHeaderBody,
+  CustomProviderModelsResult,
+  CustomProviderModelTestResult,
   CheckCustomProviderBody,
   CustomProviderCheckFailedResponse,
   CustomProviderCheckFailure,

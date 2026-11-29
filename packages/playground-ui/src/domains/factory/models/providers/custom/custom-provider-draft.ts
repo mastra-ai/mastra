@@ -1,4 +1,4 @@
-import type { CustomProviderHeaderBody, CustomProviderInfo } from '../../../../api/types';
+import type { CustomProviderHeaderBody, CustomProviderInfo } from '@mastra/client-js';
 
 export type CustomProviderAuthScheme = CustomProviderInfo['authScheme'];
 
@@ -174,8 +174,16 @@ export function headerBodies(headers: HeaderDraft[]): CustomProviderHeaderBody[]
     });
 }
 
+/** The connection settings a test and a save send. */
+export interface CustomProviderConnectionFields {
+  url: string;
+  apiKey?: string;
+  authScheme: CustomProviderAuthScheme;
+  headers: CustomProviderHeaderBody[];
+}
+
 /** The connection settings a test and a save send, from the draft. */
-export function connectionFields(draft: CustomProviderDraft) {
+export function connectionFields(draft: CustomProviderDraft): CustomProviderConnectionFields {
   const apiKey = draft.apiKey.trim();
   return {
     url: draft.url.trim(),
