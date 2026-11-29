@@ -574,6 +574,8 @@ export class ImportOverlay {
         const key = input.key ?? page.key;
         if (input.key !== undefined) {
           const problem = knowledgePageKeyProblem(input.key);
+          // Not a batch fallback on purpose: path keys arrive escaped and P1's host validation refuses a
+          // bad one before the save, so a bad key here is a bug, and the store would throw the same.
           if (problem) throw new Error(problem);
         }
         if (key !== undefined) {
