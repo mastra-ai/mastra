@@ -2493,6 +2493,86 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(await unsettled()).toEqual([]);
     });
 
+    it('reruns pages already in place reading no path, position or note, and only the node of each item folder', async () => {
+      const { run, page, node, storage } = await pathSetup();
+      const proto = Object.getPrototypeOf(storage) as Record<
+        string,
+        ((...args: never[]) => Promise<unknown>) | undefined
+      >;
+      const importersProto = Object.getPrototypeOf(storage.importers!) as Record<
+        string,
+        ((...args: never[]) => Promise<unknown>) | undefined
+      >;
+      if (!proto.applyPageWrites || !proto.getPagesByPaths || !importersProto.getNodesByPages) return;
+      // The reads one run makes. getNodes starts each gather read: 2 is one read and the read again
+      // under the lock, so one decide pass.
+      const counted = async (ops: KnowledgeImporterOp[]) => {
+        const spies = Object.fromEntries(
+          ['getPagesByPaths', 'getLastChildPositions', 'listNotesByPages'].map(name => [
+            name,
+            vi.spyOn(proto as Record<string, () => Promise<unknown>>, name),
+          ]),
+        );
+        const byPage = vi.spyOn(
+          importersProto as { getNodesByPages: (ids: string[]) => Promise<unknown> },
+          'getNodesByPages',
+        );
+        const getNodes = vi.spyOn(importersProto as { getNodes: () => Promise<unknown> }, 'getNodes');
+        try {
+          const receipt = await run(ops);
+          const record = await storage.importers!.getRun((receipt as { runId: string }).runId);
+          expect(record?.counts).not.toHaveProperty('fallbacks');
+          return {
+            receipt,
+            // Restoring a spy clears its calls: they are read first.
+            reads: Object.fromEntries(Object.entries(spies).map(([name, spy]) => [name, spy.mock.calls.length])),
+            byPage: byPage.mock.calls.flatMap(([ids]) => ids),
+            getNodes: getNodes.mock.calls.length,
+          };
+        } finally {
+          for (const spy of [...Object.values(spies), byPage, getNodes]) spy.mockRestore();
+        }
+      };
+      // An item's folder, a folder the binding made two levels deep, and an item at depth 1.
+      const ops = [
+        at('a', ['agents']),
+        at('t', ['agents', 'tools']),
+        at('x', ['agents', 'tools', 'x']),
+        at('d', ['docs']),
+        at('leaf', ['guides', 'start', 'leaf']),
+      ];
+      expect(await run(ops)).toMatchObject({ outcome: 'succeeded', counts: { created: 7, refused: 0 } });
+      const start = (await page('notion/guides/start'))!.id;
+      const rerun = await counted(ops);
+      expect(rerun.receipt).toMatchObject({
+        outcome: 'succeeded',
+        counts: { created: 0, updated: 0, unchanged: 5, moved: 0 },
+      });
+      expect(rerun.reads).toEqual({ getPagesByPaths: 0, getLastChildPositions: 0, listNotesByPages: 0 });
+      expect(rerun.getNodes).toBe(2);
+      // Only the folder the binding made, once per gather read: its holder is its child's parent
+      // source. The other folders are items, whose nodes the gather read by source ID.
+      expect(rerun.byPage).toEqual([start, start]);
+      expect(await node('x')).toMatchObject({ parentSourceId: 't' });
+      expect(await node('t')).toMatchObject({ parentSourceId: 'a' });
+      expect(await node('leaf')).toMatchObject({ parentSourceId: '~path:guides/start' });
+      expect(await node('d')).toMatchObject({ parentSourceId: null });
+
+      // A page whose key changes under the same folder isn't in place: its new path is read, in the
+      // same one pass.
+      const renamed = await counted([...ops.slice(0, 2), at('x', ['agents', 'tools', 'x2']), ...ops.slice(3)]);
+      expect(renamed.receipt).toMatchObject({ outcome: 'succeeded', counts: { moved: 1, refused: 0 } });
+      expect(renamed.getNodes).toBe(2);
+      expect((await page('notion/agents/tools/x2'))!.name).toBe('X');
+
+      // A new item under the folder the binding made reads its paths, and lands batched in one pass.
+      const added = await counted([...ops, at('next', ['guides', 'start', 'next'])]);
+      expect(added.receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 1, refused: 0 } });
+      expect(added.getNodes).toBe(2);
+      expect((await page('notion/guides/start/next'))!.parentId).toBe(start);
+      expect(await node('next')).toMatchObject({ parentSourceId: '~path:guides/start' });
+    });
+
     it('lands child and parent sent child first in one flush with no moves, and a second run changes nothing', async () => {
       const { run, page, node } = await pathSetup();
       const ops = [at('t', ['agents', 'tools']), at('a', ['agents'])];

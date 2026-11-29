@@ -56,6 +56,29 @@ const nodeKey = (bindingId: string, sourceId: string) => `${bindingId}\u0000${so
 /** The key {@link ImportOverlayRows.paths} holds a scope path under. */
 export const importPathKey = (scopeId: string, path: string[]) => JSON.stringify([scopeId, ...path]);
 const pathKey = importPathKey;
+
+/**
+ * The key path of each live page whose whole chain to its scope is among `pages`, to that page: a
+ * path a read chain already answers, with no `getPagesByPaths`. One key path has one live page.
+ */
+export function importChainPaths(pages: Map<string, KnowledgePage | null>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const page of pages.values()) {
+    if (!page || page.isScope) continue;
+    const path: string[] = [];
+    let at: KnowledgePage | null | undefined = page;
+    while (at && !at.isScope) {
+      if (at.key === undefined || at.deletedAt || at.mergedInto || path.length >= MAX_KNOWLEDGE_PAGE_DEPTH) {
+        at = undefined;
+        break;
+      }
+      path.unshift(at.key);
+      at = at.parentId ? pages.get(at.parentId) : null;
+    }
+    if (at) out.set(pathKey(at.id, path), page.id);
+  }
+  return out;
+}
 const childKey = (parentId: string, key: string) => `${parentId}\u0000${key}`;
 const byPosition = (a: KnowledgePage, b: KnowledgePage) =>
   a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -289,6 +312,14 @@ export class ImportOverlay {
   #setPage(id: string, page: KnowledgePage): void {
     this.#state.rows.pages.set(id, page);
     this.#childIndex = undefined;
+    this.#chainPaths = undefined;
+  }
+  /** {@link importChainPaths} of the working copy, kept like the child index. */
+  #chainPaths: { pages: Map<string, KnowledgePage | null>; byPath: Map<string, string> } | undefined;
+  #pathFromChains(key: string): string | undefined {
+    const { pages } = this.#state.rows;
+    if (this.#chainPaths?.pages !== pages) this.#chainPaths = { pages, byPath: importChainPaths(pages) };
+    return this.#chainPaths.byPath.get(key);
   }
   /** Live ordinary children by position, once gathered. */
   #children(parentId: string): KnowledgePage[] {
@@ -393,6 +424,9 @@ export class ImportOverlay {
         if (path.length === 0) return null;
         const key = pathKey(scopeId, path);
         if (!rows().paths.has(key)) {
+          // A page whose chain was read is at its key path; the pages are locked, so it stays there.
+          const id = this.#pathFromChains(key);
+          if (id) return this.#page(id);
           this.missing.paths.set(key, { scopeId, path });
           throw new KnowledgeImportNotGatheredError(`path ${key}`);
         }
@@ -846,6 +880,11 @@ export interface ImportGatherPlan {
   positions: string[];
   /** Pages whose kept-body notes may be read. */
   notes: string[];
+  /**
+   * Pages whose node is read and nothing else: the folder whose holder an in-place path item's
+   * parent source is. Unlike a page found at a path, its notes and children aren't read.
+   */
+  holders?: string[];
   /** Pages that may move or be removed: their subtrees are read. */
   subtrees: string[];
   /** This binding's source IDs whose linking nodes may be listed. */
@@ -982,7 +1021,11 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
     await addChains(new Set(held.map(id => rows.pages.get(id)?.parentId).filter((id): id is string => !!id)));
 
     const byPage = [
-      ...new Set([...held, ...(stage ? [] : (missing?.nodesByPage ?? []))].filter(id => !rows.nodesByPage.has(id))),
+      ...new Set(
+        [...held, ...(plan.holders ?? []), ...(stage ? [] : (missing?.nodesByPage ?? []))].filter(
+          id => !rows.nodesByPage.has(id),
+        ),
+      ),
     ];
     if (byPage.length) {
       for (const id of byPage) rows.nodesByPage.set(id, null);

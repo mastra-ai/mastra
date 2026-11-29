@@ -285,4 +285,89 @@ describe('importer flush statements (LibSQL)', () => {
       pathClient.close();
     }
   });
+  it('reruns 5, 20 or 40 pages in place by path in at most two statements more than by parent', async () => {
+    const pathClient = createClient({ url: `file:${join(dir, 'rerun.db')}` });
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new LibSQLStore({ id: 'rerun-statements', client: pathClient }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    const importers = (await knowledge.getStorage()).importers!;
+    let seq = 0;
+    // The save's statements, up to the settle slice's first read of unsettled nodes, and the slice's.
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      let statements = 0;
+      let settleFrom: number | null = null;
+      const open = pathClient.transaction.bind(pathClient);
+      const run = pathClient.execute.bind(pathClient);
+      const runBatch = pathClient.batch.bind(pathClient);
+      const execute = vi.spyOn(pathClient, 'execute').mockImplementation(statement => {
+        statements++;
+        return run(statement);
+      });
+      const batch = vi.spyOn(pathClient, 'batch').mockImplementation((list, mode) => {
+        statements += list.length;
+        return runBatch(list, mode);
+      });
+      const transaction = vi.spyOn(pathClient, 'transaction').mockImplementation(async mode => {
+        const tx = await open(mode);
+        const txRun = tx.execute.bind(tx);
+        tx.execute = (statement => {
+          statements++;
+          return txRun(statement);
+        }) as typeof tx.execute;
+        return tx;
+      });
+      const proto = Object.getPrototypeOf(importers) as typeof importers;
+      const listNodes = proto.listNodes;
+      const marker = vi
+        .spyOn(proto, 'listNodes')
+        .mockImplementation(function (this: typeof importers, bindingId, options) {
+          if (options?.unsettled && settleFrom === null) settleFrom = statements;
+          return listNodes.call(this, bindingId, options);
+        });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, save: settleFrom ?? statements, settle: statements - (settleFrom ?? statements) };
+      } finally {
+        marker.mockRestore();
+        execute.mockRestore();
+        batch.mockRestore();
+        transaction.mockRestore();
+      }
+    };
+    try {
+      await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+      const counts: Record<string, number> = {};
+      for (const n of [5, 20, 40]) {
+        for (const [mode, ops] of [
+          ['parent', pages(n, `r${n}`)],
+          ['path', byPath(n, `q${n}`)],
+        ] as const) {
+          await flush(ops);
+          const rerun = await flush(ops);
+          expect(rerun.receipt).toMatchObject({ unchanged: n, refused: [], moved: 0, pending: false });
+          expect(rerun.receipt).not.toHaveProperty('fallback');
+          counts[`${mode} ${n}`] = rerun.save;
+        }
+        // By path reads the node of the folder the binding made, which by parent's items name, once per gather read.
+        expect(counts[`path ${n}`]).toBeLessThanOrEqual(counts[`parent ${n}`]! + 2);
+        // No path, position or note read for a page in place: 27 and 29 where reading them cost 6 more each.
+        expect(counts[`parent ${n}`]).toBeLessThanOrEqual(27);
+        expect(counts[`path ${n}`]).toBeLessThanOrEqual(29);
+      }
+      console.info('in-place rerun save statements', counts);
+    } finally {
+      pathClient.close();
+    }
+  });
 });

@@ -219,4 +219,65 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       }
     }
   });
+
+  it('reruns 5, 20 or 40 pages in place by path in at most two statements more than by parent', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'rerun-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    const importers = (await knowledge.getStorage()).importers!;
+    let seq = 0;
+    // The save's statements, up to the settle slice's first read of unsettled nodes.
+    const save = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      let settleFrom: number | null = null;
+      const proto = Object.getPrototypeOf(importers) as typeof importers;
+      const listNodes = proto.listNodes;
+      const spy = vi
+        .spyOn(proto, 'listNodes')
+        .mockImplementation(function (this: typeof importers, bindingId, options) {
+          if (options?.unsettled && settleFrom === null) settleFrom = query.mock.calls.length;
+          return listNodes.call(this, bindingId, options);
+        });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements: settleFrom ?? query.mock.calls.length };
+      } finally {
+        spy.mockRestore();
+        query.mockRestore();
+      }
+    };
+    await save([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+    const counts: Record<string, number> = {};
+    for (const n of [5, 20, 40]) {
+      for (const [mode, ops] of [
+        ['parent', pages(n, `r${n}`)],
+        ['path', byPath(n, `q${n}`)],
+      ] as const) {
+        await save(ops);
+        const rerun = await save(ops);
+        expect(rerun.receipt).toMatchObject({ unchanged: n, refused: [], moved: 0, pending: false });
+        expect(rerun.receipt).not.toHaveProperty('fallback');
+        counts[`${mode} ${n}`] = rerun.statements;
+      }
+      // By path reads the node of the folder the binding made, which by parent's items name, once per gather read.
+      expect(counts[`path ${n}`]).toBeLessThanOrEqual(counts[`parent ${n}`]! + 2);
+      // No path, position or note read for a page in place: 32 and 34 where reading them cost 6 more each.
+      expect(counts[`parent ${n}`]).toBeLessThanOrEqual(32);
+      expect(counts[`path ${n}`]).toBeLessThanOrEqual(34);
+    }
+    console.info('in-place rerun save statements', counts);
+  });
 });
