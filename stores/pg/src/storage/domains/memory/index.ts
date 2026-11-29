@@ -2223,17 +2223,22 @@ export class MemoryPG extends MemoryStorage {
   async #insertResource(q: Queryable, resource: StorageResourceType): Promise<StorageResourceType> {
     const createdAt = toUtcISOString(resource.createdAt);
     const updatedAt = toUtcISOString(resource.updatedAt);
-    const metadataJson = toPgJson(resource.metadata);
+    // Copy the resource once so `metadata` is read exactly one time: a getter-backed metadata
+    // would otherwise yield different values for the row we insert and the value we return.
+    // Normalize that one snapshot and use it for both. Spreading the copy keeps the original key
+    // order, so bound parameter positions are unchanged.
+    const snapshot = { ...resource };
+    const metadataJson = toPgJson(snapshot.metadata);
+    const metadata = metadataJson ? JSON.parse(metadataJson) : snapshot.metadata;
     await this.#db.insert(
       {
         tableName: TABLE_RESOURCES,
         record: {
-          ...resource,
-          // Pass the raw object: the shared insert serializes JSONB columns itself.
-          // Passing the already-stringified value here would double-encode it into a
-          // JSON string scalar, hiding metadata from PostgreSQL's key/containment
-          // operators. `metadataJson` stays only for the repaired return value below.
-          metadata: resource.metadata,
+          ...snapshot,
+          // The object goes in as-is because the shared insert serializes JSONB columns itself;
+          // an already-stringified value would be double-encoded into a JSON string scalar and
+          // hidden from PostgreSQL's key and containment operators.
+          metadata,
           createdAt,
           updatedAt,
         },
@@ -2241,7 +2246,7 @@ export class MemoryPG extends MemoryStorage {
       q,
     );
 
-    return { ...resource, metadata: metadataJson ? JSON.parse(metadataJson) : resource.metadata };
+    return { ...snapshot, metadata };
   }
 
   override async mergeResourceWorkingMemory({

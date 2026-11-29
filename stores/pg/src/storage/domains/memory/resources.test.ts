@@ -118,4 +118,35 @@ describe('PostgreSQL resource metadata JSONB storage', () => {
 
     expect((await memory.getResourceById({ resourceId }))!.metadata).toEqual(expected);
   });
+
+  it('uses one metadata snapshot for getter-backed metadata so the write result matches a fresh read', async () => {
+    const resourceId = `resource-${randomUUID()}`;
+    let reads = 0;
+    const resource = {
+      id: resourceId,
+      workingMemory: '{}',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    Object.defineProperty(resource, 'metadata', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return { kind: 'unit', revision: reads };
+      },
+    });
+
+    const saved = await memory.saveResource({ resource });
+    const read = await memory.getResourceById({ resourceId });
+
+    // The getter must be read once, and the value written must be the value returned.
+    expect(reads).toBe(1);
+    expect(saved.metadata).toEqual({ kind: 'unit', revision: 1 });
+    expect(read!.metadata).toEqual(saved.metadata);
+
+    const row = await selectRow(resourceId);
+    expect(row.jsonType).toBe('object');
+    expect(row.metadata).toEqual(saved.metadata);
+  });
 });
