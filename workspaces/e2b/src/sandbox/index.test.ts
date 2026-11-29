@@ -4305,6 +4305,100 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
       await resetMockDefaults();
     }
   });
+
+  it('does not keep a claim when a filesystem cannot describe itself', async () => {
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      // getMountConfig() runs before the first remote command, so a filesystem
+      // that throws there leaves no registration behind - and must not leave a
+      // claim holding it either.
+      const paths = ['/data/a', '/data/b', '/data/c'];
+
+      for (const mountPath of paths) {
+        const filesystem = {
+          ...mockFilesystem(),
+          id: `throwing-${mountPath}`,
+          getMountConfig: () => {
+            throw new Error('no mount config here');
+          },
+        };
+
+        await expect(sandbox.mount(filesystem, mountPath)).rejects.toThrow('no mount config here');
+        expect(sandbox.mounts.get(mountPath)).toBeUndefined();
+      }
+
+      expect((sandbox as any)._mountClaims.size).toBe(0);
+    } finally {
+      await resetMockDefaults();
+    }
+  });
+
+  it("does not release a newer call's claim when an earlier mount fails", async () => {
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      let holdOlderPreflight = true;
+      let rejectOlder!: () => void;
+      const olderRejected = new Promise<void>(resolve => (rejectOlder = resolve));
+      let olderReached!: () => void;
+      const olderReachedPromise = new Promise<void>(resolve => (olderReached = resolve));
+
+      let holdNewerMkdir = true;
+      let releaseNewer!: () => void;
+      const newerReleased = new Promise<void>(resolve => (releaseNewer = resolve));
+      let newerReached!: () => void;
+      const newerReachedPromise = new Promise<void>(resolve => (newerReached = resolve));
+
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        if (holdOlderPreflight && cmd.includes('mountpoint -q "/data"')) {
+          holdOlderPreflight = false;
+          olderReached();
+          return olderRejected.then(() => Promise.reject(new Error('mountpoint failed')));
+        }
+        if (holdNewerMkdir && cmd.includes('sudo mkdir -p "/data"')) {
+          holdNewerMkdir = false;
+          newerReached();
+          return newerReleased.then(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const older = { ...mockFilesystem(), id: 'older-failing' };
+      const newer = { ...mockFilesystem(), id: 'newer-held' };
+
+      const mountingOlder = sandbox.mount(older, '/data');
+      await olderReachedPromise;
+
+      const mountingNewer = sandbox.mount(newer, '/data');
+      await newerReachedPromise;
+
+      // The newer call owns the path and is still working on it.
+      expect((sandbox as any)._mountClaims.size).toBe(1);
+
+      rejectOlder();
+      await expect(mountingOlder).rejects.toThrow('mountpoint failed');
+
+      // The failed call released its own claim only: the newer one still holds
+      // the path and goes on to mount.
+      expect((sandbox as any)._mountClaims.size).toBe(1);
+
+      releaseNewer();
+      const newerResult = await mountingNewer;
+
+      expect(newerResult.success).toBe(true);
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+      expect((sandbox as any)._mountClaims.size).toBe(0);
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      await resetMockDefaults();
+    }
+  });
 });
 
 /**

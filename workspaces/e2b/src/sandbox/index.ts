@@ -829,6 +829,37 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       this.mounts.delete(mountPath);
     }
 
+    try {
+      return await this.mountClaimed(filesystem, mountPath, operation);
+    } finally {
+      // The operation is over, whichever way it ended: a mount that returned
+      // early, a mount that failed, and a filesystem whose own callbacks threw
+      // before any remote command ran. Releasing is identity-guarded, so a claim
+      // a newer mount() put in this path's place stays where it is.
+      this.releaseMountClaim(mountPath, claim);
+    }
+  }
+
+  /**
+   * The half of mount() that runs once the path has been claimed.
+   *
+   * It is split out so the claim is released by a single `finally` in mount(),
+   * however this ends, instead of a release on each path out: the preflight and
+   * the detach are remote commands that can reject, and the filesystem's own
+   * callbacks (`getMountConfig()`) can throw before any command runs at all.
+   */
+  private async mountClaimed(
+    filesystem: WorkspaceFilesystem,
+    mountPath: string,
+    operation: MountOperation,
+  ): Promise<MountResult> {
+    // mount() checked this before the claim was taken, but destroy() can still
+    // land in between, and the finally in mount() releases the claim either way.
+    const sandbox = this._sandbox;
+    if (!sandbox) {
+      throw new SandboxNotReadyError(this.id);
+    }
+
     // Get mount config - MountManager validates this exists before calling mount()
     const config = filesystem.getMountConfig?.() as E2BMountConfig | undefined;
     if (!config) {
@@ -838,15 +869,9 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     }
 
     // Check if already mounted with matching config (e.g., when reconnecting to existing sandbox)
-    let existingMount: 'not_mounted' | 'matching' | 'mismatched';
-    try {
-      existingMount = await this.checkExistingMount(mountPath, config);
-    } catch (error) {
-      // The preflight is a remote command and can reject. The operation ends
-      // without an outcome to record, so its claim must not outlive it.
-      this.releaseMountClaim(mountPath, operation.claim);
-      throw error;
-    }
+    // The claim this call holds is released by the `finally` in mount(), so an
+    // operation that throws before it records an outcome does not keep the path.
+    const existingMount = await this.checkExistingMount(mountPath, config);
 
     // checkExistingMount() runs a remote command, so a stop() and an explicit
     // unmount() can land while it is in flight. Nothing below may recreate the
@@ -868,14 +893,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       // so losing it here (an explicit unmount() deletes it) would drop the
       // desired mount when the artifact cleanup fails.
       this.logger.debug(`${LOG_PREFIX} Config mismatch, unmounting to re-mount with new config...`);
-      try {
-        await this.unmountRemote(mountPath);
-      } catch (error) {
-        // Detaching is a remote command too, and a stopped sandbox rejects here.
-        // Nothing is recorded for this operation, so release its claim as well.
-        this.releaseMountClaim(mountPath, operation.claim);
-        throw error;
-      }
+      await this.unmountRemote(mountPath);
       try {
         await this.cleanupMountArtifacts(mountPath);
       } catch (error) {
@@ -888,7 +906,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
 
     // Check if directory exists and is non-empty (would shadow existing files)
     try {
-      const checkResult = await this._sandbox.commands.run(
+      const checkResult = await sandbox.commands.run(
         `[ -d "${mountPath}" ] && [ "$(ls -A "${mountPath}" 2>/dev/null)" ] && echo "non-empty" || echo "ok"`,
       );
       if (checkResult.stdout.trim() === 'non-empty') {
@@ -907,7 +925,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       const mkdirCommand = `sudo mkdir -p "${mountPath}" && sudo chown $(id -u):$(id -g) "${mountPath}"`;
 
       this.logger.debug(`${LOG_PREFIX} Running command: ${mkdirCommand}`);
-      const mkdirResult = await this._sandbox.commands.run(mkdirCommand);
+      const mkdirResult = await sandbox.commands.run(mkdirCommand);
 
       this.logger.debug(`${LOG_PREFIX} Created mount directory for mount path "${mountPath}":`, mkdirResult);
     } catch (mkdirError) {
@@ -940,7 +958,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     // succeeded. A stop() crossing this call is caught when it records its
     // outcome instead, which leaves the path pending for the next start().
     const mountCtx: MountContext = {
-      sandbox: this._sandbox,
+      sandbox,
       logger: this.logger,
       assertMountStillOwned: () => {
         const lost = this.abortedMount(mountPath, filesystem, operation.claim);
@@ -993,7 +1011,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       if (stillOwned) {
         // Clean up the directory we created since mount failed
         try {
-          await this._sandbox!.commands.run(`sudo rmdir "${mountPath}" 2>/dev/null || true`);
+          await sandbox.commands.run(`sudo rmdir "${mountPath}" 2>/dev/null || true`);
           this.logger.debug(`${LOG_PREFIX} Cleaned up directory after failed mount: ${mountPath}`);
         } catch {
           // Ignore cleanup errors
@@ -1080,11 +1098,6 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     if (lostPath) {
       return lostPath;
     }
-
-    // The operation is over, so its claim goes with it. Holding it would keep the
-    // filesystem object alive for a path the caller may have finished with, and
-    // nothing reads it again.
-    this.releaseMountClaim(mountPath, operation.claim);
 
     if (operation.stoppingAtEntry || this._lifecycleGeneration !== operation.generation) {
       this.logger.debug(`${LOG_PREFIX} Sandbox stopped while mounting "${mountPath}"; remounting on the next start()`);
