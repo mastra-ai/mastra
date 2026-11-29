@@ -118,7 +118,7 @@ Set `parent` to another item's `sourceId` to nest pages. You can send a child be
 
 ### Place items by path
 
-When the source already has a tree of names, such as a site's URLs, set `path` instead of `parent`. It is a list of key segments under the target, ending with the item's own key:
+When the source already has a tree of names, such as a site's URLs, set `path` instead of `parent`. It's a list of key segments under the target, ending with the item's own key:
 
 ```typescript title="src/mastra/importers/site.ts"
 await ctx.items.upsert({ sourceId: url, title, body, path: ['agents', 'tools'] })
@@ -128,12 +128,12 @@ Knowledge creates any folder on the path that doesn't exist yet as an empty page
 
 A path item is refused as `invalid` when:
 
-- It also sets `parent` or `fallbackParent`.
+- It also sets `fallbackParent`, or sets `parent` to anything other than `null`.
 - Its path is empty, or a segment is empty.
 - The target's path and the item's path together are more than ten keys deep, or a segment is too long for a page key.
 - Its `sourceId` starts with `~path:`. Knowledge keeps that prefix for the folders it creates.
 
-A path item is refused as `occupied` when another item of the same importer already sits at the path, or when a move would land on a page that holds the path. A page a person moved out of the target stays where they put it.
+A path item is refused as `occupied` when another item of the same importer already sits at the path, or when its path changes to one that another page holds. The exception is a folder Knowledge created for this importer: the folder's children move under the item's page, and the folder is deleted. This is refused as `occupied` when a person left notes on the folder, or when the folder's body would replace a body the item's page already keeps. A page a person moved out of the target stays where they put it.
 
 Placing by path needs a store that can change a page's key: PostgreSQL, LibSQL and the in-memory store. MySQL and MongoDB refuse every path item as `invalid`, and the run logs a warning once.
 
