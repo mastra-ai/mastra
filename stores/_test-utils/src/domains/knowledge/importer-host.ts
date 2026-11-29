@@ -2573,6 +2573,20 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect((await page('notion/links'))!.body).toContain('notion/handbook');
     });
 
+    it("refuses a path change into the item's own subtree invalid, and rolls back a folder it made on the way", async () => {
+      const { run, page, node } = await pathSetup();
+      await run([at('a', ['a'])]);
+      const a = (await page('notion/a'))!;
+      expect(await run([at('a', ['a', 'b'])])).toMatchObject({ refused: [{ sourceId: 'a', reason: 'invalid' }] });
+      expect(await run([at('a', ['a', 'b', 'c'])])).toMatchObject({
+        counts: { created: 0 },
+        refused: [{ sourceId: 'a', reason: 'invalid' }],
+      });
+      expect(await page('notion/a/b')).toBeNull();
+      expect(await node('~path:a/b')).toBeNull();
+      expect((await page('notion/a'))!).toMatchObject({ id: a.id, version: a.version });
+    });
+
     it('refuses two items that swap paths in one flush occupied and leaves both where they were', async () => {
       const { run, page } = await pathSetup();
       await run([at('x', ['x']), at('y', ['y'])]);
