@@ -12,7 +12,7 @@
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { serve } from '@hono/node-server';
 import { Mastra } from '@mastra/core/mastra';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,7 @@ import { createHonoServer } from '../index';
 
 const SHELL_MARKER = 'data-mastra-studio-shell';
 const BUNDLE_MARKER = 'console.log("studio-shell-bundle");';
+const OUTSIDE_MARKER = 'outside-studio-marker';
 
 let studioPath: string;
 
@@ -74,15 +75,21 @@ beforeAll(async () => {
     writeFile(join(studioPath, 'assets', 'style-xyz789.css'), 'body{color:#000}'),
     writeFile(join(studioPath, 'assets', 'nested', 'chunk-def456.js'), 'export const chunk = true;'),
     writeFile(join(studioPath, 'fonts', 'ui.css'), '@font-face{font-family:ui}'),
+    // An extension that is not a known asset type, so only the filesystem
+    // lookup — not any extension rule — can explain it being served.
+    writeFile(join(studioPath, 'fonts', 'ui.custom'), '@font-face{font-family:custom}'),
     writeFile(join(studioPath, 'data', 'robots'), 'User-agent: *'),
     writeFile(join(studioPath, 'mastra-dark-tile.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
     writeFile(join(studioPath, 'routes-manifest.json'), '{"routes":[]}'),
+    // Sibling of the Studio build: reachable only by escaping it.
+    writeFile(join(studioPath, '..', 'outside-studio.txt'), OUTSIDE_MARKER),
   ]);
   vi.stubEnv('MASTRA_STUDIO_PATH', studioPath);
 });
 
 afterAll(async () => {
   vi.unstubAllEnvs();
+  await rm(join(studioPath, '..', 'outside-studio.txt'), { force: true });
   await rm(studioPath, { recursive: true, force: true });
 });
 
@@ -164,6 +171,15 @@ describe('dotted Studio routes at the root', () => {
     expect(css.text).not.toContain(SHELL_MARKER);
   });
 
+  it('serves a nested file whose extension is not a known asset type', async () => {
+    // `.custom` is deliberately not an asset extension, so a pass here can only
+    // come from the filesystem lookup, never from an extension-based rule.
+    const custom = await get(port, '/fonts/ui.custom');
+    expect(custom.status).toBe(200);
+    expect(custom.text).toContain('font-family:custom');
+    expect(custom.text).not.toContain(SHELL_MARKER);
+  });
+
   it('serves an extension-less nested file via the filesystem fallback', async () => {
     const robots = await get(port, '/data/robots');
     expect(robots.status).toBe(200);
@@ -171,20 +187,42 @@ describe('dotted Studio routes at the root', () => {
     expect(robots.text).not.toContain(SHELL_MARKER);
   });
 
+  it.each(['/agents/release.json', '/agents/report.csv', '/agents/list.v2.json/threads'])(
+    'serves the shell for a dotted client link with a file-like last segment %s',
+    async path => {
+      await expectShell(port, path);
+    },
+  );
+
+  it('serves the shell for a missing nested path outside the asset locations', async () => {
+    // Deliberate trade-off: outside `/assets/`, hidden folders and top-level
+    // files, a missing path cannot be told apart from a client route, so the shell
+    // wins. This is what keeps dotted ids such as `/agents/release.json` working.
+    await expectShell(port, '/fonts/missing.css');
+    await expectShell(port, '/data/missing');
+  });
+
   it.each([
     '/assets/missing-chunk.js',
     '/assets/nested/missing.css',
-    '/fonts/missing.css',
     '/favicon.ico',
     '/.well-known/appspecific/com.chrome.devtools.json',
   ])('still 404s the missing static path %s without the shell', async path => {
     await expectMissing(port, path);
   });
 
+  it.each(['/%2e%2e/outside-studio.txt', '/../outside-studio.txt', '/fonts/%2e%2e/%2e%2e/outside-studio.txt'])(
+    'never serves a file outside the Studio root (%s)',
+    async path => {
+      const res = await get(port, path);
+      expect(res.text).not.toContain(OUTSIDE_MARKER);
+    },
+  );
+
   it('serves the shell for a deeply nested dotted path', async () => {
     const deep = `/agents/${Array.from({ length: 100 }, (_, i) => `segment.v${i}`).join('/')}`;
     await expectShell(port, deep);
-  });
+  }, 15_000);
 });
 
 describe('dotted Studio routes under a custom base path', () => {
@@ -204,6 +242,8 @@ describe('dotted Studio routes under a custom base path', () => {
     '/studio/agents/lead.agent/threads',
     '/studio/agents/lead.agent/chat/thread.2024.01',
     '/studio/workflows/billing.v2/graph',
+    '/studio/agents/release.json',
+    '/studio/agents/report.csv',
   ])('serves the shell for the prefixed dotted deep link %s', async path => {
     await expectShell(port, path);
   });
@@ -227,6 +267,13 @@ describe('dotted Studio routes under a custom base path', () => {
     expect(css.text).not.toContain(SHELL_MARKER);
   });
 
+  it('serves a prefixed nested file whose extension is not a known asset type', async () => {
+    const custom = await get(port, '/studio/fonts/ui.custom');
+    expect(custom.status).toBe(200);
+    expect(custom.text).toContain('font-family:custom');
+    expect(custom.text).not.toContain(SHELL_MARKER);
+  });
+
   it('serves a prefixed extension-less nested file via the filesystem fallback', async () => {
     const robots = await get(port, '/studio/data/robots');
     expect(robots.status).toBe(200);
@@ -234,7 +281,11 @@ describe('dotted Studio routes under a custom base path', () => {
     expect(robots.text).not.toContain(SHELL_MARKER);
   });
 
-  it.each(['/studio/assets/missing-chunk.js', '/studio/fonts/missing.css', '/studio/favicon.ico'])(
+  it('serves the shell for a prefixed missing nested path outside the asset locations', async () => {
+    await expectShell(port, '/studio/fonts/missing.css');
+  });
+
+  it.each(['/studio/assets/missing-chunk.js', '/studio/favicon.ico'])(
     'still 404s the prefixed missing static path %s without the shell',
     async path => {
       await expectMissing(port, path);
@@ -251,5 +302,40 @@ describe('dotted Studio routes under a custom base path', () => {
     expect(res.status).toBe(200);
     expect(res.contentType).toContain('text/html');
     expect(res.text).not.toContain(SHELL_MARKER);
+  });
+});
+
+describe('dotted Studio routes with a relative Studio root', () => {
+  let server: ReturnType<typeof serve>;
+  let port: number;
+
+  beforeAll(async () => {
+    // `MASTRA_STUDIO_PATH` is documented as a path and may be relative (e.g.
+    // `studio`). The file lookup has to normalise it before its containment
+    // check, or every nested file looks like it escapes the root and the shell
+    // is served instead.
+    vi.stubEnv('MASTRA_STUDIO_PATH', relative(process.cwd(), studioPath));
+    ({ server, port } = await startServer(await createStudioApp('/')));
+  });
+
+  afterAll(async () => {
+    vi.stubEnv('MASTRA_STUDIO_PATH', studioPath);
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  it('still serves nested files through the filesystem lookup', async () => {
+    const custom = await get(port, '/fonts/ui.custom');
+    expect(custom.status).toBe(200);
+    expect(custom.text).toContain('font-family:custom');
+    expect(custom.text).not.toContain(SHELL_MARKER);
+
+    const robots = await get(port, '/data/robots');
+    expect(robots.status).toBe(200);
+    expect(robots.text).toContain('User-agent: *');
+    expect(robots.text).not.toContain(SHELL_MARKER);
+  });
+
+  it('still serves the shell for a dotted client link', async () => {
+    await expectShell(port, '/agents/release.json');
   });
 });

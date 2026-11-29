@@ -475,6 +475,9 @@ export const environmentRoute = registerApiRoute('/environment', {
         '/agents/lead.agent/threads',
         '/agents/lead.agent/chat/thread.2024.01',
         '/workflows/billing.v2/graph',
+        // An agent id whose last segment looks like a file: still a client route,
+        // so it must serve the shell rather than being treated as an asset.
+        '/agents/release.json',
       ];
       for (const route of dottedRoutes) {
         const res = await fetch(`http://localhost:${port}${route}`);

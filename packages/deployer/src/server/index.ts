@@ -1,5 +1,4 @@
-import { statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import type { Server as HttpServer } from 'node:http';
 import * as https from 'node:https';
 import { join, dirname, resolve, sep } from 'node:path';
@@ -56,54 +55,15 @@ const getStudioPath = () => {
 };
 
 /**
- * Extensions that identify a Studio static file. A dotted path inside the Studio
- * mount is a client-side route when its last segment ends in anything else — for
- * example `/agents/lead.agent`, where `.agent` is part of the id, not a file type.
- */
-const STUDIO_STATIC_FILE_EXTENSIONS = new Set([
-  '.js',
-  '.mjs',
-  '.cjs',
-  '.css',
-  '.map',
-  '.json',
-  '.txt',
-  '.xml',
-  '.webmanifest',
-  '.svg',
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.avif',
-  '.ico',
-  '.bmp',
-  '.woff',
-  '.woff2',
-  '.ttf',
-  '.otf',
-  '.eot',
-  '.wasm',
-  '.mp4',
-  '.webm',
-  '.mp3',
-  '.wav',
-  '.pdf',
-  '.zip',
-]);
-
-const hasStaticFileExtension = (pathname: string) => {
-  const lastSegment = pathname.slice(pathname.lastIndexOf('/') + 1);
-  const dot = lastSegment.lastIndexOf('.');
-  return dot > 0 && STUDIO_STATIC_FILE_EXTENSIONS.has(lastSegment.slice(dot).toLowerCase());
-};
-
-/**
  * Resolve a Studio-relative request path to a real file inside the Studio build,
  * or `undefined` when it is not a file (or would escape the Studio directory).
+ *
+ * The Studio root is normalised to an absolute path first: `getStudioPath()` can
+ * return a relative value (e.g. `MASTRA_STUDIO_PATH=studio`), and the containment
+ * check has to compare like with like or every lookup misses and real nested
+ * files fall through to the HTML shell.
  */
-const resolveStudioFile = (studioRelativePath: string) => {
+const resolveStudioFile = async (studioRelativePath: string) => {
   const candidates = [studioRelativePath];
   try {
     const decoded = decodeURIComponent(studioRelativePath);
@@ -114,14 +74,14 @@ const resolveStudioFile = (studioRelativePath: string) => {
     // Malformed percent-encoding: fall back to the raw path.
   }
 
-  const root = getStudioPath();
+  const root = resolve(getStudioPath());
   for (const candidate of candidates) {
     const resolved = resolve(root, `.${candidate}`);
     if (!resolved.startsWith(`${root}${sep}`)) {
       continue;
     }
     try {
-      if (statSync(resolved).isFile()) {
+      if ((await stat(resolved)).isFile()) {
         return resolved;
       }
     } catch {
@@ -136,19 +96,19 @@ const resolveStudioFile = (studioRelativePath: string) => {
  * a static-file request. `studioRelativePath` is the request path with the
  * configured Studio base removed (root mounting passes the original path).
  *
- * Studio's Vite build writes hashed chunks under `/assets/` and public files at
- * the top level, but may also ship nested files elsewhere (fonts, images,
- * manifests). A path is static when it is an explicit asset location, when it
- * maps to a real file in the build, or when its last segment looks like a file;
- * anything else — including nested routes whose segments contain a dot, such as
- * `/agents/lead.agent/threads` — is a client-side route and must reach the
- * injected Studio HTML fallback instead of being skipped as a file.
+ * A request is static when it lives where Studio only ever serves files from —
+ * `/assets/…` (Vite's hashed chunks), a top-level hidden asset folder such as
+ * `/.well-known/…`, or a top-level non-`.html` file — or when it maps to a real
+ * file in the build. A *missing* asset in those locations still 404s instead of
+ * silently becoming a successful HTML response.
  *
- * Known trade-off: a client-side route whose last segment ends in a static asset
- * extension (e.g. an agent id of `report.csv`) cannot be told apart from a
- * missing file here, so it 404s instead of returning the shell.
+ * Everything else is a client-side route and must reach the injected Studio HTML
+ * fallback. The classifier deliberately never keys off the *extension* of the
+ * last segment: an agent id may end in anything, so `/agents/release.json` with
+ * no file on disk is a route exactly like `/agents/lead.agent`. Deciding by
+ * extension would 404 those ids, which is the bug this helper exists to fix.
  */
-const isStudioStaticFileRequest = (studioRelativePath: string) => {
+const isStudioStaticFileRequest = async (studioRelativePath: string) => {
   // Explicit `.html` routes always render the injected shell, matching the
   // pre-existing behaviour (e.g. `/index.html`, `/docs.html`).
   if (studioRelativePath.endsWith('.html')) {
@@ -167,16 +127,15 @@ const isStudioStaticFileRequest = (studioRelativePath: string) => {
   if (!withoutLeadingSlash.includes('/') && withoutLeadingSlash.includes('.')) {
     return true;
   }
-  // A file-looking last segment is a static request, so a missing asset 404s
-  // instead of silently becoming the HTML shell.
-  if (hasStaticFileExtension(studioRelativePath)) {
-    return true;
-  }
-  // Cheap checks above miss extension-less nested files (e.g. `data/robots`);
-  // fall back to the filesystem, which is the only remaining way a path inside
-  // the Studio mount can be a real file. Kept last so routed requests that
-  // already look like routes do not pay for a `statSync` when they need not.
-  return resolveStudioFile(studioRelativePath) !== undefined;
+  // Nothing above can recognise a nested file outside those locations: such a
+  // path carries no reliable marker, whether it is extension-less (`data/robots`)
+  // or carries an extension a client id could just as easily use. The filesystem
+  // is therefore the only signal left, and it is the last resort.
+  //
+  // Trade-off: a *missing* nested file outside the asset locations cannot be told
+  // apart from a client route, so it returns the shell rather than 404. Real
+  // files are always served, which is what keeps nested public files working.
+  return (await resolveStudioFile(studioRelativePath)) !== undefined;
 };
 
 // Use adapter type definitions
@@ -627,12 +586,12 @@ export async function createHonoServer(
     const servesStudio = Boolean(options?.studio && isStudioRoute);
 
     // Static-file boundary. Inside Studio the location decides whether a path is
-    // a static file, so dotted client-side routes such as `/agents/lead.agent`
-    // still reach the SPA shell: only `/assets/...`, top-level hidden asset
-    // folders and top-level non-HTML files are treated as static. Outside Studio
-    // the legacy "any dotted path" skip is kept verbatim.
+    // a static file — `/assets/…`, top-level hidden asset folders and top-level
+    // non-`.html` files — so a dotted client-side route such as
+    // `/agents/lead.agent` or `/agents/release.json` still reaches the SPA shell.
+    // Outside Studio the legacy "any dotted path" skip is kept verbatim.
     if (servesStudio) {
-      if (isStudioStaticFileRequest(requestPath.slice(studioBasePath.length))) {
+      if (await isStudioStaticFileRequest(requestPath.slice(studioBasePath.length))) {
         return await next();
       }
     } else if (requestPath.includes('.') && !requestPath.endsWith('.html')) {
