@@ -307,7 +307,7 @@ function parseActivationTTLConfig(
   return parsed;
 }
 
-import { addRelativeTimeToObservations } from './date-utils';
+import { addObservationDateGaps, buildObservationDateHints } from './date-utils';
 import { omDebug, omError } from './debug';
 import {
   buildExtractedValueContextSections,
@@ -423,6 +423,7 @@ type InvocationModelResolution<TModel> = {
 export class ObservationalMemory {
   private storage: MemoryStorage;
   private tokenCounter: TokenCounter;
+  private readonly liveDateHints: boolean;
   readonly scope: 'resource' | 'thread';
   /** Whether retrieval-mode observation groups are enabled. */
   readonly retrieval: boolean;
@@ -613,6 +614,7 @@ export class ObservationalMemory {
 
     this.shouldObscureThreadIds = config.obscureThreadIds || false;
     this.storage = config.storage;
+    this.liveDateHints = config.liveDateHints ?? true;
     this.scope = config.scope ?? 'thread';
     this.retrieval = Boolean(config.retrieval);
     this.retrievalScope = typeof config.retrieval === 'object' ? (config.retrieval.scope ?? 'resource') : 'resource';
@@ -2095,15 +2097,15 @@ export class ObservationalMemory {
     timeZone?: string,
   ): string[] {
     // Optimize observations to save tokens unless retrieval mode needs durable group metadata preserved.
-    let optimized = retrieval
+    const optimized = retrieval
       ? (renderObservationGroupsForReflection(observations, { includeReflectionKind: true }) ??
         optimizeObservationsForContext(observations))
       : optimizeObservationsForContext(observations);
 
-    // Add relative time annotations to date headers if currentDate is provided
-    if (currentDate) {
-      optimized = addRelativeTimeToObservations(optimized, currentDate, timeZone);
-    }
+    // Relative dates change at record-local midnight; keep them outside the stable observation chunks.
+    const dateHints =
+      this.liveDateHints && currentDate ? buildObservationDateHints(optimized, currentDate, timeZone) : undefined;
+    const stableObservations = currentDate ? addObservationDateGaps(optimized) : optimized;
 
     const messages = [
       `${getObservationContextPrompt(this.scope)}\n\n${OBSERVATION_CONTEXT_INSTRUCTIONS}${retrieval ? `\n\n${getRetrievalInstructions(this.retrievalScope, this.retrievalInstructions, this.retrievalSearch, this.storage.supportsObservationalMemoryHistorySearch === true)}` : ''}`,
@@ -2116,9 +2118,14 @@ export class ObservationalMemory {
       );
     }
 
-    const observationChunks = this.splitObservationContextChunks(optimized);
-    if (observationChunks.length > 0) {
-      messages.push('<observations>', ...observationChunks, '</observations>');
+    // Each chunk is a closed block of its own, so the log ends on its newest chunk rather than a shared closing
+    // tag. An append then only adds messages after it, and a prompt-cache prefix ending there is still valid.
+    const observationChunks = this.splitObservationContextChunks(stableObservations);
+    for (const chunk of observationChunks) {
+      messages.push(`<observations>\n${chunk}\n</observations>`);
+    }
+    if (observationChunks.length > 0 && dateHints) {
+      messages.push(dateHints);
     }
 
     // Dynamically inject current-task from thread metadata (not stored in observations)
@@ -2880,6 +2887,22 @@ ${formattedMessages}
     let backoffTriggered = false;
     const retentionCounter = typeof retentionFloor === 'number' ? new TokenCounter() : null;
 
+    // A transcript's token count is the sum of its per-message counts plus a fixed
+    // overhead (zero when empty), so the retention check tracks the remaining
+    // count incrementally instead of re-counting every message for each candidate.
+    const tokensById = new Map<string, number>();
+    let remainingTokens = 0;
+    let remainingIds = 0;
+    if (retentionCounter) {
+      const countable = messages.filter(m => m?.id && m.id !== 'om-continuation');
+      remainingTokens = retentionCounter.countMessages(countable);
+      for (const m of countable) {
+        tokensById.set(m.id, (tokensById.get(m.id) ?? 0) + retentionCounter.countMessage(m));
+      }
+      remainingIds = tokensById.size;
+    }
+    const remainingCount = (tokens: number, ids: number) => (ids === 0 ? 0 : tokens);
+
     for (const msg of messages) {
       if (!msg?.id || msg.id === 'om-continuation' || !observedSet.has(msg.id)) continue;
       if (preserveSet?.has(msg.id)) {
@@ -2891,37 +2914,48 @@ ${formattedMessages}
       const totalParts = msg.content?.parts?.length ?? 0;
 
       if (unobservedParts.length > 0 && unobservedParts.length < totalParts) {
+        const tokensBefore = retentionCounter ? retentionCounter.countMessage(msg) : 0;
         msg.content.parts = unobservedParts;
+        if (retentionCounter) {
+          const delta = retentionCounter.countMessage(msg) - tokensBefore;
+          tokensById.set(msg.id, (tokensById.get(msg.id) ?? 0) + delta);
+          if (!idsToRemove.has(msg.id)) {
+            remainingTokens += delta;
+          }
+        }
         continue;
       }
 
+      const alreadyRemoved = idsToRemove.has(msg.id);
+      const msgTokens = tokensById.get(msg.id) ?? 0;
+
       if (retentionCounter && typeof retentionFloor === 'number') {
-        const nextRemainingMessages = messages.filter(
-          m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id) && m.id !== msg.id,
-        );
-        const remainingIfRemoved = retentionCounter.countMessages(nextRemainingMessages);
-        if (remainingIfRemoved < retentionFloor) {
+        const idsIfRemoved = alreadyRemoved ? remainingIds : remainingIds - 1;
+        const tokensIfRemoved = alreadyRemoved ? remainingTokens : remainingTokens - msgTokens;
+        if (remainingCount(tokensIfRemoved, idsIfRemoved) < retentionFloor) {
           skipped += 1;
           backoffTriggered = true;
           break;
         }
       }
 
+      if (!alreadyRemoved) {
+        remainingTokens -= msgTokens;
+        remainingIds -= 1;
+      }
       idsToRemove.add(msg.id);
       removalOrder.push(msg.id);
     }
 
     if (retentionCounter && typeof retentionFloor === 'number' && idsToRemove.size > 0) {
-      let remainingMessages = messages.filter(m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id));
-      let remainingTokens = retentionCounter.countMessages(remainingMessages);
-
-      while (remainingTokens < retentionFloor && removalOrder.length > 0) {
+      while (remainingCount(remainingTokens, remainingIds) < retentionFloor && removalOrder.length > 0) {
         const restoreId = removalOrder.pop()!;
-        idsToRemove.delete(restoreId);
+        if (idsToRemove.delete(restoreId)) {
+          remainingTokens += tokensById.get(restoreId) ?? 0;
+          remainingIds += 1;
+        }
         skipped += 1;
         backoffTriggered = true;
-        remainingMessages = messages.filter(m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id));
-        remainingTokens = retentionCounter.countMessages(remainingMessages);
       }
     }
 

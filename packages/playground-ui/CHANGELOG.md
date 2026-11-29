@@ -1,5 +1,125 @@
 # @mastra/playground-ui
 
+## 72.0.0-alpha.12
+
+### Patch Changes
+
+- Dashboard tables, score widgets and charts reading traces or spans now say why the server refused their query. When the request fails with a 422 whose first issue carries a message, the card shows that message instead of "Couldn't load this data. Try again in a moment.", and drops the Retry button, since retrying gets the same refusal. Every other error keeps its existing behavior. ([#31865](https://github.com/mastra-ai/mastra/pull/31865))
+
+- Updated dependencies [[`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`9900fbd`](https://github.com/mastra-ai/mastra/commit/9900fbdc2032be19867dfa86500d8aee09650b52), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/memory@1.42.0-alpha.2
+  - @mastra/client-js@1.63.0-alpha.11
+  - @mastra/core@1.87.0-alpha.11
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/react@1.17.0-alpha.11
+
+## 72.0.0-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1)]:
+  - @mastra/core@1.87.0-alpha.10
+  - @mastra/client-js@1.63.0-alpha.10
+  - @mastra/react@1.17.0-alpha.10
+
+## 72.0.0-alpha.10
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/client-js@1.63.0-alpha.9
+  - @mastra/react@1.17.0-alpha.9
+
+## 72.0.0-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`2b1b692`](https://github.com/mastra-ai/mastra/commit/2b1b692d08564d1f79fb162b2b1146cc55491877), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`dcc769b`](https://github.com/mastra-ai/mastra/commit/dcc769b81cd723efcce4ba75ee1d001b8bd86983), [`3c40be9`](https://github.com/mastra-ai/mastra/commit/3c40be9868aca6d7ba46f0d7f145adbbf4f97411), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed)]:
+  - @mastra/core@1.87.0-alpha.8
+  - @mastra/client-js@1.63.0-alpha.8
+  - @mastra/memory@1.41.4-alpha.1
+  - @mastra/react@1.17.0-alpha.8
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
+## 72.0.0-alpha.8
+
+### Minor Changes
+
+- Added the parts for a managed agent's chat page, and a few small additions they need: ([#31795](https://github.com/mastra-ai/mastra/pull/31795))
+
+  - **`ChatLayout`** puts threads in a card on the left and Details in a card on the right, with the chat flat between them. Opening or closing either card slides it while the chat resizes. `{` toggles threads and `]` toggles Details; on phones both open as drawers.
+  - **`ThreadsCard`** lists threads with their agents' avatars and a lock on private ones. `ThreadsCard.FilterMenu` filters by agent and visibility from inside the search field.
+  - **`AgentTabs`** and **`AgentEditMenu`** hold the agent's Chat, Traces and Versions tabs and its Edit menu.
+  - **`DetailsCard`** is the shared Details card, used by `ChatLayout` and `DocumentEditor`, with sections, facts, stats, chips that fold into `+N`, and a hover pencil for editing a section.
+  - **`ToolRow`** and **`AddToolsDialog`** add and connect tools.
+  - `SearchInput` takes an `action` for a control at the end of the field, and `ProviderLogo` takes `tinted` for one-color logos that should follow the text color.
+
+  ```tsx
+  const [detailsOpen, setDetailsOpen] = useState(true);
+
+  <ChatLayout
+    threads={<ThreadsCard>…</ThreadsCard>}
+    details={<DetailsCard>…</DetailsCard>}
+    detailsOpen={detailsOpen}
+    onDetailsOpenChange={setDetailsOpen}
+  >
+    {conversation}
+  </ChatLayout>;
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051)]:
+  - @mastra/core@1.87.0-alpha.7
+  - @mastra/client-js@1.63.0-alpha.7
+  - @mastra/react@1.17.0-alpha.7
+
+## 72.0.0-alpha.7
+
+### Minor Changes
+
+- Form pages can now show breadcrumbs instead of a back link, and put their side panel on the left. Use them for multi-step create flows such as onboarding, so the page keeps the same way back as the rest of the app and its step list sits before the form. ([#31702](https://github.com/mastra-ai/mastra/pull/31702))
+
+  ```tsx
+  <PageLayout
+    variant="form"
+    breadcrumbs={<Breadcrumb>{/* Agents / New agent */}</Breadcrumb>}
+    title="New agent"
+    aside={<Steps>{/* Basics, Instructions, Tools, Review */}</Steps>}
+    asidePlacement="start"
+  >
+    {sections}
+  </PageLayout>
+  ```
+
+  A form shows one way back: passing `breadcrumbs` together with `backHref` or `backLabel` is a type error. `asidePlacement` defaults to `end`, so existing forms look the same. A start-side aside hides on narrow screens, where a step list would push the fields down.
+
+- Added three parts for editing documents such as prompts and skills: ([#31704](https://github.com/mastra-ai/mastra/pull/31704))
+
+  - **`MarkdownDiff`** shows how a markdown document changed as rendered text, with removed words struck through and added words underlined. Headings, lists and code keep their formatting.
+  - **`SaveBar`** holds an editor's status and its Save and Publish actions. `tone="success"` and `tone="error"` color the status and add an icon; an error also shakes the bar once and is announced as an alert.
+  - **`VersionTimeline`** lists a document's versions with their state, author and actions such as Compare and Restore.
+
+  ```tsx
+  <SaveBar status="Couldn’t publish. Your draft is saved." tone="error">
+    <Button variant="primary">Try again</Button>
+  </SaveBar>
+
+  <MarkdownDiff before={published} after={draft} />
+  ```
+
+  `SettingsContainer` now turns into an inset inside any element marked `data-surface="card"`, the same way it does inside a dialog.
+
+### Patch Changes
+
+- Fixed code blocks in your own chat messages collapsing to the width of a short line of text above them. The message now widens to fit the code, up to its usual maximum width, and longer lines scroll inside the block. ([#31801](https://github.com/mastra-ai/mastra/pull/31801))
+
+- Updated dependencies [[`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f)]:
+  - @mastra/core@1.87.0-alpha.6
+  - @mastra/client-js@1.63.0-alpha.6
+  - @mastra/react@1.17.0-alpha.6
+
 ## 72.0.0-alpha.6
 
 ### Minor Changes
