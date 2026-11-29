@@ -1418,6 +1418,10 @@ export function KnowledgePageExplorer({
   const pageOverGraph = overlay && showPage;
   const floatingToolbar = fullBleedGraph && graphShown && !showPage;
   const toolbar = useMeasuredAutoHeight();
+  // A narrow graph has no page panel: a focused sequence's items dock along its bottom instead.
+  const sequenceDock = useMeasuredAutoHeight<HTMLElement>();
+  const sequenceDocked =
+    !overlay && graphShown && !!focusedSequence && !!focusedSequenceId && !!source.useSequencePreviews;
   const noticeSurface = floatingToolbar ? cn('w-fit rounded-lg px-2 py-1', overlaySurfaceStyle) : undefined;
   const drawerOpen = overlay && !showPage && !!selectedPageId && !isNotFound(selected.error);
   const drawerPageId = drawerOpen && selectedPageId ? selectedPageId : undefined;
@@ -1427,6 +1431,8 @@ export function KnowledgePageExplorer({
     left: treeInset(overlay, treeOpen),
     right: drawerPageId ? PAGE_DRAWER_INSET : 0,
     top: floatingToolbar ? (toolbar.height ?? 0) : 0,
+    // The card sits 0.5rem above the pane's edge.
+    bottom: sequenceDocked && sequenceDock.height ? sequenceDock.height + 8 : 0,
   };
   const insetStyle: InsetStyle = {
     '--knowledge-toolbar-inset': `${graphInsets.top}px`,
@@ -1735,9 +1741,9 @@ export function KnowledgePageExplorer({
                   onMentionSelect={setMention}
                 />
               ) : null}
-              {/* No page panel opens over a narrow graph: a focused sequence's items dock under it instead. */}
-              {!overlay && graphShown && focusedSequence && focusedSequenceId && source.useSequencePreviews ? (
+              {sequenceDocked && focusedSequence && focusedSequenceId ? (
                 <KnowledgeSequencePreviewCard
+                  ref={sequenceDock.ref}
                   className="absolute inset-x-2 bottom-2 z-10"
                   sequence={focusedSequence}
                   preview={sequencePreviews.get(focusedSequenceId)}

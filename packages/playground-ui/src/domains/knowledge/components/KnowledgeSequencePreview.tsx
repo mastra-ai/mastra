@@ -1,3 +1,5 @@
+import type { Ref } from 'react';
+
 import { SEQUENCE_PREVIEW_LIMIT, sequenceItemText } from '../lib/sequencePreview';
 import type { SequencePreview } from '../lib/sequencePreview';
 import type { KnowledgePagePayload } from '../pageTypes';
@@ -151,11 +153,13 @@ export function KnowledgeSequencePreviewList({ preview, pending, onOpenItem, onO
 export function KnowledgeSequencePreviewCard({
   sequence,
   className,
+  ref,
   ...list
-}: PreviewListProps & { sequence: KnowledgePagePayload; className?: string }) {
+}: PreviewListProps & { sequence: KnowledgePagePayload; className?: string; ref?: Ref<HTMLElement> }) {
   const total = list.preview?.itemCount ?? sequence.sequence?.itemCount;
   return (
     <section
+      ref={ref}
       aria-label={`${sequence.name} items`}
       data-testid="knowledge-sequence-card"
       className={cn('flex flex-col gap-1 rounded-md border border-border bg-card p-2 shadow-overlay', className)}

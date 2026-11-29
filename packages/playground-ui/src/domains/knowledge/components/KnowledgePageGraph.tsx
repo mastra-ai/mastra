@@ -20,6 +20,7 @@ import {
   INITIAL_SETTLE_MS,
   nudgeAxis,
   uncoveredInsets,
+  uncoveredBottomInset,
   uncoveredTopInset,
 } from '../lib/fitViewport';
 import type { PaneInsets } from '../lib/fitViewport';
@@ -1492,13 +1493,18 @@ function KnowledgePageGraphInner({
     if (!anchor || width === 0 || height === 0) return;
     const covered = uncoveredInsets(width, insets);
     const top = uncoveredTopInset(height, insets.top);
+    const bottom = uncoveredBottomInset(height, insets);
     const view = flow.getViewport();
     const dx = nudgeAxis(
       anchor.position.x * view.zoom + view.x - covered.left,
       (anchor.width ?? 0) * view.zoom,
       width - covered.left - covered.right,
     );
-    const dy = nudgeAxis(anchor.position.y * view.zoom + view.y - top, (anchor.height ?? 0) * view.zoom, height - top);
+    const dy = nudgeAxis(
+      anchor.position.y * view.zoom + view.y - top,
+      (anchor.height ?? 0) * view.zoom,
+      height - top - bottom,
+    );
     if (dx === 0 && dy === 0) return;
     void flow.setViewport({ zoom: view.zoom, x: view.x + dx, y: view.y + dy }, duration ? { duration } : undefined);
   }, []);
@@ -1545,7 +1551,7 @@ function KnowledgePageGraphInner({
   const initialized = useRef(false);
   useEffect(() => {
     if (initialized.current) nudgeToSelection(fitDuration(prefersMotion()));
-  }, [insets.left, insets.right, insets.top, nudgeToSelection]);
+  }, [insets.left, insets.right, insets.top, insets.bottom, nudgeToSelection]);
 
   // The first view is refitted while the graph is still filling in (ring pages, children, links arrive over the
   // first moments), until the user does anything or the window closes. After that the view is theirs.
