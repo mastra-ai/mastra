@@ -11,6 +11,7 @@ import { Button } from '@/ds/components/Button';
 import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
+import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
 import { SettingsContainer, SettingsItem, SettingsRow } from '@/ds/new/settings';
 import type { LinkComponent } from '@/ds/types/link-component';
 
@@ -31,6 +32,8 @@ export interface FactorySettingsIntake {
   sources: IntakeSettingsSources;
   /** The board Rules page with the intake order; omitted when there's no board to link to. */
   rulesHref?: string;
+  /** Where the host manages the accounts these sources connect through, e.g. Mastra Connect. */
+  manage?: { href: string; label: string };
   LinkComponent: LinkComponent;
 }
 
@@ -58,7 +61,7 @@ function IntakeSkeleton() {
 }
 
 export function IntakeSection() {
-  const { sources, rulesHref, LinkComponent: Link } = useFactorySettingsSlice('intake');
+  const { sources, rulesHref, manage, LinkComponent: Link } = useFactorySettingsSlice('intake');
 
   if (sources.status === 'pending') return <IntakeSkeleton />;
   if (sources.status === 'error') {
@@ -74,7 +77,22 @@ export function IntakeSection() {
   }
 
   return (
-    <SettingsSubsection scope="org" title="Sources" description={SOURCES_DESCRIPTION}>
+    <SettingsSubsection
+      scope="org"
+      title="Sources"
+      description={SOURCES_DESCRIPTION}
+      action={
+        manage && (
+          <Button
+            size="sm"
+            iconEnd={<IconSquareArrowTopRight />}
+            render={<a href={manage.href} target="_blank" rel="noreferrer" />}
+          >
+            {manage.label}
+          </Button>
+        )
+      }
+    >
       <div className="flex flex-col gap-3">
         {sources.sources.map(source =>
           source.listing === 'available' ? (

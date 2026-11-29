@@ -144,6 +144,20 @@ describe('SkillsSection', () => {
 });
 
 describe('IntakeSection', () => {
+  it('links to where the host manages source accounts', () => {
+    withHost(
+      {
+        intake: {
+          sources: { status: 'success', sources: [] },
+          manage: { href: '/settings/connect', label: 'Mastra Connect' },
+          LinkComponent: 'a',
+        },
+      },
+      <IntakeSection />,
+    );
+    expect(screen.getByRole('link', { name: /Mastra Connect/ }).getAttribute('href')).toBe('/settings/connect');
+  });
+
   it('renders the host source cards and links to the intake order', () => {
     render(
       <FactorySettingsHostContext.Provider
