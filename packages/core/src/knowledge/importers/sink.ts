@@ -789,6 +789,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
    * point at the item, a body a person wrote in it is kept in a note on the item's page, and the empty
    * folder goes. A folder someone left notes on, or whose body would replace a body the item's page
    * already keeps, is not absorbed: the item is refused `occupied`, as for any other page at the path.
+   * True when it kept a body: the item then holds a person's text, so its removal gives that back.
    */
   const absorbAt = async (
     self: string,
@@ -797,7 +798,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     page: KnowledgePage,
   ) => {
     const held = await storage.getPageByPath({ scopeId: scope.id, path: [...destination.keys, key], read: 'all' });
-    if (!held || held.id === page.id) return;
+    if (!held || held.id === page.id) return false;
     await storage.lockPages([held.id]);
     const stub = await storage.getPage({ id: held.id, read: 'all' });
     if (!live(stub) || stub.parentId !== destination.page.id || stub.key !== key) {
@@ -831,6 +832,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const emptied = await storage.getPage({ id: stub.id, read: 'all' });
     await storage.deletePage({ id: stub.id, expectedVersion: emptied!.version, deletedBy: provenance.author });
     await importers.deleteNode(binding.id, holder.sourceId);
+    return !!stub.body;
   };
 
   const write = async (
@@ -967,7 +969,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         ) {
           throw new KnowledgeImportRefusalError('invalid');
         }
-        if (item.path) await absorbAt(item.sourceId, destination, key, page);
+        if (item.path && (await absorbAt(item.sourceId, destination, key, page))) adopted = true;
         ({ page, relinked } = await moveOwned(item.sourceId, page, destination, item.path ? key : undefined));
         moved = true;
         // Its own links into its subtree were rendered at the old path.

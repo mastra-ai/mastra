@@ -2802,6 +2802,14 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect(await storage.getPage({ id: folder.id, read: 'all' })).toMatchObject({ deletedAt: expect.anything() });
         const notes = (await storage.listNotes({ pageId: mine.id, read: 'all' })).notes;
         expect(notes.some(note => note.text.endsWith('dana wrote this'))).toBe(true);
+        // The folder's body is a person's: removing every item gives it back instead of deleting the page.
+        await run([
+          { op: 'remove', sourceId: 'c' },
+          { op: 'remove', sourceId: 'd' },
+          { op: 'remove', sourceId: 'a' },
+        ]);
+        expect((await page('notion/agents'))!).toMatchObject({ id: mine.id, body: 'dana wrote this' });
+        expect(await node('a')).toMatchObject({ stub: true, adopted: true });
       });
 
       it("refuses occupied rather than replace the body an adopted page keeps with the folder's body", async () => {
