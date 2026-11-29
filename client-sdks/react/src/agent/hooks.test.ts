@@ -503,6 +503,40 @@ describe('useChat forwards clientTools', () => {
       unmount();
     });
 
+    it('stops retrying a failed subscription when the caller passes a new callback every render', async () => {
+      const failure = Object.assign(new Error('HTTP error! status: 500'), { status: 500 });
+      let attempts = 0;
+      subscribeToThreadMock.mockImplementation(() => {
+        attempts += 1;
+        // A runaway retry loop parks here instead of exhausting the heap.
+        return attempts <= 20 ? Promise.reject(failure) : new Promise(() => {});
+      });
+      const { result, unmount } = renderHook(
+        () =>
+          useChat({
+            agentId: 'test-agent',
+            resourceId: 'resource-1',
+            threadId: 'thread-1',
+            enableThreadSignals: true,
+            withInitialHistory: true,
+            // Studio's chat provider passes this inline, so its identity changes on every render.
+            onThreadSignalsUnsupported: () => {},
+          }),
+        { wrapper },
+      );
+
+      try {
+        await waitFor(() => expect(attempts).toBeGreaterThan(0));
+        for (let round = 0; round < 5; round += 1) await act(async () => {});
+        expect(attempts).toBeLessThanOrEqual(2);
+        expect(result.current.threadSubscriptionError).toBe(failure);
+      } finally {
+        unmount();
+        // Back to the shared implementation, so the rejection does not leak into later tests.
+        subscribeToThreadMock.mockReset();
+      }
+    });
+
     it('uses the agent id as the default resource id', async () => {
       nextSubscribeChunks = [historyChunk(true)];
       const { result, unmount } = renderChat({ resourceId: undefined, withInitialHistory: true });

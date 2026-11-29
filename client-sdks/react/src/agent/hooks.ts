@@ -641,7 +641,6 @@ export const useChat = ({
       const subscriptionAbort = new AbortController();
       _threadSubscriptionAbortRef.current = subscriptionAbort;
       _threadSubscriptionKeyRef.current = subscriptionKey;
-      setSubscriptionFailure(undefined);
 
       // Release the cached subscription state, but only while this attempt
       // still owns it — a newer attempt cleans up after itself.
@@ -675,6 +674,7 @@ export const useChat = ({
           }
 
           _threadSubscriptionRef.current = subscription;
+          setSubscriptionFailure(undefined);
           void subscription
             .processDataStream({
               onChunk: chunk => {
@@ -753,7 +753,13 @@ export const useChat = ({
           if (!isAbortError(error)) {
             console.error('[useChat] Thread subscription failed', error);
             setIsRunning(false);
-            if (ownsSubscription) setSubscriptionFailure({ key: subscriptionKey, error });
+            // Keep the first failure for this key: a new object would re-render, and a caller passing new
+            // callbacks every render would re-run the subscribe effect and retry without end.
+            if (ownsSubscription) {
+              setSubscriptionFailure(current =>
+                current?.key === subscriptionKey ? current : { key: subscriptionKey, error },
+              );
+            }
           }
           throw error;
         });
@@ -1624,8 +1630,9 @@ export const useChat = ({
     initialHistoryPagination,
     /**
      * Why the subscription request for the current agent/resource/thread/config failed, so a caller can stop
-     * waiting on `initialHistoryPagination` and show the failure. Cleared when the next attempt starts, such
-     * as the one a send makes. `undefined` while the subscription is pending, open, or disabled.
+     * waiting on `initialHistoryPagination` and show the failure. Kept while a retry, such as the one a send
+     * makes, is in flight, and cleared once an attempt opens the subscription. `undefined` while the
+     * subscription is pending, open, or disabled.
      */
     threadSubscriptionError,
     tasks,
