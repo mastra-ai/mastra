@@ -109,7 +109,7 @@ describe('cache_control sent for observational memory chunks', () => {
     chunk('09:00', 'User likes tea') + boundary('2026-11-20T09:05:00Z') + chunk('10:00', 'User moved to Sooke');
   const threeChunks = twoChunks + boundary('2026-11-20T10:05:00Z') + chunk('11:00', 'User adopted a cat');
 
-  type Caller = { scope?: 'conversation' | 'system'; tools?: any[]; markInstructions?: boolean };
+  type Caller = { scope?: 'conversation' | 'system'; tools?: any[]; markInstructions?: boolean; automatic?: boolean };
   let lastWarnings: any[] = [];
 
   async function send(activeObservations: string, currentDate: string, currentTask: string, caller: Caller = {}) {
@@ -153,7 +153,11 @@ describe('cache_control sent for observational memory chunks', () => {
     const prompt: any[] = list.get.all.aiV5.prompt();
     if (caller.markInstructions) prompt[0] = { ...prompt[0], providerOptions: callerMark };
     const before = bodies.length;
-    const result = await (model as any).doGenerate({ prompt, tools: caller.tools });
+    const result = await (model as any).doGenerate({
+      prompt,
+      tools: caller.tools,
+      ...(caller.automatic ? { providerOptions: callerMark } : {}),
+    });
     lastWarnings = result.warnings ?? [];
     expect(bodies.length).toBe(before + 1);
     expect(bodies.at(-1).url).toBe('/v1/messages');
@@ -240,6 +244,20 @@ describe('cache_control sent for observational memory chunks', () => {
     expect(body.tools[0].cache_control).toBeDefined();
     expect(body.system[lastChunkIndex(body)].cache_control).toBeDefined();
     expect(breakpoints(body)).toBe(4);
+    expect(capWarnings()).toEqual([]);
+  });
+
+  // Request-level `cacheControl` turns on Anthropic's automatic caching, which takes one of the four slots;
+  // a request with no slot left for it is rejected.
+  it.each([
+    ['system', { tools: [lookupTool] }],
+    ['conversation', {}],
+  ] as const)('leaves a slot for automatic caching in %s scope', async (scope, extra) => {
+    const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', { scope, automatic: true, ...extra });
+
+    expect(body.cache_control).toEqual({ type: 'ephemeral' });
+    expect(breakpoints(body)).toBe(4);
+    expect(markedSystem(body)).not.toContain(lastChunkIndex(body));
     expect(capWarnings()).toEqual([]);
   });
 });
