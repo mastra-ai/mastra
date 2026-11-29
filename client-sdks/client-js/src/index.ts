@@ -202,8 +202,15 @@ export type {
 export { FactoryRequestError } from './resources/factory';
 export type {
   ArtifactListing,
+  CheckCustomProviderBody,
   CredentialWriteScope,
+  CustomProviderCheckFailedResponse,
+  CustomProviderCheckFailure,
+  CustomProviderCheckResponse,
+  CustomProviderInfo,
+  CustomProvidersResponse,
   DirectoryListing,
+  SaveCustomProviderBody,
   FactoryWeb,
   FactoryWebOptions,
   LiveSessionResponse,

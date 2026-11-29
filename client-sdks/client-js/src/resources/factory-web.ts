@@ -1,5 +1,12 @@
 import type {
   ArtifactListing,
+  CheckCustomProviderBody,
+  CustomProviderCheckFailedResponse,
+  CustomProviderCheckFailure,
+  CustomProviderCheckResponse,
+  CustomProviderInfo,
+  CustomProvidersResponse,
+  SaveCustomProviderBody,
   ModelCatalogEntry,
   ProviderInfo,
   DirectoryListing,
@@ -33,6 +40,13 @@ import { toFactoryRequestError } from './factory';
 
 export type {
   ArtifactListing,
+  CheckCustomProviderBody,
+  CustomProviderCheckFailedResponse,
+  CustomProviderCheckFailure,
+  CustomProviderCheckResponse,
+  CustomProviderInfo,
+  CustomProvidersResponse,
+  SaveCustomProviderBody,
   ModelCatalogEntry,
   ModelPackSet,
   ModelSelectionRequest,
@@ -179,6 +193,30 @@ export class FactoryWeb extends BaseResource {
 
   signOutProviderOAuth(id: string, scope?: CredentialWriteScope) {
     return this.request<{ ok: true }>(`${provider(id)}/oauth${scoped(scope)}`, { method: 'DELETE' });
+  }
+
+  // Custom OpenAI-compatible endpoints
+
+  customProviders({ signal }: Read = {}) {
+    return this.request<CustomProvidersResponse>('/config/custom-providers', { signal });
+  }
+
+  /** Refuses with a 422 `custom_endpoint_check_failed` when `check` is set and the connection test fails. */
+  saveCustomProvider(body: SaveCustomProviderBody) {
+    return this.request<{ ok: true; provider: CustomProviderInfo }>('/config/custom-providers', {
+      method: 'POST',
+      body,
+    });
+  }
+
+  checkCustomProvider(body: CheckCustomProviderBody) {
+    return this.request<CustomProviderCheckResponse>('/config/custom-providers/check', { method: 'POST', body });
+  }
+
+  removeCustomProvider(id: string, scope: CredentialWriteScope) {
+    return this.request<{ ok: true }>(`/config/custom-providers/${encodeURIComponent(id)}${scoped(scope)}`, {
+      method: 'DELETE',
+    });
   }
 
   // Voice

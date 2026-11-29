@@ -154,7 +154,7 @@ export const queryKeys = {
   providers: factoryWebKeys.providers,
   mastraGatewayCredits: factoryWebKeys.mastraGatewayCredits,
   availableModels: factoryWebKeys.availableModels,
-  customProviders: () => ['custom-providers'] as const,
+  customProviders: factoryWebKeys.customProviders,
   defaultModel: factoryWebKeys.defaultModel,
   voiceSettingsAll: factoryWebKeys.voiceSettingsAll,
   voiceSettings: factoryWebKeys.voiceSettings,
