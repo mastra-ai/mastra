@@ -22,7 +22,10 @@ export type TimeSignalProviderOptions = {
   interval?: 'minute' | 'hour' | 'day' | number;
   /** IANA time zone, e.g. `'America/Los_Angeles'`. Defaults to the host's time zone. */
   timeZone?: string;
-  /** IANA time zones to report with this instance, instead of `timeZone`. */
+  /**
+   * IANA time zones to report, instead of `timeZone`. All of them share one `<current-time>` tag,
+   * one line per zone, and the tag moves on when any zone enters a new interval.
+   */
   timeZones?: readonly string[];
   /** Locale for the default format. Defaults to `'en-US'`. */
   locale?: string;
@@ -33,7 +36,7 @@ export type TimeSignalProviderOptions = {
    */
   format?: Intl.DateTimeFormatOptions | TimeSignalFormatter;
   /**
-   * `true` (default): the time moves on at wall-clock boundaries in `timeZone` (12:00, 12:15, ...).
+   * `true` (default): the time moves on at wall-clock boundaries in each zone (12:00, 12:15, ...).
    * `false`: it moves on once `interval` has passed since the last time the model was shown.
    */
   align?: boolean;
@@ -59,12 +62,12 @@ function resolveInterval(interval: TimeSignalProviderOptions['interval'], align:
   return ms;
 }
 
-function resolveTimeZone(timeZone: string | undefined): string {
-  const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** The canonical IANA name of `timeZone`; throws for a zone `Intl` doesn't know. */
+function resolveTimeZone(timeZone: string): string {
   try {
-    return new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone;
+    return new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone;
   } catch {
-    throw new Error(`TimeSignalProvider: unknown time zone ${JSON.stringify(zone)}`);
+    throw new Error(`TimeSignalProvider: unknown time zone ${JSON.stringify(timeZone)}`);
   }
 }
 
@@ -135,29 +138,28 @@ function pad(value: number): string {
 }
 
 /**
- * Input processor that keeps a `<current-time>` state signal current. It reads the clock at each model
- * step. With no snapshot in the context window it emits a full `<current-time>` snapshot; after that,
- * each time the interval moves on it emits a `<current-time-update>` delta: the time of day, or the
- * full date and time when the local date has rolled over. It holds no per-thread state and no timers.
+ * Input processor that keeps one `<current-time>` state signal current for every configured zone.
+ * It reads the clock at each model step. With no snapshot in the context window it emits a full
+ * `<current-time>` snapshot, one line per zone; after that, each time the interval moves on in any
+ * zone it emits a `<current-time-update>` delta: the time of day per zone, or the full date and time
+ * for a zone whose local date has rolled over. It holds no per-thread state and no timers.
  */
 class TimeStateProcessor {
   readonly id = 'time-state';
-  // The runner reads tracking under `stateId`; it must match the emitted lane id. One lane per
-  // time zone keeps providers for different zones on one agent from overwriting each other.
-  readonly stateId: string;
+  // The runner reads tracking under `stateId`; it must match the emitted lane id.
+  readonly stateId = TIME_TAG;
 
   readonly #intervalMs: number;
-  readonly timeZone: string;
+  readonly timeZones: readonly string[];
   readonly #locale: string;
   readonly #align: boolean;
   readonly #format: TimeSignalFormatter;
   readonly #formatTime: TimeSignalFormatter;
 
-  constructor(options: TimeSignalProviderOptions = {}) {
+  constructor(options: Omit<TimeSignalProviderOptions, 'timeZone' | 'timeZones'>, timeZones: readonly string[]) {
     this.#align = options.align ?? true;
     this.#intervalMs = resolveInterval(options.interval, this.#align);
-    this.timeZone = resolveTimeZone(options.timeZone);
-    this.stateId = `${TIME_TAG}:${this.timeZone}`;
+    this.timeZones = timeZones;
     this.#locale = options.locale ?? 'en-US';
     const format = options.format;
     this.#format =
@@ -169,6 +171,16 @@ class TimeStateProcessor {
     this.#formatTime = format ? this.#format : timeOfDayFormatter(this.#intervalMs);
   }
 
+  /** The bucket the clock is in for one zone, keyed by its local wall-clock start. */
+  #bucket(now: Date, timeZone: string): string {
+    // A day bucket is just the local date, so it holds across DST changes. Shorter buckets add the
+    // UTC offset, so the two passes of a repeated fall-back hour differ.
+    const clock = localClock(now, timeZone);
+    if (this.#intervalMs === DAY_MS) return clock.date;
+    const startMinutes = (clock.msOfDay - (clock.msOfDay % this.#intervalMs)) / MINUTE_MS;
+    return `${clock.date}T${pad(Math.floor(startMinutes / 60))}:${pad(startMinutes % 60)}${clock.offset}`;
+  }
+
   computeStateSignal(args: ComputeStateSignalArgs): ComputeStateSignalResult {
     const now = new Date();
     // Deltas only make sense next to their snapshot, so the base must be visible to the model.
@@ -176,16 +188,8 @@ class TimeStateProcessor {
     let cacheKey: string;
 
     if (this.#align) {
-      // Key the bucket by its local wall-clock start, so buckets align to boundaries in any
-      // offset. A day bucket is just the local date, so it holds across DST changes. Shorter
-      // buckets add the UTC offset, so the two passes of a repeated fall-back hour differ.
-      const clock = localClock(now, this.timeZone);
-      if (this.#intervalMs === DAY_MS) {
-        cacheKey = `time:${clock.date}`;
-      } else {
-        const startMinutes = (clock.msOfDay - (clock.msOfDay % this.#intervalMs)) / MINUTE_MS;
-        cacheKey = `time:${clock.date}T${pad(Math.floor(startMinutes / 60))}:${pad(startMinutes % 60)}${clock.offset}`;
-      }
+      // The lane moves on when any zone enters a new bucket.
+      cacheKey = `time:${this.timeZones.map(timeZone => this.#bucket(now, timeZone)).join('|')}`;
       if (inWindow && args.tracking?.currentCacheKey === cacheKey) return;
     } else {
       const last = args.tracking?.updatedAt ? Date.parse(args.tracking.updatedAt) : NaN;
@@ -193,8 +197,9 @@ class TimeStateProcessor {
       cacheKey = `time:${now.toISOString()}`;
     }
 
-    const options = { timeZone: this.timeZone, locale: this.#locale };
-    const value = { iso: now.toISOString(), timeZone: this.timeZone, interval: this.#intervalMs };
+    const value = { iso: now.toISOString(), timeZones: this.timeZones, interval: this.#intervalMs };
+    const line = (timeZone: string, format: TimeSignalFormatter) =>
+      `${timeZone}: ${format(now, { timeZone, locale: this.#locale })}`;
     const shownIso = inWindow ? lastShownIso(args) : undefined;
     if (!shownIso) {
       return {
@@ -202,24 +207,27 @@ class TimeStateProcessor {
         tagName: TIME_TAG,
         mode: 'snapshot',
         cacheKey,
-        contents: this.#format(now, options),
-        attributes: { timeZone: this.timeZone },
+        contents: this.timeZones.map(timeZone => line(timeZone, this.#format)).join('\n'),
         value,
       };
     }
 
-    const changed =
-      localClock(new Date(shownIso), this.timeZone).date === localClock(now, this.timeZone).date ? 'time' : 'date';
-    const text = changed === 'date' ? this.#format(now, options) : this.#formatTime(now, options);
+    const shown = new Date(shownIso);
+    const rolled = this.timeZones.filter(
+      timeZone => localClock(shown, timeZone).date !== localClock(now, timeZone).date,
+    );
+    const changed = rolled.length ? 'date' : 'time';
     return {
       id: this.stateId,
       tagName: TIME_UPDATE_TAG,
       mode: 'delta',
       cacheKey,
-      contents: this.#formatTime === this.#format ? text : `Now ${text}`,
-      attributes: { timeZone: this.timeZone, changed },
+      contents: this.timeZones
+        .map(timeZone => line(timeZone, rolled.includes(timeZone) ? this.#format : this.#formatTime))
+        .join('\n'),
+      attributes: { changed },
       value,
-      delta: { changed },
+      delta: { changed, ...(rolled.length ? { rolledOver: rolled } : {}) },
     };
   }
 }
@@ -227,12 +235,14 @@ class TimeStateProcessor {
 /**
  * Keeps the agent aware of the current time through a `<current-time>` state signal.
  *
- * The time is read at each model step. The model gets one full `<current-time>` snapshot, then a
- * short `<current-time-update>` delta each time the configured interval moves on: the time of day,
- * or the full date when the local date rolls over. When the snapshot leaves the context window, the
- * next step appends a fresh snapshot for the deltas that follow. Idle threads cost nothing and no
- * timers run. Every snapshot and delta is a persisted signal row that stays in the prompt: a long
- * run at `'minute'` carries one delta per minute it spans. Requires agent memory, like every state lane.
+ * The time is read at each model step. The model gets one full `<current-time>` snapshot with a line
+ * per zone, then a short `<current-time-update>` delta each time the configured interval moves on in
+ * any zone: the time of day per zone, or the full date for a zone whose local date rolled over. One
+ * agent takes one provider; list several zones in `timeZones`. When the snapshot leaves the context
+ * window, the next step appends a fresh snapshot for the deltas that follow. Idle threads cost
+ * nothing and no timers run. Every snapshot and delta is a persisted signal row that stays in the
+ * prompt: a long run at `'minute'` carries one delta for each minute in which it takes a step.
+ * Requires agent memory, like every state lane.
  *
  * @example
  * ```ts
@@ -246,30 +256,34 @@ class TimeStateProcessor {
 export class TimeSignalProvider extends SignalProvider<'time-signals'> {
   readonly id = 'time-signals';
 
-  readonly #processors: TimeStateProcessor[];
+  readonly #processor: TimeStateProcessor;
 
   constructor(options: TimeSignalProviderOptions = {}) {
     super();
-    if (options.timeZone !== undefined && options.timeZones !== undefined) {
+    const { timeZone, timeZones, ...rest } = options;
+    if (timeZone !== undefined && timeZones !== undefined) {
       throw new Error('TimeSignalProvider: specify timeZone or timeZones, not both.');
     }
-    const zones = options.timeZones ?? [options.timeZone];
+    // Show each zone as given; compare canonical names, so `UTC` and `Etc/UTC` count as one.
+    const zones = timeZones ?? [timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone];
     if (!zones.length) throw new Error('TimeSignalProvider: timeZones must contain at least one zone.');
-    this.#processors = zones.map(timeZone => new TimeStateProcessor({ ...options, timeZone }));
-    const resolved = this.#processors.map(processor => processor.timeZone);
-    if (new Set(resolved).size !== resolved.length) throw new Error('TimeSignalProvider: duplicate time zone.');
+    if (new Set(zones.map(resolveTimeZone)).size !== zones.length) {
+      throw new Error('TimeSignalProvider: duplicate time zone.');
+    }
+    this.#processor = new TimeStateProcessor(rest, zones);
   }
 
   connect(agent: Agent<any, any, any, any>): void {
-    for (const provider of agent.listSignalProviders()) {
-      if (provider === this || !(provider instanceof TimeSignalProvider)) continue;
-      const clash = this.#processors.find(p => provider.#processors.some(other => other.timeZone === p.timeZone));
-      if (clash) throw new Error(`Agent "${agent.id}" has two TimeSignalProviders for the time zone ${clash.timeZone}`);
+    // Every provider writes the one `current-time` lane, so a second would overwrite the first.
+    if (agent.listSignalProviders().some(provider => provider !== this && provider instanceof TimeSignalProvider)) {
+      throw new Error(
+        `Agent "${agent.id}" has two TimeSignalProviders; use one with timeZones to report several zones`,
+      );
     }
     super.connect(agent);
   }
 
   getInputProcessors(): InputProcessorOrWorkflow[] {
-    return [...this.#processors];
+    return [this.#processor];
   }
 }

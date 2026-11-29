@@ -86,7 +86,7 @@ describe('TimeSignalProvider', () => {
     expect(processors).toHaveLength(1);
     expect(provider.getInputProcessors()[0]).toBe(processors[0]);
     // Tracking is read under stateId; it must equal the emitted lane id.
-    expect(processorOf(provider).stateId).toBe('current-time:UTC');
+    expect(processorOf(provider).stateId).toBe('current-time');
   });
 
   it('defaults to a 15-minute interval aligned to the quarter hour', async () => {
@@ -98,13 +98,13 @@ describe('TimeSignalProvider', () => {
     });
     vi.setSystemTime(new Date('2026-11-24T08:15:00Z'));
     expect(await time.step()).toMatchObject({
-      id: 'current-time:UTC',
+      id: 'current-time',
       tagName: 'current-time-update',
       mode: 'delta',
       cacheKey: 'time:2026-11-24T08:15+00:00',
-      contents: 'Now 8:15 AM UTC',
-      attributes: { timeZone: 'UTC', changed: 'time' },
-      value: { iso: '2026-11-24T08:15:00.000Z', timeZone: 'UTC', interval: 15 * MINUTE },
+      contents: 'UTC: 8:15 AM UTC',
+      attributes: { changed: 'time' },
+      value: { iso: '2026-11-24T08:15:00.000Z', timeZones: ['UTC'], interval: 15 * MINUTE },
       delta: { changed: 'time' },
     });
     vi.setSystemTime(new Date('2026-11-24T08:29:59Z'));
@@ -115,14 +115,14 @@ describe('TimeSignalProvider', () => {
     vi.setSystemTime(new Date('2026-11-24T08:15:30Z'));
     const result = await lane(new TimeSignalProvider({ interval: 'minute', timeZone: 'America/Los_Angeles' })).step();
     expect(result).toMatchObject({
-      id: 'current-time:America/Los_Angeles',
+      id: 'current-time',
       tagName: 'current-time',
       mode: 'snapshot',
       cacheKey: 'time:2026-11-24T00:15-08:00',
-      contents: 'Tuesday, November 24, 2026 at 12:15 AM PST',
-      attributes: { timeZone: 'America/Los_Angeles' },
-      value: { iso: '2026-11-24T08:15:30.000Z', timeZone: 'America/Los_Angeles', interval: MINUTE },
+      contents: 'America/Los_Angeles: Tuesday, November 24, 2026 at 12:15 AM PST',
+      value: { iso: '2026-11-24T08:15:30.000Z', timeZones: ['America/Los_Angeles'], interval: MINUTE },
     });
+    expect(result?.attributes).toBeUndefined();
   });
 
   it('emits nothing within the same minute and a time delta after the boundary', async () => {
@@ -132,7 +132,7 @@ describe('TimeSignalProvider', () => {
     vi.setSystemTime(new Date('2026-11-24T08:15:59Z'));
     expect(await time.step()).toBeUndefined();
     vi.setSystemTime(new Date('2026-11-24T08:16:00Z'));
-    expect((await time.step())?.contents).toBe('Now 8:16 AM UTC');
+    expect((await time.step())?.contents).toBe('UTC: 8:16 AM UTC');
   });
 
   it('emits a fresh full snapshot when the snapshot has left the context window', async () => {
@@ -145,37 +145,87 @@ describe('TimeSignalProvider', () => {
     expect(await time.dropWindow()).toMatchObject({
       tagName: 'current-time',
       mode: 'snapshot',
-      contents: 'Tuesday, November 24, 2026 at 8:16 AM UTC',
+      contents: 'UTC: Tuesday, November 24, 2026 at 8:16 AM UTC',
     });
     vi.setSystemTime(new Date('2026-11-24T08:17:05Z'));
-    expect((await time.step())?.contents).toBe('Now 8:17 AM UTC');
+    expect((await time.step())?.contents).toBe('UTC: 8:17 AM UTC');
   });
 
   it('adds a date delta when the day, month or year rolls over', async () => {
     const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
     vi.setSystemTime(new Date('2026-12-31T23:50:00Z'));
-    expect((await time.step())?.contents).toBe('Thursday, December 31, 2026 at 11:50 PM UTC');
+    expect((await time.step())?.contents).toBe('UTC: Thursday, December 31, 2026 at 11:50 PM UTC');
     vi.setSystemTime(new Date('2027-01-01T00:05:00Z'));
     expect(await time.step()).toMatchObject({
       tagName: 'current-time-update',
       mode: 'delta',
-      contents: 'Now Friday, January 1, 2027 at 12:05 AM UTC',
-      attributes: { timeZone: 'UTC', changed: 'date' },
-      delta: { changed: 'date' },
+      contents: 'UTC: Friday, January 1, 2027 at 12:05 AM UTC',
+      attributes: { changed: 'date' },
+      delta: { changed: 'date', rolledOver: ['UTC'] },
     });
     vi.setSystemTime(new Date('2027-01-01T00:15:00Z'));
-    expect((await time.step())?.contents).toBe('Now 12:15 AM UTC');
+    const next = await time.step();
+    expect(next?.contents).toBe('UTC: 12:15 AM UTC');
+    expect(next?.delta).toEqual({ changed: 'time' });
   });
 
-  it('rolls the date in each zone at its own midnight', async () => {
+  it('keeps every zone in one tag, one line per zone', async () => {
     const provider = new TimeSignalProvider({ timeZones: ['UTC', 'America/New_York'] });
-    const [utc, ny] = provider.getInputProcessors().map(processor => lane(provider, processor as unknown as TimeLane));
+    expect(provider.getInputProcessors()).toHaveLength(1);
+    const time = lane(provider);
+    vi.setSystemTime(new Date('2026-11-24T08:15:00Z'));
+    expect(await time.step()).toMatchObject({
+      id: 'current-time',
+      tagName: 'current-time',
+      mode: 'snapshot',
+      cacheKey: 'time:2026-11-24T08:15+00:00|2026-11-24T03:15-05:00',
+      contents: [
+        'UTC: Tuesday, November 24, 2026 at 8:15 AM UTC',
+        'America/New_York: Tuesday, November 24, 2026 at 3:15 AM EST',
+      ].join('\n'),
+      value: { timeZones: ['UTC', 'America/New_York'] },
+    });
+    vi.setSystemTime(new Date('2026-11-24T08:29:59Z'));
+    expect(await time.step()).toBeUndefined();
+    vi.setSystemTime(new Date('2026-11-24T08:30:00Z'));
+    expect(await time.step()).toMatchObject({
+      tagName: 'current-time-update',
+      mode: 'delta',
+      contents: 'UTC: 8:30 AM UTC\nAmerica/New_York: 3:30 AM EST',
+      attributes: { changed: 'time' },
+    });
+  });
+
+  it('rolls the date in each zone at its own midnight, in the one tag', async () => {
+    const time = lane(new TimeSignalProvider({ timeZones: ['UTC', 'America/New_York'] }));
     vi.setSystemTime(new Date('2026-11-24T23:50:00Z'));
-    expect((await utc!.step())?.contents).toBe('Tuesday, November 24, 2026 at 11:50 PM UTC');
-    expect((await ny!.step())?.contents).toBe('Tuesday, November 24, 2026 at 6:50 PM EST');
+    expect((await time.step())?.contents).toBe(
+      'UTC: Tuesday, November 24, 2026 at 11:50 PM UTC\nAmerica/New_York: Tuesday, November 24, 2026 at 6:50 PM EST',
+    );
     vi.setSystemTime(new Date('2026-11-25T00:00:00Z'));
-    expect((await utc!.step())?.contents).toBe('Now Wednesday, November 25, 2026 at 12:00 AM UTC');
-    expect((await ny!.step())?.contents).toBe('Now 7:00 PM EST');
+    expect(await time.step()).toMatchObject({
+      contents: 'UTC: Wednesday, November 25, 2026 at 12:00 AM UTC\nAmerica/New_York: 7:00 PM EST',
+      attributes: { changed: 'date' },
+      delta: { changed: 'date', rolledOver: ['UTC'] },
+    });
+    vi.setSystemTime(new Date('2026-11-25T05:00:00Z'));
+    expect(await time.step()).toMatchObject({
+      contents: 'UTC: 5:00 AM UTC\nAmerica/New_York: Wednesday, November 25, 2026 at 12:00 AM EST',
+      delta: { changed: 'date', rolledOver: ['America/New_York'] },
+    });
+  });
+
+  it('moves on when any zone enters a new bucket', async () => {
+    // Hourly in UTC and +5:30: UTC turns at :00, Kolkata at :30.
+    const time = lane(new TimeSignalProvider({ interval: 'hour', timeZones: ['UTC', 'Asia/Kolkata'] }));
+    vi.setSystemTime(new Date('2026-11-24T08:10:00Z'));
+    expect((await time.step())?.mode).toBe('snapshot');
+    vi.setSystemTime(new Date('2026-11-24T08:29:59Z'));
+    expect(await time.step()).toBeUndefined();
+    vi.setSystemTime(new Date('2026-11-24T08:30:00Z'));
+    expect((await time.step())?.contents).toBe('UTC: 8 AM UTC\nAsia/Kolkata: 2 PM GMT+5:30');
+    vi.setSystemTime(new Date('2026-11-24T09:00:00Z'));
+    expect((await time.step())?.contents).toBe('UTC: 9 AM UTC\nAsia/Kolkata: 2 PM GMT+5:30');
   });
 
   it('aligns 15-minute buckets to local wall-clock boundaries in a +5:30 zone', async () => {
@@ -187,15 +237,15 @@ describe('TimeSignalProvider', () => {
     expect(await time.step()).toBeUndefined();
     // 08:15Z is 13:45 IST: a new local bucket, though 08:15Z is not a UTC quarter-hour of the same bucket.
     vi.setSystemTime(new Date('2026-11-24T08:15:00Z'));
-    expect((await time.step())?.contents).toBe('Now 1:45 PM GMT+5:30');
+    expect((await time.step())?.contents).toBe('Asia/Kolkata: 1:45 PM GMT+5:30');
   });
 
   it('formats to the width of the interval', async () => {
     vi.setSystemTime(new Date('2026-11-24T08:59:30Z'));
     const hourly = await lane(new TimeSignalProvider({ interval: 'hour', timeZone: 'America/Los_Angeles' })).step();
-    expect(hourly?.contents).toBe('Tuesday, November 24, 2026 at 12 AM PST');
+    expect(hourly?.contents).toBe('America/Los_Angeles: Tuesday, November 24, 2026 at 12 AM PST');
     const daily = await lane(new TimeSignalProvider({ interval: 'day', timeZone: 'America/Los_Angeles' })).step();
-    expect(daily?.contents).toBe('Tuesday, November 24, 2026 (PST)');
+    expect(daily?.contents).toBe('America/Los_Angeles: Tuesday, November 24, 2026 (PST)');
   });
 
   it('accepts Intl options and a format function as overrides', async () => {
@@ -208,16 +258,16 @@ describe('TimeSignalProvider', () => {
         format: { dateStyle: 'short', timeStyle: 'short' },
       }),
     );
-    expect((await intlLane.step())?.contents).toBe('24/11/2026, 08:15');
+    expect((await intlLane.step())?.contents).toBe('UTC: 24/11/2026, 08:15');
     // A custom format renders every change in full: the lane can't tell which parts it shows.
     vi.setSystemTime(new Date('2026-11-24T08:16:30Z'));
-    expect(await intlLane.step()).toMatchObject({ mode: 'delta', contents: '24/11/2026, 08:16' });
+    expect(await intlLane.step()).toMatchObject({ mode: 'delta', contents: 'UTC: 24/11/2026, 08:16' });
     vi.setSystemTime(new Date('2026-11-24T08:15:30Z'));
     const fn = vi.fn(
       (date: Date, options: { timeZone: string; locale: string }) => `${date.toISOString()} ${options.timeZone}`,
     );
     const custom = await lane(new TimeSignalProvider({ interval: 'minute', timeZone: 'UTC', format: fn })).step();
-    expect(custom?.contents).toBe('2026-11-24T08:15:30.000Z UTC');
+    expect(custom?.contents).toBe('UTC: 2026-11-24T08:15:30.000Z UTC');
     expect(fn).toHaveBeenCalledWith(expect.any(Date), { timeZone: 'UTC', locale: 'en-US' });
   });
 
@@ -225,9 +275,9 @@ describe('TimeSignalProvider', () => {
     const time = lane(new TimeSignalProvider({ interval: 'hour', timeZone: 'America/Los_Angeles' }));
     // 2026-11-01: 01:30 PDT (08:30Z), then the clocks go back and 01:30 PST (09:30Z).
     vi.setSystemTime(new Date('2026-11-01T08:30:00Z'));
-    expect((await time.step())?.contents).toBe('Sunday, November 1, 2026 at 1 AM PDT');
+    expect((await time.step())?.contents).toBe('America/Los_Angeles: Sunday, November 1, 2026 at 1 AM PDT');
     vi.setSystemTime(new Date('2026-11-01T09:30:00Z'));
-    expect((await time.step())?.contents).toBe('Now 1 AM PST');
+    expect((await time.step())?.contents).toBe('America/Los_Angeles: 1 AM PST');
   });
 
   it('re-announces once when a multi-hour bucket spans DST fall-back', async () => {
@@ -239,7 +289,7 @@ describe('TimeSignalProvider', () => {
     vi.setSystemTime(new Date('2026-11-01T10:00:00Z'));
     const after = await time.step();
     expect(after?.cacheKey).toBe('time:2026-11-01T00:00-08:00');
-    expect(after?.contents).toBe('Now 2 AM PST');
+    expect(after?.contents).toBe('America/Los_Angeles: 2 AM PST');
     // 04:00 PST (12:00Z): no further snapshot in that bucket.
     vi.setSystemTime(new Date('2026-11-01T12:00:00Z'));
     expect(await time.step()).toBeUndefined();
@@ -260,7 +310,7 @@ describe('TimeSignalProvider', () => {
     expect(await time.step()).toMatchObject({
       cacheKey: 'time:2026-03-09',
       mode: 'delta',
-      contents: 'Now Monday, March 9, 2026 (PDT)',
+      contents: 'America/Los_Angeles: Monday, March 9, 2026 (PDT)',
       attributes: { changed: 'date' },
     });
   });
@@ -273,7 +323,7 @@ describe('TimeSignalProvider', () => {
     vi.setSystemTime(new Date('2026-11-24T08:10:00Z'));
     expect(await time.step()).toBeUndefined();
     vi.setSystemTime(new Date('2026-11-24T08:17:00Z'));
-    expect((await time.step())?.contents).toBe('Now 8:17 AM UTC');
+    expect((await time.step())?.contents).toBe('UTC: 8:17 AM UTC');
     vi.setSystemTime(new Date('2026-11-24T08:18:00Z'));
     expect((await time.dropWindow())?.mode).toBe('snapshot');
   });
@@ -360,13 +410,13 @@ describe('TimeSignalProvider on an agent', () => {
     });
 
     const expected = [
-      'Tuesday, November 24, 2026 at 8:15 AM UTC',
-      'Now 8:16 AM UTC',
-      'Now 8:17 AM UTC',
-      'Now 8:18 AM UTC',
+      'UTC: Tuesday, November 24, 2026 at 8:15 AM UTC',
+      'UTC: 8:16 AM UTC',
+      'UTC: 8:17 AM UTC',
+      'UTC: 8:18 AM UTC',
     ];
     expect(await timeRows(memory)).toEqual(expected);
-    expect(prompts.at(-1)).toContain('<current-time-update changed=\\"time\\" timeZone=\\"UTC\\">');
+    expect(prompts.at(-1)).toContain('<current-time-update changed=\\"time\\">');
     // Each step's prompt carries the snapshot and every delta so far, oldest first.
     const last = prompts.at(-1)!;
     const positions = expected.map(text => last.indexOf(text));
@@ -384,7 +434,7 @@ describe('TimeSignalProvider on an agent', () => {
     // The first run's `wait` tool moved the clock to 08:16; come back inside 08:15.
     vi.setSystemTime(new Date('2026-11-24T08:15:30Z'));
     await agent.generate('second', target);
-    expect(await timeRows(memory)).toEqual(['Tuesday, November 24, 2026 at 8:15 AM UTC']);
+    expect(await timeRows(memory)).toEqual(['UTC: Tuesday, November 24, 2026 at 8:15 AM UTC']);
   });
 
   it('gives a later run a delta while the snapshot is in context, and a fresh snapshot once it is trimmed', async () => {
@@ -394,7 +444,7 @@ describe('TimeSignalProvider on an agent', () => {
     await agent.generate('first', target);
     vi.setSystemTime(new Date('2026-11-24T09:00:00Z'));
     await agent.generate('second', target);
-    expect(await timeRows(memory)).toEqual(['Tuesday, November 24, 2026 at 8:15 AM UTC', 'Now 9:00 AM UTC']);
+    expect(await timeRows(memory)).toEqual(['UTC: Tuesday, November 24, 2026 at 8:15 AM UTC', 'UTC: 9:00 AM UTC']);
 
     // A thread whose recalled history no longer reaches the snapshot.
     const trimmed = new MockMemory({ options: { lastMessages: 1 } });
@@ -404,12 +454,12 @@ describe('TimeSignalProvider on an agent', () => {
     vi.setSystemTime(new Date('2026-11-24T09:00:00Z'));
     await forgetful.generate('second', target);
     expect(await timeRows(trimmed)).toEqual([
-      'Tuesday, November 24, 2026 at 8:15 AM UTC',
-      'Tuesday, November 24, 2026 at 9:00 AM UTC',
+      'UTC: Tuesday, November 24, 2026 at 8:15 AM UTC',
+      'UTC: Tuesday, November 24, 2026 at 9:00 AM UTC',
     ]);
   });
 
-  it('keeps one lane per time zone when one provider reports two zones', async () => {
+  it('adds one row per interval, not per zone, when one provider reports two zones', async () => {
     const memory = new MockMemory();
     const model = new MockLanguageModelV2({
       doGenerate: async () => ({
@@ -436,24 +486,18 @@ describe('TimeSignalProvider on an agent', () => {
     vi.setSystemTime(new Date('2026-11-24T08:29:59Z'));
     await agent.generate('third', target);
 
-    // One snapshot per zone for the 08:15 bucket; the later runs in that bucket add nothing.
-    expect(await timeRows(memory)).toEqual([
-      'Tuesday, November 24, 2026 at 8:15 AM UTC',
-      'Tuesday, November 24, 2026 at 3:15 AM EST',
-    ]);
+    // One snapshot holding both zones for the 08:15 bucket; later runs in that bucket add nothing.
+    const snapshot =
+      'UTC: Tuesday, November 24, 2026 at 8:15 AM UTC\nAmerica/New_York: Tuesday, November 24, 2026 at 3:15 AM EST';
+    expect(await timeRows(memory)).toEqual([snapshot]);
 
-    // The next bucket: each zone adds its own delta on its own lane.
+    // The next bucket: one delta covers both zones.
     vi.setSystemTime(new Date('2026-11-24T08:30:00Z'));
     await agent.generate('fourth', target);
-    expect(await timeRows(memory)).toEqual([
-      'Tuesday, November 24, 2026 at 8:15 AM UTC',
-      'Tuesday, November 24, 2026 at 3:15 AM EST',
-      'Now 8:30 AM UTC',
-      'Now 3:30 AM EST',
-    ]);
+    expect(await timeRows(memory)).toEqual([snapshot, 'UTC: 8:30 AM UTC\nAmerica/New_York: 3:30 AM EST']);
   });
 
-  it('rejects a second provider for the same time zone on one agent', () => {
+  it('rejects a second TimeSignalProvider on one agent, whatever its zones', () => {
     const create = () =>
       new Agent({
         id: 'twice',
@@ -462,10 +506,10 @@ describe('TimeSignalProvider on an agent', () => {
         model: new MockLanguageModelV2(),
         signals: [
           new TimeSignalProvider({ timeZone: 'UTC', interval: 'minute' }),
-          new TimeSignalProvider({ timeZone: 'Etc/UTC', interval: 'hour' }),
+          new TimeSignalProvider({ timeZone: 'America/New_York', interval: 'hour' }),
         ],
       });
-    expect(create).toThrow('Agent "twice" has two TimeSignalProviders for the time zone UTC');
+    expect(create).toThrow('Agent "twice" has two TimeSignalProviders; use one with timeZones');
   });
 
   it('needs memory: an agent without it fails like any state lane', async () => {

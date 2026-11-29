@@ -31,31 +31,38 @@ const agent = new Agent({
 })
 ```
 
-The model first sees one full snapshot per zone. After that, each zone adds a delta when its 15-minute interval moves on at :00, :15, :30 and :45:
+The model first sees one full snapshot, with a line for each zone. After that, the provider adds one delta, covering every zone, each time the 15-minute interval moves on at :00, :15, :30 and :45:
 
 ```xml
-<current-time timeZone="UTC">Tuesday, November 24, 2026 at 8:15 AM UTC</current-time>
-<current-time timeZone="America/New_York">Tuesday, November 24, 2026 at 3:15 AM EST</current-time>
-<current-time-update changed="time" timeZone="UTC">Now 8:30 AM UTC</current-time-update>
-<current-time-update changed="time" timeZone="America/New_York">Now 3:30 AM EST</current-time-update>
+<current-time>
+UTC: Tuesday, November 24, 2026 at 8:15 AM UTC
+America/New_York: Tuesday, November 24, 2026 at 3:15 AM EST
+</current-time>
+<current-time-update changed="time">
+UTC: 8:30 AM UTC
+America/New_York: 3:30 AM EST
+</current-time-update>
 ```
 
-A delta shows the time of day at the interval's precision: `Now 9 AM UTC` for `'hour'`. When the local date rolls over, the delta carries the full date instead, with `changed="date"`:
+A delta shows the time of day at the interval's precision: `UTC: 9 AM UTC` for `'hour'`. When the local date rolls over in a zone, that zone's line carries the full date instead, and the delta has `changed="date"`. Each zone rolls over at its own midnight:
 
 ```xml
-<current-time-update changed="date" timeZone="UTC">Now Friday, January 1, 2027 at 12:05 AM UTC</current-time-update>
+<current-time-update changed="date">
+UTC: Wednesday, November 25, 2026 at 12:00 AM UTC
+America/New_York: 7:00 PM EST
+</current-time-update>
 ```
 
-With `interval: 'day'` every delta is a date delta, such as `Now Wednesday, November 25, 2026 (UTC)`.
+With `interval: 'day'` every line shows a date, such as `UTC: Wednesday, November 25, 2026 (UTC)`. When the zones' intervals turn at different moments, for example hourly in `UTC` and `Asia/Kolkata`, the provider adds a delta whenever any zone moves on.
 
 One provider instance can be listed on several agents and serves every thread.
 
 ## Requirements and cost
 
 - **Memory is required.** Like every state signal, the time lane is tracked on a memory-backed thread. Listing the provider on an agent without memory makes every run fail with `computeStateSignal requires Mastra memory with an active resourceId and threadId`.
-- **Each update stays in the context.** State signals are appended, not replaced: the snapshot and each delta are persisted messages that remain in the prompt until memory trims them. Per zone, a two-hour run carries one snapshot and about 8 deltas at the default 15-minute interval, and about 120 deltas at `interval: 'minute'` if it takes a step every minute. Deltas are short, so most of the text is in the one snapshot. Choose the coarsest interval the agent needs.
+- **Each update stays in the context.** State signals are appended, not replaced: the snapshot and each delta are persisted messages that remain in the prompt until memory trims them. A two-hour run carries one snapshot and about 8 deltas at the default 15-minute interval, and about 120 deltas at `interval: 'minute'` if it takes a step every minute. Every zone shares those rows. A second zone adds a line to each row, not more rows. At `interval: 'minute'`, 120 short deltas hold more text than the one snapshot. Choose the coarsest interval the agent needs.
 - **The time shown can be up to one interval old.** Each snapshot or delta carries the time it was read and isn't refreshed until the next interval begins, so at the default 15 minutes the time the model sees can be up to 15 minutes stale. Use a shorter interval if the agent needs the exact minute.
-- **Use one provider for all time zones.** Pass a list in `timeZones`. Each zone has a separate state lane with its own snapshot and deltas.
+- **Use one provider for all time zones.** Pass a list in `timeZones`. All zones share one state lane. An agent takes one `TimeSignalProvider`, and a second one throws when the agent is created.
 - If the snapshot is trimmed from the context window, the provider adds a fresh full snapshot on the next step, because deltas mean nothing without it. A new run whose recalled history no longer reaches the snapshot also starts with a fresh one.
 - An interval that spans a daylight saving change can add one extra delta that day, carrying the new UTC offset.
 
@@ -84,7 +91,7 @@ One provider instance can be listed on several agents and serves every thread.
     type: 'readonly string[]',
     isOptional: true,
     description:
-      'IANA zones to display with one provider. Use this instead of timeZone. Empty lists and duplicate resolved zones throw.',
+      'IANA zones to display with one provider, one line each in the same tag, in this order. Use this instead of timeZone. Empty lists and duplicate resolved zones throw.',
   },
   {
     name: 'locale',
@@ -106,7 +113,7 @@ One provider instance can be listed on several agents and serves every thread.
     isOptional: true,
     defaultValue: 'true',
     description:
-      'When `true`, the time moves on at wall-clock boundaries in `timeZone` (12:00, 12:15, ...). When `false`, it moves on once `interval` has passed since the last snapshot.',
+      'When `true`, the time moves on at wall-clock boundaries in each zone (12:00, 12:15, ...). When `false`, it moves on once `interval` has passed since the last snapshot.',
   },
 ]}
 />
@@ -127,17 +134,18 @@ One provider instance can be listed on several agents and serves every thread.
 
 | Field | Value |
 | - | - |
-| `id` | `current-time:<timeZone>`, for example `current-time:America/New_York` |
+| `id` | `current-time` |
 | `tagName` | `current-time` for a snapshot, `current-time-update` for a delta |
 | `mode` | `snapshot` first, then `delta` |
-| `attributes` | `{ timeZone }`, plus `changed: 'time' \| 'date'` on a delta |
-| `value` | `{ iso, timeZone, interval }`: the time read, as ISO 8601 |
-| `delta` | `{ changed }` on a delta |
+| `contents` | One line per zone: `<timeZone>: <time>` |
+| `attributes` | `changed: 'time' \| 'date'` on a delta |
+| `value` | `{ iso, timeZones, interval }`: the time read, as ISO 8601 |
+| `delta` | `{ changed }` on a delta, plus `rolledOver`: the zones whose date rolled over |
 
 ## Methods
 
 ### `getInputProcessors()`
 
-Returns one time-lane processor per time zone. The Agent registers it on the input-processor chain when the provider is passed to `signals`, so you normally don't call it directly.
+Returns the one time-lane processor that covers every zone. The Agent registers it on the input-processor chain when the provider is passed to `signals`, so you normally don't call it directly.
 
 Returns: `InputProcessorOrWorkflow[]`
