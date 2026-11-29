@@ -23,6 +23,7 @@ import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
 import { SaveQueueManager } from '../../save-queue';
+import { formatToolName } from '../../tool-name';
 import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
 import { recordRunSavedMessages } from '../run-message-refs';
@@ -282,7 +283,7 @@ function assertToolsetToolsAvailable(
   agentId: string,
   runId: string,
 ): void {
-  const missingToolsetTools = (toolsetToolNames ?? []).filter(name => !(name in tools));
+  const missingToolsetTools = (toolsetToolNames ?? []).filter(name => !(formatToolName(name) in tools));
   if (missingToolsetTools.length > 0) {
     throw new MastraError({
       id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE',
