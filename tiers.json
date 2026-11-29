@@ -14575,8 +14575,8 @@
     },
     "packages/core/src/loop/shared/steps/execute-tool-core.test.ts": {
       "tier": "in",
-      "since": "2026-11-28",
-      "last_failure": "2026-11-28",
+      "since": "2026-11-29",
+      "last_failure": "2026-11-29",
       "reason": "versioning-fail",
       "pr_failures": {
         "133235611609": {
