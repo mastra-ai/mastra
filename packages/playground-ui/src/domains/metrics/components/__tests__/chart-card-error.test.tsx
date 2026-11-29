@@ -4,7 +4,13 @@ import { HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { useMetricsTraceAggregate } from '../../hooks/use-metrics-trace-aggregate';
 import { ChartCardError } from '../chart-card-error';
-import { emptyTraceAggregateFixture, traceAggregateErrorFixture } from './fixtures/trace-aggregate';
+import {
+  emptyTraceAggregateFixture,
+  traceAggregateErrorFixture,
+  traceAggregateRefusalFixture,
+  traceAggregateRefusalReason,
+  traceAggregateUnexplainedRefusalFixture,
+} from './fixtures/trace-aggregate';
 import { renderInMetrics, serveTraceAggregate } from './metrics-msw';
 
 const timeRange = { from: '2026-10-19T12:00:00.000Z', to: '2026-10-20T12:00:00.000Z' };
@@ -49,28 +55,17 @@ describe('ChartCardError', () => {
   });
 
   describe('when the server refuses the query as asked', () => {
-    const reason = 'Organization-wide span aggregates cover at most 14 days. Narrow the window.';
-
     it('says why, in its own words, instead of offering a retry that would be refused again', async () => {
-      serveTraceAggregate(() =>
-        HttpResponse.json(
-          {
-            message: 'The trace query is invalid',
-            code: 'TRACE_QUERY_INVALID',
-            issues: [{ code: 'time_range_too_large', path: ['timeRange'], message: reason }],
-          },
-          { status: 422 },
-        ),
-      );
+      serveTraceAggregate(() => HttpResponse.json(traceAggregateRefusalFixture, { status: 422 }));
       renderInMetrics(<ProbeCard />);
 
-      expect(await screen.findByText(reason, {}, { timeout: 5000 })).toBeDefined();
+      expect(await screen.findByText(traceAggregateRefusalReason, {}, { timeout: 5000 })).toBeDefined();
       expect(screen.queryByText("Couldn't load this data. Try again in a moment.")).toBeNull();
       expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     });
 
     it('keeps the generic message and Retry when the refusal gives no reason', async () => {
-      serveTraceAggregate(() => HttpResponse.json({ message: 'Unprocessable' }, { status: 422 }));
+      serveTraceAggregate(() => HttpResponse.json(traceAggregateUnexplainedRefusalFixture, { status: 422 }));
       renderInMetrics(<ProbeCard />);
 
       expect(
