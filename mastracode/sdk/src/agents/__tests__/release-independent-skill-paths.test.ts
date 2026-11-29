@@ -24,7 +24,7 @@ const { getDynamicWorkspace } = workspaceModule;
 
 const SKILLS: Record<string, string> = {
   'member-plan': '---\nname: member-plan\ndescription: Plan the work.\n---\n\n# Plan\n',
-  'team/review': '---\nname: review\ndescription: Review a change.\n---\n\n# Review\n',
+  review: '---\nname: review\ndescription: Review a change.\n---\n\n# Review\n',
 };
 const REFERENCE = { dir: 'member-plan', file: 'references/notes.md', text: 'Plan notes.\n' };
 const PLAN_LOCATION = 'plugin:director/member-plan/SKILL.md';
@@ -184,8 +184,8 @@ describe('plugin skill paths in the system prompt (r722)', () => {
     const system = systemOf(prompt).join('\n');
     expect(system.includes(`<location>${PLAN_LOCATION}</location>`), 'catalog lacks member-plan location').toBe(true);
     expect(
-      system.includes('<location>plugin:director/team/review/SKILL.md</location>'),
-      'catalog lacks team/review location',
+      system.includes('<location>plugin:director/review/SKILL.md</location>'),
+      'catalog lacks review location',
     ).toBe(true);
     expect(system.includes('the skills folder of plugin "director"'), 'filesystem text lacks plugin label').toBe(true);
   });
@@ -243,9 +243,7 @@ describe('plugin skill paths in the system prompt (r722)', () => {
 
     const { workspace: workspaceB } = await turnFor(rootB);
     expect((await workspaceB.skills!.get(PLAN_LOCATION))?.path).toBe(path.join(rootB, 'member-plan'));
-    expect((await workspaceA.skills!.get('plugin:director/team/review/SKILL.md'))?.path).toBe(
-      path.join(rootA, 'team', 'review'),
-    );
+    expect((await workspaceA.skills!.get('plugin:director/review/SKILL.md'))?.path).toBe(path.join(rootA, 'review'));
   });
 
   it('activates a plugin skill through the skill tool by its listed location, and the result names no path', async () => {
