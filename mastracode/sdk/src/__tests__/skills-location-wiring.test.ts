@@ -102,4 +102,23 @@ describe('Mastra Code agent skills catalog (r722)', () => {
     ).toBe(true);
     expect(system.includes('releases/director/aaaa'), 'catalog names the release folder').toBe(false);
   });
+
+  it('keeps the input lane when the workspace cannot be resolved', async () => {
+    const base = scratch();
+    const agent = await codeAgent(base);
+    // No project path: the workspace resolver throws. The lane also runs outside requests, where a
+    // throw would drop every processor, so it must resolve without a skills processor instead.
+    const requestContext = new RequestContext();
+    requestContext.set('controller', {
+      modeId: 'build',
+      getState: () => ({}),
+      session: { state: { get: () => ({}) } },
+    });
+    const configured = await agent.listConfiguredInputProcessors(requestContext);
+    expect(configured.length > 0, 'the lane lost its processors').toBe(true);
+    expect(
+      configured.some((p: any) => p.id === 'skills-processor'),
+      'skills processor without a workspace',
+    ).toBe(false);
+  });
 });
