@@ -1449,10 +1449,11 @@ export class AgentController<TState = {}> {
       hasStorage: () => !!this.#resolveStorage(),
       saveThread: ({ thread }) => this.persistThreadRow(session, thread),
       deleteThread: ({ threadId, requestContext }) => this.deleteThreadRow({ session, threadId, requestContext }),
-      cloneThread: ({ sourceThreadId, resourceId, title, metadata, options, requestContext }) =>
+      cloneThread: ({ sourceThreadId, newThreadId, resourceId, title, metadata, options, requestContext }) =>
         this.cloneThreadRow({
           session,
           sourceThreadId,
+          newThreadId,
           resourceId,
           title,
           metadata,
