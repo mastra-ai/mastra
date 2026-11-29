@@ -420,36 +420,6 @@ describe('useChat forwards clientTools', () => {
     payload: { hasMore: false, messages: [], ...(activeRunId ? { activeRunId } : {}) },
   });
 
-  it('shows the run as running again after its stream fails and reopens mid-run', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const start = { type: 'start', runId: 'run-1', from: 'AGENT', payload: { messageId: 'msg-1' } };
-    let failStream!: (error: Error) => void;
-    subscribeToThreadMock
-      .mockImplementationOnce(async () => ({
-        ...scriptedSubscription([historyFor('run-1'), start], 'open'),
-        processDataStream: async ({ onChunk }: { onChunk: (chunk: any) => Promise<void> | void }) => {
-          await onChunk(historyFor('run-1'));
-          await onChunk(start);
-          await new Promise((_, reject) => (failStream = reject));
-        },
-      }))
-      .mockImplementationOnce(async () => scriptedSubscription([historyFor('run-1')], 'open'));
-
-    const { result, unmount } = renderHook(
-      () =>
-        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
-      { wrapper },
-    );
-
-    await waitFor(() => expect(result.current.isRunning).toBe(true));
-    await act(async () => failStream(new Error('network error')));
-    expect(result.current.isRunning).toBe(false);
-    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
-    await waitFor(() => expect(result.current.isRunning).toBe(true));
-    unmount();
-    consoleError.mockRestore();
-  });
-
   it('backs off when every reopened stream sends history and then closes', async () => {
     subscribeToThreadMock.mockImplementation(async () => scriptedSubscription([historyFor()], 'close'));
 

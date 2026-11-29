@@ -1,0 +1,5 @@
+---
+'@mastra/react': patch
+---
+
+Fixed `useChat` showing a reply as stopped while its thread stream reconnects after a dropped connection, for example when a phone switches from mobile data to Wi-Fi. The reply keeps showing as running until the reopened stream says whether it is still going, so apps no longer offer to retry a turn the agent is still answering. A reply that ended while the connection was down now shows as finished, and a newer reply that started meanwhile shows as running.

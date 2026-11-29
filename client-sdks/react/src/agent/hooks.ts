@@ -712,6 +712,17 @@ export const useChat = ({
                     chunk.payload.activeRunId ?? (liveRunFinished.current ? undefined : liveRunId.current);
                   if (_threadSubscriptionAbortRef.current === subscriptionAbort) {
                     const { hasMore, activeRunId } = chunk.payload;
+                    // The run kept showing as running while the stream was down: the reopened stream's history
+                    // says whether it is still going. One that isn't ended meanwhile; its messages are stored.
+                    if (
+                      isReconnect &&
+                      liveRunId.current &&
+                      !liveRunFinished.current &&
+                      activeRunId !== liveRunId.current
+                    ) {
+                      liveRunFinished.current = true;
+                      setIsRunning(false);
+                    }
                     if (
                       activeRunId &&
                       activeRunId !== liveRunId.current &&
@@ -720,9 +731,6 @@ export const useChat = ({
                       liveRunId.current = activeRunId;
                       liveRunFinished.current = false;
                       _currentRunId.current = activeRunId;
-                      setIsRunning(pendingToolApprovalIdsRef.current.size === 0);
-                    } else if (activeRunId && activeRunId === liveRunId.current && !liveRunFinished.current) {
-                      // A failed stream marked the run idle; the reopened one shows it still running.
                       setIsRunning(pendingToolApprovalIdsRef.current.size === 0);
                     }
                     if (withInitialHistory) {
@@ -773,10 +781,9 @@ export const useChat = ({
               },
             })
             .catch(error => {
-              if (!isAbortError(error)) {
-                console.error('[useChat] Thread subscription failed', error);
-                setIsRunning(false);
-              }
+              // The stream dropped (network, proxy, deploy): it reopens, and its history settles the run. Marking
+              // the run idle now would show a reply the server is still writing as stopped.
+              if (!isAbortError(error)) console.error('[useChat] Thread subscription failed', error);
             })
             .finally(() => {
               if (_threadSubscriptionRef.current === subscription) {
@@ -801,7 +808,7 @@ export const useChat = ({
           }
           if (!isAbortError(error)) {
             console.error('[useChat] Thread subscription failed', error);
-            setIsRunning(false);
+            // Reopening failed (still offline): the run stays as it was until a stream opens and says.
             scheduleReconnect(ownsSubscription);
           }
           throw error;
