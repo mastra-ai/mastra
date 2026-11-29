@@ -418,7 +418,10 @@ function rewriteChainMethod(
           `.sleepUntil() in ${workflowName} (${filePath}) must be a Date, string/number literal, or an identifier`,
         );
       }
-      return rewritten([t.stringLiteral(name)]);
+      // A bare identifier is emitted as `{ fn: name }` so the runtime invokes it as a deadline
+      // activity. Emitting the bare name broke identifiers whose value parses as a date (e.g.
+      // "jan1"): the runtime read them as a literal deadline instead of an activity.
+      return rewritten([t.objectExpression([t.objectProperty(t.identifier('fn'), t.stringLiteral(name))])]);
     }
 
     case 'parallel': {
