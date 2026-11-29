@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
 import { RouterSessionHost } from '../RouterSessionHost';
-import { useSessionHost } from '../SessionHostContext';
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
 function HostSession() {
   const { sessionId, threadId } = useSessionHost();

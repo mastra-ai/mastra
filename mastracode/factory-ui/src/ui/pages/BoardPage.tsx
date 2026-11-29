@@ -70,10 +70,15 @@ function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) 
 }
 
 function InstalledBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
+  // Before the host's hooks: a board without a repository reads none of its sources.
+  if (factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={factory.id} />;
+  return <LinkedBoard factory={factory} definition={definition} />;
+}
+
+function LinkedBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
   const kind = definition.id;
   const navigation = useRouterBoardNavigation(factory.id, kind);
   const host = useBoardHost(factory, definition);
-  if (factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={factory.id} />;
   return (
     <BoardNavigationProvider value={navigation}>
       <BoardContent
