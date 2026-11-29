@@ -70,7 +70,9 @@ export function ManagedAgentSessionProvider({
   const [notices, setNotices] = useState<NoticeEntry[]>([]);
   const [resolvedPrompts, setResolvedPrompts] = useState<ReadonlySet<string>>(() => new Set());
   const [images, setImages] = useState<PendingImage[]>([]);
-  const historyLoading = Boolean(threadId) && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
+  const historyError = chat.threadSubscriptionError;
+  const historyLoading =
+    Boolean(threadId) && !historyError && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
 
   const threadsKey = managedAgentThreadsKey(agentId, resourceId);
   const threadsQuery = useQuery({
@@ -161,7 +163,7 @@ export function ManagedAgentSessionProvider({
       busy: running || chat.isAwaitingToolApproval,
       phase: chatSessionPhase({
         sessionError: false,
-        threadError: false,
+        threadError: Boolean(historyError),
         hasThread: Boolean(threadId),
         running,
         initializing: historyLoading,
@@ -190,6 +192,7 @@ export function ManagedAgentSessionProvider({
     notices,
     resolvedPrompts,
     historyLoading,
+    historyError,
     resolvePrompt,
     pushNotice,
   ]);
@@ -228,7 +231,7 @@ export function ManagedAgentSessionProvider({
     },
   };
 
-  const messages = { threadId, isPending: historyLoading, error: undefined };
+  const messages = { threadId, isPending: historyLoading, error: historyError };
 
   return (
     <ChatSessionContext.Provider value={session}>

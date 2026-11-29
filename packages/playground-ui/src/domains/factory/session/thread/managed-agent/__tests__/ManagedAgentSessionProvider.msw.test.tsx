@@ -213,6 +213,19 @@ describe('ManagedAgentSessionProvider', () => {
     expect(await screen.findByText('Hi, ready.')).toBeTruthy();
   });
 
+  it('stops loading and shows the failure when the thread history cannot be read', async () => {
+    serveThread([]);
+    server.use(
+      http.post(`${AGENT_URL}/threads/subscribe`, () =>
+        HttpResponse.json({ error: 'storage unavailable' }, { status: 500 }),
+      ),
+    );
+    renderSession();
+
+    expect(await screen.findByText(/Failed to load messages/)).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Conversation' }).getAttribute('aria-busy')).toBe('false');
+  });
+
   it('lists the agent threads for the resource', async () => {
     function ThreadTitles() {
       const { threads } = useChatSessionActions();
