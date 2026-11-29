@@ -202,6 +202,11 @@ export class FactoryRequestError extends MastraClientError {
   }
 }
 
+/** A failure with no answer from Factory, status 0, keeping what threw as its cause. */
+function unanswered(message: string, cause: Error): FactoryRequestError {
+  return Object.assign(new FactoryRequestError(0, '', message), { cause });
+}
+
 /**
  * One Factory project's board: its cards, phases, moves, decisions and run queue.
  * Every host (Factory itself, Platform) serves the same routes, under its own `basePath`.
@@ -219,16 +224,25 @@ export class Factory extends BaseResource {
     this.project = `/projects/${encodeURIComponent(factoryProjectId)}`;
   }
 
-  /** Factory answers failures with `{ message }` or `{ error }`; that text, not the raw body, is the error's message. */
+  /**
+   * Factory answers failures with `{ message }` or `{ error }`; that text, not the raw body, is the error's message.
+   * A request Factory never answered, or answered with something unreadable, fails as a {@link FactoryRequestError}
+   * too, so a caller reads one error.
+   */
   public override async request<T>(...args: Parameters<BaseResource['request']>): Promise<T> {
     try {
       return await super.request<T>(...args);
     } catch (error) {
-      if (!(error instanceof MastraClientError)) throw error;
-      const body = error.body as { message?: unknown; error?: unknown } | undefined;
-      const said = typeof body?.message === 'string' ? body.message : body?.error;
-      const message = typeof said === 'string' && said ? said : `Request failed (${error.status})`;
-      throw new FactoryRequestError(error.status, error.statusText, message, error.body);
+      if (error instanceof MastraClientError) {
+        const body = error.body as { message?: unknown; error?: unknown } | undefined;
+        const said = typeof body?.message === 'string' ? body.message : body?.error;
+        const message = typeof said === 'string' && said ? said : `Request failed (${error.status})`;
+        throw new FactoryRequestError(error.status, error.statusText, message, error.body);
+      }
+      if (error instanceof TypeError) throw unanswered('Factory could not be reached.', error);
+      if (error instanceof SyntaxError) throw unanswered("Factory's answer could not be read.", error);
+      // A cancellation stays one, so React Query can tell it from a failure.
+      throw error;
     }
   }
 

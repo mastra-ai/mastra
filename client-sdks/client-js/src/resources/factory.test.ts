@@ -284,4 +284,48 @@ describe('Factory resource', () => {
       expect((refused as FactoryRequestError).reasons).toBe('Build must lead to Review.');
     });
   });
+
+  describe('when Factory does not answer', () => {
+    it('rejects a write it never reached with a Factory error that says so', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new TypeError('fetch failed');
+        }),
+      );
+      const failed = await client
+        .getFactory('fp-1')
+        .resetBoard('work', 3)
+        .catch((error: unknown) => error);
+      expect(failed).toBeInstanceOf(FactoryRequestError);
+      expect(failed).toMatchObject({ status: 0, message: 'Factory could not be reached.', conflicts: [] });
+      expect((failed as FactoryRequestError).reasons).toBe('Factory could not be reached.');
+    });
+
+    it('rejects an answer it cannot read with a Factory error that says so', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('<!doctype html><title>Sign in</title>', { status: 200 })),
+      );
+      const failed = await client
+        .getFactory('fp-1')
+        .createBoard({ key: 'ops', name: 'Ops', phases: [] })
+        .catch((error: unknown) => error);
+      expect(failed).toBeInstanceOf(FactoryRequestError);
+      expect(failed).toMatchObject({ status: 0, message: "Factory's answer could not be read.", conflicts: [] });
+    });
+
+    it('keeps a cancelled read a cancellation', async () => {
+      const fetchMock = mockFetch({ body: { boards: [] } });
+      const controller = new AbortController();
+      controller.abort();
+      const cancelled = await client
+        .getFactory('fp-1')
+        .boardCatalog({ signal: controller.signal })
+        .catch((error: unknown) => error);
+      expect(cancelled).not.toBeInstanceOf(FactoryRequestError);
+      expect(cancelled).toMatchObject({ name: 'AbortError' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
 });
