@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -817,8 +817,8 @@ describe('executeCommandTool data chunks', () => {
     const bashHasPipefail = spawnSync('bash', ['-c', 'set -o pipefail']).status === 0;
     const dashLacksPipefail = spawnSync('dash', ['-c', 'set -o pipefail']).status === 2;
 
-    async function runInShell(shell: string, command: string) {
-      return spawnSync(shell, ['-c', await receivedCommandFor(command)], { encoding: 'utf8' });
+    async function runInShell(shell: string, command: string, cwd?: string) {
+      return spawnSync(shell, ['-c', await receivedCommandFor(command)], { encoding: 'utf8', cwd });
     }
 
     it.skipIf(!bashHasPipefail)('keeps native pipefail active for earlier pipelines in bash', async () => {
@@ -841,6 +841,21 @@ describe('executeCommandTool data chunks', () => {
       { shell: 'dash', available: dashLacksPipefail, unsupportedStatus: 0 },
       { shell: 'bash', available: bashHasPipefail, unsupportedStatus: 7 },
     ]) {
+      it.skipIf(!available)(`preserves a redirected tail when the prefix closes stdout in ${shell}`, async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'mastra-command-'));
+        try {
+          const { status, stdout, stderr } = await runInShell(
+            shell,
+            `exec 1>&-; sh -c 'printf x; exit 7' | tail -1 >result.txt`,
+            directory,
+          );
+          expect({ status, stdout, stderr }).toEqual({ status: 7, stdout: '', stderr: '' });
+          expect(await readFile(join(directory, 'result.txt'), 'utf8')).toBe('x');
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      });
+
       it.skipIf(!available)(`keeps caller-defined echo out of pipeline bookkeeping in ${shell}`, async () => {
         const { status, stdout, stderr } = await runInShell(
           shell,

@@ -331,7 +331,8 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
   return (
     `${guard}${before}${/^$|\s$/.test(before) ? '' : ' '}{ __mastra_pf_init="(exit $?)"; ` +
     `case $- in *e*) __mastra_pf_init='set -e';; esac; ` +
-    `__mastra_pf_status=$(set +e; { ${wrappedStages.join(' | ')}; } 9>&1 >&8); ` +
+    `if { command exec 8>&1; } 2>/dev/null; then __mastra_pf_stdout=8; else __mastra_pf_stdout=-; fi; ` +
+    `__mastra_pf_status=$(set +e; { ${wrappedStages.join(' | ')}; } 9>&1 >&"$__mastra_pf_stdout"); ` +
     `( __mastra_pf_exit=$?; __mastra_pf_status=" $__mastra_pf_status"; ` +
     `for __mastra_pf_n in ${rightToLeft}; do __mastra_pf_key=" $__mastra_pf_n:"; ` +
     `__mastra_pf_value=\${__mastra_pf_status#*"$__mastra_pf_key"}; ` +
@@ -340,7 +341,7 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
     `case $__mastra_pf_code in [0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;; *) exit 125;; esac; ` +
     `__mastra_pf_status=\${__mastra_pf_status%%"$__mastra_pf_key"*}\${__mastra_pf_value#"$__mastra_pf_code"}; ` +
     `[ "$__mastra_pf_exit" -ne 0 ] || __mastra_pf_exit=$__mastra_pf_code; done; ` +
-    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&1${command.slice(trimmed.length)}`
+    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&-${command.slice(trimmed.length)}`
   );
 }
 
