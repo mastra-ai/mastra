@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BoardPhasesRequest } from '@mastra/client-js';
+import type { BoardPhasesRequest, WireAuditPage } from '@mastra/client-js';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -37,6 +37,22 @@ const wireCard = (stage: string, revision = 1) => ({
 });
 
 const request: BoardPhasesRequest = { board: 'work', sort: 'recent', q: '', filters: {}, windows: {} };
+
+const auditPage = (page: number): WireAuditPage => ({
+  events: [
+    {
+      id: `e-${page}`,
+      actorId: 'u1',
+      actorType: 'human',
+      action: 'factory.work_item.stage_moved',
+      targets: [{ type: 'work_item', id: 'w1', name: 'Fix it' }],
+      metadata: {},
+      occurredAt: '2026-11-27T00:00:00.000Z',
+    },
+  ],
+  actors: { u1: { id: 'u1', name: 'Ada Lovelace' } },
+  nextCursor: `c${page}`,
+});
 
 function phasesAnswer(stage: string, version: string, withBodies: boolean) {
   return {
@@ -214,11 +230,7 @@ describe('when the board reads who is working on its cards', () => {
       http.get(`${API}/audit`, ({ request }) => {
         const before = new URL(request.url).searchParams.get('before');
         asked.push(before ?? '');
-        return HttpResponse.json({
-          events: [{ id: `e-${asked.length}` }],
-          actors: { u1: { id: 'u1' } },
-          nextCursor: `c${asked.length}`,
-        });
+        return HttpResponse.json(auditPage(asked.length));
       }),
     );
     const { result } = renderHook(() => useRecentAuditEvents('fp-1', 'board', 200, ['u1']), {
