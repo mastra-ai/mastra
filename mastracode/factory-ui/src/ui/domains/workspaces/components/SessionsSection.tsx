@@ -1,4 +1,4 @@
-import { SESSION_ROW_WINDOW } from '@mastra/factory/session/session-row-query';
+import { SESSION_ROW_WINDOW } from '@internal/factory-contract';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { Sidebar, useMaybeSidebarState } from '@mastra/playground-ui/components/Sidebar';
@@ -220,7 +220,7 @@ export function SessionsSection() {
       </Sidebar.NavHeader>
 
       <div className="flex flex-col gap-4">
-        {!response && !loadFailed && <SidebarNavigationSkeleton label="Loading sessions" />}
+        {!response && !loadFailed && <SidebarNavigationSkeleton label="Loading sessions" description={!view.compact} />}
         {groups.map(group => (
           <SessionGroupList
             key={group.key}

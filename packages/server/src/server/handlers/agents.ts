@@ -2333,6 +2333,36 @@ const sendAgentSignalResponseSchema: z.ZodType<{ accepted: true; runId: string; 
 });
 
 /**
+ * A `runId` target sends input to the thread that run is on, not the caller's, so the caller
+ * must be allowed to act on that run under `validateRunOwnership`: with
+ * `mapUserToResourceId`, a resource-scoped caller may only name its own runs and an unscoped
+ * caller needs an FGA provider. A `runId` this process doesn't track can only reach the
+ * caller's own thread, which `threadId` names and the thread check covers. Without a
+ * `threadId`, a scoped caller gets the same denial whether or not the run exists, so the route
+ * doesn't confirm live run ids.
+ */
+async function validateSignalRunOwnership(
+  mastra: any,
+  agent: Agent,
+  runId: string,
+  threadId: string | undefined,
+  requestContext: RequestContext,
+): Promise<void> {
+  const contextResourceId = getContextResourceId(requestContext);
+  // Cores older than `getThreadRunTarget` only expose blocking runs.
+  const runtimeAgent = agent as Partial<Pick<Agent, 'getThreadRunTarget' | 'listActiveThreadRuns'>>;
+  const runTarget =
+    typeof runtimeAgent.getThreadRunTarget === 'function'
+      ? runtimeAgent.getThreadRunTarget(runId)
+      : runtimeAgent.listActiveThreadRuns?.().find(run => run.runId === runId);
+  if (runTarget) {
+    await validateRunOwnership(runTarget, contextResourceId, mastra, requestContext);
+  } else if (contextResourceId && !threadId) {
+    throw new HTTPException(403, { message: 'Access denied: workflow run belongs to a different resource' });
+  }
+}
+
+/**
  * Maps a rejected `result.accepted` (signal/message routing) to an HTTP error.
  *
  * `accepted` only rejects on a setup/misconfig failure surfaced before the run
@@ -2434,6 +2464,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
       const agentSignal = signal as AgentSignalInput;
 
       if (runId) {
+        await validateSignalRunOwnership(mastra, agent, runId, effectiveThreadId, serverRequestContext);
         const result = await agent.sendSignal(agentSignal, {
           runId,
           ...(effectiveResourceId ? { resourceId: effectiveResourceId } : {}),
@@ -2536,6 +2567,7 @@ async function handleAgentMessageRoute({
   }
 
   if (runId) {
+    await validateSignalRunOwnership(mastra, agent, runId, effectiveThreadId, serverRequestContext);
     const result = await invoke(agent, {
       runId,
       ...(effectiveResourceId ? { resourceId: effectiveResourceId } : {}),
@@ -4460,14 +4492,21 @@ Remember: A good system prompt should be specific enough to guide behavior but f
 
 // Helper to find the first model with a connected provider
 async function findConnectedModel(agent: Agent): Promise<Awaited<ReturnType<Agent['getModel']>> | null> {
+  // Only gateway/router models depend on a provider API key env var. An explicit AI SDK
+  // model instance (e.g. `openai('gpt-4o')`) or any other non-router model carries its
+  // credentials on the instance itself, so it is usable without that env var and must not
+  // be gated behind isProviderConnected. (#31608)
+  const isUsable = (model: unknown): boolean =>
+    !(model instanceof ModelRouterLanguageModel) || isProviderConnected((model as { provider: string }).provider);
+
   const modelList = await agent.getModelList();
 
   if (modelList && modelList.length > 0) {
-    // Find the first enabled model with a connected provider
+    // Find the first enabled model that can be used
     for (const modelConfig of modelList) {
       if (modelConfig.enabled !== false) {
         const model = modelConfig.model;
-        if (isProviderConnected(model.provider)) {
+        if (isUsable(model)) {
           return model;
         }
       }
@@ -4477,7 +4516,7 @@ async function findConnectedModel(agent: Agent): Promise<Awaited<ReturnType<Agen
 
   // No model list, check the default model
   const defaultModel = await agent.getModel();
-  if (isProviderConnected(defaultModel.provider)) {
+  if (isUsable(defaultModel)) {
     return defaultModel;
   }
   return null;

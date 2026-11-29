@@ -11,7 +11,7 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import type { LucideIcon } from 'lucide-react';
 import { useSearchParams } from 'react-router';
 
-import { useFactoryDecisionAction, useFactoryDecisionHistory } from '../../hooks/useFactoryDecisions';
+import { useFactoryDecisionAction, useFactoryDecisionHistory } from '@mastra/react/hooks/factory';
 import { relativeTime } from '../../lib/date/relativeTime';
 import { dayHeading, groupByDay } from '../domains/factory/activity';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
@@ -19,7 +19,7 @@ import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHead
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import { LoadMoreSentinel } from '../domains/factory/components/LoadMoreSentinel';
 import { DayHeading, RailRow, RAIL_LIST, RAIL_MARK_TONE, RAIL_ROW_BODY } from '../domains/factory/components/Timeline';
-import type { FactoryDecisionStatus, FactoryDecisionSummary } from '../domains/factory/services/decisions';
+import type { FactoryDecisionStatus, FactoryDecisionSummary } from '@internal/factory-contract';
 import { RuleDecisionsSkeleton } from '../domains/factory/components/RuleDecisionsSkeleton';
 import { RULE_DECISION_GROUPS, ruleDecisionGroup } from '../domains/factory/ruleDecisionGroups';
 import type { RuleDecisionGroupKey } from '../domains/factory/ruleDecisionGroups';
@@ -249,16 +249,16 @@ function DecisionRow({
       <div className="ml-auto flex shrink-0 items-center gap-2 pl-2">
         {decision.status === 'proposed' ? (
           <>
-            <Button variant="ghost" size="sm" disabled={approving || dismissing} onClick={onDismiss}>
-              {dismissing ? 'Dismissing…' : 'Dismiss'}
+            <Button variant="ghost" size="sm" disabled={approving} onClick={onDismiss} loading={dismissing}>
+              Dismiss
             </Button>
-            <Button size="sm" disabled={approving || dismissing} onClick={onApprove}>
-              {approving ? 'Starting…' : 'Run'}
+            <Button size="sm" disabled={dismissing} onClick={onApprove} loading={approving}>
+              Run
             </Button>
           </>
         ) : decision.status === 'failed' && decision.canRetry ? (
-          <Button size="sm" disabled={retrying} onClick={onRetry}>
-            {retrying ? 'Retrying…' : 'Retry'}
+          <Button size="sm" onClick={onRetry} loading={retrying}>
+            Retry
           </Button>
         ) : null}
         <Txt

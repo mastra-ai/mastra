@@ -13,33 +13,21 @@
 import Nango, { AuthError } from '@nangohq/frontend';
 import type { AuthOptions } from '@nangohq/frontend';
 
-export type PlatformConnectProviderId = 'jira' | 'incident-io' | 'gitlab' | 'vanta';
+import type { PlatformConnectProviderId, PlatformProviderConnection } from '@mastra/playground-ui/domains/factory';
+import { MASTRA_PLATFORM_URL } from '@mastra/playground-ui/domains/factory';
 
-export const MASTRA_PLATFORM_URL = 'https://projects.mastra.ai';
-
-/** How the provider authorizes: OAuth consent popup or an API-key form. */
-export type PlatformConnectAuthKind = 'oauth' | 'apiKey';
-
-export interface PlatformConnectProviderMeta {
-  id: PlatformConnectProviderId;
-  displayName: string;
-  authKind: PlatformConnectAuthKind;
-}
-
-export const PLATFORM_CONNECT_PROVIDERS: Record<PlatformConnectProviderId, PlatformConnectProviderMeta> = {
-  jira: { id: 'jira', displayName: 'Jira', authKind: 'oauth' },
-  'incident-io': { id: 'incident-io', displayName: 'incident.io', authKind: 'apiKey' },
-  gitlab: { id: 'gitlab', displayName: 'GitLab', authKind: 'oauth' },
-  vanta: { id: 'vanta', displayName: 'Vanta', authKind: 'oauth' },
-};
-
-export interface PlatformProviderConnection {
-  id: string;
-  integrationId: string;
-  status: 'active' | 'needs_reauth';
-  accountLabel: string | null;
-  displayName?: string | null;
-}
+export {
+  MASTRA_PLATFORM_URL,
+  PLATFORM_CONNECT_PROVIDERS,
+  reconnectProvider,
+} from '@mastra/playground-ui/domains/factory';
+export type {
+  PlatformConnectAuthKind,
+  PlatformConnectParam,
+  PlatformConnectProviderId,
+  PlatformConnectProviderMeta,
+  PlatformProviderConnection,
+} from '@mastra/playground-ui/domains/factory';
 
 export interface PlatformConnectSession {
   connectionId: string;
@@ -47,6 +35,8 @@ export interface PlatformConnectSession {
   connectUrl: string;
   sessionToken: string;
   expiresAt: string;
+  /** Connection settings a reconnect keeps unchanged, such as a self-hosted instance hostname. */
+  params?: Record<string, string>;
 }
 
 async function requestJson<T>(baseUrl: string, path: string, init?: RequestInit): Promise<T> {
@@ -254,11 +244,13 @@ export class HeadlessAuthError extends Error {
 export async function runHeadlessAuth(input: {
   session: PlatformConnectSession;
   credentials?: Record<string, string>;
+  params?: Record<string, string>;
 }): Promise<void> {
   const nango = new Nango({ connectSessionToken: input.session.sessionToken });
   const options: AuthOptions = {};
   if (input.credentials) options.credentials = input.credentials;
   else options.detectClosedAuthWindow = true;
+  if (input.params) options.params = input.params;
   try {
     await nango.auth(input.session.integrationId, options);
   } catch (error) {

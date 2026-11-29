@@ -1,8 +1,11 @@
 import type { Scenario } from '../scenario.js';
 import { anthropicScenario } from './anthropic.js';
 import { clerkScenario } from './clerk.js';
+import { confluenceScenario } from './confluence.js';
 import { discordScenario } from './discord.js';
 import { elevenlabsScenario } from './elevenlabs.js';
+import { exaScenario } from './exa.js';
+import { figmaScenario } from './figma.js';
 import { firefliesScenario } from './fireflies.js';
 import { githubScenario } from './github.js';
 import { gitlabScenario } from './gitlab.js';
@@ -44,8 +47,11 @@ import { zendeskScenario } from './zendesk.js';
 export const scenarios: Scenario[] = [
   anthropicScenario,
   clerkScenario,
+  confluenceScenario,
   discordScenario,
   elevenlabsScenario,
+  exaScenario,
+  figmaScenario,
   firefliesScenario,
   githubScenario,
   gitlabScenario,

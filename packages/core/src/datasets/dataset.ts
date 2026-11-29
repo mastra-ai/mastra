@@ -34,7 +34,12 @@ import { assertAgentModelTarget, withAgentModelMetadata } from './experiment/age
 import { durableRunOptions } from './experiment/durable.js';
 import { runExperiment, resolveTarget, executeExperimentItem } from './experiment/index.js';
 import type { ExperimentItemRunOptions } from './experiment/item.js';
-import { experimentScoreId } from './experiment/scorer.js';
+import {
+  assertExperimentScorersExist,
+  experimentScoreId,
+  pinStoredScorerVersions,
+  runLevelScorerIds,
+} from './experiment/scorer.js';
 import type {
   ExperimentConfig,
   StartExperimentAsyncConfig,
@@ -162,6 +167,31 @@ export class Dataset {
     if (!record) return null;
     if (record.datasetId !== this.id) return null;
     return record;
+  }
+
+  /** Counts the items at a dataset version. `perPage: 0` makes storage return the total without any item rows. */
+  async #countItems(version: number): Promise<number> {
+    const store = await this.#getDatasetsStore();
+    const { pagination } = await store.listItems({
+      datasetId: this.id,
+      version,
+      pagination: { page: 0, perPage: 0 },
+    });
+    return pagination.total;
+  }
+
+  /**
+   * Pin the current version of every stored scorer the experiment can use:
+   * run-level, dataset-level and item-level ids at the experiment's dataset version.
+   */
+  async #pinScorerVersions(scorers: ExperimentConfig['scorers'], dataset: DatasetRecord, version: number) {
+    if (!this.#mastra.getEditor?.()) return null;
+    const items = await (await this.#getDatasetsStore()).getItemsByVersion({ datasetId: this.id, version });
+    return pinStoredScorerVersions(this.#mastra, [
+      ...runLevelScorerIds(scorers),
+      ...(dataset.scorerIds ?? []),
+      ...items.flatMap(item => item.scorerIds ?? []),
+    ]);
   }
 
   // ---------------------------------------------------------------------------
@@ -401,6 +431,7 @@ export class Dataset {
     const { durable, ...config } = asyncConfig;
     assertAgentModelTarget(config);
     const durableRun = durable ? durableRunOptions(config) : undefined;
+    await assertExperimentScorersExist(this.#mastra, config.scorers);
     const persistExperiments = config.persistence?.experiments !== 'none';
     const experimentsStore = persistExperiments ? await this.#getExperimentsStore() : undefined;
     const datasetsStore = await this.#getDatasetsStore();
@@ -417,11 +448,8 @@ export class Dataset {
 
     // Validate that dataset has items before creating experiment record
     const targetVersion = config.version ?? dataset.version;
-    const items = await datasetsStore.getItemsByVersion({
-      datasetId: this.id,
-      version: targetVersion,
-    });
-    if (items.length === 0) {
+    const totalItems = await this.#countItems(targetVersion);
+    if (totalItems === 0) {
       throw new MastraError({
         id: 'EXPERIMENT_NO_ITEMS',
         text: `Cannot run experiment: dataset "${this.id}" has no items at version ${targetVersion}`,
@@ -433,13 +461,14 @@ export class Dataset {
     const experimentId = crypto.randomUUID();
 
     if (experimentsStore) {
+      const scorerVersions = await this.#pinScorerVersions(config.scorers, dataset, targetVersion);
       await experimentsStore.createExperiment({
         id: experimentId,
         datasetId: this.id,
         datasetVersion: targetVersion,
         targetType: config.targetType ?? 'agent',
         targetId: config.targetId ?? 'inline',
-        totalItems: items.length,
+        totalItems,
         name: config.name,
         description: config.description,
         metadata: withAgentModelMetadata(config.metadata, config.agentModel),
@@ -452,6 +481,7 @@ export class Dataset {
         organizationId: dataset.organizationId ?? null,
         projectId: dataset.projectId ?? null,
         ...(durableRun ? { scorerIds: durableRun.scorerIds ?? null } : {}),
+        scorerVersions,
       });
     }
 
@@ -472,7 +502,7 @@ export class Dataset {
         await experimentsStore?.updateExperiment({ id: experimentId, status: 'failed', completedAt: new Date() });
         throw err;
       }
-      return { experimentId, status: 'pending' as const, totalItems: items.length };
+      return { experimentId, status: 'pending' as const, totalItems };
     }
 
     // Fire-and-forget — runExperiment resolves the applicable run, item, or dataset scorer source
@@ -495,7 +525,7 @@ export class Dataset {
       this.#mastra.getLogger()?.error(`Experiment ${experimentId} failed: ${err?.message ?? err}`);
     });
 
-    return { experimentId, status: 'pending' as const, totalItems: items.length };
+    return { experimentId, status: 'pending' as const, totalItems };
   }
 
   /**
@@ -809,9 +839,11 @@ export class Dataset {
       }
     }
 
+    await assertExperimentScorersExist(this.#mastra, args?.scorers);
+
     const targetVersion = args?.version ?? dataset.version;
-    const items = await datasetsStore.getItemsByVersion({ datasetId: this.id, version: targetVersion });
-    if (items.length === 0) {
+    const totalItems = await this.#countItems(targetVersion);
+    if (totalItems === 0) {
       throw new MastraError({
         id: 'EXPERIMENT_NO_ITEMS',
         text: `Cannot create experiment: dataset "${this.id}" has no items at version ${targetVersion}`,
@@ -821,6 +853,7 @@ export class Dataset {
     }
 
     const experimentId = args?.id ?? crypto.randomUUID();
+    const scorerVersions = await this.#pinScorerVersions(args?.scorers, dataset, targetVersion);
 
     try {
       await experimentsStore.createExperiment({
@@ -830,7 +863,8 @@ export class Dataset {
         targetType: args?.targetType ?? null,
         targetId: args?.targetId ?? null,
         scorerIds: args?.scorers?.length ? args.scorers : null,
-        totalItems: items.length,
+        scorerVersions,
+        totalItems,
         name: args?.name,
         description: args?.description,
         metadata: args?.metadata,
@@ -877,7 +911,7 @@ export class Dataset {
     const startedAt = new Date();
     await experimentsStore.updateExperiment({ id: experimentId, status: 'running', startedAt });
 
-    return { experimentId, status: 'running', totalItems: items.length, datasetVersion: targetVersion, startedAt };
+    return { experimentId, status: 'running', totalItems, datasetVersion: targetVersion, startedAt };
   }
 
   /**

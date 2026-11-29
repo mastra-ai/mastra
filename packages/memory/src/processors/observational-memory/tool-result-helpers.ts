@@ -7,45 +7,25 @@ const ENCRYPTED_CONTENT_REDACTION_THRESHOLD = 256;
 
 export const DEFAULT_OBSERVER_TOOL_RESULT_MAX_TOKENS = 5_000;
 
-function isObjectLike(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+/** The string a boxed `String` serializes to; JSON.stringify unboxes it only after the replacer has run. */
+function unboxedString(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (typeof value !== 'object' || value === null) return undefined;
+  try {
+    String.prototype.valueOf.call(value);
+  } catch {
+    return undefined;
+  }
+  return String(value);
 }
 
-function sanitizeToolResultValue(value: unknown, seen: WeakMap<object, unknown> = new WeakMap()): unknown {
-  if (!isObjectLike(value)) {
-    return value;
-  }
-
-  if (seen.has(value)) {
-    return seen.get(value);
-  }
-
-  if (Array.isArray(value)) {
-    const sanitizedArray: unknown[] = [];
-    seen.set(value, sanitizedArray);
-    for (const item of value) {
-      sanitizedArray.push(sanitizeToolResultValue(item, seen));
-    }
-    return sanitizedArray;
-  }
-
-  const sanitizedObject: Record<string, unknown> = {};
-  seen.set(value, sanitizedObject);
-
-  for (const [key, entry] of Object.entries(value)) {
-    if (
-      key === ENCRYPTED_CONTENT_KEY &&
-      typeof entry === 'string' &&
-      entry.length > ENCRYPTED_CONTENT_REDACTION_THRESHOLD
-    ) {
-      sanitizedObject[key] = `[stripped encryptedContent: ${entry.length} characters]`;
-      continue;
-    }
-
-    sanitizedObject[key] = sanitizeToolResultValue(entry, seen);
-  }
-
-  return sanitizedObject;
+/** Redacts long `encryptedContent` strings: opaque provider data that would otherwise dominate the count. */
+function redactEncryptedContent(key: string, value: unknown): unknown {
+  if (key !== ENCRYPTED_CONTENT_KEY) return value;
+  const text = unboxedString(value);
+  return text !== undefined && text.length > ENCRYPTED_CONTENT_REDACTION_THRESHOLD
+    ? `[stripped encryptedContent: ${text.length} characters]`
+    : value;
 }
 
 /**
@@ -68,17 +48,25 @@ export function toolErrorTextToString(errorText: unknown): string {
   return errorText == null ? '' : stringifyToolResult(errorText);
 }
 
+/**
+ * Serializes with `JSON.stringify` itself, the serializer storage uses, so a count of this text describes what
+ * storage holds and a reload reads back (`toJSON()`, boxed primitives, class instances, array indices).
+ */
 function stringifyToolResult(value: unknown): string {
   if (typeof value === 'string') {
     return value;
   }
 
-  const sanitized = sanitizeToolResultValue(value);
+  let json: string | undefined;
   try {
-    return JSON.stringify(sanitized, null, 2);
+    json = JSON.stringify(value, redactEncryptedContent, 2);
   } catch {
-    return String(sanitized);
+    // Cycles and BigInt: storage cannot write these either.
+    return String(value);
   }
+  if (json === undefined) return '';
+  // A value that serializes to a string (a boxed string, a toJSON() returning one) reloads as that raw string.
+  return json.startsWith('"') ? (JSON.parse(json) as string) : json;
 }
 
 export function resolveToolResultValue(
@@ -105,12 +93,8 @@ export function resolveToolResultValue(
   };
 }
 
-/**
- * tokenx is synchronous and allocates per word, so tokenizing a multi-MB tool result
- * blocks the event loop for seconds, and the cut below tokenizes it about 25 times.
- * Text up to this many chars per token of budget is counted and cut exactly. Longer
- * text is scanned once without allocating and only a bounded window is tokenized.
- */
+// Keep exact counts for ordinary results even when the observer's token budget is small.
+const EXACT_MIN_CHAR_LIMIT = 256 * 1024;
 const EXACT_CHARS_PER_TOKEN = 32;
 
 /**
@@ -190,13 +174,60 @@ function scanText(text: string, nonWhitespaceLimit: number, windowCap: number): 
   return { approx, windowEnd: windowEnd < 0 ? text.length : windowEnd };
 }
 
+const PREFIX_CHUNK_MIN_LENGTH = 256;
+
+function isAsciiAlphanumeric(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isSplitWhitespace(code: number): boolean {
+  return code === 32 || code === 10 || code === 9 || code === 13;
+}
+
 /**
- * Cuts `text` to fit `maxTokens` and says how many tokens were dropped. Text within
- * `maxTokens * 32` chars is cut exactly. Longer text keeps the longest prefix that fits
- * inside a bounded window at its start (the window ends past `maxTokens * 8`
- * non-whitespace chars, which is always over budget, or at `maxTokens * 24` chars when
- * whitespace padding comes first, so such text may keep less than the budget allows).
- * Its "~N tokens" total is approximate.
+ * Returns a function that counts `estimateTokenCount(text.slice(0, end) + suffix)` without rescanning the
+ * whole prefix on every call.
+ *
+ * tokenx splits text into segments on whitespace and punctuation runs and sums a per-segment estimate.
+ * Letters and digits are never separators and whitespace always is, so the position between an ASCII
+ * letter or digit and a following whitespace character is always a segment boundary: the count of any
+ * string that shares the text up to such a position equals the count before it plus the count after it.
+ * The text is cut at those boundaries once, and each call only rescans the chunk it ends in.
+ */
+function createPrefixTokenCounter(text: string): (end: number, suffix?: string) => number {
+  const boundaries: number[] = [0];
+  const tokensBefore: number[] = [0];
+  let chunkStart = 0;
+  let runningTokens = 0;
+  for (let i = PREFIX_CHUNK_MIN_LENGTH; i < text.length; i++) {
+    if (
+      i - chunkStart >= PREFIX_CHUNK_MIN_LENGTH &&
+      isSplitWhitespace(text.charCodeAt(i)) &&
+      isAsciiAlphanumeric(text.charCodeAt(i - 1))
+    ) {
+      runningTokens += estimateTokenCount(text.slice(chunkStart, i));
+      boundaries.push(i);
+      tokensBefore.push(runningTokens);
+      chunkStart = i;
+    }
+  }
+
+  return (end, suffix = '') => {
+    let low = 0;
+    let high = boundaries.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (boundaries[mid]! <= end) low = mid;
+      else high = mid - 1;
+    }
+    return tokensBefore[low]! + estimateTokenCount(text.slice(boundaries[low]!, end) + suffix);
+  };
+}
+
+/**
+ * Cuts `text` to fit `maxTokens` and says how many tokens were dropped. Oversized
+ * results are scanned once for an approximate total, and only a bounded prefix is
+ * tokenized. A long run of leading whitespace can make that prefix conservative.
  */
 export function truncateStringByTokens(text: string, maxTokens: number): string {
   if (!text || maxTokens <= 0) {
@@ -204,25 +235,29 @@ export function truncateStringByTokens(text: string, maxTokens: number): string 
   }
 
   let searchEnd = text.length;
-  let totalTokens: number;
-  if (text.length <= maxTokens * EXACT_CHARS_PER_TOKEN) {
-    totalTokens = estimateTokenCount(text);
-    if (totalTokens <= maxTokens) {
-      return text;
-    }
-  } else {
+  let approximateTotal: number | undefined;
+  if (text.length > Math.max(EXACT_MIN_CHAR_LIMIT, maxTokens * EXACT_CHARS_PER_TOKEN)) {
     const scan = scanText(
       text,
       maxTokens * MAX_CHARS_PER_TOKEN + WINDOW_HEADROOM_CHARS,
       maxTokens * MAX_WINDOW_CHARS_PER_TOKEN,
     );
-    totalTokens = scan.approx;
     searchEnd = scan.windowEnd;
+    approximateTotal = scan.approx;
   }
 
+  const countPrefixTokens = createPrefixTokenCounter(text.slice(0, searchEnd));
+  const totalTokens = approximateTotal ?? countPrefixTokens(text.length);
+  if (approximateTotal === undefined && totalTokens <= maxTokens) {
+    return text;
+  }
+
+  // The truncation marker starts with a newline, so the candidate's count only rescans the chunk where
+  // the visible text ends.
   const buildCandidate = (sliceEnd: number) => {
-    const visible = safeSlice(text, sliceEnd);
-    return `${visible}\n... [truncated ~${Math.max(0, totalTokens - estimateTokenCount(visible))} tokens]`;
+    const visibleEnd = safeSlice(text, sliceEnd).length;
+    const suffix = `\n... [truncated ~${Math.max(0, totalTokens - countPrefixTokens(visibleEnd))} tokens]`;
+    return { visibleEnd, suffix, tokens: countPrefixTokens(visibleEnd, suffix) };
   };
 
   let low = 0;
@@ -232,9 +267,8 @@ export function truncateStringByTokens(text: string, maxTokens: number): string 
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
     const candidate = buildCandidate(mid);
-    const candidateTokens = estimateTokenCount(candidate);
 
-    if (candidateTokens <= maxTokens) {
+    if (candidate.tokens <= maxTokens) {
       best = candidate;
       low = mid + 1;
     } else {
@@ -242,7 +276,7 @@ export function truncateStringByTokens(text: string, maxTokens: number): string 
     }
   }
 
-  return best;
+  return text.slice(0, best.visibleEnd) + best.suffix;
 }
 
 export function formatToolResultForObserver(

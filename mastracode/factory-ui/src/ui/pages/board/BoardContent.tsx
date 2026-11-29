@@ -1,8 +1,8 @@
-import { DEFAULT_BOARD_ID } from '@mastra/factory/boards/default-board';
+import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
+import type { ProviderPerson, WorkItem } from '@internal/factory-contract';
 import { PhaseSetup } from '../../domains/factory/components/PhaseSetup';
 import { PhaseSetupHoverCard } from '../../domains/factory/components/PhaseSetupHoverCard';
 import { createHoverCardHandle } from '@mastra/playground-ui/components/HoverCard';
-import type { ProviderPerson } from '@mastra/factory/work-items/card-people';
 import { boardLoop } from '../../domains/factory/boardFlow';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { toast } from '@mastra/playground-ui/components/Toaster';
@@ -10,12 +10,15 @@ import { useDebouncedValue } from '@mastra/playground-ui/hooks/use-debounced-val
 import { useMemo, useState } from 'react';
 import type { InstalledBoardInfo } from '../../../api/types';
 
-import { useRecentAuditEvents } from '../../../hooks/useAuditEvents';
+import {
+  useRecentAuditEvents,
+  useRunQueue,
+  useBoardPhasesQuery,
+  useWorkItemFilterOptionsQuery,
+  useCardSessions,
+} from '@mastra/react/hooks/factory';
 import { useFactoryAuth } from '../../../hooks/useFactoryAuth';
 import { useGithubStatusQuery } from '../../../hooks/useGithubStatus';
-import { useRunQueue } from '../../../hooks/useFactoryDecisions';
-import { useCardSessions } from '../../../hooks/useSessionRows';
-import { useBoardPhasesQuery, useWorkItemFilterOptionsQuery } from '../../../hooks/useWorkItems';
 import { shownBoardPhases } from '../../domains/factory/boardPhases';
 import type { ShownPhase } from '../../domains/factory/boardPhases';
 import { boardPhasesRequest, deeperPhaseWindow } from '../../domains/factory/boardPhasesRequest';
@@ -39,7 +42,6 @@ import { boardFiltersActive } from '../../domains/factory/boardFilters';
 import { useBoardView } from '../../domains/factory/hooks/useBoardView';
 import { BUSY_CARD_MOVE_REFUSAL, canMoveTo } from '../../domains/factory/boardCardState';
 import type { DragPayload } from '../../domains/factory/boardDrag';
-import type { WorkItem } from '../../domains/factory/services/workItems';
 import { relatedWorkItemIndex } from '../../domains/factory/services/relationships';
 import type { FactoryProject } from '../../domains/workspaces/services/github';
 

@@ -4647,6 +4647,12 @@ type Shared_Type_94 = {
   targetType: ('agent' | 'workflow' | 'scorer' | 'processor') | null;
   targetId: string | null;
   scorerIds?: (string[] | null) | undefined;
+  /** Stored-scorer version IDs pinned for this experiment, keyed by scorer ID */
+  scorerVersions?:
+    | ({
+        [key: string]: string;
+      } | null)
+    | undefined;
   name?: string | undefined;
   description?: string | undefined;
   metadata?:
@@ -7175,8 +7181,10 @@ export interface GetAuthSsoLogin_RouteContract {
 // Route: GET /auth/sso/callback
 // ============================================================================
 export type GetAuthSsoCallback_QueryParams = {
-  code: string;
+  code?: string | undefined;
   state?: string | undefined;
+  error?: string | undefined;
+  error_description?: string | undefined;
 };
 
 export type GetAuthSsoCallback_Request = Simplify<
@@ -9537,6 +9545,7 @@ export type PostMemoryThreadsThreadIdClone_Body = {
   options?:
     | {
         messageLimit?: number | undefined;
+        contextWindowOnly?: boolean | undefined;
         messageFilter?:
           | {
               startDate?: Date | undefined;
