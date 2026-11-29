@@ -501,6 +501,18 @@ export async function createHonoServer(
       return await next();
     }
 
+    // Factory serves its optional JSON APIs under /web and only mounts them when Platform
+    // credentials are configured. An unmatched /web request that explicitly accepts JSON must
+    // fall through to the ordinary 404 instead of the Studio/welcome HTML below, which would
+    // otherwise answer a missing API route with a false HTML 200 (#30943). Match /web exactly
+    // or as a /web/ prefix so unrelated paths like /webhooks are untouched.
+    if (
+      (requestPath === '/web' || requestPath.startsWith('/web/')) &&
+      c.req.header('Accept')?.includes('application/json')
+    ) {
+      return await next();
+    }
+
     // Only serve studio for routes matching the configured base path
     const isStudioRoute =
       studioBasePath === '' || requestPath === studioBasePath || requestPath.startsWith(`${studioBasePath}/`);
