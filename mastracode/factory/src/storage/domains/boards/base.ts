@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 
 import {
   arrivalKinds,
@@ -12,6 +11,7 @@ import {
   routeEventsProblem,
 } from '@internal/factory-contract';
 import type { ArrivalKind, RouteArrivals, RouteEvent, RuleGroup } from '@internal/factory-contract';
+import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
