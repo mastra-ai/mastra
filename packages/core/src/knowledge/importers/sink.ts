@@ -720,6 +720,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     self: string,
     page: KnowledgePage,
     parent: { page: KnowledgePage; keys: string[] },
+    key?: string,
   ): Promise<{ page: KnowledgePage; keys: string[]; relinked: Relinked[] }> => {
     const targets: string[] = [];
     const othersTargets = new Map<string, string[]>();
@@ -735,6 +736,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       id: page.id,
       expectedVersion: page.version,
       parentId: parent.page.id,
+      ...(key !== undefined && key !== page.key ? { key } : {}),
       provenance,
     });
     const keys = [...parent.keys, moved.key!];
@@ -780,6 +782,56 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
   };
 
+  /**
+   * Frees `key` under `destination` for a path item's own page to move onto. A folder of this binding's
+   * that holds the path is absorbed: its children move under the item's page in order, their nodes
+   * point at the item, a body a person wrote in it is kept in a note on the item's page, and the empty
+   * folder goes. A folder someone left notes on, or whose body would replace a body the item's page
+   * already keeps, is not absorbed: the item is refused `occupied`, as for any other page at the path.
+   */
+  const absorbAt = async (
+    self: string,
+    destination: { page: KnowledgePage; keys: string[] },
+    key: string,
+    page: KnowledgePage,
+  ) => {
+    const held = await storage.getPageByPath({ scopeId: scope.id, path: [...destination.keys, key], read: 'all' });
+    if (!held || held.id === page.id) return;
+    await storage.lockPages([held.id]);
+    const stub = await storage.getPage({ id: held.id, read: 'all' });
+    if (!live(stub) || stub.parentId !== destination.page.id || stub.key !== key) {
+      throw new KnowledgeImportRefusalError('occupied');
+    }
+    const holder = await importers.getNodeByPage(stub.id);
+    if (holder?.bindingId !== binding.id || !holder.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
+      throw new KnowledgeImportRefusalError('occupied');
+    }
+    if ((await storage.listNotes({ pageId: stub.id, read: 'all', limit: 1 })).notes.length > 0) {
+      throw new KnowledgeImportRefusalError('occupied');
+    }
+    if (stub.body && (await keptBodyNotes(page.id)).length > 0) throw new KnowledgeImportRefusalError('occupied');
+    const children: KnowledgePage[] = [];
+    let cursor: string | undefined;
+    do {
+      const out = await storage.listChildPages({ parentId: stub.id, read: 'all', ...(cursor ? { cursor } : {}) });
+      children.push(...out.pages);
+      cursor = out.nextCursor;
+    } while (cursor);
+    // The children end at the same paths once the item's page is at the folder's, so their links stand.
+    for (const child of children) {
+      await storage.lockSubtree(child.id);
+      await storage.movePage({ id: child.id, expectedVersion: child.version, parentId: page.id, provenance });
+      const node = await importers.getNodeByPage(child.id);
+      if (node?.bindingId === binding.id && node.parentSourceId === holder.sourceId) {
+        await importers.saveNode({ ...node, parentSourceId: self });
+      }
+    }
+    if (stub.body) await keepBody(page.id, stub.body);
+    const emptied = await storage.getPage({ id: stub.id, read: 'all' });
+    await storage.deletePage({ id: stub.id, expectedVersion: emptied!.version, deletedBy: provenance.author });
+    await importers.deleteNode(binding.id, holder.sourceId);
+  };
+
   const write = async (
     item: KnowledgeImportDeclaration & Partial<Pick<KnowledgeImportItem, 'body' | 'description' | 'links' | 'aliases'>>,
     hasBody: boolean,
@@ -814,10 +866,6 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       } else {
         ({ destination, parentSourceId } = await pathFolders(item.path));
         key = knowledgeImportKey(item.path.at(-1)!);
-        // Moving an item to a changed path is path placement P4.
-        if (current && (current.page.parentId !== destination.page.id || current.page.key !== key)) {
-          throw new KnowledgeImportRefusalError('invalid');
-        }
       }
     }
     if (existing && destination.page.id === existing.pageId) throw new KnowledgeImportRefusalError('invalid');
@@ -856,7 +904,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       const holder = await importers.getNodeByPage(fresh.id);
       renamed = fields.name !== fresh.name;
       if (holder?.bindingId === binding.id) {
-        // Another of this binding's items: two sources never share a page.
+        // Another of this binding's items: two sources never share a page. Only a path item reaches
+        // this: a new item without a path is keyed by its own sourceId, which no other node has.
         if (!holder.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
           throw new KnowledgeImportRefusalError('occupied');
         }
@@ -908,7 +957,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       }
       // A page a person moved out of the target stays where they put it, and so does the child of
       // a merged-away parent.
-      if (!current.outside && !parentMerged && page.parentId !== destination.page.id) {
+      const rekey = !!item.path && !current.outside && page.key !== key;
+      if (!current.outside && !parentMerged && (page.parentId !== destination.page.id || rekey)) {
         // A page can't move under its own subtree.
         if (
           destination.keys.length > current.keys.length &&
@@ -916,7 +966,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         ) {
           throw new KnowledgeImportRefusalError('invalid');
         }
-        ({ page, relinked } = await moveOwned(item.sourceId, page, destination));
+        if (item.path) await absorbAt(item.sourceId, destination, key, page);
+        ({ page, relinked } = await moveOwned(item.sourceId, page, destination, item.path ? key : undefined));
         moved = true;
         // Its own links into its subtree were rendered at the old path.
         if (hasBody) {
