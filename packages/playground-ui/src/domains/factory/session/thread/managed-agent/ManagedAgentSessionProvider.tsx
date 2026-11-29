@@ -114,9 +114,13 @@ export function ManagedAgentSessionProvider({
 
   // The open thread itself, not the list: the list stops at one page, and the model lives on the thread.
   const threadKey = managedAgentThreadKey(agentId, threadId);
+  const loadThread = useCallback(
+    (id: string) => client.getMemoryThread({ threadId: id, agentId }).get(),
+    [client, agentId],
+  );
   const threadQuery = useQuery({
     queryKey: threadKey,
-    queryFn: threadId ? () => client.getMemoryThread({ threadId, agentId }).get() : skipToken,
+    queryFn: threadId ? () => loadThread(threadId) : skipToken,
   });
   const threadModel = readThreadModel(threadQuery.data?.metadata ?? undefined);
   const modelId = threadModel.modelId ?? activeModelId;
@@ -169,13 +173,21 @@ export function ManagedAgentSessionProvider({
       const sendThreadId = threadId ?? draftThreadId.current;
       draftThreadId.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
+      // A message sent before the thread loads still goes out with the thread's own model.
+      const sendModel = threadId
+        ? readThreadModel(
+            (await queryClient.ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) }))
+              .metadata ?? undefined,
+          )
+        : threadModel;
+      const sendModelId = sendModel.modelId ?? activeModelId;
       await chat.sendMessage({
         message: outgoing.text,
         threadId: sendThreadId,
         onChunk,
-        ...(threadModel.modelId ? { model: threadModel.modelId } : {}),
+        ...(sendModel.modelId ? { model: sendModel.modelId } : {}),
         modelSettings: {
-          providerOptions: modelId ? thinkingProviderOptions(modelId, threadModel.thinkingLevel) : undefined,
+          providerOptions: sendModelId ? thinkingProviderOptions(sendModelId, sendModel.thinkingLevel) : undefined,
         },
         coreUserMessages: outgoing.files?.length
           ? [

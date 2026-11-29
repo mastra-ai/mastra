@@ -375,6 +375,37 @@ describe('ManagedAgentSessionProvider', () => {
     });
   });
 
+  it('sends with the thread model even when the message goes out before the thread has loaded', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let releaseThread = () => {};
+    const threadLoaded = new Promise<void>(resolve => {
+      releaseThread = resolve;
+    });
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
+        await threadLoaded;
+        return HttpResponse.json({
+          id: THREAD,
+          title: 'Notes',
+          resourceId: RESOURCE,
+          metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+        });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'Ship it{Enter}');
+    releaseThread();
+
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
+    expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
+  });
+
   it('shows observational memory budgets and phase from the stream', async () => {
     const user = userEvent.setup();
     const thread = serveThread([]);
