@@ -11,3 +11,4 @@ Polished the parts behind new agent onboarding:
 - `Steps.Step` takes `current`: its marker fills in and it sets `aria-current="step"`, so a step list shows where the person is.
 - `ModelPicker` takes `appearance="field"` for forms: a full-width select trigger that opens the same model list as the composer.
 - `AgentCMSBlocks` leaves a narrower gutter for its drag handles.
+- The managed agents cards (`StepDeck`, `DetailsCard`, the threads card) use the shared raised surface instead of their own rim, and the side drawers use the Drawer's own width.

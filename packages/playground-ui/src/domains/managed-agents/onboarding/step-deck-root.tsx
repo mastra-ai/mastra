@@ -2,6 +2,7 @@ import { Children, isValidElement, useEffect, useLayoutEffect, useRef, useState 
 import type { ReactElement, ReactNode } from 'react';
 import type { StepDeckStepProps } from './step-deck-step';
 import { Txt } from '@/ds/components/Txt';
+import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 export interface StepDeckProps {
@@ -82,7 +83,8 @@ export function StepDeckRoot({ children, current, label = 'Steps', actions }: St
             aria-hidden={!active || undefined}
             data-offset={offset}
             className={cn(
-              'inset-x-0 top-0 origin-bottom overflow-hidden rounded-card bg-card shadow-[inset_0_0_0_1px_var(--surface-rim)]',
+              'inset-x-0 top-0 origin-bottom overflow-hidden rounded-card',
+              raisedSurfaceStyle,
               'transition-[transform,opacity,height,filter] motion-reduce:transition-none',
               leaving ? 'duration-normal ease-out-custom' : 'duration-slow ease-out-custom',
               currentHeight === undefined && active ? 'relative' : 'absolute',
