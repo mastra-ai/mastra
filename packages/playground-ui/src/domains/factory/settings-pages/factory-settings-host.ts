@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import type { ModelRoutingViewProps } from '../models/model-routing-view';
 
 import type { FactorySettingsBehavior } from './behavior-section';
+import type { FactorySettingsIntake } from './intake-section';
 import type { FactorySettingsSkills } from './skills-section';
 import type { FactorySettingsTools } from './tools-section';
 
@@ -22,6 +23,7 @@ export interface FactorySettingsHost {
   tools?: FactorySettingsTools;
   behavior?: FactorySettingsBehavior;
   skills?: FactorySettingsSkills;
+  intake?: FactorySettingsIntake;
 }
 
 export const FactorySettingsHostContext = createContext<FactorySettingsHost | null>(null);

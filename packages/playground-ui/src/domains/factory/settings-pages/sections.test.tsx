@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BehaviorSection } from './behavior-section';
 import type { FactorySettingsHost } from './factory-settings-host';
 import { FactorySettingsHostContext } from './factory-settings-host';
+import { IntakeSection } from './intake-section';
 import { ModelsSection } from './models-section';
 import { PreferencesSection } from './preferences-section';
 import { SkillsSection } from './skills-section';
@@ -137,5 +138,41 @@ describe('SkillsSection', () => {
     expect(screen.getByRole('link', { name: 'triage' }).getAttribute('href')).toBe('/skills/triage');
     expect(screen.getByRole('link', { name: 'Work › Build' }).getAttribute('href')).toBe('/boards/b/p');
     expect(screen.getByText('New skill')).toBeTruthy();
+  });
+});
+
+describe('IntakeSection', () => {
+  it('renders the host source cards and links to the intake order', () => {
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{
+          intake: {
+            sources: {
+              status: 'success',
+              sources: [{ id: 'github', listing: 'connected', content: <p>GitHub card</p> }],
+            },
+            rulesHref: '/boards/work/rules',
+            LinkComponent: 'a',
+          },
+        }}
+      >
+        <IntakeSection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    expect(screen.getByText('GitHub card')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'intake order' }).getAttribute('href')).toBe('/boards/work/rules');
+  });
+
+  it('retries through the host when sources fail to load', () => {
+    const onRetry = vi.fn();
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{ intake: { sources: { status: 'error', onRetry }, LinkComponent: 'a' } }}
+      >
+        <IntakeSection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetry).toHaveBeenCalled();
   });
 });

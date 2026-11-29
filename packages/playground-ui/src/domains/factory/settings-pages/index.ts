@@ -7,3 +7,5 @@ export * from './preferences-section';
 export * from './tools-section';
 export * from './behavior-section';
 export * from './skills-section';
+export * from './intake-section';
+export * from './intake-source-listing';
