@@ -1,7 +1,7 @@
-import { Button } from '@mastra/playground-ui/components/Button';
-import { DisclosureChevron } from '@mastra/playground-ui/components/DisclosureChevron';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { Button } from '@/ds/components/Button';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 
 const SHOWN_ROWS = 4;
 
@@ -17,7 +17,7 @@ export function CappedRows<T>({ items, render }: { items: readonly T[]; render: 
         <Button
           variant="ghost"
           size="sm"
-          className="text-muted-foreground w-full justify-start"
+          className="w-full justify-start text-muted-foreground"
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
         >
