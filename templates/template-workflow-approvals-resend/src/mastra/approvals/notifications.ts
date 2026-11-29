@@ -114,8 +114,15 @@ export class NotificationCoordinator {
     if (failure) throw failure.reason;
   }
 
-  private emit(approvalId: string, event: string, category?: string): void {
-    emitApprovalEvent(this.options.log, { approvalId, event, at: this.time(), ...(category ? { category } : {}) });
+  private emit(approvalId: string, event: string, category?: string, at?: number): void {
+    const { log } = this.options;
+    if (!log) return;
+    try {
+      at ??= this.time();
+    } catch {
+      // The event can still be logged without a diagnostic timestamp.
+    }
+    emitApprovalEvent(log, { approvalId, event, category, at });
   }
 
   private async attention(observed: ApprovalNotification, category: string): Promise<void> {
@@ -386,7 +393,7 @@ export class NotificationCoordinator {
           return { status: 'retry', category: 'transport-ambiguous' };
         }
       })();
-      this.emit(request.id, 'send-started');
+      this.emit(request.id, 'send-started', undefined, attemptAt);
       outcome = await Promise.race([sending, deadline]);
     } finally {
       cancelTimeout?.();

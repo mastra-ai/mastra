@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { createApprovalStep, approvalOutputSchema } from '../src/mastra/approvals/step.ts';
 import { proposalSchema } from '../src/mastra/approvals/policy.ts';
@@ -466,8 +470,19 @@ test('configured HTTPS forwarding preserves private operations and secret redact
   await fixture.browser(entry.links.decline);
   await fixture.finishDispatch(entry.request);
   assert.equal((await fixture.approvals.repository.outcome(entry.request.id))!.protectedEffect, false);
-  const tunnel = await readFile(new URL('../scripts/approval-tunnel.mjs', import.meta.url), 'utf8');
-  assert.ok(tunnel.includes("'--inspect=false'"));
+  const tunnel = fileURLToPath(new URL('../scripts/approval-tunnel.mjs', import.meta.url));
+  await writeFile(join(fixture.root, 'ngrok'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+  const { stdout } = await promisify(execFile)(process.execPath, [tunnel], {
+    cwd: fixture.root,
+    env: { PATH: fixture.root, APPROVAL_BASE_URL: ORIGIN },
+    timeout: 5_000,
+  });
+  const args = stdout.trimEnd().split('\n');
+  assert.equal(args[0], 'http');
+  assert.deepEqual(
+    args.filter(arg => arg === '--inspect' || arg.startsWith('--inspect=')),
+    ['--inspect=false'],
+  );
   fixture.assertSafeLogs(new URL(entry.links.approve).searchParams.get('token')!);
 });
 

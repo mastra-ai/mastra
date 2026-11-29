@@ -481,6 +481,45 @@ test('a failing diagnostic sink leaves notification delivery running', async t =
   assert.equal((await fixture.runtime.repository.notification(request.id))?.state, 'accepted');
 });
 
+test('a diagnostic clock failure during a send leaves provider acceptance durable', async t => {
+  for (const logging of [true, false]) {
+    await t.test(logging ? 'with a logger' : 'without a logger', async t => {
+      const fixture = await setup(t);
+      const request = await fixture.pending();
+      const adapter = fixture.provider.adapter();
+      let sending: ReturnType<typeof adapter.send> | undefined;
+      const delivery = fixture.coordinator(fixture.runtime, {
+        now: () => (sending ? NaN : fixture.time()),
+        log: logging ? event => fixture.events.push(event) : undefined,
+        email: {
+          identity: adapter.identity,
+          send(payload, options) {
+            sending = adapter.send(payload, options).finally(() => {
+              sending = undefined;
+            });
+            return sending;
+          },
+        },
+      });
+      try {
+        await delivery.reconcile();
+      } finally {
+        await sending;
+      }
+      const row = await fixture.runtime.repository.notification(request.id);
+      assert.equal(row?.state, 'accepted');
+      assert.equal(row.acceptedId, 'email-fixture-1');
+      assert.equal(row.attempts, 1);
+      assert.equal(fixture.provider.logicalSends(), 1);
+      const started = fixture.events.filter(event => event.event === 'send-started');
+      assert.deepEqual(
+        started.map(event => event.at),
+        logging ? [fixture.time()] : [],
+      );
+    });
+  }
+});
+
 test('exhausted daily quota pauses queued sends while approval deadlines still apply', async t => {
   const fixture = await setup(t);
   const { repository } = fixture.runtime;
@@ -549,6 +588,11 @@ test('a longer quota pause respects the approval deadline after a definite rejec
   const delivery = fixture.coordinator(fixture.runtime);
   fixture.provider.replies.push({ status: 429, name: 'daily_quota_exceeded', headers: { 'Retry-After': '5' } });
   await delivery.reconcile();
+  fixture.setTime(midnight);
+  await delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 2);
+  assert.equal((await repository.notification(request.id))?.state, 'retry_due');
+
   fixture.setTime(request.expiresAt - 500);
   await delivery.reconcile();
   const row = (await repository.notification(request.id))!;
@@ -933,17 +977,26 @@ test('a temporary approval read failure leaves the notification eligible for del
   assert.equal(await service.activate(request.id), true);
   const get = repository.get.bind(repository);
   let reads = 0;
+  let clockAvailable = true;
+  const delivery = fixture.coordinator(fixture.runtime, { now: () => (clockAvailable ? fixture.time() : NaN) });
   t.mock.method(repository, 'get', async (id: string) => {
-    if (++reads === 2) throw new Error('Synthetic temporary storage failure');
+    if (++reads === 2) {
+      clockAvailable = false;
+      throw new Error('Synthetic temporary storage failure');
+    }
     return get(id);
   });
-  await fixture.delivery.reconcile();
+  await delivery.reconcile();
+  assert.deepEqual(fixture.events, [
+    { approvalId: request.id, event: 'reconciliation-failed', category: 'storage-or-checkpoint' },
+  ]);
   assert.equal(reads, 2);
   assert.equal(fixture.provider.requests.length, 0);
   assert.equal((await repository.notification(request.id))?.attempts, 0);
 
+  clockAvailable = true;
   fixture.setTime(fixture.time() + 1_000);
-  await fixture.delivery.reconcile();
+  await delivery.reconcile();
   assert.equal(fixture.provider.requests.length, 1);
   assert.equal((await repository.notification(request.id))?.state, 'accepted');
 });
