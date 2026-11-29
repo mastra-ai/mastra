@@ -544,6 +544,10 @@ export function findStepPartBoundaries<OUTPUT>(
   return { offsets };
 }
 
+function joinTextParts(message: MastraDBMessage | undefined): string {
+  return (message?.content.parts ?? []).map(part => (part.type === 'text' ? part.text : '')).join('');
+}
+
 /** @internal */
 export function clearStepPartIndexes(messages: MastraDBMessage[]): void {
   for (const message of messages) {
@@ -1883,6 +1887,13 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   const earlierTextBeforeProcessing = earlierStepMessage
                     ? resolveMessageText(earlierStepMessage)
                     : undefined;
+                  // An unsplit multi-step response holds every step's text, so a processor edit is reconciled
+                  // across all buffered steps rather than only the last one.
+                  const wholeStepPartBoundaries =
+                    !separatedIteration && stepMessage && self.#bufferedSteps.length > 1
+                      ? findStepPartBoundaries(stepMessage, self.#bufferedSteps)
+                      : undefined;
+                  const wholeTextBeforeProcessing = wholeStepPartBoundaries ? joinTextParts(stepMessage) : undefined;
                   const processorStepMessageId = separatedIteration?.currentMessageId ?? stepMessage?.id;
                   const processorStepMessage = processorStepMessageId
                     ? self.messageList.get.response.db().find(message => message.id === processorStepMessageId)
@@ -1950,6 +1961,27 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                         ? processedOutputText
                         : `${processedEarlierText}${stepText ?? ''}`
                       : processedOutputText;
+
+                    const processedWholeText =
+                      wholeTextBeforeProcessing !== undefined
+                        ? processedStepMessage
+                          ? joinTextParts(processedStepMessage)
+                          : ''
+                        : undefined;
+                    if (
+                      processedWholeText !== undefined &&
+                      self.#status !== 'canceled' &&
+                      processedWholeText !== wholeTextBeforeProcessing
+                    ) {
+                      reconcileBufferedStepTexts(
+                        self.#bufferedSteps,
+                        processedWholeText,
+                        processedStepMessage,
+                        wholeStepPartBoundaries,
+                        wholeTextBeforeProcessing,
+                      );
+                      stepText = lastStep?.text;
+                    }
 
                     if (processedEarlierText !== undefined) {
                       reconcileBufferedStepTexts(

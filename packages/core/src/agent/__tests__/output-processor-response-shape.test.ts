@@ -149,6 +149,55 @@ describe('processOutputResult receives the whole response', () => {
     expect(output.text).toBe('firstMORE');
   });
 
+  async function runMultiStepWith(processor: Processor) {
+    const agent = new Agent({
+      id: 'edited',
+      name: 'edited',
+      instructions: 'x',
+      model: scripted([
+        [...text('t1', 'Before. '), toolCall('c1'), finish('tool-calls')],
+        [...text('t2', 'After.'), finish('stop')],
+      ]),
+      tools: { lookup },
+      outputProcessors: [processor],
+    });
+    const stream = await agent.stream('hi', { maxSteps: 3 });
+    return stream.getFullOutput();
+  }
+
+  it('drops every step text when a processor removes a multi-step response', async () => {
+    const output = await runMultiStepWith({
+      id: 'remover',
+      processOutputResult: async ({ messages }) => messages.filter(message => message.role !== 'assistant'),
+    });
+
+    expect(output.steps.map(step => step.text)).toEqual(['', '']);
+    expect(output.text).toBe('');
+  });
+
+  it('updates only the edited step when a processor rewrites earlier step text', async () => {
+    const output = await runMultiStepWith({
+      id: 'rewriter',
+      processOutputResult: async ({ messages }) =>
+        messages.map(message =>
+          message.role !== 'assistant'
+            ? message
+            : {
+                ...message,
+                content: {
+                  ...message.content,
+                  parts: message.content.parts.map(part =>
+                    part.type === 'text' && part.text === 'Before. ' ? { ...part, text: 'Earlier. ' } : part,
+                  ),
+                },
+              },
+        ),
+    });
+
+    expect(output.steps.map(step => step.text)).toEqual(['Earlier. ', 'After.']);
+    expect(output.text).toBe('Earlier. After.');
+  });
+
   it('lets a lastMessageOnly check see text from earlier steps', async () => {
     const judged: string[] = [];
     const judge = new MockLanguageModelV3({
