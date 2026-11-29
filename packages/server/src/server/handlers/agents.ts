@@ -3010,7 +3010,10 @@ async function getObjectiveAgent({
   const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
   if (!effectiveThreadId) throw new HTTPException(400, { message: 'threadId is required' });
   const memory = await agent.getMemory({ requestContext });
-  const thread = await memory?.getThreadById({ threadId: effectiveThreadId });
+  if (!memory) throw new HTTPException(400, { message: 'Memory is not initialized' });
+  // Without a thread record there is no owner to check access against.
+  const thread = await memory.getThreadById({ threadId: effectiveThreadId });
+  if (!thread) throw new HTTPException(404, { message: 'Thread not found' });
   await enforceThreadAccess({
     mastra,
     requestContext,

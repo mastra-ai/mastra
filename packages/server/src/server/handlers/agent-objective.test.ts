@@ -77,6 +77,16 @@ describe('agent thread objective routes', () => {
     expect(paused.goal?.maxRuns).toBe(50);
   });
 
+  it('refuses a goal for a thread that does not exist', async () => {
+    const missing = { ...base(context('user-a')), threadId: 'no-such-thread' };
+    await expect(SET_AGENT_THREAD_OBJECTIVE_ROUTE.handler({ ...missing, objective: 'Claim it' })).rejects.toMatchObject(
+      {
+        status: 404,
+      },
+    );
+    await expect(GET_AGENT_THREAD_OBJECTIVE_ROUTE.handler(missing)).rejects.toMatchObject({ status: 404 });
+  });
+
   it('refuses a thread that belongs to another resource', async () => {
     await expect(
       SET_AGENT_THREAD_OBJECTIVE_ROUTE.handler({ ...base(context('user-b')), objective: 'Take over' }),
