@@ -7,6 +7,7 @@ import { BehaviorSection } from './behavior-section';
 import type { FactorySettingsHost } from './factory-settings-host';
 import { FactorySettingsHostContext } from './factory-settings-host';
 import { IntakeSection } from './intake-section';
+import { ManageFactorySection } from './manage-factory-section';
 import { ModelsSection } from './models-section';
 import { PreferencesSection } from './preferences-section';
 import { RepositoriesSection } from './repositories-section';
@@ -201,5 +202,19 @@ describe('RepositoriesSection', () => {
     expect(screen.getByText('repo list')).toBeTruthy();
     expect(screen.getByText(/Repositories agents in Coder can edit/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'the agent' }).getAttribute('href')).toBe('/agents/coder/edit');
+  });
+});
+
+describe('ManageFactorySection', () => {
+  it('renders the host environment and hides delete when the host cannot delete', () => {
+    render(
+      <FactorySettingsHostContext.Provider
+        value={{ manage: { factory: { status: 'success', name: 'Coder', environment: <p>sandbox setup</p> } } }}
+      >
+        <ManageFactorySection />
+      </FactorySettingsHostContext.Provider>,
+    );
+    expect(screen.getByText('sandbox setup')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Delete Coder' })).toBeNull();
   });
 });
