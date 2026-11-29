@@ -651,11 +651,14 @@ export async function createHonoServer(
       studioBasePath === '' || requestPath === studioBasePath || requestPath.startsWith(`${studioBasePath}/`);
     const servesStudio = Boolean(options?.studio && isStudioRoute);
 
-    // Static-file boundary. Inside Studio the location decides whether a path is
-    // a static file — `/assets/…`, top-level hidden asset folders and top-level
-    // non-`.html` files — so a dotted client-side route such as
-    // `/agents/lead.agent` or `/agents/release.json` still reaches the SPA shell.
-    // Outside Studio the legacy "any dotted path" skip is kept verbatim.
+    // Static-file boundary. Inside Studio a path is a file when it lives where
+    // Studio serves files from — `/assets/…`, top-level hidden asset folders and
+    // top-level non-`.html` files — when its last segment names an extension in
+    // `STUDIO_STATIC_FILE_EXTENSIONS`, or when it maps to a real file in the
+    // build. A dotted client-side route such as `/agents/lead.agent` therefore
+    // reaches the SPA shell, while `/agents/release.json` 404s by design, exactly
+    // like the missing asset `/fonts/missing.css`. Outside Studio the legacy
+    // "any dotted path" skip is kept verbatim.
     if (servesStudio) {
       if (await isStudioStaticFileRequest(requestPath.slice(studioBasePath.length))) {
         return await next();
