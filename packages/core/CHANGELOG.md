@@ -1,5 +1,11 @@
 # @mastra/core
 
+## 1.87.0-alpha.10
+
+### Patch Changes
+
+- Fixed chats showing an old answer again at the bottom after reload. When a run paused on a tool such as `ask_user` and was resumed on the same server, the paused half stayed registered after the run finished, so every new thread subscriber was streamed that half again. ([#31857](https://github.com/mastra-ai/mastra/pull/31857))
+
 ## 1.87.0-alpha.9
 
 ### Patch Changes
