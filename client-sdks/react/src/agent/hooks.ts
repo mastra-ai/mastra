@@ -375,20 +375,26 @@ export const useChat = ({
   const [subscriptionPagination, setSubscriptionPagination] = useState<
     { key: string; pagination: { hasMore: boolean } } | undefined
   >(undefined);
+  // The open thread's subscription request failure, keyed the same way so it never describes another thread.
+  const [subscriptionFailure, setSubscriptionFailure] = useState<{ key: string; error: unknown } | undefined>(
+    undefined,
+  );
   const historyKey = `${agentId}:${resourceId ?? ''}:${threadId ?? ''}`;
   const historyConfigKey = !withInitialHistory
     ? ''
     : withInitialHistory === true
       ? 'history'
       : `history:${withInitialHistory.perPage ?? ''}`;
+  const openSubscriptionKey =
+    !threadSignalsDisabled && threadId
+      ? `${agentId}:${resourceId || agentId}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`
+      : undefined;
   const initialHistoryPagination: { hasMore: boolean } | undefined =
-    withInitialHistory &&
-    !threadSignalsDisabled &&
-    threadId &&
-    subscriptionPagination?.key ===
-      `${agentId}:${resourceId || agentId}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`
+    withInitialHistory && openSubscriptionKey && subscriptionPagination?.key === openSubscriptionKey
       ? subscriptionPagination.pagination
       : undefined;
+  const threadSubscriptionError =
+    openSubscriptionKey && subscriptionFailure?.key === openSubscriptionKey ? subscriptionFailure.error : undefined;
   const hydratedMessages =
     withInitialHistory && subscriptionHistory?.key === historyKey ? subscriptionHistory.messages : initialMessages;
 
@@ -635,6 +641,7 @@ export const useChat = ({
       const subscriptionAbort = new AbortController();
       _threadSubscriptionAbortRef.current = subscriptionAbort;
       _threadSubscriptionKeyRef.current = subscriptionKey;
+      setSubscriptionFailure(undefined);
 
       // Release the cached subscription state, but only while this attempt
       // still owns it — a newer attempt cleans up after itself.
@@ -736,6 +743,7 @@ export const useChat = ({
           // fetch instead of re-awaiting this rejected promise. Without this,
           // an aborted mount-time subscribe strands the channel and the reply
           // never arrives until reload (issue #18768).
+          const ownsSubscription = _threadSubscriptionAbortRef.current === subscriptionAbort;
           releaseSubscriptionRefs();
 
           if (isThreadSignalUnsupportedError(error)) {
@@ -745,6 +753,7 @@ export const useChat = ({
           if (!isAbortError(error)) {
             console.error('[useChat] Thread subscription failed', error);
             setIsRunning(false);
+            if (ownsSubscription) setSubscriptionFailure({ key: subscriptionKey, error });
           }
           throw error;
         });
@@ -1613,6 +1622,12 @@ export const useChat = ({
      * the subscription for the current agent/resource/thread/config has ended.
      */
     initialHistoryPagination,
+    /**
+     * Why the subscription request for the current agent/resource/thread/config failed, so a caller can stop
+     * waiting on `initialHistoryPagination` and show the failure. Cleared when the next attempt starts, such
+     * as the one a send makes. `undefined` while the subscription is pending, open, or disabled.
+     */
+    threadSubscriptionError,
     tasks,
     approveToolCall,
     declineToolCall,
