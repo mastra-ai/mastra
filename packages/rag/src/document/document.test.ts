@@ -680,6 +680,33 @@ describe('MDocument', () => {
         expect(chunk.metadata.startIndex).toBe(source.indexOf(chunk.text));
       }
     });
+
+    it('reports the real source start when trimmed whitespace spans collapsed separators', async () => {
+      const cases = [
+        { source: 'Hello', startIndex: 0 },
+        { source: ' Hello', startIndex: 1 },
+        { source: '  \n\nHello', startIndex: 4 },
+        { source: '   \n\nHello', startIndex: 5 },
+        { source: '\n\n\n\nHello', startIndex: 4 },
+        // Reviewed reproduction: a run of blank lines collapses to one '\n\n' separator in the
+        // merged chunk, so the trimmed length (4) is not the source offset of `Hello` (6).
+        { source: '  \n\n\n\nHello', startIndex: 6 },
+        { source: '\t \n\n  \n\nHello', startIndex: 8 },
+      ];
+
+      for (const { source, startIndex } of cases) {
+        const chunks = await MDocument.fromText(source).chunk({
+          strategy: 'recursive',
+          maxSize: 50,
+          overlap: 0,
+          addStartIndex: true,
+        });
+
+        expect(chunks.map(chunk => chunk.text)).toEqual(['Hello']);
+        expectStartIndexes(chunks, [startIndex]);
+        expect(source.slice(startIndex)).toBe('Hello');
+      }
+    });
   });
 
   describe('chunkRecursive', () => {

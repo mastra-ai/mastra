@@ -152,8 +152,10 @@ export abstract class TextTransformer implements Transformer {
     let total = 0;
     const lengthOf = (s: string | undefined) => (s ? this.lengthFunction(s) : 0);
     // Mirrors `joinDocs`: joins the pieces, then trims, reporting an empty result as
-    // `null`. The start shifts by the leading trim so it still points at the first
-    // retained source character.
+    // `null`. The start must point at the first retained source character: trimming only
+    // removes a prefix of the joined text, but that text interleaves pieces with joiners
+    // that do not correspond to the source characters they replaced (a run of blank lines
+    // collapses to one separator), so the trimmed length is not a source offset.
     const join = (pieces: LocatedChunk[], pieceJoiners: string[]): LocatedChunk | null => {
       const raw = joiners
         ? pieces.map((piece, i) => (i === 0 ? piece.text : pieceJoiners[i] + piece.text)).join('')
@@ -161,7 +163,35 @@ export abstract class TextTransformer implements Transformer {
       const leadingTrim = this.stripWhitespace ? raw.length - raw.trimStart().length : 0;
       const text = this.joinDocs([raw], '');
       if (text === null) return null;
-      return { text, startIndex: pieces[0]!.startIndex + leadingTrim };
+      // Walk the pieces in joined order, consuming `leadingTrim` characters until the
+      // first retained character is reached. Within the first piece that is simply the
+      // trim length past its start, but once trimming crosses a joiner the following
+      // piece's own offset is authoritative, so reconstructed separators never inflate the
+      // coordinate.
+      let remaining = leadingTrim;
+      let startIndex = pieces[0]!.startIndex;
+      for (let i = 0; i < pieces.length; i++) {
+        const piece = pieces[i]!;
+        if (i > 0) {
+          const connector = joiners ? pieceJoiners[i]! : separator;
+          if (remaining < connector.length) {
+            // The first retained character is inside this connector, so it sits that many
+            // characters past the end of the preceding piece's literal source text.
+            const previous = pieces[i - 1]!;
+            startIndex = previous.startIndex + previous.text.length + remaining;
+            remaining = 0;
+            break;
+          }
+          remaining -= connector.length;
+        }
+        if (remaining < piece.text.length) {
+          startIndex = piece.startIndex + remaining;
+          remaining = 0;
+          break;
+        }
+        remaining -= piece.text.length;
+      }
+      return { text, startIndex };
     };
 
     splits.forEach((d, index) => {
