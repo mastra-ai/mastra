@@ -108,7 +108,6 @@ describe('IntakeSection linear', () => {
         http.get(LINEAR_TEAMS_URL, () => HttpResponse.json({ teams: [] })),
       );
       renderIntakeSection();
-      await openSource('Linear');
       const paused = await screen.findByRole('button', { name: 'Remove sources from Mastra' });
       expect(screen.getByRole('button', { name: 'Reconnect Mastra' })).toBeEnabled();
       expect(screen.getByText(/1 project or team paused/)).toBeInTheDocument();
@@ -141,7 +140,6 @@ describe('IntakeSection linear', () => {
       http.get(LINEAR_TEAMS_URL, () => HttpResponse.json({ teams: [] })),
     );
     renderIntakeSection();
-    await openSource('Linear');
 
     const message = 'This workspace is still disconnected. Choose Mastra when authorizing in Linear.';
     await userEvent.click(await screen.findByRole('button', { name: 'Reconnect Mastra' }));
@@ -176,7 +174,6 @@ describe('IntakeSection linear', () => {
       config: { ...baseConfig(), linear: { enabled: true, sourceIds: [pausedProject, liveProject] } },
     });
     renderIntakeSection();
-    await openSource('Linear');
 
     await userEvent.click(await screen.findByRole('button', { name: 'Reconnect Mastra' }));
     const dialog = await screen.findByRole('dialog');

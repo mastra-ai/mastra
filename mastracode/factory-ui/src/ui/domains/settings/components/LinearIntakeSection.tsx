@@ -142,6 +142,7 @@ export function LinearIntakeSection({
         workspaceErrors.size > 0 ||
         Boolean(status?.migration) ||
         Boolean(status?.unidentified?.length) ||
+        paused.length > 0 ||
         (connected && !reauthRequired && inferredSources.disconnected.length > 0)
       }
       connection={linearConnection()}
