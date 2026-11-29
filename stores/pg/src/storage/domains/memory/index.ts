@@ -2229,7 +2229,11 @@ export class MemoryPG extends MemoryStorage {
         tableName: TABLE_RESOURCES,
         record: {
           ...resource,
-          metadata: metadataJson,
+          // Pass the raw object: the shared insert serializes JSONB columns itself.
+          // Passing the already-stringified value here would double-encode it into a
+          // JSON string scalar, hiding metadata from PostgreSQL's key/containment
+          // operators. `metadataJson` stays only for the repaired return value below.
+          metadata: resource.metadata,
           createdAt,
           updatedAt,
         },
