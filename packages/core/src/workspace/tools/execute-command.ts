@@ -66,8 +66,9 @@ export const executeCommandWithDescriptionAndBackgroundSchema = z.object({
   ...executeCommandWithBackgroundSchema.shape,
 });
 
-// Leave headroom below Linux's 128 KiB per-argument limit for sandbox shell wrappers.
+// Leave headroom below Linux's 128 KiB per-argument limit for inline dispatch.
 const MAX_PIPEFAIL_DISPATCH_BYTES = 120 * 1024;
+const LEGACY_PIPEFAIL_MARKER = 'mastra_no_native_pipefail';
 
 /** A command whose final pipeline stage is `tail`, e.g. `make test 2>&1 | tail -20`. */
 const TRAILING_TAIL_PIPE = /(?:^|[^|])\|\s*tail(?:\s[^|;&]*)?$/;
@@ -220,12 +221,15 @@ function scanSimpleWord(src: string, from: number): number | undefined {
  * On shells with native `pipefail`, run the original pipeline. On older dash, emulate it for
  * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
  * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
- * interpretation, substitutions, ambiguous or reserved file descriptors, and final pipelines spanning
- * multiple lines or exceeding the dispatch byte budget run unchanged after the guard. Without native
+ * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after the
+ * guard. Large eligible pipelines use a separate capability probe so only one script is sent. Without native
  * `pipefail` they report only the last stage's status. Windows LocalSandbox uses cmd.exe, so neither
  * path applies.
  */
-function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
+function reportUpstreamPipelineFailure(
+  command: string,
+  sandboxProvider: string,
+): string | { native: string; legacy: string } {
   if (sandboxProvider === 'local' && process.platform === 'win32') return command;
   const trimmed = command.trimEnd();
   if (!TRAILING_TAIL_PIPE.test(trimmed.trim())) return command;
@@ -235,8 +239,6 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
 
   const before = trimmed.slice(0, stages[0]!.start);
   const pipeline = trimmed.slice(before.length);
-  // Either branch must start on the original line, even when the command prefix spans lines.
-  if (pipeline.includes('\n')) return guard + command;
   // Restore both the previous `$?` and `errexit` before expanding each stage's words. Protect the
   // restoration itself from `errexit`; the stage that follows still runs with the caller's setting.
   const wrappedStages = stages.map(({ start, end }, index) => {
@@ -272,7 +274,11 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
     `else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ` +
     `${before}${/^$|\s$/.test(before) ? '' : ' '}case "$__mastra_pf_probe" in ` +
     `0) ${pipeline} ;; *) ${emulated} ;; esac${command.slice(trimmed.length)}`;
-  return Buffer.byteLength(dispatch) <= MAX_PIPEFAIL_DISPATCH_BYTES ? dispatch : guard + command;
+  if (Buffer.byteLength(dispatch) <= MAX_PIPEFAIL_DISPATCH_BYTES) return dispatch;
+  return {
+    native: guard + command,
+    legacy: guard + before + emulated + command.slice(trimmed.length),
+  };
 }
 
 const ABORTED_COMMAND_NOTE =
@@ -508,8 +514,20 @@ async function executeCommand(input: Record<string, any>, context: any) {
   // (while the result is being reported) did not stop the command.
   let abortedWhenSettled = false;
   try {
+    const wrapped = reportUpstreamPipelineFailure(command, sandbox.provider);
+    let script: string;
+    if (typeof wrapped === 'string') {
+      script = wrapped;
+    } else {
+      const probe = await sandbox.executeCommand(
+        `if ! (set -o pipefail) 2>/dev/null; then command printf '%s' ${LEGACY_PIPEFAIL_MARKER}; fi`,
+        [],
+        { timeout: timeout ?? undefined, cwd: effectiveCwd, abortSignal: context?.abortSignal },
+      );
+      script = probe.exitCode === 0 && probe.stdout === LEGACY_PIPEFAIL_MARKER ? wrapped.legacy : wrapped.native;
+    }
     const result = await sandbox
-      .executeCommand(reportUpstreamPipelineFailure(command, sandbox.provider), [], {
+      .executeCommand(script, [], {
         timeout: timeout ?? undefined,
         cwd: effectiveCwd,
         abortSignal: context?.abortSignal, // foreground processes use agent's abort signal

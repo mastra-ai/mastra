@@ -815,7 +815,23 @@ describe('executeCommandTool data chunks', () => {
     const dashLacksPipefail = spawnSync('dash', ['-c', 'set -o pipefail']).status === 2;
 
     async function runInShell(shell: string, command: string, cwd?: string) {
-      return spawnSync(shell, ['-c', await receivedCommandFor(command)], { encoding: 'utf8', cwd });
+      const run = (script: string) => spawnSync(shell, ['-c', script], { encoding: 'utf8', cwd });
+      const runs: ReturnType<typeof run>[] = [];
+      const { context } = createMockContext({
+        executeCommand: async cmd => {
+          const result = run(cmd);
+          runs.push(result);
+          return {
+            success: result.status === 0,
+            exitCode: result.status ?? 1,
+            stdout: result.stdout ?? '',
+            stderr: result.stderr ?? '',
+            executionTimeMs: 1,
+          };
+        },
+      });
+      await execute({ command, timeout: null, cwd: null, tail: null }, context);
+      return runs.at(-1)!;
     }
 
     it.skipIf(!bashHasPipefail)('keeps native pipefail active for earlier pipelines in bash', async () => {
@@ -1050,9 +1066,36 @@ describe('executeCommandTool data chunks', () => {
       expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
     });
 
-    it('passes an oversized UTF-8 pipeline through with only the native guard', async () => {
-      const command = `echo "${'é'.repeat(34_000)}" | tail -1`;
-      expect(await receivedCommandFor(command)).toBe(`(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`);
+    it.skipIf(!dashLacksPipefail)('emulates a UTF-8 pipeline too large for duplicated dispatch', async () => {
+      const payload = 'é'.repeat(34_000);
+      const command = `false | printf '%s' "${payload}" | tail -1`;
+      const { status, stdout, stderr } = await runInShell('dash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
+    });
+
+    it.skipIf(!bashHasPipefail)('keeps a long UTF-8 pipeline native in Bash', async () => {
+      const payload = 'é'.repeat(34_000);
+      const command = `false | printf '%s:%s' "$BASH_SUBSHELL" "${payload}" | tail -1`;
+      const { status, stdout, stderr } = await runInShell('bash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: `0:${payload}`, stderr: '' });
+    });
+
+    it.skipIf(!dashLacksPipefail)('emulates a simple pipeline split after a pipe in dash', async () => {
+      const { status, stdout, stderr } = await runInShell('dash', 'false |\n tail -1');
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: '', stderr: '' });
+    });
+
+    it.skipIf(!bashHasPipefail)('preserves native Bash diagnostics in a multiline pipeline', async () => {
+      const command = 'true\nfalse |\n mastra-missing-command-xyz |\n tail -1';
+      const expected = spawnSync('bash', ['-c', `set -o pipefail; ${command}`], { encoding: 'utf8' });
+      const { status, stdout, stderr } = await runInShell('bash', command);
+      expect(expected.status).toBe(127);
+      expect(expected.stderr).toContain('line 3:');
+      expect({ status, stdout, stderr }).toEqual({
+        status: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
     });
 
     it.each([
@@ -1065,7 +1108,6 @@ describe('executeCommandTool data chunks', () => {
 
     // The scanner gives up on these, so they keep the plain guard: pipefail where the shell has it.
     it.each([
-      ['a multiline final pipeline', 'false |\n tail -1'],
       ['a here-document', `cat <<EOF | tail -1\nhello\nEOF`],
       ['a case statement', `case a in a) echo a;; esac | tail -1`],
       ['a loop', `for f in a b; do echo "$f" | cat; done | grep a | tail -1`],
