@@ -16,6 +16,7 @@ import { toStandardSchema } from '../../../schema';
 import {
   clearStepPartIndexes,
   findIterationOffsetInParts,
+  isFeedbackContinuation,
   findStepPartBoundaries,
   persistProcessorDataChunk,
   reconcileBufferedStepTexts,
@@ -354,16 +355,7 @@ export async function runDurableFinishSideEffects({
       });
       const steps = outputResult?.steps;
       const lastStep = steps?.at(-1);
-      const responses = messageList.get.response.db();
-      const feedbackContinuation =
-        steps &&
-        steps.length > 1 &&
-        responses.some(msg => {
-          const result = msg.content.metadata?.completionResult;
-          return (
-            result && typeof result === 'object' && 'suppressFeedback' in result && result.suppressFeedback === true
-          );
-        });
+      const feedbackContinuation = isFeedbackContinuation(messageList, steps);
       const reply = feedbackContinuation ? resolveOutputMessageSkippingCompletionChecks(messageList) : undefined;
       const parts = reply?.content.parts;
       const offset = parts ? findIterationOffsetInParts(parts, lastStep?.text) : undefined;

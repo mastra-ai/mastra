@@ -1,0 +1,184 @@
+import { convertArrayToReadableStream, MockLanguageModelV3 } from '@internal/ai-v6/test';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod/v4';
+import { MockMemory } from '../../memory/mock';
+import type { Processor } from '../../processors';
+import { ModerationProcessor } from '../../processors/processors/moderation';
+import { InMemoryStore } from '../../storage';
+import { createTool } from '../../tools';
+import { Agent } from '../agent';
+import type { MastraDBMessage } from '../message-list';
+
+const usage = {
+  inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
+  outputTokens: { total: 5, text: 5, reasoning: undefined },
+};
+
+function scripted(steps: unknown[][]) {
+  let call = 0;
+  return new MockLanguageModelV3({
+    doStream: async () => ({
+      stream: convertArrayToReadableStream([
+        { type: 'stream-start', warnings: [] },
+        { type: 'response-metadata', id: `id-${call}`, modelId: 'mock', timestamp: new Date(0) },
+        ...steps[Math.min(call++, steps.length - 1)]!,
+      ] as never[]),
+    }),
+  });
+}
+
+const text = (id: string, delta: string) => [
+  { type: 'text-start', id },
+  { type: 'text-delta', id, delta },
+  { type: 'text-end', id },
+];
+const reasoning = (id: string, delta: string) => [
+  { type: 'reasoning-start', id },
+  { type: 'reasoning-delta', id, delta },
+  { type: 'reasoning-end', id },
+];
+const toolCall = (id: string) => ({ type: 'tool-call', toolCallId: id, toolName: 'lookup', input: '{"q":"x"}' });
+const finish = (reason: string) => ({ type: 'finish', finishReason: { unified: reason, raw: reason }, usage });
+
+const lookup = createTool({
+  id: 'lookup',
+  description: 'look something up',
+  inputSchema: z.object({ q: z.string() }),
+  execute: async () => ({ ok: true }),
+});
+
+const partTypes = (message: MastraDBMessage) =>
+  (message.content.parts ?? []).map(part => part.type).filter(type => type !== 'step-start');
+
+async function runWithObserver(steps: unknown[][], threadId: string) {
+  const seen: MastraDBMessage[][] = [];
+  const observer: Processor = {
+    id: 'observer',
+    processOutputResult: async ({ messages }) => {
+      seen.push(messages.filter(message => message.role === 'assistant'));
+      return messages;
+    },
+  };
+  const memory = new MockMemory({ storage: new InMemoryStore() });
+  const agent = new Agent({
+    id: 'shape',
+    name: 'shape',
+    instructions: 'x',
+    model: scripted(steps),
+    tools: { lookup },
+    memory,
+    outputProcessors: [observer],
+  });
+  const stream = await agent.stream('hi', { maxSteps: 3, memory: { thread: threadId, resource: 'r' } });
+  const output = await stream.getFullOutput();
+  const stored = (await memory.recall({ threadId })).messages.filter(message => message.role === 'assistant');
+  return { seen: seen.at(-1)!, stored, output };
+}
+
+describe('processOutputResult receives the whole response', () => {
+  it('keeps a reasoning reply in one message under its stored id', async () => {
+    const { seen, stored, output } = await runWithObserver(
+      [[...reasoning('r', 'think'), ...text('t', 'Hello.'), finish('stop')]],
+      'reasoning',
+    );
+
+    expect(seen).toHaveLength(1);
+    expect(partTypes(seen[0]!)).toEqual(['reasoning', 'text']);
+    expect(seen[0]!.id).toBe(stored[0]!.id);
+    expect(output.text).toBe('Hello.');
+  });
+
+  it('keeps a multi-step tool reply in one message and keeps per-step text', async () => {
+    const { seen, stored, output } = await runWithObserver(
+      [
+        [...text('t1', 'Before. '), toolCall('c1'), finish('tool-calls')],
+        [...text('t2', 'After.'), finish('stop')],
+      ],
+      'tools',
+    );
+
+    expect(seen).toHaveLength(1);
+    expect(partTypes(seen[0]!)).toEqual(['text', 'tool-invocation', 'text']);
+    expect(seen[0]!.id).toBe(stored[0]!.id);
+    expect(output.steps.map(step => step.text)).toEqual(['Before. ', 'After.']);
+    expect(output.text).toBe('Before. After.');
+  });
+
+  it('keeps reasoning from every step in the one message', async () => {
+    const { seen, stored } = await runWithObserver(
+      [
+        [...reasoning('r1', 'plan'), toolCall('c1'), finish('tool-calls')],
+        [...reasoning('r2', 'done'), ...text('t', 'Answer.'), finish('stop')],
+      ],
+      'reasoning-tools',
+    );
+
+    expect(seen).toHaveLength(1);
+    expect(partTypes(seen[0]!)).toEqual(['reasoning', 'tool-invocation', 'reasoning', 'text']);
+    expect(seen[0]!.id).toBe(stored[0]!.id);
+  });
+
+  it('still separates earlier iterations after a feedback continuation', async () => {
+    const seen: MastraDBMessage[][] = [];
+    const agent = new Agent({
+      id: 'feedback',
+      name: 'feedback',
+      instructions: 'x',
+      model: scripted([
+        [...text('t1', 'first'), finish('stop')],
+        [...text('t2', 'MORE'), finish('stop')],
+      ]),
+      outputProcessors: [
+        {
+          id: 'observer',
+          processOutputResult: async ({ messages }) => {
+            seen.push(messages.filter(message => message.role === 'assistant'));
+            return messages;
+          },
+        },
+      ],
+    });
+    let iteration = 0;
+    const stream = await agent.stream('hi', {
+      maxSteps: 3,
+      onIterationComplete: async () => (++iteration === 1 ? { continue: true, feedback: 'go on' } : undefined),
+    });
+    const output = await stream.getFullOutput();
+
+    expect(seen.at(-1)!.length).toBeGreaterThan(1);
+    expect(output.text).toBe('firstMORE');
+  });
+
+  it('lets a lastMessageOnly check see text from earlier steps', async () => {
+    const judged: string[] = [];
+    const judge = new MockLanguageModelV3({
+      doGenerate: async options => {
+        judged.push(JSON.stringify(options.prompt));
+        return {
+          content: [{ type: 'text', text: '{"category_scores":[],"reason":null}' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage,
+          warnings: [],
+        };
+      },
+    });
+    const agent = new Agent({
+      id: 'moderated',
+      name: 'moderated',
+      instructions: 'x',
+      model: scripted([
+        [...text('t1', 'Earlier step text. '), toolCall('c1'), finish('tool-calls')],
+        [...text('t2', 'Done.'), finish('stop')],
+      ]),
+      tools: { lookup },
+      outputProcessors: [new ModerationProcessor({ model: judge, lastMessageOnly: true, strategy: 'warn' })],
+    });
+
+    const stream = await agent.stream('hi', { maxSteps: 3 });
+    await stream.getFullOutput();
+
+    const resultPhase = judged.at(-1)!;
+    expect(resultPhase).toContain('Earlier step text.');
+    expect(resultPhase).toContain('Done.');
+  });
+});

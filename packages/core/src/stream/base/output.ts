@@ -441,6 +441,20 @@ function partMatches(a: StepMessagePart | undefined, b: StepMessagePart | undefi
   return true;
 }
 
+/**
+ * @internal
+ * True when the run looped on its own response through a feedback continuation
+ * (`onIterationComplete` feedback). Only then does the response message hold earlier
+ * iterations that output processors must not see again.
+ */
+export function isFeedbackContinuation(messageList: MessageList, steps: readonly unknown[] | undefined): boolean {
+  if (!steps || steps.length < 2) return false;
+  return messageList.get.response.db().some(message => {
+    const result = message.content.metadata?.completionResult;
+    return !!result && typeof result === 'object' && 'suppressFeedback' in result && result.suppressFeedback === true;
+  });
+}
+
 /** @internal */
 export function findIterationOffsetInParts(parts: StepMessagePart[], stepText: string | undefined): number | undefined {
   if (!stepText) return undefined;
@@ -1850,9 +1864,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
                   const outputTextBeforeProcessing = resolveOutputTextSkippingCompletionChecks(self.messageList);
                   const stepMessage = resolveOutputMessageSkippingCompletionChecks(self.messageList);
-                  const iterationPartOffset = stepMessage
-                    ? findIterationPartOffset(self.messageList, stepMessage, lastStepText)
-                    : undefined;
+                  const iterationPartOffset =
+                    stepMessage && isFeedbackContinuation(self.messageList, self.#bufferedSteps)
+                      ? findIterationPartOffset(self.messageList, stepMessage, lastStepText)
+                      : undefined;
                   const separatedIteration =
                     stepMessage && iterationPartOffset !== undefined
                       ? self.messageList.splitResponseMessageAtPartOffset(stepMessage.id, iterationPartOffset)
