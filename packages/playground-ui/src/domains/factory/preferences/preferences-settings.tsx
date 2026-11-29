@@ -18,7 +18,14 @@ export interface PreferencesNotifications {
   onChange: (mode: NotificationMode) => void;
 }
 
-export function PreferencesSettings({ notifications }: { notifications?: PreferencesNotifications }) {
+export function PreferencesSettings({
+  notifications,
+  title = 'Preferences',
+}: {
+  notifications?: PreferencesNotifications;
+  /** Group heading. Override when the page itself is already titled Preferences. */
+  title?: string;
+}) {
   const doneSound = useDoneSound();
   const changeDoneSound = (next: DoneSound) => {
     saveDoneSound(next);
@@ -27,7 +34,7 @@ export function PreferencesSettings({ notifications }: { notifications?: Prefere
   return (
     <SettingsSubsection
       scope="personal"
-      title="Preferences"
+      title={title}
       description={notifications ? undefined : 'Stored in this browser.'}
     >
       <SettingsContainer>
