@@ -27,6 +27,20 @@ import type {
  */
 type InstructionsOption = string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string);
 
+/**
+ * One mount() call's claim on a path. Identity is what matters: the newest call
+ * for a path is the one whose claim the mount manager holds (see
+ * `_mountClaims`), and every older claim is stale.
+ */
+type MountClaim = { filesystem: WorkspaceFilesystem };
+
+/**
+ * Where a mount() call stands in the sandbox lifecycle, captured before its
+ * first await: the claim on its path, the {@link E2BSandbox.stop} generation it
+ * started in, and whether a stop was already running when it started.
+ */
+type MountOperation = { claim: MountClaim; generation: number; stoppingAtEntry: boolean };
+
 import { MastraSandbox, SandboxError, SandboxNotReadyError, assertModesUnsupported } from '@mastra/core/workspace';
 import { Sandbox, Template } from 'e2b';
 import type {
@@ -278,6 +292,17 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * not re-register it: the caller asked for that mount to be gone.
    */
   private _removedMounts = new Set<string>();
+
+  /**
+   * The newest mount() call for each path, taken before that call's first await.
+   *
+   * Two mount() calls for the same path can overlap while they run their remote
+   * commands. The claim makes the newest one the only call allowed to write the
+   * registration or issue its mount command, so a slower earlier call cannot win
+   * over a later one, and a stale completion cannot delete or overwrite the
+   * newer claim.
+   */
+  private _mountClaims = new Map<string, MountClaim>();
 
   private _filesystem?: E2BSandboxFilesystem;
   private readonly timeout: number;
@@ -764,6 +789,21 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
 
     this.logger.debug(`${LOG_PREFIX} Mounting "${mountPath}"...`);
 
+    // Claim the path before the first await. If another mount() for this path
+    // starts while this one is running its remote commands, that newer call owns
+    // the path and this one must not write the registration or issue its mount
+    // command when it comes back.
+    const claim: MountClaim = { filesystem };
+    this._mountClaims.set(mountPath, claim);
+
+    // stop() and an explicit unmount() can land while this call waits on the
+    // sandbox, so the lifecycle position is captured here too.
+    const operation: MountOperation = {
+      claim,
+      generation: this._lifecycleGeneration,
+      stoppingAtEntry: this._stopping,
+    };
+
     // This call is the newest word on the path, so a removal that happened
     // before it started no longer blocks it.
     this._removedMounts.delete(mountPath);
@@ -772,25 +812,12 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     // filesystem being mounted here. See rememberMountFilesystem().
     this.rememberMountFilesystem(mountPath, filesystem);
 
-    // Captured before the first await: if stop() is running now, or moves the
-    // generation while this mount is in flight, the path is detached by that
-    // stop and this call must not report it as mounted.
-    const lifecycleGeneration = this._lifecycleGeneration;
-    const stoppingAtEntry = this._stopping;
-
     // Get mount config - MountManager validates this exists before calling mount()
     const config = filesystem.getMountConfig?.() as E2BMountConfig | undefined;
     if (!config) {
       const error = `Filesystem "${filesystem.id}" does not provide a mount config`;
       this.logger.error(`${LOG_PREFIX} ${error}`);
-      return this.recordMountOutcome(
-        mountPath,
-        filesystem,
-        undefined,
-        { state: 'error', error },
-        lifecycleGeneration,
-        stoppingAtEntry,
-      );
+      return this.recordMountOutcome(mountPath, filesystem, undefined, { state: 'error', error }, operation);
     }
 
     // Check if already mounted with matching config (e.g., when reconnecting to existing sandbox)
@@ -799,7 +826,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     // checkExistingMount() runs a remote command, so a stop() and an explicit
     // unmount() can land while it is in flight. Nothing below may recreate the
     // registration or run a mount command for a path that is no longer ours.
-    const lostWhileChecking = this.abortedMount(mountPath, filesystem);
+    const lostWhileChecking = this.abortedMount(mountPath, filesystem, operation.claim);
     if (lostWhileChecking) {
       return lostWhileChecking;
     }
@@ -809,14 +836,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
         `${LOG_PREFIX} Detected existing mount for ${filesystem.provider} ("${filesystem.id}") at "${mountPath}" with correct config, skipping`,
       );
       // Already mounted with the wanted config, so skip the mount.
-      return this.recordMountOutcome(
-        mountPath,
-        filesystem,
-        config,
-        { state: 'mounted' },
-        lifecycleGeneration,
-        stoppingAtEntry,
-      );
+      return this.recordMountOutcome(mountPath, filesystem, config, { state: 'mounted' }, operation);
     } else if (existingMount === 'mismatched') {
       // Different config: detach the existing mount and mount over it. The
       // registration is deliberately kept - this call is bringing the path up,
@@ -842,14 +862,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       if (checkResult.stdout.trim() === 'non-empty') {
         const error = `Cannot mount at ${mountPath}: directory exists and is not empty. Mounting would hide existing files. Use a different path or empty the directory first.`;
         this.logger.error(`${LOG_PREFIX} ${error}`);
-        return this.recordMountOutcome(
-          mountPath,
-          filesystem,
-          config,
-          { state: 'error', error },
-          lifecycleGeneration,
-          stoppingAtEntry,
-        );
+        return this.recordMountOutcome(mountPath, filesystem, config, { state: 'error', error }, operation);
       }
     } catch {
       // Check failed, proceed anyway
@@ -872,8 +885,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
         filesystem,
         config,
         { state: 'error', error: String(mkdirError) },
-        lifecycleGeneration,
-        stoppingAtEntry,
+        operation,
       );
     }
 
@@ -881,7 +893,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     // can have been taken from us while they ran. This is the last point before
     // the mount itself: a path that is no longer ours must not be registered
     // again, and no mount command may be issued for it.
-    const lostWhilePreparing = this.abortedMount(mountPath, filesystem);
+    const lostWhilePreparing = this.abortedMount(mountPath, filesystem, operation.claim);
     if (lostWhilePreparing) {
       return lostWhilePreparing;
     }
@@ -914,14 +926,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
           break;
         default: {
           const error = `Unsupported mount type: ${(config as FilesystemMountConfig).type}`;
-          return this.recordMountOutcome(
-            mountPath,
-            filesystem,
-            config,
-            { state: 'unsupported', error },
-            lifecycleGeneration,
-            stoppingAtEntry,
-          );
+          return this.recordMountOutcome(mountPath, filesystem, config, { state: 'unsupported', error }, operation);
         }
       }
     } catch (error) {
@@ -934,8 +939,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
         filesystem,
         config,
         { state: 'error', error: String(error) },
-        lifecycleGeneration,
-        stoppingAtEntry,
+        operation,
       );
 
       // Clean up the directory we created since mount failed
@@ -949,14 +953,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       return failure;
     }
 
-    const mounted = this.recordMountOutcome(
-      mountPath,
-      filesystem,
-      config,
-      { state: 'mounted' },
-      lifecycleGeneration,
-      stoppingAtEntry,
-    );
+    const mounted = this.recordMountOutcome(mountPath, filesystem, config, { state: 'mounted' }, operation);
     if (!mounted.success) {
       return mounted;
     }
@@ -1014,8 +1011,8 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * covers one that began before the stop and finished after it.
    *
    * Only a registration this call still owns is written. A path the caller
-   * removed while the mount was in flight stays removed, and one that now
-   * describes another filesystem keeps that newer registration: neither is this
+   * removed while the mount was in flight stays removed, and one that a newer
+   * mount() or registration took over keeps that newer decision: neither is this
    * mount's to rewrite.
    */
   private recordMountOutcome(
@@ -1023,18 +1020,22 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     filesystem: WorkspaceFilesystem,
     config: E2BMountConfig | undefined,
     outcome: { state: 'mounted' | 'error' | 'unsupported'; error?: string },
-    lifecycleGeneration: number,
-    stoppingAtEntry: boolean,
+    operation: MountOperation,
   ): MountResult {
     // The mount ran remote commands to get here, and the caller may have removed
-    // the path while they were in flight: recreating the registration would
-    // remount a filesystem the caller removed, or undo a newer registration.
-    const lostPath = this.abortedMount(mountPath, filesystem);
+    // the path — or started a newer mount() for it — while they were in flight:
+    // recreating the registration would remount a filesystem the caller removed,
+    // or undo the newer claim.
+    const lostPath = this.abortedMount(mountPath, filesystem, operation.claim);
     if (lostPath) {
       return lostPath;
     }
 
-    if (stoppingAtEntry || this._lifecycleGeneration !== lifecycleGeneration) {
+    // This call is the newest for the path and it is finished, so its claim goes
+    // with it: a later mount() of the same path takes a fresh one.
+    this._mountClaims.delete(mountPath);
+
+    if (operation.stoppingAtEntry || this._lifecycleGeneration !== operation.generation) {
       this.logger.debug(`${LOG_PREFIX} Sandbox stopped while mounting "${mountPath}"; remounting on the next start()`);
       // A fresh entry rather than an in-place update: MountManager's
       // processPending() writes its result onto the entry object it captured, so
@@ -1075,11 +1076,15 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * Whether this path is still this mount() call's to touch.
    *
    * mount() awaits remote commands before it mounts anything, and an explicit
-   * unmount() or a newer registration can land in between: the path then belongs
-   * to that newer decision, and this call must neither recreate the registration
-   * nor issue a mount command for it.
+   * unmount(), a newer mount() of the same path, or a newer registration can
+   * land in between: the path then belongs to that newer decision, and this call
+   * must neither recreate the registration nor issue a mount command for it.
    */
-  private ownsMountPath(mountPath: string, filesystem: WorkspaceFilesystem): boolean {
+  private ownsMountPath(mountPath: string, filesystem: WorkspaceFilesystem, claim: MountClaim): boolean {
+    if (this._mountClaims.get(mountPath) !== claim) {
+      return false;
+    }
+
     if (this._removedMounts.has(mountPath)) {
       return false;
     }
@@ -1091,19 +1096,37 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
   /**
    * The failure to return once {@link ownsMountPath} says the path is gone, or
    * undefined while the call still owns it.
+   *
+   * A call that lost the path to a newer mount() leaves that newer claim alone;
+   * one that lost it to a removal drops its own claim, because no other call is
+   * waiting on the path.
    */
-  private abortedMount(mountPath: string, filesystem: WorkspaceFilesystem): MountResult | undefined {
-    if (this.ownsMountPath(mountPath, filesystem)) {
+  private abortedMount(mountPath: string, filesystem: WorkspaceFilesystem, claim: MountClaim): MountResult | undefined {
+    if (this.ownsMountPath(mountPath, filesystem, claim)) {
       return undefined;
     }
 
+    const supersededBy = this._mountClaims.get(mountPath);
     const current = this.mounts.get(mountPath);
     this.logger.debug(
-      `${LOG_PREFIX} Not mounting "${mountPath}": the path was ${
-        current ? `re-registered for "${current.filesystem.id}"` : 'removed'
-      } while the mount was starting`,
+      `${LOG_PREFIX} Not mounting "${mountPath}": ${
+        supersededBy
+          ? `a newer mount() for "${supersededBy.filesystem.id}" owns the path`
+          : `the path was ${current ? `re-registered for "${current.filesystem.id}"` : 'removed'} while the mount was starting`
+      }`,
     );
-    return { success: false, mountPath, error: 'The mount was removed or replaced while it was starting' };
+
+    if (!supersededBy) {
+      this._mountClaims.delete(mountPath);
+    }
+
+    return {
+      success: false,
+      mountPath,
+      error: supersededBy
+        ? 'A newer mount for this path replaced this one while it was starting'
+        : 'The mount was removed or replaced while it was starting',
+    };
   }
 
   /**

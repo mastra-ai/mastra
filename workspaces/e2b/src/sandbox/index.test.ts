@@ -3896,6 +3896,141 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
       await resetMockDefaults();
     }
   });
+
+  it('lets the newest of two overlapping direct mounts own the path', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      // Hold each call's preflight so both mounts are in flight at the same time,
+      // and release the older one first: the older call finishes first, but the
+      // newer one started later and owns the path.
+      let preflights = 0;
+      let releaseOlder!: () => void;
+      let releaseNewer!: () => void;
+      const olderReleased = new Promise<void>(resolve => (releaseOlder = resolve));
+      const newerReleased = new Promise<void>(resolve => (releaseNewer = resolve));
+      let bothReached!: () => void;
+      const bothReachedPromise = new Promise<void>(resolve => (bothReached = resolve));
+
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        if (cmd.includes('mountpoint -q "/data"')) {
+          preflights += 1;
+          const held = preflights === 1 ? olderReleased : newerReleased;
+          if (preflights === 2) {
+            bothReached();
+          }
+          return held.then(() => ({ exitCode: 0, stdout: 'not mounted\n', stderr: '' }));
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const older = { ...mockFilesystem(), id: 'older-overlap' };
+      const newer = { ...mockFilesystem(), id: 'newer-overlap' };
+
+      const mountingOlder = sandbox.mount(older, '/data');
+      const mountingNewer = sandbox.mount(newer, '/data');
+      await bothReachedPromise;
+
+      releaseOlder();
+      const olderResult = await mountingOlder;
+      releaseNewer();
+      const newerResult = await mountingNewer;
+
+      // The newer call owns the path, so the older one must not report success or
+      // leave its filesystem registered.
+      expect(olderResult.success).toBe(false);
+      expect(newerResult.success).toBe(true);
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+
+      const callsBeforeRestart = mountSpy.mock.calls.length;
+      await sandbox._stop();
+      await sandbox._start();
+
+      expect(mountSpy.mock.calls.length).toBeGreaterThan(callsBeforeRestart);
+      expect(mountSpy.mock.calls.at(-1)?.[0]).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
+
+  it('lets the newest direct mount own the path when the older one is past its preflight', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+
+    try {
+      const sandbox = new E2BSandbox();
+      await sandbox._start();
+
+      // The older call is held after its first ownership check, so it passed that
+      // check before the newer call existed. The newer call is held in its own
+      // preflight, and the older one is released first.
+      let preflights = 0;
+      let holdOlderMkdir = true;
+      let releaseOlder!: () => void;
+      let releaseNewer!: () => void;
+      const olderReleased = new Promise<void>(resolve => (releaseOlder = resolve));
+      const newerReleased = new Promise<void>(resolve => (releaseNewer = resolve));
+      let olderReached!: () => void;
+      let newerReached!: () => void;
+      const olderReachedPromise = new Promise<void>(resolve => (olderReached = resolve));
+      const newerReachedPromise = new Promise<void>(resolve => (newerReached = resolve));
+
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        if (holdOlderMkdir && cmd.includes('sudo mkdir -p "/data"')) {
+          holdOlderMkdir = false;
+          olderReached();
+          return olderReleased.then(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+        }
+        if (cmd.includes('mountpoint -q "/data"')) {
+          preflights += 1;
+          if (preflights === 2) {
+            newerReached();
+            return newerReleased.then(() => ({ exitCode: 0, stdout: 'not mounted\n', stderr: '' }));
+          }
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      const older = { ...mockFilesystem(), id: 'older-past-preflight' };
+      const newer = { ...mockFilesystem(), id: 'newer-past-preflight' };
+
+      const mountingOlder = sandbox.mount(older, '/data');
+      await olderReachedPromise;
+      const mountingNewer = sandbox.mount(newer, '/data');
+      await newerReachedPromise;
+
+      releaseOlder();
+      const olderResult = await mountingOlder;
+      releaseNewer();
+      const newerResult = await mountingNewer;
+
+      expect(olderResult.success).toBe(false);
+      expect(newerResult.success).toBe(true);
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+
+      const callsBeforeRestart = mountSpy.mock.calls.length;
+      await sandbox._stop();
+      await sandbox._start();
+
+      expect(mountSpy.mock.calls.length).toBeGreaterThan(callsBeforeRestart);
+      expect(mountSpy.mock.calls.at(-1)?.[0]).toBe(newer);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
 });
 
 /**
