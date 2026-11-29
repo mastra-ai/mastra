@@ -108,6 +108,27 @@ function getRouteCorsConfig(apiRoutes: ApiRoute[] | undefined, pathname: string,
   return route && !isSchemaApiRoute(route) ? route.cors : undefined;
 }
 
+// A client explicitly asks for a JSON payload when its Accept header carries an `application/json`
+// media range that is not excluded with `q=0`. Media types are case-insensitive and their parameters
+// never change the type, so `Application/JSON;charset=utf-8` matches while `application/json-seq` (a
+// distinct media type) and wildcards such as `*/*` do not.
+function explicitlyAcceptsJson(acceptHeader: string | undefined): boolean {
+  if (!acceptHeader) return false;
+
+  return acceptHeader.split(',').some(mediaRange => {
+    const [mediaType, ...parameters] = mediaRange.split(';');
+    if (mediaType?.trim().toLowerCase() !== 'application/json') return false;
+
+    const quality = parameters
+      .map(parameter => parameter.trim().toLowerCase())
+      .find(parameter => parameter.startsWith('q='));
+    if (quality === undefined) return true;
+
+    const qualityValue = Number.parseFloat(quality.slice(2));
+    return Number.isNaN(qualityValue) || qualityValue > 0;
+  });
+}
+
 export function getToolExports(tools: Record<string, Function>[]) {
   try {
     return tools.reduce((acc, toolModule) => {
@@ -502,14 +523,11 @@ export async function createHonoServer(
     }
 
     // Factory serves its optional JSON APIs under /web and only mounts them when Platform
-    // credentials are configured. An unmatched /web request that explicitly accepts JSON must
-    // fall through to the ordinary 404 instead of the Studio/welcome HTML below, which would
-    // otherwise answer a missing API route with a false HTML 200 (#30943). Match /web exactly
+    // credentials are configured. An unmatched /web request from a client that explicitly accepts
+    // JSON must fall through to the ordinary 404 instead of the Studio/welcome HTML below, which
+    // would otherwise answer a missing API route with a false HTML 200 (#30943). Match /web exactly
     // or as a /web/ prefix so unrelated paths like /webhooks are untouched.
-    if (
-      (requestPath === '/web' || requestPath.startsWith('/web/')) &&
-      c.req.header('Accept')?.includes('application/json')
-    ) {
+    if ((requestPath === '/web' || requestPath.startsWith('/web/')) && explicitlyAcceptsJson(c.req.header('Accept'))) {
       return await next();
     }
 
