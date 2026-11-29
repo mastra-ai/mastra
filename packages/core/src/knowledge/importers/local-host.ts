@@ -345,6 +345,9 @@ export function createLocalKnowledgeImporterHost(
   const listBindings = async () =>
     typeof options.bindings === 'function' ? await options.bindings() : options.bindings;
 
+  // Runs already told their store can't place items by path; cleared when the run finishes.
+  const pathWarned = new Set<string>();
+
   const storageAndImporters = async (): Promise<{
     storage: KnowledgeStorage;
     importers: KnowledgeImportersStorage;
@@ -682,6 +685,12 @@ export function createLocalKnowledgeImporterHost(
               if (applied.fallback) {
                 fallbackWarning = `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`;
               }
+              if (applied.pathsUnsupported && !pathWarned.has(run.id)) {
+                pathWarned.add(run.id);
+                writer.warn(
+                  `Knowledge importer: run ${run.id} refused items placed by path: path placement needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
+                );
+              }
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
               if (settled && (settled.cursor ?? '') !== (hostState[SETTLE_CURSOR_KEY] ?? '')) {
@@ -840,6 +849,7 @@ export function createLocalKnowledgeImporterHost(
         throw new KnowledgeImporterHostError(`Malformed finish: ${(error as Error).message}`, 400);
       }
       const { storage } = await storageAndImporters();
+      pathWarned.delete(request.runId);
       try {
         return await storage.transaction(async tx => {
           const importers = tx.importers!;

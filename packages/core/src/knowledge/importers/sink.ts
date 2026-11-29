@@ -9,7 +9,7 @@ import type {
   KnowledgeImporterNodeRecord,
   KnowledgeImportersStorage,
 } from '../../storage/domains/knowledge/importers';
-import { MAX_KNOWLEDGE_PAGE_DEPTH } from '../../storage/domains/knowledge/pages';
+import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -89,6 +89,8 @@ export interface KnowledgeImportSinkResult {
    * when the store can't.
    */
   fallback?: string;
+  /** Set when the store can't change page keys, so it refused items placed by `path`. */
+  pathsUnsupported?: true;
 }
 
 /** Bounds for one settle slice (O3 §C, §C′): a slice never drains everything. */
@@ -190,6 +192,34 @@ export function knowledgeImportKey(sourceId: string): string {
 }
 
 const live = (page: KnowledgePage | null): page is KnowledgePage => !!page && !page.deletedAt && !page.mergedInto;
+
+/** Source IDs the host keeps for the folders it makes on an item's path; importers can't send them. */
+export const KNOWLEDGE_IMPORT_PATH_STUB_PREFIX = '~path:';
+
+/**
+ * Why an item can never land, whatever the store holds: a reserved `sourceId`, or a `path` the host
+ * can't place (with `parent` or `fallbackParent`, empty, an empty segment, a page key too long to
+ * link to, or deeper than a page can sit under a target `targetDepth` keys deep). Null when it can.
+ */
+export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, targetDepth: number): string | null {
+  if (item.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
+    return `sourceId must not start with "${KNOWLEDGE_IMPORT_PATH_STUB_PREFIX}"`;
+  }
+  const { path } = item;
+  if (path === undefined) return null;
+  if (item.parent != null || item.fallbackParent !== undefined)
+    return 'path is not allowed with parent or fallbackParent';
+  if (path.length === 0) return 'path must have at least one segment';
+  if (path.some(segment => !segment)) return 'path segments must not be empty';
+  // The encoded key, which can be three times the segment.
+  if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
+    return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;
+  }
+  if (targetDepth + path.length > MAX_KNOWLEDGE_PAGE_DEPTH) {
+    return `path would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below the scope`;
+  }
+  return null;
+}
 
 /** Core errors that mean "this op can't land here", by name: an adapter may carry its own core copy. */
 function refusalFor(error: unknown): KnowledgeImportRefusalReason | undefined {
@@ -309,7 +339,21 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     embeds: [],
     applied: false,
   };
-  const ops = order(input.ops);
+  // Ops that can never land are refused before anything is read, so both save paths skip them.
+  const rekey = !!storage.getCapabilities().supportsPageRekey;
+  const ops = order(input.ops).filter(op => {
+    const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
+    const problem =
+      op.op === 'remove'
+        ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)
+        : !!knowledgeImportItemProblem(op.item, target.path.length);
+    // Placing by path lands with re-key support (path placement P2–P3); until then every path item is refused.
+    const unplaceable = op.op !== 'remove' && op.item.path !== undefined;
+    if (!problem && !unplaceable) return true;
+    if (!problem && !rekey) result.pathsUnsupported = true;
+    result.refused.push({ sourceId, reason: 'invalid' });
+    return false;
+  });
   // An empty flush only settles, and there is nothing to settle before the anchor exists.
   if (ops.length === 0 && !(input.settle && binding.anchorPageId)) {
     if (input.settle) result.settle = { pending: false, cursor: null, settled: 0, fromStart: false };
