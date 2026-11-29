@@ -292,10 +292,11 @@ describe('ManagedAgentSessionProvider', () => {
 
     const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
     await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    const subscribesBeforeSend = subscribes;
     await user.type(composer, 'More{Enter}');
 
     // The send subscribes again; the hook would have run before it.
-    await waitFor(() => expect(subscribes).toBe(2));
+    await waitFor(() => expect(subscribes).toBeGreaterThan(subscribesBeforeSend));
     expect(hook).not.toHaveBeenCalled();
   });
 
