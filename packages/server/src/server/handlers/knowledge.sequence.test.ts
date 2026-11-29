@@ -6,7 +6,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { MASTRA_KNOWLEDGE_PRINCIPALS_KEY } from '../constants';
 import { knowledgeSequenceQuerySchema } from '../schemas/knowledge';
 import { deriveAction, extractResource } from '../server-adapter/routes/permissions';
-import { GET_KNOWLEDGE_PAGE_ROUTE, GET_KNOWLEDGE_SEQUENCE_ROUTE } from './knowledge';
+import {
+  GET_KNOWLEDGE_GRAPH_ROUTE,
+  GET_KNOWLEDGE_PAGE_ROUTE,
+  GET_KNOWLEDGE_SEQUENCE_ROUTE,
+  GET_KNOWLEDGE_TREE_ROUTE,
+} from './knowledge';
 
 const provenance = { author: 'agent:alex' };
 const writtenBy = 'importer:slack';
@@ -53,7 +58,7 @@ async function setup() {
   await post(channel.id, 'm4', 4, 'unrelated standup notes');
   await post(engChannel.id, 'e1', 2, 'refund service deploy');
   const mastra = new Mastra({ logger: false, knowledge: { main: knowledge } });
-  return { mastra, knowledge, channel, engChannel, refunds };
+  return { mastra, knowledge, channel, engChannel, refunds, support };
 }
 
 const call = (route: { handler: (args: any) => Promise<any> }, args: Record<string, unknown>) => route.handler(args);
@@ -245,6 +250,19 @@ describe('Knowledge sequence route', () => {
       itemTypes: null,
     });
     expect((await call(GET_KNOWLEDGE_PAGE_ROUTE, { ...args, pageId: refunds.id })).sequence).toBeUndefined();
+  });
+
+  it('marks sequence pages with their order and item count on the tree and graph routes', async () => {
+    const { mastra, channel, engChannel, refunds, support } = await setup();
+    const args = { mastra, knowledgeKey: 'main' };
+    const level = await call(GET_KNOWLEDGE_TREE_ROUTE, { ...args, parentId: support.id });
+    const inTree = new Map(level.pages.map((page: { id: string }) => [page.id, page]));
+    expect(inTree.get(channel.id)).toMatchObject({ sequence: { orderBy: 'timeline', itemCount: 4 } });
+    expect(inTree.get(refunds.id)).not.toHaveProperty('sequence');
+    const graph = await call(GET_KNOWLEDGE_GRAPH_ROUTE, args);
+    const inGraph = new Map(graph.pages.map((page: { id: string }) => [page.id, page]));
+    expect(inGraph.get(engChannel.id)).toMatchObject({ sequence: { orderBy: 'timeline', itemCount: 1 } });
+    expect(inGraph.get(refunds.id)).not.toHaveProperty('sequence');
   });
 
   it("404s a sequence outside what the caller's principals can read", async () => {

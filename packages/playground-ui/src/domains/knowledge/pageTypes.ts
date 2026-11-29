@@ -41,6 +41,8 @@ export interface KnowledgePagePayload {
   childCount?: number;
   /** The server stopped counting child scopes at its scan limit, so `childCount` is a lower bound. */
   childCountCapped?: boolean;
+  /** Set when the page is a sequence; absent from older servers. */
+  sequence?: KnowledgeExplorerSequenceInfo;
 }
 
 export interface KnowledgeNotePayload {
@@ -119,4 +121,33 @@ export interface KnowledgeScopeGrantPayload {
   principalLabel?: string;
   target: string;
   role: KnowledgeRolePayload;
+}
+
+/** One property of a sequence's properties schema. */
+export interface KnowledgeExplorerSequenceProperty {
+  type: 'string' | 'number' | 'boolean' | 'date' | 'array';
+  description?: string;
+}
+
+export interface KnowledgeExplorerSequencePropertiesSchema {
+  type: 'object';
+  properties: Record<string, KnowledgeExplorerSequenceProperty>;
+  required?: string[];
+}
+
+/**
+ * Set on a page that is a sequence: how it orders its items. The page read adds the schemas it
+ * declares; tree levels and the graph add `itemCount` instead.
+ */
+export interface KnowledgeExplorerSequenceInfo {
+  orderBy: 'timeline' | 'position';
+  /** Items not deleted, child-page and nested items included. Tree and graph pages only. */
+  itemCount?: number;
+  /** The schema for untyped items. Page read only. */
+  propertiesSchema?: KnowledgeExplorerSequencePropertiesSchema | null;
+  /** Page read only. */
+  itemTypes?: Record<
+    string,
+    { label?: string; description?: string; propertiesSchema?: KnowledgeExplorerSequencePropertiesSchema }
+  > | null;
 }

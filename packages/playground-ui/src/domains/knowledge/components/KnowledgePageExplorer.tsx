@@ -19,12 +19,19 @@ import { mentionPopupPlacement } from '../lib/popupPlacement';
 import { useStableWhile } from '../lib/useStableWhile';
 
 import type {
+  KnowledgeExplorerSequenceInfo,
   KnowledgePageActivityPayload,
   KnowledgeNotePayload,
   KnowledgePageEdge,
   KnowledgePagePayload,
   KnowledgePinPayload,
   KnowledgeScopeGrantPayload,
+} from '../pageTypes';
+
+export type {
+  KnowledgeExplorerSequenceInfo,
+  KnowledgeExplorerSequenceProperty,
+  KnowledgeExplorerSequencePropertiesSchema,
 } from '../pageTypes';
 import { KnowledgeDetailSection, KnowledgeNoteItem, KnowledgePageDetail } from './KnowledgePageDetail';
 import type { PageLinkLists } from './KnowledgePageDetail';
@@ -117,29 +124,6 @@ export interface KnowledgeExplorerSequenceItem {
   pageId: string | null;
   version: number;
   writtenBy: string;
-}
-
-/** One property of a sequence's properties schema. */
-export interface KnowledgeExplorerSequenceProperty {
-  type: 'string' | 'number' | 'boolean' | 'date' | 'array';
-  description?: string;
-}
-
-export interface KnowledgeExplorerSequencePropertiesSchema {
-  type: 'object';
-  properties: Record<string, KnowledgeExplorerSequenceProperty>;
-  required?: string[];
-}
-
-/** How a sequence orders its items, and the schemas it declares. */
-export interface KnowledgeExplorerSequenceInfo {
-  orderBy: 'timeline' | 'position';
-  /** The schema for untyped items. */
-  propertiesSchema: KnowledgeExplorerSequencePropertiesSchema | null;
-  itemTypes: Record<
-    string,
-    { label?: string; description?: string; propertiesSchema?: KnowledgeExplorerSequencePropertiesSchema }
-  > | null;
 }
 
 export interface KnowledgeExplorerSequence {

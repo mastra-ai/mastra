@@ -653,6 +653,9 @@ export {
   searchKnowledgeExplorerPages,
 } from './explorer-pages';
 export type {
+  KnowledgeExplorerPage,
+  KnowledgeExplorerSequence,
+  KnowledgeExplorerStore,
   KnowledgeGraphScopeGrant,
   KnowledgePageGraph,
   KnowledgePageGraphEdge,
