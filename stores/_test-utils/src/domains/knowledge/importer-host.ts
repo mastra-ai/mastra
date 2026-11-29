@@ -2231,6 +2231,95 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
     });
 
+    it('places path items batched, folders, takeovers, re-keys and absorbs included, as saving op by op does', async () => {
+      const { knowledge, run } = setup([
+        { id: 'b1', target: 'docs:acme#notion' },
+        { id: 'b2', target: 'docs:acme#other' },
+      ]);
+      const storage = await knowledge.getStorage();
+      const proto = Object.getPrototypeOf(storage) as Proto;
+      if (!proto.applyPageWrites || !(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes) return;
+      if (!storage.getCapabilities().supportsPageRekey) return;
+      const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+      // Batched, no page is created, updated, moved or deleted one by one.
+      const single = ['createPage', 'updatePage', 'movePage', 'deletePage'].map(name =>
+        vi.spyOn(proto as Record<string, () => Promise<void>>, name),
+      );
+      const singles = () => single.reduce((n, spy) => n + spy.mock.calls.length, 0);
+      let b1Single = 0;
+      const at = (sourceId: string, path: string[], fields: Partial<KnowledgeImportItem> = {}) =>
+        upsert({ sourceId, path, ...fields });
+      const both = async (ops: KnowledgeImporterOp[]) => {
+        const s = singles();
+        const batched = await run(ops, 'b1');
+        b1Single += singles() - s;
+        const opByOp = await perOp(knowledge, () => run(ops, 'b2'));
+        expect(batched).toMatchObject({ outcome: 'succeeded' });
+        expect(opByOp).toMatchObject({ outcome: 'succeeded' });
+        expect('refused' in batched && batched.refused).toEqual('refused' in opByOp && opByOp.refused);
+        expect('counts' in batched && batched.counts).toEqual('counts' in opByOp && opByOp.counts);
+        return 'counts' in batched ? batched.counts : null;
+      };
+      try {
+        // The first flush makes each binding's target folder one by one.
+        await both([upsert({ sourceId: 'seed' })]);
+        b1Single = 0;
+        // Children before their parents, folders two deep, a link to a page that comes later.
+        expect(
+          await both([
+            at('t', ['agents', 'tools']),
+            at('m', ['agents', 'tools', 'mcp'], { links: [{ sourceId: 'a' }] }),
+            at('x', ['x']),
+            at('o', ['old']),
+            ...Array.from({ length: 4 }, (_, i) => at(`d${i}`, ['docs', `d${i}`])),
+          ]),
+        ).toMatchObject({ created: 10, moved: 0, refused: 0 });
+        // People write pages where the next flush puts g, and a near-miss key beside it.
+        for (const folder of ['notion', 'other']) {
+          const [scope] = await storage.getScopesByAddress(['docs:acme']);
+          const parent = await storage.getPageByPath({ scopeId: scope!.id, path: [folder], read: 'all' });
+          for (const key of ['guide', 'Guide2']) {
+            await storage.createPage({
+              parentId: parent!.id,
+              key,
+              name: key,
+              body: 'mine',
+              provenance: { author: 'agent:dana' },
+            });
+          }
+        }
+        // The parent takes its folder over, g takes the person's page, and two items want one path.
+        expect(
+          await both([
+            at('a', ['agents']),
+            at('g', ['guide']),
+            at('g2', ['guide2']),
+            at('dup1', ['same']),
+            at('dup2', ['same']),
+          ]),
+        ).toMatchObject({ created: 2, updated: 3, refused: 1 });
+        // A re-key in place, a move to another folder, x absorbing the docs folder, a swap refused.
+        expect(
+          await both([
+            at('t', ['tools']),
+            at('o', ['renamed']),
+            at('x', ['docs'], { body: 'docs index' }),
+            at('g', ['guide2']),
+          ]),
+        ).toMatchObject({ moved: 3, refused: 1 });
+        // A path item with children is removed: its page stays as a placeholder.
+        expect(await both([{ op: 'remove', sourceId: 't' }, at('n', ['agents', 'new'])])).toMatchObject({
+          created: 1,
+          stubbed: 1,
+        });
+      } finally {
+        for (const spy of single) spy.mockRestore();
+      }
+      expect(b1Single).toBe(0);
+      expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
+      expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+    });
+
     describe('settle slices', () => {
       /** Single page writes a slice would make settling node by node. */
       const singleWrites = (proto: Proto) =>
@@ -2437,15 +2526,19 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const folder = (await page('notion/agents'))!;
       const proto = Object.getPrototypeOf(await knowledge.getStorage()) as {
         updatePage: (...args: unknown[]) => Promise<unknown>;
+        applyPageWrites?: (...args: unknown[]) => Promise<unknown>;
       };
-      const spy = vi
-        .spyOn(proto, 'updatePage')
-        .mockRejectedValue(Object.assign(new Error('changed while we waited'), { name: 'KnowledgeConflictError' }));
+      // The page changed under the takeover: refused batched (then saved op by op) and op by op.
+      const changed = () => Object.assign(new Error('changed while we waited'), { name: 'KnowledgeConflictError' });
+      const spies = [vi.spyOn(proto, 'updatePage').mockRejectedValue(changed())];
+      if (proto.applyPageWrites) {
+        spies.push(vi.spyOn(proto as Required<typeof proto>, 'applyPageWrites').mockRejectedValue(changed()));
+      }
       let receipt;
       try {
         receipt = await run([at('a', ['agents'])]);
       } finally {
-        spy.mockRestore();
+        for (const spy of spies) spy.mockRestore();
       }
       expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { updated: 0, refused: 1 } });
       expect((await page('notion/agents'))!).toMatchObject({ id: folder.id, version: folder.version, name: 'agents' });
@@ -2634,6 +2727,26 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(await run([{ op: 'remove', sourceId: 'a' }])).toMatchObject({ counts: { stubbed: 1 } });
       expect(await page('notion/docs/a')).not.toBeNull();
       expect(await page('notion/docs')).not.toBeNull();
+    });
+
+    it("moves an item from under a person's page to the top of the target: no parent node either way", async () => {
+      const { run, page, storage, node } = await pathSetup();
+      await run([at('seed', ['seed'])]);
+      const anchor = (await page('notion'))!;
+      const guide = await storage.createPage({
+        parentId: anchor.id,
+        key: 'guide',
+        name: 'Guide',
+        body: '',
+        provenance: person,
+      });
+      await run([at('x', ['guide', 'x'])]);
+      expect((await page('notion/guide/x'))!.parentId).toBe(guide.id);
+      // Under a page no node of this binding holds, the item's parent node is null, as at the anchor.
+      expect(await node('x')).toMatchObject({ parentSourceId: null });
+      expect(await run([at('x', ['x'])])).toMatchObject({ counts: { moved: 1, refused: 0 } });
+      expect((await page('notion/x'))!.parentId).toBe(anchor.id);
+      expect(await page('notion/guide/x')).toBeNull();
     });
 
     describe('a page a person moved out of the target', () => {

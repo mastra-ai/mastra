@@ -53,7 +53,9 @@ export class KnowledgeImportBatchUnsupportedError extends Error {
 }
 
 const nodeKey = (bindingId: string, sourceId: string) => `${bindingId}\u0000${sourceId}`;
-const pathKey = (scopeId: string, path: string[]) => JSON.stringify([scopeId, ...path]);
+/** The key {@link ImportOverlayRows.paths} holds a scope path under. */
+export const importPathKey = (scopeId: string, path: string[]) => JSON.stringify([scopeId, ...path]);
+const pathKey = importPathKey;
 const childKey = (parentId: string, key: string) => `${parentId}\u0000${key}`;
 const byPosition = (a: KnowledgePage, b: KnowledgePage) =>
   a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -545,8 +547,6 @@ export class ImportOverlay {
       },
       movePage: async input => {
         if (input.position !== undefined) throw new KnowledgeImportBatchUnsupportedError('movePage with a position');
-        // Re-keying moves (path placement) take the op-by-op path until the working copy models keys.
-        if (input.key !== undefined) throw new KnowledgeImportBatchUnsupportedError('movePage with a new key');
         const page = this.#livePage(input.id);
         if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
@@ -569,11 +569,18 @@ export class ImportOverlay {
         // An importer moves its pages within its target's scope; across scopes the subtree's rows change too.
         const scopeId = parent.isScope ? parent.id : parent.scopeId;
         if (scopeId !== page.scopeId) throw new KnowledgeImportBatchUnsupportedError('movePage across scopes');
-        if (page.key !== undefined) {
+        // A re-keying move (path placement) takes the new key; as the stores do, the subtree's own
+        // keys stay and their paths follow.
+        const key = input.key ?? page.key;
+        if (input.key !== undefined) {
+          const problem = knowledgePageKeyProblem(input.key);
+          if (problem) throw new Error(problem);
+        }
+        if (key !== undefined) {
           const parentKeys = parent.isScope ? { scopeId: parent.id, path: [] } : this.#keys(parent);
           if (!parentKeys) throw new KnowledgeImportBatchUnsupportedError('movePage under a broken chain');
-          const clash = await impl.getPageByPath!({ scopeId, path: [...parentKeys.path, page.key], read: 'all' });
-          if (clash && clash.id !== page.id) throw new KnowledgePageKeyConflictError(page.key, parent.id);
+          const clash = await impl.getPageByPath!({ scopeId, path: [...parentKeys.path, key], read: 'all' });
+          if (clash && clash.id !== page.id) throw new KnowledgePageKeyConflictError(key, parent.id);
         }
         if (this.#state.moved.has(page.id)) throw new KnowledgeImportBatchUnsupportedError('a second move of a page');
         const position = this.#nextPosition(parent.id);
@@ -581,6 +588,7 @@ export class ImportOverlay {
         const at = now();
         const moved: KnowledgePage = {
           ...page,
+          ...(key !== undefined ? { key } : {}),
           parentId: parent.id,
           position,
           version: page.version + 1,
@@ -603,6 +611,7 @@ export class ImportOverlay {
           fromScopeId: page.scopeId,
           expectedVersion: input.expectedVersion,
           parentId: parent.id,
+          ...(input.key !== undefined ? { key: input.key } : {}),
           scopeId,
           depth: parentDepth + 1,
           position,
@@ -740,6 +749,17 @@ export class ImportOverlay {
         }
         const key = rows().nodesByPage.get(pageId);
         return key ? structuredClone(this.#node(key)) : null;
+      },
+      getNodesByPages: async pageIds => {
+        const unread = [...new Set(pageIds)].filter(pageId => !rows().nodesByPage.has(pageId));
+        if (unread.length) {
+          for (const pageId of unread) this.missing.nodesByPage.add(pageId);
+          throw new KnowledgeImportNotGatheredError(`nodes of pages ${unread.join(', ')}`);
+        }
+        return [...new Set(pageIds)].flatMap(pageId => {
+          const node = rows().nodesByPage.get(pageId) ? this.#node(rows().nodesByPage.get(pageId)!) : null;
+          return node ? [structuredClone(node)] : [];
+        });
       },
       saveNode: async node => {
         const key = nodeKey(node.bindingId, node.sourceId);
@@ -901,36 +921,77 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
     ]),
   );
 
-  const plan = input.plan(rows);
-
-  // Subtrees of pages that may move or be removed, with the nodes on them, and this binding's nodes
-  // that link into them: what a move or removal reads, rewrites and marks.
-  const roots = [...new Set([...plan.subtrees, ...(missing?.subtrees ?? [])])].filter(id => !rows.complete.has(id));
+  // What the ops need, planned again from what each stage read: a path item's folders are found by
+  // path, the page at its path has children, and those children's keys give more paths to read.
+  let plan = input.plan(rows);
   const carried: string[] = [];
-  if (roots.length) {
-    const subtrees = await storage.getPageSubtrees!({ rootIds: roots, limit: MAX_KNOWLEDGE_MOVE_PAGES - 1 });
-    for (const root of roots) {
-      const pages = subtrees[root];
-      if (!pages) {
-        rows.tooLarge.add(root);
-        continue;
+  let held: string[] = [];
+  for (let stage = 0; stage < GATHER_PLAN_STAGES; stage++) {
+    if (stage) plan = input.plan(rows);
+    const before = rows.pages.size + rows.paths.size + rows.complete.size;
+    // Subtrees of pages that may move or be removed, with the nodes on them, and this binding's nodes
+    // that link into them: what a move or removal reads, rewrites and marks.
+    const roots = [...new Set([...plan.subtrees, ...(stage ? [] : (missing?.subtrees ?? []))])].filter(
+      id => !rows.complete.has(id) && !rows.tooLarge.has(id),
+    );
+    if (roots.length) {
+      const subtrees = await storage.getPageSubtrees!({ rootIds: roots, limit: MAX_KNOWLEDGE_MOVE_PAGES - 1 });
+      for (const root of roots) {
+        const pages = subtrees[root];
+        if (!pages) {
+          rows.tooLarge.add(root);
+          continue;
+        }
+        rows.complete.add(root);
+        for (const page of pages) {
+          rows.pages.set(page.id, page);
+          rows.complete.add(page.id);
+          carried.push(page.id);
+        }
       }
-      rows.complete.add(root);
-      for (const page of pages) {
-        rows.pages.set(page.id, page);
-        rows.complete.add(page.id);
-        carried.push(page.id);
+      const unmapped = carried.filter(id => !rows.nodesByPage.has(id));
+      if (unmapped.length) {
+        for (const id of unmapped) rows.nodesByPage.set(id, null);
+        for (const node of await importers.getNodesByPages!(unmapped)) {
+          const key = nodeKey(node.bindingId, node.sourceId);
+          rows.nodes.set(key, node);
+          rows.nodesByPage.set(node.pageId, key);
+        }
       }
     }
-    const unmapped = carried.filter(id => !rows.nodesByPage.has(id));
-    if (unmapped.length) {
-      for (const id of unmapped) rows.nodesByPage.set(id, null);
-      for (const node of await importers.getNodesByPages!(unmapped)) {
+    const paths = new Map(plan.paths.map(each => [pathKey(each.scopeId, each.path), each]));
+    if (!stage) for (const [key, each] of missing?.paths ?? []) paths.set(key, each);
+    for (const key of [...paths.keys()]) if (rows.paths.has(key)) paths.delete(key);
+    const byScope = new Map<string, { key: string; path: string[] }[]>();
+    for (const [key, { scopeId, path }] of paths) {
+      if (path.length === 0) continue;
+      byScope.set(scopeId, [...(byScope.get(scopeId) ?? []), { key, path }]);
+    }
+    for (const [scopeId, entries] of byScope) {
+      const found = await storage.getPagesByPaths!({ scopeId, paths: entries.map(each => each.path), read: 'all' });
+      entries.forEach((each, i) => {
+        const page = found[i] ?? null;
+        rows.paths.set(each.key, page?.id ?? null);
+        if (page && !rows.pages.has(page.id)) rows.pages.set(page.id, page);
+      });
+    }
+    // A page found at a path may have a parent not read yet; its chain is read for the key path.
+    held = [...rows.paths.values()].filter((id): id is string => !!id);
+    await addChains(new Set(held.map(id => rows.pages.get(id)?.parentId).filter((id): id is string => !!id)));
+
+    const byPage = [
+      ...new Set([...held, ...(stage ? [] : (missing?.nodesByPage ?? []))].filter(id => !rows.nodesByPage.has(id))),
+    ];
+    if (byPage.length) {
+      for (const id of byPage) rows.nodesByPage.set(id, null);
+      for (const node of await importers.getNodesByPages!(byPage)) {
         const key = nodeKey(node.bindingId, node.sourceId);
         rows.nodes.set(key, node);
         rows.nodesByPage.set(node.pageId, key);
       }
     }
+
+    if (rows.pages.size + rows.paths.size + rows.complete.size === before) break;
   }
   const targets = new Set(plan.linkTargets);
   for (const id of carried) {
@@ -972,35 +1033,6 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
   }
   if (plan.bindings || missing?.bindings.size) rows.bindings ??= await importers.listBindings();
 
-  const paths = new Map(plan.paths.map(each => [pathKey(each.scopeId, each.path), each]));
-  for (const [key, each] of missing?.paths ?? []) paths.set(key, each);
-  const byScope = new Map<string, { key: string; path: string[] }[]>();
-  for (const [key, { scopeId, path }] of paths) {
-    if (path.length === 0) continue;
-    byScope.set(scopeId, [...(byScope.get(scopeId) ?? []), { key, path }]);
-  }
-  for (const [scopeId, entries] of byScope) {
-    const found = await storage.getPagesByPaths!({ scopeId, paths: entries.map(each => each.path), read: 'all' });
-    entries.forEach((each, i) => {
-      const page = found[i] ?? null;
-      rows.paths.set(each.key, page?.id ?? null);
-      if (page && !rows.pages.has(page.id)) rows.pages.set(page.id, page);
-    });
-  }
-  // A page found at a path may have a parent not read yet; its chain is read for the key path.
-  const held = [...rows.paths.values()].filter((id): id is string => !!id);
-  await addChains(new Set(held.map(id => rows.pages.get(id)?.parentId).filter((id): id is string => !!id)));
-
-  const byPage = [...new Set([...held, ...(missing?.nodesByPage ?? [])].filter(id => !rows.nodesByPage.has(id)))];
-  if (byPage.length) {
-    for (const id of byPage) rows.nodesByPage.set(id, null);
-    for (const node of await importers.getNodesByPages!(byPage)) {
-      const key = nodeKey(node.bindingId, node.sourceId);
-      rows.nodes.set(key, node);
-      rows.nodesByPage.set(node.pageId, key);
-    }
-  }
-
   const notes = [...new Set([...plan.notes, ...held, ...(missing?.notes ?? [])])];
   if (notes.length) {
     const listed = await storage.listNotesByPages!({ pageIds: notes, read: 'all' });
@@ -1014,6 +1046,9 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
   }
   return rows;
 }
+
+/** Times one gather plans again from what it read (path folders, then the page at the path, then its children). */
+const GATHER_PLAN_STAGES = 4;
 
 /** Most linking nodes one gather reads; past it, a flush that lists them is saved op by op. */
 const LINKING_NODES_READ = 500;

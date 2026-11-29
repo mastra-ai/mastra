@@ -22,6 +22,7 @@ import {
 } from '../links';
 import {
   ImportOverlay,
+  importPathKey,
   KnowledgeImportBatchUnsupportedError,
   KnowledgeImportNotGatheredError,
   canBatchImportFlush,
@@ -1157,9 +1158,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
   };
 
-  // Path items are placed op by op until the working copy models folders (path placement P5).
-  const byPath = ops.some(op => op.op !== 'remove' && op.item.path !== undefined);
-  if (!canBatchImportFlush(input.storage, input.importers) || byPath) await runOps();
+  if (!canBatchImportFlush(input.storage, input.importers)) await runOps();
   else if (ops.length) {
     const fallback = await applyBatched(anchor?.page ?? null);
     if (fallback) {
@@ -1207,7 +1206,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         }
         return keys;
       };
-      type Place = { id: string | null; keys: string[] };
+      // `id` is undefined while the page at a path item's folder path hasn't been read yet.
+      type Place = { id: string | null | undefined; keys: string[] };
       const at = (sourceId: string | null | undefined, seen: Set<string>): Place | null => {
         if (!sourceId) return null;
         const node = rows.nodes.get(`${binding.id}\u0000${sourceId}`);
@@ -1218,14 +1218,20 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         }
         const op = writeOps.get(sourceId);
         if (!op || seen.has(sourceId)) return null;
-        return {
-          id: null,
-          keys: [...destinationOf(op, new Set([...seen, sourceId])).keys, knowledgeImportKey(sourceId)],
-        };
+        return { id: null, keys: [...destinationOf(op, new Set([...seen, sourceId])).keys, leafOf(op)] };
       };
-      // Only removes have no folder, and only writes look for a destination.
-      const destinationOf = (op: Exclude<KnowledgeImporterOp, { op: 'remove' }>, seen: Set<string>): Place =>
-        at(op.item.parent, seen) ?? at(op.item.fallbackParent, seen) ?? { id: folder!.id, keys: anchorPath };
+      type WriteOp = Exclude<KnowledgeImporterOp, { op: 'remove' }>;
+      const leafOf = (op: WriteOp) => knowledgeImportKey(op.item.path?.at(-1) ?? op.item.sourceId);
+      // A path item's folders are the pages at its path's prefixes, when they are there yet.
+      const destinationOf = (op: WriteOp, seen: Set<string>): Place => {
+        if (op.item.path) {
+          const keys = [...anchorPath, ...op.item.path.slice(0, -1).map(knowledgeImportKey)];
+          const id = op.item.path.length === 1 ? folder!.id : rows.paths.get(importPathKey(scope.id, keys));
+          return { id, keys };
+        }
+        // Only removes have no folder, and only writes look for a destination.
+        return at(op.item.parent, seen) ?? at(op.item.fallbackParent, seen) ?? { id: folder!.id, keys: anchorPath };
+      };
       const out: ImportGatherPlan = {
         paths: [],
         positions: [],
@@ -1238,13 +1244,46 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       const left = new Set<string>();
       for (const op of writeOps.values()) {
         const destination = destinationOf(op, new Set([op.item.sourceId]));
-        out.paths.push({ scopeId: scope.id, path: [...destination.keys, knowledgeImportKey(op.item.sourceId)] });
+        const leaf = [...destination.keys, leafOf(op)];
+        out.paths.push({ scopeId: scope.id, path: leaf });
         if (destination.id) out.positions.push(destination.id);
-        // An item whose page isn't under its destination moves, with its subtree.
+        // An item whose page isn't under its destination (or, by path, at its key) moves, with its subtree.
         const page = rows.pages.get(nodeAt(op.item.sourceId)?.pageId ?? '');
-        if (live(page ?? null) && page!.parentId !== destination.id) {
+        if (
+          destination.id !== undefined &&
+          live(page ?? null) &&
+          (page!.parentId !== destination.id || (op.item.path && page!.key !== leafOf(op)))
+        ) {
           out.subtrees.push(page!.id);
           if (page!.parentId) left.add(page!.parentId);
+        }
+        if (!op.item.path) continue;
+        // Folders missing from the path are made under the deepest prefix that is there.
+        out.positions.push(folder!.id);
+        for (let i = anchorPath.length + 1; i < leaf.length; i++) {
+          out.paths.push({ scopeId: scope.id, path: leaf.slice(0, i) });
+          const prefix = rows.paths.get(importPathKey(scope.id, leaf.slice(0, i)));
+          if (prefix) out.positions.push(prefix);
+        }
+        // A page at the path is taken over or absorbed: its children and notes are read, and the notes
+        // of the page whose body it may keep.
+        const held = rows.paths.get(importPathKey(scope.id, leaf));
+        if (held && held !== page?.id) {
+          out.subtrees.push(held);
+          out.notes.push(held);
+          if (page) {
+            // Absorbed, its children move under the item's page before that page moves onto the path.
+            out.notes.push(page.id);
+            out.positions.push(page.id);
+            const keys = keysOf(page);
+            if (keys) {
+              for (const child of rows.pages.values()) {
+                if (child?.parentId === held && live(child) && child.key !== undefined) {
+                  out.paths.push({ scopeId: scope.id, path: [...keys, child.key] });
+                }
+              }
+            }
+          }
         }
       }
       // A page placed under a parent another page leaves goes after that parent's last child, which

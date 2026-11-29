@@ -33,6 +33,27 @@ const pages = (n: number, tag: string, body = 'body'): KnowledgeImporterOp[] =>
     },
   }));
 
+/**
+ * n pages by path under a folder named for `tag`, every fourth the parent of the next three, each
+ * linking the one before. Children first sends each group's children before its parent: they make
+ * the parent's folder, which the parent then takes over in the same flush.
+ */
+const byPath = (n: number, tag: string, { body = 'body', childrenFirst = false } = {}): KnowledgeImporterOp[] => {
+  const ops: KnowledgeImporterOp[] = Array.from({ length: n }, (_, i) => ({
+    op: 'upsert',
+    item: {
+      sourceId: `${tag}-${i}`,
+      title: `${tag} page ${i}`,
+      body: `${body} ${i}`,
+      path: i % 4 ? [tag, `${i - (i % 4)}`, `${i}`] : [tag, `${i}`],
+      links: i ? [{ sourceId: `${tag}-${i - 1}` }] : [],
+    },
+  }));
+  if (!childrenFirst) return ops;
+  const groups = Array.from({ length: Math.ceil(n / 4) }, (_, g) => ops.slice(g * 4, g * 4 + 4));
+  return groups.flatMap(([parent, ...children]) => [...children, parent!]);
+};
+
 describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
   it('saves 5, 20 or 40 pages in at most 60 statements, settle slice included', async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
@@ -138,6 +159,64 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(arrived.receipt).toMatchObject({ created: 1, moved: n, refused: [], pending: false });
       expect(arrived.receipt).not.toHaveProperty('fallback');
       expect(arrived.settle).toBeLessThanOrEqual(60 + n);
+    }
+  });
+
+  it('saves 5, 20 or 40 pages by path in at most 60 statements, folders and takeovers included, with no settle moves', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'path-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    const importers = (await knowledge.getStorage()).importers!;
+    let seq = 0;
+    // The save's statements, up to the settle slice's first read of unsettled nodes, and the slice's.
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      let settleFrom: number | null = null;
+      const proto = Object.getPrototypeOf(importers) as typeof importers;
+      const listNodes = proto.listNodes;
+      const spy = vi
+        .spyOn(proto, 'listNodes')
+        .mockImplementation(function (this: typeof importers, bindingId, options) {
+          if (options?.unsettled && settleFrom === null) settleFrom = query.mock.calls.length;
+          return listNodes.call(this, bindingId, options);
+        });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        const all = query.mock.calls.length;
+        return { receipt, save: settleFrom ?? all, settle: all - (settleFrom ?? all) };
+      } finally {
+        spy.mockRestore();
+        query.mockRestore();
+      }
+    };
+    await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root', path: ['root'] } }]);
+    for (const n of [5, 20, 40]) {
+      for (const childrenFirst of [false, true]) {
+        const tag = `${childrenFirst ? 'k' : 'p'}${n}`;
+        const created = await flush(byPath(n, tag, { childrenFirst }));
+        expect(created.receipt).toMatchObject({ refused: [], moved: 0, pending: false });
+        expect(created.receipt).not.toHaveProperty('fallback');
+        expect(created.save).toBeLessThanOrEqual(60);
+        expect(created.settle).toBeLessThanOrEqual(60);
+        const edited = await flush(byPath(n, tag, { body: 'edited', childrenFirst }));
+        expect(edited.receipt).toMatchObject({ updated: n, refused: [], moved: 0, pending: false });
+        expect(edited.receipt).not.toHaveProperty('fallback');
+        expect(edited.save).toBeLessThanOrEqual(60);
+        expect(edited.settle).toBeLessThanOrEqual(60);
+      }
     }
   });
 });
