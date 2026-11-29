@@ -8,7 +8,7 @@ import { parseKnowledgeImporterFlushBody } from './host';
 import { knowledgeImportItemProblem } from './sink';
 import type { KnowledgeImporterOp, KnowledgeImportItem } from './types';
 
-/** Path placement P1: the `path` field reaches the host, and items it can't place are refused. */
+/** Path placement: the `path` field reaches the host, and items it can't place are refused. */
 
 const item = (fields: Partial<KnowledgeImportItem> & { sourceId: string }): KnowledgeImportItem => ({
   title: fields.sourceId.toUpperCase(),
@@ -147,13 +147,13 @@ describe('importer item paths', () => {
     expect(warn.mock.calls.filter(([message]) => /placed by path/.test(String(message)))).toHaveLength(2);
   });
 
-  it('refuses path items without the re-key warning on the in-memory store, which can re-key, until placement lands', async () => {
+  it('places path items without the re-key warning on the in-memory store, which can re-key', async () => {
     const { knowledge, run, page } = setup();
     expect((await knowledge.getStorage()).getCapabilities().supportsPageRekey).toBe(true);
     const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
     const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'p1', path: ['agents'] }) }]);
-    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 0, refused: 1 } });
-    expect(await page('notion/agents')).toBeNull();
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 1, refused: 0 } });
+    expect((await page('notion/agents'))?.body).toBe('body of p1');
     expect(await page('notion/p1')).toBeNull();
     expect(warn.mock.calls.some(([message]) => /placed by path/.test(String(message)))).toBe(false);
   });

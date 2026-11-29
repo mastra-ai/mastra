@@ -2368,6 +2368,184 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
     });
   });
 
+  describe('items placed by path', () => {
+    const person = { author: 'agent:dana' };
+    const at = (sourceId: string, path: string[], fields: Partial<KnowledgeImportItem> = {}) =>
+      upsert({ sourceId, path, ...fields });
+    async function pathSetup(bindings?: { id: string; target: string }[]) {
+      const ctx = setup(bindings);
+      const storage = await ctx.knowledge.getStorage();
+      const node = (sourceId: string, bindingId = 'b1') => storage.importers!.getNode(bindingId, sourceId);
+      const unsettled = async () => (await storage.importers!.listNodes('b1', { unsettled: true })).items;
+      return { ...ctx, storage, node, unsettled };
+    }
+
+    it('places a child sent before its parent at its final path on its first save, in a folder the parent takes over', async () => {
+      const { run, page, node, unsettled } = await pathSetup();
+      expect(await run([at('t', ['agents', 'tools'])])).toMatchObject({
+        outcome: 'succeeded',
+        counts: { created: 2, moved: 0, refused: 0 },
+      });
+      const folder = (await page('notion/agents'))!;
+      expect(folder).toMatchObject({ name: 'agents', body: '' });
+      expect((await page('notion/agents/tools'))!).toMatchObject({ name: 'T', parentId: folder.id });
+      expect(await node('~path:agents')).toMatchObject({ pageId: folder.id, stub: false, adopted: false });
+      expect(await node('t')).toMatchObject({ parentSourceId: '~path:agents', unsettled: false });
+      expect(await unsettled()).toEqual([]);
+
+      expect(await run([at('a', ['agents'])])).toMatchObject({
+        outcome: 'succeeded',
+        counts: { created: 0, updated: 1, moved: 0, refused: 0 },
+      });
+      expect((await page('notion/agents'))!).toMatchObject({ id: folder.id, name: 'A', body: 'body of a' });
+      expect(await node('~path:agents')).toBeNull();
+      expect(await node('a')).toMatchObject({ pageId: folder.id, stub: false });
+      expect(await node('t')).toMatchObject({ parentSourceId: 'a' });
+      expect(await unsettled()).toEqual([]);
+    });
+
+    it('lands child and parent sent child first in one flush with no moves, and a second run changes nothing', async () => {
+      const { run, page, node } = await pathSetup();
+      const ops = [at('t', ['agents', 'tools']), at('a', ['agents'])];
+      expect(await run(ops)).toMatchObject({ counts: { created: 2, updated: 1, moved: 0, refused: 0 } });
+      const parent = (await page('notion/agents'))!;
+      expect(parent).toMatchObject({ name: 'A', body: 'body of a' });
+      expect((await page('notion/agents/tools'))!.parentId).toBe(parent.id);
+      expect(await node('~path:agents')).toBeNull();
+      expect(await run(ops)).toMatchObject({ counts: { created: 0, updated: 0, unchanged: 2, moved: 0 } });
+    });
+
+    it('keeps the folder page id, its children and its position when the item takes it over', async () => {
+      const { run, page, storage, node } = await pathSetup();
+      await run([at('first', ['first']), ...Array.from({ length: 10 }, (_, i) => at(`c${i}`, ['agents', `c${i}`]))]);
+      await run([at('last', ['last'])]);
+      const folder = (await page('notion/agents'))!;
+      expect(await run([at('a', ['agents'])])).toMatchObject({ counts: { updated: 1, created: 0, moved: 0 } });
+      const taken = (await page('notion/agents'))!;
+      expect(taken).toMatchObject({ id: folder.id, position: folder.position, parentId: folder.parentId });
+      const anchor = (await page('notion'))!;
+      const order = (await storage.listChildPages({ parentId: anchor.id, read: 'all' })).pages.map(p => p.key);
+      expect(order).toEqual(['first', 'agents', 'last']);
+      const children = (await storage.listChildPages({ parentId: folder.id, read: 'all' })).pages;
+      expect(children.map(p => p.key)).toEqual(Array.from({ length: 10 }, (_, i) => `c${i}`));
+      for (let i = 0; i < 10; i++) expect(await node(`c${i}`)).toMatchObject({ parentSourceId: 'a' });
+    });
+
+    it('rolls a refused takeover back whole: folder node, child nodes and page stay as they were', async () => {
+      const { run, page, node, knowledge } = await pathSetup();
+      await run([at('c0', ['agents', 'c0']), at('c1', ['agents', 'c1'])]);
+      const folder = (await page('notion/agents'))!;
+      const proto = Object.getPrototypeOf(await knowledge.getStorage()) as {
+        updatePage: (...args: unknown[]) => Promise<unknown>;
+      };
+      const spy = vi
+        .spyOn(proto, 'updatePage')
+        .mockRejectedValue(Object.assign(new Error('changed while we waited'), { name: 'KnowledgeConflictError' }));
+      let receipt;
+      try {
+        receipt = await run([at('a', ['agents'])]);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { updated: 0, refused: 1 } });
+      expect((await page('notion/agents'))!).toMatchObject({ id: folder.id, version: folder.version, name: 'agents' });
+      expect(await node('~path:agents')).toMatchObject({ pageId: folder.id });
+      expect(await node('a')).toBeNull();
+      expect(await node('c0')).toMatchObject({ parentSourceId: '~path:agents' });
+      expect(await node('c1')).toMatchObject({ parentSourceId: '~path:agents' });
+    });
+
+    it("takes over a person's page at exactly the path, key unchanged and its body kept in a note", async () => {
+      const { run, page, storage, node } = await pathSetup();
+      await run([at('x', ['x'])]);
+      const anchor = (await page('notion'))!;
+      const mine = await storage.createPage({
+        parentId: anchor.id,
+        key: 'guide',
+        name: 'Guide',
+        body: 'mine',
+        provenance: person,
+      });
+      expect(await run([at('g', ['guide'])])).toMatchObject({ counts: { updated: 1, created: 0, refused: 0 } });
+      expect((await page('notion/guide'))!).toMatchObject({ id: mine.id, key: 'guide', name: 'G', body: 'body of g' });
+      const notes = (await storage.listNotes({ pageId: mine.id, read: 'all' })).notes;
+      expect(notes.some(note => note.text.endsWith('mine'))).toBe(true);
+      expect(await node('g')).toMatchObject({ pageId: mine.id, adopted: true });
+    });
+
+    it("leaves a person's page keyed Agents beside the path agents alone and makes its own sibling once", async () => {
+      const { run, page, storage } = await pathSetup();
+      await run([at('x', ['x'])]);
+      const anchor = (await page('notion'))!;
+      const mine = await storage.createPage({
+        parentId: anchor.id,
+        key: 'Agents',
+        name: 'Agents',
+        body: 'mine',
+        provenance: person,
+      });
+      expect(await run([at('a', ['agents'])])).toMatchObject({ counts: { created: 1, updated: 0 } });
+      expect((await page('notion/Agents'))!).toMatchObject({ id: mine.id, body: 'mine', version: mine.version });
+      expect((await page('notion/agents'))!.id).not.toBe(mine.id);
+      expect(await run([at('a', ['agents'])])).toMatchObject({ counts: { created: 0, updated: 0, unchanged: 1 } });
+    });
+
+    it("takes over another binding's item at the path, and that binding stops tracking it", async () => {
+      const { run, page, node } = await pathSetup([
+        { id: 'b1', target: 'docs:acme#notion' },
+        { id: 'b2', target: 'docs:acme#notion' },
+      ]);
+      await run([upsert({ sourceId: 'guide' })], 'b2');
+      const theirs = (await page('notion/guide'))!;
+      expect(await run([at('g', ['guide'])])).toMatchObject({ counts: { updated: 1, refused: 0 } });
+      expect((await page('notion/guide'))!).toMatchObject({ id: theirs.id, name: 'G' });
+      expect(await node('guide', 'b2')).toBeNull();
+      expect(await node('g')).toMatchObject({ pageId: theirs.id });
+    });
+
+    it("refuses a second source at one of its own items' paths occupied, in one flush or the next", async () => {
+      const { run, page } = await pathSetup();
+      const receipt = await run([at('a', ['x']), at('b', ['x'])]);
+      expect(receipt).toMatchObject({
+        counts: { created: 1, refused: 1 },
+        refused: [{ sourceId: 'b', reason: 'occupied' }],
+      });
+      expect((await page('notion/x'))!.name).toBe('A');
+      expect(await run([at('c', ['x'])])).toMatchObject({ refused: [{ sourceId: 'c', reason: 'occupied' }] });
+      expect((await page('notion/x'))!.name).toBe('A');
+    });
+
+    it('treats a merged folder as missing: a new child gets a fresh folder, and the merged child stays under the keeper', async () => {
+      const { run, page, storage, node } = await pathSetup();
+      await run([at('p', ['p']), at('c1', ['p', 'c1'])]);
+      const [scope] = await storage.getScopesByAddress(['docs:acme']);
+      const keeper = await storage.createPage({
+        parentId: scope!.id,
+        key: 'offsite',
+        name: 'Offsite',
+        body: 'kept',
+        provenance: person,
+      });
+      const source = (await page('notion/p'))!;
+      await storage.mergePages({
+        sourceId: source.id,
+        sourceVersion: source.version,
+        targetId: keeper.id,
+        provenance: person,
+      });
+      const c1 = (await page('offsite/c1'))!;
+
+      expect(await run([at('c1', ['p', 'c1'], { body: 'new' }), at('c2', ['p', 'c2'])])).toMatchObject({
+        counts: { updated: 1, created: 2, moved: 0, refused: 0 },
+      });
+      expect(await storage.getPage({ id: c1.id, read: 'all' })).toMatchObject({ parentId: keeper.id, body: 'new' });
+      const fresh = (await page('notion/p'))!;
+      expect(fresh.id).not.toBe(source.id);
+      expect(await node('~path:p')).toMatchObject({ pageId: fresh.id });
+      expect((await page('notion/p/c2'))!.parentId).toBe(fresh.id);
+    });
+  });
+
   describe('items whose page someone merged into another page', () => {
     const person = { author: 'agent:dana' };
 
