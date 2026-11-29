@@ -53,8 +53,9 @@ export const cardHeightClass = {
   full: 'h-full',
 };
 
-/** `cqh` of the page header's layer, which spans the page. */
-export const cardTrackClass = 'h-[calc(100cqh-2*var(--chat-header-top))]';
+/** `cqh` of the page header's layer, which spans the page. The host sets `--chat-header-top` on
+ * that layer; without a header there is no inset to leave. */
+export const cardTrackClass = 'h-[calc(100cqh-2*var(--chat-header-top,0px))]';
 
 export type WorkspacePanelSize = keyof typeof cardHeightClass;
 
