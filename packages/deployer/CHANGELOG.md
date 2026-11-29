@@ -1,5 +1,17 @@
 # @mastra/deployer
 
+## 1.87.0-alpha.11
+
+### Patch Changes
+
+- Fixed HTML fallback responses for unavailable Factory API routes. ([#31858](https://github.com/mastra-ai/mastra/pull/31858))
+
+- Fixed Studio returning 404 on refresh for routes whose client-side segments contain a dot, such as `/agents/lead.agent` or `/workflows/billing.v2/graph`. Those routes now serve the Studio app shell, real files nested anywhere in the Studio build are still served, and a missing file still returns 404 — under `/assets/`, at the top level, under hidden folders, and for a path whose last segment names a file type, such as `/agents/report.csv`. ([#31856](https://github.com/mastra-ai/mastra/pull/31856))
+
+- Updated dependencies [[`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/server@1.87.0-alpha.11
+  - @mastra/core@1.87.0-alpha.11
+
 ## 1.87.0-alpha.10
 
 ### Patch Changes

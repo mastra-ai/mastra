@@ -1,5 +1,41 @@
 # @mastra/memory
 
+## 1.42.0-alpha.2
+
+### Minor Changes
+
+- Added `options.contextWindowOnly` to `memory.cloneThread()` and `memory.copyThread()`. Clones still copy every message by default. Pass `contextWindowOnly: true` to copy only what is still in the context window: the observations, plus the messages created after the memory's `lastObservedAt`. The earlier messages are not copied, because the observations already stand in for them. ([#31794](https://github.com/mastra-ai/mastra/pull/31794))
+
+  ```ts
+  const { thread } = await memory.cloneThread({
+    sourceThreadId: 'thread-123',
+    options: { contextWindowOnly: true },
+  });
+  ```
+
+  **What a context-window clone keeps**
+
+  - With thread-scoped memory, the model sees the same context in the clone as in the source: the same observations and the same unobserved messages.
+  - With resource-scoped memory cloned within the same resource, the clone shares the source's observations, and the resource's context can hold both the source's unobserved messages and their copies.
+  - The source thread keeps every message.
+  - Without observational memory configured, or when it hasn't observed anything yet, every message is still copied.
+
+  **What it leaves out**
+
+  - The clone's stored message history holds only the copied messages, and thread-scoped semantic recall searches only those. Semantic recall with resource scope, the default, searches every thread of the resource, so in a clone within the same resource it can still return the source's earlier messages.
+  - A resource-scoped clone into another resource doesn't carry the unobserved messages of the source resource's other threads.
+
+  `contextWindowOnly` can't be combined with `messageFilter` or `messageLimit`. It is also accepted by the agent controller's thread clones and the server's clone-thread endpoint.
+
+### Patch Changes
+
+- Each observation chunk in the agent's context is now its own `<observations>…</observations>` block, instead of every chunk sharing one block with a closing tag at the end. New observations now only add messages after the existing ones, so a prompt-cache breakpoint on the last observation stays valid after the next observation instead of being invalidated every time. ([#30591](https://github.com/mastra-ai/mastra/pull/30591))
+
+  Refs #30514
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+
 ## 1.41.4-alpha.1
 
 ### Patch Changes

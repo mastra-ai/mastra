@@ -1,5 +1,13 @@
 # @mastra/temporal
 
+## 0.6.4-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`6b1f3d7`](https://github.com/mastra-ai/mastra/commit/6b1f3d739059930ff657c013d27f9a17eee6765a), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`087e8c4`](https://github.com/mastra-ai/mastra/commit/087e8c4b9ece54a3c00949827113739920d90de5), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/deployer@1.87.0-alpha.11
+  - @mastra/core@1.87.0-alpha.11
+
 ## 0.6.4-alpha.10
 
 ### Patch Changes

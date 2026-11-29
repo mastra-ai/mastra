@@ -1,5 +1,14 @@
 # @mastra/factory
 
+## 0.32.0-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+  - @mastra/code-sdk@1.22.0-alpha.11
+  - @mastra/mcp@2.11.1-alpha.1
+
 ## 0.32.0-alpha.10
 
 ### Patch Changes

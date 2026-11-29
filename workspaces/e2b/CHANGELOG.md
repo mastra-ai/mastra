@@ -1,5 +1,14 @@
 # @mastra/e2b
 
+## 0.18.2-alpha.1
+
+### Patch Changes
+
+- Fixed sandbox mounts being lost after `stop()`. Stopping a sandbox now keeps its mount registrations and marks them to be mounted again, so the next `start()` remounts them instead of starting with an empty mount list and no way to reach the filesystems. A filesystem registered while the sandbox is stopping stays registered, a mount that `stop()` detached while it was still in flight stays registered for the next `start()` instead of reporting itself as mounted, and a direct `mount()` at a path that already has a registration replaces the filesystem that was registered there. Two overlapping `mount()` calls for one path are resolved in favour of the newest one: the older call no longer issues its mount command after the newer one has succeeded, and an older automatic remount no longer writes its result over the mount a newer direct `mount()` just created. `unmount()` on a stopped sandbox now forgets the registration (so the next `start()` does not remount a filesystem the caller removed) instead of throwing. ([#31850](https://github.com/mastra-ai/mastra/pull/31850))
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+
 ## 0.18.2-alpha.0
 
 ### Patch Changes
