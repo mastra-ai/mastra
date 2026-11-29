@@ -4603,6 +4603,45 @@ With some additional content to test the hierarchy.`;
       expect(secondChunk).not.toContain('# Real Header');
       expect(secondChunk).not.toContain('# This is not a real header');
     });
+
+    it('should preserve a heading-only final section at EOF', async () => {
+      const text = `# Doc
+Body
+
+## Empty final section
+`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 500,
+      });
+
+      // The final heading has no body; it must still be retained. Do not assert
+      // an exact chunk count or heading-marker serialization because merging may
+      // legitimately combine the retained title with a neighbouring chunk.
+      expect(doc.getText().join('\n')).toContain('Empty final section');
+    });
+
+    it('should preserve a final section with a body at EOF', async () => {
+      const text = `# Doc
+Body
+
+## Final section
+Final body.`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 500,
+      });
+
+      const output = doc.getText().join('\n');
+      expect(output).toContain('Final section');
+      expect(output).toContain('Final body.');
+    });
   });
 });
 
