@@ -42,24 +42,25 @@ function useRouterLeaveGuard(boardId: string, changed: () => boolean): BoardSett
 
 const NO_REPOSITORIES: readonly { provider?: IntakeProvider }[] = [];
 
-/** The project's repositories' hosts, then the issue trackers bound to it. */
+/** The project's repositories' hosts, then the issue trackers bound to it; the hosts alone when the trackers fail. */
 function useIntakeProviders(
   factoryId: string,
   repositories: readonly { provider?: IntakeProvider }[],
 ): { providers: readonly IntakeProvider[] | undefined; failed: boolean } {
   const bindingsQuery = useIntakeBindingsQuery();
   const bindings = bindingsQuery.data;
+  const failed = bindingsQuery.isError;
   const providers = useMemo(() => {
-    if (!bindings) return undefined;
+    if (!bindings && !failed) return undefined;
     const providers = new Set<IntakeProvider>(repositories.map(repository => repository.provider ?? 'github'));
-    for (const binding of bindings) {
+    for (const binding of bindings ?? []) {
       if (binding.factoryProjectId === factoryId && isIntakeProvider(binding.integrationId)) {
         providers.add(binding.integrationId);
       }
     }
     return [...providers];
-  }, [bindings, factoryId, repositories]);
-  return { providers, failed: bindingsQuery.isError };
+  }, [bindings, failed, factoryId, repositories]);
+  return { providers, failed };
 }
 
 /** Factory's board settings links and data, read from its router, skills and integrations. */
