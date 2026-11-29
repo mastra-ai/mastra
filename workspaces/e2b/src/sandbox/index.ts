@@ -763,7 +763,11 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       this.logger.debug(
         `${LOG_PREFIX} Detected existing mount for ${filesystem.provider} ("${filesystem.id}") at "${mountPath}" with correct config, skipping`,
       );
-      this.mounts.set(mountPath, { state: 'mounted', config });
+      // Already mounted with the wanted config, so skip the mount. Record which
+      // filesystem is mounted here anyway: a retained registration for a
+      // different filesystem must not outlive a successful mount at this path.
+      this.rememberMountFilesystem(mountPath, filesystem);
+      this.mounts.set(mountPath, { filesystem, state: 'mounted', config });
       return { success: true, mountPath };
     } else if (existingMount === 'mismatched') {
       // Different config - unmount and re-mount

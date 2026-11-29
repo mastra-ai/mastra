@@ -3330,6 +3330,46 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
       mountSpy.mockRestore();
     }
   });
+
+  it('records a replacement when the remote mount already matches', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+
+    try {
+      const sandbox = new E2BSandbox();
+      const original = mockFilesystem();
+      const replacement = { ...mockFilesystem(), id: 'replacement' };
+      sandbox.mounts.add({ '/data': original });
+      await sandbox._start();
+
+      // From here the path reports itself as already mounted with the wanted
+      // config, so mount() takes the "matching" path and skips the mount.
+      const marker = `/data|${sandbox.mounts.computeConfigHash(replacement.getMountConfig())}`;
+      const originalRun = mockSandbox.commands.run.getMockImplementation();
+      mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+        if (cmd.includes('mountpoint -q "/data"')) {
+          return Promise.resolve({ exitCode: 0, stdout: 'mounted\n', stderr: '' });
+        }
+        if (cmd.includes('cat "/tmp/.mastra-mounts/')) {
+          return Promise.resolve({ exitCode: 0, stdout: marker, stderr: '' });
+        }
+        return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      });
+
+      // The manager must describe the replacement, not the registration it
+      // found at the path.
+      await sandbox.mount(replacement, '/data');
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(replacement);
+
+      await sandbox._stop();
+      await sandbox._start();
+
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(replacement);
+      expect(mountSpy.mock.calls.at(-1)?.[0]).toBe(replacement);
+    } finally {
+      mountSpy.mockRestore();
+      await resetMockDefaults();
+    }
+  });
 });
 
 /**
