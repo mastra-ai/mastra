@@ -14,4 +14,4 @@ const agent = new Agent({
 })
 ```
 
-The clock is read at each model step and a new snapshot is added only when the interval (15 minutes by default) moves on, aligned to wall-clock boundaries by default. No timers run and idle threads are never woken. Each snapshot stays in the context, so a long run at `'minute'` carries one `<current-time>` message per minute it spans. Requires agent memory. Pass the zones in `timeZones` on one provider. Each zone has its own snapshot.
+The clock is read at each model step. The model gets one full `<current-time>` snapshot, then a short `<current-time-update>` delta such as `Now 8:30 AM EST` each time the interval (15 minutes by default) moves on. A delta carries the full date when the day rolls over, and a fresh snapshot replaces the deltas when the snapshot leaves the context. Intervals align to wall-clock boundaries by default. No timers run and idle threads are never woken. Each update stays in the context, so a long run at `'minute'` carries one short delta per minute it spans. Requires agent memory. Pass the zones in `timeZones` on one provider. Each zone has its own snapshot and deltas.

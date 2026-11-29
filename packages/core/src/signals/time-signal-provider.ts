@@ -9,6 +9,7 @@ const DEFAULT_INTERVAL_MS = 15 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
 const TIME_TAG = 'current-time';
+const TIME_UPDATE_TAG = 'current-time-update';
 
 /** Formats the time shown to the model. */
 export type TimeSignalFormatter = (date: Date, options: { timeZone: string; locale: string }) => string;
@@ -27,7 +28,8 @@ export type TimeSignalProviderOptions = {
   locale?: string;
   /**
    * Overrides the default text. The default shows as much as the interval resolves:
-   * the date for a day, the hour for whole hours, the minute otherwise.
+   * the date for a day, the hour for whole hours, the minute otherwise. With an override,
+   * every update repeats the full text, since the lane can't tell which parts it shows.
    */
   format?: Intl.DateTimeFormatOptions | TimeSignalFormatter;
   /**
@@ -85,6 +87,16 @@ function defaultFormatter(intervalMs: number): TimeSignalFormatter {
   return (date, { timeZone, locale }) => new Intl.DateTimeFormat(locale, { ...fields, timeZone }).format(date);
 }
 
+/** The time of day at the interval's precision, for an update within the same local date. */
+function timeOfDayFormatter(intervalMs: number): TimeSignalFormatter {
+  if (intervalMs >= DAY_MS) return defaultFormatter(intervalMs);
+  const fields: Intl.DateTimeFormatOptions =
+    intervalMs % HOUR_MS === 0
+      ? { hour: 'numeric', timeZoneName: 'short' }
+      : { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
+  return (date, { timeZone, locale }) => new Intl.DateTimeFormat(locale, { ...fields, timeZone }).format(date);
+}
+
 /** The wall clock in `timeZone`: local date, milliseconds since local midnight, and UTC offset. */
 function localClock(date: Date, timeZone: string): { date: string; msOfDay: number; offset: string } {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -111,14 +123,22 @@ function localClock(date: Date, timeZone: string): { date: string; msOfDay: numb
   };
 }
 
+/** When the time the model last saw was read: the latest delta, or else the snapshot. */
+function lastShownIso(args: ComputeStateSignalArgs): string | undefined {
+  const shown = args.deltasSinceSnapshot.at(-1) ?? args.lastSnapshot;
+  const iso = (shown?.metadata?.value as { iso?: unknown } | undefined)?.iso;
+  return typeof iso === 'string' ? iso : undefined;
+}
+
 function pad(value: number): string {
   return String(value).padStart(2, '0');
 }
 
 /**
  * Input processor that keeps a `<current-time>` state signal current. It reads the clock at each model
- * step and emits a snapshot only when the interval has moved on, or when the last snapshot left the
- * context window. It holds no per-thread state and no timers.
+ * step. With no snapshot in the context window it emits a full `<current-time>` snapshot; after that,
+ * each time the interval moves on it emits a `<current-time-update>` delta: the time of day, or the
+ * full date and time when the local date has rolled over. It holds no per-thread state and no timers.
  */
 class TimeStateProcessor {
   readonly id = 'time-state';
@@ -131,6 +151,7 @@ class TimeStateProcessor {
   readonly #locale: string;
   readonly #align: boolean;
   readonly #format: TimeSignalFormatter;
+  readonly #formatTime: TimeSignalFormatter;
 
   constructor(options: TimeSignalProviderOptions = {}) {
     this.#align = options.align ?? true;
@@ -145,11 +166,13 @@ class TimeStateProcessor {
         : format
           ? (date, { timeZone, locale }) => new Intl.DateTimeFormat(locale, { ...format, timeZone }).format(date)
           : defaultFormatter(this.#intervalMs);
+    this.#formatTime = format ? this.#format : timeOfDayFormatter(this.#intervalMs);
   }
 
   computeStateSignal(args: ComputeStateSignalArgs): ComputeStateSignalResult {
     const now = new Date();
-    const inWindow = args.contextWindow.hasSnapshot;
+    // Deltas only make sense next to their snapshot, so the base must be visible to the model.
+    const inWindow = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
     let cacheKey: string;
 
     if (this.#align) {
@@ -170,14 +193,33 @@ class TimeStateProcessor {
       cacheKey = `time:${now.toISOString()}`;
     }
 
+    const options = { timeZone: this.timeZone, locale: this.#locale };
+    const value = { iso: now.toISOString(), timeZone: this.timeZone, interval: this.#intervalMs };
+    const shownIso = inWindow ? lastShownIso(args) : undefined;
+    if (!shownIso) {
+      return {
+        id: this.stateId,
+        tagName: TIME_TAG,
+        mode: 'snapshot',
+        cacheKey,
+        contents: this.#format(now, options),
+        attributes: { timeZone: this.timeZone },
+        value,
+      };
+    }
+
+    const changed =
+      localClock(new Date(shownIso), this.timeZone).date === localClock(now, this.timeZone).date ? 'time' : 'date';
+    const text = changed === 'date' ? this.#format(now, options) : this.#formatTime(now, options);
     return {
       id: this.stateId,
-      tagName: TIME_TAG,
-      mode: 'snapshot',
+      tagName: TIME_UPDATE_TAG,
+      mode: 'delta',
       cacheKey,
-      contents: this.#format(now, { timeZone: this.timeZone, locale: this.#locale }),
-      attributes: { timeZone: this.timeZone },
-      value: { iso: now.toISOString(), timeZone: this.timeZone, interval: this.#intervalMs },
+      contents: this.#formatTime === this.#format ? text : `Now ${text}`,
+      attributes: { timeZone: this.timeZone, changed },
+      value,
+      delta: { changed },
     };
   }
 }
