@@ -54,6 +54,31 @@ const getStudioPath = () => {
   return studioPath;
 };
 
+/**
+ * Classify a path that is already known to be inside the enabled Studio mount as
+ * a static-file request. `studioRelativePath` is the request path with the
+ * configured Studio base removed (root mounting passes the original path).
+ *
+ * Studio's Vite build writes hashed chunks under `/assets/` and public files at
+ * the top level. Anything else — including nested paths whose segments contain a
+ * dot, such as `/agents/lead.agent/threads` — is a client-side route and must
+ * reach the injected Studio HTML fallback instead of being skipped as a file.
+ */
+const isStudioStaticFileRequest = (studioRelativePath: string) => {
+  // Hashed Vite chunks and nested assets always live under `/assets/`.
+  if (studioRelativePath.startsWith('/assets/')) {
+    return true;
+  }
+  // Top-level hidden asset folders such as `/.well-known/`.
+  if (studioRelativePath.startsWith('/.')) {
+    return true;
+  }
+  // A top-level file (no further `/`) that is not an explicit `.html` route.
+  const withoutLeadingSlash = studioRelativePath.slice(1);
+  const isTopLevel = !withoutLeadingSlash.includes('/');
+  return isTopLevel && withoutLeadingSlash.includes('.') && !studioRelativePath.endsWith('.html');
+};
+
 // Use adapter type definitions
 type Bindings = HonoBindings;
 
@@ -496,15 +521,25 @@ export async function createHonoServer(
       return await next();
     }
 
-    // Skip if it's an asset file (has extension other than .html)
-    if (requestPath.includes('.') && !requestPath.endsWith('.html')) {
-      return await next();
-    }
-
     // Only serve studio for routes matching the configured base path
     const isStudioRoute =
       studioBasePath === '' || requestPath === studioBasePath || requestPath.startsWith(`${studioBasePath}/`);
-    if (options?.studio && isStudioRoute) {
+    const servesStudio = Boolean(options?.studio && isStudioRoute);
+
+    // Static-file boundary. Inside Studio the location decides whether a path is
+    // a static file, so dotted client-side routes such as `/agents/lead.agent`
+    // still reach the SPA shell: only `/assets/...`, top-level hidden asset
+    // folders and top-level non-HTML files are treated as static. Outside Studio
+    // the legacy "any dotted path" skip is kept verbatim.
+    if (servesStudio) {
+      if (isStudioStaticFileRequest(requestPath.slice(studioBasePath.length))) {
+        return await next();
+      }
+    } else if (requestPath.includes('.') && !requestPath.endsWith('.html')) {
+      return await next();
+    }
+
+    if (servesStudio) {
       // For HTML routes, serve index.html with dynamic replacements
       const studioPath = getStudioPath();
       let indexHtml = await readFile(join(studioPath, 'index.html'), 'utf-8');
