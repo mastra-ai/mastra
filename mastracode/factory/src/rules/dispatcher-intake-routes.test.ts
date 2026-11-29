@@ -512,6 +512,47 @@ describe('intake routes placing linked cards', () => {
     expect(await runs(outside!.id)).toEqual([]);
   });
 
+  // Technical: a phase naming a host's own agent used to start on every arrival, past `autoStart`.
+  // Factory's dispatcher runs every run on its own agent, so the run skipped the approval it asks for.
+  it.each([
+    { autoStart: false, waits: true },
+    { autoStart: true, waits: false },
+  ])(
+    "makes a card filed into a phase a host's agent works wait for a person unless the phase starts on its own (autoStart: $autoStart)",
+    async ({ autoStart, waits }) => {
+      const { boards, scope, route, deliver, runs } = await setup();
+      await boards.create(
+        scope,
+        {
+          key: 'hosted',
+          name: 'Hosted',
+          phases: [
+            { key: 'backlog', name: 'Backlog', kind: 'resting' as const, nextPhases: ['doing'] },
+            {
+              key: 'doing',
+              name: 'Doing',
+              kind: 'working' as const,
+              runner: { context: 'work', agentId: 'managed-1', instructions: 'Fix it.' },
+              autoStart,
+              nextPhases: ['done'],
+            },
+            { key: 'done', name: 'Done', kind: 'terminal' as const },
+          ],
+        },
+        'admin',
+      );
+      await route({ name: 'Trusted work to Doing', when: TRUSTED, target: { boardKey: 'hosted', phaseKey: 'doing' } });
+
+      const card = (await deliver({ sourceKey: 'github-issue:1', metadata: { authorTrusted: true } }))!;
+
+      expect(placed(card)).toEqual({ board: 'hosted', stages: ['doing'] });
+      const started = await runs(card.id);
+      expect(started).toHaveLength(1);
+      if (waits) expect(started).toEqual(['proposed']);
+      else expect(started).not.toContain('proposed');
+    },
+  );
+
   describe('a rule filing into a phase the first phase cannot move to', () => {
     // The board the bug report drew (Shipyard Security): Backlog moves only to Doing, so its
     // PR review phase was "unreachable" to intake rules even though a filed card enters it fine.

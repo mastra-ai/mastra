@@ -128,14 +128,14 @@ describe('a phase run by a host agent', () => {
     },
   });
 
-  it('queues a prompt run on arrival without a skill, and starts it on its own', () => {
+  it('queues a prompt run on arrival without a skill, which waits for a person unless the phase starts on its own', () => {
     expect(phaseRunDecision(hosted, 'doing', entering('backlog'))).toMatchObject({
       type: 'invokeSkill',
       role: 'work',
       prompt: expect.stringContaining('Fix it.'),
       startsAfterOwnMove: true,
     });
-    expect(hosted.startsAutomatically('doing')).toBe(true);
+    expect(hosted.startsAutomatically('doing')).toBe(false);
   });
 
   it('runs again when the card is re-entered, replacing the run in flight', () => {

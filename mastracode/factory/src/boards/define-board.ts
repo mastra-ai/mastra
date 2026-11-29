@@ -88,8 +88,8 @@ export const REVIEW_CONTEXT = 'review';
 export interface BoardPhaseRunner {
   /**
    * The agent that runs the phase; omitted means `code-agent`, the agent Factory runs. A host
-   * that runs its own agents (such as Managed Agents) names one here; Factory's dispatcher only
-   * runs `code-agent` phases.
+   * that runs its own agents (such as Managed Agents) names one here. Factory's own dispatcher
+   * does not read it: it runs every phase's runs on its own agent.
    */
   readonly agentId?: string;
   /** Skill started when a card enters the phase. Without one, entering the phase starts no run. */
@@ -876,10 +876,8 @@ function buildBoard<
     phaseForRole: (role: string) => phaseByRole.get(role),
     startsAutomatically: (phase: string, facts?: RuleFacts) => {
       const definition = phases[phase as PhaseId] as BoardPhase<PhaseId> | undefined;
-      if (definition?.kind !== 'working') return false;
-      // A host's own agent starts on every arrival; v1 Managed Factory moves cards by hand.
-      if ((definition.runner?.agentId ?? FACTORY_AGENT_ID) !== FACTORY_AGENT_ID) return true;
-      if (definition.autoStart !== true) return false;
+      // Whoever runs the phase, only `autoStart` lets a run start without a person approving it.
+      if (definition?.kind !== 'working' || definition.autoStart !== true) return false;
       if (!definition.autoStartWhen) return true;
       return facts !== undefined && evaluateRuleGroup(definition.autoStartWhen, facts);
     },
