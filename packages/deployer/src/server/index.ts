@@ -162,19 +162,21 @@ const isStudioStaticFileRequest = (studioRelativePath: string) => {
   if (studioRelativePath.startsWith('/.')) {
     return true;
   }
-  // Any path that maps to a real file in the Studio build is static, wherever it
-  // lives — this keeps nested files outside `/assets/` working.
-  if (resolveStudioFile(studioRelativePath) !== undefined) {
-    return true;
-  }
   // A top-level file (no further `/`) that is not an explicit `.html` route.
   const withoutLeadingSlash = studioRelativePath.slice(1);
   if (!withoutLeadingSlash.includes('/') && withoutLeadingSlash.includes('.')) {
     return true;
   }
-  // Otherwise a file-looking last segment is a static request, so a missing
-  // asset 404s instead of silently becoming the HTML shell.
-  return hasStaticFileExtension(studioRelativePath);
+  // A file-looking last segment is a static request, so a missing asset 404s
+  // instead of silently becoming the HTML shell.
+  if (hasStaticFileExtension(studioRelativePath)) {
+    return true;
+  }
+  // Cheap checks above miss extension-less nested files (e.g. `data/robots`);
+  // fall back to the filesystem, which is the only remaining way a path inside
+  // the Studio mount can be a real file. Kept last so routed requests that
+  // already look like routes do not pay for a `statSync` when they need not.
+  return resolveStudioFile(studioRelativePath) !== undefined;
 };
 
 // Use adapter type definitions
