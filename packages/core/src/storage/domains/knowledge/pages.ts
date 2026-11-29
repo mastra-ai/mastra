@@ -701,7 +701,8 @@ export interface SearchKnowledgePagesInput {
 
 /** @experimental */
 export type KnowledgePageSearchHit =
-  { type: 'page'; page: KnowledgePage } | { type: 'note'; note: KnowledgeNote; page: KnowledgePage };
+  | { type: 'page'; page: KnowledgePage }
+  | { type: 'note'; note: KnowledgeNote; page: KnowledgePage };
 
 /** @experimental */
 export type KnowledgePageActivityAction =
