@@ -2223,13 +2223,15 @@ export class MemoryPG extends MemoryStorage {
   async #insertResource(q: Queryable, resource: StorageResourceType): Promise<StorageResourceType> {
     const createdAt = toUtcISOString(resource.createdAt);
     const updatedAt = toUtcISOString(resource.updatedAt);
-    // Copy the resource once so `metadata` is read exactly one time: a getter-backed metadata
-    // would otherwise yield different values for the row we insert and the value we return.
-    // Normalize that one snapshot and use it for both. Spreading the copy keeps the original key
+    // Read `metadata` once and reuse that single normalized value for both the row we insert and
+    // the value we return: a getter-backed metadata would otherwise yield different values for the
+    // two, or be dropped entirely when it is inherited or non-enumerable, because a spread copy
+    // only carries own enumerable properties. Copying the resource first keeps the original key
     // order, so bound parameter positions are unchanged.
     const snapshot = { ...resource };
-    const metadataJson = toPgJson(snapshot.metadata);
-    const metadata = metadataJson ? JSON.parse(metadataJson) : snapshot.metadata;
+    const resourceMetadata = Object.hasOwn(snapshot, 'metadata') ? snapshot.metadata : resource.metadata;
+    const metadataJson = toPgJson(resourceMetadata);
+    const metadata = metadataJson ? JSON.parse(metadataJson) : resourceMetadata;
     await this.#db.insert(
       {
         tableName: TABLE_RESOURCES,
