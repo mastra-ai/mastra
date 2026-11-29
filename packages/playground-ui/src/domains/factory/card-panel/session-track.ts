@@ -1,5 +1,5 @@
 import { isHumanActorId } from '@internal/factory-contract';
-import type { WorkItem } from '@internal/factory-contract';
+import type { WorkItem } from '@mastra/client-js';
 import { differenceInCalendarDays } from 'date-fns';
 
 import type { AuditEvent } from '..';
