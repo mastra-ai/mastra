@@ -167,6 +167,48 @@ describe('Factory resource', () => {
       'http://localhost:4111/web/factory/projects/fp-1/session-activity',
     ]);
   });
+  it('writes boards, intake rules and intake order, and reads what intake did', async () => {
+    const fetchMock = mockFetch({ body: {} });
+    const factory = client.getFactory('fp-1');
+    await factory.createBoard({ key: 'bugs', name: 'Bugs', phases: [] } as never);
+    await factory.resetBoard('work', 2);
+    await factory.deleteBoard('bugs', 4);
+    await factory.updateIntakeRoute('r 1', {} as never);
+    await factory.deleteIntakeRoute('r1', 1);
+    await factory.reorderIntakeRoutes({ routeIds: [] } as never);
+    await factory.reroutePreview();
+    await factory.setIntakeOrder({} as never);
+    await factory.notRouted({ limit: 20, cursor: 'c1' });
+    await factory.routeAgain('d1');
+    await factory.intakeDryRun({} as never);
+    const base = 'http://localhost:4111/web/factory/projects/fp-1';
+    expect(urls(fetchMock)).toEqual([
+      `${base}/boards`,
+      `${base}/boards/work/reset`,
+      `${base}/boards/bugs?expectedRevision=4`,
+      `${base}/intake-routes/r%201`,
+      `${base}/intake-routes/r1?expectedRevision=1`,
+      `${base}/intake-routes/reorder`,
+      `${base}/intake-routes/reroute`,
+      `${base}/intake-order`,
+      `${base}/intake/not-routed?limit=20&cursor=c1`,
+      `${base}/intake/not-routed/d1/route-again`,
+      `${base}/intake/dry-run`,
+    ]);
+    expect(fetchMock.mock.calls.map(call => call[1]?.method ?? 'GET')).toEqual([
+      'POST',
+      'POST',
+      'DELETE',
+      'PATCH',
+      'DELETE',
+      'POST',
+      'GET',
+      'PUT',
+      'GET',
+      'POST',
+      'POST',
+    ]);
+  });
 
   it('refuses an audit page whose events lack targets', async () => {
     const event = { id: 'e1', actorId: 'u1', actorType: 'human', action: 'card.moved', metadata: {}, occurredAt: 'x' };
@@ -240,6 +282,50 @@ describe('Factory resource', () => {
       expect(refused).toBeInstanceOf(FactoryRequestError);
       expect(refused).toMatchObject({ status: 409, code: 'code_behaviour_conflict', message: 'Conflicts' });
       expect((refused as FactoryRequestError).reasons).toBe('Build must lead to Review.');
+    });
+  });
+
+  describe('when Factory does not answer', () => {
+    it('rejects a write it never reached with a Factory error that says so', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new TypeError('fetch failed');
+        }),
+      );
+      const failed = await client
+        .getFactory('fp-1')
+        .resetBoard('work', 3)
+        .catch((error: unknown) => error);
+      expect(failed).toBeInstanceOf(FactoryRequestError);
+      expect(failed).toMatchObject({ status: 0, message: 'Factory could not be reached.', conflicts: [] });
+      expect((failed as FactoryRequestError).reasons).toBe('Factory could not be reached.');
+    });
+
+    it('rejects an answer it cannot read with a Factory error that says so', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('<!doctype html><title>Sign in</title>', { status: 200 })),
+      );
+      const failed = await client
+        .getFactory('fp-1')
+        .createBoard({ key: 'ops', name: 'Ops', phases: [] })
+        .catch((error: unknown) => error);
+      expect(failed).toBeInstanceOf(FactoryRequestError);
+      expect(failed).toMatchObject({ status: 0, message: "Factory's answer could not be read.", conflicts: [] });
+    });
+
+    it('keeps a cancelled read a cancellation', async () => {
+      const fetchMock = mockFetch({ body: { boards: [] } });
+      const controller = new AbortController();
+      controller.abort();
+      const cancelled = await client
+        .getFactory('fp-1')
+        .boardCatalog({ signal: controller.signal })
+        .catch((error: unknown) => error);
+      expect(cancelled).not.toBeInstanceOf(FactoryRequestError);
+      expect(cancelled).toMatchObject({ name: 'AbortError' });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 });
