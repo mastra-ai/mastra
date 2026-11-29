@@ -12,6 +12,7 @@ import { Mastra } from '../../../mastra';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { MessageList } from '../../message-list';
+import type { ToolsInput } from '../../types';
 import { globalRunRegistry } from '../run-registry';
 import { rebuildRunToolsFromMastra, resolveRuntimeDependencies } from './resolve-runtime';
 import { serializeDurableOptions, serializeToolsetToolNames } from './serialize-state';
@@ -30,14 +31,21 @@ const shout = createTool({
   inputSchema: z.object({ text: z.string() }),
   execute: async ({ text }) => text.toUpperCase(),
 });
+// A tool whose raw key `Agent.formatTools` renames to `tickets_lookup-ticket`.
+const lookupTicket = createTool({
+  id: 'tickets.lookup-ticket',
+  description: 'Look up a ticket',
+  inputSchema: z.object({ id: z.string() }),
+  execute: async ({ id }) => id,
+});
 
-function setup() {
+function setup(tools: ToolsInput = { echo }) {
   const agent = new Agent({
     id: 'toolsets-agent',
     name: 'toolsets-agent',
     instructions: 'test',
     model: new MockLanguageModelV2(),
-    tools: { echo },
+    tools,
   });
   return new Mastra({ agents: { agent }, logger: false });
 }
@@ -54,6 +62,29 @@ function rebuild(mastra: Mastra, toolsets: Record<string, Record<string, unknown
     options,
   });
 }
+
+function resolve(mastra: Mastra, toolsets: Record<string, Record<string, unknown>> | undefined) {
+  return resolveRuntimeDependencies({
+    mastra,
+    runId: RUN_ID,
+    agentId: 'toolsets-agent',
+    input: {
+      messageListState: new MessageList().serialize(),
+      state: { threadId: undefined, resourceId: undefined },
+      options: JSON.parse(
+        JSON.stringify(serializeDurableOptions({ toolsetToolNames: serializeToolsetToolNames(toolsets) })),
+      ),
+      modelConfig: { provider: 'mock', modelId: 'mock' },
+    } as any,
+  });
+}
+
+/** A worker that registered the dotted tool, so it rebuilds under `tickets_lookup-ticket`. */
+function workerWithLookupTicket() {
+  return setup({ echo, 'tickets.lookup-ticket': lookupTicket });
+}
+
+const dottedToolset = { tickets: { 'tickets.lookup-ticket': lookupTicket } };
 
 afterEach(() => {
   globalRunRegistry.delete(RUN_ID);
@@ -89,26 +120,40 @@ describe('cross-process toolsets', () => {
     expect(rebuilt?.tools.echo).toBeDefined();
   });
 
+  // A raw dotted name is persisted as-is (#31272); the worker registers the same raw
+  // key, which `formatTools` renames to `tickets_lookup-ticket` for execution.
+  it('rebuilds through rebuildRunToolsFromMastra under the canonical execution name', async () => {
+    const rebuilt = await rebuild(workerWithLookupTicket(), dottedToolset);
+
+    expect(rebuilt?.tools['tickets_lookup-ticket']).toBeDefined();
+    expect(rebuilt?.tools['tickets.lookup-ticket']).toBeUndefined();
+  });
+
+  it('resolves through resolveRuntimeDependencies under the canonical execution name', async () => {
+    const resolved = await resolve(workerWithLookupTicket(), dottedToolset);
+
+    expect(resolved.tools['tickets_lookup-ticket']).toBeDefined();
+    expect(resolved.tools['tickets.lookup-ticket']).toBeUndefined();
+  });
+
+  it('still rejects a dotted toolset name the worker never registered (rebuildRunToolsFromMastra)', async () => {
+    const promise = rebuild(setup(), dottedToolset);
+    await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+    await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
+    expect(globalRunRegistry.has(RUN_ID)).toBe(false);
+  });
+
+  it('still rejects a dotted toolset name the worker never registered (resolveRuntimeDependencies)', async () => {
+    const promise = resolve(setup(), dottedToolset);
+    await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+    await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
+  });
+
   it('throws from resolveRuntimeDependencies on a fresh worker when toolset tools are missing', async () => {
     const mastra = setup();
-    const resolve = (toolsets: Record<string, Record<string, unknown>> | undefined) =>
-      resolveRuntimeDependencies({
-        mastra,
-        runId: RUN_ID,
-        agentId: 'toolsets-agent',
-        input: {
-          messageListState: new MessageList().serialize(),
-          state: { threadId: undefined, resourceId: undefined },
-          options: JSON.parse(
-            JSON.stringify(serializeDurableOptions({ toolsetToolNames: serializeToolsetToolNames(toolsets) })),
-          ),
-          modelConfig: { provider: 'mock', modelId: 'mock' },
-        } as any,
-      });
-
-    await expect(resolve({ extra: { shout } })).rejects.toThrow(/"shout".*register them on the agent/s);
+    await expect(resolve(mastra, { extra: { shout } })).rejects.toThrow(/"shout".*register them on the agent/s);
     globalRunRegistry.delete(RUN_ID);
-    const resolved = await resolve(undefined);
+    const resolved = await resolve(mastra, undefined);
     expect(Object.keys(resolved.tools)).toEqual(['echo']);
   });
 
