@@ -3105,6 +3105,123 @@ describe('E2BSandbox stop preserves mount registrations for restart', () => {
     expect(afterStop?.filesystem).toBe(fs);
     expect(afterStop?.state).toBe('pending');
   });
+
+  it('keeps a replacement registered while stop() is waiting on pause', async () => {
+    const mountSpy = vi.spyOn(E2BSandbox.prototype, 'mount');
+
+    try {
+      const sandbox = new E2BSandbox();
+      const original = mockFilesystem();
+      sandbox.mounts.add({ '/data': original });
+      await sandbox._start();
+
+      // Hold pause() open so a replacement can be registered mid-stop.
+      let pauseReached!: () => void;
+      const pauseReachedPromise = new Promise<void>(resolve => (pauseReached = resolve));
+      let releasePause!: () => void;
+      const pauseReleased = new Promise<void>(resolve => (releasePause = resolve));
+      mockSandbox.pause.mockImplementationOnce(async () => {
+        pauseReached();
+        await pauseReleased;
+        return true;
+      });
+
+      const stopping = sandbox._stop();
+      await pauseReachedPromise;
+
+      const replacement = { ...mockFilesystem(), id: 'replacement' };
+      sandbox.mounts.add({ '/data': replacement });
+
+      releasePause();
+      await stopping;
+
+      // The newer registration must win over the snapshot.
+      const afterStop = sandbox.mounts.get('/data');
+      expect(afterStop?.filesystem).toBe(replacement);
+      expect(afterStop?.state).toBe('pending');
+
+      await sandbox._start();
+
+      expect(sandbox.mounts.get('/data')?.filesystem).toBe(replacement);
+      expect(sandbox.mounts.get('/data')?.state).toBe('mounted');
+      expect(mountSpy.mock.calls.at(-1)?.[0]).toBe(replacement);
+    } finally {
+      mountSpy.mockRestore();
+    }
+  });
+
+  it('keeps a replacement registered while a stop() unmount is in flight', async () => {
+    const sandbox = new E2BSandbox();
+    const fsA = mockFilesystem();
+    const fsB = mockFilesystem();
+    sandbox.mounts.add({ '/data/a': fsA, '/data/b': fsB });
+    await sandbox._start();
+
+    // Hold the unmount of the first path so a replacement can be registered for
+    // the second path before stop() reaches it.
+    const originalRun = mockSandbox.commands.run.getMockImplementation();
+    let detachReached!: () => void;
+    const detachReachedPromise = new Promise<void>(resolve => (detachReached = resolve));
+    let releaseDetach!: () => void;
+    const detachReleased = new Promise<void>(resolve => (releaseDetach = resolve));
+    mockSandbox.commands.run.mockImplementation((cmd: string, ...args: any[]) => {
+      if (cmd.includes('fusermount -u "/data/a"')) {
+        detachReached();
+        return detachReleased.then(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+      }
+      return originalRun ? originalRun(cmd, ...args) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+    });
+
+    try {
+      const stopping = sandbox._stop();
+      await detachReachedPromise;
+
+      const replacement = { ...mockFilesystem(), id: 'replacement' };
+      sandbox.mounts.add({ '/data/b': replacement });
+
+      releaseDetach();
+      await stopping;
+
+      expect(sandbox.mounts.get('/data/a')?.filesystem).toBe(fsA);
+      expect(sandbox.mounts.get('/data/a')?.state).toBe('pending');
+      expect(sandbox.mounts.get('/data/b')?.filesystem).toBe(replacement);
+      expect(sandbox.mounts.get('/data/b')?.state).toBe('pending');
+
+      await sandbox._start();
+      expect(sandbox.mounts.get('/data/b')?.filesystem).toBe(replacement);
+      expect(sandbox.mounts.get('/data/b')?.state).toBe('mounted');
+    } finally {
+      mockSandbox.commands.run.mockImplementation(originalRun as any);
+    }
+  });
+
+  it('does not resurrect a mount removed while stop() is waiting on pause', async () => {
+    const sandbox = new E2BSandbox();
+    sandbox.mounts.add({ '/data': mockFilesystem() });
+    await sandbox._start();
+
+    let pauseReached!: () => void;
+    const pauseReachedPromise = new Promise<void>(resolve => (pauseReached = resolve));
+    let releasePause!: () => void;
+    const pauseReleased = new Promise<void>(resolve => (releasePause = resolve));
+    mockSandbox.pause.mockImplementationOnce(async () => {
+      pauseReached();
+      await pauseReleased;
+      return true;
+    });
+
+    const stopping = sandbox._stop();
+    await pauseReachedPromise;
+
+    // An explicit unmount during the in-flight stop is the newer desired state.
+    await sandbox.unmount('/data');
+
+    releasePause();
+    await stopping;
+
+    expect(sandbox.mounts.get('/data')).toBeUndefined();
+    expect(sandbox.mounts.entries.size).toBe(0);
+  });
 });
 
 /**

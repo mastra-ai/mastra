@@ -26,6 +26,12 @@ import type {
  * Inlined from `@mastra/core/workspace` to avoid requiring a newer core peer dep.
  */
 type InstructionsOption = string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string);
+
+/**
+ * A mount registration as held by {@link MountManager}. Derived from the manager
+ * itself to avoid importing a type core does not export from `@mastra/core/workspace`.
+ */
+type MountEntrySnapshot = NonNullable<ReturnType<MountManager['get']>>;
 import { MastraSandbox, SandboxError, SandboxNotReadyError, assertModesUnsupported } from '@mastra/core/workspace';
 import { Sandbox, Template } from 'e2b';
 import type {
@@ -540,18 +546,19 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * Status management is handled by the base class.
    */
   async stop(): Promise<void> {
-    // Snapshot registrations before unmounting. unmount() deletes each entry, so
-    // without this the manager would be empty after stop and a later start()
-    // would never re-establish the mounts. Re-registering them as pending lets
-    // the base class's processPending() restore them on the next start().
+    // Detach the remote mounts without discarding their registrations. unmount()
+    // deletes the entry, which would leave the manager empty and let a later
+    // start() begin with no mounts at all. The registrations are requeued as
+    // pending below so the base class's processPending() remounts them on the
+    // next start().
     const registered = this.snapshotMountRegistrations();
 
     try {
-      // Unmount all filesystems before pausing
-      // Collect keys first since unmount() mutates the map
+      // Detach all filesystems before pausing.
+      // Collect keys first: a concurrent registration may mutate the map.
       for (const mountPath of [...this.mounts.entries.keys()]) {
         try {
-          await this.unmount(mountPath);
+          await this.detachMount(mountPath);
         } catch {
           // Best-effort unmount; sandbox may already be dead
         }
@@ -573,23 +580,47 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
 
       this._sandbox = null;
     } finally {
-      // Restore the registrations as pending so the next start() remounts them.
-      // This runs even when the pause failed: the mounts were already unmounted,
-      // so the manager must still describe them if the sandbox is started again.
-      this.mounts.add(registered);
+      // Requeue the detached registrations as pending so the next start()
+      // remounts them. This runs even when the pause failed: the mounts were
+      // already detached, so the manager must still describe them if the
+      // sandbox is started again.
+      this.requeueMountRegistrations(registered);
     }
   }
 
   /**
-   * Capture the mount path → filesystem pairs currently known to the manager.
-   * Used to re-register mounts as pending after {@link stop} unmounts them.
+   * Capture the mount path → entry pairs currently known to the manager, so
+   * {@link stop} can describe them again after detaching them. The entry
+   * reference is kept to tell afterwards whether a path was re-registered
+   * while stop() was in flight.
    */
-  private snapshotMountRegistrations(): Record<string, WorkspaceFilesystem> {
-    const registrations: Record<string, WorkspaceFilesystem> = {};
+  private snapshotMountRegistrations(): Map<string, MountEntrySnapshot> {
+    const registrations = new Map<string, MountEntrySnapshot>();
     for (const [mountPath, entry] of this.mounts.entries) {
-      registrations[mountPath] = entry.filesystem;
+      registrations.set(mountPath, entry);
     }
     return registrations;
+  }
+
+  /**
+   * Mark the mounts {@link stop} detached as pending for the next start().
+   *
+   * A path whose entry is no longer the snapshotted one was re-registered
+   * (or removed) while stop() was in flight. That newer desired state wins:
+   * overwriting it with the snapshot would mount a stale filesystem on the
+   * next start().
+   */
+  private requeueMountRegistrations(snapshot: Map<string, MountEntrySnapshot>): void {
+    for (const [mountPath, entry] of snapshot) {
+      if (this.mounts.get(mountPath) !== entry) {
+        this.logger.debug(`${LOG_PREFIX} Keeping mount re-registered during stop() at ${mountPath}`);
+        continue;
+      }
+      // Pending so the next start() remounts it. A mount that is still attached
+      // because its detach failed is detected (and remounted) by mount() via
+      // checkExistingMount().
+      this.mounts.set(mountPath, { state: 'pending', error: undefined });
+    }
   }
 
   /**
@@ -840,9 +871,19 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
   }
 
   /**
-   * Unmount a filesystem from a path in the sandbox.
+   * Unmount a filesystem from a path in the sandbox and forget the registration.
    */
   async unmount(mountPath: string): Promise<void> {
+    await this.detachMount(mountPath);
+    this.mounts.delete(mountPath);
+  }
+
+  /**
+   * Detach the remote mount at a path without touching the mount manager, so
+   * callers that need the registration to survive (see {@link stop}) can
+   * detach a mount while the manager keeps describing it.
+   */
+  private async detachMount(mountPath: string): Promise<void> {
     validateMountPath(mountPath);
 
     if (!this._sandbox) {
@@ -864,8 +905,6 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       // Try lazy unmount as last resort
       await this._sandbox.commands.run(`sudo umount -l "${mountPath}" 2>/dev/null || true`);
     }
-
-    this.mounts.delete(mountPath);
 
     // Clean up marker file
     const filename = this.mounts.markerFilename(mountPath);
