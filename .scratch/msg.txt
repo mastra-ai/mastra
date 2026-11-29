@@ -1,9 +1,0 @@
-test(factory-ui): session view without threads, card or pull-request subscriptions
-
-The capability test covered goal, follow-up, thinking, permissions and model
-switching. Threads, the session card and PR subscriptions are also optional
-host capabilities, so each now has a with/without pair: the tab title skips
-the thread title and card reference, and the subscription hook reports none
-rather than pending.
-
-Co-Authored-By: mastracode <284800079+mastra-platform[bot]@users.noreply.github.com>
