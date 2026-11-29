@@ -1,4 +1,4 @@
-import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
+import { BUSY_CARD_MOVE_REFUSAL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
 import type { ProviderPerson, WorkItem } from '@internal/factory-contract';
 import {
   BoardPhaseSetup,
@@ -8,7 +8,6 @@ import {
   RunQueueIndicator,
   boardLoop,
   boardLoadingStages,
-  BUSY_CARD_MOVE_REFUSAL,
   canMoveTo,
   relatedWorkItemIndex,
   WorkItemCard,
