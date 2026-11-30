@@ -23,6 +23,7 @@ import { SpanType, SamplingStrategyType, InternalSpans } from '@mastra/core/obse
 import type {
   AnyExportedSpan,
   MetricEvent,
+  ModelGenerationAttributes,
   ObservabilityExporter,
   ProcessorRunAttributes,
   TracingEvent,
@@ -330,6 +331,76 @@ describe('internal MODEL_GENERATION usage rollup', () => {
     const usageSpans = exporter.endedSpans().filter(s => (s.attributes as { usageOnly?: boolean }).usageOnly);
     expect(usageSpans).toHaveLength(2);
     expect(usageSpans.every(s => s.parentSpanId === agentSpan.id && exportedIds.has(s.parentSpanId))).toBe(true);
+  });
+
+  it('exports only the model and usage of a hidden model call', async () => {
+    const processorSpan = tracing.startSpan({
+      type: SpanType.PROCESSOR_RUN,
+      name: 'output stream processor: Structured Output',
+    });
+    processorSpan
+      .createChildSpan({
+        type: SpanType.MODEL_GENERATION,
+        name: "llm: 'mock'",
+        tracingPolicy: { internal: InternalSpans.ALL },
+      })
+      .end({
+        attributes: {
+          provider: 'p',
+          model: 'm',
+          usage: { inputTokens: 100, outputTokens: 25 },
+          usageOnly: false,
+          parameters: { headers: { authorization: 'Bearer secret' } },
+          tools: [{ name: 'lookup' }],
+        } as ModelGenerationAttributes,
+      });
+    processorSpan.end();
+    await tracing.flush();
+
+    const usageSpans = exporter.endedSpans().filter(s => s.type !== SpanType.PROCESSOR_RUN);
+    expect(usageSpans).toHaveLength(2);
+    for (const span of usageSpans) {
+      expect(span.attributes).toEqual({
+        provider: 'p',
+        model: 'm',
+        usage: { inputTokens: 100, outputTokens: 25 },
+        usageOnly: true,
+      });
+    }
+  });
+
+  it('does not run span output processors again on the parent of the usage spans', async () => {
+    const processedNames: string[] = [];
+    const processed = new DefaultObservabilityInstance({
+      serviceName: 'usage-rollup-test',
+      name: 'processed-instance',
+      sampling: { type: SamplingStrategyType.ALWAYS },
+      exporters: [exporter],
+      spanOutputProcessors: [
+        {
+          name: 'record',
+          process: span => {
+            processedNames.push(span!.name);
+            return span;
+          },
+          shutdown: async () => {},
+        },
+      ],
+    });
+    onTestFinished(() => processed.shutdown());
+    const processorSpan = processed.startSpan({ type: SpanType.PROCESSOR_RUN, name: 'processor' });
+    processorSpan
+      .createChildSpan({
+        type: SpanType.MODEL_GENERATION,
+        name: "llm: 'mock'",
+        tracingPolicy: { internal: InternalSpans.ALL },
+      })
+      .end({ attributes: { provider: 'p', model: 'm', usage: { inputTokens: 100, outputTokens: 25 } } });
+    processorSpan.end();
+    await processed.flush();
+
+    // Once for its start and once for its end, as for a span with no hidden model call.
+    expect(processedNames.filter(name => name === 'processor')).toHaveLength(2);
   });
 
   it('prices a hidden model call whose provider and model are set only when it starts', async () => {

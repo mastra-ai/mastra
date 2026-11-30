@@ -573,11 +573,6 @@
                   "provider": "mock-provider",
                   "model": "mock-model-id",
                   "usageOnly": true,
-                  "finishReason": "stop",
-                  "responseId": "<responseId-2>",
-                  "responseModel": "mock-model-id",
-                  "completionStartTime": "<date>",
-                  "timeToFirstTokenMs": "<ms>",
                   "usage": {
                     "inputTokens": 15,
                     "outputTokens": 25,
@@ -611,11 +606,6 @@
                   "provider": "mock-provider",
                   "model": "mock-model-id",
                   "usageOnly": true,
-                  "finishReason": "stop",
-                  "responseId": "<responseId-2>",
-                  "responseModel": "mock-model-id",
-                  "completionStartTime": "<date>",
-                  "timeToFirstTokenMs": "<ms>",
                   "usage": {
                     "inputTokens": 15,
                     "outputTokens": 25,

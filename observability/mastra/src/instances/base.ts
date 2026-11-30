@@ -86,7 +86,6 @@ function injectEnvironmentMetadata(
 /** One hidden model call, to attribute to the closest exported ancestor span. */
 type UsageRollup = {
   hiddenSpan: AnySpan;
-  endAttributes?: ModelGenerationAttributes;
   ancestor: AnySpan;
   usage: UsageStats;
   provider?: string;
@@ -130,6 +129,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   #excludedModelMeta = new WeakMap<AnySpan, { provider?: string; model?: string }>();
   // Usage spans stand in for a hidden model call whose metrics the rollup already emitted.
   #usageSpans = new WeakSet<AnySpan>();
+  // Spans whose start was exported, so a usage span can take one as its parent.
+  #startExported = new WeakSet<AnySpan>();
 
   constructor(config: ObservabilityInstanceConfig) {
     super({ component: RegisteredLogger.OBSERVABILITY, name: config.serviceName });
@@ -932,6 +933,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   protected emitSpanStarted(span: AnySpan): void {
     const exportedSpan = this.getSpanForExport(span);
     if (exportedSpan) {
+      this.#startExported.add(span);
       const event: TracingEvent = { type: TracingEventType.SPAN_STARTED, exportedSpan };
       this.emitTracingEvent(event);
     }
@@ -1061,7 +1063,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     );
     const usageIncomplete = endAttrs?.usageIncomplete ?? liveAttrs?.usageIncomplete;
 
-    return { hiddenSpan: span, endAttributes: endAttrs, ancestor, usage, provider, model, usageIncomplete };
+    return { hiddenSpan: span, ancestor, usage, provider, model, usageIncomplete };
   }
 
   /**
@@ -1133,24 +1135,16 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * price model spans only, so without it the cost of the hidden call does
    * not reach them.
    */
-  private exportUsageSpan({
-    hiddenSpan,
-    endAttributes,
-    ancestor,
-    usage,
-    provider,
-    model,
-    usageIncomplete,
-  }: UsageRollup) {
+  private exportUsageSpan({ hiddenSpan, ancestor, usage, provider, model, usageIncomplete }: UsageRollup) {
     // A span that has ended can no longer take child spans: exporters and the
     // OTel bridge have closed it, and a late child would start a new trace. So
     // the usage spans go under the closest exported span that is still open.
     // An output stream processor span, for example, ends with the first model
     // step, before the hidden call it runs at the end of the stream.
-    // A parent that `spanFilter` drops is never exported either, and a child
+    // A parent that `spanFilter` dropped is not exported either, and a child
     // under it would reference a span missing from the trace.
     let parent: AnySpan | undefined = ancestor;
-    while (parent && (parent.endTime || !this.getSpanForExport(parent))) parent = parent.parent;
+    while (parent && (parent.endTime || !this.#startExported.has(parent))) parent = parent.parent;
     if (!parent) return;
 
     try {
@@ -1175,10 +1169,10 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
           attributes: { provider, model, usageOnly: true },
         });
         this.#usageSpans.add(inferenceSpan);
-        inferenceSpan.end({ attributes: { ...endAttributes, usage } });
+        inferenceSpan.end({ attributes: { usage } });
       }
 
-      usageSpan.end({ attributes: { ...endAttributes, usage, usageIncomplete } });
+      usageSpan.end({ attributes: { usage, usageIncomplete } });
     } catch (err) {
       this.logger.error('[Observability] Usage span export error:', err);
     }
