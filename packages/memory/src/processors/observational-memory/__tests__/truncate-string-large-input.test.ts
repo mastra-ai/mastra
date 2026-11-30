@@ -130,6 +130,23 @@ describe('truncateStringByTokens on large input', () => {
     expect(truncateStringByTokens(text, 5_000)).toBe(text);
   });
 
+  it('keeps tokenx at no fewer than one token per 8 non-whitespace chars, which the scan window relies on', () => {
+    const samples = [
+      'a'.repeat(100_000),
+      '1234567890'.repeat(10_000),
+      '-=+*#'.repeat(20_000),
+      prose(200_000),
+      '日本語のテキスト漢字'.repeat(10_000),
+      'Привет мир это пример текста'.repeat(5_000),
+      'naïve café résumé '.repeat(5_000),
+      '😀'.repeat(50_000),
+    ];
+    for (const sample of samples) {
+      const nonWhitespace = sample.replace(/\s/g, '').length;
+      expect(estimateTokenCount(sample)).toBeGreaterThanOrEqual(Math.floor(nonWhitespace / 8));
+    }
+  });
+
   it('never splits a surrogate pair', () => {
     const text = '😀'.repeat(8_000_000);
     const result = truncateStringByTokens(text, 5_000);
