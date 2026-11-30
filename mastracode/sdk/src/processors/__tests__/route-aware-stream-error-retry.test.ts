@@ -113,6 +113,19 @@ describe('RouteAwareStreamErrorRetryProcessor on a rate limit', () => {
     expect(await retry.processAPIError({ ...args, retryCount: 2 } as never)).toBeUndefined();
   });
 
+  it('switches subscription in a subagent, whose request starts from a copy of its parent’s', async () => {
+    const store = subscriptions('work', 'home');
+    const rotation = () => new AccountRotationProcessor({ credentialStore: store, maxProcessorRetries: 5 });
+    const parent = rateLimitedRequest('anthropic/claude-fable-5', {});
+    await rotation().processAPIError({ ...parent, state: {} } as never);
+
+    // What core hands a subagent, and a continuation run: the entries in a context of its own, and fresh processor state.
+    const subagent = { ...parent, requestContext: new RequestContext(parent.requestContext.entries()) };
+
+    expect(await retrying(store).processAPIError({ ...subagent, state: {} } as never)).toBeUndefined();
+    expect(await rotation().processAPIError({ ...subagent, state: {} } as never)).toEqual({ retry: true });
+  });
+
   it('waits out the limit once on the only subscription', async () => {
     const args = rateLimitedRequest('anthropic/claude-fable-5', {});
 

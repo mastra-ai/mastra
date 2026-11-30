@@ -57,10 +57,8 @@ import { isThinkingLevelSetting } from '../thinking.js';
 import type { ThinkingLevelSetting } from '../thinking.js';
 import {
   getRequestAccountSelection,
-  getRequestTriedAccounts,
   isRequestAccountRoutingExhausted,
   markRequestAccountRoutingExhausted,
-  markRequestAccountsTried,
   setRequestAccountSelection,
 } from './account-routing-context.js';
 import { ProviderAuthRequiredError, PROVIDER_AUTH_REQUIRED_ERROR } from './provider-auth-error.js';
@@ -353,11 +351,20 @@ function getTriedInstances(state: Record<string, unknown>): Set<string> {
   return created;
 }
 
-/** Adds accounts to the ones this request has used, and says so on the request for {@link requestHasUntriedAccount}. */
+/**
+ * Each request's tried set, for {@link requestHasUntriedAccount}: the processor
+ * that asks runs before rotation and cannot read its state. Keyed by the
+ * context object and not stored among its entries: a subagent and a
+ * continuation run copy the entries into a context of their own, while their
+ * rotation starts with nothing tried.
+ */
+const triedByRequest = new WeakMap<object, Set<string>>();
+
+/** Adds accounts to the ones this request has used. */
 function markTried(args: Pick<ProcessAPIErrorArgs, 'state' | 'requestContext'>, accountIds: string[]): Set<string> {
   const tried = getTriedInstances(args.state);
   for (const accountId of accountIds) tried.add(accountId);
-  markRequestAccountsTried(args.requestContext, accountIds);
+  if (args.requestContext) triedByRequest.set(args.requestContext, tried);
   return tried;
 }
 
@@ -379,10 +386,8 @@ export function requestHasUntriedAccount(
   const route = resolveAccountRoute(args);
   if (route?.providerId === providerId && getRouteTargetAccountId(route) !== undefined) return false;
   const current = getRequestAccountSelection(requestContext, providerId) ?? store.getActiveAccount?.(providerId)?.id;
-  const tried = getRequestTriedAccounts(requestContext);
-  return (store.listAccounts?.(providerId) ?? []).some(
-    account => account.id !== current && !tried.includes(account.id),
-  );
+  const tried = requestContext ? triedByRequest.get(requestContext) : undefined;
+  return (store.listAccounts?.(providerId) ?? []).some(account => account.id !== current && !tried?.has(account.id));
 }
 
 function getForcedRefreshInstances(state: Record<string, unknown>): Set<string> {
