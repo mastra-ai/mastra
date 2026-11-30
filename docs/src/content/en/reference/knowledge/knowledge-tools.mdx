@@ -1,18 +1,18 @@
 ---
 title: 'Reference: Knowledge tools | Knowledge'
-description: 'Arguments, operations, required roles and errors of the seven Knowledge tools.'
+description: 'Arguments, operations, required roles and errors of the eight Knowledge tools.'
 packages:
   - '@mastra/core'
 ---
 
 # Knowledge tools
 
-Knowledge gives agents seven tools. Which ones an agent gets depends on the Knowledge `tools` and `pinnedContext` options, or on the groups passed to [`createTools()`](/reference/knowledge/knowledge-class#createtools). See [Agents and tools](/docs/knowledge/agents-and-tools) for how agents use them.
+Knowledge gives agents eight tools. Which ones an agent gets depends on the Knowledge `tools` and `pinnedContext` options, or on the groups passed to [`createTools()`](/reference/knowledge/knowledge-class#createtools). See [Agents and tools](/docs/knowledge/agents-and-tools) for how agents use them.
 
 | Group | Tools | Enabled by |
 | - | - | - |
 | Read | `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity` | `tools: true` or `tools: { read: true }` |
-| Write | `knowledge_page`, `knowledge_note` | `tools: true` or `tools: { write: true }` |
+| Write | `knowledge_page`, `knowledge_note`, `knowledge_sequence` | `tools: true` or `tools: { write: true }` |
 | Pins | `knowledge_pin` | `pinnedContext` |
 
 Every tool acts with the run's scopes and the roles Knowledge declarations give them. A run that holds no scopes fails with:
@@ -363,6 +363,13 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     description: 'The version you read. The write is refused if the page changed since.',
     isOptional: true,
   },
+  {
+    name: 'sequence',
+    type: "{ orderBy: 'timeline' | 'position' }",
+    description:
+      "Create only: make the new page a sequence, for items written with `knowledge_sequence`. `timeline` orders items by when they happened, newest first; `position` keeps them in a set order. The order can't change later. Refused on edit, and on storage without sequences.",
+    isOptional: true,
+  },
 ]}
 />
 
@@ -412,6 +419,101 @@ Merging a page across scopes needs owner on "team-public:acme:support"; this run
 Deleting a page needs owner on "org:acme"; this run has editor there.
 Knowledge page description exceeds the 100 token limit; put long-form text in the page body
 Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
+```
+
+## `knowledge_sequence`
+
+Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove any other item. Items an importer wrote can't be edited by agents.
+
+The run must have an agent ID: it names the item's writer (`agent:<agentId>`) and is part of the item's `externalId`, which Knowledge makes itself. The tool takes no `externalId`, `writtenBy` or author, and refuses a call that passes one.
+
+<PropertiesTable
+  content={[
+  { name: 'op', type: "'append' | 'edit' | 'remove'", description: 'What to do.' },
+  { name: 'in', type: 'string', description: 'Append: the sequence page, as a page reference.', isOptional: true },
+  {
+    name: 'item',
+    type: 'string',
+    description: 'Edit or remove: the item ref, `<page ref>@<item id>`, as `knowledge_read` and `append` return it.',
+    isOptional: true,
+  },
+  {
+    name: 'version',
+    type: 'number',
+    description: 'Edit or remove: the version you last read. The call is refused if the item changed since.',
+    isOptional: true,
+  },
+  { name: 'title', type: 'string', description: 'Append or edit: one line.', isOptional: true },
+  { name: 'body', type: 'string', description: 'Append or edit: markdown.', isOptional: true },
+  {
+    name: 'links',
+    type: '{ url: string; title?: string }[]',
+    description: 'Append or edit: up to 10 http(s) links.',
+    isOptional: true,
+  },
+  {
+    name: 'properties',
+    type: 'object',
+    description: "Append or edit: structured fields, checked against the sequence's schema when it has one.",
+    isOptional: true,
+  },
+  { name: 'type', type: 'string', description: 'Append or edit: the item kind, such as `deploy`.', isOptional: true },
+  {
+    name: 'parent',
+    type: 'string',
+    description:
+      'Append: the item ref to reply under. A reply to a reply goes under its root, and the result names it as `parentIs`. A deleted parent is refused.',
+    isOptional: true,
+  },
+  {
+    name: 'occurredAt',
+    type: 'string',
+    description:
+      'Append: when it happened, an ISO 8601 date-time with a zone, at most a minute ahead of now and a day back. Defaults to now on a timeline. Edit keeps the stored time.',
+    isOptional: true,
+  },
+  {
+    name: 'position',
+    type: 'string',
+    description:
+      'Append or edit, ordered lists: an explicit position key. Without `position`, `after` or `before`, append adds the item at the end.',
+    isOptional: true,
+  },
+  {
+    name: 'after',
+    type: 'string',
+    description: 'Append or edit, ordered lists: place after this item ref.',
+    isOptional: true,
+  },
+  {
+    name: 'before',
+    type: 'string',
+    description: 'Append or edit, ordered lists: place before this item ref.',
+    isOptional: true,
+  },
+]}
+/>
+
+An item needs at least one of `title`, `body`, `links` or `properties`. Edit replaces the item's whole content, so pass every field you want to keep. Append and edit return `{ item }`, with the item's `ref` and new `version`. Remove returns `{ removed }`. A removed item stays in the sequence as deleted, with no content.
+
+| Operation | Role needed |
+| - | - |
+| Append | `contributor` on the sequence page's scope |
+| Edit your own item | `contributor` on the sequence page's scope |
+| Remove your own item | `contributor` on the sequence page's scope |
+| Remove another writer's item | `owner` on the sequence page's scope |
+
+An item the run may not edit or remove reads as not found. Each call that changes an item logs one `sequence-updated` event on the sequence page, which `knowledge_activity` returns.
+
+Errors:
+
+```text
+knowledge_sequence needs the run's agent id: items belong to the agent that wrote them.
+Appending an item needs in: the sequence page.
+op "edit" needs item and version.
+Knowledge page "Plain" is not a sequence.
+knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.
+Appending an item needs contributor on "org:acme"; this run has viewer there.
 ```
 
 ## `knowledge_note`
@@ -512,6 +614,8 @@ Pin audience "project:x" does not match a declared scope type.
 | | `owner` | The page that stays, in another scope |
 | Delete a page | `owner` | The page's scope |
 | Add a note | `contributor` | The page's scope and each stamp |
+| Append, edit or remove your own sequence item | `contributor` | The sequence page's scope |
+| Remove another writer's sequence item | `owner` | The sequence page's scope |
 | Restamp, remove a note | `editor` | The page's scope (and `contributor` on each new stamp) |
 | Pin, unpin a page or listing | `editor` | The page's scope, plus authority over each audience |
 

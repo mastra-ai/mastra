@@ -226,4 +226,28 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(properties).not.toContain('externalId');
     expect(properties).not.toContain('writtenBy');
   });
+
+  it('refuses forged id or writer fields at the tool boundary and mints both from the run', async () => {
+    const log = await sequence('Forged');
+    // execute validates its input before the handler runs, so forged ownership fields never reach it.
+    const forged = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      body: 'mine',
+      externalId: 'agent:pat/01ARZ3NDEKTSV4RRFFQ69G5FAV',
+      writtenBy: 'agent:pat',
+      author: 'agent:pat',
+    });
+    expect(forged).toMatchObject({ error: true, message: expect.stringMatching(/additional properties/) });
+    expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toEqual([]);
+
+    const appended = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'mine' });
+    const [stored] = (await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items;
+    expect(stored!.externalId).toMatch(/^agent:sam\/[0-9A-Z]{26}$/);
+    expect(stored!.writtenBy).toBe('agent:sam');
+    expect(appended.item.externalId).toBe(stored!.externalId);
+    await expect(
+      pat()('knowledge_sequence', { op: 'edit', item: appended.item.ref, version: stored!.version, body: 'hijack' }),
+    ).rejects.toThrow();
+  });
 });
