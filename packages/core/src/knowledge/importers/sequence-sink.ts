@@ -116,10 +116,9 @@ export async function applyKnowledgeImportSequenceOps(
       if (status !== 'unchanged') result.applied = true;
     } catch (error) {
       if (!declarationRefused(error)) throw error;
-      // The page sink skips the upsert of a page someone merged away; its declaration goes with it.
-      if (error instanceof KnowledgeNotFoundError && (await storage.getPage({ id: pageId, read: 'all' }))?.mergedInto) {
-        continue;
-      }
+      // The page sink skips the upsert of a page someone merged away; its declaration goes with it,
+      // whatever markSequence refused it for (it checks the schema before it looks up the page).
+      if ((await storage.getPage({ id: pageId, read: 'all' }))?.mergedInto) continue;
       result.refused.push({ sourceId: declaration.sourceId, reason: 'invalid' });
     }
   }
