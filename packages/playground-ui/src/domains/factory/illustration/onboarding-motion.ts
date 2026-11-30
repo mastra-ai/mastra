@@ -1,4 +1,5 @@
 import {
+  at,
   conveyorTicket,
   contour,
   curve,
@@ -45,11 +46,11 @@ const boardTracks: readonly (readonly BoardFrame[])[] = [
   ],
 ];
 export function boardFrame(seconds: number, index: number): readonly [number, number, number] {
-  const track = boardTracks[index],
+  const track = at(boardTracks, index),
     time = seconds % 14;
   const end = track.findIndex(frame => frame[0] > time);
-  const a = track[Math.max(0, end - 1)],
-    b = track[end < 0 ? track.length - 1 : end];
+  const a = at(track, Math.max(0, end - 1)),
+    b = at(track, end < 0 ? track.length - 1 : end);
   const t = smooth((time - a[0]) / (b[0] - a[0] || 1));
   if (a[1] !== b[1] && b[2] > a[2]) {
     const position = onCurve(
@@ -66,7 +67,7 @@ export function boardFrame(seconds: number, index: number): readonly [number, nu
   return [mix(a[1], b[1], t), mix(a[2], b[2], t), mix(a[3], b[3], t)];
 }
 const interpolatePoints = (from: Point[], to: Point[], t: number) =>
-  to.map((point, index) => pointBetween(from[index], point, t));
+  to.map((point, index) => pointBetween(at(from, index), point, t));
 function interpolateSurface(from: Surface, to: Surface, t: number): Surface {
   return {
     outline: interpolatePoints(from.outline, to.outline, t),
@@ -118,7 +119,7 @@ export function createOnboardingMotion(svg: SVGSVGElement, stage: HTMLElement) {
     attribute(item.face, 'd', contour(shape.outline));
     attribute(item.marks, 'd', segments(shape.marks));
     const hasArea = shape.outline.some(
-      point => Math.hypot(point[0] - shape.outline[0][0], point[1] - shape.outline[0][1]) > 0.05,
+      point => Math.hypot(point[0] - at(shape.outline, 0)[0], point[1] - at(shape.outline, 0)[1]) > 0.05,
     );
     attribute(item.group, 'opacity', String(hasArea ? (shape.opacity ?? 1) : 0));
   }
@@ -135,12 +136,12 @@ export function createOnboardingMotion(svg: SVGSVGElement, stage: HTMLElement) {
       : {
           surfaces: target.surfaces.map((shape, i) =>
             interpolateSurface(
-              from.surfaces[i],
+              at(from.surfaces, i),
               shape,
               keepBuildingTogether || media.matches ? t : smooth((now - start - Math.abs(i - 1) * 24) / duration),
             ),
           ),
-          links: target.links.map((link, i) => interpolatePoints(from.links[i], link, t)),
+          links: target.links.map((link, i) => interpolatePoints(at(from.links, i), link, t)),
           building: mix(from.building, target.building, t),
           scale: mix(from.scale, target.scale, t),
           x: mix(from.x, target.x, t),
@@ -157,11 +158,11 @@ export function createOnboardingMotion(svg: SVGSVGElement, stage: HTMLElement) {
     attribute(belts, 'opacity', String(1 - current.foundation));
     attribute(foundation, 'opacity', String(current.foundation));
     current.links.forEach((points, i) => {
-      const visible = points.some(point => Math.hypot(point[0] - points[0][0], point[1] - points[0][1]) > 0.1);
-      attribute(links[i], 'd', visible ? curve(points) : '');
+      const visible = points.some(point => Math.hypot(point[0] - at(points, 0)[0], point[1] - at(points, 0)[1]) > 0.1);
+      attribute(at(links, i), 'd', visible ? curve(points) : '');
     });
     surfaces.forEach((item, i) => {
-      const shape = current.surfaces[i];
+      const shape = at(current.surfaces, i);
       const onConveyor = scene === 'factory' && active && (i === 3 || i === 4);
       clipToConveyor(item.group, onConveyor);
       if (onConveyor) {
@@ -197,7 +198,7 @@ export function createOnboardingMotion(svg: SVGSVGElement, stage: HTMLElement) {
     packets.forEach((packet, i) => {
       const shown = motion && scene !== 'factory' && (scene !== 'intake' || i === 0);
       const phase = (elapsed / 4.8 + i / 3) % 1;
-      const position = onCurve(current.links[scene === 'codebase' ? 0 : i], smooth(phase));
+      const position = onCurve(at(current.links, scene === 'codebase' ? 0 : i), smooth(phase));
       attribute(packet, 'cx', String(position[0]));
       attribute(packet, 'cy', String(position[1]));
       attribute(packet, 'opacity', shown ? String(envelope(phase)) : '0');

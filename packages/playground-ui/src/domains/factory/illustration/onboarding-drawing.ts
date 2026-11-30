@@ -19,6 +19,12 @@ export interface DrawingPose {
   foundation: number;
 }
 
+/** Read an index the geometry guarantees exists; fail loudly if it ever doesn't. */
+export function at<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new RangeError(`No item at ${index} of ${items.length}`);
+  return item;
+}
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 export const smooth = (t: number) => {
   const value = Math.max(0, Math.min(1, t));
@@ -30,7 +36,7 @@ export const polygon = (points: readonly Point[]) =>
   points.length ? `M${points.map(p => p.join(',')).join('L')}Z` : '';
 /** Smooth the sampled contour so small rounded corners never become visible polygon facets. */
 export const contour = (points: readonly Point[]) => {
-  const midpoint = (index: number) => pointBetween(points[index], points[(index + 1) % points.length], 0.5);
+  const midpoint = (index: number) => pointBetween(at(points, index), at(points, (index + 1) % points.length), 0.5);
   return `M${midpoint(points.length - 1).join(',')}${points
     .map((point, index) => `Q${point.join(',')} ${midpoint(index).join(',')}`)
     .join('')}Z`;
@@ -38,20 +44,20 @@ export const contour = (points: readonly Point[]) => {
 export const segments = (points: readonly Point[]) => {
   let path = '';
   for (let i = 0; i + 1 < points.length; i += 2) {
-    if (Math.hypot(points[i][0] - points[i + 1][0], points[i][1] - points[i + 1][1]) > 0.01)
-      path += `M${points[i].join(',')}L${points[i + 1].join(',')}`;
+    if (Math.hypot(at(points, i)[0] - at(points, i + 1)[0], at(points, i)[1] - at(points, i + 1)[1]) > 0.01)
+      path += `M${at(points, i).join(',')}L${at(points, i + 1).join(',')}`;
   }
   return path;
 };
 export const curve = (points: readonly Point[]) =>
-  `M${points[0].join(',')}C${points
+  `M${at(points, 0).join(',')}C${points
     .slice(1)
     .map(p => p.join(','))
     .join(' ')}`;
 export function onCurve(points: readonly Point[], t: number): Point {
-  const a = pointBetween(points[0], points[1], t);
-  const b = pointBetween(points[1], points[2], t);
-  const c = pointBetween(points[2], points[3], t);
+  const a = pointBetween(at(points, 0), at(points, 1), t);
+  const b = pointBetween(at(points, 1), at(points, 2), t);
+  const c = pointBetween(at(points, 2), at(points, 3), t);
   return pointBetween(pointBetween(a, b, t), pointBetween(b, c, t), t);
 }
 
@@ -61,8 +67,8 @@ function hull(points: readonly Point[]): Point[] {
     const result: Point[] = [];
     for (const p of input) {
       while (result.length > 1) {
-        const a = result[result.length - 2],
-          b = result[result.length - 1];
+        const a = at(result, result.length - 2),
+          b = at(result, result.length - 1);
         if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break;
         result.pop();
       }
@@ -75,8 +81,8 @@ function hull(points: readonly Point[]): Point[] {
 
 function rounded(points: readonly Point[], radius: number): Point[] {
   return points.flatMap((p, i) => {
-    const previous = points[(i + points.length - 1) % points.length],
-      next = points[(i + 1) % points.length];
+    const previous = at(points, (i + points.length - 1) % points.length),
+      next = at(points, (i + 1) % points.length);
     const inset = (toward: Point) =>
       pointBetween(p, toward, Math.min(0.45, radius / (Math.hypot(toward[0] - p[0], toward[1] - p[1]) || 1)));
     const a = inset(previous),
@@ -92,29 +98,33 @@ function surface(vertices: readonly Point[], marks: Point[] = [], radius = 1.5):
   // Consistent winding and origin prevent surfaces twisting as their outlines change.
   const signedArea = vertices.reduce(
     (area, p, i) =>
-      area + p[0] * vertices[(i + 1) % vertices.length][1] - p[1] * vertices[(i + 1) % vertices.length][0],
+      area + p[0] * at(vertices, (i + 1) % vertices.length)[1] - p[1] * at(vertices, (i + 1) % vertices.length)[0],
     0,
   );
   const ordered = signedArea < 0 ? vertices.toReversed() : [...vertices];
   const first = ordered.reduce(
-    (best, point, i) => (point[0] + point[1] < ordered[best][0] + ordered[best][1] ? i : best),
+    (best, point, i) => (point[0] + point[1] < at(ordered, best)[0] + at(ordered, best)[1] ? i : best),
     0,
   );
   const points = rounded([...ordered.slice(first), ...ordered.slice(0, first)], radius);
   const lengths = points.map((p, i) =>
-    Math.hypot(p[0] - points[(i + 1) % points.length][0], p[1] - points[(i + 1) % points.length][1]),
+    Math.hypot(p[0] - at(points, (i + 1) % points.length)[0], p[1] - at(points, (i + 1) % points.length)[1]),
   );
   const perimeter = lengths.reduce((sum, length) => sum + length, 0);
   const outline = Array.from({ length: 64 }, (_, i): Point => {
     let remaining = (perimeter * i) / 64;
     for (let edge = 0; edge < lengths.length; edge++) {
-      if (remaining <= lengths[edge])
-        return pointBetween(points[edge], points[(edge + 1) % points.length], remaining / (lengths[edge] || 1));
-      remaining -= lengths[edge];
+      if (remaining <= at(lengths, edge))
+        return pointBetween(
+          at(points, edge),
+          at(points, (edge + 1) % points.length),
+          remaining / (at(lengths, edge) || 1),
+        );
+      remaining -= at(lengths, edge);
     }
-    return points[0];
+    return at(points, 0);
   });
-  return { outline, marks: Array.from({ length: 8 }, (_, i) => marks[i] ?? vertices[0]) };
+  return { outline, marks: Array.from({ length: 8 }, (_, i) => marks[i] ?? at(vertices, 0)) };
 }
 export function panel(x: number, y: number, width: number, height: number, marked = false): Surface {
   const marks: Point[] = marked
@@ -192,12 +202,14 @@ function transformed(shape: Surface, scale: number, x: number, y: number): Surfa
 const roofs = [0, 1, 2].map(i => {
   const x = -60 + i * 39;
   const outline = hull(
-    [
-      [x, 39],
-      [x, 70],
-      [x + 36, 45],
-      [x + 38, 39],
-    ].flatMap(([u, z]) => [project([u, -35, z]), project([u, 40, z])]),
+    (
+      [
+        [x, 39],
+        [x, 70],
+        [x + 36, 45],
+        [x + 38, 39],
+      ] satisfies Point[]
+    ).flatMap(([u, z]) => [project([u, -35, z]), project([u, 40, z])]),
   );
   return surface(outline, [
     ...worldLine([x + 1, 40, 68], [x + 35, 40, 44]),
@@ -214,14 +226,15 @@ const repoX = 116 - repositoryCenter[0] * 1.65,
   repoY = 181 - repositoryCenter[1] * 1.65;
 const repository = transformed(slab(-56, 80, 70, 54, 8, 5, false), 1.65, repoX, repoY);
 const brackets = [false, true].map(right => {
-  const points: WorldPoint[] = [
+  const outline: Point[] = [
     [-40, 102],
     [-27, 89],
     [-22, 94],
     [-31, 103],
     [-22, 112],
     [-27, 117],
-  ].map(([x, y]) => {
+  ];
+  const points: WorldPoint[] = outline.map(([x, y]) => {
     const u = (right ? -42 - x : x) + 21,
       v = y - 103;
     return [-21 + (u + v) * Math.SQRT1_2, 107 + (-u + v) * Math.SQRT1_2, 14];
@@ -330,22 +343,22 @@ function conveyorOutline(belt: ReturnType<typeof box>) {
         neighbor,
         flush ? 0 : Math.min(0.45, 3 / Math.hypot(neighbor[0] - point[0], neighbor[1] - point[1])),
       );
-    const before = inset(points[(index + points.length - 1) % points.length]);
-    const after = inset(points[(index + 1) % points.length]);
+    const before = inset(at(points, (index + points.length - 1) % points.length));
+    const after = inset(at(points, (index + 1) % points.length));
     return { before, after, flush, turn: flush ? '' : `Q${point.join(',')} ${after.join(',')}` };
   });
-  const start = `M${corners[corners.length - 1].after.join(',')}`;
+  const start = `M${at(corners, corners.length - 1).after.join(',')}`;
   const fill = start + corners.map(corner => `L${corner.before.join(',')}${corner.turn}`).join('') + 'Z';
   const outline =
     start +
     corners
       .map((corner, index) => {
-        const previous = corners[(index + corners.length - 1) % corners.length];
+        const previous = at(corners, (index + corners.length - 1) % corners.length);
         const command = previous.flush && corner.flush ? 'M' : 'L';
         return `${command}${corner.before.join(',')}${corner.turn}`;
       })
       .join('');
-  const [a, b, c, d] = belt.creases;
+  const [a, b, c, d] = [at(belt.creases, 0), at(belt.creases, 1), at(belt.creases, 2), at(belt.creases, 3)];
   const crease = `M${a.join(',')}L${b.join(',')}Q${belt.creaseCorner.join(',')} ${d.join(',')}L${c.join(',')}`;
   return { fill, outline: outline + crease };
 }

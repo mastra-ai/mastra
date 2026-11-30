@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
+import './factory-illustration.css';
 import { contour, DRAWING_SURFACE_COUNT, factoryPaths, panel } from './onboarding-drawing';
 import type { AccountsMode, DrawingScene } from './onboarding-drawing';
 import { createOnboardingMotion } from './onboarding-motion';
@@ -9,8 +10,8 @@ const BACKGROUND_SURFACES = Array.from(
   (_, index) => FOREGROUND_SURFACES.length + index,
 );
 
-/** The SVG stays mounted between steps; only its coordinates and the separate HTML labels change. */
-export function OnboardingIllustration({ scene, mode }: { scene: DrawingScene; mode: AccountsMode }) {
+/** Factory's line drawing of its factory. The SVG stays mounted between steps; only its coordinates and the separate HTML labels change. */
+export function FactoryIllustration({ scene, mode }: { scene: DrawingScene; mode: AccountsMode }) {
   const svg = useRef<SVGSVGElement>(null);
   const id = useId().replace(/\W/g, '');
   const motion = useRef<ReturnType<typeof createOnboardingMotion> | undefined>(undefined);
