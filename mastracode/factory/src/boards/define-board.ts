@@ -1,4 +1,5 @@
 import {
+  FACTORY_PHASE_TOOLS,
   cardRuleGroupSchema,
   evaluateRuleGroup,
   FACTORY_GITHUB_EVENTS,
@@ -6,8 +7,10 @@ import {
   FACTORY_INCIDENTIO_EVENTS,
   FACTORY_JIRA_EVENTS,
   FACTORY_LINEAR_EVENTS,
+  IDENTIFIER_RE,
 } from '@internal/factory-contract';
 import type {
+  FactoryPhaseTool,
   BoardPhaseKind,
   FactoryGithubEventName,
   FactoryGithubRuleContext,
@@ -26,7 +29,6 @@ import type {
 } from '@internal/factory-contract';
 import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import {
-  IDENTIFIER_RE,
   isBoardIdentifier,
   MAX_ROLE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
@@ -34,6 +36,10 @@ import {
   SKILL_NAME_RE,
 } from '../rules/validation.js';
 import type { BoardTransitionPolicy } from './transition-policy.js';
+
+// Defined in @internal/factory-contract now; `@mastra/factory/boards/define-board` keeps offering them.
+export { FACTORY_PHASE_TOOLS };
+export type { FactoryPhaseTool };
 
 /** Runs when an agent seated on this board completes the named tool. */
 export type BoardToolResultRuleHandler = FactoryRuleHandler<FactoryToolResultRuleContext>;
@@ -138,10 +144,6 @@ export interface BoardPhaseExitTool {
   /** With `autoApprove`, only cards this matches are approved without a person. */
   readonly autoApproveWhen?: RuleGroup;
 }
-
-/** Factory tools a working phase grants the session that works the card there. */
-export const FACTORY_PHASE_TOOLS = ['factory_record_review_verdict', 'factory_review_source'] as const;
-export type FactoryPhaseTool = (typeof FACTORY_PHASE_TOOLS)[number];
 
 type BoardPhaseBase<PhaseId extends string> = {
   readonly name?: string;

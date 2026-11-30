@@ -38,7 +38,7 @@
     "kimi-k2.6"
   ],
   "reasoning": {
-    "kimi-k2.5": [
+    "kimi-k2.6": [
       {
         "type": "toggle"
       },
@@ -47,19 +47,13 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "deepseek-v4-pro": [
+    "claude-opus-4-7": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "gemini-3.1-pro-preview": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ],
     "claude-sonnet-4-6": [
@@ -80,6 +74,21 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "gemini-3.1-pro-preview": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "deepseek-v4-pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "claude-opus-4-6": [
       {
         "type": "toggle"
@@ -87,12 +96,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high", "max"]
-      }
-    ],
-    "gemini-2.5-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "deepseek-v4-flash": [
@@ -113,7 +116,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "claude-opus-4-7": [
+    "kimi-k2.5": [
       {
         "type": "toggle"
       },
@@ -122,10 +125,7 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "kimi-k2.6": [
-      {
-        "type": "toggle"
-      },
+    "gemini-2.5-pro": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]

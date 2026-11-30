@@ -39,6 +39,12 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
+    "trustedrouter/synth": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
     "trustedrouter/auto": [
       {
         "type": "effort",
@@ -58,12 +64,6 @@
       }
     ],
     "trustedrouter/cheap": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "trustedrouter/synth": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]

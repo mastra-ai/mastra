@@ -1,7 +1,6 @@
 {
   "attachment": [
     "MiniMaxAI/MiniMax-M3.1-Flash",
-    "Prism-ML/Ternary-Bonsai-27B",
     "Qwen/Qwen3.5-9B",
     "Qwen/Qwen3.8-Flash",
     "Qwen/Qwen4-Max",
@@ -21,7 +20,6 @@
   ],
   "temperature": [
     "MiniMaxAI/MiniMax-M3.1-Flash",
-    "Prism-ML/Ternary-Bonsai-27B",
     "Qwen/Qwen3.5-9B",
     "Qwen/Qwen3.6-Plus",
     "Qwen/Qwen3.7-Max",
@@ -48,7 +46,6 @@
   ],
   "structuredOutput": [
     "MiniMaxAI/MiniMax-M3.1-Flash",
-    "Prism-ML/Ternary-Bonsai-27B",
     "Qwen/Qwen3.5-9B",
     "Qwen/Qwen3.6-Plus",
     "Qwen/Qwen3.7-Max",
@@ -76,24 +73,7 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "Prism-ML/Ternary-Bonsai-27B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "tencent/Hy4": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "moonshotai/Kimi-K3.1-Pro": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "max"]
-      }
-    ],
-    "moonshotai/Kimi-K3": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -108,22 +88,40 @@
         "values": ["high", "max"]
       }
     ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "deepseek-ai/DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": [
+    "MiniMaxAI/MiniMax-M3.1-Flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
+    "tencent/Hy4": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "high"]
+      }
+    ],
+    "meta-models/Muse-Spark-Open-816B-A42B": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "meta-models/Muse-Glimmer-30B": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
     "elorian-labs/glimpse-1.0": [
@@ -144,17 +142,17 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
+      {
+        "type": "toggle"
+      }
+    ],
     "Qwen/Qwen3.6-Plus": [
       {
         "type": "toggle"
       }
     ],
     "Qwen/Qwen3.5-9B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen/Qwen3.7-Plus": [
       {
         "type": "toggle"
       }
@@ -168,16 +166,9 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "reflection/Beam-1.0-501B-A23B": [
+    "Qwen/Qwen3.7-Plus": [
       {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "MiniMaxAI/MiniMax-M3.1-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
       }
     ],
     "openai/gpt-oss-120b": [
@@ -186,16 +177,22 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "meta-models/Muse-Glimmer-30B": [
+    "reflection/Beam-1.0-501B-A23B": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "meta-models/Muse-Spark-Open-816B-A42B": [
+    "moonshotai/Kimi-K3.1-Pro": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
+        "values": ["none", "low", "medium", "high", "max"]
+      }
+    ],
+    "moonshotai/Kimi-K3": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "zai-org/GLM-5.2": [
@@ -207,21 +204,16 @@
         "values": ["high", "max"]
       }
     ],
-    "zai-org/GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
+    "zai-org/GLM-5.3": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

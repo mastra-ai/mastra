@@ -22,3 +22,4 @@ export * from './model-pack-entry-label';
 export * from './model-pack-header';
 export * from './model-pack-model-picker';
 export * from './model-pack-timeline';
+export * from './providers';

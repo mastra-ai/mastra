@@ -192,6 +192,7 @@ export class KnowledgePG extends KnowledgeStorage {
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
     } as const;
   }
 
@@ -302,7 +303,7 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.getPages(input);
   }
 
-  override lockPages(ids: string[]): Promise<void> {
+  override lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
     return this.#pages.lockPages(ids);
   }
 
@@ -318,6 +319,48 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgeStorage['getPageParents']>[0],
   ): ReturnType<KnowledgeStorage['getPageParents']> {
     return this.#pages.getPageParents(input);
+  }
+
+  override getPageChains(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageChains']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageChains']>> {
+    return this.#pages.getPageChains(input);
+  }
+
+  override getPagesByPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesByPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesByPaths']>> {
+    return this.#pages.getPagesByPaths(input);
+  }
+
+  override getLastChildPositions(
+    input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {
+    return this.#pages.getLastChildPositions(input);
+  }
+
+  override findPagesByNames(
+    input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
+    return this.#pages.findPagesByNames(input);
+  }
+
+  override getPageSubtrees(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
+    return this.#pages.getPageSubtrees(input);
+  }
+
+  override listNotesByPages(
+    input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
+    return this.#pages.listNotesByPages(input);
+  }
+
+  override applyPageWrites(
+    input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
+    return this.#pages.applyPageWrites(input);
   }
 
   override getPageByPath(

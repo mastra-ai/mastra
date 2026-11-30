@@ -1,4 +1,9 @@
-import type { FactoryTransitionResult } from '@internal/factory-contract';
+import type {
+  AuditContext,
+  FactoryDispatchFailureCode,
+  FactoryRuleRejectionCode,
+  FactoryTransitionResult,
+} from '@internal/factory-contract';
 
 import type { AnyWorkflow } from '@mastra/core/workflows';
 import type { BoardRegistry } from '../boards/index.js';
@@ -6,6 +11,8 @@ import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import type { FactoryTransitionRequest, FactoryTransitionService } from '../rules/transition-service.js';
+import type { AuditActorProfileInput } from '../storage/domains/audit/base.js';
+import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryCardRunState } from './board-workflow.js';
 
@@ -36,6 +43,38 @@ export type FactoryRunEndedBinding = Pick<
    */
   runsAgain?: boolean;
 };
+
+/** A card and the role whose runs work it: the seat a run of the card's phase sits in, bound or not yet. */
+export type FactoryCardSeat = Pick<FactoryRunEndedBinding, 'role' | 'orgId' | 'factoryProjectId' | 'workItemId'>;
+
+/**
+ * A person's Stop of a card's run: the seat, and the key (`idempotencyKey`) of the phase run decision
+ * the stopped run was started by, read before the abort.
+ */
+export interface FactoryCardStop extends FactoryCardSeat {
+  runKey: string;
+}
+
+/** The person who stopped a card's run, and where from, for the card's audit trail only. */
+export interface FactoryStoppedBy {
+  userId: string;
+  actorProfile?: AuditActorProfileInput;
+  context?: AuditContext;
+}
+
+/** One failed attempt at running a card's phase: its failure code, never its error text. */
+export interface FactoryRunFailure {
+  /** The dispatch failure's code, or a board rule's refusal code when a rule refused the run's move. */
+  code: FactoryDispatchFailureCode | FactoryRuleRejectionCode;
+  /** Which attempt of the decision failed, counting from 1. */
+  attempt: number;
+  /** True when no attempt follows this one. */
+  terminal: boolean;
+  /** The decision that ran the phase; with `attempt`, it names this failure. */
+  decisionId: string;
+  /** The decision's `idempotencyKey`: a failure of another run than the card's current one is not its. */
+  runKey: string;
+}
 
 /**
  * Decides how a card moves across its board. Every stage change from outside the engine (a
@@ -78,6 +117,31 @@ export interface FactoryBoardEngine {
    */
   runPaused?(binding: FactoryRunEndedBinding, reason: 'approval'): Promise<void>;
   /**
+   * Tells the engine that an attempt at running a card's phase failed, for an engine that keeps
+   * what a card is doing. The dispatcher tells it once it recorded the failure, `terminal` when
+   * it won't try again. It can be told more than once for one attempt.
+   */
+  runFailed?(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<void>;
+  /**
+   * Tells the engine that a person stopped the run of a session bound to a card, for an engine
+   * that keeps what a card is doing. The card stays in its phase until someone starts it again.
+   * A Stop naming another run than the one the card's last move started (one before a restart) changes nothing.
+   * `by` is the person who stopped it, for the card's audit trail.
+   */
+  runStopped?(stop: FactoryCardStop, by?: FactoryStoppedBy): Promise<void>;
+  /**
+   * Looks at the cards whose automation is past its deadline at `now`, for an engine that keeps
+   * deadlines; Factory calls it about once a minute in every process. Moves it makes go through
+   * `engine`, the engine Factory holds.
+   */
+  sweep?(now: number, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<void>;
+  /**
+   * Takes on a card that has no record with this engine yet (it was filed under another engine),
+   * in the state it is in now, for an engine that keeps what a card is doing. Answers whether it
+   * took the card on: a card it already holds is left as it is.
+   */
+  adopt?(card: CardAddress): Promise<boolean>;
+  /**
    * What the card is doing as the engine last recorded it, for an engine that keeps that. Nothing
    * for a card it has no record of.
    */
@@ -105,11 +169,14 @@ export interface FactoryBoardEngineContext {
   /** Factory's governed stage-transition service, with every board check and commit hook installed. */
   transitionService: Pick<FactoryTransitionService, 'transition'>;
   /** Reads the card a run ended on, with the outcome its session reported. */
-  workItems: Pick<WorkItemsStorage, 'get'> & Partial<Pick<WorkItemsStorage, 'getTransitionResultByIngress'>>;
+  workItems: Pick<WorkItemsStorage, 'get'> &
+    Partial<Pick<WorkItemsStorage, 'getTransitionResultByIngress' | 'listActiveRunBindings' | 'listDeferredDecisions'>>;
   /** The boards cards are filed on, built in and stored. */
   boards: BoardRegistry | ProjectBoardSource;
   /** The runs on a card's sessions, for an engine that stops them when a person moves the card. */
   runs?: FactoryCardRuns;
+  /** The audit trail, for an engine that records when a card comes to need attention. */
+  audit?: AuditRecorder;
 }
 
 type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;
@@ -119,10 +186,16 @@ export interface FactoryCardRuns {
   inFlight(card: CardAddress): Promise<boolean>;
   /**
    * Stops the runs in flight on the card's sessions for the person `by`, as that person's Stop
-   * does; they end on their own time. Answers whether it stopped any: a run another process holds
-   * is out of its reach, and with a run on a session that person may not drive, it stops none.
+   * does, or for Factory itself without one; they end on their own time. Answers whether it
+   * stopped any: a run another process holds is out of its reach, and with a run on a session
+   * that person may not drive, it stops none.
    */
-  stop(card: CardAddress, by: { userId: string }): Promise<boolean>;
+  stop(card: CardAddress, by?: { userId: string }): Promise<boolean>;
+  /**
+   * Whether a session of the card holds a run parked on a person's answer (an approval, a
+   * question), as stored: it still holds it after the process that ran it is gone.
+   */
+  parked?(card: CardAddress & { role: string }): Promise<boolean>;
 }
 
 export type FactoryBoardEngineFactory = (context: FactoryBoardEngineContext) => FactoryBoardEngine;
