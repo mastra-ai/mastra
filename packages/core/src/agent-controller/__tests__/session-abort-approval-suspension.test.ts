@@ -639,6 +639,26 @@ describe('deferred abort completion for suspended tool calls (#24735)', () => {
     await waiting;
   });
 
+  // A stop whose decline fails has done all it will. A delete waiting on it must not sit out the whole timeout
+  // (COR-1677).
+  it('Given an aborted approval gate, When declining the gated call fails, Then abortSettled does not wait out its timeout', async () => {
+    const { session, agent } = await createHarness('deferred-decline-fails', false);
+    vi.spyOn(agent, 'sendToolApproval').mockRejectedValue(new Error('storage down'));
+    const gated = new Promise<void>(resolve =>
+      session.subscribe((event: AgentControllerEvent) => {
+        if (event.type === 'tool_approval_required') resolve();
+      }),
+    );
+    void session.sendMessage({ content: 'find dero' }).catch(() => {});
+    await gated;
+
+    session.abort({ localOnly: true });
+    const started = Date.now();
+    await session.abortSettled({ timeoutMs: 5_000 });
+
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it('Given a successor run that is itself aborted, When the stale settlement lands, Then it does not re-run teardown with the old mode', async () => {
     const { session, streamAbort, flush } = await abortParkedSuspension('deferred-successor-aborted', true);
 
