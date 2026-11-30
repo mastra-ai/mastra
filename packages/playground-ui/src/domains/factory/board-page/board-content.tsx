@@ -38,6 +38,7 @@ import { shownBoardPhases } from './board-phases';
 import type { ShownPhase } from './board-phases';
 import { boardPhasesRequest, deeperPhaseWindow } from './board-phases-request';
 import { FactoryBoardViewControls } from './board-view-controls';
+import { useAttentionReasons } from './use-attention-reasons';
 import { useBoardComposer } from './use-board-composer';
 import { useBoardDecisions } from './use-board-decisions';
 import { useBoardDeepLink } from './use-board-deep-link';
@@ -140,6 +141,7 @@ export function BoardContent({
   const relatedItemsFor = useMemo(() => relatedWorkItemIndex(cards), [cards]);
   const cardSessions = useCardSessions(factoryProjectId);
   const decisions = useBoardDecisions(factoryProjectId);
+  const attentionReasons = useAttentionReasons(factoryProjectId, decisions.effectByItem);
   const runQueue = useRunQueue(factoryProjectId);
   // Keyed by card, not by the card's board decision: the board reads the newest
   // decisions while the queue lists the oldest waiters, so a waiting run can be
@@ -310,6 +312,7 @@ export function BoardContent({
                 evaluatingStage={items.evaluatingStages.get(item.id)}
                 transitionReason={items.transitionReasons[item.id]}
                 decision={decisions.effectByItem.get(item.id)}
+                attentionReason={attentionReasons.get(item.id)}
                 queuePosition={queuePositions.get(item.id)}
                 proposal={decisions.proposalByItem.get(item.id)}
                 approvingDecisionId={decisions.approvingId}

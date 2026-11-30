@@ -1,6 +1,6 @@
 import { cardThreadSession, itemThreadSession } from '@internal/factory-contract';
 import type { SessionRowStatus, WorkItem, FactoryDecisionSummary } from '@mastra/client-js';
-import { useBoardCatalog, useWorkItemRunStateQuery } from '@mastra/react/hooks/factory';
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import type { ReactElement } from 'react';
 import { BoardCard, useBoardNavigation } from '../board';
 import type { DragPayload } from '../board/board-drag';
@@ -35,6 +35,7 @@ export function WorkItemCard({
   evaluatingStage,
   transitionReason,
   decision,
+  attentionReason,
   proposal,
   approvingDecisionId,
   retryingDecisionId,
@@ -63,6 +64,8 @@ export function WorkItemCard({
   evaluatingStage?: string;
   transitionReason?: string;
   decision?: FactoryDecisionSummary;
+  /** Why the card's failed phase run needs a person, as its board run records it; the board resolves it. */
+  attentionReason?: string;
   /** The decision's place in the run queue while it waits for a run slot. */
   queuePosition?: number;
   /** Run a rule wants to start on this card, waiting for someone to release it. */
@@ -93,13 +96,6 @@ export function WorkItemCard({
   const catalog = useBoardCatalog(item.githubProjectId);
   const boardId = itemBoard(item);
   const definition = catalog.data?.find(board => board.id === boardId);
-  // Only a card whose automation failed asks its board run why: one read per such card, not per card.
-  const { data: runState } = useWorkItemRunStateQuery(
-    item.githubProjectId,
-    item.id,
-    // Only a failed phase run is the card's run's to explain; a failed move or sync is not.
-    decision?.status === 'failed' && decision.type === 'invokeSkill',
-  );
   const {
     moves,
     proposedRunLabel,
@@ -118,7 +114,7 @@ export function WorkItemCard({
     retryingDecisionId,
     sessionStatus,
     sessionHolds,
-    ...(runState?.state === 'needs_attention' && runState.reason ? { attentionReason: runState.reason } : {}),
+    ...(attentionReason ? { attentionReason } : {}),
     onApproveProposal,
     onRetryDecision,
     onMove,

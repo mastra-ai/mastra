@@ -495,6 +495,73 @@ describe('Board card pending states', () => {
     expect(within(moved).queryByText('Agent run ended in error')).not.toBeInTheDocument();
   });
 
+  it("keeps the generic failure until the card's board run records the failure the card shows", async () => {
+    stubBoardEndpoints();
+    const failed = {
+      id: 'decision-3',
+      evaluationId: 'evaluation-1',
+      workItemId: ITEM_ID,
+      type: 'invokeSkill',
+      status: 'failed',
+      attempts: 1,
+      failureOccurrence: 1,
+      source: null,
+      failureCode: 'run_overdue',
+      canRetry: true,
+      lastError: null,
+      createdAt: '2026-07-18T00:00:00.000Z',
+      updatedAt: '2026-07-18T00:01:00.000Z',
+      completedAt: null,
+    };
+    let decision: Record<string, unknown> = failed;
+    // The run still records the failure before this one: its reason is not this failure's.
+    let runState: Record<string, unknown> = {
+      state: 'needs_attention',
+      phase: 'execute',
+      probes: 0,
+      attempts: 5,
+      failure: 'run_failed',
+      reason: 'Agent run ended in error',
+    };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/decisions`, () =>
+        HttpResponse.json({ decisions: [decision] }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
+        HttpResponse.json({ runState }),
+      ),
+    );
+
+    // Another failure of the same attempt count: still not the one the run records.
+    decision = { ...failed, attempts: 5 };
+    renderWorkBoard();
+    const otherFailure = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(await within(otherFailure).findByText('Automated run could not start')).toBeVisible();
+    expect(within(otherFailure).queryByText('Agent run ended in error')).not.toBeInTheDocument();
+    cleanup();
+
+    // A board rule's refusal reaches the decision as a failure it can't name: its attempt tells it apart.
+    decision = { ...failed, id: 'decision-4', failureCode: 'unknown' };
+    renderWorkBoard();
+    const refusedBefore = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(await within(refusedBefore).findByText('Automated run could not start')).toBeVisible();
+    expect(within(refusedBefore).queryByText('Agent run ended in error')).not.toBeInTheDocument();
+    cleanup();
+
+    // Once the run records the refusal, its reason is the card's.
+    runState = {
+      ...runState,
+      attempts: 1,
+      failure: 'forbidden',
+      reason: "A board rule refused the run's move: the board refused the move",
+    };
+    renderWorkBoard();
+    const refused = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(
+      await within(refused).findByText("A board rule refused the run's move: the board refused the move"),
+    ).toBeVisible();
+  });
+
   it('opens the session a card shows from the card itself', async () => {
     stubBoardEndpoints();
     renderWorkBoard();
