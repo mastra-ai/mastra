@@ -1839,6 +1839,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "role": {
                       "type": "string"
                     },
+                    "agentId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
