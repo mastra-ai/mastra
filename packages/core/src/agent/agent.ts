@@ -364,7 +364,7 @@ import type { AgentStreamStepFinishPayload } from './streams/wire';
 import type { SubAgent, SubAgentToolCall, SubAgentToolResult } from './subagent';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
-import { formatToolName } from './tool-name';
+import { formatToolName, recordRawToolNames } from './tool-name';
 import { TripWire } from './trip-wire';
 import { isDurableAgentLike } from './types';
 import type {
@@ -8318,8 +8318,14 @@ export class Agent<
       throw error;
     }
 
+    // Capture the raw registration keys before `formatTools` renames them.
+    // Durable recovery must prove the exact registered tool is present, and the
+    // canonical keys it sees are many-to-one (#31272).
+    const rawToolNames = Object.keys(allTools);
     const formattedTools = this.formatTools(allTools);
-    return this.wrapToolsWithHooks(formattedTools, this.resolveToolHooks(hooks));
+    const executionTools = this.wrapToolsWithHooks(formattedTools, this.resolveToolHooks(hooks));
+    recordRawToolNames(executionTools, rawToolNames);
+    return executionTools;
   }
 
   /**

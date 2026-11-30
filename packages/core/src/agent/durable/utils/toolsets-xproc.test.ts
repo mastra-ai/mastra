@@ -38,6 +38,14 @@ const lookupTicket = createTool({
   inputSchema: z.object({ id: z.string() }),
   execute: async ({ id }) => id,
 });
+// A *different* worker tool whose raw key canonicalizes to the same execution
+// name as `tickets.lookup-ticket`: both become `tickets_lookup-ticket`.
+const slashLookupTicket = createTool({
+  id: 'tickets/lookup-ticket',
+  description: 'Look up a ticket (slash variant)',
+  inputSchema: z.object({ id: z.string() }),
+  execute: async ({ id }) => id,
+});
 
 function setup(tools: ToolsInput = { echo }) {
   const agent = new Agent({
@@ -82,6 +90,11 @@ function resolve(mastra: Mastra, toolsets: Record<string, Record<string, unknown
 /** A worker that registered the dotted tool, so it rebuilds under `tickets_lookup-ticket`. */
 function workerWithLookupTicket() {
   return setup({ echo, 'tickets.lookup-ticket': lookupTicket });
+}
+
+/** A worker that registered only the differently-named slash tool. */
+function workerWithOnlySlashTicket() {
+  return setup({ echo, 'tickets/lookup-ticket': slashLookupTicket });
 }
 
 const dottedToolset = { tickets: { 'tickets.lookup-ticket': lookupTicket } };
@@ -145,6 +158,22 @@ describe('cross-process toolsets', () => {
 
   it('still rejects a dotted toolset name the worker never registered (resolveRuntimeDependencies)', async () => {
     const promise = resolve(setup(), dottedToolset);
+    await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+    await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
+  });
+
+  // The persisted raw name and the worker's raw name both canonicalize to
+  // `tickets_lookup-ticket`. The unrelated slash tool must not satisfy the
+  // dotted name — canonical-key membership alone is not proof of identity.
+  it('rejects a colliding raw name the worker did not register (rebuildRunToolsFromMastra)', async () => {
+    const promise = rebuild(workerWithOnlySlashTicket(), dottedToolset);
+    await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+    await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
+    expect(globalRunRegistry.has(RUN_ID)).toBe(false);
+  });
+
+  it('rejects a colliding raw name the worker did not register (resolveRuntimeDependencies)', async () => {
+    const promise = resolve(workerWithOnlySlashTicket(), dottedToolset);
     await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
     await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
   });

@@ -23,7 +23,7 @@ import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
 import { SaveQueueManager } from '../../save-queue';
-import { formatToolName } from '../../tool-name';
+import { formatToolName, rawToolNamesOf } from '../../tool-name';
 import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
 import { recordRunSavedMessages } from '../run-message-refs';
@@ -276,6 +276,13 @@ function isHydratedRegistryEntry(entry: RunRegistryEntry | undefined): boolean {
 /**
  * Throws when call-time `toolsets` tools named in the durable options are missing
  * after a cross-process rebuild, instead of silently running without them.
+ *
+ * The persisted names are raw, but the rebuilt tools are keyed by the canonical
+ * execution names `Agent.formatTools` produces. Formatting is many-to-one, so a
+ * canonical key can belong to a *different* registered tool (`tickets.lookup-ticket`
+ * and `tickets/lookup-ticket` both become `tickets_lookup-ticket`). Match on the
+ * raw registration keys the worker actually registered, not on the canonical
+ * key alone, so recovery never resumes with the wrong tool (#31272).
  */
 function assertToolsetToolsAvailable(
   tools: Record<string, unknown>,
@@ -283,7 +290,10 @@ function assertToolsetToolsAvailable(
   agentId: string,
   runId: string,
 ): void {
-  const missingToolsetTools = (toolsetToolNames ?? []).filter(name => !(formatToolName(name) in tools));
+  const rawToolNames = rawToolNamesOf(tools);
+  const missingToolsetTools = (toolsetToolNames ?? []).filter(name =>
+    rawToolNames ? !rawToolNames.has(name) : !(formatToolName(name) in tools),
+  );
   if (missingToolsetTools.length > 0) {
     throw new MastraError({
       id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE',
