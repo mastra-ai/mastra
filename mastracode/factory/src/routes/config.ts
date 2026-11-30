@@ -248,6 +248,8 @@ export async function listProviders({
 
   for (const model of models) {
     if (seen.has(model.provider)) continue;
+    // The host shows Gateway itself, so its row stays out even when the catalog lists its models.
+    if (controller.gatewayServedByHost && model.provider === MASTRA_GATEWAY_CATALOG_PROVIDER) continue;
 
     if (tenantCredentials && isDeploymentModelProvider(model.provider)) {
       // Credentials for these providers live on the server process, never in
@@ -1087,6 +1089,12 @@ export interface ConfigRoutesDeps extends RouteDependencies {
  *   - `PUT    /web/config/om/thresholds`           — set observation/reflection thresholds
  *   - `PUT    /web/config/om/observe-attachments`  — set observe-attachments (auto/on/off)
  */
+function gatewayFailure(c: Context, error: unknown) {
+  return error instanceof MastraGatewayError
+    ? c.json({ error: error.message }, error.status)
+    : c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+}
+
 /** Dependencies injected into {@link ProviderRoutes}. */
 export type ProviderRoutesDeps = Pick<
   ConfigRoutesDeps,
@@ -1105,6 +1113,7 @@ export type ProviderRoutesDeps = Pick<
  *   - `GET    /web/config/providers`               — providers and where each one's credential comes from
  *   - `PUT    /web/config/providers/:provider/key` — save an API key for the caller or the org
  *   - `DELETE /web/config/providers/:provider/key` — remove it
+ *   - `POST   /web/config/providers/mastra/connect` — connect Mastra Gateway with the caller's account
  */
 export class ProviderRoutes {
   constructor(private readonly deps: ProviderRoutesDeps) {}
@@ -1244,6 +1253,41 @@ export class ProviderRoutes {
           }
         },
       }),
+
+      registerApiRoute(`/web/config/providers/${MASTRA_GATEWAY_CATALOG_PROVIDER}/connect`, {
+        method: 'POST',
+        requiresAuth: false,
+        handler: async c => {
+          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: options.modelCredentials });
+          if ('response' in ctx) return ctx.response;
+          if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
+          let body: { scope?: unknown };
+          try {
+            body = await c.req.json();
+          } catch {
+            return c.json({ error: 'Invalid JSON body' }, 400);
+          }
+          const scope = body.scope === 'org' ? 'org' : 'user';
+          if (scope === 'org' && !(await auth.isOrganizationAdmin(loose(c), ctx.orgId))) {
+            return c.json({ error: 'organization_admin_required' }, 403);
+          }
+          const tenant = scope === 'org' ? { orgId: ctx.orgId } : { orgId: ctx.orgId, userId: ctx.userId };
+          try {
+            // A server with its own gateway key does not offer this connect. Never mint a
+            // second key there, even for a client that still calls the route.
+            const serverHasKey = Boolean(MastraCodeGateway.getMastraGatewayApiKey());
+            if (!serverHasKey && !(await ctx.storage.getCredential(tenant, MASTRA_GATEWAY_PROVIDER))) {
+              const apiKey = await createGatewayKey(auth, loose(c), ctx.orgId, scope);
+              await ctx.storage.setCredential(tenant, MASTRA_GATEWAY_PROVIDER, { type: 'api_key', key: apiKey });
+              onCredentialsChanged(tenant);
+            }
+            const providers = await listTenantProviders(await ctx.storage.listCredentials(ctx.orgId, ctx.userId));
+            return c.json({ ok: true, provider: providers.find(p => p.provider === MASTRA_GATEWAY_CATALOG_PROVIDER) });
+          } catch (error) {
+            return gatewayFailure(loose(c), error);
+          }
+        },
+      }),
     ];
   }
 }
@@ -1256,10 +1300,6 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
     const connectWithMastraAccount = auth.fetchPlatformAsUser !== undefined;
     const listTenantProviders = (records: CredentialRecord[]) =>
       listProviders({ controller, tenantCredentials: records, deploymentProviders, connectWithMastraAccount });
-    const gatewayFailure = (c: Context, error: unknown) =>
-      error instanceof MastraGatewayError
-        ? c.json({ error: error.message }, error.status)
-        : c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
     const onCustomProvidersChanged = options.onCustomProvidersChanged ?? (() => {});
     // Model resolution reads the per-org snapshot; the model catalog reads custom
     // providers through the gateway and caches them. Refresh both after a write.
@@ -1450,41 +1490,6 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
       }),
 
       ...new ProviderRoutes(options).routes(),
-
-      registerApiRoute(`/web/config/providers/${MASTRA_GATEWAY_CATALOG_PROVIDER}/connect`, {
-        method: 'POST',
-        requiresAuth: false,
-        handler: async c => {
-          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: options.modelCredentials });
-          if ('response' in ctx) return ctx.response;
-          if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
-          let body: { scope?: unknown };
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const scope = body.scope === 'org' ? 'org' : 'user';
-          if (scope === 'org' && !(await auth.isOrganizationAdmin(loose(c), ctx.orgId))) {
-            return c.json({ error: 'organization_admin_required' }, 403);
-          }
-          const tenant = scope === 'org' ? { orgId: ctx.orgId } : { orgId: ctx.orgId, userId: ctx.userId };
-          try {
-            // A server with its own gateway key does not offer this connect. Never mint a
-            // second key there, even for a client that still calls the route.
-            const serverHasKey = Boolean(MastraCodeGateway.getMastraGatewayApiKey());
-            if (!serverHasKey && !(await ctx.storage.getCredential(tenant, MASTRA_GATEWAY_PROVIDER))) {
-              const apiKey = await createGatewayKey(auth, loose(c), ctx.orgId, scope);
-              await ctx.storage.setCredential(tenant, MASTRA_GATEWAY_PROVIDER, { type: 'api_key', key: apiKey });
-              onCredentialsChanged(tenant);
-            }
-            const providers = await listTenantProviders(await ctx.storage.listCredentials(ctx.orgId, ctx.userId));
-            return c.json({ ok: true, provider: providers.find(p => p.provider === MASTRA_GATEWAY_CATALOG_PROVIDER) });
-          } catch (error) {
-            return gatewayFailure(loose(c), error);
-          }
-        },
-      }),
 
       registerApiRoute(`/web/config/providers/${MASTRA_GATEWAY_CATALOG_PROVIDER}/credits`, {
         method: 'GET',

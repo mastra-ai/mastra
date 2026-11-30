@@ -5,13 +5,15 @@ import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { ProviderRoutes } from './config.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 
-async function setup(controllerOptions: { gatewayServedByHost?: boolean } = {}) {
+async function setup(controllerOptions: { gatewayServedByHost?: boolean; withGatewayModel?: boolean } = {}) {
   const seed = await createFactoryStorageForTests();
+  const { withGatewayModel, ...catalogOptions } = controllerOptions;
   const controller = {
     listAvailableModels: async () => [
       { id: 'anthropic/claude-fable-5', modelName: 'claude-fable-5', provider: 'anthropic', hasApiKey: false },
+      ...(withGatewayModel ? [{ id: 'mastra/gpt-4o', modelName: 'gpt-4o', provider: 'mastra', hasApiKey: true }] : []),
     ],
-    ...controllerOptions,
+    ...catalogOptions,
   };
   const app = new Hono<{ Variables: { factoryAuthUser: { workosId: string; organizationId: string } } }>();
   app.use('*', async (c, next) => {
@@ -62,5 +64,19 @@ describe('ProviderRoutes', () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+
+  it('leaves out a Gateway row the catalog lists when the host serves Gateway', async () => {
+    const { app } = await setup({ gatewayServedByHost: true, withGatewayModel: true });
+
+    const body: { providers: { provider: string }[] } = await (await app.request('/web/config/providers')).json();
+    expect(body.providers.map(p => p.provider)).toEqual(['anthropic']);
+  });
+
+  it('serves the Mastra Gateway connect it can advertise', async () => {
+    const { app } = await setup();
+
+    const res = await app.request('/web/config/providers/mastra/connect', { method: 'POST' });
+    expect(res.status).not.toBe(404);
   });
 });

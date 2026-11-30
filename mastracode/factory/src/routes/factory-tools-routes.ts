@@ -15,7 +15,7 @@ export interface FactoryToolsProjects {
 }
 
 /**
- * The Connect connections whose tools every session in a Factory project gets:
+ * A Factory project's saved Connect connection selection:
  * `GET`/`PUT /web/factory/projects/:id/tools`. Admins change them; members read them.
  */
 export function factoryToolsRoutes({
@@ -25,16 +25,17 @@ export function factoryToolsRoutes({
   auth: RouteAuth;
   projects: FactoryToolsProjects;
 }): ApiRoute[] {
-  const resolve = async (c: Context): Promise<{ orgId: string; id: string } | { response: Response }> => {
+  const resolve = async (
+    c: Context,
+  ): Promise<{ orgId: string; id: string; project: FactoryProject } | { response: Response }> => {
     await auth.ensureUser(c);
     const tenant = auth.tenant(c);
     if (!tenant?.orgId) return { response: c.json({ error: 'unauthorized' }, 401) };
     await projects.ensureReady();
     const id = c.req.param('id');
-    if (!id || !(await projects.get({ orgId: tenant.orgId, id }))) {
-      return { response: c.json({ error: 'Project not found' }, 404) };
-    }
-    return { orgId: tenant.orgId, id };
+    const project = id ? await projects.get({ orgId: tenant.orgId, id }) : null;
+    if (!id || !project) return { response: c.json({ error: 'Project not found' }, 404) };
+    return { orgId: tenant.orgId, id, project };
   };
 
   return [
@@ -44,8 +45,7 @@ export function factoryToolsRoutes({
       handler: async c => {
         const scope = await resolve(c);
         if ('response' in scope) return scope.response;
-        const project = await projects.get(scope);
-        return c.json({ connectConnectionIds: project?.connectConnectionIds ?? [] });
+        return c.json({ connectConnectionIds: scope.project.connectConnectionIds });
       },
     }),
     registerApiRoute('/web/factory/projects/:id/tools', {
@@ -60,7 +60,7 @@ export function factoryToolsRoutes({
           return c.json({ error: 'invalid_tools', message: parsed.error.issues[0]?.message }, 400);
         }
         const connectConnectionIds = [...new Set(parsed.data.connectConnectionIds)];
-        const project = await projects.update({ ...scope, input: { connectConnectionIds } });
+        const project = await projects.update({ orgId: scope.orgId, id: scope.id, input: { connectConnectionIds } });
         if (!project) return c.json({ error: 'Project not found' }, 404);
         return c.json({ connectConnectionIds: project.connectConnectionIds });
       },

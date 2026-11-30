@@ -94,7 +94,7 @@ export interface FactoryProject {
   buildOnPushEnabled: boolean;
   /** Minutes after a push-triggered attempt during which further pushes do not build. */
   buildPushDebounceMinutes: number;
-  /** Project Connect connections whose tools every session in this Factory gets, over the agent's own. */
+  /** The project's saved selection of Connect connections for Factory sessions; hosts decide how runs use it. */
   connectConnectionIds: string[];
   createdAt: Date;
   updatedAt: Date;
