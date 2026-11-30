@@ -1699,6 +1699,26 @@ describe('Scorer Utils', () => {
         expect(result.score).toBe(1);
         expect(result.extraSteps).toEqual(['extra']);
       });
+
+      it('should give the same score in any order of loose and specific expected steps', () => {
+        const actual: Trajectory = {
+          steps: [
+            { stepType: 'tool_call', name: 'search', toolArgs: { q: 'dogs' } },
+            { stepType: 'tool_call', name: 'search', toolArgs: { q: 'cats' } },
+          ],
+        };
+        const anySearch: ExpectedStep = { name: 'search' };
+        const dogSearch: ExpectedStep = { stepType: 'tool_call', name: 'search', toolArgs: { q: 'dogs' } };
+
+        for (const steps of [
+          [anySearch, dogSearch],
+          [dogSearch, anySearch],
+        ]) {
+          const result = compareTrajectories(actual, { steps }, { ordering: 'unordered' });
+          expect(result.score).toBe(1);
+          expect(result.missingSteps).toEqual([]);
+        }
+      });
     });
 
     describe('ExpectedStep matching', () => {
