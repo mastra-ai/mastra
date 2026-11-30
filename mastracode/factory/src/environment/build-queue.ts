@@ -35,8 +35,6 @@ export type EnvironmentBuildTask =
       templateId?: string;
       heads: EnvironmentHeads;
       startedAt: string;
-      /** Poll step, from 0. With the build id it names the task, so overlapping starts share one check loop. */
-      attempt?: number;
     };
 
 export interface EnvironmentBuildQueue {
@@ -119,7 +117,6 @@ export class QueuedEnvironmentBuilds {
         ...(outcome.templateId ? { templateId: outcome.templateId } : {}),
         heads: outcome.heads,
         startedAt: this.#now().toISOString(),
-        attempt: 0,
       });
     } else if (trigger === 'settings' && outcome.outcome === 'skipped' && outcome.reason === 'starting') {
       await this.#enqueueStart(projectId, 'settings', SETTINGS_RETRY_SECONDS);
@@ -150,7 +147,7 @@ export class QueuedEnvironmentBuilds {
     const checked = await checkEnvironmentBuild(deps, { projectId: task.projectId, heads: task.heads, started });
     if (checked.status === 'pending') {
       if (this.#now().getTime() - Date.parse(task.startedAt) < (this.#options.maxWaitMs ?? MAX_BUILD_WAIT_MS)) {
-        await this.#enqueueCheck({ ...task, attempt: (task.attempt ?? 0) + 1 });
+        await this.#enqueueCheck(task);
         return;
       }
       this.#settled(task.projectId, { ...started, status: 'unknown', reason: 'Build wait timed out.' });
@@ -202,11 +199,18 @@ export class QueuedEnvironmentBuilds {
     }
   }
 
+  /**
+   * Every check runs on the next shared `checkSeconds` boundary and is named by build and boundary,
+   * so a start that finds the build running queues the same task the build's loop already has
+   * pending, and the queue drops it: one check loop per build, however many starts land.
+   */
   async #enqueueCheck(task: Extract<EnvironmentBuildTask, { kind: 'check' }>) {
+    const step = this.#options.checkSeconds ?? DEFAULT_BUILD_CHECK_SECONDS;
+    const slot = Math.floor(this.#now().getTime() / 1000 / step) + 1;
     await this.#options.queue.enqueue({
       task,
-      name: `check-${task.buildId}-${task.attempt ?? 0}`,
-      delaySeconds: this.#options.checkSeconds ?? DEFAULT_BUILD_CHECK_SECONDS,
+      name: `check-${task.buildId}-${slot}`,
+      delaySeconds: Math.max(1, Math.ceil(slot * step - this.#now().getTime() / 1000)),
     });
   }
 }

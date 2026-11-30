@@ -69,10 +69,11 @@ describe('QueuedEnvironmentBuilds', () => {
     await expect(builds.start('p1', 'manual')).resolves.toMatchObject({ buildId: 'b1' });
     const check = enqueued[0]!;
     expect(check).toMatchObject({ task: { kind: 'check', buildId: 'b1' }, delaySeconds: 15 });
+    expect(check.name).toMatch(/^check-b1-\d+$/);
 
     checkEnvironmentBuild.mockResolvedValueOnce({ status: 'pending' });
     await builds.handle(check.task);
-    expect(enqueued[1]).toEqual({ ...check, name: 'check-b1-1', task: { ...check.task, attempt: 1 } });
+    expect(enqueued[1]).toEqual(check);
 
     checkEnvironmentBuild.mockResolvedValueOnce({ outcome: 'started', buildId: 'b1', status: 'ready' });
     await builds.handle(check.task);
@@ -157,16 +158,15 @@ describe('QueuedEnvironmentBuilds', () => {
     expect(enqueued).toMatchObject([{ task: { kind: 'check', buildId: 'b1', heads: { r: 'sha' } } }]);
   });
 
-  it('settles a build once when several starts land while it runs', async () => {
-    const live = new Set<string>();
-    const tasks: EnvironmentBuildTask[] = [];
+  it('keeps one check loop per build, even for a start that lands after a check has run', async () => {
+    // The queue drops a task whose name is still pending, and frees the name once the task runs.
+    const pending = new Map<string, EnvironmentBuildTask>();
     const settled: unknown[] = [];
+    let clock = Date.parse('2026-11-30T00:00:03Z');
     const builds = new QueuedEnvironmentBuilds({
       queue: {
         enqueue: async ({ task, name }) => {
-          if (name && live.has(name)) return;
-          if (name) live.add(name);
-          tasks.push(task);
+          if (name && !pending.has(name)) pending.set(name, task);
         },
       },
       deps: async () => ({
@@ -181,25 +181,40 @@ describe('QueuedEnvironmentBuilds', () => {
         },
         sourceControl: undefined,
       }),
-      now: () => new Date('2026-11-30T00:00:00Z'),
+      now: () => new Date(clock),
       onSettled: (_id, result) => settled.push(result),
       saveTrigger: async () => undefined,
     });
+    const runNext = async () => {
+      const [name, task] = [...pending][0]!;
+      pending.delete(name);
+      await builds.handle(task);
+    };
+    const start = () => builds.handle({ kind: 'start', projectId: 'p1', trigger: 'manual' });
     runEnvironmentBuild.mockResolvedValue({
       outcome: 'skipped',
       reason: 'in_progress',
       buildId: 'b1',
       heads: { r: 'sha' },
     });
-    for (let i = 0; i < 3; i++) await builds.handle({ kind: 'start', projectId: 'p1', trigger: 'manual' });
-    runEnvironmentBuild.mockReset();
-    expect(tasks.filter(t => t.kind === 'check')).toHaveLength(1);
 
+    for (let i = 0; i < 3; i++) await start();
+    expect(pending.size).toBe(1);
+
+    clock = Date.parse('2026-11-30T00:00:15Z');
     checkEnvironmentBuild.mockResolvedValueOnce({ status: 'pending' });
-    await builds.handle(tasks[0]!);
+    await runNext();
+    expect(pending.size).toBe(1);
+
+    clock = Date.parse('2026-11-30T00:00:21Z');
+    await start();
+    runEnvironmentBuild.mockReset();
+    expect(pending.size).toBe(1);
+
+    clock = Date.parse('2026-11-30T00:00:30Z');
     checkEnvironmentBuild.mockResolvedValueOnce({ outcome: 'started', buildId: 'b1', status: 'ready' });
-    await builds.handle(tasks[1]!);
-    expect(tasks.map(t => (t.kind === 'check' ? t.attempt : t.kind))).toEqual([0, 1]);
+    await runNext();
+    expect(pending.size).toBe(0);
     expect(settled).toHaveLength(1);
   });
 
