@@ -1897,7 +1897,10 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             const repo = repos.find(candidate => candidate.slug === state.slug);
             // A repository the build couldn't clone never ran setup.
             if (!repo?.setupCommand || state.buildError) return [];
-            if (state.setupStatus !== 'ok' && state.setupStatus !== 'failed') return [];
+            // Only the build's own marker proves setup ran there; a failed sync
+            // also reads `failed`.
+            const repoGate = gate.repos.find(candidate => candidate.slug === state.slug)?.gate;
+            if (!repoGate?.setupDone && !repoGate?.failedInBuild) return [];
             const slug = Object.keys(builtHeads!).find(key => key.toLowerCase() === state.slug.toLowerCase());
             return slug ? [{ state, commit: builtHeads![slug]! }] : [];
           });

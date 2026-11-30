@@ -5372,6 +5372,23 @@ describe('factory environment sandbox context', () => {
           expect(repo).not.toHaveProperty('builtCommit');
       });
 
+      it('names no built commit for a repository the build did not set up whose sync then failed', async () => {
+        const { resolver } = builtFixture();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+        // The only secondary is docs, so its sync is the one that fails.
+        mocks.syncEnvironmentRepository.mockRejectedValueOnce(new Error('fetch timed out'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        await boot(resolver, { repos: { hello: true, docs: false }, workspace: true });
+
+        const [hello, docs] = peekSessionEnvironment('session-a')!.repositories;
+        expect(hello).toMatchObject({ slug: 'octocat/hello', builtCommit: 'a'.repeat(40) });
+        expect(docs).toMatchObject({ slug: 'octocat/docs', setupStatus: 'failed' });
+        expect(docs).not.toHaveProperty('builtCommit');
+        warn.mockRestore();
+      });
+
       it("names no built commit for a repository the build couldn't clone", async () => {
         const { resolver } = builtFixture();
         addProject({ setupCommand: 'pnpm i' });
