@@ -244,8 +244,11 @@ function matchesItsMediaType({ data, mediaType = '' }: ToolMediaItem): boolean {
  * are not the media type it is labelled with. Never by position: a wrong guess would stay in the history while the
  * rejected file is sent again.
  */
+/** A file or image in a stored tool result: its tool invocation part and its place in the part's output. */
+type StoredToolMedia = { part: MastraToolInvocationPart; index: number; item: ToolMediaItem };
+
 function omitRejectedToolMedia(messageList: MessageList, error: RejectedPartError): boolean {
-  const found: { part: MastraToolInvocationPart; index: number; item: ToolMediaItem }[] = [];
+  const found: StoredToolMedia[] = [];
   for (const message of messageList.get.all.db()) {
     if (message.role !== 'assistant') continue;
     for (const part of message.content.parts) {
@@ -254,6 +257,15 @@ function omitRejectedToolMedia(messageList: MessageList, error: RejectedPartErro
         if (isToolMediaItem(item)) found.push({ part, index, item });
       });
     }
+  }
+  // An exact path to one media block of a tool result names one stored item, by its place among that result's media.
+  // Only that item goes, and only if its bytes are the block's; otherwise the history stays as it is.
+  const exact = exactToolMediaOf(error);
+  if (exact) {
+    const entry = found.filter(({ part }) => part.toolInvocation.toolCallId === exact.toolUseId)[exact.position];
+    if (!entry || base64Of(entry.item.data) !== exact.payload) return false;
+    replaceToolMedia(messageList, [entry]);
+    return true;
   }
   // When the error's path points at a tool result, only that result may change, even if another result holds the
   // same bytes: identical bytes don't say which attachment the provider rejected.
@@ -269,6 +281,12 @@ function omitRejectedToolMedia(messageList: MessageList, error: RejectedPartErro
   const scope = located || named.length === 0 ? undefined : new Set(named.map(({ part }) => part));
   const mismatched = candidates.filter(({ part, item }) => (!scope || scope.has(part)) && !matchesItsMediaType(item));
   const omitted = [...new Set([...named, ...mismatched])];
+  replaceToolMedia(messageList, omitted);
+  return omitted.length > 0;
+}
+
+/** Replaces each of `omitted` with a note, through the message list. */
+function replaceToolMedia(messageList: MessageList, omitted: StoredToolMedia[]): void {
   for (const part of new Set(omitted.map(({ part }) => part))) {
     const output = toolModelOutputOf(part)!;
     const value = output.value.map((item, index) =>
@@ -285,7 +303,6 @@ function omitRejectedToolMedia(messageList: MessageList, error: RejectedPartErro
       },
     } as MastraToolInvocationPart);
   }
-  return omitted.length > 0;
 }
 
 /**
@@ -349,9 +366,30 @@ function identifiesToolResult(error: RejectedPartError): boolean {
 /** The Anthropic tool result block on the path the error names in the actual rejected request, if there is one. */
 function toolResultAt(error: RejectedPartError): Record<string, unknown> | undefined {
   const body = jsonOf(error.requestBodyValues);
+  return isRecord(body) ? toolResultIn(body, errorPathOf(error, body)) : undefined;
+}
+
+/**
+ * The media block the error's path leads to inside an Anthropic tool result: the result's `tool_use_id`, the block's
+ * place among the result's media blocks, and its base64. `undefined` when the path stops short of one media block.
+ */
+function exactToolMediaOf(
+  error: RejectedPartError,
+): { toolUseId: unknown; position: number; payload: string } | undefined {
+  const body = jsonOf(error.requestBodyValues);
   if (!isRecord(body)) return undefined;
+  const path = errorPathOf(error, body);
+  const result = toolResultIn(body, path);
+  const block = requestNodeAt(body, path);
+  if (!result || !isMediaBlock(block)) return undefined;
+  const position = mediaBlocksIn(result).indexOf(block);
+  const payload = payloadOf(block);
+  return position === -1 || payload === null ? undefined : { toolUseId: result.tool_use_id, position, payload };
+}
+
+function toolResultIn(body: Record<string, unknown>, path: string[]): Record<string, unknown> | undefined {
   let node: unknown = body;
-  for (const key of errorPathOf(error, body)) {
+  for (const key of path) {
     if (isRecord(node) && node.type === 'tool_result') return node;
     if (Array.isArray(node) && /^\d+$/.test(key)) node = node[Number(key)];
     else if (isRecord(node) && key in node) node = node[key];
