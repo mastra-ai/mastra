@@ -1,5 +1,16 @@
 # @mastra/cloudflare
 
+## 1.8.3-alpha.1
+
+### Patch Changes
+
+- Accept long table prefixes in Cloudflare D1 and Durable Objects storage. Table names longer than PostgreSQL's 63-character identifier limit, such as the workflow run-ownership table, are now accepted because SQLite has no such limit. ([#31881](https://github.com/mastra-ai/mastra/pull/31881))
+
+  Fixes #31866.
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+
 ## 1.8.3-alpha.0
 
 ### Patch Changes

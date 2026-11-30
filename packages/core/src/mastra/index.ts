@@ -1085,6 +1085,7 @@ export class Mastra<
   #loggerExplicit = false;
   #workflows: TWorkflows;
   #harnesses: Record<string, Harness<any>> = {};
+  #ownedAgentController?: AgentController<any>;
   #hiddenWorkflowKeys = new Set<string>();
   #observability: ObservabilityEntrypoint;
   #observabilityExplicit = false;
@@ -3018,6 +3019,7 @@ export class Mastra<
    * ```
    */
   public getAgentControllerById(id: string): AgentController<any> | undefined {
+    if (this.#ownedAgentController?.id === id) return this.#ownedAgentController;
     return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.#harnesses[id];
   }
 
@@ -3027,6 +3029,11 @@ export class Mastra<
    */
   public listAgentControllers(): Record<string, AgentController<any>> {
     return this.#harnesses;
+  }
+
+  /** Make the standalone controller discoverable for worker restoration without owning its lifecycle. @internal */
+  __setStandaloneAgentController(controller: AgentController<any>): void {
+    this.#ownedAgentController = controller;
   }
 
   /**
@@ -8176,6 +8183,12 @@ export class Mastra<
     }
 
     for (const worker of targets) {
+      // A sequential repeated `startWorkers()` must not reinitialize a worker
+      // that is already running: `SchedulerWorker.init()` replaces its
+      // scheduler with a fresh, never-started instance, so `stopWorkers()`
+      // would stop the replacement and orphan the original tick loop (#31010).
+      // Guard before `init()`, matching the lazy startup path.
+      if (worker.isRunning) continue;
       await worker.init(deps);
       await worker.start();
     }

@@ -1,0 +1,28 @@
+import { useEffect } from 'react';
+import { useRouteSessionId, useSessionHost } from '../context/SessionHostContext';
+
+import { useChatSessionActions } from '../context/useChatSessionActions';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { workItemReference } from '@/domains/factory';
+import { useHostSessionCard, useHostSessionRepository } from '@/domains/factory/card-panel/use-session-panel';
+
+/** Tab title for the open thread: the session card's reference (`PR #1567`, `ENG-123`), else the thread title. */
+export function PageTitle() {
+  const { factoryProjectId: factoryId, threadId, data } = useSessionHost();
+  const routeSessionId = useRouteSessionId();
+  const { item } = useHostSessionCard();
+  const { repository } = useHostSessionRepository();
+
+  const { threads } = useChatSessionActions();
+
+  const reference = item && workItemReference(item, repository?.slug);
+  const threadTitle = threads?.list?.find(thread => thread.id === threadId)?.title?.trim();
+
+  useEffect(() => {
+    if (!routeSessionId || !threadTitle) return;
+    void data.onSessionTitleChanged(factoryId, routeSessionId, threadTitle);
+  }, [data, factoryId, routeSessionId, threadTitle]);
+
+  useDocumentTitle(reference ?? threadTitle);
+  return null;
+}

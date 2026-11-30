@@ -12,6 +12,7 @@ import {
   renderIntakeSection,
   openSourcePicker,
   closeSourcePicker,
+  openSource,
 } from './fixtures';
 
 describe('IntakeSection gitlab', () => {
@@ -42,7 +43,7 @@ describe('IntakeSection gitlab', () => {
 
       renderIntakeSection();
 
-      const githubSection = await screen.findByRole('region', { name: 'GitHub' });
+      const githubSection = await openSource('GitHub');
       expect(await within(githubSection).findByText('No linked repositories yet')).toBeInTheDocument();
       expect(within(githubSection).queryByRole('button', { name: 'Add acme/app' })).not.toBeInTheDocument();
       await openSourcePicker('GitLab projects');
@@ -58,9 +59,7 @@ describe('IntakeSection gitlab', () => {
 
       renderIntakeSection();
 
-      expect(
-        await within(await screen.findByRole('region', { name: 'GitLab' })).findByText('acme'),
-      ).toBeInTheDocument();
+      expect(await within(await openSource('GitLab')).findByText('acme')).toBeInTheDocument();
       await openSourcePicker('GitLab projects');
       const projects = await screen.findByRole('group', { name: 'GitLab projects' });
       await userEvent.click(within(projects).getByRole('button', { name: 'Add acme/app' }));

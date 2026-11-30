@@ -9,6 +9,16 @@
  * the org's behalf.
  */
 
+import type { LinearProject, LinearTeam } from '@mastra/playground-ui/domains/factory';
+
+export {
+  LINEAR_TEAM_SOURCE_PREFIX,
+  isLinearTeamSourceId,
+  linearSourceWorkspaceId,
+  linearTeamSourceId,
+} from '@mastra/playground-ui/domains/factory';
+export type { LinearProject, LinearProjectTeam, LinearTeam } from '@mastra/playground-ui/domains/factory';
+
 import { RequestError } from './request';
 
 export type LinearStatusReason =
@@ -66,22 +76,6 @@ export interface LinearIssueDetail {
   title: string;
   url: string;
   description: string | null;
-}
-
-export interface LinearProjectTeam {
-  id: string;
-  /** Short team key, e.g. `ENG`. */
-  key: string;
-  name: string;
-}
-
-export interface LinearProject {
-  id: string;
-  name: string;
-  /** Project state, e.g. `planned` / `started` / `paused` / `completed`. */
-  state: string;
-  /** Teams the project belongs to (the Settings picker groups by these). */
-  teams: LinearProjectTeam[];
 }
 
 /**
@@ -196,18 +190,6 @@ export function listLinearProjects(baseUrl: string): Promise<LinearProjectListin
   return getLinearResource<LinearProjectListing>(baseUrl, '/web/linear/projects');
 }
 
-/** A Linear team, selectable as an intake source in its own right. */
-export interface LinearTeam {
-  id: string;
-  /** Short team key, e.g. `ENG`. */
-  key: string;
-  name: string;
-  /** Opaque backend-generated intake source id. */
-  sourceId?: string;
-  /** Present when a backend spans more than one Linear workspace. */
-  workspaceId?: string;
-}
-
 export interface LinearTeamListing {
   teams: LinearTeam[];
   workspaceErrors?: LinearWorkspaceListingError[];
@@ -216,37 +198,4 @@ export interface LinearTeamListing {
 /** List the connected workspaces' teams (Settings intake-source picker). */
 export function listLinearTeams(baseUrl: string): Promise<LinearTeamListing> {
   return getLinearResource<LinearTeamListing>(baseUrl, '/web/linear/teams');
-}
-
-/**
- * Resolve the opaque intake source id for a whole Linear team. New backends
- * provide it explicitly; the raw-id form preserves older self-managed DTOs.
- */
-export const LINEAR_TEAM_SOURCE_PREFIX = 'linear-team:';
-
-export function linearTeamSourceId(team: Pick<LinearTeam, 'id' | 'sourceId'>): string {
-  return team.sourceId ?? `${LINEAR_TEAM_SOURCE_PREFIX}${team.id}`;
-}
-
-/**
- * Workspace a platform-managed Linear source belongs to. Those source IDs are
- * `linear-project:` / `linear-team:` followed by base64url JSON carrying
- * `workspaceId`; any other shape yields `null`.
- */
-export function linearSourceWorkspaceId(sourceId: string): string | null {
-  const encoded = /^linear-(?:project|team):(.+)$/.exec(sourceId)?.[1];
-  if (!encoded) return null;
-  try {
-    const value: unknown = JSON.parse(atob(encoded.replace(/-/g, '+').replace(/_/g, '/')));
-    if (value && typeof value === 'object' && 'workspaceId' in value && typeof value.workspaceId === 'string') {
-      return value.workspaceId || null;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function isLinearTeamSourceId(sourceId: string): boolean {
-  return sourceId.startsWith(LINEAR_TEAM_SOURCE_PREFIX);
 }
