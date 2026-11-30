@@ -27,6 +27,12 @@ export const CREDENTIAL_STATUS: Record<ProviderCredential, StatusPresentation> =
   api_key: { label: CREDENTIAL_LABEL.api_key, tone: 'success', description: 'An API key is saved' },
 };
 
+export const SIGN_IN_EXPIRED_STATUS: StatusPresentation = {
+  label: SIGN_IN_EXPIRED_LABEL,
+  tone: 'error',
+  description: 'Could not renew this sign-in. Sign in again to keep using it.',
+};
+
 export function sharedSourceStatus(source: ProviderInfo['source']): StatusPresentation | undefined {
   const shared = SHARED_SOURCE[source];
   return shared && { label: shared.label, tone: 'neutral', description: shared.description };
@@ -82,7 +88,26 @@ export function isConnectedAt(provider: ProviderInfo, scope: CredentialScope): b
   return credentialAt(provider, scope) !== undefined || SHARED_SOURCE[provider.source] !== undefined;
 }
 
-export function signInRequest(provider: ProviderInfo, scope: CredentialScope | undefined): StartProviderOAuthArgs {
+export type ProviderAccount = NonNullable<ProviderInfo['accounts']>[number];
+
+/** The subscriptions signed in at exactly this scope, in sign-in order. */
+export function accountsAt(provider: ProviderInfo, scope: CredentialScope): ProviderAccount[] {
+  return (provider.accounts ?? []).filter(account => (account.scope ?? 'user') === scope);
+}
+
+/** Providers that report no account name get a positional one. */
+export function accountLabel(account: ProviderAccount, index: number): string {
+  return account.label ?? `Account ${index + 1}`;
+}
+
+/** Which subscription a sign-in is for: one more beside the held ones, or one of them again. */
+export type SignInTarget = { addAccount: true } | { accountId: string };
+
+export function signInRequest(
+  provider: ProviderInfo,
+  scope: CredentialScope | undefined,
+  target?: SignInTarget,
+): StartProviderOAuthArgs {
   const modes = provider.oauth?.modes ?? [];
-  return { provider: provider.provider, mode: modes.length === 1 ? modes[0] : undefined, scope };
+  return { provider: provider.provider, mode: modes.length === 1 ? modes[0] : undefined, scope, ...target };
 }

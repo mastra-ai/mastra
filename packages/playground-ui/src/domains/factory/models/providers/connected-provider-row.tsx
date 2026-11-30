@@ -1,9 +1,20 @@
 import type { OAuthStartResponse, ProviderInfo } from '@mastra/client-js';
-import { useRemoveProviderKey, useSignOutProviderOAuth, useStartProviderOAuth } from '@mastra/react/hooks/factory';
+import {
+  useRemoveProviderAccount,
+  useRemoveProviderKey,
+  useSignOutProviderOAuth,
+  useStartProviderOAuth,
+} from '@mastra/react/hooks/factory';
 import { providerDisplayName } from '../model-picker-catalog';
 import { ConnectedRow, ProviderIcon } from '../provider-rows';
-import { signInRequest } from './provider-credential';
-import type { CredentialScope, ProviderCredential } from './provider-credential';
+import {
+  CREDENTIAL_STATUS,
+  SIGN_IN_EXPIRED_STATUS,
+  accountLabel,
+  accountsAt,
+  signInRequest,
+} from './provider-credential';
+import type { CredentialScope, ProviderAccount, ProviderCredential, SignInTarget } from './provider-credential';
 import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import type { StatusPresentation } from '@/ds/components/StatusIndicators';
@@ -14,6 +25,7 @@ import { IconArrowBoxLeft } from '@/ds/icons/central/IconArrowBoxLeft';
 import { IconArrowRotateClockwise } from '@/ds/icons/central/IconArrowRotateClockwise';
 import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { SettingsItem, SettingsItemIcon } from '@/ds/new/settings';
 
@@ -33,6 +45,11 @@ const REMOVING_STATUS: StatusPresentation = {
   label: 'Removing…',
   tone: 'progress',
   description: 'Deleting the saved API key',
+};
+const REMOVING_ACCOUNT_STATUS: StatusPresentation = {
+  label: 'Removing…',
+  tone: 'progress',
+  description: 'Signing this account out',
 };
 const STARTING_SIGN_IN_STATUS: StatusPresentation = {
   label: 'Starting sign-in…',
@@ -85,8 +102,8 @@ export function ConnectedProviderRow({
     );
   };
 
-  const signInAgain = (onStarted: (provider: string, session: OAuthStartResponse) => void) => {
-    startOAuthMutation.mutate(signInRequest(provider, requestScope), {
+  const startSignIn = (onStarted: (provider: string, session: OAuthStartResponse) => void, target?: SignInTarget) => {
+    startOAuthMutation.mutate(signInRequest(provider, requestScope, target), {
       onSuccess: session => onStarted(provider.provider, session),
       onError: error => toast.error(error.message || 'Failed to start sign-in'),
     });
@@ -99,13 +116,19 @@ export function ConnectedProviderRow({
     );
   };
 
-  const canSignInAgain = signInExpired && provider.oauth?.supported === true && onOAuthStarted !== undefined;
+  const onSignInStarted = provider.oauth?.supported === true ? onOAuthStarted : undefined;
+  const accounts = credential === 'oauth' ? accountsAt(provider, requestScope ?? 'user') : [];
+  const several = accounts.length > 1;
+  // One expired subscription does not stop the provider: the others still serve requests.
+  const rowStatus = several && !accounts.every(account => account.expired) ? CREDENTIAL_STATUS.oauth : status;
   const menu = credential ? (
     <CredentialMenu
       displayName={displayName}
       credential={credential}
       disabled={disabled || pending !== undefined}
-      onSignInAgain={canSignInAgain ? () => signInAgain(onOAuthStarted) : undefined}
+      onSignInAgain={onSignInStarted && signInExpired && !several ? () => startSignIn(onSignInStarted) : undefined}
+      onAddAccount={onSignInStarted ? () => startSignIn(onSignInStarted, { addAccount: true }) : undefined}
+      signOutLabel={several ? 'Sign out of all accounts' : 'Sign out'}
       onSignOut={signOut}
       onUpdateKey={provider.connectWithMastraAccount ? undefined : onUpdateKey}
       onRemoveKey={removeKey}
@@ -132,8 +155,88 @@ export function ConnectedProviderRow({
   }
 
   return (
-    <ConnectedRow icon={<ProviderIcon provider={provider.provider} />} title={displayName} status={pending ?? status}>
-      {menu}
+    <>
+      <ConnectedRow
+        icon={<ProviderIcon provider={provider.provider} />}
+        title={displayName}
+        status={pending ?? rowStatus}
+      >
+        {menu}
+      </ConnectedRow>
+      {several &&
+        accounts.map((account, index) => (
+          <AccountRow
+            key={account.id}
+            provider={provider.provider}
+            account={account}
+            label={accountLabel(account, index)}
+            requestScope={requestScope}
+            disabled={disabled || pending !== undefined}
+            onSignInAgain={onSignInStarted ? () => startSignIn(onSignInStarted, { accountId: account.id }) : undefined}
+          />
+        ))}
+    </>
+  );
+}
+
+/** One of several subscriptions of a provider, under the provider's row. */
+function AccountRow({
+  provider,
+  account,
+  label,
+  requestScope,
+  disabled,
+  onSignInAgain,
+}: {
+  provider: string;
+  account: ProviderAccount;
+  label: string;
+  requestScope: CredentialScope | undefined;
+  disabled: boolean;
+  onSignInAgain: (() => void) | undefined;
+}) {
+  const removeMutation = useRemoveProviderAccount();
+  const remove = () => {
+    removeMutation.mutate(
+      { provider, accountId: account.id, scope: requestScope },
+      { onError: error => toast.error(error.message || 'Failed to remove account') },
+    );
+  };
+
+  return (
+    <ConnectedRow
+      // An empty icon slot lines the label up under the provider's name.
+      icon={<span aria-hidden="true" className="size-icon-md shrink-0" />}
+      title={label}
+      status={removeMutation.isPending ? REMOVING_ACCOUNT_STATUS : account.expired ? SIGN_IN_EXPIRED_STATUS : undefined}
+    >
+      <DropdownMenu>
+        <DropdownMenu.Trigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`${label} actions`}
+              disabled={disabled || removeMutation.isPending}
+            >
+              <IconDotGrid1x3Horizontal />
+            </Button>
+          }
+        />
+        <DropdownMenu.Content align="end">
+          {account.expired && onSignInAgain && (
+            <>
+              <DropdownMenu.Item onClick={onSignInAgain}>
+                <IconArrowRotateClockwise /> Sign in again
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator />
+            </>
+          )}
+          <DropdownMenu.Item variant="destructive" onClick={remove}>
+            <IconArrowBoxLeft /> Remove account
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu>
     </ConnectedRow>
   );
 }
@@ -143,6 +246,8 @@ function CredentialMenu({
   credential,
   disabled,
   onSignInAgain,
+  onAddAccount,
+  signOutLabel,
   onSignOut,
   onUpdateKey,
   onRemoveKey,
@@ -151,6 +256,8 @@ function CredentialMenu({
   credential: ProviderCredential;
   disabled: boolean;
   onSignInAgain: (() => void) | undefined;
+  onAddAccount: (() => void) | undefined;
+  signOutLabel: string;
   onSignOut: () => void;
   onUpdateKey: (() => void) | undefined;
   onRemoveKey: () => void;
@@ -168,15 +275,18 @@ function CredentialMenu({
         {credential === 'oauth' ? (
           <>
             {onSignInAgain && (
-              <>
-                <DropdownMenu.Item onClick={onSignInAgain}>
-                  <IconArrowRotateClockwise /> Sign in again
-                </DropdownMenu.Item>
-                <DropdownMenu.Separator />
-              </>
+              <DropdownMenu.Item onClick={onSignInAgain}>
+                <IconArrowRotateClockwise /> Sign in again
+              </DropdownMenu.Item>
             )}
+            {onAddAccount && (
+              <DropdownMenu.Item onClick={onAddAccount}>
+                <IconPlusMedium /> Add another account
+              </DropdownMenu.Item>
+            )}
+            {(onSignInAgain || onAddAccount) && <DropdownMenu.Separator />}
             <DropdownMenu.Item variant="destructive" onClick={onSignOut}>
-              <IconArrowBoxLeft /> Sign out
+              <IconArrowBoxLeft /> {signOutLabel}
             </DropdownMenu.Item>
           </>
         ) : (

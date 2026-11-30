@@ -179,7 +179,14 @@ export class FactoryWeb extends BaseResource {
     return this.request<MastraGatewayCredits>(`${provider(id)}/credits`, { signal });
   }
 
-  startProviderOAuth(id: string, body: { mode?: string; scope?: CredentialWriteScope } = {}) {
+  /**
+   * Starts a sign-in. `addAccount` signs in one more subscription beside the
+   * ones already held; `accountId` signs in again to that subscription.
+   */
+  startProviderOAuth(
+    id: string,
+    body: { mode?: string; scope?: CredentialWriteScope; addAccount?: true; accountId?: string } = {},
+  ) {
     return this.request<OAuthStartResponse>(`${provider(id)}/oauth/start`, { method: 'POST', body });
   }
 
@@ -199,6 +206,14 @@ export class FactoryWeb extends BaseResource {
 
   signOutProviderOAuth(id: string, scope?: CredentialWriteScope) {
     return this.request<{ ok: true }>(`${provider(id)}/oauth${scoped(scope)}`, { method: 'DELETE' });
+  }
+
+  /** Signs out one subscription and keeps the provider's other ones. */
+  removeProviderAccount(id: string, accountId: string, scope?: CredentialWriteScope) {
+    return this.request<{ ok: true }>(
+      `${provider(id)}/oauth/accounts/${encodeURIComponent(accountId)}${scoped(scope)}`,
+      { method: 'DELETE' },
+    );
   }
 
   // Custom OpenAI-compatible endpoints
