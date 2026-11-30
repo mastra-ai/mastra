@@ -72,6 +72,16 @@ jobs:
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
 
+      # Branches cut before source resolution (#31744) have no vitest.dist-tests.json and still
+      # test built packages. Remove once open PRs have rebased past it.
+      - name: Build packages (branch predates source resolution)
+        if: hashFiles('vitest.dist-tests.json') == ''
+        env:
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+          TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+          TURBO_CACHE: ${{ secrets.TURBO_TOKEN == '' && 'local:rw' || 'remote:rw' }}
+        run: pnpm turbo build --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*"
+
       # No build: workspace packages resolve from source (@internal/lint/vitest). Suites that need
       # build output run in the build-required job.
       - name: Run changed tests (Shard ${{ matrix.shard }}/${{ strategy.job-total }})
@@ -125,6 +135,16 @@ jobs:
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
+
+      # Branches cut before source resolution (#31744) have no vitest.dist-tests.json and still
+      # test built packages. Remove once open PRs have rebased past it.
+      - name: Build packages (branch predates source resolution)
+        if: hashFiles('vitest.dist-tests.json') == ''
+        env:
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+          TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+          TURBO_CACHE: ${{ secrets.TURBO_TOKEN == '' && 'local:rw' || 'remote:rw' }}
+        run: pnpm turbo build --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*"
 
       - name: Download affected tests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -182,6 +202,16 @@ jobs:
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
+
+      # Branches cut before source resolution (#31744) have no vitest.dist-tests.json and still
+      # test built packages. Remove once open PRs have rebased past it.
+      - name: Build packages (branch predates source resolution)
+        if: hashFiles('vitest.dist-tests.json') == ''
+        env:
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+          TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+          TURBO_CACHE: ${{ secrets.TURBO_TOKEN == '' && 'local:rw' || 'remote:rw' }}
+        run: pnpm turbo build --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*"
 
       - name: Run changed tests (packages/*)
         if: ${{ !cancelled() }}
@@ -293,7 +323,11 @@ jobs:
       - name: Select tests
         id: select
         run: |
-          jq -r 'keys[]' vitest.dist-tests.json > /tmp/dist-paths.txt
+          if [ -f vitest.dist-tests.json ]; then
+            jq -r 'keys[]' vitest.dist-tests.json > /tmp/dist-paths.txt
+          else
+            : > /tmp/dist-paths.txt
+          fi
           if [ "${{ inputs.run_full }}" = "false" ]; then
             cp /tmp/affected-outputs/unit_test_files.txt /tmp/typecheck-files.txt
             : > /tmp/dist-files.txt
