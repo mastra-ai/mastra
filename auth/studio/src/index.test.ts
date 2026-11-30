@@ -1256,13 +1256,6 @@ describe('MastraAuthStudio', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
-
-  describe('getUser', () => {
-    it('should return null (not supported)', async () => {
-      const user = await auth.getUser('user-1');
-      expect(user).toBeNull();
-    });
-  });
 });
 
 // ---------------------------------------------------------------------------
