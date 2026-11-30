@@ -597,5 +597,14 @@ describe('MastraPlatform credentials', () => {
     delete process.env.MASTRA_PLATFORM_ACCESS_TOKEN;
     delete process.env.MASTRA_PLATFORM_SECRET_KEY;
     expect(() => new MastraPlatform()).toThrow('MastraPlatform: accessToken is required');
+    expect(() => new MastraProject()).toThrow('MastraProject: accessToken is required');
+  });
+
+  it('names MastraProject, not a method it lacks, when it has no project', async () => {
+    delete process.env.MASTRA_PROJECT_ID;
+    const project = new MastraProject({ accessToken: 'sk_org_key' });
+    await expect(async () => project.listAgents()).rejects.toThrow(
+      /^MastraProject: projectId is required. Pass it or set MASTRA_PROJECT_ID$/,
+    );
   });
 });

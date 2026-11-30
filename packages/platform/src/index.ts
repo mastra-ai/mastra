@@ -1,5 +1,10 @@
 export { MastraPlatform, MastraProject } from './mastra-platform';
-export type { MastraPlatformOptions, ManagedAgentsSetupStatus, PlatformStorageOptions } from './mastra-platform';
+export type {
+  MastraPlatformOptions,
+  MastraProjectOptions,
+  ManagedAgentsSetupStatus,
+  PlatformStorageOptions,
+} from './mastra-platform';
 export {
   MastraPlatformError,
   PlatformProjects,
