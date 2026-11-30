@@ -4,7 +4,7 @@
 
 A board phase can now name the agent that works it, for hosts that serve boards from Factory storage and run the cards themselves. `defineBoard()` and stored boards accept any agent ID in `runner.agentId`. Before, `defineBoard()` threw for every agent but `code-agent`, and a stored board could not name one.
 
-Factory stores the agent on the phase and on the run queued when a card enters it, and lists it in the board catalog: `GET /web/factory/projects/:id/boards` now answers `agents`, the agents a phase of the project may name, and the `agentId` of each working phase. A phase on another agent needs no skill. Without one, its run is a plain prompt built from the card and the runner's `instructions`, and it keeps the phase's `goal`.
+Factory stores the agent on the phase and on the run queued when a card enters it. The board catalog, `GET /web/factory/projects/:id/boards`, now answers `agents`, the agents a phase of the project may name, next to each working phase's `agentId`. A phase on another agent needs no skill. Without one, its run is a plain prompt built from the card and the runner's `instructions`, and it keeps the phase's `goal`.
 
 A host lists each project's agents with the new `projectAgents` option of `ProjectBoardCache`. A board that names an agent its project does not have is refused with `422 unknown_agent`.
 
