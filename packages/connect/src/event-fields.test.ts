@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { connectEventFields, matchesConnectEventFields, unknownConnectEventFields } from './event-fields.js';
+import {
+  connectEventFields,
+  connectEventFieldTypes,
+  matchesConnectEventFields,
+  unknownConnectEventFields,
+} from './event-fields.js';
 
 describe('connectEventFields', () => {
   it('lists the fields a GitHub pull request review can be filtered on', () => {
@@ -34,6 +39,19 @@ describe('connectEventFields', () => {
     expect(connectEventFields('github', 'not_an_event')).toBeUndefined();
     expect(connectEventFields('acme', 'order.created')).toBeUndefined();
     expect(connectEventFields('github', 'constructor')).toBeUndefined();
+  });
+});
+
+describe('connectEventFieldTypes', () => {
+  it('lists the typed event types of a provider', async () => {
+    const { connectEventTypes } = await import('./event-payloads/event-types.generated.js');
+    expect(connectEventFieldTypes('github')).toEqual([...connectEventTypes.github].sort());
+    expect(connectEventFieldTypes('github')).toContain('pull_request_review.submitted');
+  });
+
+  it('has nothing for unknown providers', () => {
+    expect(connectEventFieldTypes('acme')).toEqual([]);
+    expect(connectEventFieldTypes('constructor')).toEqual([]);
   });
 });
 

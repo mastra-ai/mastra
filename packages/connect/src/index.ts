@@ -43,7 +43,12 @@ export type {
   ConnectEventWorkerOptions,
 } from './event-worker.js';
 export type { ConnectEventFilter, ConnectEventFilterOptions, FilteredConnectEvent } from './event-filter.js';
-export { connectEventFields, matchesConnectEventFields, unknownConnectEventFields } from './event-fields.js';
+export {
+  connectEventFields,
+  connectEventFieldTypes,
+  matchesConnectEventFields,
+  unknownConnectEventFields,
+} from './event-fields.js';
 export type { ConnectEventFieldFilters, ConnectEventFieldValue } from './event-fields.js';
 export type {
   ConnectEvent,

@@ -24,6 +24,15 @@ export function connectEventFields(provider: string, eventType: string): readonl
 }
 
 /**
+ * The event types of a provider that `connectEventFields` knows the fields of, sorted. Empty for
+ * a provider without payload types.
+ */
+export function connectEventFieldTypes(provider: string): string[] {
+  const table = Object.hasOwn(connectEventFieldTable, provider) ? connectEventFieldTable[provider] : undefined;
+  return table ? Object.keys(table.events).sort() : [];
+}
+
+/**
  * The filter paths an event type's payload doesn't have. Empty when every path is known, and
  * when Connect has no payload type for the event, since its fields can't be checked.
  */
