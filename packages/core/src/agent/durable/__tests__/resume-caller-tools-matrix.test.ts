@@ -43,22 +43,29 @@ function tool(id: string, log: Log, requireApproval = false, builtFor?: string) 
   });
 }
 
-function createModel(log: Log) {
+function createModel(log: Log, callAfterApproval?: string) {
   return new MockLanguageModelV2({
     doStream: async ({ prompt, tools }) => {
       log.offered.push((tools ?? []).map(t => t.name).sort());
-      const answered = prompt.some(message => message.role === 'tool');
-      const parts = answered
-        ? [
-            { type: 'text-start', id: 't' },
-            { type: 'text-delta', id: 't', delta: 'done' },
-            { type: 'text-end', id: 't' },
-            { type: 'finish', finishReason: 'stop', usage },
-          ]
-        : [
-            { type: 'tool-call', toolCallId: 'call-1', toolName: 'approve', input: '{}' },
-            { type: 'finish', finishReason: 'tool-calls', usage },
-          ];
+      const answers = prompt.filter(message => message.role === 'tool').length;
+      // Optionally call a tool the model was not offered, once the approved call has answered.
+      const parts =
+        callAfterApproval && answers === 1
+          ? [
+              { type: 'tool-call', toolCallId: 'call-2', toolName: callAfterApproval, input: '{}' },
+              { type: 'finish', finishReason: 'tool-calls', usage },
+            ]
+          : answers > 0
+            ? [
+                { type: 'text-start', id: 't' },
+                { type: 'text-delta', id: 't', delta: 'done' },
+                { type: 'text-end', id: 't' },
+                { type: 'finish', finishReason: 'stop', usage },
+              ]
+            : [
+                { type: 'tool-call', toolCallId: 'call-1', toolName: 'approve', input: '{}' },
+                { type: 'finish', finishReason: 'tool-calls', usage },
+              ];
       return {
         stream: convertArrayToReadableStream([{ type: 'stream-start', warnings: [] }, ...parts] as any[]),
         rawCall: { rawPrompt: null, rawSettings: {} },
@@ -67,12 +74,18 @@ function createModel(log: Log) {
   });
 }
 
-function createRuntime(engine: 'default' | 'evented', storage: InMemoryStore, log: Log, recovery = false) {
+function createRuntime(
+  engine: 'default' | 'evented',
+  storage: InMemoryStore,
+  log: Log,
+  recovery = false,
+  { withProcessor = true, callAfterApproval }: { withProcessor?: boolean; callAfterApproval?: string } = {},
+) {
   const agent = new Agent({
     id: 'matrix-agent',
     name: 'matrix-agent',
     instructions: 'Use your tools.',
-    model: createModel(log),
+    model: createModel(log, callAfterApproval),
     tools: ({ requestContext }) => {
       const who = requestContext.get('who') as string;
       return {
@@ -85,15 +98,17 @@ function createRuntime(engine: 'default' | 'evented', storage: InMemoryStore, lo
       const who = requestContext.get('who') as string;
       return { toolsets: { defaults: { [`${who}_default`]: tool(`${who}_default`, log) } } };
     },
-    inputProcessors: [
-      {
-        id: 'withhold-secret',
-        processInputStep: ({ tools }: { tools?: Record<string, unknown> }) => {
-          const { secret: _secret, ...rest } = tools ?? {};
-          return { tools: rest };
-        },
-      },
-    ],
+    inputProcessors: withProcessor
+      ? [
+          {
+            id: 'withhold-secret',
+            processInputStep: ({ tools }: { tools?: Record<string, unknown> }) => {
+              const { secret: _secret, ...rest } = tools ?? {};
+              return { tools: rest };
+            },
+          },
+        ]
+      : [],
   });
   const durable =
     engine === 'evented'
@@ -174,6 +189,41 @@ describe.each(['default', 'evented'] as const)('resume by another caller (%s)', 
       // own toolsets only; the starting call's toolsets are not carried over.
       expect(log.ran).toEqual(['approve:bob']);
       expect(log.offered[1]).toEqual(['approve', 'bob_agent', ...(resumeToolsets ? ['bob_call'] : []), 'bob_default']);
+    },
+  );
+
+  it.each([true, false])(
+    'same process, processors=%s: a later step cannot call a tool only the earlier caller was given',
+    async withProcessor => {
+      globalRunRegistry.clear();
+      const storage = new InMemoryStore();
+      const log: Log = { offered: [], ran: [] };
+      const agent = createRuntime(engine, storage, log, false, { withProcessor, callAfterApproval: 'alice_agent' });
+
+      const stream = await agent.stream('Go', { requestContext: caller('alice') });
+      let toolCallId: string | undefined;
+      for await (const chunk of stream.fullStream as AsyncIterable<any>) {
+        if (chunk.type === 'tool-call-approval') {
+          toolCallId = chunk.payload.toolCallId;
+          break;
+        }
+      }
+      expect(toolCallId).toBeTruthy();
+
+      const errors: string[] = [];
+      const resumed = await agent.approveToolCall({
+        runId: stream.runId,
+        toolCallId: toolCallId!,
+        requestContext: caller('bob'),
+      });
+      for await (const chunk of resumed.fullStream as AsyncIterable<any>) {
+        if (chunk.type === 'tool-error') errors.push(String(chunk.payload?.error?.message ?? chunk.payload?.error));
+      }
+
+      // Without the processor, nothing withholds `secret`.
+      expect(log.offered[1]).toEqual(['approve', 'bob_agent', 'bob_default', ...(withProcessor ? [] : ['secret'])]);
+      expect(log.ran).toEqual(['approve:bob']);
+      expect(errors.join('\n')).toContain('alice_agent');
     },
   );
 
