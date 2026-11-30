@@ -371,4 +371,42 @@ describe('ModelPicker', () => {
       expect(optionNames(list)[0]).toBe('Claude 3 Opus');
     });
   });
+
+  it('opens the same list from a full-width field trigger', () => {
+    const onValueChange = vi.fn();
+    render(
+      <ModelPicker
+        appearance="field"
+        aria-label="Model"
+        providers={[anthropic, openai]}
+        value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+        onValueChange={onValueChange}
+        renderProviderIcon={id => <span data-testid={`icon-${id}`} />}
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Model' });
+    expect(trigger.getAttribute('data-variant')).toBeNull();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: /GPT-5/ }));
+
+    expect(onValueChange).toHaveBeenCalledWith({ provider: 'openai', model: 'gpt-5' });
+  });
+
+  it('keeps the field look and explains itself when models are unavailable', () => {
+    render(
+      <ModelPicker
+        appearance="field"
+        aria-label="Model"
+        providers={[anthropic]}
+        value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+        onValueChange={() => {}}
+        unavailableReason="Couldn’t load models."
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Model. Couldn’t load models.' });
+    expect(trigger.getAttribute('tabindex')).toBe('0');
+    expect(trigger.querySelector('button[data-variant]')).toBeNull();
+  });
 });

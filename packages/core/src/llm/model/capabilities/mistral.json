@@ -73,16 +73,10 @@
     "zai-glm-5-3-flash"
   ],
   "reasoning": {
-    "mistral-medium-latest": [
+    "mistral-small-latest": [
       {
         "type": "effort",
         "values": ["none", "high"]
-      }
-    ],
-    "mistral-large-latest": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ],
     "deepseek-v4-1-flash-1017": [
@@ -91,16 +85,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "mistral-small-latest": [
+    "glm-5-2": [
       {
         "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "mistral-small-2603": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "high", "max"]
       }
     ],
     "zai-glm-5-2": [
@@ -115,16 +103,10 @@
         "values": ["none", "high"]
       }
     ],
-    "zai-glm-5-3": [
+    "mistral-large-4": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-5-2": [
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "magistral-medium-latest": [
@@ -133,10 +115,28 @@
         "values": ["none", "high"]
       }
     ],
-    "mistral-large-4": [
+    "mistral-large-latest": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "mistral-medium-latest": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "mistral-small-2603": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "zai-glm-5-3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "zai-glm-5-3-flash": [

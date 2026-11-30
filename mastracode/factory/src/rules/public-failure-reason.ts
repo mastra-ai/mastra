@@ -1,9 +1,8 @@
+import type { FactoryRuleRejectionCode, FactoryDispatchFailureCode } from '@internal/factory-contract';
+
 import { classifyProviderError, PROVIDER_CALL_ERROR_NAME } from '@mastra/core/error';
 import type { ProviderFailureKind } from '@mastra/core/error';
-
-import type { FactoryDispatchFailureCode } from '../storage/domains/work-items/base.js';
 import { factoryDispatchFailureMetadata, FactoryRuleRejectedError } from './dispatch-errors.js';
-import type { FactoryRuleRejectionCode } from './types.js';
 
 export function causeOf(error: unknown): unknown {
   return error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
@@ -149,6 +148,17 @@ function publicDetail(error: unknown): string | undefined {
     first(chain, candidate => namesOf(candidate).find(name => BUILT_IN_ERROR_NAMES.has(name)));
   if (where && what) return `${where}: ${what}`;
   return where ?? what;
+}
+
+/**
+ * What a failure code says to a person, from fixed wording: a dispatch failure's label, or for a
+ * board rule's refusal, which refusal it was.
+ */
+export function failureLabel(code: FactoryDispatchFailureCode | FactoryRuleRejectionCode): string {
+  if (Object.hasOwn(RULE_REJECTION_DETAIL, code)) {
+    return `A board rule refused the run's move: ${RULE_REJECTION_DETAIL[code as FactoryRuleRejectionCode]}`;
+  }
+  return factoryDispatchFailureMetadata(code as FactoryDispatchFailureCode).label;
 }
 
 /**
