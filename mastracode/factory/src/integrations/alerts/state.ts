@@ -224,9 +224,12 @@ function upsertFlapping(
   const text = `${name} is flapping: fired ${count}× in a short window${recoveredAt ? `, last recovered ${recoveredAt}` : ''}.`;
   const index = currentFlapIndex(timeline);
   const current = timeline[index];
+  if (current && index === timeline.length - 1) {
+    return [...timeline.slice(0, -1), { ...current, text, count, incidentId, at: recoveredAt ? current.at : at }];
+  }
   if (current) {
-    const updated = { ...current, text, count, incidentId, at: recoveredAt ? current.at : at };
-    return timeline.map((entry, i) => (i === index ? updated : entry));
+    // Activity (e.g. an escalation) followed the episode's entry: move it after that, keeping order by time.
+    return [...timeline.filter((_, i) => i !== index), { ...current, text, count, incidentId, at }];
   }
   return appendTimeline(timeline, { at, kind: 'flapping', text, count, incidentId });
 }
@@ -346,7 +349,7 @@ export function planAlertEvent(input: PlanAlertEventInput): AlertPlan {
         seenEventIds: seen(card.state, event.eventId),
       };
       const timeline =
-        card.state.flapCount > 1 && currentFlapIndex(card.timeline) >= 0
+        card.state.flapCount > 1 && card.timeline.at(-1)?.kind === 'flapping'
           ? upsertFlapping(card.timeline, at, label(event), card.state.flapCount, event.incident.id, resolvedAt)
           : appendTimeline(card.timeline, {
               at,
