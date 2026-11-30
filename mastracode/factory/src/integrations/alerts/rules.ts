@@ -52,6 +52,7 @@ export interface PlatformAlertRulesOptions {
 
 /** Early resolves held at most; the oldest goes first. */
 const MAX_EARLY_RESOLVES = 1_000;
+const MAX_HELD_RESOLVE_ATTEMPTS = 3;
 
 export interface PlatformAlertRulesIngress {
   orgId: string;
@@ -218,22 +219,37 @@ export class PlatformAlertRules {
 
   /**
    * Applies a resolve held while this incident's card was being filed, now that the card holds the
-   * incident. A rule error throws, so the delivery that got here is retried; each retry is its own
-   * rule evaluation, since the failed one is stored. A rule that rejects the resolve drops it.
+   * incident. When the card still lacks the recovery afterwards (a rule error, or an overlapping
+   * delivery's failed evaluation), this throws so the delivery that got here is retried, each retry
+   * under its own ingress since a failed evaluation is stored. After a few attempts the resolve is
+   * dropped so the alert's other events aren't held up. A rule that rejects the resolve drops it.
    */
   async #applyHeldResolve(input: PlatformAlertRulesIngress, card: Card): Promise<void> {
     const key = `${input.orgId}:${input.event.incident.id}`;
     const held = this.#earlyResolves.get(key);
     if (!held || held.event.eventId === input.event.eventId) return;
-    const known = readState(card)?.incidents[input.event.incident.id];
-    if (!known?.openedAt || known.resolvedAt) return;
-    const result = await this.ingest({ ...input, event: held.event }, 1, false, undefined, held.failures);
-    if (result.status !== 'rejected') return;
-    if (result.code !== 'rule_error') {
+    const unresolved = (card: Card | null) => {
+      const known = card && readState(card)?.incidents[input.event.incident.id];
+      return !!known?.openedAt && !known.resolvedAt;
+    };
+    if (!unresolved(card)) return;
+    const retry = held.failures ?? 0;
+    const result = await this.ingest({ ...input, event: held.event }, 1, false, undefined, retry);
+    if (result.status === 'rejected' && result.code !== 'rule_error') {
       this.#earlyResolves.delete(key);
       return;
     }
-    held.failures = (held.failures ?? 0) + 1;
+    if (!unresolved(await this.options.storage.get({ orgId: input.orgId, id: card.id }))) return;
+    // Overlapping deliveries that hit the same failed evaluation count it once.
+    held.failures = Math.max(held.failures ?? 0, retry + 1);
+    if (held.failures >= MAX_HELD_RESOLVE_ATTEMPTS) {
+      this.#earlyResolves.delete(key);
+      console.warn('[mastra-alerts] Dropping a held resolve the rules kept failing on', {
+        workItemId: card.id,
+        incidentId: input.event.incident.id,
+      });
+      return;
+    }
     throw new Error(`Mastra Alerts rules failed on the held resolve for incident ${input.event.incident.id}.`);
   }
 
