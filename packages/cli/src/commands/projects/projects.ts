@@ -40,12 +40,19 @@ export function registerProjectsCommand(program: Command) {
 
   projects
     .command('delete <project>')
-    .description('Delete a project and everything in it')
+    .description('Delete a project, by ID or slug, and everything in it')
     .action(
-      wrapAction(async (projectId: string, _opts, command: Command) => {
+      wrapAction(async (wanted: string, _opts, command: Command) => {
         const opts = options(command);
-        await (await organizationClient(opts)).projects.delete(projectId);
-        print(opts, { id: projectId, deleted: true }, () => `${pc.green('Deleted project')} ${projectId}`);
+        const platform = await organizationClient(opts);
+        const project = (await platform.projects.list()).find(p => p.id === wanted || p.slug === wanted);
+        if (!project) throw new Error(`Project not found: ${wanted}`);
+        await platform.projects.delete(project.id);
+        print(
+          opts,
+          { id: project.id, deleted: true },
+          () => `${pc.green('Deleted project')} ${project.slug} (${project.id})`,
+        );
       }),
     );
 

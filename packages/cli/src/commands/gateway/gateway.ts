@@ -1,4 +1,5 @@
 import type { GatewayRegion, GatewaySpendLimit, GatewayUsageDimension } from '@mastra/platform';
+import { InvalidArgumentError } from 'commander';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { collect } from '../api/index.js';
@@ -191,7 +192,7 @@ export function registerGatewayCommand(program: Command) {
 }
 
 function parseRegion(value: string): GatewayRegion {
-  if (value !== 'us' && value !== 'eu') throw new Error(`--region must be us or eu`);
+  if (value !== 'us' && value !== 'eu') throw new InvalidArgumentError('Expected us or eu.');
   return value;
 }
 

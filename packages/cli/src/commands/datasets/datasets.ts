@@ -3,7 +3,7 @@ import type { DatasetItemPayload, ExperimentResultStatus } from '@mastra/core/st
 import type { MastraProject } from '@mastra/platform';
 import type { Command } from 'commander';
 import pc from 'picocolors';
-import { options, platformCommand, print, projectClient, table } from '../platform/shared.js';
+import { options, platformCommand, print, projectClient, table, wholeNumber } from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 type Paging = { page: string; limit: string };
@@ -78,7 +78,7 @@ export function registerDatasetsCommand(program: Command) {
     .description("List a dataset's items")
     .option('--search <text>', 'Only items whose input contains this text')
     // Not --version: the root program owns that flag and would print the CLI's version instead.
-    .option('--dataset-version <version>', 'Items as they were at this dataset version', Number)
+    .option('--dataset-version <version>', 'Items as they were at this dataset version', wholeNumber)
     .option('--page <page>', 'Page to show, from 1', '1')
     .option('--limit <count>', 'Rows per page', '20')
     .action(

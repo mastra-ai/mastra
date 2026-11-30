@@ -23,6 +23,14 @@ describe('mastra projects', () => {
 
     await cli.json(['projects', 'delete', projectId]);
     expect(platform.projects.has(projectId)).toBe(false);
+
+    const other = await cli.json<{ id: string }>(['projects', 'create', 'Scratch Pad']);
+    await cli.json(['projects', 'delete', 'scratch-pad']);
+    expect(platform.projects.has(other.id)).toBe(false);
+
+    const missing = await cli.run(['projects', 'delete', 'no-such-project']);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr.trim()).toBe('Error: Project not found: no-such-project');
   }, 120_000);
 
   it('targets a project by its slug', async () => {
