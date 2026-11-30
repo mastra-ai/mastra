@@ -44,6 +44,13 @@ describe('scoreSearch', () => {
     expect(scoreSearch('anything', '   ')).toBe(1);
   });
 
+  it('ranks a row whose own text answers one word above a row found only through keywords for all of them', () => {
+    const mothership = scoreSearch('mothership', 'ship agent', ['reagent']);
+    const billing = scoreSearch('Billing', 'ship agent', ['ship', 'agent']);
+    expect(mothership).toBeGreaterThan(billing);
+    expect(billing).toBeGreaterThan(0);
+  });
+
   it('ranks a row whose own text matches one word above a row found only through keywords', () => {
     const mothership = scoreSearch('Mothership', 'ship weather', ['Openweather forecasts']);
     const forecast = scoreSearch('Forecast', 'ship weather', ['ship weather']);

@@ -3,8 +3,9 @@
  *
  * A row matches when every typed term appears in its text. Matches rank by where each term lands:
  * the whole text, the start of the text, a whole word, the start of a word, then anywhere inside a
- * word. So `ship` ranks `Shipyard` above `Mothership`. Keywords match like the text but rank below
- * any match in the text itself, so a row found only through an alias or an id still shows, last.
+ * word. So `ship` ranks `Shipyard` above `Mothership`. Keywords match like the text, but a row whose
+ * own text answers any typed word ranks above every row found only through keywords (an alias, an id),
+ * which still show, last, in their given order.
  */
 
 /** Tier scores: each tier stays above the next even after the tie-break penalties below. */
@@ -15,6 +16,8 @@ const WORD_PREFIX = 0.8;
 const INSIDE_WORD = 0.6;
 /** Keyword matches rank below any match in the row's own text. */
 const KEYWORD_WEIGHT = 0.5;
+/** Rows whose own text matches score in the upper half; rows found only through keywords, the lower. */
+const OWN_TEXT_TIER = 0.5;
 /** Ties break on how early the first term lands and how short the text is; never across tiers. */
 const POSITION_PENALTY = 0.03;
 const LENGTH_PENALTY = 0.01;
@@ -107,12 +110,12 @@ export function scoreSearch(text: string, query: string, keywords: readonly stri
   }
 
   const average = total / terms.length;
-  // An item found only through keywords takes the largest position penalty, so it never passes an item
-  // whose own text matches, and no length penalty, so equal keyword matches keep their given order.
-  if (!Number.isFinite(firstIndex)) return average - POSITION_PENALTY;
+  // Found only through keywords: the lower tier, with no tie-break, so equal matches keep their order.
+  if (!Number.isFinite(firstIndex)) return (1 - OWN_TEXT_TIER) * average;
   const position = firstIndex / (firstIndex + 20);
   const length = prepared.folded.length / (prepared.folded.length + 100);
-  return average - POSITION_PENALTY * position - LENGTH_PENALTY * length;
+  const ranked = average - POSITION_PENALTY * position - LENGTH_PENALTY * length;
+  return OWN_TEXT_TIER + (1 - OWN_TEXT_TIER) * ranked;
 }
 
 /**
