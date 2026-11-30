@@ -1,3 +1,4 @@
+import { FactoryRequestError } from '@mastra/client-js';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { providerDisplayName } from './model-picker-catalog';
@@ -62,10 +63,15 @@ function openAuthorizationUrl(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+const focusOnAttach = (node: HTMLElement | null) => node?.focus();
+
 function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scopeNotice }: ProviderOAuthDialogProps) {
   const displayName = providerDisplayName(provider);
   const completeMutation = useMutation({ mutationFn: actions.complete });
   const [code, setCode] = useState('');
+  // The server drops a sign-in it refuses for want of room: another attempt would only find it gone.
+  const ended =
+    completeMutation.error instanceof FactoryRequestError && completeMutation.error.code === 'account_limit_reached';
 
   const complete = async () => {
     const authorizationCode = code.trim();
@@ -99,7 +105,7 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
             aria-label="Authorization code"
             placeholder="Paste authorization code"
             value={code}
-            disabled={completeMutation.isPending}
+            disabled={completeMutation.isPending || ended}
             onChange={event => setCode(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Enter') void complete();
@@ -112,10 +118,17 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
           )}
         </DialogBody>
         <DialogFooter>
-          <DialogCancel>Cancel</DialogCancel>
-          <DialogAction disabled={!code.trim()} onConfirm={() => void complete()} loading={completeMutation.isPending}>
-            Complete sign in
-          </DialogAction>
+          {/* The way out takes the focus the removed action held. */}
+          <DialogCancel ref={ended ? focusOnAttach : undefined}>Cancel</DialogCancel>
+          {!ended && (
+            <DialogAction
+              disabled={!code.trim()}
+              onConfirm={() => void complete()}
+              loading={completeMutation.isPending}
+            >
+              Complete sign in
+            </DialogAction>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

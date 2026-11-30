@@ -772,6 +772,39 @@ describe('ProviderList with several subscriptions of one provider', () => {
     expect(screen.queryByRole('menuitem', { name: 'Add another account' })).not.toBeInTheDocument();
   });
 
+  it('ends a sign-in the server refuses because the provider filled up meanwhile', async () => {
+    stubProviders([claude([WORK])]);
+    const refusal = `Anthropic already holds ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`;
+    let attempts = 0;
+    server.use(
+      http.post(oauthUrl('anthropic', 'start'), () => HttpResponse.json(pasteCodeSession('session-full'))),
+      http.post(oauthUrl('anthropic', 'complete'), () => {
+        attempts += 1;
+        return HttpResponse.json({ error: 'account_limit_reached', message: refusal }, { status: 409 });
+      }),
+      // The server drops a sign-in it refuses for want of room.
+      http.delete(`${PROVIDERS_URL}/anthropic/oauth/session/session-full`, () =>
+        HttpResponse.json({ error: 'session_not_found' }, { status: 404 }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    await screen.findByText('Anthropic');
+    await pickRowAction(user, 'anthropic', 'Add another account');
+    await user.type(await screen.findByLabelText('Authorization code'), 'code#state');
+    await user.click(screen.getByRole('button', { name: 'Complete sign in' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(screen.queryByRole('button', { name: 'Complete sign in' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Authorization code')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(attempts).toBe(1);
+  });
+
   it('removes one account and keeps the provider on the other', async () => {
     const providers = [claude([WORK, HOME])];
     let removed: string | undefined;
