@@ -6848,7 +6848,12 @@ export class AgentThreadStreamRuntime {
           state.threadKeysByRunId.delete(nextRunId);
           // Senders that joined this follow-up answer from its admission; no run registers to remove their waiters.
           state.storedSignals.settlePreRunWaiters(nextRunId);
-          state.signalQueues.restoreAfterFailedStart(key, signal);
+          // The follow-ups queued before this drain are older than the signals that joined the
+          // reservation, and this branch runs before they are batched, so restore them in arrival
+          // order: this drain's own signal first, then the older follow-ups, then the joined ones.
+          const joined = state.signalQueues.take('pre-run', key);
+          state.signalQueues.returnToFront(key, signal);
+          for (const joining of joined) state.signalQueues.enqueue('pending', key, joining);
           this.#releaseThreadLease(pubsub, key, nextRunId);
           return;
         }
@@ -7191,8 +7196,10 @@ export class AgentThreadStreamRuntime {
         }
         state.threadKeysByRunId.delete(pending.runId);
         // Keep the signals that joined this continuation: they were answered from its admission, so
-        // dropping them here would lose input the thread's next run still has to deliver.
-        state.signalQueues.foldPreRunIntoPending(key);
+        // dropping them here would lose input the thread's next run still has to deliver. They go
+        // behind the follow-ups already queued, in arrival order.
+        const joined = state.signalQueues.take('pre-run', key);
+        for (const joining of joined) state.signalQueues.enqueue('pending', key, joining);
         const restored = state.pendingContinuationsByThread.get(key) ?? [];
         state.pendingContinuationsByThread.set(key, [pending, ...restored]);
         this.#releaseThreadLease(pubsub, key, pending.runId);
