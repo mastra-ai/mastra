@@ -4781,6 +4781,7 @@ export class AgentThreadStreamRuntime {
     // The options the decision below reads. A resume of this record replaces them (`continueRun`), and can park the
     // run again with auto-resume off while this check awaits; that park checks again with the new options.
     const options = record.streamOptions;
+    const storageBacked = this.#isStorageBacked(record);
     const canStart = () =>
       // A resume registers a new record under the run id; that one holds the thread now.
       state.threadRunsById.get(record.runId) === record &&
@@ -4795,8 +4796,10 @@ export class AgentThreadStreamRuntime {
       !this.#isApprovalSuspendedRun(state, record.runId) &&
       // Shutdown hands parked runs back as they are; it starts no new turns.
       !state.shutdownStreams.has(record.streamId) &&
-      this.#hasPendingRunInput(state, key);
+      // A storage-backed run's input is a pending row of its thread, read below.
+      (storageBacked || this.#hasPendingRunInput(state, key));
     if (!canStart()) return;
+    if (storageBacked && !(await this.#hasStoredRunInput(state, key, record))) return;
     // A call's own option wins over the agent's default, as when the run was started.
     const autoResume =
       options.autoResumeSuspendedTools ??
@@ -4810,7 +4813,52 @@ export class AgentThreadStreamRuntime {
       owners = this.#runStepOwners(state, record);
     }
     if (!canStart()) return;
-    this.#releaseSupersededParkedRun(state, this.#getPubSub(pubsub), key, record.runId);
+    if (storageBacked) this.#releaseParkedStoredRunForInput(state, pubsub, key, record);
+    else this.#releaseSupersededParkedRun(state, this.#getPubSub(pubsub), key, record.runId);
+  }
+
+  /** Whether the thread of a storage-backed run has input for it: a pending row, or a continuation queued here. */
+  async #hasStoredRunInput(
+    state: AgentThreadRuntimeState,
+    key: string,
+    record: AgentThreadRunRecord<any>,
+  ): Promise<boolean> {
+    if (this.#hasPendingRunInput(state, key)) return true;
+    const store = await this.#signalsStoreOf(record);
+    if (!store) return false;
+    try {
+      return (await store.store.listPendingSignals({ threadId: store.threadId })).length > 0;
+    } catch (error) {
+      this.#logParkedRunReleaseFailure(record, error);
+      return false;
+    }
+  }
+
+  /**
+   * `#releaseSupersededParkedRun` for a storage-backed run: its input waits in its store, so the thread is checked
+   * as at the end of a run, which starts the next turn with the oldest pending row. The run's signals are closed first,
+   * as when a parked run is aborted, so rows it took and never consumed are pending again for that turn. The run keeps
+   * its record and stays resumable; a resume keeps the thread's signal run as it finds it. (#30190)
+   */
+  #releaseParkedStoredRunForInput(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    record: AgentThreadRunRecord<any>,
+  ): void {
+    const { runId } = record;
+    if (state.activeThreadRunIds.get(key) !== runId || !this.#isParkedRun(state, runId)) return;
+    const closing = record.agent.__closeParkedRunSignals?.(runId);
+    state.activeThreadRunIds.delete(key);
+    if (state.activeThreadStreamIds.get(key) === record.streamId) state.activeThreadStreamIds.delete(key);
+    this.#stopReadingDisplacedRun(state, runId);
+    // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
+    // check of the store acquires it fresh.
+    const queued = this.#hasPendingThreadWork(state, key);
+    if (!queued) this.#releaseEndedStoredRun(state, pubsub, key, record);
+    const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: !queued });
+    if (closing) void closing.then(check, check);
+    else check();
   }
 
   /**
@@ -5297,6 +5345,9 @@ export class AgentThreadStreamRuntime {
       stored: true,
     });
     this.#watchThreadRunCompletion(state, pubsub, key, record);
+    void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record).catch(error =>
+      this.#logParkedRunReleaseFailure(record, error),
+    );
   }
 
   /**
@@ -5339,6 +5390,13 @@ export class AgentThreadStreamRuntime {
     }
     this.#publishPendingUserMessage(pubsub, key, runId, signal, 'pending');
     this.#notifyPendingSignals(state, key, signal, runId);
+    // Input from another process can be the answer a run parked here is waiting for.
+    const record = state.threadRunsById.get(runId);
+    if (record) {
+      void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record).catch(error =>
+        this.#logParkedRunReleaseFailure(record, error),
+      );
+    }
   }
 
   /**
