@@ -244,6 +244,59 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     await expect(session.state.set({ isolatedMemory: true } as any)).resolves.toBeUndefined();
   });
 
+  it('rejects creating an isolated thread over an existing thread id that has messages', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const thread = await session.thread.create();
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'earlier',
+          role: 'user',
+          threadId: thread.id,
+          resourceId: thread.resourceId,
+          createdAt: new Date(),
+          content: { format: 2, parts: [{ type: 'text', text: 'earlier work' }] },
+        },
+      ] as any,
+    });
+
+    await expect(session.thread.create({ id: thread.id, isolatedMemory: true })).rejects.toThrow(
+      /already has messages/,
+    );
+    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata?.isolatedMemory).toBeUndefined();
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+  });
+
+  it('checks the validated isolatedMemory value, so a schema that coerces it cannot skip the check', async () => {
+    const stateSchema = z.object({
+      isolatedMemory: z.preprocess(value => (value === 'on' ? true : value), z.boolean().optional()),
+    });
+    const controller = createController(storage, {}, stateSchema);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const thread = await session.thread.create();
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'earlier',
+          role: 'user',
+          threadId: thread.id,
+          resourceId: thread.resourceId,
+          createdAt: new Date(),
+          content: { format: 2, parts: [{ type: 'text', text: 'earlier work' }] },
+        },
+      ] as any,
+    });
+
+    await expect(session.state.set({ isolatedMemory: 'on' } as any)).rejects.toThrow(/already has messages/);
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata?.isolatedMemory).toBeUndefined();
+  });
+
   it('does not seed isolatedMemory from a session tag', async () => {
     const controller = createController(storage);
     await controller.init();

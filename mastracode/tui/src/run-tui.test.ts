@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createMastraCode = vi.hoisted(() => vi.fn());
+const settings = vi.hoisted(() => ({ factory: undefined as unknown }));
 
 vi.mock('@mastra/code-sdk', async importOriginal => ({
   ...(await importOriginal<typeof import('@mastra/code-sdk')>()),
@@ -8,7 +9,7 @@ vi.mock('@mastra/code-sdk', async importOriginal => ({
 }));
 vi.mock('@mastra/code-sdk/onboarding/settings', async importOriginal => ({
   ...(await importOriginal<typeof import('@mastra/code-sdk/onboarding/settings')>()),
-  loadSettings: () => ({ preferences: { theme: 'dark' }, browser: undefined, factory: undefined }),
+  loadSettings: () => ({ preferences: { theme: 'dark' }, browser: undefined, factory: settings.factory }),
 }));
 vi.mock('@mastra/code-sdk/analytics', () => ({ createMastraCodeAnalytics: () => undefined }));
 vi.mock('@mastra/code-sdk/utils/debug-log', () => ({ setupDebugLogging: () => {}, truncateLogFile: () => {} }));
@@ -48,6 +49,7 @@ describe('runTui', () => {
   });
 
   afterEach(() => {
+    settings.factory = undefined;
     process.argv = originalArgv;
     Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTTY, configurable: true });
     vi.unstubAllEnvs();
@@ -99,6 +101,24 @@ describe('runTui', () => {
     const config = await bootConfig();
 
     expect(config).toMatchObject({ createInitialThread: false, resumeLatestThread: false });
+  });
+
+  it('refuses --new --isolated when Factory mode is active instead of sending to a Factory thread', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      createMastraCode.mockReset();
+      settings.factory = { active: true, factoryProjectName: 'acme' };
+      process.argv = ['node', 'mastracode', '--new', '--isolated', '--tui-prompt', 'hello'];
+      await runTui();
+      expect(process.exitCode).toBe(1);
+      expect(stderr).toHaveBeenCalledWith(
+        '--isolated starts a local thread with no memory of earlier threads, which Factory mode does not support. Set MASTRACODE_LOCAL=1 to run locally.\n',
+      );
+      expect(createMastraCode).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = undefined;
+      stderr.mockRestore();
+    }
   });
 
   it('rejects --isolated without --new', async () => {

@@ -113,6 +113,36 @@ describe('handleNewCommand', () => {
     expect(state.session.thread.create).toHaveBeenLastCalledWith({});
   });
 
+  it('keeps a /new --isolated issued while an earlier creation is still running', async () => {
+    const state = createMockState();
+    state.local = { session: state.session };
+    const ctx = createCtx(state);
+    let finishFirst!: () => void;
+    state.session.thread.create.mockReturnValueOnce(new Promise<void>(resolve => (finishFirst = resolve)));
+
+    await handleNewCommand(ctx);
+    const first = createPendingThread(state);
+    await handleNewCommand(ctx, ['--isolated']);
+    finishFirst();
+    await first;
+
+    expect(state.pendingThreadIsolatedMemory).toBe(true);
+    await createPendingThread(state);
+    expect(state.session.thread.create).toHaveBeenLastCalledWith({ isolatedMemory: true });
+  });
+
+  it('puts the isolated flag back when creating the isolated thread fails', async () => {
+    const state = createMockState();
+    state.local = { session: state.session };
+    const ctx = createCtx(state);
+    state.session.thread.create.mockRejectedValueOnce(new Error('storage down'));
+
+    await handleNewCommand(ctx, ['--isolated']);
+    await expect(createPendingThread(state)).rejects.toThrow('storage down');
+
+    expect(state.pendingThreadIsolatedMemory).toBe(true);
+  });
+
   it('does not carry --isolated into a later plain /new', async () => {
     const state = createMockState();
     state.local = { session: state.session };

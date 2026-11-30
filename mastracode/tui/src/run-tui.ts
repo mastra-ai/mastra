@@ -110,6 +110,16 @@ async function tuiMain(
   isolatedThread = false,
 ) {
   const settings = loadSettings();
+  const factoryActive = Boolean(
+    settings.factory && settings.factory.active !== false && !isTruthyEnv('MASTRACODE_LOCAL'),
+  );
+  if (factoryActive && isolatedThread) {
+    process.stderr.write(
+      '--isolated starts a local thread with no memory of earlier threads, which Factory mode does not support. Set MASTRACODE_LOCAL=1 to run locally.\n',
+    );
+    process.exitCode = 1;
+    return;
+  }
   processMemoryDiagnostics = await startTuiProcessMemoryDiagnostics(process.env, warning => {
     console.info(`⚠ ${warning}`);
   });
@@ -123,11 +133,11 @@ async function tuiMain(
   await applyThemePreference(themeMode);
 
   analytics = createMastraCodeAnalytics({ version: getCurrentVersion() });
-  if (settings.factory && settings.factory.active !== false && !isTruthyEnv('MASTRACODE_LOCAL')) {
+  if (settings.factory && factoryActive) {
     const ignored = [
       resumeThreadId && 'thread resume',
       startupPackId && 'model pack',
-      startNewThread && (isolatedThread ? 'isolated new thread' : 'new thread'),
+      startNewThread && 'new thread',
     ].filter(Boolean);
     if (ignored.length > 0) console.info(`⚠ Factory mode ignores the requested ${ignored.join(' and ')}.`);
     try {

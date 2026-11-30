@@ -1085,6 +1085,7 @@ export class SessionThread {
   }): Promise<AgentControllerThread> {
     const session = this.#owner;
     const store = this.#store;
+    if (isolatedMemory && id) await this.assertCanIsolateMemory({ threadId: id });
     const now = new Date();
     const thread: AgentControllerThread = {
       id: id ?? session.machinery.generateId(),
@@ -3369,9 +3370,6 @@ class SessionState<TState = unknown> {
     hydrating = false,
   ): Promise<boolean> {
     if (shouldApply && !shouldApply()) return false;
-    if (!hydrating && source.threadId && (updates as Record<string, unknown>)[ISOLATED_MEMORY_KEY] === true) {
-      await this.assertCanIsolateMemory(source.threadId);
-    }
     const changedKeys = Object.keys(updates as Record<string, unknown>);
     const newState = { ...this.#read(source), ...(updates as Record<string, unknown>) };
     let validatedState: TState;
@@ -3385,6 +3383,15 @@ class SessionState<TState = unknown> {
       validatedState = result.value as TState;
     } else {
       validatedState = newState as TState;
+    }
+
+    if (
+      !hydrating &&
+      source.threadId &&
+      changedKeys.includes(ISOLATED_MEMORY_KEY) &&
+      (validatedState as Record<string, unknown>)[ISOLATED_MEMORY_KEY] === true
+    ) {
+      await this.assertCanIsolateMemory(source.threadId);
     }
 
     // Re-check after async schema validation, immediately before mutating the
