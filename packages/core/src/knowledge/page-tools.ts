@@ -86,6 +86,11 @@ async function embed(
   }
 }
 
+/** The embed-failure warning for a sequence item. */
+function itemEmbedFailed(item: KnowledgeSequenceItemRecord): string {
+  return knowledgeEmbedFailedWarning(`sequence item ${item.id}`);
+}
+
 /** The embed-failure warning for `page`, naming its ref; only looked up when every try failed. */
 function pageEmbedFailed(storage: KnowledgeStorage, page: KnowledgePage): () => Promise<string> {
   return async () => {
@@ -403,7 +408,8 @@ function searchTool(host: KnowledgePageToolHost) {
     id: 'knowledge_search',
     description:
       'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated messages, e.g. a Slack channel). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
-      'Items match by keyword only, not by meaning. `in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
+      (host.semantic ? 'Items match by keyword and by meaning. ' : 'Items match by keyword only, not by meaning. ') +
+      '`in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
       type: 'object',
@@ -492,11 +498,32 @@ function searchTool(host: KnowledgePageToolHost) {
           ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
           : [];
       let hits = lexical;
-      if (host.semantic && !itemsOnly) {
+      let itemList = itemHits;
+      if (host.semantic) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
+        // An item hit passes the same filters keyword item search applies.
+        const itemPasses = (item: KnowledgeSequenceItemRecord) =>
+          !item.deletedAt &&
+          (!sequenceIds || sequenceIds.includes(item.sequenceId)) &&
+          (!since || (!!item.occurredAt && item.occurredAt >= since)) &&
+          (!until || (!!item.occurredAt && item.occurredAt < until)) &&
+          (!types || (!!item.type && types.includes(item.type))) &&
+          (!untyped || !item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
         const semantic = await host.semantic
-          .search<KnowledgePageSearchHit>(query, max, async candidate => {
+          .search<SearchHit>(query, max, async candidate => {
+            if (candidate.kind === 'item') {
+              if (!sequences) return null;
+              const item = await sequences.getItem({
+                sequenceId: candidate.sequenceId,
+                id: candidate.id,
+                read: run.read,
+              });
+              if (!item || !itemPasses(item)) return null;
+              const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
+              return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
+            }
+            if (itemsOnly) return null;
             if (candidate.kind === 'page') {
               const page = await run.storage.getPage({ id: candidate.id, read: run.read });
               return page && !page.deletedAt && !page.isScope && inScope(page) ? { type: 'page', page } : null;
@@ -509,13 +536,14 @@ function searchTool(host: KnowledgePageToolHost) {
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {
             host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
-            return [];
+            return [] as SearchHit[];
           });
-        hits = fuse([lexical, semantic], max);
+        hits = fuse([lexical, semantic.filter(hit => hit.type !== 'item')], max);
+        itemList = fuse([itemHits, semantic.filter(hit => hit.type === 'item')], max);
       }
-      // Items are found by keyword alone, so they join as one more ranked list.
-      if (itemsOnly) hits = itemHits;
-      else if (itemHits.length) hits = fuse([hits, itemHits], max);
+      // Items join as one more ranked list.
+      if (itemsOnly) hits = itemList;
+      else if (itemList.length) hits = fuse([hits, itemList], max);
       const addresses = await pageRefs(
         run,
         hits.map(hit => hit.page),
@@ -2399,6 +2427,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           ],
           activity,
         });
+        await embed(host, index => index.indexItems(page.id, [result!.item]), itemEmbedFailed(result!.item));
         const out = await summary(page, result!.item);
         // Says where a reply to a reply landed.
         return rooted
@@ -2424,6 +2453,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           items: [{ externalId: item.externalId, writtenBy: writer, expectedVersion: args.version }],
           activity,
         });
+        await embed(host, index => index.removeItems(page.id, [item.id]), UNEMBED_FAILED);
         return { removed: args.item };
       }
       const [result] = await sequences.upsertItems({
@@ -2444,6 +2474,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         ],
         activity,
       });
+      await embed(host, index => index.indexItems(page.id, [result!.item]), itemEmbedFailed(result!.item));
       return { item: await summary(page, result!.item) };
     },
   });

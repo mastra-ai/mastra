@@ -1,0 +1,229 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import { InMemoryStore } from '../../storage/mock';
+import { knowledgeMemoryScopes } from '../declarations';
+import { KnowledgeImporter } from '../importers/define';
+import { knowledgeImporterFlushDigest } from '../importers/host';
+import type { KnowledgeImporterContext } from '../importers/types';
+import { Knowledge } from '../index';
+import { KnowledgeSemanticIndex } from '../semantic';
+import { agentRunContext } from './agent-run-context';
+import type { EmbedderState } from './semantic-fixtures';
+import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
+
+type Result = Record<string, any>;
+const RETRY_DELAYS = KnowledgeSemanticIndex.retryDelaysMs;
+
+describe('Knowledge semantic search over sequence items', () => {
+  let storage: InMemoryStore;
+  let store: KnowledgeStorage;
+  let vector: MemoryVector;
+  let embedder: EmbedderState;
+  let warnings: string[];
+  let knowledge: Knowledge;
+
+  const as = (held: string[], agentId = 'sam') => {
+    const tools = knowledge.createTools();
+    return async (tool: string, input: Record<string, unknown>): Promise<Result> =>
+      (await tools[tool]!.execute!(input as never, agentRunContext(agentId, held) as never)) as Result;
+  };
+  const acme = () => as(['org:acme', 'resource:u-acme']);
+  const globex = () => as(['org:globex', 'resource:u-globex'], 'gil');
+  const itemTexts = (result: Result) =>
+    result.results.filter((hit: Result) => hit.type === 'item').map((hit: Result) => hit.item.body ?? hit.item.title);
+
+  async function log(name: string, scope = 'org:acme', run = acme()) {
+    const page = (await run('knowledge_page', { op: 'write', scope, name, sequence: { orderBy: 'timeline' } })).page;
+    return { id: page.id as string, ref: page.ref as string };
+  }
+  const append = (run: ReturnType<typeof as>, ref: string, body: string, extra: Record<string, unknown> = {}) =>
+    run('knowledge_sequence', { op: 'append', in: ref, body, ...extra });
+
+  beforeEach(async () => {
+    storage = new InMemoryStore();
+    store = (await storage.getStore('knowledge'))!;
+    vector = new MemoryVector();
+    embedder = { fail: false, calls: 0 };
+    warnings = [];
+    knowledge = new Knowledge({
+      storage,
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      vector,
+      embedder: conceptEmbedder(embedder),
+    });
+    (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+    KnowledgeSemanticIndex.retryDelaysMs = [1, 1, 1];
+  });
+  afterEach(() => {
+    KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
+  });
+
+  it('finds an item by meaning that shares no word with the query, mixed in and with `in`', async () => {
+    const support = await log('Support log');
+    await append(acme(), support.ref, 'Customer asked for their money back');
+    await append(acme(), support.ref, 'Courier lost the parcel');
+
+    expect(await store.sequences!.searchItems({ query: 'reimbursement', read: 'all', limit: 10 })).toEqual([]);
+    expect(itemTexts(await acme()('knowledge_search', { query: 'reimbursement' }))[0]).toBe(
+      'Customer asked for their money back',
+    );
+    expect(itemTexts(await acme()('knowledge_search', { query: 'reimbursement', in: support.ref }))[0]).toBe(
+      'Customer asked for their money back',
+    );
+  });
+
+  it("never returns another scope's items, and they take no result slots", async () => {
+    const theirs = await log('Globex log', 'org:globex', globex());
+    for (let i = 0; i < 25; i++) await append(globex(), theirs.ref, `refund refund money back ${i}`);
+    const ours = await log('Acme log');
+    await append(acme(), ours.ref, 'reimbursement sent');
+
+    const found = await acme()('knowledge_search', { query: 'refund', limit: 3 });
+    expect(itemTexts(found)).toEqual(['reimbursement sent']);
+  });
+
+  it('drops an item from meaning search when it is removed, and follows an edit', async () => {
+    const support = await log('Support log');
+    const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
+    const b = (await append(acme(), support.ref, 'Holiday rota posted')).item;
+
+    const itemVectors = () => vector.ids().filter(id => id.startsWith('item:'));
+    expect(itemVectors()).toHaveLength(2);
+
+    // Meaning search returns the nearest live items, so the removed one is gone and the other is next.
+    await acme()('knowledge_sequence', { op: 'remove', item: a.ref, version: a.version });
+    expect(itemVectors()).toHaveLength(1);
+    expect(itemTexts(await acme()('knowledge_search', { query: 'reimbursement', in: support.ref }))).toEqual([
+      'Holiday rota posted',
+    ]);
+
+    // The edit replaces the vector: the new text ranks for its meaning, under the same id.
+    const before = vector.indexes.values().next().value!.rows.get(itemVectors()[0]!);
+    await acme()('knowledge_sequence', { op: 'edit', item: b.ref, version: b.version, body: 'Refund issued' });
+    expect(itemVectors()).toHaveLength(1);
+    expect(vector.indexes.values().next().value!.rows.get(itemVectors()[0]!)).not.toEqual(before);
+    expect(itemTexts(await acme()('knowledge_search', { query: 'reimbursement', in: support.ref }))).toEqual([
+      'Refund issued',
+    ]);
+  });
+
+  it("hides a deleted sequence page's items with no reindex", async () => {
+    // The run owns its resource scope, so it may delete the page there.
+    const support = await log('Support log', 'resource:u-acme');
+    await append(acme(), support.ref, 'Customer wants money back');
+    expect(itemTexts(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual([
+      'Customer wants money back',
+    ]);
+    const vectors = vector.ids().length;
+    await acme()('knowledge_page', { op: 'delete', page: support.ref });
+    expect(itemTexts(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual([]);
+    expect(vector.ids().length).toBeLessThanOrEqual(vectors);
+  });
+
+  it('applies item filters to meaning hits', async () => {
+    const support = await log('Support log');
+    await append(acme(), support.ref, 'Customer wants money back', { type: 'ticket' });
+    await append(acme(), support.ref, 'Refund approved', { type: 'note' });
+    expect(
+      itemTexts(await acme()('knowledge_search', { query: 'reimbursement', in: support.ref, types: ['ticket'] })),
+    ).toEqual(['Customer wants money back']);
+    expect(
+      itemTexts(
+        await acme()('knowledge_search', {
+          query: 'reimbursement',
+          in: support.ref,
+          until: new Date(Date.now() - 3_600_000).toISOString(),
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('keeps an item write when the embedder is down, warns, and still finds it by keyword', async () => {
+    const support = await log('Support log');
+    embedder.fail = true;
+    const appended = await append(acme(), support.ref, 'Customer wants a refund');
+    expect(appended.item.body).toBe('Customer wants a refund');
+    expect(warnings.some(w => /item/.test(w))).toBe(true);
+    embedder.fail = false;
+    expect(itemTexts(await acme()('knowledge_search', { query: 'refund', in: support.ref }))).toEqual([
+      'Customer wants a refund',
+    ]);
+  });
+
+  it('says items are found by meaning when semantic search is on', async () => {
+    const description = knowledge.createTools().knowledge_search!.description!;
+    expect(description).not.toMatch(/keyword only/);
+  });
+
+  describe('importer flushes', () => {
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+      async import(_ctx: KnowledgeImporterContext<Record<string, never>, never>) {}
+    }
+    const message = (externalId: string, body: string) => ({
+      op: 'sequenceItem' as const,
+      sequence: 'general',
+      sequenceItem: { externalId, occurredAt: '2026-11-29T10:00:00.000Z', body },
+    });
+
+    it('embeds a flush of items in one batch after commit, and searches them by meaning', async () => {
+      const batches: number[] = [];
+      const base = conceptEmbedder(embedder);
+      knowledge = new Knowledge({
+        storage,
+        scopes: { ...knowledgeMemoryScopes(), 'docs:$orgId': {} },
+        tools: true,
+        vector,
+        embedder: {
+          ...base,
+          maxEmbeddingsPerCall: 100,
+          doEmbed: async (input: { values: string[] }) => {
+            batches.push(input.values.length);
+            return (base as any).doEmbed(input);
+          },
+        } as never,
+        importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+      });
+      (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+      const channelId = async () => {
+        const [scope] = await store.getScopesByAddress(['docs:acme']);
+        return (await store.getPageByPath({ scopeId: scope!.id, path: ['feed', 'general'], read: 'all' }))?.id;
+      };
+      const host = knowledge.importers!.host;
+      const started = await host.startRun('b1');
+      if (started.status === 'skipped') throw new Error('skipped');
+      const ops = [
+        { op: 'upsert' as const, item: { sourceId: 'general', title: 'General', body: '', sequence: {} } },
+        message('m1', 'Customer wants money back'),
+        message('m2', 'Courier lost the parcel'),
+        message('m3', 'Holiday rota posted'),
+      ];
+      const digest = await knowledgeImporterFlushDigest({ ops });
+      batches.length = 0;
+      await host.flush({ runId: started.runId, generation: started.generation, seq: 1, digest, ops });
+      // The channel page embeds on its own; its three items embed in one call.
+      expect(batches.filter(n => n > 1)).toEqual([3]);
+      expect(batches.filter(n => n === 1).length).toBeLessThanOrEqual(2);
+
+      const items = (await store.sequences!.listItems({ sequenceId: (await channelId())!, read: 'all', limit: 10 }))
+        .items;
+      expect(
+        vector
+          .ids()
+          .filter(id => id.startsWith('item:'))
+          .sort(),
+      ).toEqual(items.map(item => `item:${item.sequenceId}/${item.id}`).sort());
+
+      // A second flush that removes one item drops its vector after commit.
+      const removeOps = [{ op: 'removeSequenceItem' as const, sequence: 'general', externalId: 'm2' }];
+      await host.flush({
+        runId: started.runId,
+        generation: started.generation,
+        seq: 2,
+        digest: await knowledgeImporterFlushDigest({ ops: removeOps }),
+        ops: removeOps,
+      });
+      expect(vector.ids().filter(id => id.startsWith('item:'))).toHaveLength(2);
+    });
+  });
+});

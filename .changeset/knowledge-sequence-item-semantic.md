@@ -1,0 +1,5 @@
+---
+'@mastra/core': patch
+---
+
+`knowledge_search` finds sequence items by meaning when Knowledge has a `vector` and `embedder`. Items an agent appends or edits with `knowledge_sequence`, and items an importer flush writes, are embedded after the write commits, one embed call per sequence per flush. Removed items drop their vector. Meaning hits are re-read under the run's read scope and pass the same `in`, `since`, `until`, `types` and `untyped` filters as keyword hits, so items of a hidden or deleted sequence never appear. Child-page items are found through their page's own vectors. When embedding fails, the write still succeeds with a warning and the item stays findable by keyword.

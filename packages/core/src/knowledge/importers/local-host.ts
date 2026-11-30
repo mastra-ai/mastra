@@ -25,6 +25,7 @@ import type {
   NormalizedKnowledgeImporterFinish,
 } from './host';
 import { applyKnowledgeImportSequenceOps } from './sequence-sink';
+import type { KnowledgeImportItemEmbedJob } from './sequence-sink';
 import {
   applyKnowledgeImportFlush,
   coalesceKnowledgeImportOps,
@@ -417,6 +418,27 @@ export function createLocalKnowledgeImporterHost(
     }
   };
 
+  // One embed call per sequence a flush changed. Items are re-read after commit, so a removed or
+  // since-deleted one drops its vector instead of indexing stale text.
+  const runItemEmbeds = async (storage: KnowledgeStorage, jobs: KnowledgeImportItemEmbedJob[]) => {
+    const semantic = writer.semantic;
+    const sequences = storage.sequences;
+    if (!semantic || !sequences) return;
+    for (const job of jobs) {
+      try {
+        const items = await sequences.getItemsByExternalId({
+          sequenceId: job.sequenceId,
+          externalIds: job.externalIds,
+        });
+        await semantic.indexItems(job.sequenceId, [...items.values()]);
+      } catch (error) {
+        writer.warn(
+          `Knowledge importer: indexing ${job.externalIds.length} items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+        );
+      }
+    }
+  };
+
   /**
    * Ends the binding's running run when its runner is gone (O3 §D): past its deadline, or no
    * heartbeat within `staleRunAfterMs`. Called under the writer guard and registration lock; the run row is
@@ -651,6 +673,7 @@ export function createLocalKnowledgeImporterHost(
         if (cutoff > Date.now()) deadlineAt = Math.min(deadlineAt, cutoff);
       }
       let embeds: KnowledgeImportEmbedJob[] = [];
+      let itemEmbeds: KnowledgeImportItemEmbedJob[] = [];
       // Only a timeout after the settle slice started counts against settling (O3 §C″).
       let settling = false;
       // Logged once the flush commits: a rollback after the op-by-op save applies nothing.
@@ -781,6 +804,7 @@ export function createLocalKnowledgeImporterHost(
               });
               if ((applied.applied || sequenced.applied) && !guard.firstWriteAt) await importers.markFirstWrite();
               embeds = applied.embeds;
+              itemEmbeds = sequenced.embeds;
               return receipt;
             },
             { deadlineAt },
@@ -799,6 +823,7 @@ export function createLocalKnowledgeImporterHost(
         }
         if (fallbackWarning) writer.warn(fallbackWarning);
         await runEmbeds(storage, embeds);
+        await runItemEmbeds(storage, itemEmbeds);
         return receipt;
       } catch (error) {
         if (settling && timedOut(error)) await countSettleTimeout(flush.runId, flush.generation);

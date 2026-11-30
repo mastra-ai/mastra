@@ -1,10 +1,15 @@
+import { embedMany as embedManyV1 } from '@internal/ai-sdk-v4';
+import { embedMany as embedManyV2 } from '@internal/ai-sdk-v5';
+import { embedMany as embedManyV3 } from '@internal/ai-v6';
+import { embedMany as embedManyV4 } from '@internal/ai-v7';
 import { estimateTokenCount, sliceByTokens } from 'tokenx';
-import type { KnowledgeNote, KnowledgePage } from '../storage/domains/knowledge';
+import { knowledgeSequenceItemSearchText } from '../storage/domains/knowledge';
+import type { KnowledgeNote, KnowledgePage, KnowledgeSequenceItemRecord } from '../storage/domains/knowledge';
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from '../vector';
 import { embedV1, embedV2, embedV3, embedV4 } from '../vector/embed';
 import { knowledgeBodyChunks, KNOWLEDGE_EMBED_CHUNK_TOKENS } from './page-body';
 
-/** How many distinct pages and notes one semantic search looks at before it stops refilling. */
+/** How many distinct pages, notes and items one semantic search looks at before it stops refilling. */
 const MAX_CANDIDATES = 1000;
 /** Chunk embeddings one page requests at once, when the embedder supports parallel calls. */
 const EMBED_CONCURRENCY = 4;
@@ -46,7 +51,23 @@ function pageChunkIds(pageId: string, from = 0, to = KNOWLEDGE_MAX_PAGE_CHUNKS):
 }
 
 /** A vector hit, before the caller checks the run can read it. @internal */
-export type KnowledgeSemanticCandidate = { kind: 'page' | 'note'; id: string };
+export type KnowledgeSemanticCandidate =
+  | { kind: 'page' | 'note'; id: string }
+  | { kind: 'item'; id: string; sequenceId: string };
+
+/** An item's vector id: `item:<sequenceId>/<itemId>`, so a hit can be re-read by its sequence. */
+function itemVectorId(sequenceId: string, itemId: string): string {
+  return `item:${sequenceId}/${itemId}`;
+}
+
+/**
+ * Whether an item gets a vector: a live item with text. A child page's item (`page:` external id)
+ * is found through its page's own vectors.
+ */
+function itemText(item: KnowledgeSequenceItemRecord): string {
+  if (item.deletedAt || item.externalId.startsWith('page:')) return '';
+  return sliceByTokens(knowledgeSequenceItemSearchText(item), 0, KNOWLEDGE_EMBED_CHUNK_TOKENS);
+}
 
 /**
  * Embeds ordinary pages (name, description, body) and notes into one vector index. A page too long
@@ -140,6 +161,31 @@ export class KnowledgeSemanticIndex {
     await this.#retry(() => this.#store([`note:${note.id}`], [embedding], [{ kind: 'note', noteId: note.id }]));
   }
 
+  /**
+   * Indexes a sequence's items in one embed call, and drops the vectors of deleted ones, child-page
+   * items and items left with no text.
+   */
+  async indexItems(sequenceId: string, items: KnowledgeSequenceItemRecord[]): Promise<void> {
+    const texts = items.map(itemText);
+    const gone = items.filter((_, i) => !texts[i]).map(item => itemVectorId(sequenceId, item.id));
+    const live = items.flatMap((item, i) => (texts[i] ? [{ item, text: texts[i]! }] : []));
+    if (gone.length) await this.#retry(() => this.remove(gone));
+    if (!live.length) return;
+    const embeddings = await this.#retry(() => this.#embedMany(live.map(entry => entry.text)));
+    await this.#retry(() =>
+      this.#store(
+        live.map(entry => itemVectorId(sequenceId, entry.item.id)),
+        embeddings,
+        live.map(entry => ({ kind: 'item', sequenceId, itemId: entry.item.id })),
+      ),
+    );
+  }
+
+  /** Drops item vectors by item id, e.g. after a purge. */
+  async removeItems(sequenceId: string, itemIds: string[]): Promise<void> {
+    if (itemIds.length) await this.remove(itemIds.map(id => itemVectorId(sequenceId, id)));
+  }
+
   async remove(ids: string[]): Promise<void> {
     for (const indexName of await this.#indexes()) await this.vector.deleteVectors({ indexName, ids });
   }
@@ -170,8 +216,14 @@ export class KnowledgeSemanticIndex {
         seen.add(candidate);
         const colon = candidate.indexOf(':');
         const kind = candidate.slice(0, colon);
-        if (kind !== 'page' && kind !== 'note') continue;
-        const hit = await accept({ kind, id: candidate.slice(colon + 1) });
+        const rest = candidate.slice(colon + 1);
+        let hit: T | null;
+        if (kind === 'item') {
+          const slash = rest.indexOf('/');
+          if (slash < 0) continue;
+          hit = await accept({ kind, sequenceId: rest.slice(0, slash), id: rest.slice(slash + 1) });
+        } else if (kind === 'page' || kind === 'note') hit = await accept({ kind, id: rest });
+        else continue;
         if (hit !== null) accepted.push(hit);
         if (accepted.length >= limit) return accepted;
       }
@@ -204,6 +256,20 @@ export class KnowledgeSemanticIndex {
     else embedding = (await embedV1({ ...options, model })).embedding;
     if (!embedding?.length) throw new Error('Knowledge embedder returned no vector.');
     return embedding;
+  }
+
+  async #embedMany(values: string[]): Promise<number[][]> {
+    const model = this.embedder;
+    const { maxRetries, headers, providerOptions, telemetry } = this.embedderOptions ?? {};
+    const options = { values, maxRetries, headers, providerOptions, experimental_telemetry: telemetry } as any;
+    let embeddings: number[][] | undefined;
+    if (model.specificationVersion === 'v4') embeddings = (await embedManyV4({ ...options, model })).embeddings;
+    else if (model.specificationVersion === 'v3') embeddings = (await embedManyV3({ ...options, model })).embeddings;
+    else if (model.specificationVersion === 'v2') embeddings = (await embedManyV2({ ...options, model })).embeddings;
+    else embeddings = (await embedManyV1({ ...options, model })).embeddings;
+    if (embeddings?.length !== values.length || embeddings.some(e => !e?.length))
+      throw new Error('Knowledge embedder returned no vector.');
+    return embeddings;
   }
 
   async #store(
