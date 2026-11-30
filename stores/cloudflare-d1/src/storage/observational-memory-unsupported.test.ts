@@ -115,21 +115,24 @@ describe('Observational memory on D1 (unsupported store)', () => {
   });
 
   it('uses only the explicit processor store when observational memory is also enabled in config', async () => {
-    // The explicit processor replaces the config-enabled one, so D1 is never used for observations.
+    // Config enables observational memory on D1, but a real explicit processor whose engine uses a
+    // supported store replaces that default in both phases, so D1 is never used for observations.
     const memory = await createMemory('om_explicit_wins');
-    const supportedStore = await new InMemoryStore().getStore('memory');
-    const omProcessor = {
-      id: 'observational-memory',
-      engine: { getStorage: () => supportedStore },
-      processInput: ({ messages }) => messages,
-      processOutputResult: ({ messages }) => messages,
-    } satisfies Processor<'observational-memory'> & { engine: unknown };
-    const { agent, prompts } = createAgent(memory, [omProcessor]);
-
-    await agent.generate('My favourite colour is teal.', {
-      memory: { thread: 'thread-explicit-wins', resource: 'user-1' },
+    const supportedMemory = new Memory({
+      storage: new InMemoryStore(),
+      options: { observationalMemory: { model: 'openai/gpt-4o-mini' } },
     });
-    expect(prompts).toHaveLength(1);
+    const omProcessor = (await supportedMemory.getInputProcessors()).find(p => p.id === 'observational-memory');
+    expect(omProcessor).toBeDefined();
+    const { agent, prompts } = createAgent(memory, [omProcessor!]);
+    const memoryOptions = { thread: 'thread-explicit-wins', resource: 'user-1' };
+
+    await agent.generate('My favourite colour is teal.', { memory: memoryOptions });
+    await agent.generate('What is my favourite colour?', { memory: memoryOptions });
+
+    expect(prompts).toHaveLength(2);
+    // The explicit processor saved the first turn and loaded it into the second.
+    expect(JSON.stringify(prompts[1])).toContain('My favourite colour is teal.');
   });
 
   it('saves and recalls messages when observational memory is disabled', async () => {
