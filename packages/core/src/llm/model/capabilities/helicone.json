@@ -123,23 +123,33 @@
     "sonar-reasoning-pro"
   ],
   "reasoning": {
-    "claude-4.5-sonnet": [
+    "gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "gemini-2.5-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 0,
+        "max": 24576
+      }
+    ],
+    "claude-opus-4-1-20250805": [
       {
         "type": "toggle"
       },
       {
         "type": "budget_tokens",
         "min": 1024,
-        "max": 63999
+        "max": 31999
       }
     ],
-    "gpt-oss-20b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "claude-4.5-haiku": [
+    "claude-haiku-4-5-20251001": [
       {
         "type": "toggle"
       },
@@ -148,32 +158,19 @@
         "min": 1024
       }
     ],
-    "sonar-deep-research": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
-    "gpt-5": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
-    "gpt-oss-120b": [
+    "o4-mini": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
       }
     ],
-    "gemini-2.5-pro": [
+    "sonar-reasoning-pro": [
       {
-        "type": "budget_tokens",
-        "min": 128,
-        "max": 32768
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "o3-mini": [
+    "o1": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -185,7 +182,17 @@
         "values": ["low", "high"]
       }
     ],
-    "o4-mini": [
+    "claude-opus-4": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1024,
+        "max": 31999
+      }
+    ],
+    "o3-mini": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -201,36 +208,13 @@
         "max": 63999
       }
     ],
-    "sonar-reasoning-pro": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
-    "gpt-5.1": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "claude-opus-4": [
+    "claude-3.7-sonnet": [
       {
         "type": "toggle"
       },
       {
         "type": "budget_tokens",
-        "min": 1024,
-        "max": 31999
-      }
-    ],
-    "gemini-2.5-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": 0,
-        "max": 24576
+        "min": 1024
       }
     ],
     "gemini-2.5-flash-lite": [
@@ -243,26 +227,14 @@
         "max": 24576
       }
     ],
-    "o1": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "claude-opus-4-1-20250805": [
+    "claude-sonnet-4-5-20250929": [
       {
         "type": "toggle"
       },
       {
         "type": "budget_tokens",
         "min": 1024,
-        "max": 31999
-      }
-    ],
-    "o3-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "max": 63999
       }
     ],
     "claude-opus-4-1": [
@@ -275,7 +247,29 @@
         "max": 31999
       }
     ],
-    "gpt-5-mini": [
+    "claude-4.5-sonnet": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1024,
+        "max": 63999
+      }
+    ],
+    "o3-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "gpt-5.1-codex-mini": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "gpt-5": [
       {
         "type": "effort",
         "values": ["minimal", "low", "medium", "high"]
@@ -287,7 +281,13 @@
         "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "claude-haiku-4-5-20251001": [
+    "sonar-deep-research": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high"]
+      }
+    ],
+    "claude-4.5-haiku": [
       {
         "type": "toggle"
       },
@@ -312,26 +312,26 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "claude-3.7-sonnet": [
-      {
-        "type": "toggle"
-      },
+    "gemini-2.5-pro": [
       {
         "type": "budget_tokens",
-        "min": 1024
+        "min": 128,
+        "max": 32768
       }
     ],
-    "claude-sonnet-4-5-20250929": [
+    "gpt-5-mini": [
       {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": 1024,
-        "max": 63999
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "gpt-5.1-codex-mini": [
+    "gpt-oss-20b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "gpt-5.1-codex": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -343,7 +343,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "gpt-5.1-codex": [
+    "gpt-5.1": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
