@@ -15792,10 +15792,6 @@ export class Agent<
     // The resumed segment always carries its own claim: without a context the
     // engine would restore the previous segment's claim from the snapshot.
     resumeRequestContext ??= new RequestContext();
-    // A warm resume with its own context, delegation or hooks builds tools that can differ from the ones the run
-    // registered, so its resume data is left to the tool-call step.
-    const rebuildsRequestTools =
-      !coldSnapshot && !!(options?.requestContext || options?.delegation || options?.hooks || droppedStartingUser);
     const resolvedOptions = (await this.#resolveDurableRunOptions(
       {
         ...(options as DurableAgentStreamOptions<TOutput>),
@@ -15868,6 +15864,20 @@ export class Agent<
     // Memory is covered only once the run is known to be resumable below, so a
     // resume that lost the race never raises the memory fence past the winner.
     const executionFence = await this.#claimExecution(runId, 'acquire');
+    let requestTools: Record<string, CoreTool> | undefined;
+    const refresh = (
+      built: Record<string, CoreTool>,
+      current: Record<string, CoreTool>,
+      previous: Record<string, CoreTool> | undefined,
+    ) => {
+      const next = { ...current };
+      for (const [name, tool] of Object.entries(built)) {
+        // A name missing from current but present in previous was withheld by a processor.
+        const configured = name in current ? current[name] === previous?.[name] : !previous || !(name in previous);
+        if (configured) next[name] = tool;
+      }
+      return next;
+    };
     let initialToolCalls: ToolCallChunk[];
     let resumedText: { priorText: string; stepText: string } | undefined;
     let resumeOffset: number | 'latest';
@@ -15905,16 +15915,60 @@ export class Agent<
           details: { agentName: this.name, runId },
         });
       }
-      // Checked against the tools the run registered, which the tool-call step executes. A resume
-      // that rebuilds them for this call below is left to the step.
-      if (current && !rebuildsRequestTools) {
+      // A warm resume holds tools built for an earlier request, which close over its request context, delegation
+      // hooks, and tool hooks (#25960). Rebuild them for this call every time, and fail the resume if that fails, so
+      // the suspended call and later steps never run an earlier caller's build. Processor-added tools are rebuilt for
+      // this call's request context (#27544). Cold resumes already rebuilt everything in prepare() above.
+      if (!coldSnapshot) {
+        try {
+          requestTools = await this.agentForExecution.getToolsForExecution({
+            toolsets: resolvedOptions.toolsets,
+            clientTools: resolvedOptions.clientTools,
+            threadId: memoryInfo?.threadId,
+            resourceId: memoryInfo?.resourceId,
+            runId,
+            requestContext: resumeRequestContext,
+            memoryConfig: resolvedOptions.memory?.options,
+            autoResumeSuspendedTools: resolvedOptions.autoResumeSuspendedTools,
+            // resolvedOptions always carries defaultOptions.delegation, so only a delegation passed
+            // to this resume may replace the one the first call parked on the entry.
+            delegation: options?.delegation
+              ? resolvedOptions.delegation
+              : (entry.delegation ?? resolvedOptions.delegation),
+            hooks: resolvedOptions.hooks,
+            // Build for the method that started the run. `closeOnSuspend` is also a
+            // stream() option and resumeStream() always sets it, so it cannot tell (#29436).
+            methodType: entry.methodType ?? 'stream',
+            backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
+            backgroundTaskPolicy: resolvedOptions.backgroundTaskPolicy,
+            model: entry.model,
+          });
+        } catch (error) {
+          this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] resume(${runId}) tool resolution failed: ${error}`);
+          // A resume whose tools cannot be built keeps its context on the run, so a later resume without one
+          // fails the same way instead of running the earlier caller's build.
+          for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
+            if (!reg) continue;
+            reg.requestContext = resumeRequestContext;
+            reg.requestContextRebuilt = false;
+          }
+          throw error;
+        }
+      }
+      // Checked against the tools the suspended call will execute: this call's build for a warm resume, the tools
+      // the run registered for a cold one.
+      if (current) {
+        const registered = getRunRegistryEntry(runId, this.#mastra) ?? entry;
+        const registeredTools = registered.tools ?? entry.tools ?? {};
         try {
           await this.#validateToolResumeData({
             snapshot: current,
             toolCallId: options?.toolCallId,
             resumeData,
             requestContext: resumeRequestContext,
-            executableTools: getRunRegistryEntry(runId, this.#mastra)?.tools ?? entry.tools ?? {},
+            executableTools: requestTools
+              ? refresh(requestTools, registeredTools, registered.requestTools)
+              : registeredTools,
             runId,
             method: 'resume',
           });
@@ -15958,59 +16012,22 @@ export class Agent<
       await executionFence.settle(async () => {});
       throw error;
     }
-    // A warm resume holds tools built for an earlier request, which close over its request
-    // context, delegation hooks, and tool hooks (#25960). Rebuild them for this call every time,
-    // and fail the resume if that fails, so later steps never start from an earlier caller's
-    // build. Processor-added tools are rebuilt for this call's request context (#27544). Cold
-    // resumes already rebuilt everything in prepare() above.
-    if (!coldSnapshot) {
-      try {
-        const requestTools = await this.agentForExecution.getToolsForExecution({
-          toolsets: resolvedOptions.toolsets,
-          clientTools: resolvedOptions.clientTools,
-          threadId: memoryInfo?.threadId,
-          resourceId: memoryInfo?.resourceId,
-          runId,
-          requestContext: resumeRequestContext,
-          memoryConfig: resolvedOptions.memory?.options,
-          autoResumeSuspendedTools: resolvedOptions.autoResumeSuspendedTools,
-          // resolvedOptions always carries defaultOptions.delegation, so only a delegation passed
-          // to this resume may replace the one the first call parked on the entry.
-          delegation: options?.delegation
-            ? resolvedOptions.delegation
-            : (entry.delegation ?? resolvedOptions.delegation),
-          hooks: resolvedOptions.hooks,
-          // Build for the method that started the run. `closeOnSuspend` is also a
-          // stream() option and resumeStream() always sets it, so it cannot tell (#29436).
-          methodType: entry.methodType ?? 'stream',
-          backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
-          backgroundTaskPolicy: resolvedOptions.backgroundTaskPolicy,
-          model: entry.model,
-        });
-        const refresh = (current: Record<string, CoreTool>, previous: Record<string, CoreTool> | undefined) => {
-          const next = { ...current };
-          for (const [name, tool] of Object.entries(requestTools)) {
-            // A name missing from current but present in previous was withheld by a processor.
-            const configured = name in current ? current[name] === previous?.[name] : !previous || !(name in previous);
-            if (configured) next[name] = tool;
-          }
-          return next;
-        };
-        for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
-          if (!reg) continue;
-          reg.tools = rebindProcessorTools(refresh(reg.tools ?? {}, reg.requestTools), resumeRequestContext);
-          // Later steps start from this caller's build alone. Processors add or withhold tools
-          // again on every step, so nothing from the earlier build needs carrying over.
-          reg.baseTools = requestTools;
-          // Tools this rebuild did not produce still hold their earlier build, so
-          // keep that as their baseline; otherwise a later resume can never refresh them.
-          reg.requestTools = { ...reg.requestTools, ...requestTools };
-          if (options?.delegation) reg.delegation = resolvedOptions.delegation;
-        }
-      } catch (error) {
-        this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] resume(${runId}) tool resolution failed: ${error}`);
-        await executionFence.settle(async () => {});
-        throw error;
+    // Later steps of a warm resume use the tools built for this call (#31588). Cold resumes already
+    // rebuilt everything in prepare() above.
+    if (requestTools) {
+      for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
+        if (!reg) continue;
+        reg.tools = rebindProcessorTools(
+          refresh(requestTools, reg.tools ?? {}, reg.requestTools),
+          resumeRequestContext,
+        );
+        // Later steps start from this caller's build alone. Processors add or withhold tools
+        // again on every step, so nothing from the earlier build needs carrying over.
+        reg.baseTools = requestTools;
+        // Tools this rebuild did not produce still hold their earlier build, so
+        // keep that as their baseline; otherwise a later resume can never refresh them.
+        reg.requestTools = { ...reg.requestTools, ...requestTools };
+        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
       }
     }
     setExecutionClaim(resumeRequestContext, runId, executionFence.claim);

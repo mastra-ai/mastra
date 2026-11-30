@@ -188,7 +188,7 @@ describe.each(['durable', 'evented'] as const)(
       result.cleanup();
     });
 
-    describe('warm resumes validate the tool the run registered, not the current catalog', () => {
+    describe('warm resumes validate the tools rebuilt for the resuming call (#31588)', () => {
       it('a resume whose request context rebuilds the tool with another schema', async () => {
         const run = await suspend(engine, seen => ({
           tools: ({ requestContext }) => ({
@@ -209,27 +209,57 @@ describe.each(['durable', 'evented'] as const)(
 
       it('a call-time toolset that shadows the suspended tool', async () => {
         const run = await suspend(engine);
-        const toolsets = { replacement: { confirm: confirmTool([], z.object({ confirmed: z.string() })) } };
+        const replacementSeen: unknown[] = [];
+        const toolsets = {
+          replacement: { confirm: confirmTool(replacementSeen, z.object({ confirmed: z.string() })) },
+        };
 
-        expect(await drain(await run.agent.resumeStream({ confirmed: true }, { runId: run.runId, toolsets }))).toBe(
+        await expect(run.agent.resumeStream({ confirmed: true }, { runId: run.runId, toolsets })).rejects.toMatchObject(
+          {
+            id: 'AGENT_RESUME_INVALID_DATA',
+          },
+        );
+        expect(globalRunRegistry.get(run.runId)?.requestContext?.get('tenant')).toBe('original');
+
+        expect(await drain(await run.agent.resumeStream({ confirmed: 'yes' }, { runId: run.runId, toolsets }))).toBe(
           'done',
         );
-        expect(run.seen).toEqual([{ confirmed: true, tenant: 'original' }]);
+        expect(run.seen).toEqual([]);
+        expect(replacementSeen).toEqual([{ confirmed: 'yes', tenant: 'original' }]);
       });
 
-      it.each(['changes schema', 'throws'] as const)('a dynamic tools resolver that now %s', async change => {
+      it('a dynamic tools resolver that now changes schema', async () => {
+        let resolved = 0;
+        const run = await suspend(engine, seen => ({
+          tools: () =>
+            ++resolved === 1
+              ? { confirm: confirmTool(seen) }
+              : { confirm: confirmTool(seen, z.object({ confirmed: z.string() })) },
+        }));
+
+        await expect(run.agent.resumeStream({ confirmed: true }, { runId: run.runId })).rejects.toMatchObject({
+          id: 'AGENT_RESUME_INVALID_DATA',
+        });
+        expect(run.seen).toEqual([]);
+
+        expect(await drain(await run.agent.resumeStream({ confirmed: 'yes' }, { runId: run.runId }))).toBe('done');
+        expect(run.seen).toEqual([{ confirmed: 'yes', tenant: 'original' }]);
+      });
+
+      it('a dynamic tools resolver that now throws', async () => {
         let resolved = 0;
         const run = await suspend(engine, seen => ({
           tools: () => {
-            resolved++;
-            if (resolved === 1) return { confirm: confirmTool(seen) };
-            if (change === 'throws') throw new Error('resolver unavailable');
-            return { confirm: confirmTool(seen, z.object({ confirmed: z.string() })) };
+            if (++resolved === 1) return { confirm: confirmTool(seen) };
+            throw new Error('resolver unavailable');
           },
         }));
 
-        expect(await drain(await run.agent.resumeStream({ confirmed: true }, { runId: run.runId }))).toBe('done');
-        expect(run.seen).toEqual([{ confirmed: true, tenant: 'original' }]);
+        await expect(run.agent.resumeStream({ confirmed: true }, { runId: run.runId })).rejects.toThrow(
+          'resolver unavailable',
+        );
+        expect(run.seen).toEqual([]);
+        expect(globalRunRegistry.get(run.runId)?.requestContext?.get('tenant')).toBe('original');
       });
 
       it('a processor that replaces an assigned tool under the same name', async () => {
