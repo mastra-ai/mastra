@@ -1353,7 +1353,11 @@ function stableStringify(value: unknown): string | undefined {
  * Matches by name, optionally by stepType, and auto-compares any variant-specific
  * fields that are present on the expected step.
  */
-function expectedStepMatches(actual: TrajectoryStep, expected: ExpectedStep): boolean {
+function expectedStepMatches(
+  actual: TrajectoryStep,
+  expected: ExpectedStep,
+  serialize: (value: unknown) => string | undefined = stableStringify,
+): boolean {
   if (actual.name !== expected.name) return false;
   if (expected.stepType && actual.stepType !== expected.stepType) return false;
 
@@ -1365,7 +1369,7 @@ function expectedStepMatches(actual: TrajectoryStep, expected: ExpectedStep): bo
       const actualVal = (actual as any)[field];
       if (actualVal === undefined) return false;
       try {
-        if (stableStringify(actualVal) !== stableStringify(expectedVal)) return false;
+        if (serialize(actualVal) !== serialize(expectedVal)) return false;
       } catch {
         return false;
       }
@@ -1383,26 +1387,37 @@ function compareUnorderedPresence(
   const actualNames: string[] = actual.steps.map((s: TrajectoryStep) => s.name);
   const expectedNames: string[] = expected.steps.map((s: ExpectedStep) => s.name);
 
+  // The search below can compare the same steps many times, so serialize each value only once
+  const serialized = new Map<unknown, string | undefined>();
+  const serialize = (value: unknown) => {
+    if (!serialized.has(value)) serialized.set(value, stableStringify(value));
+    return serialized.get(value);
+  };
+  const matches = (step: TrajectoryStep, i: number) => expectedStepMatches(step, expected.steps[i]!, serialize);
+
   // Give each expected step the first free actual step it matches
   const expectedByActual = new Array<number>(actual.steps.length).fill(-1);
   for (let i = 0; i < expected.steps.length; i++) {
-    const j = actual.steps.findIndex(
-      (step, j) => expectedByActual[j] === -1 && expectedStepMatches(step, expected.steps[i]!),
-    );
+    const j = actual.steps.findIndex((step, j) => expectedByActual[j] === -1 && matches(step, i));
     if (j !== -1) expectedByActual[j] = i;
   }
 
   // A loose expected step can take the only actual step a specific one matches. For each expected step
   // still unmatched, move earlier ones to other actual steps they match when that frees one (augmenting
   // paths), so the most expected steps match and their order does not change the score.
-  const matchesByExpected = new Map<number, number[]>();
+  // Equal expected steps match the same actual steps, so they share one list
+  const matchesByExpected = new Map<string, number[]>();
   const matchesOf = (i: number): number[] => {
-    let matches = matchesByExpected.get(i);
-    if (!matches) {
-      matches = actual.steps.flatMap((step, j) => (expectedStepMatches(step, expected.steps[i]!) ? [j] : []));
-      matchesByExpected.set(i, matches);
+    let key = String(i);
+    try {
+      key = serialize(expected.steps[i]) ?? key;
+    } catch {}
+    let found = matchesByExpected.get(key);
+    if (!found) {
+      found = actual.steps.flatMap((step, j) => (matches(step, i) ? [j] : []));
+      matchesByExpected.set(key, found);
     }
-    return matches;
+    return found;
   };
   const reassign = (i: number, tried: Set<number>): boolean => {
     const free = matchesOf(i).find(j => expectedByActual[j] === -1);
