@@ -479,8 +479,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * run waiting for a person's go-ahead (proposed) awaits a Start; so does a working phase with
    * nothing found. A card whose run records it in the phase it's in is left as it is, so adopting
    * it again, from here or another process, changes nothing; a record of another phase was left
-   * by an earlier switch to this engine, and the card is taken on afresh. Only reads: the
-   * dispatcher keeps starting and watching the card's runs.
+   * by an earlier switch to this engine, and the card is taken on afresh, as is one awaiting an
+   * approval no session waits on any more. Only reads: the dispatcher keeps starting and
+   * watching the card's runs.
    */
   async adopt(card: CardAddress): Promise<boolean> {
     // Read first, so a boot finding every card already held writes no run. The step checks again:
@@ -490,17 +491,37 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       this.#recorded(card),
     ]);
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
-    if (item && phase && recorded?.state && sameVisit(recorded, boardForWorkItem(item), phase)) return false;
+    if (item && phase && (await this.#holdsWhereItIs(card, item, phase, recorded))) return false;
     const pending = { adopt: card } satisfies PendingInput as Extract<PendingInput, { adopt: unknown }>;
     await this.#ask(card, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
     return pending.answer?.adopted ?? false;
   }
 
-  /** What the card's working phase run is doing, under the role that runs it there. */
+  /**
+   * Whether the card's run already holds it where it is: a record of its board and phase. One
+   * awaiting approval is checked against the card's sessions, as another engine may have run the
+   * card in between and the person may have answered there; a host that can't tell is trusted.
+   */
+  async #holdsWhereItIs(
+    card: CardAddress,
+    item: Parameters<typeof boardForWorkItem>[0],
+    phase: string,
+    recorded: FactoryCardRunRecord | undefined,
+  ): Promise<boolean> {
+    const board = boardForWorkItem(item);
+    if (!recorded?.state || !sameVisit(recorded, board, phase)) return false;
+    const parked = this.#context.runs?.parked;
+    if (recorded.state !== 'awaiting_approval' || !parked) return true;
+    const role = (await toBoardSource(this.#context.boards).load(card)).get(board)?.roleForPhase(phase);
+    return !role || (await parked({ ...card, role }));
+  }
+
+  /** What the card's working phase run is doing, under the role and skill that run it there. */
   async #adoptedRun(
     card: CardAddress,
     role: string,
+    skill: string | undefined,
   ): Promise<{ state: 'running' | 'awaiting_approval' | 'awaiting_start'; runKey?: string }> {
     if (await this.#context.runs?.parked?.({ ...card, role })) return { state: 'awaiting_approval' };
     const decisions =
@@ -508,7 +529,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         workItemId: card.workItemId,
         statuses: [...UNSETTLED_DECISIONS, 'proposed'],
       })) ?? [];
-    const runs = decisions.filter(record => record.decision.type === 'invokeSkill' && record.decision.role === role);
+    // A sibling phase in the same role may still have a run queued; only this phase's skill is the card's run here.
+    const runs = decisions.filter(
+      record =>
+        record.decision.type === 'invokeSkill' && record.decision.role === role && record.decision.skillName === skill,
+    );
     const going = runs.find(record => record.status !== 'proposed');
     if (going) return { state: 'running', runKey: String(going.decision.idempotencyKey) };
     if (await this.#context.runs?.inFlight(card)) return { state: 'running' };
@@ -520,17 +545,22 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase) return undefined;
-    const board = boardForWorkItem(item);
     // A record of the phase the card is in is its run's own. One of another phase was left by an
     // earlier switch to this engine: the card moved under another engine since, so it's taken on afresh.
-    if (previous.state && sameVisit(previous, board, phase)) return undefined;
+    if (await this.#holdsWhereItIs(card, item, phase, previous)) return undefined;
+    const board = boardForWorkItem(item);
     const definition = (await toBoardSource(this.#context.boards).load(card)).get(board);
     const kind = definition?.phaseKind(phase);
     if (!definition || !kind) return undefined;
-    if (kind !== 'working') return { state: kind, phase, board, probes: 0 };
+    // The inputs a record already heard stay heard: a move repeated after the switch is still
+    // recognised as applied, and a run end or failure told twice is still counted once.
+    const { runKey: _replaced, ...heard } = carried(previous);
+    if (kind !== 'working') return { ...heard, state: kind, phase, board, probes: 0 };
     const role = definition.roleForPhase(phase);
-    const run = role ? await this.#adoptedRun(card, role) : { state: 'awaiting_start' as const };
-    return { ...run, phase, board, probes: 0 };
+    const spec = definition.phases[phase];
+    const skill = spec?.kind === 'working' ? spec.runner.skill : undefined;
+    const run = role ? await this.#adoptedRun(card, role, skill) : { state: 'awaiting_start' as const };
+    return { ...heard, ...run, phase, board, probes: 0 };
   }
 
   /** What the card's run last recorded the card doing; nothing for a card no input was asked of. */

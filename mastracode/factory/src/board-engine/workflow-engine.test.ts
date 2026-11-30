@@ -2511,5 +2511,86 @@ describe('the workflow board engine', () => {
       });
       await expect(engine.adopt(card(item.id))).resolves.toBe(false);
     });
+
+    it("takes on a card by its own phase's run, not one a sibling phase in the same role still has queued", async () => {
+      const { storage, engine, item } = await setup();
+      // Planning's run is queued; the card then moves on to Execute, also run in the work role,
+      // with nothing queued there yet.
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      await storage.update({ orgId: ORG, id: item.id, userId: 'user-1', patch: { stages: ['execute'] } });
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'awaiting_start',
+        phase: 'execute',
+        probes: 0,
+      });
+    });
+
+    it('still knows a move it applied before the switch when that move is asked again after adoption', async () => {
+      const { storage, engine, item } = await setup();
+      const finishQueuedRuns = async () => {
+        const now = new Date();
+        for (const claimed of await storage.claimDeferredDecisions({
+          ownerId: 'worker',
+          now,
+          leaseExpiresAt: new Date(now.getTime() + 30_000),
+          limit: 10,
+        })) {
+          await storage.completeDeferredDecision(
+            { id: claimed.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'worker' },
+            now,
+          );
+        }
+      };
+      // On the workflow engine, a person starts Planning's run.
+      const startPlanning = { ...(await personMove(storage, item.id, 'planning', 'drag-1')()), reenter: true };
+      await expect(engine.requestMove(startPlanning)).resolves.toMatchObject({ status: 'accepted' });
+      await finishQueuedRuns();
+      // Switched back, the dispatcher moves the card on to Execute, whose run it queues.
+      await movedByDispatcher(storage, item.id, 'execute', 'drag-2');
+      const [building] = await storage.listDeferredDecisions(ORG, PROJECT_ID, {
+        workItemId: item.id,
+        statuses: ['pending'],
+      });
+      expect(building?.decision).toMatchObject({ type: 'invokeSkill', skillName: 'factory-build' });
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      // The first move, asked again, is answered as applied and leaves the card on Execute's run.
+      await engine.requestMove(startPlanning);
+      await engine.runStopped({ ...card(item.id), role: 'work', runKey: String(building!.decision.idempotencyKey) });
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({
+        state: 'needs_attention',
+        phase: 'execute',
+      });
+    });
+
+    it('takes a card on afresh when the approval its run awaited was answered under the other engine', async () => {
+      let waiting = true;
+      const runs: FactoryCardRuns = {
+        inFlight: async () => false,
+        stop: async () => false,
+        parked: async () => waiting,
+      };
+      const { storage, engine, item } = await setup({ runs });
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      await engine.adopt(card(item.id));
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'awaiting_approval' });
+      // Still waiting: the card's run holds it as it is.
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+
+      // Switched back, the person approved the plan and the run went on, in the same phase.
+      waiting = false;
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'running',
+        phase: 'planning',
+        probes: 0,
+        deadlineAt: expect.any(Number),
+      });
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+    });
   });
 });
