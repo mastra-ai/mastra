@@ -105,6 +105,68 @@ describe('durable tool call in a newer run segment', () => {
   );
 });
 
+describe('durable tool call that rebuilds tools in the cross-process fallback', () => {
+  it('sees the delegation bail flag set by the rebuilt tools in a later step', async () => {
+    const agent = new Agent({
+      id: 'delegator',
+      name: 'delegator',
+      instructions: 'Delegate.',
+      model: 'openai/gpt-4o-mini',
+      tools: ({ requestContext }) => ({
+        lookup: createTool({
+          id: 'lookup',
+          description: 'Does not bail',
+          inputSchema: z.object({}),
+          execute: async () => ({ ok: true }),
+        }),
+        delegate: createTool({
+          id: 'delegate',
+          description: 'Bails out of the delegation',
+          inputSchema: z.object({}),
+          execute: async () => {
+            requestContext.set('__mastra_delegationBailed', true);
+            return { ok: true };
+          },
+        }),
+      }),
+    });
+    const mastra = new Mastra({ agents: { delegator: agent }, logger: false });
+    // A placeholder entry that already holds a live context, as the Inngest adapter seeds on resume.
+    globalRunRegistry.set(runId, {
+      isPlaceholder: true,
+      requestContext: new RequestContext([['mastra__user', { id: 'resumer' }]]),
+      model: { modelId: 'gpt-4o-mini', provider: 'openai' },
+    } as any);
+
+    const runStep = (toolName: string, toolCallId: string) =>
+      (createDurableToolCallStep() as any).execute({
+        getState: async () => ({}),
+        inputData: { toolCallId, toolName, args: {} },
+        suspend: vi.fn(),
+        requestContext: new RequestContext([
+          ['mastra__user', { id: 'resumer' }],
+          [DURABLE_CONTEXT_SEGMENT_KEY, 'segment-2'],
+        ]),
+        getInitData: () => ({
+          runId,
+          agentId: 'delegator',
+          options: {},
+          requestContextEntries: { tenant: 'acme', mastra__user: { id: 'starter' } },
+          state: {},
+        }),
+        mastra,
+        [PUBSUB_SYMBOL]: { publish: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), flush: vi.fn() },
+      });
+
+    const first = await runStep('lookup', 'call-1');
+    expect(first.error).toBeUndefined();
+    const result = await runStep('delegate', 'call-2');
+
+    expect(result.error).toBeUndefined();
+    expect(result.delegationBailed).toBe(true);
+  });
+});
+
 describe('durable tool call in a newer run segment on a controller worker', () => {
   it("keeps the controller's toolset tools when it rebuilds the run's tools", async () => {
     const storage = new InMemoryStore();

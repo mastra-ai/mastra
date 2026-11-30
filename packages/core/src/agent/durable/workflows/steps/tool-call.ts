@@ -814,6 +814,9 @@ export function createDurableToolCallStep() {
           // These tools were built for this segment's caller, so a later step from another segment
           // must rebuild them rather than reuse them.
           if (registryEntry && stepSegment !== undefined) registryEntry.toolsSegment = stepSegment;
+          // The rebuilt tools write to this context (e.g. the delegation bail flag); an existing
+          // entry keeps its own requestContext, so later steps read the flag from here.
+          if (registryEntry) registryEntry.toolsRequestContext = rebuilt.requestContext;
           rebuiltTools = rebuilt.tools;
           rebuiltWorkspace = rebuilt.workspace;
           rebuiltMemory = rebuilt.memory;
