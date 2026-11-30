@@ -36797,9 +36797,9 @@
     },
     "job:store/pg": {
       "tier": "in",
-      "since": "2026-11-23",
-      "last_failure": "2026-11-29",
-      "reason": "pr-job-fail",
+      "since": "2026-11-30",
+      "last_failure": "2026-11-30",
+      "reason": "versioning-fail",
       "pr_failures": {
         "133532759924": {
           "date": "2026-11-16",
