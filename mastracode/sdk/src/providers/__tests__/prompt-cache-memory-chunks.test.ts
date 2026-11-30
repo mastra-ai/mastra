@@ -60,6 +60,29 @@ describe('createPromptCacheMiddleware with observation chunks', () => {
     // 0 Instructions, 1 Skills, 2 chunk-like, 3 date hints, 4 current task, 5 user.
     expect(cachedIndexes(out)).toEqual([4, 5]);
   });
+
+  // Memory can name the end of its stable context with `providerOptions.mastra.cacheBoundary`. The hint replaces
+  // the text search for the last chunk; it is still the one optional mark.
+  const hintAt = (prompt: any[], index: number) =>
+    prompt.map((message, i) =>
+      i === index ? { ...message, providerOptions: { mastra: { cacheBoundary: true } } } : message,
+    );
+
+  it('marks the message memory hints as its cache boundary instead of searching for the last chunk', async () => {
+    const out = await transform('conversation', hintAt(chunkedMemoryPrompt(['chunk one', 'chunk two'], tail), 3));
+
+    // The hint sits on chunk one (3), so chunk two (4) is not marked.
+    expect(cachedIndexes(out)).toEqual([1, 3, 6, 7]);
+    expect(out[3].providerOptions.mastra).toEqual({ cacheBoundary: true });
+  });
+
+  it('ignores the hint when the request already has four marks', async () => {
+    const prompt = hintAt(chunkedMemoryPrompt(['chunk one', 'chunk two'], tail), 3);
+    prompt[0] = { ...prompt[0], providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } };
+    const out = await transform('conversation', prompt);
+
+    expect(cachedIndexes(out)).toEqual([0, 1, 6, 7]);
+  });
 });
 
 // What reaches Anthropic when observational memory really renders the context, sent over HTTP to a local server.
@@ -109,7 +132,13 @@ describe('cache_control sent for observational memory chunks', () => {
     chunk('09:00', 'User likes tea') + boundary('2026-11-20T09:05:00Z') + chunk('10:00', 'User moved to Sooke');
   const threeChunks = twoChunks + boundary('2026-11-20T10:05:00Z') + chunk('11:00', 'User adopted a cat');
 
-  type Caller = { scope?: 'conversation' | 'system'; tools?: any[]; markInstructions?: boolean; automatic?: boolean };
+  type Caller = {
+    scope?: 'conversation' | 'system';
+    tools?: any[];
+    markInstructions?: boolean;
+    automatic?: boolean;
+    hint?: boolean;
+  };
   let lastWarnings: any[] = [];
 
   async function send(activeObservations: string, currentDate: string, currentTask: string, caller: Caller = {}) {
@@ -152,6 +181,12 @@ describe('cache_control sent for observational memory chunks', () => {
     const model = gateway.resolveLanguageModel({ providerId: 'anthropic', modelId: 'claude-haiku-4-5', apiKey: 'k' });
     const prompt: any[] = list.get.all.aiV5.prompt();
     if (caller.markInstructions) prompt[0] = { ...prompt[0], providerOptions: callerMark };
+    if (caller.hint) {
+      const last = prompt
+        .map(m => typeof m.content === 'string' && m.content.startsWith('<observations>\n'))
+        .lastIndexOf(true);
+      prompt[last] = { ...prompt[last], providerOptions: { mastra: { cacheBoundary: true } } };
+    }
     const before = bodies.length;
     const result = await (model as any).doGenerate({
       prompt,
@@ -259,5 +294,15 @@ describe('cache_control sent for observational memory chunks', () => {
     expect(breakpoints(body)).toBe(4);
     expect(markedSystem(body)).not.toContain(lastChunkIndex(body));
     expect(capWarnings()).toEqual([]);
+  });
+
+  it('marks the hinted chunk and never sends the hint to Anthropic', async () => {
+    const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', { hint: true });
+
+    expect(markedSystem(body)).toContain(lastChunkIndex(body));
+    expect(breakpoints(body)).toBe(4);
+    const wire = JSON.stringify(body);
+    expect(wire.includes('cacheBoundary')).toBe(false);
+    expect(wire.includes('"mastra"')).toBe(false);
   });
 });
