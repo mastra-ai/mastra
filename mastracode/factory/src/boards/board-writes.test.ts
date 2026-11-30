@@ -180,6 +180,27 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     await expect(writes.create(scope, bugs, writer)).rejects.toThrow("Project agent 'support-agent' is listed twice.");
   });
 
+  it('stores the code agent as the default it is, when a board names it', async () => {
+    const { writes, writer, scope, storage } = await setup();
+    const named = {
+      ...bugs,
+      phases: bugs.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'code-agent' } } : phase,
+      ),
+    };
+    const fixingRunner = (row: { phases: StoredPhaseInput[] } | null) =>
+      row?.phases.find(phase => phase.key === 'fixing')?.runner;
+
+    expect(fixingRunner(await writes.create(scope, named, writer))).toStrictEqual({ context: 'work' });
+    expect(fixingRunner(await storage.get(scope, 'bugs'))).toStrictEqual({ context: 'work' });
+
+    // Naming it again is no edit.
+    const { key: _key, ...definition } = named;
+    expect(await writes.replace(scope, 'bugs', definition, { expectedRevision: 1, writer })).toMatchObject({
+      written: false,
+    });
+  });
+
   it("runs a skill the project created, and flags the phase once it's deleted", async () => {
     const { writes, writer, scope, boards, skillOverrides } = await setup();
     const notes = {

@@ -33,6 +33,7 @@ import {
   compileStoredBoard,
   sameBoardDefinition,
   storedBoardInputSchema,
+  withImplicitDefaultAgent,
 } from './stored-board.js';
 import { workBoard } from './work.js';
 
@@ -129,7 +130,8 @@ export class BoardWrites {
    * among `agents`, the ones the project it is stored in may name: without them, Factory's code agent.
    * A skill must be the app's or among `projectSkills`, the skills that project created. `null` leaves
    * the runners' skills unchecked, for a caller that checks them per project. A code board's copy is
-   * also checked against the code behaviour of its board and phase keys.
+   * also checked against the code behaviour of its board and phase keys. Returns the board as it is
+   * stored, which leaves the code agent implicit on a runner that names it.
    */
   validate(
     input: unknown,
@@ -141,23 +143,24 @@ export class BoardWrites {
     if (!parsed.success) {
       throw new BoardWriteError(422, { error: 'invalid_board', message: issueMessage(parsed.error.issues) });
     }
-    const code = boards.seedFor(parsed.data.key) && boards.codeRegistry.get(parsed.data.key);
+    const board = withImplicitDefaultAgent(parsed.data);
+    const code = boards.seedFor(board.key) && boards.codeRegistry.get(board.key);
     if (code) {
-      const conflicts = codeBehaviourConflicts(parsed.data, code);
+      const conflicts = codeBehaviourConflicts(board, code);
       if (conflicts.length > 0) {
         throw new BoardWriteError(422, { error: 'code_behaviour', message: conflicts.join(' '), conflicts });
       }
     }
-    const registry = boardRegistryOf([code ? compileStoredBoard(parsed.data, code) : compileStoredBoard(parsed.data)]);
+    const registry = boardRegistryOf([code ? compileStoredBoard(board, code) : compileStoredBoard(board)]);
     const unknownAgents = findBoardAgentProblems(registry, agents);
     if (unknownAgents.length > 0) {
       throw new BoardWriteError(422, { error: 'unknown_agent', message: unknownAgents.join(' ') });
     }
-    if (projectSkills === null) return parsed.data;
+    if (projectSkills === null) return board;
     const problems = findBoardSkillProblems(registry, boards.codeSkills, undefined, projectSkills);
     const unknown = problems.filter(problem => problem.includes(UNKNOWN_SKILL));
     if (unknown.length > 0) throw new BoardWriteError(422, { error: 'unknown_skill', message: unknown.join(' ') });
-    return parsed.data;
+    return board;
   }
 
   /** Creates a board under a key no code board uses. */
