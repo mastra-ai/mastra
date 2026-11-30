@@ -3,6 +3,8 @@ import { useSpanDetail, useThreadHasOtherTraces, useTraceSpans } from '@mastra/r
 import { useMemo } from 'react';
 import { useDownloadTraceJson } from '../hooks/use-download-trace-json';
 import { useStudioTraceNavigation } from '../hooks/use-studio-trace-navigation';
+import { TracePanel } from './trace-panel';
+import type { TracePanelSpansProps } from './trace-panel';
 import { TraceSpanPanelView } from './trace-span-panel-view';
 import type { TraceSpanPanelViewProps } from './trace-span-panel-view';
 import { LiveSpanInput, LiveSpanOutput, LiveTraceMessages } from '@/domains/traces/components/live-parts';
@@ -23,7 +25,12 @@ export interface TraceSpanPanelProps extends Omit<
   | 'renderMessages'
   | 'spanInput'
   | 'spanOutput'
+  | 'spansSlot'
 > {
+  /** Span ids featured in the timeline (non-featured spans are faded). */
+  featuredSpanIds?: TracePanelSpansProps['featuredSpanIds'];
+  /** Time to first chunk and token of the root, marked on the timeline. */
+  rootStreamingTimings?: TracePanelSpansProps['streamingTimings'];
   /** The trace page the drawer's "Open trace page" goes to, through Studio's router; without it, it offers none. */
   traceHref?: string;
   /** @deprecated No longer used: Studio always offers scoring, so the notice never shows. */
@@ -39,6 +46,8 @@ export function TraceSpanPanel({
   traceHref,
   selectedSpanId,
   showPartialThread,
+  featuredSpanIds,
+  rootStreamingTimings,
   showUnavailableFeaturesMsg: _showUnavailableFeaturesMsg,
   ...props
 }: TraceSpanPanelProps) {
@@ -76,6 +85,13 @@ export function TraceSpanPanel({
       {...props}
       selectedSpanId={selectedSpanId}
       showPartialThread={showPartialThread}
+      spansSlot={
+        <TracePanel.Spans
+          featuredSpanIds={featuredSpanIds}
+          streamingTimings={rootStreamingTimings}
+          traceSpans={fullTrace.data?.spans}
+        />
+      }
       navigation={navigation}
       fullTrace={{
         spans: fullTrace.data?.spans,

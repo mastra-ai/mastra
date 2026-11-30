@@ -286,13 +286,14 @@ See the [DatadogBridge Guide](/integrations/observability/datadog#bridge) for co
 
 ## Span mapping
 
-Mastra span types are mapped to Datadog LLM Observability span kinds:
+Mastra span types are mapped to Datadog LLM Observability span kinds. When your `@mastra/core` and `@mastra/observability` versions emit `MODEL_INFERENCE` spans (the `model-inference-span` feature), `MODEL_INFERENCE` is the `llm` span and `MODEL_STEP` becomes a `workflow` span that wraps it:
 
 | Mastra SpanType | Datadog Kind |
 | - | - |
 | `AGENT_RUN` | `agent` |
 | `MODEL_GENERATION` | `workflow` |
-| `MODEL_STEP` | `llm` |
+| `MODEL_STEP` | `llm`, or `workflow` when `MODEL_INFERENCE` spans are emitted |
+| `MODEL_INFERENCE` | `llm` |
 | `TOOL_CALL` | `tool` |
 | `MCP_TOOL_CALL` | `tool` |
 | `WORKFLOW_RUN` | `workflow` |

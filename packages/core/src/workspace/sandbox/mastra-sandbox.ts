@@ -39,6 +39,7 @@ import type {
   WorkspaceSandbox,
   WriteFilesOptions,
 } from './sandbox';
+import { isInSandboxTeardown, isSandboxTeardownScopeSupported, runInSandboxTeardown } from './teardown-context';
 import type { CommandResult, ExecuteCommandOptions, SandboxInfo } from './types';
 import { shellQuote } from './utils';
 
@@ -668,16 +669,39 @@ export abstract class MastraSandbox<THandle = unknown> extends MastraBase implem
    * ```
    */
   async ensureRunning(): Promise<void> {
+    // A call made by this sandbox's own stop()/destroy() — a hook, or provider
+    // process enumeration — must pass through: it is part of the teardown, and
+    // waiting on that teardown (or refusing it) would deadlock or break it.
+    if (isInSandboxTeardown(this)) {
+      return;
+    }
+
     // Already destroyed — cannot use this sandbox
     if (this.status === 'destroyed') {
       throw new SandboxNotReadyError(this.id);
     }
-    // During teardown the sandbox is still operational (e.g. destroy()
-    // may need to list/kill processes).  Allow operations to proceed
-    // without trying to restart.
-    if (this.status === 'destroying' || this.status === 'stopping') {
-      return;
+
+    // Destroy is in flight: the environment may already be gone, so an external
+    // command must not run against it.
+    if (this.status === 'destroying') {
+      throw new SandboxNotReadyError(this.id);
     }
+
+    // Stop is in flight: an external command waits for the sandbox to settle
+    // instead of interleaving with teardown, then starts it again below. A
+    // failed stop surfaces here rather than being masked by a restart.
+    if (this.status === 'stopping') {
+      // Without async teardown context we cannot tell this sandbox's own
+      // teardown traffic from an external caller, so awaiting would deadlock
+      // providers (their stop() lists processes through this method). Keep the
+      // legacy pass-through; `destroying` above still rejects.
+      if (!isSandboxTeardownScopeSupported()) {
+        return;
+      }
+      const stopPromise = this._stopPromise;
+      if (stopPromise) await stopPromise;
+    }
+
     if (this.status !== 'running') {
       await this._start();
     }
@@ -725,10 +749,14 @@ export abstract class MastraSandbox<THandle = unknown> extends MastraBase implem
     this.status = 'stopping';
 
     try {
-      // Fire onStop callback before stopping
-      await this._onStop?.({ sandbox: this });
+      // The scope lets this sandbox's own hook and provider process calls
+      // re-enter ensureRunning(), while external callers wait for the stop.
+      await runInSandboxTeardown(this, 'stopping', async () => {
+        // Fire onStop callback before stopping
+        await this._onStop?.({ sandbox: this });
 
-      await this.stop();
+        await this.stop();
+      });
       this.status = 'stopped';
     } catch (error) {
       this.status = 'error';
@@ -792,10 +820,14 @@ export abstract class MastraSandbox<THandle = unknown> extends MastraBase implem
     this.status = 'destroying';
 
     try {
-      // Fire onDestroy callback before destroying
-      await this._onDestroy?.({ sandbox: this });
+      // The scope lets this sandbox's own hook and provider process calls
+      // re-enter ensureRunning(), while external callers are rejected.
+      await runInSandboxTeardown(this, 'destroying', async () => {
+        // Fire onDestroy callback before destroying
+        await this._onDestroy?.({ sandbox: this });
 
-      await this.destroy();
+        await this.destroy();
+      });
       this.status = 'destroyed';
     } catch (error) {
       this.status = 'error';
