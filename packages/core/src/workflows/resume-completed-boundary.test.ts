@@ -606,6 +606,8 @@ describe.each([1, 2] as const)(
               capture.snapshot?.context.after === undefined,
           );
           expect(startCapture, 'the resumed step never recorded a running start').toBeDefined();
+          // The resumed step is the active step at that point, not merely a running record.
+          expect(startCapture!.snapshot!.activeStepsPath?.gate).toBeDefined();
           expect(startCapture!.snapshot!.context.gate.suspendPayload).toEqual(originalSuspendData);
           // What the start record kept as `resumePayload`: absent for a payload-free resume, the
           // exact falsy value for the `false`/`null` controls.
@@ -635,6 +637,8 @@ describe.each([1, 2] as const)(
     });
 
     describe('payload-free resume of a nested run publishes the parent boundary (issue #31873)', () => {
+      const siblingSuspendData = { token: 'sibling-suspend-data' };
+
       it('persists the parent block completion after resuming a nested run without data', async () => {
         const build = (): Built => {
           const start = step('start', async () => ({}));
@@ -771,7 +775,7 @@ describe.each([1, 2] as const)(
         const build = (): Built => {
           const start = step('start', async () => ({}));
           const gate = suspendOnceStep('gate');
-          const sibling = approvalStep('sibling');
+          const sibling = payloadGateStep('sibling', siblingSuspendData);
           const after = step('after', async () => ({ after: true }));
 
           const child = workflowOf('nested-child-partial').then(gate.step).commit();
@@ -798,6 +802,8 @@ describe.each([1, 2] as const)(
         expect(stored?.status).toBe('suspended');
         expect(stored?.context.after).toBeUndefined();
         expect(stored?.context.sibling.status).toBe('suspended');
+        // The arm that has not resumed still holds its own suspend data.
+        expect(stored?.context.sibling.suspendPayload).toEqual(siblingSuspendData);
 
         // No parent running checkpoint claims the block finished.
         const parentBoundary = completedBlockCapture(
@@ -902,6 +908,13 @@ describe.each([1, 2] as const)(
             capture.snapshot?.context?.middlePeer?.status === 'success' &&
             Object.keys(capture.snapshot?.activeStepsPath ?? {}).length === 0,
         );
+        const middleTerminal = indexOf(
+          capture =>
+            capture.workflowName === 'unwind-middle' &&
+            capture.snapshot?.status === 'success' &&
+            capture.snapshot?.context?.['unwind-inner']?.status === 'success' &&
+            capture.snapshot?.context?.middlePeer?.status === 'success',
+        );
         const outerBoundary = indexOf(
           capture =>
             capture.workflowName === first.workflow.id &&
@@ -915,9 +928,11 @@ describe.each([1, 2] as const)(
 
         expect(innerTerminal, 'the inner run never reported terminal success').toBeGreaterThanOrEqual(0);
         expect(middleBoundary, 'the middle block never recorded its own completion').toBeGreaterThanOrEqual(0);
+        expect(middleTerminal, 'the middle run never reported terminal success').toBeGreaterThanOrEqual(0);
         expect(outerBoundary, 'the outer block never recorded its own completion').toBeGreaterThanOrEqual(0);
         expect(innerTerminal).toBeLessThan(middleBoundary);
-        expect(middleBoundary).toBeLessThan(outerBoundary);
+        expect(middleBoundary).toBeLessThan(middleTerminal);
+        expect(middleTerminal).toBeLessThan(outerBoundary);
 
         // Restarting from the outer boundary runs only the trailing step.
         const outerCapture = captures[outerBoundary]!;
