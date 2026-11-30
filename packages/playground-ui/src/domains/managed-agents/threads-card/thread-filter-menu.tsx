@@ -79,7 +79,7 @@ export function ThreadFilterMenu({
           </InputGroupButton>
         }
       />
-      <DropdownMenu.Content align="end" className="w-60">
+      <DropdownMenu.Content align="end" className="max-h-(--available-height) w-60">
         <DropdownMenu.Label>Agents</DropdownMenu.Label>
         {agents.map(agent => (
           <DropdownMenu.CheckboxItem
