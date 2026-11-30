@@ -20,7 +20,7 @@ export function DetailsCardRoot({ onClose, isLoading, children }: DetailsCardPro
       aria-label="Details"
       aria-busy={isLoading || undefined}
       className={cn(
-        'flex w-75 shrink-0 flex-col overflow-hidden rounded-card',
+        'flex w-75 shrink-0 flex-col self-start overflow-hidden rounded-card',
         raisedSurfaceStyle,
         '[[role=dialog]_&]:w-full [[role=dialog]_&]:rounded-none [[role=dialog]_&]:bg-transparent [[role=dialog]_&]:shadow-none',
       )}
