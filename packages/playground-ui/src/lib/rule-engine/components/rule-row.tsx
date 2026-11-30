@@ -9,7 +9,7 @@ import { RuleOperatorSelect } from './rule-operator-select';
 import { RuleValueInput } from './rule-value-input';
 import { getFieldOptionAtPath } from './schema-utils';
 import type { RuleRowProps } from './types';
-import { ARRAY_FIELD_OPERATORS } from './types';
+import { ARRAY_FIELD_OPERATORS, ARRAY_VALUE_OPERATORS } from './types';
 
 import { Button } from '@/ds/components/Button';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
@@ -27,12 +27,12 @@ export const RuleRow: React.FC<RuleRowProps> = ({ schema, rule, onChange, onRemo
 
   const isPrimitive = fieldType !== undefined && PRIMITIVE_TYPES.has(fieldType);
   const isArray = fieldType === 'array';
-  const isListOperator = rule.operator === 'in' || rule.operator === 'not_in';
   const isExistenceOperator = rule.operator === 'exists' || rule.operator === 'not_exists';
 
-  // Show operator + value for primitive types, or for array types (restricted to the array operators)
+  // Show operator + value for primitive types, or for array types (restricted to the operators that work on arrays)
   const showComparator = isPrimitive || isArray;
-  const showValueInput = !isExistenceOperator && (isPrimitive || (isArray && isListOperator));
+  const showValueInput =
+    !isExistenceOperator && (isPrimitive || (isArray && ARRAY_VALUE_OPERATORS.includes(rule.operator)));
   const elementGroup =
     isArray && isQuantifier(rule.operator) && isElementRuleGroup(rule.value) ? rule.value : undefined;
 

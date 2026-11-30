@@ -48,12 +48,13 @@ export function RuleItem({
   };
 
   const changeRule = (previous: Rule, next: Rule) => {
-    // Typing a value is one change to undo, not one per keystroke. Adding or picking item conditions is a step each.
-    const onlyValue =
-      previous.field === next.field &&
-      previous.operator === next.operator &&
-      sameItemConditions(previous.value, next.value);
-    commit(replaceNode(root, path, next), { coalesce: onlyValue ? `value:${id}` : undefined });
+    // Typing into one value is one change to undo, not one per keystroke. Adding or picking item conditions is a step
+    // each, and so is typing into another item condition.
+    const onlyValue = previous.field === next.field && previous.operator === next.operator;
+    const typedInto = onlyValue ? typedItemCondition(previous.value, next.value) : null;
+    const coalesce =
+      !onlyValue || typedInto === null ? undefined : `value:${id}${typedInto < 0 ? '' : `:${typedInto}`}`;
+    commit(replaceNode(root, path, next), { coalesce });
   };
 
   const insertHere = () => {
@@ -95,14 +96,19 @@ export function RuleItem({
   );
 }
 
-/** Whether two values hold the same item conditions apart from what is typed into them. */
-function sameItemConditions(previous: unknown, next: unknown): boolean {
-  if (!isElementRuleGroup(previous) || !isElementRuleGroup(next)) return true;
-  return (
+/**
+ * For a value that only had something typed into it: -1 for a plain value, else the index of the item condition typed
+ * into. Null when item conditions were added, removed or re-picked.
+ */
+function typedItemCondition(previous: unknown, next: unknown): number | null {
+  if (!isElementRuleGroup(previous) || !isElementRuleGroup(next)) return -1;
+  const sameShape =
     previous.operator === next.operator &&
     previous.conditions.length === next.conditions.length &&
     previous.conditions.every(
       (rule, i) => rule.field === next.conditions[i]?.field && rule.operator === next.conditions[i]?.operator,
-    )
-  );
+    );
+  if (!sameShape) return null;
+  const changed = next.conditions.findIndex((rule, i) => rule !== previous.conditions[i]);
+  return changed < 0 ? null : changed;
 }

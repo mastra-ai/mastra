@@ -7,7 +7,7 @@ import { RuleOperatorSelect } from './rule-operator-select';
 import { RuleValueInput } from './rule-value-input';
 import { getFieldOptionAtPath, getPropertyType } from './schema-utils';
 import type { JsonSchema, JsonSchemaProperty } from './types';
-import { OPERATORS } from './types';
+import { ARRAY_VALUE_OPERATORS, OPERATORS } from './types';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
@@ -91,13 +91,24 @@ function ElementRuleRow({
   const showValueInput =
     rule.operator !== 'exists' &&
     rule.operator !== 'not_exists' &&
-    (isPrimitive || (isArray && (rule.operator === 'in' || rule.operator === 'not_in')));
+    (isPrimitive || (isArray && ARRAY_VALUE_OPERATORS.includes(rule.operator)));
+
+  const changeField = (field: string) => {
+    const next = { ...rule, field };
+    // An array property only takes `contains`, so a comparison like `greater_than 5` can't carry over to it.
+    const toArray = itemSchema && getFieldOptionAtPath(itemSchema, field)?.type === 'array';
+    onChange(
+      toArray && !ARRAY_VALUE_OPERATORS.includes(rule.operator)
+        ? withOperator({ ...next, value: '' }, 'contains')
+        : next,
+    );
+  };
 
   return (
     <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {itemSchema ? (
-          <RuleFieldSelect schema={itemSchema} value={rule.field} onChange={field => onChange({ ...rule, field })} />
+          <RuleFieldSelect schema={itemSchema} value={rule.field} onChange={changeField} />
         ) : (
           <span className="flex h-control-sm items-center">
             <Txt as="span" variant="body-sm" tone="muted">
@@ -111,7 +122,7 @@ function ElementRuleRow({
             <RuleOperatorSelect
               value={rule.operator}
               onChange={operator => onChange(withOperator(rule, operator))}
-              operators={isArray ? (['in', 'not_in'] as const) : OPERATORS}
+              operators={isArray ? ARRAY_VALUE_OPERATORS : OPERATORS}
             />
             {showValueInput && (
               <RuleValueInput

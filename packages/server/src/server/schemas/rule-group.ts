@@ -26,11 +26,15 @@ const ARRAY_OPERATORS = ['some', 'every'] as const;
 const elementRuleGroupSchema = z.object({
   operator: z.enum(['AND', 'OR']),
   conditions: z.array(
-    z.object({
-      field: z.string(),
-      operator: z.enum(VALUE_OPERATORS),
-      value: z.unknown().optional(),
-    }),
+    // Strict: the refinement below only checks the value, so an extra `conditions` key would reach the evaluator,
+    // which reads it as a nested group.
+    z
+      .object({
+        field: z.string(),
+        operator: z.enum(VALUE_OPERATORS),
+        value: z.unknown().optional(),
+      })
+      .strict(),
   ),
 });
 

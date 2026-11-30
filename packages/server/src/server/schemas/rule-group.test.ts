@@ -38,4 +38,13 @@ describe('ruleGroupSchema', () => {
     };
     expect(ruleGroupSchema.safeParse(group(nested)).success).toBe(false);
   });
+
+  it('refuses group keys on an element condition, which the evaluator would read as a group', () => {
+    const smuggled = {
+      field: 'labels',
+      operator: 'some',
+      value: group({ field: 'name', operator: 'equals', value: 'bug', conditions: [] }),
+    };
+    expect(ruleGroupSchema.safeParse(group(smuggled)).success).toBe(false);
+  });
 });

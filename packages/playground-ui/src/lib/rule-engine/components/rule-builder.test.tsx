@@ -27,7 +27,14 @@ const schema: JsonSchema = {
     labels: {
       type: 'array',
       title: 'Labels',
-      items: { type: 'object', properties: { name: { type: 'string', title: 'Name' } } },
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', title: 'Name' },
+          score: { type: 'number', title: 'Score' },
+          synonyms: { type: 'array', title: 'Synonyms', items: { type: 'string' } },
+        },
+      },
     },
     tags: { type: 'array', title: 'Tags', items: { type: 'string' } },
     aliases: { type: 'array', title: 'Aliases' },
@@ -318,6 +325,64 @@ describe('RuleBuilder', () => {
       conditions: [{ field: '', operator: 'equals', value: 'urgent' }],
     });
   });
+
+  it('undoes typing into each item condition as its own step', () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [
+        {
+          field: 'tags',
+          operator: 'some',
+          value: {
+            operator: 'OR',
+            conditions: [
+              { field: '', operator: 'equals', value: '' },
+              { field: '', operator: 'equals', value: '' },
+            ],
+          },
+        },
+      ],
+    });
+    const values = () =>
+      within(screen.getByRole('group', { name: 'Item conditions' })).getAllByRole('textbox', { name: 'Value' });
+    fireEvent.change(values()[0], { target: { value: 'u' } });
+    fireEvent.change(values()[0], { target: { value: 'urgent' } });
+    fireEvent.change(values()[1], { target: { value: 'b' } });
+    fireEvent.change(values()[1], { target: { value: 'bug' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(result.current?.conditions[0]?.value).toEqual({
+      operator: 'OR',
+      conditions: [
+        { field: '', operator: 'equals', value: 'urgent' },
+        { field: '', operator: 'equals', value: '' },
+      ],
+    });
+  });
+
+  it('offers an array property of an item only the operators that look inside it', async () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [
+        {
+          field: 'labels',
+          operator: 'some',
+          value: { operator: 'AND', conditions: [{ field: 'score', operator: 'greater_than', value: 5 }] },
+        },
+      ],
+    });
+    const items = screen.getByRole('group', { name: 'Item conditions' });
+    await choose(within(items).getByRole('combobox', { name: 'Field' }), /^Synonyms$/);
+
+    expect(result.current?.conditions[0]?.value).toEqual({
+      operator: 'AND',
+      conditions: [{ field: 'synonyms', operator: 'contains', value: '' }],
+    });
+    fireEvent.click(within(items).getByRole('combobox', { name: 'Operator' }));
+    const offered = (await screen.findAllByRole('option')).map(option => option.textContent);
+    expect(offered).toEqual(['contains', 'not contains']);
+  });
+
   it('compares the items of an array without an item schema as strings', async () => {
     const result = renderBuilder({ operator: 'AND', conditions: [{ field: 'plan', operator: 'equals', value: '' }] });
 
