@@ -205,7 +205,7 @@ export async function dispatchSlashCommand(
 
   switch (command) {
     case 'new':
-      await handleNewCommand(ctx);
+      await handleNewCommand(ctx, args);
       return true;
     case 'clone':
       await handleCloneCommand(ctx);

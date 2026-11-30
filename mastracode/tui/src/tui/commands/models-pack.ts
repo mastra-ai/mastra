@@ -29,6 +29,7 @@ import { ModelSelectorComponent } from '../components/model-selector.js';
 import type { ModelItem } from '../components/model-selector.js';
 import { applyPackToSession, listResolvableModePacks } from '../model-packs/apply.js';
 import { showModalOverlay } from '../overlay.js';
+import { createPendingThread } from '../pending-thread.js';
 import { promptForApiKeyIfNeeded } from '../prompt-api-key.js';
 import { updateStatusLine } from '../status-line.js';
 import { mastra, theme } from '../theme.js';
@@ -1243,7 +1244,7 @@ async function runSetSubscriptionRouting(ctx: SlashCommandContext, pack: ModePac
 
 export async function handleModelsPackCommand(ctx: SlashCommandContext): Promise<void> {
   if (ctx.state.pendingNewThread) {
-    await ctx.state.session.thread.create();
+    await createPendingThread(ctx.state);
     ctx.state.pendingNewThread = false;
   }
 

@@ -377,6 +377,7 @@ export async function dispatchEvent(
       if (!isCurrent) break;
 
       ectx.showInfo(`Switched to thread: ${event.threadId}`);
+      state.pendingThreadIsolatedMemory = false;
       state.latestRequestPromptTokens = undefined;
       state.backgroundToolContexts?.clear();
       // Clear per-thread ephemeral state first so renderExistingMessages

@@ -13,6 +13,7 @@ export type StartupResumeIssue =
 export async function startNewThreadOnStartup(state: TUIState): Promise<void> {
   if (state.local && state.session.thread.getId()) await startPendingNewThread(state, state.local);
   state.pendingNewThread = true;
+  state.pendingThreadIsolatedMemory = state.options.startIsolatedThread === true;
 }
 
 /**

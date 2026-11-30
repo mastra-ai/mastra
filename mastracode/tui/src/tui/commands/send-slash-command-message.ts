@@ -1,4 +1,5 @@
 import { isSessionStartupCancelledError } from '@mastra/core/agent-controller';
+import { createPendingThread } from '../pending-thread.js';
 import { addPendingUserMessage, removePendingUserMessage } from '../render-messages.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -13,7 +14,7 @@ export async function sendSlashCommandMessage(
   options: { renderIdleUserMessage?: boolean } = {},
 ): Promise<void> {
   if (ctx.state.pendingNewThread) {
-    await ctx.state.session.thread.create();
+    await createPendingThread(ctx.state);
     ctx.state.pendingNewThread = false;
   }
 

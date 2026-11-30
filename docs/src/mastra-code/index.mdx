@@ -118,11 +118,11 @@ Inside the TUI, use `/update` instead.
 
 Mastra Code provides built-in slash commands for managing sessions and settings:
 
-After exit, run `mastracode resume <thread-id>` to continue the same thread directly. Mastra Code otherwise resumes the latest thread for the directory; run `mastracode --new` to start on a new thread instead.
+After exit, run `mastracode resume <thread-id>` to continue the same thread directly. Mastra Code otherwise resumes the latest thread for the directory; run `mastracode --new` to start on a new thread instead. Add `--isolated` (`mastracode --new --isolated`) to start a thread with no memory of earlier threads: its observations and recall stay inside it, and Knowledge is off for it.
 
 | Command | Description |
 | - | - |
-| `/new` | Start a new conversation thread |
+| `/new` | Start a new conversation thread; `/new --isolated` starts one with no memory of earlier threads |
 | `/clone` | Clone the current thread (with optional rename) |
 | `/threads` | List all threads for this project |
 | `/resume` | Alias for `/threads` |

@@ -71,6 +71,7 @@ describe('resumeThreadOnStartup', () => {
     const clearAndReleaseLock = vi.fn().mockResolvedValue(undefined);
     const switchThread = vi.fn();
     const state = {
+      options: {},
       projectInfo: { rootPath: '/tmp/project' },
       pendingNewThread: false,
       session: {
@@ -91,6 +92,21 @@ describe('resumeThreadOnStartup', () => {
     expect(clearAndReleaseLock).toHaveBeenCalled();
     expect(switchThread).not.toHaveBeenCalled();
     expect(state.pendingNewThread).toBe(true);
+    expect(state.pendingThreadIsolatedMemory).toBe(false);
+  });
+
+  it('leaves an isolated thread pending for --new --isolated', async () => {
+    const state = {
+      options: { startIsolatedThread: true },
+      pendingNewThread: false,
+      session: { thread: { getId: vi.fn(() => null) } },
+    } as any;
+    state.local = { controller: {}, session: state.session };
+
+    await startNewThreadOnStartup(state);
+
+    expect(state.pendingNewThread).toBe(true);
+    expect(state.pendingThreadIsolatedMemory).toBe(true);
   });
 
   it('reports an unknown requested thread and unbinds the auto-selected thread', async () => {

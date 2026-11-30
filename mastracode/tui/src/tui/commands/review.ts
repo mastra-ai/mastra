@@ -1,3 +1,4 @@
+import { createPendingThread } from '../pending-thread.js';
 import { sendSlashCommandMessage } from './send-slash-command-message.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -9,7 +10,7 @@ export async function handleReviewCommand(ctx: SlashCommandContext, args: string
 
   // Ensure thread exists
   if (ctx.state.pendingNewThread) {
-    await ctx.state.session.thread.create();
+    await createPendingThread(ctx.state);
     ctx.state.pendingNewThread = false;
   }
 

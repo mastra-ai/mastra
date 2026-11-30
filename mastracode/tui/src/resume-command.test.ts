@@ -5,6 +5,7 @@ import {
   parseResumeThreadId,
   shouldRejectResumeWithoutTTY,
   shouldRunHeadless,
+  takeIsolatedFlag,
   takeNewThreadFlag,
 } from './resume-command.js';
 
@@ -37,6 +38,21 @@ describe('resume command', () => {
     expect(takeNewThreadFlag(['node', 'mastracode', 'resume', 'thread-123'])).toEqual({
       argv: ['node', 'mastracode', 'resume', 'thread-123'],
       startNewThread: false,
+    });
+  });
+
+  it('takes --isolated out of argv', () => {
+    expect(takeIsolatedFlag(['node', 'mastracode', '--new', '--isolated'])).toEqual({
+      argv: ['node', 'mastracode', '--new'],
+      isolated: true,
+    });
+    expect(takeIsolatedFlag(['node', 'mastracode', '--prompt', '--isolated'])).toEqual({
+      argv: ['node', 'mastracode', '--prompt', '--isolated'],
+      isolated: false,
+    });
+    expect(takeIsolatedFlag(['node', 'mastracode', '--', '--isolated'])).toEqual({
+      argv: ['node', 'mastracode', '--', '--isolated'],
+      isolated: false,
     });
   });
 

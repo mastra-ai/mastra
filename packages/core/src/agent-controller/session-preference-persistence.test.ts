@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 import { Agent } from '../agent';
 import { InMemoryStore } from '../storage/mock';
@@ -147,6 +147,101 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     const restartedSession = await restarted.createSession({ id: 'restarted-session', ownerId: 'test-owner' });
     await restartedSession.thread.switch({ threadId: isolated.id });
     expect((restartedSession.state.get() as any).isolatedMemory).toBe(true);
+  });
+
+  it('writes isolatedMemory in the first insert, so a reader listing the thread never sees it unflagged', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    await session.thread.create();
+
+    // A sibling resource-scoped observer lists the resource right after each insert.
+    const memory = (await storage.getStore('memory'))!;
+    const saveThread = memory.saveThread.bind(memory);
+    const flagAtInsert = new Map<string, unknown>();
+    vi.spyOn(memory, 'saveThread').mockImplementation(async args => {
+      const saved = await saveThread(args);
+      if (!flagAtInsert.has(args.thread.id)) {
+        const { threads } = await memory.listThreads({ filter: { resourceId: args.thread.resourceId } });
+        flagAtInsert.set(
+          args.thread.id,
+          threads.find(thread => thread.id === args.thread.id)?.metadata?.isolatedMemory,
+        );
+      }
+      return saved;
+    });
+
+    // Setting the flag after creation leaves a window in which the thread is listed as ordinary.
+    const setLater = await session.thread.create();
+    await session.state.set({ isolatedMemory: true } as any);
+    expect(flagAtInsert.get(setLater.id)).toBeUndefined();
+    expect((await memory.getThreadById({ threadId: setLater.id }))?.metadata?.isolatedMemory).toBe(true);
+
+    const isolated = await session.thread.create({ isolatedMemory: true });
+    expect(flagAtInsert.get(isolated.id)).toBe(true);
+    expect((session.state.get() as any).isolatedMemory).toBe(true);
+
+    const ordinary = await session.thread.create();
+    expect(flagAtInsert.get(ordinary.id)).toBeUndefined();
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+  });
+
+  it('writes isolatedMemory in the first insert of a session that has not bound a thread yet', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({
+      id: 'test-session',
+      ownerId: 'test-owner',
+      createInitialThread: false,
+    });
+
+    const thread = await session.thread.create({ isolatedMemory: true });
+    const memory = await storage.getStore('memory');
+    expect((await memory?.getThreadById({ threadId: thread.id }))?.metadata?.isolatedMemory).toBe(true);
+    expect((session.state.get() as any).isolatedMemory).toBe(true);
+  });
+
+  it('rejects turning on isolatedMemory for a thread that already has messages', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const thread = await session.thread.create();
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'earlier',
+          role: 'user',
+          threadId: thread.id,
+          resourceId: thread.resourceId,
+          createdAt: new Date(),
+          content: { format: 2, parts: [{ type: 'text', text: 'earlier work' }] },
+        },
+      ] as any,
+    });
+
+    await expect(session.state.set({ isolatedMemory: true } as any)).rejects.toThrow(/already has messages/);
+    await expect(
+      session.thread.setSettingOn({ threadId: thread.id, key: 'isolatedMemory', value: true }),
+    ).rejects.toThrow(/already has messages/);
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata?.isolatedMemory).toBeUndefined();
+
+    // A thread created isolated keeps accepting the same value after it has messages.
+    const isolated = await session.thread.create({ isolatedMemory: true });
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'isolated-first',
+          role: 'user',
+          threadId: isolated.id,
+          resourceId: isolated.resourceId,
+          createdAt: new Date(),
+          content: { format: 2, parts: [{ type: 'text', text: 'fresh start' }] },
+        },
+      ] as any,
+    });
+    await expect(session.state.set({ isolatedMemory: true } as any)).resolves.toBeUndefined();
   });
 
   it('does not seed isolatedMemory from a session tag', async () => {

@@ -93,6 +93,31 @@ describe('runTui', () => {
     expect(config).toMatchObject({ createInitialThread: false, resumeLatestThread: false });
   });
 
+  it('starts the session without the latest thread for --new --isolated', async () => {
+    process.argv = ['node', 'mastracode', '--new', '--isolated'];
+
+    const config = await bootConfig();
+
+    expect(config).toMatchObject({ createInitialThread: false, resumeLatestThread: false });
+  });
+
+  it('rejects --isolated without --new', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      createMastraCode.mockReset();
+      process.argv = ['node', 'mastracode', '--isolated'];
+      await runTui();
+      expect(process.exitCode).toBe(1);
+      expect(stderr).toHaveBeenCalledWith(
+        '--isolated starts a new thread with no memory of earlier threads; pass it with --new.\n',
+      );
+      expect(createMastraCode).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = undefined;
+      stderr.mockRestore();
+    }
+  });
+
   it('rejects --new where it would be ignored', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {

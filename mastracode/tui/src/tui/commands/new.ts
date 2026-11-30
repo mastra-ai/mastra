@@ -3,8 +3,17 @@ import { clearPendingTools } from '../state.js';
 import { setCurrentThreadTitle } from '../thread-title.js';
 import type { SlashCommandContext } from './types.js';
 
-export async function handleNewCommand(ctx: SlashCommandContext): Promise<void> {
+export async function handleNewCommand(ctx: SlashCommandContext, args: string[] = []): Promise<void> {
   const { state } = ctx;
+  const isolated = args.includes('--isolated');
+  if (args.some(arg => arg !== '--isolated')) {
+    ctx.showError('Usage: /new [--isolated]');
+    return;
+  }
+  if (isolated && !state.local) {
+    ctx.showError('/new --isolated is only available in a local session.');
+    return;
+  }
 
   // Detach from the old thread's event stream so cross-process events
   // don't leak into the new conversation. Unlike a bare abort(), this also
@@ -14,6 +23,7 @@ export async function handleNewCommand(ctx: SlashCommandContext): Promise<void> 
   state.session.thread.detachFromCurrent();
 
   state.pendingNewThread = true;
+  state.pendingThreadIsolatedMemory = isolated;
   state.globalBackgroundNotice.setActivities([]);
   setCurrentThreadTitle(state, undefined);
   disposeAssistantRenderState(state);
@@ -49,5 +59,7 @@ export async function handleNewCommand(ctx: SlashCommandContext): Promise<void> 
 
   ctx.updateStatusLine();
   state.ui.requestRender();
-  ctx.showInfo('Ready for new conversation');
+  ctx.showInfo(
+    isolated ? 'Ready for new conversation with no memory of earlier threads' : 'Ready for new conversation',
+  );
 }

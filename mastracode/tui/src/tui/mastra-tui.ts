@@ -66,6 +66,7 @@ import { applyCurrentThreadPack, listResolvableModePacks } from './model-packs/a
 import type { OnboardingResult } from './onboarding-inline.js';
 import { OnboardingInlineComponent } from './onboarding-inline.js';
 import { showModalOverlay } from './overlay.js';
+import { createPendingThread } from './pending-thread.js';
 import { promptForApiKeyIfNeeded } from './prompt-api-key.js';
 
 import {
@@ -569,7 +570,7 @@ export class MastraTUI {
     if (this.state.pendingNewThreadCreation) return this.state.pendingNewThreadCreation;
     if (!this.state.pendingNewThread) return undefined;
     this.state.pendingNewThread = false;
-    const creation = this.state.session.thread.create().then(
+    const creation = createPendingThread(this.state).then(
       () => undefined,
       (error: unknown) => {
         this.state.pendingNewThread = true;

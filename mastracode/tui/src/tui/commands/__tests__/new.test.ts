@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AssistantRenderRegistry, getAssistantSegmentKey } from '../../assistant-render-registry.js';
 import { AssistantMessageComponent } from '../../components/assistant-message.js';
 import { ToolExecutionComponentEnhanced } from '../../components/tool-execution-enhanced.js';
+import { createPendingThread } from '../../pending-thread.js';
 import { handleNewCommand } from '../new.js';
 import type { SlashCommandContext } from '../types.js';
 
@@ -43,7 +44,7 @@ function createMockState() {
     agentRunLastStreamPartAt: 1_700_000_000_500,
     session: {
       state: { set: vi.fn(async () => {}) },
-      thread: { detachFromCurrent: vi.fn() },
+      thread: { detachFromCurrent: vi.fn(), create: vi.fn(async () => ({})) },
       displayState: { get: vi.fn(() => ({ modifiedFiles: new Map([['f', true]]) })) },
     },
     controller: {
@@ -63,6 +64,7 @@ function createCtx(state: ReturnType<typeof createMockState>): SlashCommandConte
     state,
     updateStatusLine: vi.fn(),
     showInfo: vi.fn(),
+    showError: vi.fn(),
   } as unknown as SlashCommandContext;
 }
 
@@ -91,6 +93,50 @@ describe('handleNewCommand', () => {
 
     expect(state.session.thread.detachFromCurrent).toHaveBeenCalledOnce();
     expect(callOrder).toEqual(['detach', 'pendingNewThread']);
+  });
+
+  it('creates the pending thread with isolatedMemory for /new --isolated', async () => {
+    const state = createMockState();
+    state.local = { session: state.session };
+    const ctx = createCtx(state);
+
+    await handleNewCommand(ctx, ['--isolated']);
+    expect(state.pendingNewThread).toBe(true);
+    expect(state.pendingThreadIsolatedMemory).toBe(true);
+
+    await createPendingThread(state);
+    expect(state.session.thread.create).toHaveBeenLastCalledWith({ isolatedMemory: true });
+    expect(state.pendingThreadIsolatedMemory).toBe(false);
+
+    await handleNewCommand(ctx);
+    await createPendingThread(state);
+    expect(state.session.thread.create).toHaveBeenLastCalledWith({});
+  });
+
+  it('does not carry --isolated into a later plain /new', async () => {
+    const state = createMockState();
+    state.local = { session: state.session };
+    const ctx = createCtx(state);
+
+    await handleNewCommand(ctx, ['--isolated']);
+    await handleNewCommand(ctx);
+
+    expect(state.pendingThreadIsolatedMemory).toBe(false);
+  });
+
+  it('rejects /new --isolated in a Factory session and unknown arguments', async () => {
+    const state = createMockState();
+    const ctx = createCtx(state);
+
+    await handleNewCommand(ctx, ['--isolated']);
+    expect(ctx.showError).toHaveBeenCalledWith('/new --isolated is only available in a local session.');
+
+    state.local = { session: state.session };
+    await handleNewCommand(ctx, ['--isloated']);
+    expect(ctx.showError).toHaveBeenCalledWith('Usage: /new [--isolated]');
+
+    expect(state.session.thread.detachFromCurrent).not.toHaveBeenCalled();
+    expect(state.pendingNewThread).toBe(false);
   });
 
   it('clears UI state and ephemeral thread state', async () => {

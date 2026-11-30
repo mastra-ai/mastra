@@ -16,6 +16,7 @@ import type {
   ThreadScheduleSource,
 } from '@mastra/code-sdk/schedules';
 import { askModalQuestion } from '../modal-question.js';
+import { createPendingThread } from '../pending-thread.js';
 import type { SlashCommandContext } from './types.js';
 
 const CREATE_LABEL = 'Create schedule';
@@ -145,7 +146,7 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadSch
   // new thread is created, so create it now rather than binding the schedule
   // to the thread the user just left.
   if (ctx.state.pendingNewThread || !ctx.state.session.thread.getId()) {
-    await ctx.state.session.thread.create();
+    await createPendingThread(ctx.state);
     ctx.state.pendingNewThread = false;
   }
   const target = await resolveThread(ctx);

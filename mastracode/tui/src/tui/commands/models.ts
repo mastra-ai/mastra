@@ -18,6 +18,7 @@ import { ModelSelectorComponent } from '../components/model-selector.js';
 import type { ModelItem } from '../components/model-selector.js';
 import { applyPackToSession } from '../model-packs/apply.js';
 import { showModalOverlay } from '../overlay.js';
+import { createPendingThread } from '../pending-thread.js';
 import { promptForApiKeyIfNeeded } from '../prompt-api-key.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -143,7 +144,7 @@ async function switchCurrentModeModel(ctx: SlashCommandContext, selectedModelId:
 export async function handleModelCommand(ctx: SlashCommandContext): Promise<void> {
   try {
     if (ctx.state.pendingNewThread) {
-      await ctx.state.session.thread.create();
+      await createPendingThread(ctx.state);
       ctx.state.pendingNewThread = false;
     }
 
