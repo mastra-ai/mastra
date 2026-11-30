@@ -258,12 +258,14 @@ function omitRejectedToolMedia(messageList: MessageList, error: RejectedPartErro
       });
     }
   }
-  // An exact path to one media block of a tool result names one stored item, by its place among that result's media.
-  // Only that item goes, and only if its bytes are the block's; otherwise the history stays as it is.
+  // An exact path to one media block of a tool result names one stored item. Only that item goes, if it is given
+  // inline; when the block can't be mapped to a stored item, the history stays as it is.
   const exact = exactToolMediaOf(error);
   if (exact) {
-    const entry = found.filter(({ part }) => part.toolInvocation.toolCallId === exact.toolUseId)[exact.position];
-    if (!entry || base64Of(entry.item.data) !== exact.payload) return false;
+    const part = found.find(({ part }) => part.toolInvocation.toolCallId === exact.toolUseId)?.part;
+    const index = part && storedIndexOf(toolModelOutputOf(part)!.value, exact.blocks, exact.position);
+    const entry = found.find(candidate => candidate.part === part && candidate.index === index);
+    if (!entry) return false;
     replaceToolMedia(messageList, [entry]);
     return true;
   }
@@ -370,21 +372,55 @@ function toolResultAt(error: RejectedPartError): Record<string, unknown> | undef
 }
 
 /**
- * The media block the error's path leads to inside an Anthropic tool result: the result's `tool_use_id`, the block's
- * place among the result's media blocks, and its base64. `undefined` when the path stops short of one media block.
+ * The media block the error's path leads to inside an Anthropic tool result: the result's `tool_use_id`, the result's
+ * media blocks, and the block's place among them. `undefined` when the path stops short of one media block.
  */
 function exactToolMediaOf(
   error: RejectedPartError,
-): { toolUseId: unknown; position: number; payload: string } | undefined {
+): { toolUseId: unknown; blocks: Record<string, unknown>[]; position: number } | undefined {
   const body = jsonOf(error.requestBodyValues);
   if (!isRecord(body)) return undefined;
   const path = errorPathOf(error, body);
   const result = toolResultIn(body, path);
   const block = requestNodeAt(body, path);
   if (!result || !isMediaBlock(block)) return undefined;
-  const position = mediaBlocksIn(result).indexOf(block);
-  const payload = payloadOf(block);
-  return position === -1 || payload === null ? undefined : { toolUseId: result.tool_use_id, position, payload };
+  const blocks = mediaBlocksIn(result);
+  const position = blocks.indexOf(block);
+  return position === -1 ? undefined : { toolUseId: result.tool_use_id, blocks, position };
+}
+
+/**
+ * The index in a stored tool output of the item sent as `blocks[position]`. The provider package keeps the items'
+ * order but may drop some, and sends file URLs as media blocks too, so each block is paired with the next stored
+ * item that carries the same base64 and media type, or the same URL. `undefined` when the blocks can't all be paired.
+ */
+function storedIndexOf(items: unknown[], blocks: Record<string, unknown>[], position: number): number | undefined {
+  let next = 0;
+  for (let blockIndex = 0; blockIndex <= position; blockIndex++) {
+    while (next < items.length && !isSentAs(items[next], blocks[blockIndex]!)) next++;
+    if (next === items.length) return undefined;
+    if (blockIndex === position) return next;
+    next++;
+  }
+  return undefined;
+}
+
+/** Whether a stored tool output item is the one sent as a request media block. */
+function isSentAs(item: unknown, block: Record<string, unknown>): boolean {
+  const source = isRecord(block.source) ? block.source : {};
+  if (isToolMediaItem(item)) {
+    // Anthropic sends a plain-text file as decoded text.
+    if (source.type === 'text') return Buffer.from(base64Of(item.data), 'base64').toString('utf8') === source.data;
+    const payload = payloadOf(block);
+    const mediaType = typeof source.media_type === 'string' ? source.media_type : undefined;
+    return (
+      payload !== null &&
+      base64Of(item.data) === payload &&
+      (mediaType === undefined || normalizedMediaType(mediaType) === normalizedMediaType(item.mediaType ?? ''))
+    );
+  }
+  const { url } = (item ?? {}) as { url?: unknown };
+  return typeof url === 'string' && url === source.url;
 }
 
 function toolResultIn(body: Record<string, unknown>, path: string[]): Record<string, unknown> | undefined {

@@ -431,9 +431,9 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
   const NOTE = (mediaType: string) =>
     `[file omitted (${mediaType}): the provider rejected it as invalid; read it as text or check its type]`;
 
-  /** A file the `view` tool returns; `also` is a second file or image in the same result. */
-  type ViewedFile = { path: string; bytes: Buffer; mediaType: string; also?: { bytes: Buffer; mediaType: string } };
-  type ToolItem = { type: string; text?: string; data?: string; mediaType?: string };
+  /** A file the `view` tool returns; `items`, when given, are the result's content items after the path instead. */
+  type ViewedFile = { path: string; bytes: Buffer; mediaType: string; items?: ToolItem[] };
+  type ToolItem = { type: string; text?: string; data?: string; mediaType?: string; url?: string };
 
   const toolItems = (prompt: LanguageModelV2Prompt): ToolItem[] =>
     prompt
@@ -567,24 +567,19 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
       inputSchema: z.object({ path: z.string() }),
       execute: async ({ path }) => {
         const viewedFile = files.find(candidate => candidate.path === path)!;
-        const also = viewedFile.also && {
-          data: viewedFile.also.bytes.toString('base64'),
-          mediaType: viewedFile.also.mediaType,
+        return {
+          path,
+          data: viewedFile.bytes.toString('base64'),
+          mediaType: viewedFile.mediaType,
+          items: viewedFile.items,
         };
-        return { path, data: viewedFile.bytes.toString('base64'), mediaType: viewedFile.mediaType, also };
       },
       // Like the workspace `view` tool: a header and the file as a media part.
-      toModelOutput: (result: {
-        path: string;
-        data: string;
-        mediaType: string;
-        also?: { data: string; mediaType: string };
-      }) => ({
+      toModelOutput: (result: { path: string; data: string; mediaType: string; items?: ToolItem[] }) => ({
         type: 'content',
         value: [
           { type: 'text', text: result.path },
-          { type: 'media', data: result.data, mediaType: result.mediaType },
-          ...(result.also ? [{ type: 'media', ...result.also }] : []),
+          ...(result.items ?? [{ type: 'media', data: result.data, mediaType: result.mediaType }]),
         ],
       }),
     });
@@ -862,7 +857,10 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
       path: 'screens',
       bytes: WEBP,
       mediaType: 'image/png',
-      also: { bytes: WEBP, mediaType: 'image/webp' },
+      items: [
+        { type: 'media', data: WEBP.toString('base64'), mediaType: 'image/png' },
+        { type: 'media', data: WEBP.toString('base64'), mediaType: 'image/webp' },
+      ],
     };
     let rejections = 0;
     const { agent, prompts, recall } = createViewAgent([viewed], prompt =>
@@ -891,6 +889,65 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
       },
     ]);
   });
+
+  it.each([
+    ['the same bytes', WEBP, 'image/webp'],
+    ['different bytes', PNG, 'image/png'],
+  ])(
+    'maps an exact path past an image URL to the rejected item, keeping a sibling with %s',
+    async (_label, siblingBytes, siblingType) => {
+      const url = 'https://example.com/chart.png';
+      const rejected = { type: 'media', data: WEBP.toString('base64'), mediaType: 'image/png' };
+      const sibling = { type: 'media', data: siblingBytes.toString('base64'), mediaType: siblingType };
+      const viewed = {
+        path: 'screens',
+        bytes: WEBP,
+        mediaType: 'image/png',
+        items: [{ type: 'image-url', url }, rejected, sibling],
+      };
+      // The request as the AI SDK v6 Anthropic package sends it: the URL is a media block too, before the rejected one.
+      const toolResult = {
+        type: 'tool_result',
+        tool_use_id: 'call-0',
+        content: [
+          { type: 'text', text: viewed.path },
+          { type: 'image', source: { type: 'url', url } },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: rejected.data } },
+          { type: 'image', source: { type: 'base64', media_type: siblingType, data: sibling.data } },
+        ],
+      };
+      const path = 'messages.2.content.0.tool_result.content.2.image.source.base64';
+      let rejections = 0;
+      const { agent, prompts, recall } = createViewAgent([viewed], () =>
+        rejections++ === 0
+          ? new APICallError({
+              message: anthropicMismatchAt(path).error.message,
+              url: 'https://api.anthropic.com/v1/messages',
+              requestBodyValues: { messages: [{}, {}, { role: 'user', content: [toolResult] }] },
+              statusCode: 400,
+              responseBody: JSON.stringify(anthropicMismatchAt(path)),
+              isRetryable: false,
+            })
+          : undefined,
+      );
+
+      expect((await agent.generate('Look at the files', { memory: MEMORY })).text).toBe('ok');
+      expect(prompts).toHaveLength(3);
+      expect(toolTexts(prompts[2]!)).toEqual([viewed.path, NOTE('image/png')]);
+      expect(toolMedia(prompts[2]!)).toEqual([sibling]);
+      expect(await storedModelOutputs(recall)).toEqual([
+        {
+          type: 'content',
+          value: [
+            { type: 'text', text: viewed.path },
+            { type: 'image-url', url },
+            { type: 'text', text: NOTE('image/png') },
+            sibling,
+          ],
+        },
+      ]);
+    },
+  );
 
   it('leaves a tool file alone when a user file in the request has the same bytes', async () => {
     const notes = file(CORRUPT_PDF, 'notes.txt', 'text/plain');
