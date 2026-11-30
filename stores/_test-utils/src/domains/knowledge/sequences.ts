@@ -1073,10 +1073,10 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           sequenceId: list.id,
           refusals: 'report',
           items: [
-            { externalId: 'b', position: 'm', body: 'b', writtenBy: importer },
-            { externalId: 'c', after: 'nope', body: 'c', writtenBy: importer },
-            { externalId: 'd', after: 'a', body: 'd', writtenBy: importer },
-            { externalId: 'e', after: 'b', body: 'e', writtenBy: importer },
+            { externalId: 'b', position: 'm', body: 'b', writtenBy: importer, resolvedSchema: null },
+            { externalId: 'c', after: 'nope', body: 'c', writtenBy: importer, resolvedSchema: null },
+            { externalId: 'd', after: 'a', body: 'd', writtenBy: importer, resolvedSchema: null },
+            { externalId: 'e', after: 'b', body: 'e', writtenBy: importer, resolvedSchema: null },
           ],
         });
         expect(results.map(result => result.status)).toEqual(['refused', 'refused', 'created', 'refused']);
