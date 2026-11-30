@@ -4527,7 +4527,7 @@ describe('factory environment sandbox context', () => {
 
     it('tells the agent what the decision says about the build its sandbox boots from', async () => {
       const note =
-        "The environment's latest saved change failed to build (boom), so this sandbox runs the previous build.";
+        "The environment's latest saved change failed to build, so this sandbox runs the previous build: boom";
       const { resolver } = environmentFixture({
         links: twoLinks,
         awaitEnvironmentBuild: async () => ({ note }),

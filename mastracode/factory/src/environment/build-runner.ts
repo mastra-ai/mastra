@@ -60,7 +60,7 @@ export interface EnvironmentBuildDecision {
   note?: string;
 }
 
-export const ENVIRONMENT_BUILT_MESSAGE = 'The environment build finished; the sandbox is ready.';
+export const ENVIRONMENT_BUILT_MESSAGE = 'The environment build finished. Run the command again to start the sandbox.';
 
 export class EnvironmentBuildRunner {
   readonly workflow;
@@ -215,7 +215,7 @@ export class EnvironmentBuildRunner {
     const reason = failed ?? (outcome?.outcome === 'failed' ? outcome.reason : undefined);
     if (rebuild && reason !== undefined) {
       return {
-        note: `The environment's latest saved change failed to build (${reason}), so this sandbox runs the previous build. See the environment settings page.`,
+        note: `The environment's latest saved change failed to build, so this sandbox runs the previous build: ${reason}`,
       };
     }
     const waiting = this.#waiting.get(project.id) ?? new Map<string, EnvironmentBuildWaiter & { rebuild: boolean }>();
@@ -223,13 +223,13 @@ export class EnvironmentBuildRunner {
     this.#waiting.set(project.id, waiting);
     if (reason !== undefined) {
       return {
-        refuse: `The environment build failed: ${reason}. Fix it on the environment settings page, or start a build there; you'll be told when one finishes. Recreating the sandbox won't help: a new one waits for the same build.`,
+        refuse: `The environment build failed: ${reason}. The user can fix it on the environment settings page or start another build there. You'll be told when a build finishes.`,
       };
     }
     return {
       refuse: rebuild
-        ? "The sandbox can't start yet: the environment is being rebuilt with its latest saved change. You'll be told when it finishes, usually within 15 minutes. Recreating the sandbox won't help: a new one waits for the same build."
-        : "The sandbox can't start yet: the environment is being built. You'll be told when it finishes, usually within 15 minutes. Recreating the sandbox won't help: a new one waits for the same build.",
+        ? "The sandbox can't start yet: the environment is being rebuilt with its latest saved change. You'll be told when it finishes."
+        : "The sandbox can't start yet: the environment is being built. You'll be told when it finishes.",
     };
   };
 

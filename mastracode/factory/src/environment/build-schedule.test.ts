@@ -245,7 +245,6 @@ describe('factory-environment-build workflow', () => {
       await runner.awaitEnvironmentBuild(project, { sessionId: 's-1', threadId: 't-1' });
 
       expect(first.refuse).toMatch(/the environment is being built\./);
-      expect(first.refuse).toMatch(/Recreating the sandbox won't help/);
       expect(second).toEqual(first);
       expect(starts).toHaveBeenCalledTimes(1);
       expect(notifySession).not.toHaveBeenCalled();
@@ -279,8 +278,9 @@ describe('factory-environment-build workflow', () => {
       );
 
       const next = await runner.awaitEnvironmentBuild(project, { sessionId: 's-2', threadId: 't-2' });
-      expect(next.refuse).toMatch(/^The environment build failed: boom\. Fix it on the environment settings page/);
-      expect(next.refuse).toMatch(/Recreating the sandbox won't help/);
+      expect(next.refuse).toMatch(
+        /^The environment build failed: boom\. The user can fix it on the environment settings page/,
+      );
       expect(starts).toHaveBeenCalledTimes(1);
     });
   });
@@ -349,7 +349,7 @@ describe('factory-environment-build workflow', () => {
 
       const next = await runner.awaitEnvironmentBuild(await current(), { sessionId: 's-1', threadId: 't-1' });
       expect(next).toEqual({
-        note: "The environment's latest saved change failed to build (setup exited 1), so this sandbox runs the previous build. See the environment settings page.",
+        note: "The environment's latest saved change failed to build, so this sandbox runs the previous build: setup exited 1",
       });
       expect(starts).toHaveBeenCalledTimes(2);
     });
