@@ -1368,8 +1368,8 @@ export class SessionThread {
     const isDeletingCurrentThread = this.#threadId === threadId;
 
     if (isDeletingCurrentThread) {
-      // The run ends with its thread: stop it and let that finish while the row exists, so nothing of it is saved after
-      // the delete.
+      // The run ends with its thread: stop it and give it a bounded wait to end while the row exists, so a run that
+      // ends in time has saved before the delete.
       session.abort();
       await session.abortSettled({ untilIdle: true });
     }

@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed agent runs that kept going after their conversation was deleted. Deleting the active thread with `session.thread.delete()` now stops the run on that thread and waits for it to stop before removing the thread, so approving a tool call after the delete no longer runs the tool. Deleting a session with `controller.deleteSession()` while its run waits for a tool approval or an answer to a question now ends that run when it runs in the same process. Opening a session on that thread again and sending a message gets a reply.
+Fixed agent runs that kept going after their conversation was deleted. Deleting the active thread with `session.thread.delete()` now asks the run on that thread to stop and waits up to five seconds for it to end before removing the thread, so approving a tool call after the delete no longer runs the tool. Deleting a session with `controller.deleteSession()` while its run waits for a tool approval or an answer to a question now ends that run when it runs in the same process. Opening a session on that thread again and sending a message gets a reply.
