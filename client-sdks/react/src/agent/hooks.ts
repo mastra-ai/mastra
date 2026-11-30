@@ -1765,7 +1765,12 @@ export const useChat = ({
     } catch (error) {
       // A failed send (subscription setup, request, or stream) must not leave
       // the chat stranded in a "running" state until reload (issue #18768).
-      setIsRunning(false);
+      // A reply the thread stream follows stays running: a follow-up that failed
+      // to send (the phone was offline) doesn't stop the reply the server is
+      // writing, and the stream says when it ends.
+      const replyGoesOn =
+        !!signalId && !_threadSignalsUnsupportedRef.current && !!liveRunId.current && !liveRunFinished.current;
+      if (!replyGoesOn) setIsRunning(false);
       // Drop the optimistic bubble instead of leaving it pending until reload
       // (issue #26831). If the server did accept the turn before the response
       // was lost, the message can still reappear through the live subscription

@@ -7,6 +7,10 @@ import { renderHookWithProviders, TEST_BASE_URL } from '../../test/render';
 import { useChat } from '../hooks';
 
 const SUBSCRIBE_URL = `${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`;
+const SEND_MESSAGE_URL = `${TEST_BASE_URL}/api/agents/agent-1/send-message`;
+
+// The server can't be reached to send a message: the phone is offline.
+const givenSendingFails = () => server.use(http.post(SEND_MESSAGE_URL, () => HttpResponse.error()));
 
 type ThreadStream = {
   request: Record<string, unknown>;
@@ -128,6 +132,121 @@ describe('useChat when the thread stream drops mid-reply', () => {
       expect(sinceItRan()).not.toContain(false);
       await streams[1]!.emit(chunk('thread-run-status', { status: 'success' }));
       await waitFor(() => expect(result.current.isRunning).toBe(false));
+    } finally {
+      unmount();
+    }
+  });
+
+  // A follow-up sent while the phone is offline fails. useChat marked the chat idle, so apps showed the reply the server
+  // was still writing as stopped, and offered to retry it.
+  it('keeps showing the reply as running when a follow-up fails to send while it streams', async () => {
+    const { streams } = givenThreadStreams();
+    givenSendingFails();
+    const { result, unmount, sinceItRan } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+      let sendError: unknown;
+      await act(async () => {
+        await result.current
+          .sendMessage({ mode: 'stream', message: 'And then?', threadId: 'thread-1' })
+          .catch(error => (sendError = error));
+      });
+
+      expect(sendError).toBeInstanceOf(Error);
+      expect(sinceItRan()).not.toContain(false);
+      expect(result.current.messages.filter(message => message.role === 'user')).toEqual([]);
+      await streams[0]!.emit(chunk('thread-run-status', { status: 'success' }));
+      await waitFor(() => expect(result.current.isRunning).toBe(false));
+    } finally {
+      unmount();
+    }
+  });
+
+  it('stops showing the chat as running when a follow-up fails to send after the reply ended', async () => {
+    const { streams } = givenThreadStreams();
+    givenSendingFails();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.emit(chunk('thread-run-status', { status: 'success' }));
+      await waitFor(() => expect(result.current.isRunning).toBe(false));
+
+      await act(async () => {
+        await result.current
+          .sendMessage({ mode: 'stream', message: 'And then?', threadId: 'thread-1' })
+          .catch(() => {});
+      });
+
+      expect(result.current.isRunning).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  // A server without thread signals streams the reply over the send's own request: once that drops, nothing says the
+  // reply ended.
+  it('stops showing the chat as running when the reply streamed over the send drops, on a server without thread signals', async () => {
+    const { streams } = givenThreadStreams();
+    server.use(
+      http.post(SEND_MESSAGE_URL, () => HttpResponse.json({ error: 'Not found' }, { status: 404 })),
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/signals`, () =>
+        HttpResponse.json({ error: 'Not found' }, { status: 404 }),
+      ),
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/stream`, async ({ request }) => {
+        const { runId } = (await request.json()) as { runId: string };
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk('start', {}, runId))}\n\n`));
+            setTimeout(() => controller.error(new TypeError('network error')), 20);
+          },
+        });
+        return new HttpResponse(body, { headers: { 'content-type': 'text/event-stream' } });
+      }),
+    );
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+
+      let sendError: unknown;
+      await act(async () => {
+        await result.current
+          .sendMessage({ mode: 'stream', message: 'Hello?', threadId: 'thread-1' })
+          .catch(error => (sendError = error));
+      });
+
+      expect(sendError).toBeInstanceOf(Error);
+      await waitFor(() => expect(result.current.isRunning).toBe(false));
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps showing the reply as running through the reconnect when a follow-up failed to send while the stream was down', async () => {
+    const { streams, refuse, refusedYet } = givenThreadStreams();
+    givenSendingFails();
+    const { result, unmount, sinceItRan } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await waitFor(() => expect(result.current.isRunning).toBe(true));
+      refuse(2);
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(refusedYet()).toBe(1), { timeout: 3000 });
+
+      await act(async () => {
+        await result.current
+          .sendMessage({ mode: 'stream', message: 'And then?', threadId: 'thread-1' })
+          .catch(() => {});
+      });
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 5000 });
+      await streams[1]!.emit(history('run-1'));
+
+      expect(result.current.isRunning).toBe(true);
+      expect(sinceItRan()).not.toContain(false);
     } finally {
       unmount();
     }
