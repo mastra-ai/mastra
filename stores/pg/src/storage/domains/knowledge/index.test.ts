@@ -56,6 +56,7 @@ describe('KnowledgePG storage isolation', () => {
       const occurredAt = parseKnowledgeSequenceTime('2024-02-29T23:30:00.123-02:00')!;
       const editedAt = parseKnowledgeSequenceTime('2024-03-01T02:00:00+00:00')!;
       const written = await knowledge!.sequences!.upsertItem({
+        resolvedSchema: null,
         sequenceId: page.id,
         externalId: '1',
         body: 'Leap day',

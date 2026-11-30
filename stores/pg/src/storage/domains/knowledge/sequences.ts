@@ -52,8 +52,7 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "pageId" text PRIMARY KEY,
       "createdAt" timestamptz NOT NULL DEFAULT now(),
       "orderBy" text NOT NULL,
-      "propertiesSchema" json,
-      "itemTypes" json
+      "itemSchema" text
     )`,
     `CREATE TABLE IF NOT EXISTS ${t.items} (
       "id" text COLLATE "C" PRIMARY KEY,
@@ -94,8 +93,7 @@ const date = (value: unknown) => (value === null || value === undefined ? null :
 const toSequence = (row: Row): KnowledgeSequenceRecord => ({
   pageId: row.pageId,
   orderBy: row.orderBy,
-  propertiesSchema: row.propertiesSchema ?? null,
-  itemTypes: row.itemTypes ?? null,
+  itemSchema: row.itemSchema ?? null,
 });
 
 const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
@@ -303,23 +301,17 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   async markSequence({
     pageId,
     orderBy = 'timeline',
-    ...schemas
+    ...rest
   }: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }> {
     const {
-      checkKnowledgeSequenceDeclaration,
+      checkKnowledgeSequenceMark,
       KnowledgeNotFoundError,
       knowledgeSequenceMarkPositions,
       KnowledgeSequenceOrderByChangeError,
       KnowledgeSequenceTooManyChildrenError,
       MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
-      sameKnowledgeSequenceDeclaration,
     } = await loadCore();
-    const declaration = checkKnowledgeSequenceDeclaration(schemas);
-    // Stored as `json` text, not `jsonb`, so a schema keeps its property order (the viewer's columns).
-    const stored = [
-      declaration.propertiesSchema === null ? null : JSON.stringify(declaration.propertiesSchema),
-      declaration.itemTypes === null ? null : JSON.stringify(declaration.itemTypes),
-    ];
+    const { itemSchema } = checkKnowledgeSequenceMark(rest);
     return this.#client.tx(async tx => {
       const page = await tx.oneOrNone(`SELECT "deletedAt" FROM ${this.#t.pages} WHERE "id" = $1 FOR UPDATE`, [pageId]);
       if (!page || page.deletedAt) throw new KnowledgeNotFoundError('page', pageId);
@@ -328,11 +320,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       if (row) {
         const marked = toSequence(row);
         if (marked.orderBy !== orderBy) throw new KnowledgeSequenceOrderByChangeError(pageId, marked.orderBy);
-        if (sameKnowledgeSequenceDeclaration(marked, declaration)) return { status: 'unchanged' as const };
-        await tx.none(
-          `UPDATE ${this.#t.sequences} SET "propertiesSchema" = $2::json, "itemTypes" = $3::json WHERE "pageId" = $1`,
-          [pageId, ...stored],
-        );
+        if (marked.itemSchema === itemSchema) return { status: 'unchanged' as const };
+        await tx.none(`UPDATE ${this.#t.sequences} SET "itemSchema" = $2 WHERE "pageId" = $1`, [pageId, itemSchema]);
         return { status: 'updated' as const };
       }
       // Child writes lock this page (create, move in) or the child itself (move out, delete), so
@@ -350,10 +339,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         );
         throw new KnowledgeSequenceTooManyChildrenError(pageId, Number(count.n));
       }
-      await tx.none(
-        `INSERT INTO ${this.#t.sequences} ("pageId", "orderBy", "propertiesSchema", "itemTypes") VALUES ($1, $2, $3::json, $4::json)`,
-        [pageId, orderBy, ...stored],
-      );
+      await tx.none(`INSERT INTO ${this.#t.sequences} ("pageId", "orderBy", "itemSchema") VALUES ($1, $2, $3)`, [
+        pageId,
+        orderBy,
+        itemSchema,
+      ]);
       if (orderBy === 'position') {
         for (const [id, position] of knowledgeSequenceMarkPositions(children)) {
           if (children.find(child => child.id === id)!.position === position) continue;

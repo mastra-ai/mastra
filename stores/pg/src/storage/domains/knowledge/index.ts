@@ -362,6 +362,18 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.getPagesByPaths(input);
   }
 
+  override getPagesAtPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
+    return this.#pages.getPagesAtPaths(input);
+  }
+
+  override listPinsByTier(
+    input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
+    return this.#pages.listPinsByTier(input);
+  }
+
   override getLastChildPositions(
     input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {
