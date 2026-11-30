@@ -14,5 +14,5 @@ import { ActivityBand, ACTIVITY_RECAPS, RecapButton } from '@mastra/playground-u
   runs={{ status: 'success', complete: true }}
   live={[{ count: 2, label: 'Working' }]}
   recap={<RecapButton label={ACTIVITY_RECAPS[period].label} onClick={() => send(ACTIVITY_RECAPS[period].prompt)} />}
-/>;
+/>
 ```

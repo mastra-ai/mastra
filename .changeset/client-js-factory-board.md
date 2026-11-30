@@ -12,10 +12,6 @@ const view = await factory.boardPhases(
 );
 const card = view.workItems![0];
 await factory.transitionWorkItem(card.id, {
-  board: 'work',
-  stage: 'build',
-  expectedRevision: card.revision,
-  requestId: crypto.randomUUID(),
-  cause: 'drag',
+  board: 'work', stage: 'build', expectedRevision: card.revision, requestId: crypto.randomUUID(), cause: 'drag',
 });
 ```

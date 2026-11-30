@@ -26,7 +26,7 @@ const { tool } = createCodeMode({
   maxConcurrentCalls: 5,
   maxResultBytes: 256_000,
   maxLogLines: 200,
-});
+})
 ```
 
 Fixes #31833.

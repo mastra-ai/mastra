@@ -6,11 +6,7 @@ Added automatic Knowledge identities for agents. Spread `knowledgeAgentScopes()`
 
 ```ts
 const knowledge = new Knowledge({ storage, scopes: { ...knowledgeMemoryScopes(), ...knowledgeAgentScopes() } });
-const agent = new Agent({
-  ...config,
-  metadata: { persona: { name: 'Sam', role: 'support', teamId: 'billing' } },
-  knowledge,
-});
+const agent = new Agent({ ...config, metadata: { persona: { name: 'Sam', role: 'support', teamId: 'billing' } }, knowledge });
 ```
 
 `knowledgePersonaScopes()` adds a read-only convention on top: each agent reads its own `#persona` page, and every agent of a role or team reads that scope's `#rules` page, pinned into context. Pass `agent:persona:role:<role>:edit` or `agent:persona:team:<teamId>:edit` in a run's scopes to let a specific agent edit those rules. Pinning to a shared role or team audience now needs editor access there.
