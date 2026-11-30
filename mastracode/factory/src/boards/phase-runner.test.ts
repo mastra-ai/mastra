@@ -56,7 +56,7 @@ function entering(
 
 describe('phaseRunDecision', () => {
   it("starts the runner's skill in its context with its instructions and goal on entry from another phase", () => {
-    expect(phaseRunDecision(board, 'draft', entering('queued'))).toEqual({
+    expect(phaseRunDecision(board, 'draft', entering('queued'))).toStrictEqual({
       type: 'invokeSkill',
       idempotencyKey: 'move-1:draft:release-notes',
       role: 'writer',
@@ -68,7 +68,7 @@ describe('phaseRunDecision', () => {
   });
 
   it('names the work item by title when it has no URL, and adds no instructions the runner lacks', () => {
-    expect(phaseRunDecision(board, 'check', entering('draft', { url: null }))).toEqual({
+    expect(phaseRunDecision(board, 'check', entering('draft', { url: null }))).toStrictEqual({
       type: 'invokeSkill',
       idempotencyKey: 'move-1:check:release-notes',
       role: 'checker',
@@ -76,6 +76,26 @@ describe('phaseRunDecision', () => {
       arguments: 'v2 notes',
       startsAfterOwnMove: true,
     });
+  });
+
+  it('names no agent on a run for the code agent, whether its phase names it or not', () => {
+    const named = defineBoard({
+      id: 'named',
+      name: 'Named',
+      initialPhase: 'queued',
+      phases: {
+        queued: { name: 'Queued', kind: 'resting', nextPhases: ['draft'] },
+        draft: {
+          name: 'Draft',
+          kind: 'working',
+          runner: { context: 'writer', agentId: 'code-agent', skill: 'release-notes' },
+          nextPhases: ['done'],
+        },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    });
+    expect(phaseRunDecision(board, 'check', entering('queued'))).not.toHaveProperty('agentId');
+    expect(phaseRunDecision(named, 'draft', entering('queued'))).not.toHaveProperty('agentId');
   });
 
   it('keys two phases running the same skill from one move apart', () => {
@@ -141,7 +161,7 @@ describe('a phase run by a host agent', () => {
   });
 
   it('queues a prompt run for that agent on arrival without a skill, carrying the phase goal', () => {
-    expect(phaseRunDecision(hosted, 'doing', entering('backlog'))).toEqual({
+    expect(phaseRunDecision(hosted, 'doing', entering('backlog'))).toStrictEqual({
       type: 'invokeSkill',
       idempotencyKey: `move-1:doing:${AGENT}`,
       role: 'work',
@@ -161,7 +181,7 @@ describe('a phase run by a host agent', () => {
   });
 
   it("names the agent on the phase's skill run", () => {
-    expect(phaseRunDecision(hosted, 'verify', entering('backlog'))).toEqual({
+    expect(phaseRunDecision(hosted, 'verify', entering('backlog'))).toStrictEqual({
       type: 'invokeSkill',
       idempotencyKey: 'move-1:verify:release-notes',
       role: 'checker',
