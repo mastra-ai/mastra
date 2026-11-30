@@ -1,0 +1,85 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { EnvironmentBuildTask } from './build-queue.js';
+import { QueuedEnvironmentBuilds } from './build-queue.js';
+
+const runEnvironmentBuild = vi.fn();
+const checkEnvironmentBuild = vi.fn();
+vi.mock('./build.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('./build.js')>()),
+  runEnvironmentBuild: (...args: unknown[]) => runEnvironmentBuild(...args),
+}));
+vi.mock('./build-workflow.js', () => ({
+  checkEnvironmentBuild: (...args: unknown[]) => checkEnvironmentBuild(...args),
+}));
+
+function setup(now = new Date('2026-11-30T00:00:00Z')) {
+  const enqueued: { task: EnvironmentBuildTask; name?: string; delaySeconds?: number }[] = [];
+  const settled: unknown[] = [];
+  const builds = new QueuedEnvironmentBuilds({
+    queue: { enqueue: async input => void enqueued.push(input) },
+    deps: async () => ({
+      sandbox: undefined,
+      projects: {
+        getById: vi.fn(),
+        claimBuildAttempt: vi.fn(),
+        claimBuildStart: vi.fn(),
+        renewBuildStart: vi.fn(),
+        releaseBuildStart: vi.fn(),
+        pinActiveTemplate: vi.fn(),
+      },
+      sourceControl: undefined,
+    }),
+    now: () => now,
+    onSettled: (_id, result) => settled.push(result),
+  });
+  return { builds, enqueued, settled };
+}
+
+describe('QueuedEnvironmentBuilds', () => {
+  it('enqueues a start for a saved change instead of building in process', async () => {
+    const { builds, enqueued } = setup();
+    builds.onEnvironmentSaved('p1');
+    await Promise.resolve();
+    expect(enqueued).toEqual([{ task: { kind: 'start', projectId: 'p1', trigger: 'settings' } }]);
+    expect(runEnvironmentBuild).not.toHaveBeenCalled();
+  });
+
+  it('starts a build and queues a delayed check, re-queued while pending, settled once done', async () => {
+    const { builds, enqueued, settled } = setup();
+    runEnvironmentBuild.mockResolvedValueOnce({ outcome: 'started', buildId: 'b1', heads: { r: 'sha' } });
+    await expect(builds.start('p1', 'manual')).resolves.toMatchObject({ buildId: 'b1' });
+    const check = enqueued[0]!;
+    expect(check).toMatchObject({ task: { kind: 'check', buildId: 'b1' }, delaySeconds: 15 });
+
+    checkEnvironmentBuild.mockResolvedValueOnce({ status: 'pending' });
+    await builds.handle(check.task);
+    expect(enqueued[1]).toEqual(check);
+
+    checkEnvironmentBuild.mockResolvedValueOnce({ outcome: 'started', buildId: 'b1', status: 'ready' });
+    await builds.handle(check.task);
+    expect(settled).toEqual([{ outcome: 'started', buildId: 'b1', status: 'ready' }]);
+    await Promise.resolve();
+    expect(enqueued[2]).toEqual({ task: { kind: 'start', projectId: 'p1', trigger: 'settings' } });
+  });
+
+  it('gives up on a build that outlives the wait', async () => {
+    const { builds, settled, enqueued } = setup(new Date('2026-11-30T01:00:00Z'));
+    checkEnvironmentBuild.mockResolvedValueOnce({ status: 'pending' });
+    await builds.handle({
+      kind: 'check',
+      projectId: 'p1',
+      buildId: 'b1',
+      heads: {},
+      startedAt: '2026-11-30T00:00:00Z',
+    });
+    expect(settled).toEqual([expect.objectContaining({ status: 'unknown' })]);
+    expect(enqueued.every(e => e.task.kind === 'start')).toBe(true);
+  });
+
+  it('retries a settings start later when another run is starting a build', async () => {
+    const { builds, enqueued } = setup();
+    runEnvironmentBuild.mockResolvedValueOnce({ outcome: 'skipped', reason: 'starting' });
+    await builds.handle({ kind: 'start', projectId: 'p1', trigger: 'settings' });
+    expect(enqueued).toEqual([{ task: { kind: 'start', projectId: 'p1', trigger: 'settings' }, delaySeconds: 30 }]);
+  });
+});
