@@ -156,8 +156,14 @@ export async function applyKnowledgeImportSequenceOps(
       }
       removes.push({ externalId, writtenBy });
     }
-    try {
-      if (upserts.length > 0) {
+    // Bulk writers check the sequence's live page before writing, unlike getSequence. Each call
+    // refuses only its own items: upserts that committed stay counted if the removes then miss.
+    const refuseIfGone = (error: unknown, items: { externalId: string }[]) => {
+      if (!(error instanceof KnowledgeSequenceNotFoundError)) throw error;
+      for (const item of items) refuse(sequence, item.externalId);
+    };
+    if (upserts.length > 0) {
+      try {
         const results = await sequences.upsertItems({
           sequenceId: pageId,
           items: upserts.map(item => toInput(item, writtenBy)),
@@ -170,20 +176,21 @@ export async function applyKnowledgeImportSequenceOps(
             result.applied = true;
           } else result.items.unchanged++;
         });
+      } catch (error) {
+        refuseIfGone(error, upserts);
       }
-      if (removes.length > 0) {
+    }
+    if (removes.length > 0) {
+      try {
         for (const removed of await sequences.removeItems({ sequenceId: pageId, items: removes })) {
           if (removed.status === 'removed') {
             result.items.removed++;
             result.applied = true;
           } else result.items.unchanged++;
         }
+      } catch (error) {
+        refuseIfGone(error, removes);
       }
-    } catch (error) {
-      // Bulk writers check the sequence's live page before writing, unlike getSequence.
-      if (!(error instanceof KnowledgeSequenceNotFoundError)) throw error;
-      for (const item of upserts) refuse(sequence, item.externalId);
-      for (const item of removes) refuse(sequence, item.externalId);
     }
   }
   return result;
