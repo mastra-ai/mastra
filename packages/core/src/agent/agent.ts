@@ -15865,6 +15865,7 @@ export class Agent<
     // resume that lost the race never raises the memory fence past the winner.
     const executionFence = await this.#claimExecution(runId, 'acquire');
     let requestTools: Record<string, CoreTool> | undefined;
+    const rebuiltTools = new Map<RunRegistryEntry, Record<string, CoreTool>>();
     const refresh = (
       built: Record<string, CoreTool>,
       current: Record<string, CoreTool>,
@@ -15954,6 +15955,13 @@ export class Agent<
           }
           throw error;
         }
+        for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
+          if (reg)
+            rebuiltTools.set(
+              reg,
+              rebindProcessorTools(refresh(requestTools, reg.tools ?? {}, reg.requestTools), resumeRequestContext),
+            );
+        }
       }
       // Checked against the tools the suspended call will execute: this call's build for a warm resume, the tools
       // the run registered for a cold one.
@@ -15966,9 +15974,7 @@ export class Agent<
             toolCallId: options?.toolCallId,
             resumeData,
             requestContext: resumeRequestContext,
-            executableTools: requestTools
-              ? refresh(requestTools, registeredTools, registered.requestTools)
-              : registeredTools,
+            executableTools: rebuiltTools.get(registered) ?? registeredTools,
             runId,
             method: 'resume',
           });
@@ -15981,6 +15987,18 @@ export class Agent<
           }
           throw error;
         }
+      }
+      // Later steps of a warm resume use the tools built for this call (#31588). Cold resumes already
+      // rebuilt everything in prepare() above.
+      for (const [reg, tools] of rebuiltTools) {
+        reg.tools = tools;
+        // Later steps start from this caller's build alone. Processors add or withhold tools
+        // again on every step, so nothing from the earlier build needs carrying over.
+        reg.baseTools = requestTools;
+        // Tools this rebuild did not produce still hold their earlier build, so
+        // keep that as their baseline; otherwise a later resume can never refresh them.
+        reg.requestTools = { ...reg.requestTools, ...requestTools };
+        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
       }
       if (resumeRequestContext) await this.coverMemory(executionFence, resumeRequestContext);
       ({ toolCalls: initialToolCalls, resumedText } = await this.#loadSuspendedIteration(runId));
@@ -16011,24 +16029,6 @@ export class Agent<
       // The segment never started: release the run so it can be resumed again.
       await executionFence.settle(async () => {});
       throw error;
-    }
-    // Later steps of a warm resume use the tools built for this call (#31588). Cold resumes already
-    // rebuilt everything in prepare() above.
-    if (requestTools) {
-      for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
-        if (!reg) continue;
-        reg.tools = rebindProcessorTools(
-          refresh(requestTools, reg.tools ?? {}, reg.requestTools),
-          resumeRequestContext,
-        );
-        // Later steps start from this caller's build alone. Processors add or withhold tools
-        // again on every step, so nothing from the earlier build needs carrying over.
-        reg.baseTools = requestTools;
-        // Tools this rebuild did not produce still hold their earlier build, so
-        // keep that as their baseline; otherwise a later resume can never refresh them.
-        reg.requestTools = { ...reg.requestTools, ...requestTools };
-        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
-      }
     }
     setExecutionClaim(resumeRequestContext, runId, executionFence.claim);
     for (const reg of [entry, getRunRegistryEntry(runId, this.#mastra)]) {
