@@ -1222,6 +1222,7 @@ describe('the workflow board engine', () => {
       state: 'running',
       phase: 'planning',
       probes: 0,
+      deadlineAt: expect.any(Number),
     });
 
     // Nor is a failure of the run before, told late.
