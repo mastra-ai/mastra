@@ -26,13 +26,12 @@ import { OnboardingAccountsRow } from './onboarding/OnboardingAccountsRow';
 import { OnboardingCodebaseRow } from './onboarding/OnboardingCodebaseRow';
 import { OnboardingModelRow } from './onboarding/OnboardingModelRow';
 import { OnboardingModelSection } from './onboarding/OnboardingModelSection';
-import { OnboardingSlot } from './onboarding/OnboardingSlot';
+import { OnboardingSlot } from '@mastra/playground-ui/domains/factory/onboarding';
 import type { OnboardingModelPreview } from './onboarding/OnboardingModelSection';
 import { OnboardingWorkRow } from './onboarding/OnboardingWorkRow';
 import { OnboardingPreview } from './onboarding/preview/OnboardingPreview';
 import { ProjectManagementFactoryStep } from './ProjectManagementFactoryStep';
 import { VcsFactoryStep } from './VcsFactoryStep';
-import './onboarding/onboarding.css';
 
 interface SectionPreview extends OnboardingModelPreview {
   repository?: SourceControlRepository;
