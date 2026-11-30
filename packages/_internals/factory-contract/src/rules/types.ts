@@ -799,6 +799,12 @@ export interface FactoryUpsertLinkedWorkItemDecision extends FactoryCommitDecisi
 interface FactoryInvokeSkillDecisionBase extends FactoryCommitDecisionBase {
   type: 'invokeSkill';
   role: string;
+  /**
+   * The agent the run is for, when the phase names one the host runs (`runner.agentId`). Factory
+   * runs only its own agent: it leaves a run that names another pending, for the host to claim.
+   * Absent on a run for Factory's code agent.
+   */
+  agentId?: string;
   arguments?: string;
   precedingMessage?: string;
   cancelInFlight?: boolean;

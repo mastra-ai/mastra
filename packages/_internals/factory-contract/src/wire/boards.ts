@@ -10,6 +10,8 @@ export type FactoryPhaseTool = (typeof FACTORY_PHASE_TOOLS)[number];
 
 const storedRunnerSchema = z
   .object({
+    /** The agent that runs the phase; omitted means Factory's code agent. */
+    agentId: z.string().optional(),
     skill: z.string().optional(),
     context: z.string().optional(),
     instructions: z.string().optional(),
@@ -54,6 +56,14 @@ export function storedBoardFields() {
  * rules run once the key is known, through {@link storedBoardInputSchema}.
  */
 export const storedBoardDefinitionSchema = z.object(storedBoardFields()).strict();
+
+/** An agent a board phase can name in `runner.agentId`. */
+export const boardAgentSchema = z.object({
+  id: z.string(),
+  /** What a UI calls the agent; without one it shows the id. */
+  name: z.string().optional(),
+});
+export type BoardAgent = z.infer<typeof boardAgentSchema>;
 
 /** The boards a project has installed, as `GET /boards` lists them. */
 export const boardCatalogResponseSchema = z.object({
@@ -127,6 +137,11 @@ export const boardCatalogResponseSchema = z.object({
   ),
   /** Stored boards that could not be loaded or that a code board serves in their place, and why. */
   problems: z.array(z.string()).optional(),
+  /**
+   * The agents a phase may name. The first is the default, Factory's code agent, which runs a phase
+   * that names none; the ones the host declares follow. Absent from servers older than phase agents.
+   */
+  agents: z.array(boardAgentSchema).optional(),
 });
 export type BoardCatalogResponse = z.infer<typeof boardCatalogResponseSchema>;
 export type InstalledBoardInfo = BoardCatalogResponse['boards'][number];
