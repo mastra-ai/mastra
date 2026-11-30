@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getBranchHead } from '../integrations/github/commits.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { ENVIRONMENT_BUILT_MESSAGE, EnvironmentBuildRunner } from './build-runner.js';
+import { BUILD_MESSAGES, EnvironmentBuildRunner } from './build-runner.js';
 import {
   ensureSchedule,
   invalidCronMessage,
@@ -252,8 +252,8 @@ describe('factory-environment-build workflow', () => {
       release();
       await vi.waitFor(() => expect(notifySession).toHaveBeenCalledTimes(2));
       expect(notifySession.mock.calls).toEqual([
-        [{ sessionId: 's-1', threadId: 't-1' }, ENVIRONMENT_BUILT_MESSAGE],
-        [{ sessionId: 's-2', threadId: 't-2' }, ENVIRONMENT_BUILT_MESSAGE],
+        [{ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.finished],
+        [{ sessionId: 's-2', threadId: 't-2' }, BUILD_MESSAGES.finished],
       ]);
 
       // A build that ends with nobody waiting tells nobody.
@@ -272,10 +272,7 @@ describe('factory-environment-build workflow', () => {
       await runner.awaitEnvironmentBuild(project, { sessionId: 's-1', threadId: 't-1' });
       release();
       await vi.waitFor(() => expect(notifySession).toHaveBeenCalledTimes(1));
-      expect(notifySession).toHaveBeenCalledWith(
-        { sessionId: 's-1', threadId: 't-1' },
-        'The environment build failed: boom. See the environment settings page.',
-      );
+      expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.failed('boom'));
 
       const next = await runner.awaitEnvironmentBuild(project, { sessionId: 's-2', threadId: 't-2' });
       expect(next.refuse).toMatch(
@@ -327,7 +324,7 @@ describe('factory-environment-build workflow', () => {
       expect(decision.refuse).toMatch(/being rebuilt with its latest saved change/);
       expect(starts).toHaveBeenCalledTimes(2);
       await vi.waitFor(() =>
-        expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1', threadId: 't-1' }, ENVIRONMENT_BUILT_MESSAGE),
+        expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.finished),
       );
       await expect(runner.awaitEnvironmentBuild(await current(), { sessionId: 's-2' })).resolves.toEqual({});
       expect(starts).toHaveBeenCalledTimes(2);
@@ -343,7 +340,7 @@ describe('factory-environment-build workflow', () => {
       await vi.waitFor(() =>
         expect(notifySession).toHaveBeenCalledWith(
           { sessionId: 's-1', threadId: 't-1' },
-          'The environment build failed: setup exited 1. See the environment settings page. The sandbox starts from the previous build.',
+          BUILD_MESSAGES.previousBuild('setup exited 1'),
         ),
       );
 
