@@ -57,8 +57,10 @@ import { isThinkingLevelSetting } from '../thinking.js';
 import type { ThinkingLevelSetting } from '../thinking.js';
 import {
   getRequestAccountSelection,
+  getRequestTriedAccounts,
   isRequestAccountRoutingExhausted,
   markRequestAccountRoutingExhausted,
+  markRequestAccountsTried,
   setRequestAccountSelection,
 } from './account-routing-context.js';
 import { ProviderAuthRequiredError, PROVIDER_AUTH_REQUIRED_ERROR } from './provider-auth-error.js';
@@ -351,35 +353,36 @@ function getTriedInstances(state: Record<string, unknown>): Set<string> {
   return created;
 }
 
-/** The tried set of each request's rotation, for {@link requestHasUntriedAccount}. */
-const triedByRequest = new WeakMap<object, Set<string>>();
-
-function getRequestTriedInstances({
-  state,
-  requestContext,
-}: Pick<ProcessAPIErrorArgs, 'state' | 'requestContext'>): Set<string> {
-  const tried = getTriedInstances(state);
-  if (requestContext) triedByRequest.set(requestContext, tried);
+/** Adds accounts to the ones this request has used, and says so on the request for {@link requestHasUntriedAccount}. */
+function markTried(args: Pick<ProcessAPIErrorArgs, 'state' | 'requestContext'>, accountIds: string[]): Set<string> {
+  const tried = getTriedInstances(args.state);
+  for (const accountId of accountIds) tried.add(accountId);
+  markRequestAccountsTried(args.requestContext, accountIds);
   return tried;
 }
 
 /**
- * Whether rotation can still move this failed request to a subscription of the
- * provider it hasn't used. While it can, a rate limit switches subscription
+ * Whether rotation will move this failed request to a subscription of the
+ * provider it hasn't used. While it will, a rate limit switches subscription
  * instead of waiting out `Retry-After` on the one that is limited.
  */
 export function requestHasUntriedAccount(
   args: Pick<ProcessAPIErrorArgs, 'error' | 'requestContext'>,
   store: CredentialStore,
 ): boolean {
+  // Rotation's own reading of the error, not the provider's wording: a 5xx
+  // that names a rate limit is an outage to rotation, which switches nothing for it.
+  if (classifyRotationError(args.error).kind !== 'rotate') return false;
   const { requestContext } = args;
   const providerId = providerFromError(args.error) ?? providerFromSession(args);
   if (!providerId || isRequestAccountRoutingExhausted(requestContext, providerId)) return false;
   const route = resolveAccountRoute(args);
   if (route?.providerId === providerId && getRouteTargetAccountId(route) !== undefined) return false;
   const current = getRequestAccountSelection(requestContext, providerId) ?? store.getActiveAccount?.(providerId)?.id;
-  const tried = requestContext ? triedByRequest.get(requestContext) : undefined;
-  return (store.listAccounts?.(providerId) ?? []).some(account => account.id !== current && !tried?.has(account.id));
+  const tried = getRequestTriedAccounts(requestContext);
+  return (store.listAccounts?.(providerId) ?? []).some(
+    account => account.id !== current && !tried.includes(account.id),
+  );
 }
 
 function getForcedRefreshInstances(state: Record<string, unknown>): Set<string> {
@@ -697,8 +700,7 @@ export class AccountRotationProcessor implements Processor {
     // (a cascade can visit several providers), so comparing its raw size to
     // this provider's account count would falsely report exhaustion when an
     // earlier provider in the same request already used up accounts.
-    const tried = getRequestTriedInstances(args);
-    if (active) tried.add(active.id);
+    const tried = markTried(args, active ? [active.id] : []);
     // The tried-set is request-global and shared across providers after a
     // route hop, so exhaustion must count only this provider's ids.
     const triedForProvider = accounts.filter(account => tried.has(account.id)).length;
@@ -716,7 +718,7 @@ export class AccountRotationProcessor implements Processor {
       return this.declarePoolUnavailable(args, providerId, 'pool-exhausted');
     }
     setRequestAccountSelection(args.requestContext, providerId, next.id);
-    tried.add(next.id);
+    markTried(args, [next.id]);
 
     // The retry replays the request from scratch (Q10): rotate the assistant
     // message id so the retried response starts a fresh message instead of
@@ -883,8 +885,10 @@ export class AccountRotationProcessor implements Processor {
       return { retry: false };
     }
 
-    const tried = getRequestTriedInstances(args);
-    for (const account of accounts) tried.add(account.id);
+    markTried(
+      args,
+      accounts.map(account => account.id),
+    );
 
     const active = getRequestActiveAccount(args, store, providerId);
 

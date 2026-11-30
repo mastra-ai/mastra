@@ -58,3 +58,23 @@ export function isRequestAccountRoutingExhausted(
 ): boolean {
   return getExhaustedProviders(requestContext).includes(providerId);
 }
+
+const ACCOUNT_ROUTING_TRIED_KEY = 'mastracodeAccountRoutingTriedAccounts';
+
+/** The accounts rotation has used for this request, across every provider it went through. */
+export function getRequestTriedAccounts(requestContext: RequestContextReader | undefined): string[] {
+  const value = requestContext?.get(ACCOUNT_ROUTING_TRIED_KEY);
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+}
+
+/**
+ * Record accounts rotation has used for this request. They are on the request,
+ * not only in rotation's own state, because the processor that decides whether
+ * to wait out a rate limit runs first and has no access to that state.
+ */
+export function markRequestAccountsTried(requestContext: RequestContext | undefined, accountIds: string[]): void {
+  if (!requestContext || typeof requestContext.set !== 'function') return;
+  const tried = getRequestTriedAccounts(requestContext);
+  const added = accountIds.filter(id => !tried.includes(id));
+  if (added.length > 0) requestContext.set(ACCOUNT_ROUTING_TRIED_KEY, [...tried, ...added]);
+}

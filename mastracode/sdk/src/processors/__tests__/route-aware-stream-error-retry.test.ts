@@ -1,5 +1,6 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { describe, expect, it } from 'vitest';
+import { AccountRotationProcessor } from '../../auth/account-rotation-processor.js';
 import type { CredentialStore, OAuthAccountRecord } from '../../auth/types.js';
 import { MODEL_FALLBACK_STATE_KEY } from '../../model-fallback.js';
 import { RouteAwareStreamErrorRetryProcessor } from '../route-aware-stream-error-retry.js';
@@ -39,6 +40,7 @@ function subscriptions(...ids: string[]): CredentialStore {
     getApiKey: async () => undefined,
     listAccounts: () => accounts,
     getActiveAccount: () => accounts[0],
+    activateAccount: (_providerId, id) => accounts.find(account => account.id === id),
   };
 }
 
@@ -80,6 +82,24 @@ describe('RouteAwareStreamErrorRetryProcessor on a rate limit', () => {
     const args = rateLimitedRequest('anthropic/claude-fable-5', {});
 
     expect(await retrying(subscriptions('work', 'home')).processAPIError(args as never)).toBeUndefined();
+  });
+
+  it('retries a server error that names a rate limit, which rotation reads as an outage and switches nothing for', async () => {
+    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
+    const error = Object.assign(new Error('Service unavailable'), { statusCode: 503, code: 'rate_limit_exceeded' });
+
+    expect(await retrying(subscriptions('work', 'home')).processAPIError({ ...args, error } as never)).toEqual({
+      retry: true,
+    });
+  });
+
+  it('waits out the limit once on the last subscription, after rotation went through the others', async () => {
+    const store = subscriptions('work', 'home');
+    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
+    const rotation = new AccountRotationProcessor({ credentialStore: store, maxProcessorRetries: 5 });
+    expect(await rotation.processAPIError({ ...args, state: {}, stepNumber: 0 } as never)).toEqual({ retry: true });
+
+    expect(await retrying(store).processAPIError(args as never)).toEqual({ retry: true });
   });
 
   it('waits out the limit once on the only subscription', async () => {
