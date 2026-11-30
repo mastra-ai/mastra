@@ -2548,6 +2548,34 @@ describe('Memory Handlers', () => {
         expect(result.metadata).toEqual({ tag: 'new', isolatedMemory: true });
       });
 
+      it('keeps an isolatedMemory written between its thread read and its save', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({ threadId: 'racing-thread', resourceId: 'user-1', metadata: { tag: 'old' } });
+        const getThreadById = mockMemory.getThreadById.bind(mockMemory);
+        let isolated = false;
+        const read = vi.spyOn(mockMemory, 'getThreadById').mockImplementation(async args => {
+          const thread = await getThreadById(args);
+          if (!isolated && thread) {
+            isolated = true;
+            await mockMemory.saveThread({
+              thread: { ...thread, metadata: { ...thread.metadata, isolatedMemory: true } },
+            });
+          }
+          return thread;
+        });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'racing-thread',
+          metadata: { tag: 'new' },
+        });
+        read.mockRestore();
+
+        expect(isolated).toBe(true);
+        expect(result.metadata).toEqual({ tag: 'new', isolatedMemory: true });
+      });
+
       it('drops a client isolatedMemory when the thread has none stored', async () => {
         const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
         await mockMemory.createThread({ threadId: 'plain-thread', resourceId: 'user-1' });

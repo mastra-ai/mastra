@@ -917,13 +917,20 @@ export class SessionThread {
 
   /** Persist a setting to a specific thread, regardless of the current binding. */
   async setSettingOn({ threadId, key, value }: { threadId: string; key: string; value: unknown }): Promise<void> {
-    if (!this.#store) return;
-    if (key === ISOLATED_MEMORY_KEY && value === true) await this.assertCanIsolateMemory({ threadId });
+    const store = this.#store;
+    if (!store) return;
+    const isolating = key === ISOLATED_MEMORY_KEY && value === true;
+    if (isolating) await this.assertCanIsolateMemory({ threadId });
     if (value === undefined) {
-      await this.#store.deleteMetadata({ threadId, key });
+      await store.deleteMetadata({ threadId, key });
       return;
     }
-    await this.#store.setMetadata({ threadId, key, value });
+    await store.setMetadata({ threadId, key, value });
+    // Metadata writes swallow storage errors, so isolation is read back: it must never be reported on
+    // while the stored thread is still ordinary.
+    if (isolating && store.hasStorage() && (await store.getMetadata({ threadId, key })) !== true) {
+      throw new Error(`Could not save isolatedMemory for thread ${threadId}.`);
+    }
   }
 
   /** Delete a setting (metadata value) for the active thread. */
@@ -1086,6 +1093,9 @@ export class SessionThread {
     const session = this.#owner;
     const store = this.#store;
     if (isolatedMemory && id) await this.assertCanIsolateMemory({ threadId: id });
+    // Reusing the id of an isolated thread must not save replacement metadata without the flag.
+    const existing = id && !isolatedMemory && store?.hasStorage() ? await store.getById({ threadId: id }) : null;
+    const isolated = isolatedMemory === true || existing?.metadata?.[ISOLATED_MEMORY_KEY] === true;
     const now = new Date();
     const thread: AgentControllerThread = {
       id: id ?? session.machinery.generateId(),
@@ -1108,7 +1118,7 @@ export class SessionThread {
         if (state[key] !== undefined) metadata[key] = state[key];
       }
     }
-    if (isolatedMemory) metadata[ISOLATED_MEMORY_KEY] = true;
+    if (isolated) metadata[ISOLATED_MEMORY_KEY] = true;
     if (modelId) {
       metadata.currentModelId = modelId;
       metadata[MODEL_PERSISTENCE_VERSION_KEY] = MODEL_PERSISTENCE_VERSION;
@@ -1179,7 +1189,7 @@ export class SessionThread {
 
     this.cleanupSubscription();
     const bindingGeneration = this.#set({ threadId: thread.id, preserveStartupSelection });
-    if (isolatedMemory) {
+    if (isolated) {
       await (session.state as SessionState).hydrate({ [ISOLATED_MEMORY_KEY]: true }, () =>
         this.#isCurrentBinding(thread.id, bindingGeneration),
       );
@@ -3373,6 +3383,7 @@ class SessionState<TState = unknown> {
     const changedKeys = Object.keys(updates as Record<string, unknown>);
     const previousState = this.#read(source) as Record<string, unknown>;
     const newState = { ...previousState, ...(updates as Record<string, unknown>) };
+    let isolationPersisted = false;
     let validatedState: TState;
 
     if (this.#schema) {
@@ -3394,6 +3405,13 @@ class SessionState<TState = unknown> {
     ) {
       await this.assertCanIsolateMemory(source.threadId);
       if (!changedKeys.includes(ISOLATED_MEMORY_KEY)) changedKeys.push(ISOLATED_MEMORY_KEY);
+      // Turning isolation on is stored before the live state reports it, and a failed save rejects
+      // the update instead of leaving an isolated live view over an ordinary stored thread.
+      if (persistSetting && previousState[ISOLATED_MEMORY_KEY] !== true) {
+        if (shouldApply && !shouldApply()) return false;
+        await persistSetting({ key: ISOLATED_MEMORY_KEY, value: true });
+        isolationPersisted = true;
+      }
     }
 
     // Re-check after async schema validation, immediately before mutating the
@@ -3427,7 +3445,9 @@ class SessionState<TState = unknown> {
     }
 
     const persistedValues: Record<string, unknown> = {};
-    for (const key of changedKeys) persistedValues[key] = state[key];
+    for (const key of changedKeys) {
+      if (!(isolationPersisted && key === ISOLATED_MEMORY_KEY)) persistedValues[key] = state[key];
+    }
     await this.#persistSettings(persistedValues as Partial<TState>, persistSetting);
     return true;
   }

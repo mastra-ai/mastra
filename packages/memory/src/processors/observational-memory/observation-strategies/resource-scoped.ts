@@ -105,17 +105,6 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
         .map(thread => thread.id),
     );
     const allThreads = resourceThreads.filter(thread => !isolatedThreadIds.has(thread.id));
-    // listThreads is paged, but the current context can hold messages from any thread of the resource.
-    const listedThreadIds = new Set(resourceThreads.map(thread => thread.id));
-    const unlistedSourceThreadIds = new Set(
-      currentThreadMessages
-        .map(msg => msg.threadId)
-        .filter((id): id is string => !!id && id !== currentThreadId && !listedThreadIds.has(id)),
-    );
-    for (const threadId of unlistedSourceThreadIds) {
-      const thread = await this.storage.getThreadById({ threadId });
-      if (thread?.metadata?.isolatedMemory === true) isolatedThreadIds.add(threadId);
-    }
     const threadMetadataMap = new Map<string, { lastObservedAt?: string }>();
 
     for (const thread of allThreads) {
@@ -142,6 +131,25 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
         this.messagesByThread.set(thread.id, messages);
       }
     }
+
+    // The listing is a snapshot, and listThreads is paged while the current context can hold messages
+    // from any thread of the resource. Isolation is set before a thread's first message, so re-reading
+    // each source thread after its messages were read catches a flag set since the snapshot.
+    const sourceThreadIds = new Set([
+      ...this.messagesByThread.keys(),
+      ...currentThreadMessages.map(msg => msg.threadId).filter((id): id is string => !!id),
+    ]);
+    sourceThreadIds.delete(currentThreadId);
+    await Promise.all(
+      [...sourceThreadIds]
+        .filter(threadId => !isolatedThreadIds.has(threadId))
+        .map(async threadId => {
+          const thread = await this.storage.getThreadById({ threadId });
+          if (thread?.metadata?.isolatedMemory !== true) return;
+          isolatedThreadIds.add(threadId);
+          this.messagesByThread.delete(threadId);
+        }),
+    );
 
     if (currentThreadMessages.length > 0) {
       const existingCurrentThreadMsgs = this.messagesByThread.get(currentThreadId) ?? [];

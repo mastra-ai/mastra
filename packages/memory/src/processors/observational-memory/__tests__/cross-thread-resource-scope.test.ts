@@ -362,4 +362,70 @@ describe('isolated threads under resource-scoped OM', () => {
     },
     60000,
   );
+
+  it('drops a thread isolated after the observer listed the resource threads', async () => {
+    const store = new InMemoryStore();
+    const observerModel = createSimpleModel(resourceObserverText);
+    const memory = new Memory({
+      storage: store,
+      options: {
+        lastMessages: 5,
+        observationalMemory: {
+          enabled: true,
+          scope: 'resource',
+          observation: { model: observerModel as any, messageTokens: 20, bufferTokens: false },
+          reflection: { model: createSimpleModel(observerText) as any, observationTokens: 50000 },
+        },
+      },
+    });
+    const agent = new Agent({
+      id: 'late-isolated-sibling',
+      name: 'late-isolated-sibling',
+      instructions: 'helpful',
+      model: createMockOmModel(longResponseText) as any,
+      tools: { test: omTriggerTool },
+      memory,
+    });
+
+    const resource = 'resource-late-isolated';
+    const memoryStore = (await store.getStore('memory'))!;
+    const dayAgo = new Date(Date.now() - 86_400_000);
+    const lateThread = { id: 'thread-late', resourceId: resource, title: 'late', createdAt: dayAgo, updatedAt: dayAgo };
+    await memoryStore.saveThread({ thread: lateThread });
+
+    // The observer lists the resource threads first and reads each one's messages after. The thread is
+    // isolated and gets its first message in between, when the observer itself reads it.
+    const listMessages = memoryStore.listMessages.bind(memoryStore);
+    let isolatedLate = false;
+    vi.spyOn(memoryStore, 'listMessages').mockImplementation(async args => {
+      const fromObserver = new Error().stack?.includes('ResourceScopedObservationStrategy.prepare') ?? false;
+      if (!isolatedLate && fromObserver && args.threadId === 'thread-late') {
+        isolatedLate = true;
+        await memoryStore.saveThread({ thread: { ...lateThread, metadata: { isolatedMemory: true } } });
+        await memoryStore.saveMessages({
+          messages: [
+            {
+              id: 'late-isolated-user-1',
+              threadId: 'thread-late',
+              resourceId: resource,
+              role: 'user',
+              createdAt: new Date(Date.now() - 60_000),
+              content: { format: 2, parts: [{ type: 'text', text: 'LATE-ISOLATED private notes. '.repeat(40) }] },
+            } as any,
+          ],
+        });
+      }
+      return listMessages(args);
+    });
+
+    await agent.generate('Hello from thread B, I need help with something important.', {
+      memory: { thread: 'thread-B', resource },
+    });
+
+    expect(isolatedLate).toBe(true);
+    expect(observerModel.doStreamCalls.length).toBeGreaterThan(0);
+    expect(JSON.stringify(observerModel.doStreamCalls.map(call => call.prompt))).not.toContain('LATE-ISOLATED');
+    const late = await memory.getThreadById({ threadId: 'thread-late' });
+    expect(getThreadOMMetadata(late?.metadata)).toBeUndefined();
+  }, 60000);
 });

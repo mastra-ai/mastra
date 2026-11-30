@@ -1984,10 +1984,16 @@ export const UPDATE_THREAD_ROUTE = createRoute({
         permission: MastraFGAPermissions.MEMORY_WRITE,
       });
 
+      // Metadata is written back whole, so take it from a read just before the save: a server-owned
+      // value such as isolatedMemory written while access was checked must not be lost.
+      const latest = await memory.getThreadById({ threadId: effectiveThreadId! });
+      if (!latest) {
+        throw new HTTPException(404, { message: 'Thread not found' });
+      }
       const updatedThread = {
-        ...thread,
-        title: title !== undefined ? title : thread.title,
-        metadata: metadata !== undefined ? withServerOwnedThreadMetadata(metadata, thread.metadata) : thread.metadata,
+        ...latest,
+        title: title !== undefined ? title : latest.title,
+        metadata: metadata !== undefined ? withServerOwnedThreadMetadata(metadata, latest.metadata) : latest.metadata,
         // Don't allow changing resourceId if effectiveResourceId is set (prevents reassigning threads)
         resourceId: effectiveResourceId || resourceId || thread.resourceId,
         createdAt: thread.createdAt,

@@ -270,6 +270,47 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     expect((session.state.get() as any).isolatedMemory).toBeUndefined();
   });
 
+  it('keeps isolatedMemory when thread.create reuses the id of an isolated thread', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const isolated = await session.thread.create({ isolatedMemory: true });
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'isolated-first',
+          role: 'user',
+          threadId: isolated.id,
+          resourceId: isolated.resourceId,
+          createdAt: new Date(),
+          content: { format: 2, parts: [{ type: 'text', text: 'fresh start' }] },
+        },
+      ] as any,
+    });
+    await session.thread.create();
+
+    await session.thread.create({ id: isolated.id });
+
+    expect((await memory.getThreadById({ threadId: isolated.id }))?.metadata?.isolatedMemory).toBe(true);
+    expect((session.state.get() as any).isolatedMemory).toBe(true);
+  });
+
+  it('rejects turning on isolatedMemory when saving it fails, and leaves it off', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const thread = await session.thread.create();
+    const memory = (await storage.getStore('memory'))!;
+    const save = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(session.state.set({ isolatedMemory: true } as any)).rejects.toThrow(/Could not save isolatedMemory/);
+    save.mockRestore();
+
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata?.isolatedMemory).toBeUndefined();
+  });
+
   it('checks the validated isolatedMemory value, so a schema that coerces it cannot skip the check', async () => {
     const stateSchema = z.object({
       isolatedMemory: z.preprocess(value => (value === 'on' ? true : value), z.boolean().optional()),
