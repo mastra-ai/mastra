@@ -459,8 +459,8 @@ export function createStageChangeNotifier({
 
 /**
  * Tells a session whose command was refused for an environment build how the
- * build ended. The waiter may not know its thread (a session can be created
- * before its thread is), so a live session's current thread is used instead.
+ * build ended, on the thread the session is on when the build ends. A session
+ * that isn't live isn't told; its next command gets the build's answer anyway.
  */
 export function createEnvironmentBuildNotifier({
   reporting,
@@ -470,10 +470,10 @@ export function createEnvironmentBuildNotifier({
   reporting: () => Promise<FactoryReporting | null>;
   currentThreadId: (sessionId: string) => Promise<string | undefined>;
   logger?: Pick<Console, 'info'>;
-}): (waiter: { sessionId: string; threadId?: string }, message: string) => Promise<void> {
+}): (waiter: { sessionId: string }, message: string) => Promise<void> {
   return async (waiter, message) => {
     const resolved = await reporting();
-    const threadId = waiter.threadId ?? (await currentThreadId(waiter.sessionId));
+    const threadId = await currentThreadId(waiter.sessionId);
     if (!resolved || !threadId) {
       logger.info('[Mastra Factory] environment build waiter not told', {
         sessionId: waiter.sessionId,
