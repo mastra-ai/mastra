@@ -13,6 +13,7 @@ import { Steps } from '@mastra/playground-ui/components/Steps';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { ProviderLogo } from '@mastra/playground-ui/domains/llm';
 import { IconArrowUpRight } from '@mastra/playground-ui/icons/central/IconArrowUpRight';
+import { Fragment } from 'react';
 import type { ReactNode } from 'react';
 import {
   GATEWAY_ENV,
@@ -130,11 +131,7 @@ function ProviderPlatformGuide({ guide, envVarsUrl }: { guide: ProviderGuide; en
       <KeyStep guide={guide} />
       <Steps.Step
         title="Add it to environment variables"
-        description={
-          <>
-            As <InlineCode>{guide.envVar}</InlineCode>, in this project’s settings.
-          </>
-        }
+        description={<EnvVarNames names={guide.envVar.split(', ')} />}
       >
         <LinkButton href={envVarsUrl}>Open environment variables</LinkButton>
       </Steps.Step>
@@ -156,6 +153,22 @@ function ProviderLocalGuide({ guide }: { guide: ProviderGuide }) {
       <KeyStep guide={guide} />
       <EnvStep names={guide.envVar.split(', ')} example={KEY_EXAMPLES[guide.providerId] ?? 'your-key'} />
     </GuideLayout>
+  );
+}
+
+/** "As `A`, in this project's settings", or "As `A` and `B`, …" for a provider that reads several variables. */
+function EnvVarNames({ names }: { names: string[] }) {
+  return (
+    <>
+      As{' '}
+      {names.map((name, index) => (
+        <Fragment key={name}>
+          {index > 0 ? (index === names.length - 1 ? ' and ' : ', ') : null}
+          <InlineCode>{name}</InlineCode>
+        </Fragment>
+      ))}
+      , in this project’s settings.
+    </>
   );
 }
 

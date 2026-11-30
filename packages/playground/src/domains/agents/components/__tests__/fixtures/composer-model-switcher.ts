@@ -50,3 +50,16 @@ export const missingKeyProviders = {
     },
   ],
 } satisfies ListAgentsModelProvidersResponse;
+
+/** Google reads either of two variables; the agent runs on it without either set. */
+export const severalKeysProviders = {
+  providers: [
+    {
+      id: 'google',
+      name: 'Google',
+      envVar: ['GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+      connected: false,
+      models: ['gemini-2.5-flash'],
+    },
+  ],
+} satisfies ListAgentsModelProvidersResponse;

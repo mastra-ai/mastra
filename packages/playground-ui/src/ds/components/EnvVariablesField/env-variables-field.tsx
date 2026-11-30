@@ -24,8 +24,6 @@ export interface EnvVariablesFieldProps {
   /** With a secret line: whether it shows in full. The reveal button shows once this and `onRevealedChange` are set. */
   revealed?: boolean;
   onRevealedChange?: (revealed: boolean) => void;
-  /** Runs after the lines are copied. */
-  onCopy?: () => void;
   /** More buttons beside Copy, e.g. saving the key in a password manager. */
   actions?: ReactNode;
   className?: string;
@@ -47,7 +45,6 @@ export function EnvVariablesField({
   variables,
   revealed = false,
   onRevealedChange,
-  onCopy,
   actions,
   className,
 }: EnvVariablesFieldProps) {
@@ -100,10 +97,7 @@ export function EnvVariablesField({
           variant="ghost"
           tooltip={isCopied ? 'Copied' : 'Copy'}
           aria-label={isCopied ? 'Copied' : block ? 'Copy variables' : `Copy ${variables[0]?.name ?? 'variable'}`}
-          onClick={() => {
-            copyToClipboard(text);
-            onCopy?.();
-          }}
+          onClick={() => copyToClipboard(text)}
         >
           {isCopied ? <IconCheckmark2Medium /> : <IconSquareBehindSquare1 />}
         </InputGroupButton>

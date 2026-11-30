@@ -10,7 +10,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { PlaygroundModelProvider } from '../../context/playground-model-context';
 import { ComposerModelSwitcher, ComposerModelWarning } from '../composer-model-switcher';
-import { gatewayProviders, missingKeyProviders, openAiProviders } from './fixtures/composer-model-switcher';
+import {
+  gatewayProviders,
+  missingKeyProviders,
+  openAiProviders,
+  severalKeysProviders,
+} from './fixtures/composer-model-switcher';
 import { closeModelSetupGuide } from '@/domains/llm/model-setup';
 import { server } from '@/test/msw-server';
 
@@ -237,6 +242,20 @@ describe('ComposerModelSwitcher', () => {
 
       const guide = await screen.findByRole('dialog', { name: 'Set up Mastra Gateway' });
       expect(within(guide).getByText('Add the key to .env')).toBeTruthy();
+    });
+
+    it('on Mastra Platform, names each variable a provider reads', async () => {
+      window.MASTRA_CLOUD_API_ENDPOINT = 'https://cloud.mastra.ai';
+      window.MASTRA_ORGANIZATION_ID = 'org_1';
+      window.MASTRA_PLATFORM_PROJECT_ID = 'proj_1';
+      mockProviderRequests(Promise.resolve(), severalKeysProviders);
+      renderSwitcher({ provider: 'google', model: 'gemini-2.5-flash' });
+
+      fireEvent.click(within(await screen.findByRole('status')).getByRole('button', { name: 'How to set it up?' }));
+
+      const guide = await screen.findByRole('dialog', { name: 'Use your Google key' });
+      expect(within(guide).getByText('GOOGLE_API_KEY')).toBeTruthy();
+      expect(within(guide).getByText('GOOGLE_GENERATIVE_AI_API_KEY')).toBeTruthy();
     });
   });
 });

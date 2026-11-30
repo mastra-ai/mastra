@@ -11,7 +11,7 @@ export interface ModelPickerModel {
 export interface ModelPickerNotice {
   /** One short sentence. Wrap variable names in `<code>`. */
   message: ReactNode;
-  /** A link or button after the message, e.g. "Add credits" or "How to set it up". */
+  /** A link or button after the message, e.g. "Add credits" or "How to set it up?". Clicking it closes the picker. */
   action?: ReactNode;
 }
 

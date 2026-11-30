@@ -65,4 +65,8 @@ describe('EnvVariablesField', () => {
   it('keeps the prefix and last four characters of a masked key', () => {
     expect(maskSecret(KEY)).toBe('msk-•••••••••5f3a');
   });
+
+  it('hides a key in full when its prefix and last four would show all of it', () => {
+    expect(maskSecret('prod-X7q9')).toBe('•••••••••');
+  });
 });
