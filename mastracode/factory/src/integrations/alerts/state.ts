@@ -1,4 +1,4 @@
-import type { PlatformAlertEvent } from '../../rules/types.js';
+import type { PlatformAlertEvent } from '@internal/factory-contract';
 
 /**
  * Re-fire handling for Mastra Alerts cards.

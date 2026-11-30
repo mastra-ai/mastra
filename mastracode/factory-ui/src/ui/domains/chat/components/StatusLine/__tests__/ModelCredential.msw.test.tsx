@@ -3,16 +3,17 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../../context/RouterSessionHost';
 import { describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../../e2e/ui/render';
 import type { SessionModelCatalog } from '../../../../../../hooks/useSessionModelCatalog';
-import { ChatModelsContext } from '../../../context/ChatModelsContext';
-import type { ChatModelsApi } from '../../../context/ChatModelsContext';
-import type { ChatSessionContextApi } from '../../../context/ChatSessionContext';
-import { ChatSessionContext } from '../../../context/ChatSessionContext';
-import { ModelCredential } from '../ModelCredential';
+import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import type { ChatModelsApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import { ModelCredential } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ModelCredential';
 
 const SHANE = { id: 'user-shane', name: 'Shane Thomas' };
 const DAMIEN = { id: 'user-damien', name: 'Damien Schneider' };
@@ -78,29 +79,35 @@ function renderModelCredential({
   };
   const models: ChatModelsApi = {
     activeModelId: modelId,
-    defaultModelId: undefined,
-    pendingModelId: undefined,
+    modelPacks: [],
+    defaultModelPack: undefined,
+    selectedPack: undefined,
+    selection: { kind: 'default' },
+    selectedThinkingLevel: undefined,
+    switching: false,
     isLoading: false,
     error: undefined,
-    setModel: async () => {},
+    select: async () => {},
   };
   const submitComposer = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
   const view = renderWithProviders(
     <MemoryRouter initialEntries={['/factories/fp-1/work']}>
-      <Routes>
-        <Route
-          path="/factories/:factoryId/*"
-          element={
-            <ChatSessionContext.Provider value={session}>
-              <ChatModelsContext.Provider value={models}>
-                <form onSubmit={submitComposer}>
-                  <ModelCredential />
-                </form>
-              </ChatModelsContext.Provider>
-            </ChatSessionContext.Provider>
-          }
-        />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route
+            path="/factories/:factoryId/*"
+            element={
+              <ChatSessionContext.Provider value={session}>
+                <ChatModelsContext.Provider value={models}>
+                  <form onSubmit={submitComposer}>
+                    <ModelCredential />
+                  </form>
+                </ChatModelsContext.Provider>
+              </ChatSessionContext.Provider>
+            }
+          />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>,
   );
   return { ...view, submitComposer };
