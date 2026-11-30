@@ -248,6 +248,11 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
   }
 
   async listSources(_input?: ListIntakeSourcesInput): Promise<IntakeSource[]> {
+    // An empty list reads as "no teams"; name the missing connection so the caller can act on it.
+    const connections = await this.#integration.listConnections();
+    if (!connections.some(connection => connection.status === 'active')) {
+      throw new Error('Connect a Linear account to this project to use Linear intake.');
+    }
     const [projectsResult, teamsResult] = await Promise.allSettled([
       this.#listProjectSources(),
       this.#listTeamSources(),
