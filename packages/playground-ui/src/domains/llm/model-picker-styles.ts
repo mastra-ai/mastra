@@ -14,9 +14,12 @@ export const modelPickerStyles = {
     '**:[[cmdk-item]]:min-h-control-md **:[[cmdk-item]]:gap-2 **:[[cmdk-item]]:py-1 **:[[cmdk-item]]:text-menu',
   ),
   header: 'border-b border-border',
-  searchWrapper: cn(menuSearchClasses.container, 'gap-0 border-b-0'),
+  /** Its own divider sets the search apart from the filters and notice under it. */
+  searchWrapper: cn(menuSearchClasses.container, 'gap-0'),
   searchInput: cn(menuSearchClasses.input, 'rounded-none py-0'),
-  list: 'max-h-dropdown overflow-x-hidden overflow-y-auto overscroll-contain p-1 scroll-py-1',
+  /** The list scrolls in a ScrollArea, like a Combobox's: its edges fade as rows pass under them. */
+  list: 'p-1',
+  listViewport: 'max-h-dropdown overscroll-contain scroll-py-8',
   empty: cn(menuEmptyClass, 'm-1'),
   note: 'px-[calc(var(--spacing)*2+1px)] py-1.5',
   /** The phone sheet: touch-sized search and rows, with body-size text to match. */
