@@ -1,17 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Rule, RuleGroup } from '../types';
-import { duplicateNode, getNode, moveNode, nodeId, pathAfterRemoval, removeNode, replaceNode } from './rule-tree';
+import { findPath, moveNode, pathAfterRemoval, removeNode } from './rule-tree';
 
 const plan: Rule = { field: 'plan', operator: 'equals', value: 'pro' };
 const seats: Rule = { field: 'seats', operator: 'greater_than', value: 5 };
 const region: Rule = { field: 'region', operator: 'equals', value: 'eu' };
-
-function nodeAt(root: RuleGroup, path: number[]) {
-  const node = getNode(root, path);
-  if (!node) throw new Error(`No node at ${path.join('.')}`);
-  return node;
-}
 
 describe('rule tree', () => {
   it('drops a nested group once its last rule is removed, and focus lands on the rule before it', () => {
@@ -24,18 +18,13 @@ describe('rule tree', () => {
     expect(pathAfterRemoval(removeNode(next, [0]), [0])).toBeUndefined();
   });
 
-  it('keeps a row’s id through edits and reorders, and gives a duplicate its own', () => {
-    const root: RuleGroup = { operator: 'AND', conditions: [plan, seats] };
-    const planId = nodeId(plan);
+  it('finds where a menu move put a rule, so focus can follow it', () => {
+    const root: RuleGroup = { operator: 'AND', conditions: [plan, { operator: 'OR', conditions: [seats] }] };
 
-    const edited = replaceNode(root, [0], { ...plan, value: 'team' });
-    const reordered = moveNode(edited, [0], [], 2, 3);
-    if (!reordered) throw new Error('Moving the first rule below the second should change the order');
-    const copied = duplicateNode(reordered, [1]);
+    const moved = moveNode(root, [0], [1], 1, 3);
+    if (!moved) throw new Error('Moving the first rule into the group should change the tree');
 
-    expect(nodeId(nodeAt(reordered, [1]))).toBe(planId);
-    expect(getNode(copied, [2])).toEqual({ ...plan, value: 'team' });
-    expect(nodeId(nodeAt(copied, [2]))).not.toBe(planId);
+    expect(findPath(moved, plan)).toEqual([0, 1]);
   });
 
   it('drags a rule into a later group, out of one it empties, and never into itself or past the depth limit', () => {

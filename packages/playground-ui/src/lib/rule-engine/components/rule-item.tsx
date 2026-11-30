@@ -11,8 +11,8 @@ import {
   getNode,
   insertNode,
   isRule,
-  nodeId,
   pathAfterRemoval,
+  pathKey,
   removeNode,
   replaceNode,
   setGroupOperator,
@@ -35,14 +35,15 @@ export function RuleItem({
   groupPath: RulePath;
 }) {
   const { root, schema, commit } = useRuleTree();
-  const id = nodeId(node);
+  const id = pathKey(path);
   const index = path[path.length - 1] ?? 0;
 
-  const remove = () => {
+  const remove = ({ fromMenu = false }: { fromMenu?: boolean } = {}) => {
     const next = removeNode(root, path);
     const target = pathAfterRemoval(next, path);
-    const targetNode = target && getNode(next, target);
-    commit(next, { focus: { selector: targetNode ? fieldOf(nodeId(targetNode)) : ACTION_ADD_FIRST } });
+    // From the grip's menu, the menu places focus when its row survives (the next row moves up into it).
+    const viaMenu = fromMenu && getNode(next, path) !== undefined;
+    commit(next, { focus: { selector: target ? fieldOf(target) : ACTION_ADD_FIRST, viaMenu } });
   };
 
   const changeRule = (previous: Rule, next: Rule) => {
@@ -53,7 +54,7 @@ export function RuleItem({
 
   const insertHere = () => {
     const rule = createDefaultRule();
-    commit(insertNode(root, groupPath, index, rule), { focus: { selector: fieldOf(nodeId(rule)) } });
+    commit(insertNode(root, groupPath, index, rule), { focus: { selector: fieldOf(path) } });
   };
 
   return (

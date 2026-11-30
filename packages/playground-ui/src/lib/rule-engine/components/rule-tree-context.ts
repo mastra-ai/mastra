@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import type { RuleGroup } from '../types';
+import { pathKey } from './rule-tree';
+import type { RulePath } from './rule-tree';
 import type { RuleBuilderProps } from './types';
 import type { useRuleMove } from './use-rule-move';
 
@@ -37,8 +39,10 @@ export function useRuleTree(): RuleTreeContextValue {
   return context;
 }
 
-export const fieldOf = (id: string) => `[data-rule-row="${id}"] [aria-label="Field"]`;
-export const gripOf = (id: string) => `[data-rule-row="${id}"] [data-rule-grip]`;
+// Rows are found by position, not by object: an owner that copies the rule on every change (react-hook-form does)
+// hands back new objects, and a row tied to the old one would remount and lose focus mid-typing.
+export const fieldOf = (path: RulePath) => `[data-rule-row="${pathKey(path)}"] [aria-label="Field"]`;
+export const gripOf = (path: RulePath) => `[data-rule-row="${pathKey(path)}"] [data-rule-grip]`;
 export const ACTION_ADD_FIRST = '[data-rule-action="add-first"]';
 export const ACTION_UNDO = '[data-rule-action="undo"]';
 export const ACTION_REDO = '[data-rule-action="redo"]';

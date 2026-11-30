@@ -5,7 +5,7 @@ import { createDefaultRule, createDefaultRuleGroup } from '../utils';
 
 import { DropZone } from './rule-drop-zone';
 import { RuleItem } from './rule-item';
-import { countRules, insertNode, isRule, nodeId } from './rule-tree';
+import { countRules, insertNode, isRule } from './rule-tree';
 import type { RulePath, RuleTreeGroup } from './rule-tree';
 import { fieldOf, useRuleTree } from './rule-tree-context';
 import { Button } from '@/ds/components/Button';
@@ -33,9 +33,9 @@ export function RuleGroupView({
   const ruleCount = countRules(group);
 
   const add = (node: Rule | RuleTreeGroup) => {
-    const first = isRule(node) ? node : node.conditions[0];
+    const added = [...path, group.conditions.length];
     commit(insertNode(root, path, group.conditions.length, node), {
-      focus: first ? { selector: fieldOf(nodeId(first)) } : undefined,
+      focus: { selector: fieldOf(isRule(node) ? added : [...added, 0]) },
     });
   };
 
@@ -71,7 +71,7 @@ export function RuleGroupView({
       )}
 
       {group.conditions.map((node, index) => (
-        <RuleItem key={nodeId(node)} node={node} path={[...path, index]} group={group} groupPath={path} />
+        <RuleItem key={index} node={node} path={[...path, index]} group={group} groupPath={path} />
       ))}
 
       <div className="relative flex flex-wrap items-center gap-1">

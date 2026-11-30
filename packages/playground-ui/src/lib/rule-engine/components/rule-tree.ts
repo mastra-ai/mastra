@@ -11,25 +11,8 @@ export const MAX_RULE_DEPTH = 3;
 
 export const isRule = (node: RuleNode): node is Rule => 'field' in node;
 
-// The rule format has no ids, so each node object gets one for React keys and drag ids. Every edit carries the id
-// over to the node that replaces it, so a row being typed in keeps its DOM and its focus.
-const ids = new WeakMap<RuleNode, string>();
-let nextId = 0;
-
-export function nodeId(node: RuleNode): string {
-  let id = ids.get(node);
-  if (id === undefined) {
-    id = `rule-node-${++nextId}`;
-    ids.set(node, id);
-  }
-  return id;
-}
-
-function carryId<T extends RuleNode>(from: RuleNode, to: T): T {
-  const id = ids.get(from);
-  if (id !== undefined) ids.set(to, id);
-  return to;
-}
+/** A node's position as text, for DOM attributes and keys: `[1, 0]` is "1.0". */
+export const pathKey = (path: RulePath) => path.join('.');
 
 const TOO_DEEP = `Rule groups nest at most ${MAX_RULE_DEPTH} levels deep.`;
 
@@ -38,18 +21,29 @@ function toDepth2(group: RuleTreeGroup): RuleGroupDepth2 {
     if (!isRule(child)) throw new Error(TOO_DEEP);
     return child;
   });
-  return carryId(group, { operator: group.operator, conditions });
+  return { operator: group.operator, conditions };
 }
 
 function toDepth1(group: RuleTreeGroup): RuleGroupDepth1 {
   const conditions = group.conditions.map(child => (isRule(child) ? child : toDepth2(child)));
-  return carryId(group, { operator: group.operator, conditions });
+  return { operator: group.operator, conditions };
 }
 
 /** Back to the depth-typed rule. Edits never nest past `MAX_RULE_DEPTH`, so this only throws on a broken caller. */
 function toRuleGroup(group: RuleTreeGroup): RuleGroup {
   const conditions = group.conditions.map(child => (isRule(child) ? child : toDepth1(child)));
-  return carryId(group, { operator: group.operator, conditions });
+  return { operator: group.operator, conditions };
+}
+
+/** Where `node` sits in `root`, matched by identity: the tree edits here reuse untouched nodes, so a moved node keeps
+ * its object until the caller stores the result. */
+export function findPath(root: RuleTreeGroup, node: RuleNode): RulePath | undefined {
+  for (const [index, child] of root.conditions.entries()) {
+    if (child === node) return [index];
+    const inner = isRule(child) ? undefined : findPath(child, node);
+    if (inner) return [index, ...inner];
+  }
+  return undefined;
 }
 
 /** How many rules a group holds, at every depth. */
@@ -77,14 +71,14 @@ function updateGroup(
   path: RulePath,
   update: (conditions: RuleNode[]) => RuleNode[],
 ): RuleTreeGroup {
-  if (path.length === 0) return carryId(group, { ...group, conditions: update(group.conditions) });
+  if (path.length === 0) return { ...group, conditions: update(group.conditions) };
   const [index, ...rest] = path;
-  return carryId(group, {
+  return {
     ...group,
     conditions: group.conditions.map((child, i) =>
       i === index && !isRule(child) ? updateGroup(child, rest, update) : child,
     ),
-  });
+  };
 }
 
 /** Drops nested groups left with no conditions, since an empty group matches nothing a person meant. */
@@ -93,18 +87,16 @@ function pruneEmpty(group: RuleTreeGroup): RuleTreeGroup {
     .map(child => (isRule(child) ? child : pruneEmpty(child)))
     .filter(child => isRule(child) || child.conditions.length > 0);
   const changed = conditions.length !== group.conditions.length || conditions.some((c, i) => c !== group.conditions[i]);
-  return changed ? carryId(group, { ...group, conditions }) : group;
+  return changed ? { ...group, conditions } : group;
 }
 
 const parentOf = (path: RulePath) => path.slice(0, -1);
 const indexOf = (path: RulePath) => path[path.length - 1] ?? 0;
 
 export function replaceNode(root: RuleGroup, path: RulePath, node: RuleNode): RuleGroup {
-  if (path.length === 0) return isRule(node) ? root : toRuleGroup(carryId(root, node));
-  const previous = getNode(root, path);
-  const next = previous ? carryId(previous, node) : node;
+  if (path.length === 0) return isRule(node) ? root : toRuleGroup(node);
   return toRuleGroup(
-    updateGroup(root, parentOf(path), conditions => conditions.map((c, i) => (i === indexOf(path) ? next : c))),
+    updateGroup(root, parentOf(path), conditions => conditions.map((c, i) => (i === indexOf(path) ? node : c))),
   );
 }
 

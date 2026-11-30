@@ -27,10 +27,12 @@ const schema: JsonSchema = {
   },
 };
 
-function renderBuilder(initial: RuleGroup | undefined, maxDepth?: number) {
+function renderBuilder(initial: RuleGroup | undefined, maxDepth?: number, { copyOnChange = false } = {}) {
   const result = { current: initial };
   function Harness() {
     const [ruleGroup, setRuleGroup] = useState(initial);
+    // react-hook-form, which every Studio call site uses, hands back a copy of the rule after each change.
+    const store = (next: RuleGroup | undefined) => setRuleGroup(copyOnChange && next ? structuredClone(next) : next);
     return (
       <TooltipProvider>
         <RuleBuilder
@@ -39,7 +41,7 @@ function renderBuilder(initial: RuleGroup | undefined, maxDepth?: number) {
           maxDepth={maxDepth}
           onChange={next => {
             result.current = next;
-            setRuleGroup(next);
+            store(next);
           }}
         />
       </TooltipProvider>
@@ -156,5 +158,22 @@ describe('RuleBuilder', () => {
       operator: 'AND',
       conditions: [{ field: 'plan', operator: 'equals', value: 'team' }],
     });
+  });
+
+  it('keeps the value field focused while typing when the owner copies the rule on every change', () => {
+    const result = renderBuilder(
+      { operator: 'AND', conditions: [{ field: 'plan', operator: 'equals', value: '' }] },
+      undefined,
+      { copyOnChange: true },
+    );
+    const value = screen.getByRole('textbox', { name: 'Value' });
+    value.focus();
+
+    fireEvent.change(value, { target: { value: 't' } });
+    fireEvent.change(value, { target: { value: 'team' } });
+
+    expect(value.isConnected).toBe(true);
+    expect(document.activeElement).toBe(value);
+    expect(result.current?.conditions[0]).toEqual({ field: 'plan', operator: 'equals', value: 'team' });
   });
 });

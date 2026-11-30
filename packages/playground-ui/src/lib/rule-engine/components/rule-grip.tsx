@@ -1,8 +1,9 @@
 import * as React from 'react';
 
+import type { RuleGroup } from '../types';
 import { createDefaultRule } from '../utils';
 
-import { canMoveInto, duplicateNode, getNode, insertNode, isRule, moveNode, nodeId } from './rule-tree';
+import { canMoveInto, duplicateNode, findPath, getNode, insertNode, isRule, moveNode } from './rule-tree';
 import type { RuleNode, RulePath } from './rule-tree';
 import { fieldOf, gripOf, useRuleTree } from './rule-tree-context';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
@@ -18,29 +19,28 @@ export function RuleGrip({
   node: RuleNode;
   path: RulePath;
   siblings: number;
-  onRemove: () => void;
+  onRemove: (options?: { fromMenu?: boolean }) => void;
 }) {
   const { root, maxDepth, commit, takeMenuFocus, move } = useRuleTree();
   const groupPath = path.slice(0, -1);
   const index = path[path.length - 1] ?? 0;
   const noun = isRule(node) ? 'rule' : 'group';
 
-  // A row that moves to another group unmounts this menu before it can place focus, so the builder does it instead.
-  // A row that stays in its group keeps this menu, which places focus once it has closed.
+  // Rows are keyed by position, so this menu stays mounted while a row still sits at `path`, and it places focus
+  // itself once it has closed. When the position empties, the menu unmounts and the builder places focus instead.
+  const commitFromMenu = (next: RuleGroup, selector: string) => {
+    commit(next, { focus: { selector, viaMenu: getNode(next, path) !== undefined } });
+  };
   const moveTo = (targetGroup: RulePath, at: number) => {
     const next = moveNode(root, path, targetGroup, at, maxDepth);
-    if (!next) return;
-    const sameGroup = targetGroup.length === groupPath.length && targetGroup.every((v, i) => v === groupPath[i]);
-    commit(next, { focus: { selector: gripOf(nodeId(node)), viaMenu: sameGroup } });
+    const moved = next && findPath(next, node);
+    if (next && moved) commitFromMenu(next, gripOf(moved));
   };
   const insertRule = (at: number) => {
-    const rule = createDefaultRule();
-    commit(insertNode(root, groupPath, at, rule), { focus: { selector: fieldOf(nodeId(rule)), viaMenu: true } });
+    commitFromMenu(insertNode(root, groupPath, at, createDefaultRule()), fieldOf([...groupPath, at]));
   };
   const duplicate = () => {
-    const next = duplicateNode(root, path);
-    const copy = getNode(next, [...groupPath, index + 1]);
-    commit(next, copy ? { focus: { selector: fieldOf(nodeId(copy)), viaMenu: true } } : undefined);
+    commitFromMenu(duplicateNode(root, path), fieldOf([...groupPath, index + 1]));
   };
 
   const abovePath = [...groupPath, index - 1];
@@ -101,7 +101,7 @@ export function RuleGrip({
           </DropdownMenu.Item>
         )}
         <DropdownMenu.Separator />
-        <DropdownMenu.Item variant="destructive" onSelect={onRemove}>
+        <DropdownMenu.Item variant="destructive" onSelect={() => onRemove({ fromMenu: true })}>
           Remove {noun}
         </DropdownMenu.Item>
       </DropdownMenu.Content>

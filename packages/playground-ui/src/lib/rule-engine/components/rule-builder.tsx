@@ -6,7 +6,7 @@ import { createDefaultRule } from '../utils';
 import { RuleBuilderEmpty } from './rule-builder-empty';
 import { RuleGroupView } from './rule-group-view';
 import { HistoryButtons } from './rule-history-buttons';
-import { MAX_RULE_DEPTH, nodeId } from './rule-tree';
+import { MAX_RULE_DEPTH } from './rule-tree';
 import { ACTION_REDO, ACTION_UNDO, RuleTreeContext, fieldOf } from './rule-tree-context';
 import type { RuleTreeContextValue } from './rule-tree-context';
 import type { RuleBuilderProps } from './types';
@@ -29,7 +29,7 @@ function RuleBuilderBody({ ruleGroup, tree, history, hasHistory }: RuleBuilderBo
       const rule = createDefaultRule();
       tree.commit(
         { operator: ruleGroup?.operator ?? 'AND', conditions: [rule] },
-        { focus: { selector: fieldOf(nodeId(rule)) } },
+        { focus: { selector: fieldOf([0]) } },
       );
     };
     return <RuleBuilderEmpty history={hasHistory ? history : undefined} onAdd={addFirst} />;
