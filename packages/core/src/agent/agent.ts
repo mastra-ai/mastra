@@ -29,9 +29,11 @@ import { EventEmitterPubSub } from '../events/event-emitter';
 import type { PubSub } from '../events/pubsub';
 import { reachesOtherProcesses } from '../events/reach';
 import type { Knowledge } from '../knowledge';
+import { HELD_SCOPES_STATE_ID, HeldScopesStateProcessor } from '../knowledge/held-scopes-state-processor';
 import { KNOWLEDGE_INSTRUCTIONS_PROCESSOR_ID, KnowledgeInstructionsProcessor } from '../knowledge/instructions';
 import { PINNED_KNOWLEDGE_STATE_ID } from '../knowledge/pinned';
 import { PinnedStateProcessor } from '../knowledge/pinned-state-processor';
+import type { KnowledgeRunContext } from '../knowledge/run';
 import type { CoreMessage } from '../llm';
 import { resolveModelConfig } from '../llm';
 import { MastraLLMV1 } from '../llm/model';
@@ -362,6 +364,7 @@ import type { AgentStreamStepFinishPayload } from './streams/wire';
 import type { SubAgent, SubAgentToolCall, SubAgentToolResult } from './subagent';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
+import { formatToolName, recordRawToolNames } from './tool-name';
 import { TripWire } from './trip-wire';
 import { isDurableAgentLike } from './types';
 import type {
@@ -1556,6 +1559,12 @@ export class Agent<
     const effectiveSignals: SignalProvider[] =
       config.goal && !hasGoalProvider ? [...configuredSignals, new GoalSignalProvider()] : configuredSignals;
 
+    // Every TimeSignalProvider writes the one `current-time` lane, so a second would overwrite the
+    // first. Checked here, not in connect(), because already-connected providers skip connect().
+    if (effectiveSignals.filter(p => p.id === 'time-signals').length > 1) {
+      throw new Error(`Agent "${this.id}" has two TimeSignalProviders; use one with timeZones to report several zones`);
+    }
+
     if (effectiveSignals.length > 0) {
       this.#signals = effectiveSignals;
 
@@ -2530,6 +2539,20 @@ export class Agent<
     if (instructions && !configuredIds.has(KNOWLEDGE_INSTRUCTIONS_PROCESSOR_ID)) {
       processors.push(new KnowledgeInstructionsProcessor(instructions));
     }
+    // Held scopes ride a Memory state signal too, and only matter to an agent with Knowledge tools.
+    const toolGroups = knowledge.__toolGroups;
+    if (
+      hasMemory &&
+      (toolGroups.read || toolGroups.write) &&
+      !hasConfiguredProcessor(configuredProcessors, processor => processor.id === HELD_SCOPES_STATE_ID)
+    ) {
+      processors.push(
+        new HeldScopesStateProcessor({
+          principalsKey: context => knowledge.__principalsKey(context),
+          readHeldScopes: context => knowledge.__heldScopes(context),
+        }),
+      );
+    }
     if (knowledge.pinnedContextEnabled && !configuredIds.has(PINNED_KNOWLEDGE_STATE_ID)) {
       // Pins ride a Memory state signal; without Memory there is no thread to carry them.
       if (!hasMemory) {
@@ -2541,10 +2564,25 @@ export class Agent<
         }
         return processors;
       }
+      // Both callbacks receive the same fresh context object for one pin computation.
+      // Share its metadata observation without carrying identity across computations.
+      const contexts = new WeakMap<KnowledgeRunContext, Promise<KnowledgeRunContext>>();
+      const pinContext = (context: KnowledgeRunContext): Promise<KnowledgeRunContext> => {
+        let resolved = contexts.get(context);
+        if (!resolved) {
+          const requestContext = context.requestContext instanceof RequestContext ? context.requestContext : undefined;
+          resolved = this.resolveKnowledgePersona(knowledge, requestContext).then(persona => ({
+            ...context,
+            agent: { ...context.agent, agentId: this.id, persona },
+          }));
+          contexts.set(context, resolved);
+        }
+        return resolved;
+      };
       processors.push(
         new PinnedStateProcessor({
-          principalsKey: context => knowledge.__principalsKey(context),
-          readPins: context => knowledge.__deliveredPins(context),
+          principalsKey: async context => knowledge.__principalsKey(await pinContext(context)),
+          readPins: async context => knowledge.__deliveredPins(await pinContext(context)),
           ...knowledge.__toolGroups,
         }),
       );
@@ -3953,7 +3991,8 @@ export class Agent<
 
   /**
    * Gets the metadata for this agent, resolving function-based metadata if necessary.
-   * Metadata is a classification bag for clients and is never read by the agent runtime.
+   * Metadata is a classification bag for clients. The agent runtime reads only `metadata.persona`, to mint
+   * Knowledge persona scopes; it reads nothing else in metadata.
    *
    * @example
    * ```typescript
@@ -5283,9 +5322,39 @@ export class Agent<
         backgroundConfig: (tool as any).background,
         agentBackgroundConfig: this.#backgroundTasks,
       };
-      converted[toolName] = makeCoreTool(tool, options, undefined, autoResumeSuspendedTools, backgroundTaskEnabled);
+      const execute = tool.execute;
+      const agentTool = execute
+        ? {
+            ...tool,
+            execute: async (input: Parameters<typeof execute>[0], context: Parameters<typeof execute>[1]) => {
+              const persona = await this.resolveKnowledgePersona(knowledge, requestContext);
+              const runContext = {
+                ...context,
+                agent: context?.agent ? { ...context.agent, agentId: this.id, persona } : undefined,
+              };
+              return execute(input, runContext);
+            },
+          }
+        : tool;
+      converted[toolName] = makeCoreTool(
+        agentTool,
+        options,
+        undefined,
+        autoResumeSuspendedTools,
+        backgroundTaskEnabled,
+      );
     }
     return converted;
+  }
+
+  private async resolveKnowledgePersona(knowledge: Knowledge, requestContext?: RequestContext) {
+    if (!(await knowledge.__needsAgentPersona())) return undefined;
+    // Only metadata failures fall back; declaration and store failures still propagate.
+    try {
+      return (await this.getMetadata({ requestContext }))?.persona;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -8255,8 +8324,14 @@ export class Agent<
       throw error;
     }
 
+    // Capture the raw registration keys before `formatTools` renames them.
+    // Durable recovery must prove the exact registered tool is present, and the
+    // canonical keys it sees are many-to-one (#31272).
+    const rawToolNames = Object.keys(allTools);
     const formattedTools = this.formatTools(allTools);
-    return this.wrapToolsWithHooks(formattedTools, this.resolveToolHooks(hooks));
+    const executionTools = this.wrapToolsWithHooks(formattedTools, this.resolveToolHooks(hooks));
+    recordRawToolNames(executionTools, rawToolNames);
+    return executionTools;
   }
 
   /**
@@ -8329,35 +8404,29 @@ export class Agent<
    * @internal
    */
   private formatTools(tools: Record<string, CoreTool>): Record<string, CoreTool> {
-    const INVALID_CHAR_REGEX = /[^a-zA-Z0-9_\-]/g;
-    const STARTING_CHAR_REGEX = /[a-zA-Z_]/;
-
     for (const key of Object.keys(tools)) {
-      if (tools[key] && (key.length > 63 || key.match(INVALID_CHAR_REGEX) || !key[0]!.match(STARTING_CHAR_REGEX))) {
-        let newKey = key.replace(INVALID_CHAR_REGEX, '_');
-        if (!newKey[0]!.match(STARTING_CHAR_REGEX)) {
-          newKey = '_' + newKey;
-        }
-        newKey = newKey.slice(0, 63);
+      if (!tools[key]) continue;
 
-        if (tools[newKey]) {
-          const mastraError = new MastraError({
-            id: 'AGENT_TOOL_NAME_COLLISION',
-            domain: ErrorDomain.AGENT,
-            category: ErrorCategory.USER,
-            details: {
-              agentName: this.name,
-              toolName: newKey,
-            },
-            text: `Two or more tools resolve to the same name "${newKey}". Please rename one of the tools to avoid this collision.`,
-          });
-          this.logger.trackException(mastraError);
-          throw mastraError;
-        }
+      const canonicalName = formatToolName(key);
+      if (canonicalName === key) continue;
 
-        tools[newKey] = tools[key];
-        delete tools[key];
+      if (tools[canonicalName]) {
+        const mastraError = new MastraError({
+          id: 'AGENT_TOOL_NAME_COLLISION',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.USER,
+          details: {
+            agentName: this.name,
+            toolName: canonicalName,
+          },
+          text: `Two or more tools resolve to the same name "${canonicalName}". Please rename one of the tools to avoid this collision.`,
+        });
+        this.logger.trackException(mastraError);
+        throw mastraError;
       }
+
+      tools[canonicalName] = tools[key];
+      delete tools[key];
     }
 
     return tools;
@@ -15715,13 +15784,12 @@ export class Agent<
       await executionFence.settle(async () => {});
       throw error;
     }
-    // A warm resume reuses the tools built for the first request, which close
-    // over its request context, delegation hooks, and tool hooks (#25960). Rebuild them for
-    // this call and swap in only entries still holding a request-built tool, so
-    // tools a processor added or replaced are kept. Processor-added tools are
-    // rebuilt for this call's request context instead (#27544). Cold resumes already
-    // rebuilt everything in prepare() above.
-    if (!coldSnapshot && (options?.requestContext || options?.delegation || options?.hooks || droppedStartingUser)) {
+    // A warm resume holds tools built for an earlier request, which close over its request
+    // context, delegation hooks, and tool hooks (#25960). Rebuild them for this call every time,
+    // and fail the resume if that fails, so later steps never start from an earlier caller's
+    // build. Processor-added tools are rebuilt for this call's request context (#27544). Cold
+    // resumes already rebuilt everything in prepare() above.
+    if (!coldSnapshot) {
       try {
         const requestTools = await this.agentForExecution.getToolsForExecution({
           toolsets: resolvedOptions.toolsets,
@@ -15757,15 +15825,18 @@ export class Agent<
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
           if (!reg) continue;
           reg.tools = rebindProcessorTools(refresh(reg.tools ?? {}, reg.requestTools), resumeRequestContext);
-          if (reg.baseTools)
-            reg.baseTools = rebindProcessorTools(refresh(reg.baseTools, reg.requestTools), resumeRequestContext);
+          // Later steps start from this caller's build alone. Processors add or withhold tools
+          // again on every step, so nothing from the earlier build needs carrying over.
+          reg.baseTools = requestTools;
           // Tools this rebuild did not produce still hold their earlier build, so
           // keep that as their baseline; otherwise a later resume can never refresh them.
           reg.requestTools = { ...reg.requestTools, ...requestTools };
           if (options?.delegation) reg.delegation = resolvedOptions.delegation;
         }
       } catch (error) {
-        this.#mastra?.getLogger?.()?.warn?.(`[DurableAgent] resume(${runId}) tool resolution failed: ${error}`);
+        this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] resume(${runId}) tool resolution failed: ${error}`);
+        await executionFence.settle(async () => {});
+        throw error;
       }
     }
     setExecutionClaim(resumeRequestContext, runId, executionFence.claim);
@@ -15773,6 +15844,9 @@ export class Agent<
       if (!reg) continue;
       reg.executionFence = executionFence;
       reg.resumeToolCallId = resolvedOptions.toolCallId;
+      // This process holds the resume's live request, so its steps adopt the tools built here
+      // instead of rebuilding them from the snapshot.
+      if (!coldSnapshot) reg.toolsSegment = undefined;
     }
 
     // Install a fresh abort controller for the resumed segment. The original

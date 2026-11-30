@@ -1,14 +1,17 @@
-import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
-import { cardRuleGroupSchema, evaluateRuleGroup } from '../rules/rule-group.js';
-import type { RuleFacts, RuleGroup } from '../rules/rule-group.js';
 import {
+  FACTORY_PHASE_TOOLS,
+  cardRuleGroupSchema,
+  evaluateRuleGroup,
   FACTORY_GITHUB_EVENTS,
   FACTORY_GITLAB_EVENTS,
   FACTORY_INCIDENTIO_EVENTS,
   FACTORY_JIRA_EVENTS,
   FACTORY_LINEAR_EVENTS,
-} from '../rules/types.js';
+  IDENTIFIER_RE,
+} from '@internal/factory-contract';
 import type {
+  FactoryPhaseTool,
+  BoardPhaseKind,
   FactoryGithubEventName,
   FactoryGithubRuleContext,
   FactoryGitLabEventName,
@@ -21,9 +24,11 @@ import type {
   FactoryLinearRuleContext,
   FactoryRuleHandler,
   FactoryToolResultRuleContext,
-} from '../rules/types.js';
+  RuleFacts,
+  RuleGroup,
+} from '@internal/factory-contract';
+import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import {
-  IDENTIFIER_RE,
   isBoardIdentifier,
   MAX_ROLE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
@@ -31,6 +36,10 @@ import {
   SKILL_NAME_RE,
 } from '../rules/validation.js';
 import type { BoardTransitionPolicy } from './transition-policy.js';
+
+// Defined in @internal/factory-contract now; `@mastra/factory/boards/define-board` keeps offering them.
+export { FACTORY_PHASE_TOOLS };
+export type { FactoryPhaseTool };
 
 /** Runs when an agent seated on this board completes the named tool. */
 export type BoardToolResultRuleHandler = FactoryRuleHandler<FactoryToolResultRuleContext>;
@@ -66,14 +75,6 @@ const BOARD_EVENT_NAMES: Readonly<Record<BoardEventIntegration, readonly string[
   jira: FACTORY_JIRA_EVENTS,
   incidentio: FACTORY_INCIDENTIO_EVENTS,
 };
-
-/**
- * What a phase means to the runtime.
- * - `resting`: nobody is seated; a card waits for a person or an event.
- * - `working`: an agent in the phase's context carries the card; a person's move in arms autonomy.
- * - `terminal`: the card is finished; sessions stop and held resources are released.
- */
-export type BoardPhaseKind = 'resting' | 'working' | 'terminal';
 
 /** The agent Factory runs every phase with. */
 export const FACTORY_AGENT_ID = CODE_AGENT_ID;
@@ -143,10 +144,6 @@ export interface BoardPhaseExitTool {
   /** With `autoApprove`, only cards this matches are approved without a person. */
   readonly autoApproveWhen?: RuleGroup;
 }
-
-/** Factory tools a working phase grants the session that works the card there. */
-export const FACTORY_PHASE_TOOLS = ['factory_record_review_verdict', 'factory_review_source'] as const;
-export type FactoryPhaseTool = (typeof FACTORY_PHASE_TOOLS)[number];
 
 type BoardPhaseBase<PhaseId extends string> = {
   readonly name?: string;

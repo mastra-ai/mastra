@@ -50,22 +50,10 @@
     "qwen3.8-27b"
   ],
   "reasoning": {
-    "laguna-xs-2.1": [
+    "gpt-oss-20b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "qwen3.5-9b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
       }
     ],
     "gemma-4-26b-a4b": [
@@ -74,13 +62,7 @@
         "values": ["none", "high"]
       }
     ],
-    "qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
-      }
-    ],
-    "nemotron3-nano-30b": [
+    "gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -92,10 +74,16 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "qwen3.6-27b": [
+    "nemotron3-nano-30b": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "laguna-xs-2.1": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ],
     "nemotron3-omni-30b": [
@@ -104,10 +92,10 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "deepseek-v4.1-flash-1017": [
+    "qwen3.6-27b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
     "qwen3.6-35b-a3b": [
@@ -116,10 +104,22 @@
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "gpt-oss-20b": [
+    "qwen3.5-9b": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "deepseek-v4.1-flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "qwen3.8-27b": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high"]
       }
     ]
   }

@@ -10,7 +10,7 @@
     "sarvam-105b-conversations"
   ],
   "reasoning": {
-    "glm5.3": [
+    "glm5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -28,7 +28,16 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "glm5.3-flash": [
+    "sarvam-105b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "glm5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -38,15 +47,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "sarvam-105b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ]
   }
