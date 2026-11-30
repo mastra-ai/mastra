@@ -94,6 +94,84 @@ describe('importer flush statements (LibSQL)', () => {
     }
   });
 
+  it('writes 200 or 500 sequence items with two sink reads beside the bulk statements', async () => {
+    const seqClient = createClient({ url: `file:${join(dir, 'sequence.db')}` });
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new LibSQLStore({ id: 'sequence-statements', client: seqClient }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      let statements = 0;
+      const open = seqClient.transaction.bind(seqClient);
+      const run = seqClient.execute.bind(seqClient);
+      const runBatch = seqClient.batch.bind(seqClient);
+      const execute = vi.spyOn(seqClient, 'execute').mockImplementation(statement => {
+        statements++;
+        return run(statement);
+      });
+      const batch = vi.spyOn(seqClient, 'batch').mockImplementation((list, mode) => {
+        statements += list.length;
+        return runBatch(list, mode);
+      });
+      const transaction = vi.spyOn(seqClient, 'transaction').mockImplementation(async mode => {
+        const tx = await open(mode);
+        const txRun = tx.execute.bind(tx);
+        tx.execute = (statement => {
+          statements++;
+          return txRun(statement);
+        }) as typeof tx.execute;
+        return tx;
+      });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements };
+      } finally {
+        execute.mockRestore();
+        batch.mockRestore();
+        transaction.mockRestore();
+      }
+    };
+    const items = (n: number, tag: string): KnowledgeImporterOp[] =>
+      Array.from({ length: n }, (_, i) => ({
+        op: 'sequenceItem',
+        sequence: 'feed',
+        sequenceItem: {
+          externalId: `${tag}-${i}`,
+          occurredAt: new Date(Date.UTC(2026, 10, 29, 10, 0, 0, i)).toISOString(),
+          body: `message ${i}`,
+        },
+      }));
+    try {
+      await flush([{ op: 'upsert', item: { sourceId: 'feed', title: 'Feed', body: '', sequence: {} } }]);
+      // The same flush with no items is the host's own cost; the items add only the sequence phase.
+      const baseline = (await flush([])).statements;
+      // Per sequence the sink adds one node read and one sequence read to the store's bulk upsert,
+      // which sequence-batch-writes.test.ts pins at 9 statements for 200 items and 21 for 500; inside
+      // the flush's transaction that upsert is a savepoint, which adds SAVEPOINT and RELEASE.
+      for (const [n, store] of [
+        [200, 9],
+        [500, 21],
+      ] as const) {
+        const written = await flush(items(n, `m${n}`));
+        expect(written.receipt).toMatchObject({ refused: [], items: { created: n, refused: 0 } });
+        expect(written.statements - baseline).toBe(2 + 2 + store);
+      }
+    } finally {
+      seqClient.close();
+    }
+  });
+
   it('settles 5, 20 or 40 children whose parent arrives later in at most 60 statements plus three a move', async () => {
     const settleClient = createClient({ url: `file:${join(dir, 'settle.db')}` });
     const knowledge = new Knowledge({
