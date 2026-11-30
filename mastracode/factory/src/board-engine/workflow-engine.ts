@@ -741,7 +741,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         ended,
       );
     } catch (error) {
-      if (!(error instanceof FactoryRuleRejectedError)) throw error;
+      // A card that kept changing under the move is tried again by a later sweep: its deadline stays.
+      if (!(error instanceof FactoryRuleRejectedError) || !error.settled) throw error;
       const { orgId, factoryProjectId, workItemId, role } = ended;
       await this.runFailed(
         { orgId, factoryProjectId, workItemId, role },

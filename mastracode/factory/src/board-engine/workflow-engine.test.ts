@@ -815,6 +815,49 @@ describe('the workflow board engine', () => {
     });
   });
 
+  it("moves a card past its deadline by its agent's outcome on a later sweep once edits racing the move stop", async () => {
+    const { runs } = sweptRuns({ inFlight: false });
+    const { storage, engine, item, binding } = await setup({ runs });
+    await engine.runFailed(
+      { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+    );
+    await storage.update({
+      orgId: ORG,
+      id: item.id,
+      userId: 'agent:binding',
+      patch: {
+        metadata: {
+          [PHASE_EXIT_METADATA_KEY]: { phase: 'planning', tool: 'submit_plan', at: new Date().toISOString() },
+        },
+      },
+    });
+    // While edits race it, every try of the move finds the card changed.
+    let racing = true;
+    const asked: string[] = [];
+    const contended: Pick<FactoryBoardEngine, 'requestMove'> = {
+      requestMove: async request => {
+        asked.push(request.stage);
+        if (racing)
+          return { status: 'rejected', transitionId: 'stale', itemId: item.id, code: 'stale', reason: 'Moved.' };
+        return engine.requestMove(request);
+      },
+    };
+
+    await engine.sweep(Date.now() + 7 * HOUR, contended);
+
+    expect(asked).toEqual(['execute', 'execute', 'execute']);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+      state: 'running',
+      phase: 'planning',
+    });
+
+    racing = false;
+    await engine.sweep(Date.now() + 8 * HOUR, contended);
+
+    expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['execute']);
+  });
+
   it("flags a running card past its deadline when a board rule refuses its agent's outcome, and asks the move no more", async () => {
     const { runs } = sweptRuns({ inFlight: false });
     const { storage, engine, item, binding } = await setup({ runs });
