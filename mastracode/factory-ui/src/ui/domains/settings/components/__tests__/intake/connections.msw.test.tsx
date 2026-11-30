@@ -15,6 +15,7 @@ import {
   JIRA_PROJECTS_URL,
   renderIntakeSection,
   useIntakeHandlers,
+  openSource,
 } from './fixtures';
 
 const authCalls: Array<{ integrationId: string; options: Record<string, unknown> }> = [];
@@ -132,7 +133,7 @@ describe('IntakeSection connections', () => {
     await userEvent.type(within(dialog).getByLabelText('incident.io API key'), 'incident-secret');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
 
-    const card = await screen.findByRole('region', { name: 'incident.io' });
+    const card = await openSource('incident.io');
     expect(await within(card).findByText('New account')).toBeInTheDocument();
     const manage = within(card).getByRole('link', { name: 'Manage incident.io connection' });
     expect(manage).toHaveAttribute('href', 'https://projects.mastra.ai');

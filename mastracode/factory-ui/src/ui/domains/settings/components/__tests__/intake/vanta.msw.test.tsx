@@ -5,7 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL } from '../../../../../../../e2e/ui/render';
 import type { PlatformProviderConnection } from '../../../../factory/services/platformConnect';
-import { INTAKE_SOURCES_URL, baseConfig, renderIntakeSection, seedFactories, useIntakeHandlers } from './fixtures';
+import {
+  INTAKE_SOURCES_URL,
+  baseConfig,
+  renderIntakeSection,
+  seedFactories,
+  useIntakeHandlers,
+  openSource,
+} from './fixtures';
 
 const VANTA_STATUS_URL = `${TEST_BASE_URL}/web/vanta/status`;
 const VANTA_CONNECTIONS_URL = `${TEST_BASE_URL}/web/integrations/platform/vanta/connections`;
@@ -40,7 +47,7 @@ describe('IntakeSection vanta', () => {
 
       renderIntakeSection();
 
-      const section = await screen.findByRole('region', { name: 'Vanta' });
+      const section = await openSource('Vanta');
       expect(
         await within(section).findByText('A Vanta account needs to be reconnected to keep syncing vulnerabilities.'),
       ).toBeInTheDocument();

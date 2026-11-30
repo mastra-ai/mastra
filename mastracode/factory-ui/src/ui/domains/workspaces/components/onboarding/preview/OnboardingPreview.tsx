@@ -7,8 +7,8 @@ import type { OnboardingModelScope, OnboardingStep } from '../../../services/onb
 import { OnboardingAccountsPreview } from './OnboardingAccountsPreview';
 import { OnboardingIntakePreview } from './OnboardingIntakePreview';
 import { SketchLabel } from './SketchLabel';
-import { OnboardingIllustration } from './OnboardingIllustration';
-import type { AccountsMode, DrawingScene } from './onboarding-drawing';
+import { FactoryIllustration } from '@mastra/playground-ui/domains/factory/illustration';
+import type { AccountsMode, DrawingScene } from '@mastra/playground-ui/domains/factory/illustration';
 import '../onboarding-preview.css';
 import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
 
@@ -87,7 +87,7 @@ export function OnboardingPreview({
   return (
     <div className="onboarding-preview relative h-full min-w-0 px-8 xl:px-12" aria-hidden="true">
       <div className="onboarding-diagram relative mx-auto w-full max-w-150">
-        <OnboardingIllustration scene={scene} mode={mode} />
+        <FactoryIllustration scene={scene} mode={mode} />
         <OnboardingScene active={step === 'vcs'}>
           <OnboardingCodebasePreview repository={repository} />
         </OnboardingScene>

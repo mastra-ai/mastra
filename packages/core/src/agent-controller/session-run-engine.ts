@@ -12,6 +12,7 @@ import type { AgentThreadSubscription } from '../agent/types';
 import { getErrorFromUnknown, MastraError } from '../error';
 import { isLeaseProvider } from '../events/pubsub';
 import { describeNonSuccessFinishReason } from '../loop/shared/non-success-finish-reason';
+import { omEventFromChunk } from '../memory/om-events';
 import type { RequestContext } from '../request-context';
 import type { GoalEvaluationPayload, IsTaskCompletePayload } from '../stream/types';
 import { getTransformedToolPayload, hasTransformedToolPayload } from '../tools/payload-transform';
@@ -117,10 +118,6 @@ function getString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function getNumber(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
 function getOptionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
@@ -139,13 +136,6 @@ function getPayload(chunk: StreamChunk): StreamChunkPayload {
 
 function getDataRecord(chunk: StreamChunk): Record<string, unknown> | undefined {
   return 'data' in chunk ? getRecord(chunk.data) : undefined;
-}
-
-function getNestedRecord(
-  record: Record<string, unknown> | undefined,
-  key: string,
-): Record<string, unknown> | undefined {
-  return record ? getRecord(record[key]) : undefined;
 }
 
 function isTaskCompletePayload(value: unknown): value is IsTaskCompletePayload {
@@ -172,16 +162,6 @@ function isGoalEvaluationPayload(value: unknown): value is GoalEvaluationPayload
 
 function getOperationType(value: unknown): 'observation' | 'reflection' {
   return value === 'reflection' ? 'reflection' : 'observation';
-}
-
-function getActivationTrigger(value: unknown): 'ttl' | 'threshold' | 'provider_change' | undefined {
-  if (value === 'ttl' || value === 'threshold' || value === 'provider_change') return value;
-  return undefined;
-}
-
-function getOmStatus(value: unknown): 'idle' | 'running' | 'complete' {
-  if (value === 'running' || value === 'complete') return value;
-  return 'idle';
 }
 
 function formatToolProgressOutput(progress: unknown): string {
@@ -1346,118 +1326,21 @@ export class SessionRunEngine {
 
       // Observational Memory data parts
       // NOTE: OM data parts arrive in { type, data: { ... } } form — NOT { type, payload }
-      case 'data-om-status': {
-        const d = getDataRecord(chunk);
-        const w = getRecord(d?.windows);
-        if (d && w) {
-          const active = getNestedRecord(w, 'active');
-          const msgs = getNestedRecord(active, 'messages');
-          const obs = getNestedRecord(active, 'observations');
-          const buffered = getNestedRecord(w, 'buffered');
-          const buffObs = getNestedRecord(buffered, 'observations');
-          const buffRef = getNestedRecord(buffered, 'reflection');
-
-          this.#session.emit({
-            type: 'om_status',
-            windows: {
-              active: {
-                messages: { tokens: getNumber(msgs?.tokens, 0), threshold: getNumber(msgs?.threshold, 0) },
-                observations: { tokens: getNumber(obs?.tokens, 0), threshold: getNumber(obs?.threshold, 0) },
-              },
-              buffered: {
-                observations: {
-                  status: getOmStatus(buffObs?.status),
-                  chunks: getNumber(buffObs?.chunks, 0),
-                  messageTokens: getNumber(buffObs?.messageTokens, 0),
-                  projectedMessageRemoval: getNumber(buffObs?.projectedMessageRemoval, 0),
-                  observationTokens: getNumber(buffObs?.observationTokens, 0),
-                },
-                reflection: {
-                  status: getOmStatus(buffRef?.status),
-                  inputObservationTokens: getNumber(buffRef?.inputObservationTokens, 0),
-                  observationTokens: getNumber(buffRef?.observationTokens, 0),
-                },
-              },
-            },
-            recordId: getString(d.recordId) ?? '',
-            threadId: getString(d.threadId) ?? '',
-            stepNumber: getNumber(d.stepNumber, 0),
-            generationCount: getNumber(d.generationCount, 0),
-          });
-        }
-        break;
-      }
-      case 'data-om-observation-start': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          const operationType = getOperationType(payload.operationType);
-          if (operationType === 'observation') {
-            this.#session.emit({
-              type: 'om_observation_start',
-              cycleId,
-              operationType,
-              tokensToObserve: getNumber(payload.tokensToObserve, 0),
-            });
-          } else {
-            this.#session.emit({
-              type: 'om_reflection_start',
-              cycleId,
-              tokensToReflect: getNumber(payload.tokensToObserve, 0),
-            });
-          }
-        }
-        break;
-      }
-      case 'data-om-observation-end': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          if (payload.operationType === 'reflection') {
-            this.#session.emit({
-              type: 'om_reflection_end',
-              cycleId,
-              durationMs: getNumber(payload.durationMs, 0),
-              compressedTokens: getNumber(payload.observationTokens, 0),
-              observations: getString(payload.observations),
-            });
-          } else {
-            this.#session.emit({
-              type: 'om_observation_end',
-              cycleId,
-              durationMs: getNumber(payload.durationMs, 0),
-              tokensObserved: getNumber(payload.tokensObserved, 0),
-              observationTokens: getNumber(payload.observationTokens, 0),
-              observations: getString(payload.observations),
-              currentTask: getString(payload.currentTask),
-              suggestedResponse: getString(payload.suggestedResponse),
-            });
-          }
-        }
-        break;
-      }
-      case 'data-om-observation-failed': {
-        const payload = getDataRecord(chunk);
+      case 'data-om-status':
+      case 'data-om-observation-start':
+      case 'data-om-observation-end':
+      case 'data-om-observation-failed':
+      case 'data-om-buffering-start':
+      case 'data-om-buffering-end':
+      case 'data-om-buffering-failed':
+      case 'data-om-activation':
+      case 'data-om-thread-update': {
+        const event = omEventFromChunk(chunk, this.#session.thread.getId() ?? undefined);
+        if (event) this.#session.emit(event);
+        // Only a final observation/reflection failure can stop the run; buffering is background work.
+        const payload = chunk.type === 'data-om-observation-failed' ? getDataRecord(chunk) : undefined;
         if (payload) {
           const operationType = getOperationType(payload.operationType);
-          const error = getString(payload.error) ?? 'Unknown error';
-
-          if (operationType === 'reflection') {
-            this.#session.emit({
-              type: 'om_reflection_failed',
-              cycleId: getString(payload.cycleId) ?? 'unknown',
-              error,
-              durationMs: getNumber(payload.durationMs, 0),
-            });
-          } else {
-            this.#session.emit({
-              type: 'om_observation_failed',
-              cycleId: getString(payload.cycleId) ?? 'unknown',
-              error,
-              durationMs: getNumber(payload.durationMs, 0),
-            });
-          }
-
           // A retrying marker reports one failed attempt of a cycle OM is still working on;
           // only the cycle's final failure may stop the run.
           const retrying = Object.hasOwn(payload, 'retrying') && payload.retrying === true;
@@ -1468,55 +1351,9 @@ export class SessionRunEngine {
               payload.failurePolicy !== 'continue' ||
               payload.failureKind !== (operationType === 'reflection' ? 'reflector-model' : 'observer-model'))
           ) {
-            this.abortForOmFailure({ operationType, stage: 'run', error });
+            this.abortForOmFailure({ operationType, stage: 'run', error: getString(payload.error) ?? 'Unknown error' });
             return { message: state.currentMessage };
           }
-        }
-        break;
-      }
-      // Async buffering lifecycle
-      case 'data-om-buffering-start': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          this.#session.emit({
-            type: 'om_buffering_start',
-            cycleId,
-            operationType: getOperationType(payload.operationType),
-            tokensToBuffer: getNumber(payload.tokensToBuffer, 0),
-          });
-        }
-        break;
-      }
-      case 'data-om-buffering-end': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          this.#session.emit({
-            type: 'om_buffering_end',
-            cycleId,
-            operationType: getOperationType(payload.operationType),
-            tokensBuffered: getNumber(payload.tokensBuffered, 0),
-            bufferedTokens: getNumber(payload.bufferedTokens, 0),
-            observations: getString(payload.observations),
-          });
-        }
-        break;
-      }
-      case 'data-om-buffering-failed': {
-        const payload = getDataRecord(chunk);
-        if (payload) {
-          const operationType = getOperationType(payload.operationType);
-          const error = getString(payload.error) ?? 'Unknown error';
-
-          this.#session.emit({
-            type: 'om_buffering_failed',
-            cycleId: getString(payload.cycleId) ?? 'unknown',
-            operationType,
-            error,
-          });
-          // Buffering is background work: memory keeps the failed input pending and the
-          // synchronous threshold observation enforces failurePolicy, so the turn continues.
         }
         break;
       }
@@ -1549,44 +1386,6 @@ export class SessionRunEngine {
         }
         break;
       }
-      case 'data-om-activation': {
-        const payload = getDataRecord(chunk);
-        const cycleId = getString(payload?.cycleId);
-        if (payload && cycleId) {
-          this.#session.emit({
-            type: 'om_activation',
-            cycleId,
-            operationType: getOperationType(payload.operationType),
-            chunksActivated: getNumber(payload.chunksActivated, 0),
-            tokensActivated: getNumber(payload.tokensActivated, 0),
-            observationTokens: getNumber(payload.observationTokens, 0),
-            messagesActivated: getNumber(payload.messagesActivated, 0),
-            generationCount: getNumber(payload.generationCount, 0),
-            triggeredBy: getActivationTrigger(payload.triggeredBy),
-            lastActivityAt: getOptionalNumber(payload.lastActivityAt),
-            ttlExpiredMs: getOptionalNumber(payload.ttlExpiredMs),
-            activateAfterIdle: getOptionalNumber(getRecord(payload.config)?.activateAfterIdle),
-            previousModel: getString(payload.previousModel),
-            currentModel: getString(payload.currentModel),
-          });
-        }
-        break;
-      }
-      case 'data-om-thread-update': {
-        const payload = getDataRecord(chunk);
-        const newTitle = getString(payload?.newTitle);
-        if (payload && newTitle) {
-          this.#session.emit({
-            type: 'om_thread_title_updated',
-            cycleId: getString(payload.cycleId) ?? 'unknown',
-            threadId: getString(payload.threadId) ?? this.#session.thread.getId() ?? 'unknown',
-            oldTitle: getString(payload.oldTitle),
-            newTitle,
-          });
-        }
-        break;
-      }
-
       case 'data-mastracode-tool-progress': {
         const d = (chunk as any).data as Record<string, any> | undefined;
         if (d?.toolCallId && d?.progress !== undefined) {

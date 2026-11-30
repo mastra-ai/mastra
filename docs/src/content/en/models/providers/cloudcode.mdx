@@ -7,7 +7,7 @@ description: "Browse CloudCode.ONE model IDs, capabilities, context windows, and
 
 # <img src="https://models.dev/logos/cloudcode.svg" alt="CloudCode.ONE logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />CloudCode.ONE
 
-Access 6 CloudCode.ONE models through Mastra's model router. Authentication is handled automatically using the `CLOUDCODE_API_KEY` environment variable.
+Access 5 CloudCode.ONE models through Mastra's model router. Authentication is handled automatically using the `CLOUDCODE_API_KEY` environment variable.
 
 Learn more in the [CloudCode.ONE documentation](https://cloudcode.one).
 
@@ -92,18 +92,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.165,
     "outputCost": 0.55
-  },
-  {
-    "model": "cloudcode/glm-5v-turbo",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 131072,
-    "inputCost": 2.4,
-    "outputCost": 8
   },
   {
     "model": "cloudcode/mistral-large-4",

@@ -52,7 +52,7 @@ const toolSearch = new ToolSearchProcessor({
             name: 'includeResolvedTools',
             type: 'boolean',
             description:
-              "Also make the tools the agent resolved for this request (MCP tools requiring the caller's credentials, or anything returned by a dynamic tools function) searchable, and withhold them from the prompt until the agent loads them. The meta-tools are never withheld. Request-resolved tools are indexed per request, so each request searches and loads its own tool instances.",
+              "Also make the tools the agent resolved for this request (MCP tools requiring the caller's credentials, or anything returned by a dynamic tools function) searchable, and withhold them from the prompt until the agent loads them. This option never withholds the meta-tools — which meta-tools appear is controlled by `search.autoLoad` and the `activeTools` allowlist. Request-resolved tools are indexed per request, so each request searches and loads its own tool instances.",
             isOptional: true,
             default: 'false',
           },
@@ -210,7 +210,7 @@ The `phase` value describes where the filter is being applied:
 - `load`: Blocks `load_tool` from loading disallowed tools.
 - `active`: Hides already-loaded tools from the current request if they're no longer allowed.
 
-If the hook throws or rejects, `ToolSearchProcessor` treats the tool as disallowed for that request. The hook may run for every matching search candidate, so keep async policy checks cheap or cached. The `search_tools` meta-tool is always available. `load_tool` is available unless `search.autoLoad` is enabled. Tools passed directly through the agent or `processInputStep` remain available unless you filter them outside `ToolSearchProcessor`, or enable `includeResolvedTools`.
+If the hook throws or rejects, `ToolSearchProcessor` treats the tool as disallowed for that request. The hook may run for every matching search candidate, so keep async policy checks cheap or cached. The `search_tools` meta-tool is available unless you exclude it through `activeTools`. `load_tool` is available unless `search.autoLoad` is enabled or you exclude it through `activeTools`. When the processor runs with a meta-tool excluded from `activeTools`, it withholds that meta-tool and omits it from the system instructions, tool descriptions, search results, and not-found messages. This reflects the `activeTools` the processor sees when it runs. A `prepareStep` that narrows `activeTools` later in the step can't retract instructions or descriptions the processor already added. Tools passed directly through the agent or `processInputStep` remain available unless you filter them outside `ToolSearchProcessor`, or enable `includeResolvedTools`.
 
 ## Searching request-resolved tools
 
@@ -240,7 +240,7 @@ const agent = new Agent({
 
 Each request is indexed on its own, so a tool loaded by one caller never resolves to another caller's instance of the same tool name.
 
-This option applies to every tool resolved for the request, including memory, workspace, skill, and browser tools. Only the `search_tools` and `load_tool` meta-tools stay in the prompt, so any tool the agent relies on implicitly must be found through search before it can be called, unless `injectCatalog` is enabled and `search.autoLoad` is `false`, in which case the agent can load it directly with `load_tool`. With `search.autoLoad: true`, `load_tool` isn't exposed and `search_tools` activates matching tools.
+This option applies to every tool resolved for the request, including memory, workspace, skill, and browser tools. It withholds the resolved tools from the prompt, but it never withholds the meta-tools. `search.autoLoad` and `activeTools` still control which meta-tools appear. Only the resolved tools the agent hasn't loaded are withheld, so a tool loaded earlier remains eligible for the returned tool map alongside the meta-tools. That eligibility is still subject to the filter's `active` phase, which hides an already-loaded tool whose policy no longer allows it, and to the step's final `activeTools` allowlist. Any tool the agent relies on implicitly must be found through search before it can be called, unless it knows the tool name and `load_tool` is available. `load_tool` looks up a supplied name without consulting `injectCatalog`, so `injectCatalog` is required only for catalog-based direct loading: it puts the catalog in the system prompt so the agent can pick a name it hasn't seen. Catalog-based direct loading requires `injectCatalog` enabled, `search.autoLoad: false`, and a `load_tool` that `activeTools` doesn't exclude. With `search.autoLoad: true`, `load_tool` isn't exposed and `search_tools` activates matching tools.
 
 ## Extended usage example
 

@@ -101,6 +101,7 @@ class RecordingHost implements KnowledgeImporterHost {
       moved: 0,
       removed: 0,
       stubbed: 0,
+      merged: 0,
       refused,
     };
   }
@@ -132,7 +133,7 @@ class RecordingHost implements KnowledgeImporterHost {
             httpStatus: request.error.httpStatus ?? null,
           }
         : null,
-      counts: { created: 0, updated: 0, unchanged: 0, moved: 0, removed: 0, stubbed: 0, refused: 0 },
+      counts: { created: 0, updated: 0, unchanged: 0, moved: 0, removed: 0, stubbed: 0, merged: 0, refused: 0 },
     };
   }
 }
@@ -1006,9 +1007,14 @@ describe('runKnowledgeImport', () => {
       return { opened, open };
     };
 
-    /** Lets real async work (the flush digest) run while fake time stands still. */
+    /**
+     * Lets real async work (the flush digest) run while fake time stands still. The digest is hashed on
+     * Node's thread pool, so a busy machine can need more event-loop turns than any fixed count allows:
+     * wait on real time instead. `performance` is not among the faked timers.
+     */
     async function until(done: () => boolean) {
-      for (let i = 0; i < 500 && !done(); i++) await new Promise(resolve => setImmediate(resolve));
+      const deadline = performance.now() + 5_000;
+      while (!done() && performance.now() < deadline) await new Promise(resolve => setImmediate(resolve));
       expect(done()).toBe(true);
     }
 
