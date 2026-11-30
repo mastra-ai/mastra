@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddRepositoryDialog } from './add-repository-dialog';
 import type { AddRepositoryDialogProps, AddRepositoryOption } from './add-repository-dialog';
+import { RepositoryAccountMenu } from './repository-account-menu';
+import { Button } from '@/ds/components/Button';
 
 afterEach(cleanup);
 
@@ -63,13 +65,25 @@ describe('AddRepositoryDialog', () => {
     expect(screen.queryByText('No more repositories available.')).toBeNull();
   });
 
-  it('connects another account', () => {
+  it('connects another account from the footer action', () => {
     const onConnectAccount = vi.fn();
-    renderDialog({ onConnectAccount });
+    renderDialog({ footerAction: <Button onClick={onConnectAccount}>Connect account</Button> });
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect account' }));
 
     expect(onConnectAccount).toHaveBeenCalled();
+  });
+
+  it('narrows the list to one account from the search action', async () => {
+    const onAccountKeyChange = vi.fn();
+    renderDialog({
+      searchAction: <RepositoryAccountMenu accounts={ACCOUNTS} onAccountKeyChange={onAccountKeyChange} />,
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by account' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'acme-labs' }));
+
+    expect(onAccountKeyChange).toHaveBeenCalledWith('2');
   });
 
   describe('when a repository is being added', () => {
@@ -78,6 +92,15 @@ describe('AddRepositoryDialog', () => {
 
       expect(screen.getByRole('button', { name: 'Cancel' })).toHaveProperty('disabled', true);
       expect(screen.getByRole('button', { name: 'Add acme/api' })).toHaveProperty('disabled', true);
+    });
+
+    it('disables Refresh', () => {
+      const onRefresh = vi.fn();
+      renderDialog({ addingKey: '1:10', onRefresh });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh repositories' }));
+
+      expect(onRefresh).not.toHaveBeenCalled();
     });
 
     it('hides the close button', () => {
@@ -92,26 +115,6 @@ describe('AddRepositoryDialog', () => {
       fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
 
       expect(onOpenChange).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('when repositories come from two or more accounts', () => {
-    it('narrows the list to one account from the search field', async () => {
-      const onAccountKeyChange = vi.fn();
-      renderDialog({ accounts: ACCOUNTS, onAccountKeyChange });
-
-      await userEvent.click(screen.getByRole('button', { name: 'Filter by account' }));
-      await userEvent.click(await screen.findByRole('menuitemradio', { name: 'acme-labs' }));
-
-      expect(onAccountKeyChange).toHaveBeenCalledWith('2');
-    });
-  });
-
-  describe('when repositories come from one account', () => {
-    it('shows no account filter', () => {
-      renderDialog({ accounts: ACCOUNTS.slice(0, 1), onAccountKeyChange: vi.fn() });
-
-      expect(screen.queryByRole('button', { name: 'Filter by account' })).toBeNull();
     });
   });
 });

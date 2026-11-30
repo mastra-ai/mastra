@@ -34,11 +34,11 @@ export function RepositoryAccountMenu({ accounts, accountKey, onAccountKeyChange
             className={picked ? 'max-w-40 gap-1 bg-fill px-1.5 text-foreground' : undefined}
           >
             <IconFilter2 />
-            {picked ? (
+            {picked && (
               <span aria-hidden="true" className="hidden truncate sm:inline">
                 {picked.name}
               </span>
-            ) : null}
+            )}
           </InputGroupButton>
         }
       />

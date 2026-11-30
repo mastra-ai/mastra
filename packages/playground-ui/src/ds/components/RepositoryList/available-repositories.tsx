@@ -26,15 +26,21 @@ export function AvailableRepositories({
       </SettingsContainer>
     );
   }
-  const message = unavailableMessage ?? (repositories.length === 0 ? emptyMessage : undefined);
-  if (message) {
+  if (unavailableMessage) {
     return (
       <Txt as="p" variant="caption" tone="muted">
-        {message}
+        {unavailableMessage}
       </Txt>
     );
   }
-  if (repositories.length === 0) return null;
+  if (repositories.length === 0) {
+    if (!emptyMessage) return null;
+    return (
+      <Txt as="p" variant="caption" tone="muted">
+        {emptyMessage}
+      </Txt>
+    );
+  }
   return (
     <SettingsContainer aria-label="Available repositories">
       {repositories.map(repo => (

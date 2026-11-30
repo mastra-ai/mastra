@@ -2,8 +2,6 @@ import { useRef } from 'react';
 import type { ReactNode } from 'react';
 
 import { AvailableRepositories } from './available-repositories';
-import { RepositoryAccountMenu } from './repository-account-menu';
-import type { RepositoryAccount } from './repository-account-menu';
 import type { RepositoryProvider } from './repository-list';
 import { Button } from '@/ds/components/Button';
 import {
@@ -18,7 +16,6 @@ import {
 import { Notice } from '@/ds/components/Notice';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { IconArrowRotateClockwise } from '@/ds/icons/central/IconArrowRotateClockwise';
-import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 
 export interface AddRepositoryOption {
   /** Unique across providers. */
@@ -27,7 +24,7 @@ export interface AddRepositoryOption {
   provider: RepositoryProvider;
   /** Shown as Private/Public when known. */
   private?: boolean;
-  defaultBranch?: string | null;
+  defaultBranch?: string;
 }
 
 export interface AddRepositoryDialogProps {
@@ -48,15 +45,10 @@ export interface AddRepositoryDialogProps {
   onRefresh?: () => void;
   refreshLabel?: string;
   refreshing?: boolean;
-  /** Accounts the repositories come from. With two or more, the search field gets an account filter. */
-  accounts?: RepositoryAccount[];
-  /** Key of the account the list is narrowed to, or undefined for every account. */
-  accountKey?: string;
-  onAccountKeyChange?: (accountKey: string | undefined) => void;
-  /** Adds an account to pick repositories from, such as installing a GitHub App on another organization. */
-  onConnectAccount?: () => void;
-  connectAccountLabel?: string;
-  connectingAccount?: boolean;
+  /** Inside the search field, after the text, such as a `RepositoryAccountMenu`. */
+  searchAction?: ReactNode;
+  /** At the start of the footer, such as a button that connects another account. */
+  footerAction?: ReactNode;
   /** Key of the repository being added; the dialog stays open and disabled meanwhile. */
   addingKey?: string;
   onAdd: (repository: AddRepositoryOption) => void;
@@ -77,20 +69,13 @@ export function AddRepositoryDialog({
   onRefresh,
   refreshLabel = 'Refresh repositories',
   refreshing,
-  accounts = [],
-  accountKey,
-  onAccountKeyChange,
-  onConnectAccount,
-  connectAccountLabel = 'Connect account',
-  connectingAccount,
+  searchAction,
+  footerAction,
   addingKey,
   onAdd,
 }: AddRepositoryDialogProps) {
   const searchInput = useRef<HTMLInputElement>(null);
   const adding = addingKey !== undefined;
-  const accountFilter = accounts.length > 1 && onAccountKeyChange && (
-    <RepositoryAccountMenu accounts={accounts} accountKey={accountKey} onAccountKeyChange={onAccountKeyChange} />
-  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} pending={adding}>
@@ -107,10 +92,17 @@ export function AddRepositoryDialog({
             ref={searchInput}
             disabled={adding}
             className="min-w-0 flex-1"
-            action={accountFilter}
+            action={searchAction}
           />
           {onRefresh && (
-            <Button variant="ghost" size="icon-md" aria-label={refreshLabel} onClick={onRefresh} loading={refreshing}>
+            <Button
+              variant="ghost"
+              size="icon-md"
+              aria-label={refreshLabel}
+              disabled={adding}
+              onClick={onRefresh}
+              loading={refreshing}
+            >
               <IconArrowRotateClockwise />
             </Button>
           )}
@@ -128,17 +120,7 @@ export function AddRepositoryDialog({
           />
         </DialogBody>
         <DialogFooter>
-          {onConnectAccount && (
-            <Button
-              className="mr-auto"
-              icon={<IconPlusMedium />}
-              disabled={adding}
-              loading={connectingAccount}
-              onClick={onConnectAccount}
-            >
-              {connectAccountLabel}
-            </Button>
-          )}
+          {footerAction && <div className="mr-auto">{footerAction}</div>}
           <DialogCancel>Cancel</DialogCancel>
         </DialogFooter>
       </DialogContent>
