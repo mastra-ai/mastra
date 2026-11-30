@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
 import { Avatar } from '@/ds/components/Avatar';
 import { Txt } from '@/ds/components/Txt';
+import { IconClock } from '@/ds/icons/central/IconClock';
 import { IconLock } from '@/ds/icons/central/IconLock';
 import { Icon } from '@/ds/icons/Icon';
+import { SlackIcon } from '@/ds/icons/SlackIcon';
 import { useLinkComponent } from '@/lib/framework';
 
 export interface ThreadRowAgent {
@@ -18,9 +20,30 @@ export interface ThreadRowProps {
   agents: ThreadRowAgent[];
   current?: boolean;
   private?: boolean;
+  /** Where the thread started when it wasn't the web chat: a Slack channel, or a scheduled run. */
+  origin?: 'slack' | 'schedule';
+  /** The teammate who started a thread they shared with the project. */
+  owner?: { name: string; avatar?: string };
 }
 
-export function ThreadRow({ href, title, updated, agents, current, private: isPrivate }: ThreadRowProps) {
+function RowMarker({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span role="img" aria-label={label} title={label} className="flex shrink-0 text-subtle-foreground">
+      {children}
+    </span>
+  );
+}
+
+export function ThreadRow({
+  href,
+  title,
+  updated,
+  agents,
+  current,
+  private: isPrivate,
+  origin,
+  owner,
+}: ThreadRowProps) {
   const { Link } = useLinkComponent();
   return (
     <li>
@@ -37,12 +60,31 @@ export function ThreadRow({ href, title, updated, agents, current, private: isPr
         <Txt as="span" variant="body-sm" className="min-w-0 flex-1 truncate">
           {title}
         </Txt>
+        {origin === 'slack' ? (
+          <RowMarker label="From Slack">
+            <Icon size="xs">
+              <SlackIcon />
+            </Icon>
+          </RowMarker>
+        ) : null}
+        {origin === 'schedule' ? (
+          <RowMarker label="Scheduled run">
+            <Icon size="xs">
+              <IconClock />
+            </Icon>
+          </RowMarker>
+        ) : null}
+        {owner ? (
+          <RowMarker label={`Shared by ${owner.name}`}>
+            <Avatar name={owner.name} src={owner.avatar} size="inline" />
+          </RowMarker>
+        ) : null}
         {isPrivate ? (
-          <span role="img" aria-label="Private" title="Private" className="shrink-0 text-subtle-foreground">
+          <RowMarker label="Private">
             <Icon size="xs">
               <IconLock />
             </Icon>
-          </span>
+          </RowMarker>
         ) : null}
         <Txt as="span" variant="caption" tone="muted" className="shrink-0 tabular-nums">
           {updated}
