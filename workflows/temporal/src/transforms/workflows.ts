@@ -102,6 +102,61 @@ function findStaticProperty(object: t.ObjectExpression, name: string): StaticPro
   return found;
 }
 
+function getStaticString(node: t.Node | undefined): string | undefined {
+  if (t.isStringLiteral(node)) {
+    return node.value;
+  }
+
+  if (t.isTemplateLiteral(node) && node.expressions.length === 0) {
+    return node.quasis[0]?.value.cooked ?? undefined;
+  }
+
+  return undefined;
+}
+
+/**
+ * Reads a `.sleep()`/`.sleepUntil()` options id at build time, from an object literal or a local
+ * `const` holding one. The runtime only uses the id, and forwarding the options expression could
+ * reference bindings the generated module does not keep (such as imports from other modules), so
+ * an id that cannot be read here falls back to the generated id.
+ */
+function getStaticTimerId(node: t.Node | undefined, timerIdBindings: Map<string, string>): string | undefined {
+  if (t.isIdentifier(node)) {
+    return timerIdBindings.get(node.name);
+  }
+
+  if (!t.isObjectExpression(node)) {
+    return undefined;
+  }
+
+  const id = findStaticProperty(node, 'id');
+  return id.readable ? getStaticString(id.value) : undefined;
+}
+
+function collectTimerIdBindings(program: t.Program): Map<string, string> {
+  const timerIdBindings = new Map<string, string>();
+
+  for (const statement of program.body) {
+    const declarationStatement = getVariableDeclarationFromStatement(statement);
+    if (declarationStatement?.kind !== 'const') {
+      continue;
+    }
+
+    for (const declaration of declarationStatement.declarations) {
+      if (!t.isIdentifier(declaration.id) || !t.isObjectExpression(declaration.init)) {
+        continue;
+      }
+
+      const id = getStaticTimerId(declaration.init, timerIdBindings);
+      if (id !== undefined) {
+        timerIdBindings.set(declaration.id.name, id);
+      }
+    }
+  }
+
+  return timerIdBindings;
+}
+
 /**
  * Read at build time so runs started outside `TemporalRun` (Schedules, the Temporal CLI) use the
  * workflow's setting too. `TemporalRun` also sends the setting, which covers `options` the build
@@ -364,13 +419,18 @@ function rewriteChainMethod(
   mappingOrdinal: number,
   stepBindings: Map<string, string>,
   workflowBindings: Map<string, WorkflowBinding>,
+  timerIdBindings: Map<string, string>,
 ): { name: string; args: t.Expression[] } {
   const argNode = (index: number): t.Node | undefined => method.args[index];
   const rewritten = (args: t.Expression[], name = method.name) => ({ name, args });
-  // Appends the optional builder options (e.g. `{ id }`) so the runtime keeps them.
+  // Appends `{ id }` when the builder options name a static id, so the runtime keeps it.
   const withOptions = (first: t.Expression) => {
-    const optsArg = method.args[1];
-    return rewritten(optsArg && t.isExpression(optsArg) ? [first, t.cloneNode(optsArg, true)] : [first]);
+    const id = getStaticTimerId(method.args[1], timerIdBindings);
+    return rewritten(
+      id === undefined
+        ? [first]
+        : [first, t.objectExpression([t.objectProperty(t.identifier('id'), t.stringLiteral(id))])],
+    );
   };
 
   // Each case translates an AST representation of a builder call into the exact
@@ -556,6 +616,7 @@ function createTemporalWorkflowStatements(
   includeCommit: boolean,
   stepBindings: Map<string, string>,
   workflowBindings: Map<string, WorkflowBinding>,
+  timerIdBindings: Map<string, string>,
   runtimeOptions?: t.ObjectExpression,
   validateInputs?: boolean,
 ): t.Statement[] {
@@ -584,6 +645,7 @@ function createTemporalWorkflowStatements(
       mappingOrdinal,
       stepBindings,
       workflowBindings,
+      timerIdBindings,
     );
     if (method.name === 'map') {
       mappingOrdinal += 1;
@@ -695,6 +757,7 @@ interface WorkflowTransformState {
   strippedNames: Set<string>;
   stepBindings: Map<string, string>;
   workflowBindings: Map<string, WorkflowBinding>;
+  timerIdBindings: Map<string, string>;
   workflowExports: TemporalWorkflowExport[];
   runtimeOptions?: t.ObjectExpression;
 }
@@ -708,6 +771,7 @@ function createWorkflowTransformState(program: t.Program, filePath: string): Wor
     strippedNames: new Set<string>(),
     stepBindings: collectStepBindings(program),
     workflowBindings: collectWorkflowBindings(program, filePath),
+    timerIdBindings: collectTimerIdBindings(program),
     workflowExports: [],
     runtimeOptions: getTemporalWorkflowRuntimeOptions(program),
   };
@@ -895,6 +959,7 @@ function rewriteWorkflowVariableDeclaration(
         state.committedWorkflowNames.has(declaration.id.name),
         state.stepBindings,
         state.workflowBindings,
+        state.timerIdBindings,
         state.runtimeOptions,
         getWorkflowValidateInputs(workflowConfig, declaration.id.name, filePath),
       ),
