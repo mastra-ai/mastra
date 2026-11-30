@@ -8,9 +8,10 @@ import { cn } from '@/utils/cn';
 export const modelPickerStyles = {
   /**
    * Never taller than the space beside the trigger: the header and settings keep their height, and the list shrinks and
-   * scrolls. Taller than a plain menu (`--spacing-dropdown`), since the list has its own cap.
+   * scrolls. Taller than a plain menu (`--spacing-dropdown`), since the list has its own cap. Where even the header
+   * doesn't fit, the popup scrolls as a whole (`menuPopupClass`'s overflow).
    */
-  popup: cn(menuPopupClass, 'flex max-h-(--available-height) w-80 flex-col overflow-hidden p-0'),
+  popup: cn(menuPopupClass, 'flex max-h-(--available-height) w-80 flex-col p-0'),
   /** Groups lose their own inset (the list has it) and read as sentence-case labels, like a Combobox's. */
   command: cn(
     'min-h-0 rounded-none bg-transparent',
