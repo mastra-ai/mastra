@@ -103,17 +103,24 @@ describe('FactoryEnvironmentStateProcessor', () => {
     );
   });
 
-  it('says which commit the environment build set a repository up at', async () => {
+  it('says the commit setup ran at, and warns when the checkout is at another one', async () => {
     recordSessionEnvironment('sess-1', {
       ...environment,
-      repositories: [{ ...environment.repositories[0]!, builtCommit: 'a1b2c3d4e5f6'.repeat(3) + 'a1b2' }],
+      repositories: [
+        { ...environment.repositories[0]!, builtCommit: 'a'.repeat(40), checkoutCommit: 'c'.repeat(40) },
+        { ...environment.repositories[1]!, builtCommit: 'b'.repeat(40) },
+      ],
     });
     const processor = new FactoryEnvironmentStateProcessor();
 
-    const signal = await processor.computeStateSignal(stateArgs(requestContext()));
+    const contents = ((await processor.computeStateSignal(stateArgs(requestContext()))) as { contents: string })
+      .contents;
 
-    expect((signal as { contents: string }).contents).toContain(
-      '1. acme/template-docs-expert at /home/user/template-docs-expert on factory/issue-7 (default main, setup ok), set up by the environment build at a1b2c3d4e5f6',
+    expect(contents).toContain(
+      '1. acme/template-docs-expert at /home/user/template-docs-expert on factory/issue-7 (default main, setup ok), setup ran at aaaaaaaaaaaa; the checkout is at cccccccccccc, so build output and installed dependencies may be out of date',
+    );
+    expect(contents).toContain(
+      '2. acme/mastra at /home/user/mastra on (detached) (default main, setup skipped), setup ran at bbbbbbbbbbbb\n',
     );
   });
 

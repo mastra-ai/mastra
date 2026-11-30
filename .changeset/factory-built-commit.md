@@ -2,4 +2,4 @@
 '@mastra/factory': patch
 ---
 
-The agent sees the commit the environment build set each repository up at, so it knows when its checkout has moved past what setup ran on.
+When a session's sandbox is created from the environment build, the agent sees the commit each repository's setup ran at, and a warning when the session's checkout is at a newer commit, since build output and installed dependencies may then be out of date.

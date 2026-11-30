@@ -114,6 +114,8 @@ export interface SessionEnvironmentGate {
   repos: SessionEnvironmentRepositoryGate[];
   /** Gate for `workspaceSetupCommand`; `setupDone` when there is no command or its marker matches. */
   workspace: SessionSetupGate;
+  /** This start created the sandbox, so its checkouts began where the environment build left them. */
+  created?: boolean;
 }
 
 /** The list-form session boot: run on every start, like `SessionSetupRun`. */
@@ -432,6 +434,28 @@ async function probeRepoSetup(
   return probe.exitCode === SETUP_FAILED_IN_BUILD_EXIT_CODE ? 'failed-in-build' : 'missing';
 }
 
+/**
+ * The commit each checkout is on, in one command for every directory. A
+ * directory git can't read is left out, and a command that can't run reads as
+ * no commits at all.
+ */
+export async function readCheckoutHeads(
+  sandbox: { executeCommand?: (command: string) => Promise<{ exitCode: number; stdout: string }> },
+  dirs: string[],
+): Promise<Map<string, string>> {
+  const heads = new Map<string, string>();
+  if (dirs.length === 0 || !sandbox.executeCommand) return heads;
+  const script = dirs.map(dir => `git -C ${shellQuote(dir)} rev-parse HEAD 2>/dev/null || echo`).join('; ');
+  const result = await sandbox.executeCommand(script).catch(() => undefined);
+  if (!result || result.exitCode !== 0) return heads;
+  const lines = result.stdout.split('\n');
+  dirs.forEach((dir, index) => {
+    const sha = lines[index]?.trim();
+    if (sha && /^[0-9a-f]{40}$/.test(sha)) heads.set(dir, sha);
+  });
+  return heads;
+}
+
 /** Write a repository's marker and drop it from `setup-failed`. Best-effort, like `writeMarker`. */
 async function writeRepoMarker(
   sandbox: WorkspaceSandbox,
@@ -483,7 +507,7 @@ export function createEnvironmentSetupHook(
 ): SandboxStartHook {
   const workspaceCommand = environment.workspaceSetupCommand?.trim() ? environment.workspaceSetupCommand : undefined;
   const workspaceMarker = workspaceCommand ? setupMarkerContent(workspaceCommand) : undefined;
-  return async ({ sandbox }) => {
+  return async ({ sandbox, outcome }) => {
     if (!sandbox.executeCommand) {
       throw new Error(`Sandbox '${sandbox.id}' cannot run the session setup: no executeCommand implementation`);
     }
@@ -528,6 +552,7 @@ export function createEnvironmentSetupHook(
     await run(sandbox, {
       root,
       repos,
+      ...(outcome === 'created' ? { created: true } : {}),
       workspace: {
         setupDone: workspaceDone,
         ...(!workspaceDone && options.setupOnlyInBuild ? { notBuilt: true } : {}),

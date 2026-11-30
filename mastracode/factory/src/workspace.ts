@@ -61,6 +61,7 @@ import {
   evictSessionSandbox,
   getSessionSandbox,
   hasFailedSetupCommand,
+  readCheckoutHeads,
   recordFailedSetupCommand,
   resolveSessionWorkdir,
 } from './sandbox/session-sandbox.js';
@@ -685,13 +686,6 @@ async function resolveSessionEnvironment(
     templateHeads: project.activeTemplateHeads ?? undefined,
     project,
   };
-}
-
-/** The commit a build recorded for a repository; recorded slugs may differ in case. */
-function builtHeadFor(heads: EnvironmentHeads | undefined, slug: string): string | undefined {
-  if (!heads) return undefined;
-  const key = Object.keys(heads).find(candidate => candidate.toLowerCase() === slug.toLowerCase());
-  return key ? heads[key] : undefined;
 }
 
 /** A command refused because the session's environment has no finished build yet. */
@@ -1760,15 +1754,12 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         for (const repo of repos) {
           const entry = gate.repos.find(candidate => candidate.slug === repo.slug);
           if (!entry) continue;
-          // Only a build-only session is sure it booted this exact build; it never runs setup itself.
-          const builtCommit = setupOnlyInBuild ? builtHeadFor(builtHeads, repo.slug) : undefined;
           const state: SessionEnvironmentRepositoryState = {
             slug: repo.slug,
             dir: entry.dir,
             branch: null,
             defaultBranch: repo.defaultBranch,
             setupStatus: repo.setupCommand ? 'ok' : 'skipped',
-            ...(builtCommit ? { builtCommit } : {}),
           };
           states.push(state);
           if (repo.projectRepositoryId !== session.projectRepositoryId) {
@@ -1878,6 +1869,26 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           inFlight = undefined;
         }
         inFlight = undefined;
+        // A sandbox created from the build began at the build's commits, so the
+        // agent learns the commit setup ran on and whether the sync moved past
+        // it. A reattached sandbox may come from an older build: say nothing.
+        if (setupOnlyInBuild && gate.created && builtHeads) {
+          const built = states.flatMap(state => {
+            const repo = repos.find(candidate => candidate.slug === state.slug);
+            if (!repo?.setupCommand || (state.setupStatus !== 'ok' && state.setupStatus !== 'failed')) return [];
+            const slug = Object.keys(builtHeads!).find(key => key.toLowerCase() === state.slug.toLowerCase());
+            return slug ? [{ state, commit: builtHeads![slug]! }] : [];
+          });
+          const checkouts = await readCheckoutHeads(
+            target,
+            built.map(({ state }) => state.dir),
+          );
+          for (const { state, commit } of built) {
+            state.builtCommit = commit;
+            const checkout = checkouts.get(state.dir);
+            if (checkout && checkout !== commit) state.checkoutCommit = checkout;
+          }
+        }
         const workspaceCommand = environment!.workspaceSetupCommand;
         if (workspaceCommand && !gate.workspace.setupDone && !gate.workspace.notBuilt) {
           // Fatal on its first failure, skipped afterwards: like the per-repo

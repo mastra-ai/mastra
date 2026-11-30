@@ -5290,21 +5290,76 @@ describe('factory environment sandbox context', () => {
           awaitEnvironmentBuild: async () => ({}),
         });
 
-      it('tells the agent which commit the build set each repository up at', async () => {
-        const { resolver } = environmentFixture({
-          links: [twoLinks[0]!, { ...twoLinks[1]!, setupCommand: 'pnpm docs' }],
-          project: { activeTemplateHeads: { 'OctoCat/Hello': 'a'.repeat(40), 'octocat/docs': 'b'.repeat(40) } },
+      const builtAt = { 'OctoCat/Hello': 'a'.repeat(40), 'octocat/docs': 'b'.repeat(40) };
+      const checkoutHeads = (exec: ReturnType<typeof vi.fn>, heads: Record<string, string>) => {
+        const original = exec.getMockImplementation()!;
+        exec.mockImplementation(async (command: string, ...rest: unknown[]) => {
+          const text = String(command);
+          if (text.includes('rev-parse HEAD')) {
+            const dirs = [...text.matchAll(/git -C '([^']+)' rev-parse/g)].map(match => match[1]!);
+            return { exitCode: 0, stdout: dirs.map(dir => heads[dir.split('/').pop()!] ?? '').join('\n'), stderr: '' };
+          }
+          return original(command, ...rest);
+        });
+      };
+      const builtFixture = (links = [twoLinks[0]!, { ...twoLinks[1]!, setupCommand: 'pnpm docs' }]) =>
+        environmentFixture({
+          links,
+          project: { activeTemplateHeads: builtAt },
           awaitEnvironmentBuild: async () => ({}),
         });
+
+      it("tells the agent the commit setup ran at, and when the session's checkout moved past it", async () => {
+        const { resolver } = builtFixture();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+        const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+        const sandbox = mocks.createSandbox.mock.results[0]!.value as { exec: ReturnType<typeof vi.fn> };
+        checkoutHeads(sandbox.exec, { hello: 'c'.repeat(40), docs: 'b'.repeat(40) });
+        const probes = sandbox.exec.getMockImplementation()!;
+        sandbox.exec.mockImplementation(async (command: string, ...rest: unknown[]) =>
+          /test -d "[^"]*\/\.git" && test -f/.test(String(command))
+            ? { exitCode: 0, stdout: '', stderr: '' }
+            : probes(command, ...rest),
+        );
+
+        await workspace.sandbox.getInfo();
+
+        expect(peekSessionEnvironment('session-a')?.repositories).toMatchObject([
+          { slug: 'octocat/hello', builtCommit: 'a'.repeat(40), checkoutCommit: 'c'.repeat(40) },
+          { slug: 'octocat/docs', builtCommit: 'b'.repeat(40) },
+        ]);
+        expect(peekSessionEnvironment('session-a')?.repositories[1]).not.toHaveProperty('checkoutCommit');
+        // One command reads every checkout's commit.
+        expect(sandbox.exec.mock.calls.filter(call => String(call[0]).includes('rev-parse HEAD'))).toHaveLength(1);
+      });
+
+      it('says nothing about the built commit on a reattached sandbox, which may come from an older build', async () => {
+        mocks.startOutcome = 'connected';
+        const { resolver } = builtFixture();
         addProject({ setupCommand: 'pnpm i' });
         addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
 
-        await boot(resolver, { repos: { hello: true, docs: true }, workspace: true });
+        const { exec } = await boot(resolver, { repos: { hello: true, docs: true }, workspace: true });
+
+        for (const repo of peekSessionEnvironment('session-a')!.repositories)
+          expect(repo).not.toHaveProperty('builtCommit');
+        expect(exec.mock.calls.some(call => String(call[0]).includes('rev-parse HEAD'))).toBe(false);
+      });
+
+      it('names no built commit for a repository the build did not set up or that has no setup command', async () => {
+        const { resolver } = builtFixture([twoLinks[0]!, twoLinks[1]!]);
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+        await boot(resolver, { repos: { hello: false }, workspace: true });
 
         expect(peekSessionEnvironment('session-a')?.repositories).toMatchObject([
-          { slug: 'octocat/hello', builtCommit: 'a'.repeat(40) },
-          { slug: 'octocat/docs', builtCommit: 'b'.repeat(40) },
+          { slug: 'octocat/hello', setupStatus: 'not built' },
+          { slug: 'octocat/docs', setupStatus: 'skipped' },
         ]);
+        for (const repo of peekSessionEnvironment('session-a')!.repositories)
+          expect(repo).not.toHaveProperty('builtCommit');
       });
 
       it('never runs a setup command the build does not have, and says it is not built', async () => {
