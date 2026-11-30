@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { ThreadRowMarker } from './thread-row-marker';
 import { Avatar } from '@/ds/components/Avatar';
 import { Txt } from '@/ds/components/Txt';
 import { IconClock } from '@/ds/icons/central/IconClock';
@@ -24,14 +25,6 @@ export interface ThreadRowProps {
   origin?: 'slack' | 'schedule';
   /** The teammate who started a thread they shared with the project. */
   owner?: { name: string; avatar?: string };
-}
-
-function RowMarker({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <span role="img" aria-label={label} title={label} className="flex shrink-0 text-placeholder">
-      {children}
-    </span>
-  );
 }
 
 export function ThreadRow({
@@ -61,30 +54,30 @@ export function ThreadRow({
           {title}
         </Txt>
         {origin === 'slack' ? (
-          <RowMarker label="From Slack">
+          <ThreadRowMarker label="From Slack">
             <Icon size="xs">
               <SlackIcon />
             </Icon>
-          </RowMarker>
+          </ThreadRowMarker>
         ) : null}
         {origin === 'schedule' ? (
-          <RowMarker label="Scheduled run">
+          <ThreadRowMarker label="Scheduled run">
             <Icon size="xs">
               <IconClock />
             </Icon>
-          </RowMarker>
+          </ThreadRowMarker>
         ) : null}
         {owner ? (
-          <RowMarker label={`Shared by ${owner.name}`}>
+          <ThreadRowMarker label={`Shared by ${owner.name}`}>
             <Avatar name={owner.name} src={owner.avatar} size="inline" />
-          </RowMarker>
+          </ThreadRowMarker>
         ) : null}
         {isPrivate ? (
-          <RowMarker label="Private">
+          <ThreadRowMarker label="Private">
             <Icon size="xs">
               <IconLock />
             </Icon>
-          </RowMarker>
+          </ThreadRowMarker>
         ) : null}
         <Txt as="span" variant="caption" tone="muted" font="mono" className="shrink-0">
           {updated}
