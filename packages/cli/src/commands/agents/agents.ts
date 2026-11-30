@@ -121,10 +121,12 @@ export function registerAgentsCommand(program: Command) {
         const thread = opts.thread ?? randomUUID();
         const agent = await (await projectClient(opts)).getAgent(agentId);
 
-        console.info(
+        // Only the replies go to stdout, so piped output (scripts, CI) is just the conversation; the
+        // banner and resume command go to stderr.
+        console.error(
           pc.dim(`Chatting with ${agentId} as ${resource} in thread ${thread}. Type /exit or press Ctrl+D to leave.`),
         );
-        // Show a prompt only to a person at a terminal; piped input (scripts, CI) gets just the replies.
+        // Show a prompt only to a person at a terminal.
         const interactive = Boolean(process.stdin.isTTY);
         const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: interactive });
         let closed = false;
@@ -145,7 +147,7 @@ export function registerAgentsCommand(program: Command) {
           prompt();
         }
         rl.close();
-        console.info(
+        console.error(
           pc.dim(`\nContinue later: mastra agents chat ${agentId} --resource ${resource} --thread ${thread}`),
         );
       }),

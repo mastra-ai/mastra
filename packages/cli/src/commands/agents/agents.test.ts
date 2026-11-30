@@ -40,15 +40,17 @@ describe('mastra agents', () => {
       'Where is my invoice?\n\nIt was for March\n/exit\nnever sent\n',
     );
     expect(chat.exitCode, chat.stderr).toBe(0);
-    expect(chat.stdout).toContain('Support here. You asked: Where is my invoice?');
-    expect(chat.stdout).toContain('You asked: It was for March (earlier you said: Where is my invoice?)');
-    expect(chat.stdout).not.toContain('never sent');
+    // Piped, stdout holds only the replies.
+    expect(chat.stdout.trim().split('\n\n')).toEqual([
+      'Support here. You asked: Where is my invoice?',
+      'Support here. You asked: It was for March (earlier you said: Where is my invoice?)',
+    ]);
 
     const [thread, history] = [...platform.threads].at(-1)!;
     expect(history).toEqual({ resource: 'user-1', messages: ['Where is my invoice?', 'It was for March'] });
 
     // The printed resume command continues the same conversation.
-    expect(chat.stdout).toContain(`mastra agents chat ${agent.id} --resource user-1 --thread ${thread}`);
+    expect(chat.stderr).toContain(`mastra agents chat ${agent.id} --resource user-1 --thread ${thread}`);
     const resumed = await cli.run(
       ['agents', 'chat', agent.id, '--resource', 'user-1', '--thread', thread],
       {},
