@@ -104,9 +104,7 @@ describe('BrowserContextProcessor', () => {
       const second = contentFor('agent-browser-2');
       expect(first === second, 'browser system text changed with the session id').toBe(true);
       // The CDP URL can carry credentials, so it never moves into persisted, client-visible state.
-      expect(first.includes('CDP WebSocket URL: ws://127.0.0.1:9222/a'), 'CDP URL missing from system text').toBe(
-        true,
-      );
+      expect(first.includes('CDP WebSocket URL: ws://127.0.0.1:9222/a'), 'CDP URL missing from system text').toBe(true);
     });
 
     it('keeps the session id and CDP URL in system text when no thread can carry the state', () => {

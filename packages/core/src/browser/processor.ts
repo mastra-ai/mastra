@@ -89,20 +89,18 @@ export class BrowserContextProcessor {
       lines.push('The browser is running in visible mode (not headless).');
     }
 
-    // The session id and CDP URL change with each process or browser launch. When a thread can
-    // carry the browser state signal they travel there, so this system text stays the same and
-    // the provider's prompt cache survives a restart.
+    // The session id changes with each process. When a thread can carry the browser state signal
+    // it travels there, so this system text stays the same and the prompt cache survives a restart.
     const memoryContext = parseMemoryRequestContext(args.requestContext);
-    const stateCarriesIds = this.#stateSignal && Boolean(memoryContext?.thread?.id && memoryContext.resourceId);
-    if (!stateCarriesIds) {
-      if (ctx.sessionId) {
-        lines.push(`Session ID: ${ctx.sessionId}`);
-      }
+    const stateCarriesSessionId = this.#stateSignal && Boolean(memoryContext?.thread?.id && memoryContext.resourceId);
+    if (ctx.sessionId && !stateCarriesSessionId) {
+      lines.push(`Session ID: ${ctx.sessionId}`);
+    }
 
-      // For CLI providers, include CDP URL for context (injection handles the mechanics)
-      if (ctx.providerType === 'cli' && ctx.cdpUrl) {
-        lines.push(`CDP WebSocket URL: ${ctx.cdpUrl}`);
-      }
+    // For CLI providers, include CDP URL for context (injection handles the mechanics). It stays out
+    // of the state signal, which is stored on the thread, because the URL can carry credentials.
+    if (ctx.providerType === 'cli' && ctx.cdpUrl) {
+      lines.push(`CDP WebSocket URL: ${ctx.cdpUrl}`);
     }
 
     const systemMessages = [...args.systemMessages, { role: 'system' as const, content: lines.join(' ') }];
@@ -185,7 +183,6 @@ type BrowserState = {
   pageMetadata?: Record<string, string | number | boolean | null | undefined>;
   closeReason?: 'agent' | 'user' | 'process_restart' | 'error';
   sessionId?: string;
-  cdpUrl?: string;
 };
 
 function getBrowserState(ctx: BrowserContext): BrowserState {
@@ -200,7 +197,6 @@ function getBrowserState(ctx: BrowserContext): BrowserState {
     ...(ctx.pageMetadata ? { pageMetadata: ctx.pageMetadata } : {}),
     ...(ctx.closeReason ? { closeReason: ctx.closeReason } : {}),
     ...(open && ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
-    ...(open && ctx.providerType === 'cli' && ctx.cdpUrl ? { cdpUrl: ctx.cdpUrl } : {}),
   };
 }
 
@@ -334,6 +330,11 @@ function getChangedBrowserState(previous: BrowserState | undefined, current: Bro
     }
   }
 
+  // An open browser that loses its session id must say so, or the model keeps using the old one.
+  if (previous.open && current.open && previous.sessionId && !current.sessionId) {
+    changed.sessionId = undefined;
+  }
+
   if (previous.activeUrl !== current.activeUrl && current.activeUrlChangeSource) {
     changed.activeUrlChangeSource = current.activeUrlChangeSource;
   }
@@ -360,7 +361,6 @@ function formatBrowserStateSnapshot(state: BrowserState): string {
     parts.push(`Page metadata: ${JSON.stringify(state.pageMetadata)}.`);
   }
   if (state.sessionId) parts.push(`Session ID: ${state.sessionId}.`);
-  if (state.cdpUrl) parts.push(`CDP WebSocket URL: ${state.cdpUrl}.`);
   return parts.join(' ');
 }
 
@@ -379,8 +379,9 @@ function formatBrowserStateDelta(delta: Partial<BrowserState>): string {
   if (delta.pageMetadata && Object.keys(delta.pageMetadata).length > 0) {
     parts.push(`page metadata changed to ${JSON.stringify(delta.pageMetadata)}`);
   }
-  if (delta.sessionId) parts.push(`session ID changed to ${delta.sessionId}`);
-  if (delta.cdpUrl) parts.push(`CDP WebSocket URL changed to ${delta.cdpUrl}`);
+  if ('sessionId' in delta) {
+    parts.push(delta.sessionId ? `session ID changed to ${delta.sessionId}` : 'session ID is no longer available');
+  }
   return `changed: ${parts.join('; ')}`;
 }
 
