@@ -90,7 +90,7 @@ export const mastra = new Mastra({
     name: 'reclaimIdleMs',
     type: 'number',
     description:
-      'Minimum idle time before an event can be reclaimed. Keep this well above typical processing time to avoid double delivery.',
+      "Minimum idle time before an event can be reclaimed. Keep this well above typical processing time to avoid double delivery. The orchestration worker's heartbeat resets an event's idle time every `leaseRenewIntervalMs` (10 seconds by default). Keep `reclaimIdleMs` above that interval, or an evented workflow step that's still running can be delivered again.",
     isOptional: true,
     defaultValue: '60000',
   },

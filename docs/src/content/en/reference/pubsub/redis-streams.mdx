@@ -141,7 +141,7 @@ const pubsub = new RedisStreamsPubSub({
     name: 'reclaimIdleMs',
     type: 'number',
     description:
-      'Minimum idle time, in milliseconds, before a pending event is eligible for reclaim. Keep this well above typical processing time to avoid double delivery.',
+      "Minimum idle time, in milliseconds, before a pending event is eligible for reclaim. Keep this well above typical processing time to avoid double delivery. The orchestration worker's heartbeat resets an event's idle time every `leaseRenewIntervalMs` (10 seconds by default). Keep `reclaimIdleMs` above that interval, or an evented workflow step that's still running can be delivered again.",
     isOptional: true,
     defaultValue: '60000',
   },
