@@ -235,6 +235,11 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#page(pageId).position = position;
   }
 
+  /** Logs a `sequence-updated` event on the sequence page, as a sequence write asked to. */
+  logSequenceUpdated(pageId: string, provenance: KnowledgeProvenance): void {
+    this.#log('sequence-updated', this.#page(pageId), provenance);
+  }
+
   #children(parentId: string | null): KnowledgePage[] {
     return [...this.#pages.values()].filter(page => page.parentId === parentId && !page.deletedAt);
   }

@@ -1,6 +1,6 @@
 import { createKnowledgeUlid } from './base';
 import { knowledgePositionBetween } from './pages';
-import type { KnowledgeReadScope } from './pages';
+import type { KnowledgeProvenance, KnowledgeReadScope } from './pages';
 
 /**
  * Sequences: a page whose ordered items (chat messages, deploys, milestones) live in their own table, keyed by
@@ -204,6 +204,14 @@ export interface UpsertKnowledgeSequenceItemInput {
    * {@link KnowledgeSequenceItemVersionError} and writes nothing. A missing item has no version, so it fails too.
    */
   expectedVersion?: number;
+}
+
+/**
+ * Who a sequence write is logged as. Left out, the write logs no page activity (the importer host
+ * leaves it out; its run is the record).
+ */
+export interface KnowledgeSequenceWriteActivity {
+  activity?: KnowledgeProvenance;
 }
 
 export type KnowledgeSequenceItemUpsertResult =
@@ -531,9 +539,11 @@ export abstract class KnowledgeSequencesStorage {
    * Page items aren't written here: the page store writes them as child pages are created, moved in,
    * out or within the sequence, merged or deleted, in the same transaction as the page.
    */
-  async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    const { sequenceId, ...item } = input;
-    return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
+  async upsertItem(
+    input: UpsertKnowledgeSequenceItemInput & KnowledgeSequenceWriteActivity,
+  ): Promise<KnowledgeSequenceItemUpsertResult> {
+    const { sequenceId, activity, ...item } = input;
+    return (await this.upsertItems({ sequenceId, items: [item], activity }))[0]!;
   }
   /**
    * Upserts `items` in order, in one transaction, each as {@link upsertItem} would after the ones
@@ -543,17 +553,21 @@ export abstract class KnowledgeSequencesStorage {
    * slot, writes nothing, and the items after it are planned as if it was never sent.
    * Stores read and write in chunks ({@link planKnowledgeSequenceItemUpserts}), so the statements a
    * call costs grow with its chunks, not its items; an `after` / `before` placement reads its
-   * neighbour on its own. An empty call writes and checks nothing.
+   * neighbour on its own. An empty call writes and checks nothing. With `activity`, a call that
+   * changed at least one item logs one `sequence-updated` event on the sequence page, in the same
+   * transaction.
    */
   abstract upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   abstract upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   /**
    * Marks the item deleted and clears its content, keeping its type. Only on a positive signal from the
@@ -565,14 +579,19 @@ export abstract class KnowledgeSequencesStorage {
     writtenBy: string;
     deletedAt?: Date;
     expectedVersion?: number;
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    const { sequenceId, ...item } = input;
-    return (await this.removeItems({ sequenceId, items: [item] }))[0]!;
+    const { sequenceId, activity, ...item } = input;
+    return (await this.removeItems({ sequenceId, items: [item], activity }))[0]!;
   }
-  /** {@link removeItem} for each of `items` in order, in one transaction; a refusal writes nothing. */
+  /**
+   * {@link removeItem} for each of `items` in order, in one transaction; a refusal writes nothing.
+   * `activity` logs as on {@link upsertItems}.
+   */
   abstract removeItems(input: {
     sequenceId: string;
     items: KnowledgeSequenceItemRemoveInput[];
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult[]>;
   /**
    * The stored items of the sequence among `externalIds`, deleted ones included, keyed by
@@ -1502,4 +1521,14 @@ export function chunkKnowledgeSequenceValues<T>(values: T[], size: number): T[][
   const chunks: T[][] = [];
   for (let i = 0; i < values.length; i += size) chunks.push(values.slice(i, i + size));
   return chunks;
+}
+
+/**
+ * Whether a sequence write call changed an item, so a store logs its `sequence-updated` event:
+ * a created, updated or removed slot. Unchanged, ignored, missing and refused slots wrote nothing.
+ */
+export function knowledgeSequenceWriteChanged(results: ReadonlyArray<{ status: string }>): boolean {
+  return results.some(
+    result => result.status === 'created' || result.status === 'updated' || result.status === 'removed',
+  );
 }

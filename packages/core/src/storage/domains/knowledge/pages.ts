@@ -717,7 +717,9 @@ export type KnowledgePageActivityAction =
   | 'note-removed'
   | 'note-restored'
   | 'pin-added'
-  | 'pin-removed';
+  | 'pin-removed'
+  /** An item of the page's sequence was written or removed (one event per write call). */
+  | 'sequence-updated';
 
 /** @experimental */
 export interface KnowledgePageActivityEvent {

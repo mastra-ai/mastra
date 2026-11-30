@@ -151,6 +151,38 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(await remove(2)).toMatchObject({ status: 'removed', item: { version: 3 } });
     });
 
+    it('logs one sequence-updated event per write call that changed an item, when asked', async () => {
+      const { store, page, sequences, item } = await setup();
+      const agent = { author: 'agent:sam' };
+      const events = async () =>
+        (await store.listPageActivity({ read: acme, pageId: page.id })).events.filter(
+          event => event.action === 'sequence-updated',
+        );
+
+      await item('quiet', 0);
+      expect(await events()).toEqual([]);
+
+      const created = await item('1', 1, { activity: agent });
+      expect(await events()).toMatchObject([{ action: 'sequence-updated', pageId: page.id, provenance: agent }]);
+
+      expect((await item('1', 1, { activity: agent })).status).toBe('unchanged');
+      await expect(
+        item('1', 1, { body: 'late', editedAt: at(2), expectedVersion: 9, activity: agent }),
+      ).rejects.toBeInstanceOf(KnowledgeSequenceItemVersionError);
+      expect(await events()).toHaveLength(1);
+
+      await sequences.removeItem({
+        sequenceId: page.id,
+        externalId: '1',
+        writtenBy: 'agent:sam',
+        expectedVersion: created.item.version,
+        activity: agent,
+      });
+      expect(await events()).toHaveLength(2);
+      await sequences.removeItem({ sequenceId: page.id, externalId: '1', writtenBy: 'agent:sam', activity: agent });
+      expect(await events()).toHaveLength(2);
+    });
+
     it('keeps a deleted item deleted on replay unless restored', async () => {
       const { item, sequences, page } = await setup();
       const created = await item('1', 0);
