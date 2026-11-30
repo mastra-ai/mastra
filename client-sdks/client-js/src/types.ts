@@ -204,6 +204,13 @@ export interface ProcessAgentThreadStreamOptions<WITH_RUN_STATUS extends boolean
         /** Delay between reconnect attempts in milliseconds. Defaults to 1000. */
         delayMs?: number;
       };
+  /**
+   * Takes the stream for dead when it sends nothing, heartbeats included, for this many milliseconds: processing
+   * rejects, or reconnects with `reconnect`. A Mastra server writes a heartbeat every 25 seconds on a quiet thread
+   * stream, so about 60 seconds tells a dead connection (a phone left on a lost network) from a quiet thread. By
+   * default, processing waits on the stream however long it stays silent.
+   */
+  idleTimeoutMs?: number;
 }
 
 export interface RequestOptions {

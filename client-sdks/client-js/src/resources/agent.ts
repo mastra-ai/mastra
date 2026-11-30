@@ -800,6 +800,7 @@ export class Agent extends BaseResource {
     streamResponse.processDataStream = async ({
       onChunk,
       reconnect,
+      idleTimeoutMs,
     }: ProcessAgentThreadStreamOptions<WITH_RUN_STATUS>) => {
       if (unsubscribed) return;
       processStarted = true;
@@ -1048,6 +1049,7 @@ export class Agent extends BaseResource {
               stream: response.body as ReadableStream<Uint8Array>,
               onChunk: guardedOnChunk,
               signal: processAbortController.signal,
+              idleTimeoutMs,
             });
           } catch (error) {
             if (typeof error === 'object' && error !== null && (error as any)[onChunkErrorSentinel]) {

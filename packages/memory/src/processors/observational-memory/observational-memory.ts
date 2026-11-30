@@ -1310,6 +1310,12 @@ export class ObservationalMemory {
         throw new Error(`observation.bufferTokens must be > 0, got ${this.observationConfig.bufferTokens}`);
       }
       if (this.observationConfig.bufferTokens >= observationThreshold) {
+        if (observationThreshold < 2) {
+          throw new Error(
+            `observation.messageTokens must be at least 2 when async buffering is enabled, got ${observationThreshold}. ` +
+              `Set observation: { bufferTokens: false } to use a smaller messageTokens.`,
+          );
+        }
         throw new Error(
           `observation.bufferTokens (${this.observationConfig.bufferTokens}) must be less than messageTokens (${observationThreshold})`,
         );

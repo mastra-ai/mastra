@@ -1,5 +1,14 @@
 # mastracode
 
+## 0.51.0-alpha.13
+
+### Patch Changes
+
+- Updated dependencies [[`67deeba`](https://github.com/mastra-ai/mastra/commit/67deebacbac5b6f5123377b523d03df2445f54af), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`2f53350`](https://github.com/mastra-ai/mastra/commit/2f5335063e3b9c3e6fca9c55bdeb79abbedfef0c), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`686e85f`](https://github.com/mastra-ai/mastra/commit/686e85f07dc0a94bb0a3ab8f71155400f0a224c0), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/code-sdk@1.22.0-alpha.12
+  - @mastra/core@1.87.0-alpha.12
+  - @mastra/memory@1.42.0-alpha.3
+
 ## 0.51.0-alpha.12
 
 ### Patch Changes
