@@ -1342,7 +1342,7 @@ mastra sandboxes destroy <sandboxId>
 
 `sandboxes create` also accepts `--public-ports`, which lets anyone with a port's URL reach it without signing in, and `--network-isolation ISOLATED|PRIVATE`.
 
-`sandboxes exec` runs the command placed after `--` through Mastra Platform, whichever provider runs the sandbox. It prints the output when the command finishes and exits with the command's exit code. Pass `--var KEY=VALUE` (repeatable) to set environment variables for the command, and `--timeout <seconds>` to stop it after that many seconds, in which case the exit code is `124`. If the sandbox doesn't exist, the command fails instead of starting a new sandbox. `sandboxes list` hides destroyed sandboxes unless you pass `--all`.
+Sandboxes run on E2B. `sandboxes exec` runs the command placed after `--` through Mastra Platform. It prints the output when the command finishes and exits with the command's exit code. Pass `--var KEY=VALUE` (repeatable) to set environment variables for the command, and `--timeout <seconds>` to stop it after that many seconds, in which case the exit code is `124`. If the sandbox doesn't exist, the command fails instead of starting a new sandbox. `sandboxes list` hides destroyed sandboxes unless you pass `--all`.
 
 ## `mastra browsers`
 

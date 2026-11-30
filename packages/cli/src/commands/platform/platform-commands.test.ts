@@ -125,20 +125,19 @@ describe('mastra sandboxes', () => {
     expect(bad.stderr).toContain('--var expects KEY=VALUE');
   }, 180_000);
 
-  it('runs commands through the provider that runs the sandbox', async () => {
-    const created = await cli.json<{ id: string }>(['sandboxes', 'create']);
-    expect(platform.sandboxes.get(created.id)?.provider).toBe('e2b');
-    // A sandbox on Railway is reached through Railway's route, though this process defaults to E2B.
-    platform.sandboxes.set('sbx_railway', {
-      ...platform.sandboxes.get(created.id)!,
-      id: 'sbx_railway',
-      provider: 'railway',
-    });
+  it('runs sandboxes on E2B even when SANDBOX_PROVIDER says Railway', async () => {
+    cli.env.SANDBOX_PROVIDER = 'railway';
+    try {
+      const created = await cli.json<{ id: string }>(['sandboxes', 'create']);
+      expect(platform.sandboxes.get(created.id)?.provider).toBe('e2b');
 
-    const result = await cli.run(['sandboxes', 'exec', 'sbx_railway', '--', 'echo', 'on', 'railway']);
-    expect(result.exitCode, result.stderr).toBe(0);
-    expect(result.stdout).toBe('on railway');
-    expect(platform.commands.at(-1)).toEqual({ sandboxId: 'sbx_railway', command: 'echo on railway' });
+      const result = await cli.run(['sandboxes', 'exec', created.id, '--', 'echo', 'on', 'e2b']);
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stdout).toBe('on e2b');
+      expect(platform.commands.at(-1)).toEqual({ sandboxId: created.id, command: 'echo on e2b' });
+    } finally {
+      delete cli.env.SANDBOX_PROVIDER;
+    }
   }, 120_000);
 
   it('fails instead of starting a new sandbox when the id is wrong', async () => {
