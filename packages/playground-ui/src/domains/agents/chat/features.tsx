@@ -54,6 +54,8 @@ export interface AgentChatSlots {
   composerStatus?: ReactNode;
   /** Above the first message, such as where a channel thread started. */
   transcriptStart?: ReactNode;
+  /** In place of the agent's name in an empty thread's greeting, such as a picker of other agents to talk to. */
+  welcomeAgentName?: ReactNode;
 }
 
 export interface AgentChatObservationalMemory {

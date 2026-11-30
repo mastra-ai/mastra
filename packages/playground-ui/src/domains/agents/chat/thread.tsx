@@ -1,6 +1,6 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import type { MessageFactoryPart } from '@mastra/react/ui';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AttachFileMenu } from './attachments/attach-file-menu';
 import { ComposerAttachments as ChatComposerAttachments } from './attachments/attachment';
@@ -279,7 +279,11 @@ const ThreadContent = ({
               <ChatShell.Column className={landingShown ? 'gap-6 px-1 md:px-1' : 'gap-2 px-1 md:px-1'}>
                 {landingShown ? (
                   <>
-                    <ThreadWelcome agentName={agentName} avatarUrl={agentAvatarUrl} />
+                    <ThreadWelcome
+                      agentName={agentName}
+                      avatarUrl={agentAvatarUrl}
+                      nameSlot={features.slots?.welcomeAgentName}
+                    />
                     {agentId ? features.slots?.channelsCard?.(agentId) : null}
                   </>
                 ) : (
@@ -316,7 +320,15 @@ export const Thread = (props: ThreadProps) => (
   </ChatAnnotationsProvider>
 );
 
-const ThreadWelcome = ({ agentName, avatarUrl }: { agentName?: string; avatarUrl?: string }) => {
+const ThreadWelcome = ({
+  agentName,
+  avatarUrl,
+  nameSlot,
+}: {
+  agentName?: string;
+  avatarUrl?: string;
+  nameSlot?: ReactNode;
+}) => {
   return (
     <div data-testid="thread-welcome" className="flex w-full flex-col items-center gap-4">
       <div className="starter-heading">
@@ -328,7 +340,8 @@ const ThreadWelcome = ({ agentName, avatarUrl }: { agentName?: string; avatarUrl
         tone="muted"
         className="starter-heading mx-auto max-w-2xl text-center font-normal text-balance"
       >
-        What can <span className="font-medium text-foreground">{agentName || 'this agent'}</span> do for you today?
+        What can {nameSlot ?? <span className="font-medium text-foreground">{agentName || 'this agent'}</span>} do for
+        you today?
       </Txt>
     </div>
   );
