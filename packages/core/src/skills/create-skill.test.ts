@@ -98,6 +98,11 @@ describe('createSkill', () => {
       { references: { guides: 'x', 'guides/setup.md': 'y' } },
       'references: "guides" is both a file and a directory',
     ],
+    [
+      'a directory listed before the file of the same name',
+      { assets: { 'brand/logo.png': 'y', brand: 'x' } },
+      'assets: "brand" is both a file and a directory',
+    ],
   ] as const)('rejects a bundled file key with %s', (_title, files, expected) => {
     expect(() => createSkill({ name: 'bad-files', description: 'Bad files.', instructions: 'x', ...files })).toThrow(
       expected,
