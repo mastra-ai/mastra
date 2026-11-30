@@ -1288,6 +1288,21 @@ export class ProviderRoutes {
           }
         },
       }),
+
+      registerApiRoute(`/web/config/providers/${MASTRA_GATEWAY_CATALOG_PROVIDER}/credits`, {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async c => {
+          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: options.modelCredentials });
+          if ('response' in ctx) return ctx.response;
+          if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
+          try {
+            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId));
+          } catch (error) {
+            return gatewayFailure(loose(c), error);
+          }
+        },
+      }),
     ];
   }
 }
@@ -1490,21 +1505,6 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
       }),
 
       ...new ProviderRoutes(options).routes(),
-
-      registerApiRoute(`/web/config/providers/${MASTRA_GATEWAY_CATALOG_PROVIDER}/credits`, {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: options.modelCredentials });
-          if ('response' in ctx) return ctx.response;
-          if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
-          try {
-            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId));
-          } catch (error) {
-            return gatewayFailure(loose(c), error);
-          }
-        },
-      }),
 
       // Mirrors the TUI's /custom-providers command, but backed by the
       // `custom-providers` domain — the server never reads settings.json for

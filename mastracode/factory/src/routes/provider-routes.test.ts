@@ -1,11 +1,16 @@
+import { MastraCodeGateway } from '@mastra/code-sdk/agents/mastracode-gateway';
 import { Hono } from 'hono';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { ProviderRoutes } from './config.js';
+import type { RouteAuth } from './route.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 
-async function setup(controllerOptions: { gatewayServedByHost?: boolean; withGatewayModel?: boolean } = {}) {
+async function setup(
+  controllerOptions: { gatewayServedByHost?: boolean; withGatewayModel?: boolean } = {},
+  fetchPlatformAsUser?: RouteAuth['fetchPlatformAsUser'],
+) {
   const seed = await createFactoryStorageForTests();
   const { withGatewayModel, ...catalogOptions } = controllerOptions;
   const controller = {
@@ -22,12 +27,20 @@ async function setup(controllerOptions: { gatewayServedByHost?: boolean; withGat
   });
   mountApiRoutes(
     app,
-    new ProviderRoutes({ auth: fakeRouteAuth(), controller, modelCredentials: seed.credentials }).routes(),
+    new ProviderRoutes({
+      auth: fetchPlatformAsUser ? { ...fakeRouteAuth(), fetchPlatformAsUser } : fakeRouteAuth(),
+      controller,
+      modelCredentials: seed.credentials,
+    }).routes(),
   );
   return { app, seed };
 }
 
 describe('ProviderRoutes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('serves providers and saves and removes a key without the rest of config', async () => {
     const { app, seed } = await setup();
 
@@ -78,5 +91,43 @@ describe('ProviderRoutes', () => {
 
     const res = await app.request('/web/config/providers/mastra/connect', { method: 'POST' });
     expect(res.status).not.toBe(404);
+  });
+  it("connects Mastra Gateway with the caller's account and stores the key for them", async () => {
+    vi.spyOn(MastraCodeGateway, 'getMastraGatewayApiKey').mockReturnValue(undefined);
+    const fetchPlatformAsUser: NonNullable<RouteAuth['fetchPlatformAsUser']> = async (_c, path, init) => {
+      if (path === '/auth/me')
+        return Response.json({ user: { email: 'a@example.com' }, organizationId: 'org1', role: 'admin' });
+      if (path === '/gateway/projects/provision' && init?.method === 'POST') {
+        return Response.json({ apiKey: 'msk_factory' }, { status: 201 });
+      }
+      return new Response(null, { status: 404 });
+    };
+    const { app, seed } = await setup({}, fetchPlatformAsUser);
+
+    const res = await app.request('/web/config/providers/mastra/connect', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'user' }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, provider: { provider: 'mastra', source: 'stored-user' } });
+    const stored = await seed.credentials.listCredentials('org1', 'user-a');
+    expect(stored).toMatchObject([
+      { provider: 'mastra-gateway', scope: 'user', credential: { type: 'api_key', key: 'msk_factory' } },
+    ]);
+  });
+
+  it('serves the Gateway credits the provider list links to', async () => {
+    const fetchPlatformAsUser: NonNullable<RouteAuth['fetchPlatformAsUser']> = async (_c, path) => {
+      if (path === '/auth/me')
+        return Response.json({ user: { email: 'a@example.com' }, organizationId: 'org1', role: 'admin' });
+      if (path === '/billing/customer') return Response.json({ customer: { balances: {} } });
+      return new Response(null, { status: 404 });
+    };
+    const { app } = await setup({}, fetchPlatformAsUser);
+
+    const res = await app.request('/web/config/providers/mastra/credits');
+    expect(res.status).toBe(200);
   });
 });
