@@ -11,7 +11,9 @@ const { loadTiers, selectJobs, selectUnitTests } = require('../../scripts/test-t
 
 const ROUTING_FILES = ['.github/workflows/prebuild.yml', '.github/scripts/select-affected-tests.cjs'];
 const EXPERIMENT_ENTRY_FILES = ['packages/cli/src/commands/index.ts', 'packages/cli/src/index.ts'];
-const UNIT_SHARD_THRESHOLD = 500;
+// Affected selections lean on heavy core suites and run ~300 files in about seven minutes per job.
+const UNIT_FILES_PER_SHARD = 300;
+const MAX_UNIT_SHARDS = 8;
 const WORKSPACE_DOCKER_PACKAGES = ['s3', 'gcs', 'azure'];
 const TEST_FILE_RE = /\.(?:test|spec)(?:-d)?\.tsx?$/;
 const FIXTURE_RE = /__fixtures__|\/fixtures\//;
@@ -172,9 +174,11 @@ function routeTests({
   return {
     runFull: fullSuite,
     unitTestFiles,
-    // Core-touching PRs select 2,000+ unit files, which runs past the job's cap on one
-    // machine. Lists that large run on three; narrow PRs stay one job.
-    unitShards: unitTestFiles.length >= UNIT_SHARD_THRESHOLD ? [1, 2, 3] : [1],
+    // One job per ~300 files, capped at eight, so core-touching PRs (2,000+ files) don't run on one machine.
+    unitShards: Array.from(
+      { length: Math.min(MAX_UNIT_SHARDS, Math.max(1, Math.ceil(unitTestFiles.length / UNIT_FILES_PER_SHARD))) },
+      (_, i) => i + 1,
+    ),
     e2eTestFiles: e2eTiers.kept,
     workspaceSelection,
     workspaceDockerPackages,
