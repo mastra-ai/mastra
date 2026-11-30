@@ -221,7 +221,7 @@ export function ModelPickerPanel({
         loop
         shouldFilter={false}
         data-heading-case="sentence"
-        className={cn(modelPickerStyles.command, sheet && modelPickerStyles.sheet)}
+        className={cn(modelPickerStyles.command, sheet ? modelPickerStyles.sheet : modelPickerStyles.popoverCommand)}
       >
         <div className={modelPickerStyles.header}>
           <CommandInput

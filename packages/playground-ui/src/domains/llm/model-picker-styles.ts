@@ -14,10 +14,15 @@ export const modelPickerStyles = {
   popup: cn(menuPopupClass, 'flex max-h-(--available-height) w-80 flex-col p-0'),
   /** Groups lose their own inset (the list has it) and read as sentence-case labels, like a Combobox's. */
   command: cn(
-    'min-h-0 rounded-none bg-transparent',
+    'rounded-none bg-transparent',
     '**:[[cmdk-group-heading]]:px-[calc(var(--spacing)*2+1px)] **:[[cmdk-group]]:p-0',
     '**:[[cmdk-item]]:min-h-control-md **:[[cmdk-item]]:gap-2 **:[[cmdk-item]]:py-1 **:[[cmdk-item]]:text-menu',
   ),
+  /**
+   * In the popover, Command steps out of the layout so its header and list sit in the popup's column with the settings:
+   * the list gives up height first, and past that the popup scrolls rather than clipping the search.
+   */
+  popoverCommand: 'contents',
   header: 'shrink-0 border-b border-border',
   /** Its own divider sets the search apart from the filters and notice under it. */
   searchWrapper: cn(menuSearchClasses.container, 'gap-0'),
