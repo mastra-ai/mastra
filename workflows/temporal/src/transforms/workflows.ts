@@ -367,6 +367,11 @@ function rewriteChainMethod(
 ): { name: string; args: t.Expression[] } {
   const argNode = (index: number): t.Node | undefined => method.args[index];
   const rewritten = (args: t.Expression[], name = method.name) => ({ name, args });
+  // Appends the optional builder options (e.g. `{ id }`) so the runtime keeps them.
+  const withOptions = (first: t.Expression) => {
+    const optsArg = method.args[1];
+    return rewritten(optsArg && t.isExpression(optsArg) ? [first, t.cloneNode(optsArg, true)] : [first]);
+  };
 
   // Each case translates an AST representation of a builder call into the exact
   // argument list expected by our lightweight runtime helper.
@@ -395,22 +400,22 @@ function rewriteChainMethod(
     case 'sleep': {
       const arg = argNode(0);
       if (t.isNumericLiteral(arg)) {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       const name = getWorkflowStepName(arg, stepBindings);
       if (!name) {
         throw new Error(`.sleep() in ${workflowName} (${filePath}) must be a numeric literal or an identifier`);
       }
-      return rewritten([t.stringLiteral(name)]);
+      return withOptions(t.stringLiteral(name));
     }
 
     case 'sleepUntil': {
       const arg = argNode(0);
       if (t.isNewExpression(arg) && t.isIdentifier(arg.callee) && arg.callee.name === 'Date') {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       if (t.isStringLiteral(arg) || t.isNumericLiteral(arg)) {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       const name = getWorkflowStepName(arg, stepBindings);
       if (!name) {
@@ -421,7 +426,7 @@ function rewriteChainMethod(
       // A bare identifier is emitted as `{ fn: name }` so the runtime invokes it as a deadline
       // activity. Emitting the bare name broke identifiers whose value parses as a date (e.g.
       // "jan1"): the runtime read them as a literal deadline instead of an activity.
-      return rewritten([t.objectExpression([t.objectProperty(t.identifier('fn'), t.stringLiteral(name))])]);
+      return withOptions(t.objectExpression([t.objectProperty(t.identifier('fn'), t.stringLiteral(name))]));
     }
 
     case 'parallel': {

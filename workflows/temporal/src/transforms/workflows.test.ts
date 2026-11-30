@@ -343,4 +343,58 @@ describe('workflow transform', () => {
     expect(output).toMatch(expected);
     expect(output).not.toMatch(/\.sleepUntil\(\s*\{/);
   });
+
+  // Regression for #31056: the options argument (and its custom step id) was dropped for every
+  // accepted `.sleep()` / `.sleepUntil()` argument form.
+  it.each([
+    ['sleep', '5000', /\.sleep\(\s*5000,\s*\{\s*id:\s*'delay'\s*\}\s*\)/],
+    ['sleep', 'getDelay', /\.sleep\(\s*['"]getDelay['"],\s*\{\s*id:\s*'delay'\s*\}\s*\)/],
+    [
+      'sleepUntil',
+      "'2099-01-01T00:00:00.000Z'",
+      /\.sleepUntil\(\s*'2099-01-01T00:00:00\.000Z',\s*\{\s*id:\s*'delay'\s*\}\s*\)/,
+    ],
+    [
+      'sleepUntil',
+      "new Date('2099-01-01T00:00:00.000Z')",
+      /\.sleepUntil\(\s*new Date\('2099-01-01T00:00:00\.000Z'\),\s*\{\s*id:\s*'delay'\s*\}\s*\)/,
+    ],
+    ['sleepUntil', '4070908800000', /\.sleepUntil\(\s*4070908800000,\s*\{\s*id:\s*'delay'\s*\}\s*\)/],
+    ['sleepUntil', 'jan1', /\.sleepUntil\(\s*\{\s*fn:\s*['"]jan1['"]\s*\},\s*\{\s*id:\s*'delay'\s*\}\s*\)/],
+  ])('forwards .%s(%s) options to the runtime builder', async (method, argument, expected) => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      const getDelay = async () => 10;
+      const jan1 = async () => new Date(Date.now() + 250);
+
+      export const parent = createWorkflow({ id: 'parent' }).${method}(${argument}, { id: 'delay' }).commit();
+    `);
+
+    expect(output).toMatch(expected);
+  });
+
+  it('forwards a named sleep options binding to the runtime builder', async () => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      const delayOptions = { id: 'delay' };
+
+      export const parent = createWorkflow({ id: 'parent' }).sleep(5000, delayOptions).commit();
+    `);
+
+    expect(output).toMatch(/\.sleep\(\s*5000,\s*delayOptions\s*\)/);
+    expect(output).toMatch(/const delayOptions = \{\s*id:\s*'delay'\s*\}/);
+  });
+
+  it('emits no options argument when .sleep() and .sleepUntil() are called without options', async () => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      export const parent = createWorkflow({ id: 'parent' }).sleep(5000).sleepUntil(4070908800000).commit();
+    `);
+
+    expect(output).toMatch(/\.sleep\(\s*5000\s*\)/);
+    expect(output).toMatch(/\.sleepUntil\(\s*4070908800000\s*\)/);
+  });
 });
