@@ -511,6 +511,7 @@ describe('environment setup hook', () => {
       setupCommands: [DOCS],
       markerCommand: setupMarkerCommand(setupMarkerContent(DOCS), repoSetupMarkerPath('docs')),
       continueOnFailure: true,
+      retryDelaySeconds: 0,
     })) {
       execFileSync('sh', ['-c', step], { cwd: boot, stdio: 'pipe' });
     }
