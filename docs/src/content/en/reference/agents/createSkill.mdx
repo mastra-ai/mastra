@@ -120,8 +120,8 @@ Returns an `InlineSkill` object that implements the `Skill` interface:
 interface InlineSkill extends Skill {
   __inline: true
   __referenceContents: Record<string, string>
-  __scriptContents: Record<string, string>
-  __assetContents: Record<string, string | Uint8Array>
+  __scriptContents?: Record<string, string>
+  __assetContents?: Record<string, string | Uint8Array>
 }
 ```
 
@@ -133,7 +133,7 @@ The skill is assigned a synthetic path of `inline/<name>` (e.g., `inline/code-re
 
 - `name` is required and must be a valid slug
 - `description` is required
-- Keys in `references`, `scripts`, and `assets` must be relative file paths without `.` or `..` segments
+- Keys in `references`, `scripts`, and `assets` must be relative file paths separated by `/`, without `.` or `..` segments. A key can't also be the directory of another key
 
 If validation fails, an `Error` is thrown with details about the invalid fields.
 

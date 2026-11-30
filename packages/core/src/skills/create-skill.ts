@@ -83,16 +83,22 @@ export function createSkill(input: InlineSkillInput): InlineSkill {
 
 /**
  * File keys are paths inside the skill's `references/`, `scripts/`, or `assets/`
- * directory, so they must be relative and stay inside it.
+ * directory, so they must be relative, use `/` separators, stay inside it, and
+ * never name both a file and a directory.
  */
 function invalidFilePaths(dir: string, files: Record<string, unknown>): string[] {
-  return Object.keys(files)
-    .filter(
-      key =>
-        key.startsWith('/') ||
-        key.split(/[\\/]/).some(segment => segment === '' || segment === '.' || segment === '..'),
-    )
-    .map(key => `${dir}: "${key}" must be a relative file path inside ${dir}/`);
+  const keys = Object.keys(files);
+  const errors: string[] = [];
+  for (const key of keys) {
+    if (key.includes('\\')) {
+      errors.push(`${dir}: "${key}" must use / to separate directories`);
+    } else if (key.startsWith('/') || key.split('/').some(segment => ['', '.', '..'].includes(segment))) {
+      errors.push(`${dir}: "${key}" must be a relative file path inside ${dir}/`);
+    } else if (keys.some(other => other.startsWith(`${key}/`))) {
+      errors.push(`${dir}: "${key}" is both a file and a directory`);
+    }
+  }
+  return errors;
 }
 
 /**

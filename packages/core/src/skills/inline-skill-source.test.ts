@@ -134,6 +134,28 @@ describe('InlineSkillSource', () => {
     });
   });
 
+  it('serves a skill object from a version before scripts and assets', async () => {
+    // Objects built by an earlier createSkill() carry only `__referenceContents`.
+    const {
+      __scriptContents: _scripts,
+      __assetContents: _assets,
+      ...previous
+    } = createSkill({
+      name: 'previous',
+      description: 'From an earlier version.',
+      instructions: 'Old instructions.',
+      references: { 'notes.md': 'Old notes.' },
+    });
+    const previousSource = new InlineSkillSource([previous]);
+
+    expect(await previousSource.readdir('inline/previous')).toEqual([
+      { name: 'references', type: 'directory' },
+      { name: 'SKILL.md', type: 'file' },
+    ]);
+    expect(await previousSource.readFile('inline/previous/references/notes.md')).toBe('Old notes.');
+    expect(await previousSource.exists('inline/previous/scripts')).toBe(false);
+  });
+
   describe('scripts, assets, and nested paths', () => {
     const logo = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
     const releaseSource = new InlineSkillSource([

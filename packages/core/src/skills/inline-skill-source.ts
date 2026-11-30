@@ -56,13 +56,13 @@ export class InlineSkillSource implements SkillSource {
     const files = new Map<string, FileContent>([['SKILL.md', this.#buildSkillMd(skill)]]);
     const directories = new Set<string>(['']);
 
-    const subdirs: Array<[string, Record<string, FileContent>]> = [
+    const subdirs: Array<[string, Record<string, FileContent> | undefined]> = [
       ['references', skill.__referenceContents],
       ['scripts', skill.__scriptContents],
       ['assets', skill.__assetContents],
     ];
     for (const [subdir, contents] of subdirs) {
-      for (const [relativePath, content] of Object.entries(contents)) {
+      for (const [relativePath, content] of Object.entries(contents ?? {})) {
         const filePath = `${subdir}/${relativePath}`;
         files.set(filePath, content);
         const segments = filePath.split('/');

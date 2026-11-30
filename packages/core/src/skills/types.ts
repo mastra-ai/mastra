@@ -66,10 +66,10 @@ export interface InlineSkill extends Skill {
   readonly __inline: true;
   /** Bundled reference file contents (keyed by path relative to `references/`) */
   readonly __referenceContents: Record<string, string>;
-  /** Bundled script file contents (keyed by path relative to `scripts/`) */
-  readonly __scriptContents: Record<string, string>;
-  /** Bundled asset file contents (keyed by path relative to `assets/`) */
-  readonly __assetContents: Record<string, string | Uint8Array>;
+  /** Bundled script file contents (keyed by path relative to `scripts/`); absent on skills from earlier versions */
+  readonly __scriptContents?: Record<string, string>;
+  /** Bundled asset file contents (keyed by path relative to `assets/`); absent on skills from earlier versions */
+  readonly __assetContents?: Record<string, string | Uint8Array>;
 }
 
 // =============================================================================

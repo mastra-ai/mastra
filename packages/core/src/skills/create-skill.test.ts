@@ -92,6 +92,12 @@ describe('createSkill', () => {
     ['an empty segment', { assets: { 'a//b.png': 'x' } }, 'assets: "a//b.png"'],
     ['a trailing slash', { references: { 'dir/': 'x' } }, 'references: "dir/"'],
     ['a backslash parent segment', { scripts: { '..\\escape.sh': 'x' } }, 'scripts: "..\\escape.sh"'],
+    ['a backslash separator', { references: { 'guides\\setup.md': 'x' } }, 'must use / to separate directories'],
+    [
+      'a path that is both a file and a directory',
+      { references: { guides: 'x', 'guides/setup.md': 'y' } },
+      'references: "guides" is both a file and a directory',
+    ],
   ] as const)('rejects a bundled file key with %s', (_title, files, expected) => {
     expect(() => createSkill({ name: 'bad-files', description: 'Bad files.', instructions: 'x', ...files })).toThrow(
       expected,
