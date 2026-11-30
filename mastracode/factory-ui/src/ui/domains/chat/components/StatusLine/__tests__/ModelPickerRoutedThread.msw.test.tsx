@@ -3,18 +3,19 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router';
+import { RouterSessionHost } from '../../../context/RouterSessionHost';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../../e2e/ui/render';
 import type { AvailableModelOption } from '../../../../../../hooks/useAvailableModels';
-import { ChatConnectionContext } from '../../../context/ChatConnectionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatPermissionsProvider } from '../../../context/ChatPermissionsProvider';
-import { ChatSessionContext } from '../../../context/ChatSessionContext';
-import type { ChatSessionContextApi } from '../../../context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { ChatSessionBoundary } from '../../../context/ChatSessionProvider';
 import { AGENT_CONTROLLER_ID } from '../../../services/constants';
-import { ModelPicker } from '../ModelPicker';
+import { ModelPicker } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ModelPicker';
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
@@ -146,9 +147,14 @@ function renderRoute(initialThreadId: string) {
       >
         <ChatPermissionsProvider>
           <MemoryRouter initialEntries={[`/factories/fp-1/workspaces/${SESSION_ID}/threads/${initialThreadId}`]}>
-            <Routes>
-              <Route path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId" element={<RoutedThread />} />
-            </Routes>
+            <RouterSessionHost>
+              <Routes>
+                <Route
+                  path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId"
+                  element={<RoutedThread />}
+                />
+              </Routes>
+            </RouterSessionHost>
           </MemoryRouter>
         </ChatPermissionsProvider>
         <Toaster position="bottom-right" />

@@ -1,15 +1,15 @@
 import { boardSource, matchesSourceFilters } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
-import { boardFilterFields } from './components/boardFilterFields';
 import {
+  boardFilterFields,
   boardFilterItems,
   boardFilterParams,
   boardFilterStateFromItems,
   boardFiltersFromParams,
   withBoardFilterValues,
-} from './boardFilters';
-import { BOARD_SOURCE_OPTIONS } from './boardSourceFilters';
-import { CARD_SOURCES } from './cardSources';
+  BOARD_SOURCE_OPTIONS,
+  CARD_SOURCES,
+} from '@mastra/playground-ui/domains/factory';
 import type { WorkItemBoardSource as WorkItemSource } from '@internal/factory-contract';
 
 function isCardSource(key: string): key is WorkItemSource {

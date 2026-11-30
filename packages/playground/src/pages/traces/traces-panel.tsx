@@ -69,6 +69,7 @@ export const TracesPanel = memo(function TracesPanel({
   return (
     <TracesExplorer.Panel
       trace={trace}
+      spans={<TracesExplorer.Spans traceSpans={trace?.fullTrace?.spans} />}
       navigation={navigation}
       scorers={scorers.data}
       isLoadingScorers={scorers.isLoading}

@@ -8,6 +8,12 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "k3": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "k3.1-pro": [
       {
         "type": "effort",
@@ -21,12 +27,6 @@
       }
     ],
     "kimi-for-coding": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "k3": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
