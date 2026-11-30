@@ -11,8 +11,7 @@ import { findProviderById } from '@/domains/llm';
 import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
 import { useAllModels } from '@/domains/llm/hooks/use-filtered-models';
 import { useFilteredProviders } from '@/domains/llm/hooks/use-filtered-providers';
-import { providerNotice, withModelSetup } from '@/domains/llm/model-setup';
-import { useMastraPlatform } from '@/lib/mastra-platform/hooks/use-mastra-platform';
+import { providerNotice, useOnMastraPlatform, withModelSetup } from '@/domains/llm/model-setup';
 
 export const ComposerModelSwitcher = () => {
   const selection = usePlaygroundModelOptional();
@@ -21,7 +20,7 @@ export const ComposerModelSwitcher = () => {
   const allProviders = dataProviders?.providers || [];
   const sortedProviders = useFilteredProviders(useBuilderFilteredProviders(allProviders, policy), '', false);
   const allowedModels = useBuilderFilteredModels(useAllModels(allProviders), policy);
-  const { isMastraPlatform } = useMastraPlatform();
+  const { onPlatform } = useOnMastraPlatform();
   const listedProviders: ModelPickerProvider[] = sortedProviders.map(provider => ({
     id: provider.id,
     name: provider.name,
@@ -31,7 +30,7 @@ export const ComposerModelSwitcher = () => {
       .map(model => ({ id: model.model, releaseDate: model.releaseDate })),
   }));
   // What stops each provider from running, with a guide to set its key; the Gateway first, recommended.
-  const pickerProviders = withModelSetup(listedProviders, allProviders, isMastraPlatform);
+  const pickerProviders = withModelSetup(listedProviders, allProviders, onPlatform);
 
   if (!selection) return null;
   const resolveProviderId = (providerId: string) => {
@@ -89,7 +88,7 @@ export const ComposerModelWarning = () => {
   const selection = usePlaygroundModelOptional();
   const { data: dataProviders, isLoading: providersLoading } = useLLMProviders();
   const policy = useBuilderModelPolicy();
-  const { isMastraPlatform } = useMastraPlatform();
+  const { onPlatform } = useOnMastraPlatform();
   const {
     models: allowedModels,
     isLoading: allowedModelsLoading,
@@ -112,7 +111,7 @@ export const ComposerModelWarning = () => {
     !allowedModelsError &&
     !allowedModels.some(m => cleanProviderId(m.provider) === currentModelProvider && m.model === selectedModel);
 
-  const notice = currentProvider ? providerNotice(currentProvider, providers, isMastraPlatform) : undefined;
+  const notice = currentProvider ? providerNotice(currentProvider, providers, onPlatform) : undefined;
 
   if (!modelWarning && !stale && !notice) return null;
 

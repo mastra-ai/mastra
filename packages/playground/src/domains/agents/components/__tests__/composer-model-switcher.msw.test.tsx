@@ -225,5 +225,18 @@ describe('ComposerModelSwitcher', () => {
       ).toBe('https://projects.mastra.ai/orgs/org_1/projects/proj_1/settings/environment-variables');
       expect(within(guide).queryByText('ANTHROPIC_API_KEY=')).toBeNull();
     });
+
+    it('on Mastra Platform without a project to link to, the notice and the guide both stay on .env', async () => {
+      window.MASTRA_CLOUD_API_ENDPOINT = 'https://cloud.mastra.ai';
+      mockProviderRequests(Promise.resolve(), missingKeyProviders);
+      renderSwitcher({ provider: 'mastra', model: 'openai/gpt-5-mini' });
+
+      const notice = await screen.findByRole('status');
+      expect(notice.textContent).toContain('Set MASTRA_GATEWAY_API_KEY to use the Gateway');
+      fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up' }));
+
+      const guide = await screen.findByRole('dialog', { name: 'Set up Mastra Gateway' });
+      expect(within(guide).getByText('Add the key to .env')).toBeTruthy();
+    });
   });
 });

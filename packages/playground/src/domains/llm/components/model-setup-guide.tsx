@@ -19,12 +19,11 @@ import {
   GATEWAY_PROVIDER_ID,
   closeModelSetupGuide,
   openModelSetupGuide,
-  platformUrls,
+  useOnMastraPlatform,
   useModelSetupGuide,
 } from '../model-setup';
-import { useMastraPlatform } from '@/lib/mastra-platform/hooks/use-mastra-platform';
 
-/** Where each lab hands out keys. */
+/** What each lab's keys look like, shown where the value goes. */
 const KEY_EXAMPLES: Record<string, string> = {
   openai: 'sk-…',
   anthropic: 'sk-ant-…',
@@ -56,9 +55,7 @@ function LinkButton({ href, logo, children }: { href: string; logo?: string; chi
  */
 export function ModelSetupGuide() {
   const guide = useModelSetupGuide();
-  const { isMastraPlatform, mastraOrganizationId, mastraPlatformProjectId } = useMastraPlatform();
-  const links = platformUrls(mastraOrganizationId, mastraPlatformProjectId);
-  const onPlatform = isMastraPlatform && Boolean(links.project);
+  const { onPlatform, links } = useOnMastraPlatform();
   const gateway = guide?.kind === 'gateway';
 
   let title = '';

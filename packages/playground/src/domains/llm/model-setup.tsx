@@ -2,6 +2,7 @@ import type { Provider } from '@mastra/client-js';
 import type { ModelPickerNotice, ModelPickerProvider } from '@mastra/playground-ui/domains/llm';
 import { useSyncExternalStore } from 'react';
 import { ModelSetupLink } from './components/model-setup-link';
+import { useMastraPlatform } from '@/lib/mastra-platform/hooks/use-mastra-platform';
 
 export const GATEWAY_PROVIDER_ID = 'mastra';
 export const GATEWAY_ENV = 'MASTRA_GATEWAY_API_KEY';
@@ -33,6 +34,16 @@ export function platformUrls(orgId?: string, projectId?: string) {
       ? { settings: `${project}/settings`, envVars: `${project}/settings/environment-variables` }
       : undefined,
   };
+}
+
+/**
+ * Whether Studio runs on Mastra Platform with its organization and project known, so the guide can link to the
+ * project's settings. The notices and the guide both follow this, so they never disagree.
+ */
+export function useOnMastraPlatform() {
+  const { isMastraPlatform, mastraOrganizationId, mastraPlatformProjectId } = useMastraPlatform();
+  const links = platformUrls(mastraOrganizationId, mastraPlatformProjectId);
+  return { onPlatform: isMastraPlatform && Boolean(links.project), links };
 }
 
 export type ModelSetupGuide =
