@@ -544,6 +544,49 @@ describe('MastraFactory constructor', () => {
     });
   });
 
+  describe('host agents', () => {
+    const triageBoard = defineBoard({
+      id: 'triage',
+      name: 'Triage',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sorting'] },
+        sorting: { name: 'Sorting', kind: 'working', runner: { agentId: 'support-agent' }, nextPhases: ['inbox'] },
+      },
+    });
+
+    it('warns at startup when a board phase names an agent the host did not declare', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+      new MastraFactory({ secretEncryption, storage: fakeStorage(), boards: [triageBoard] });
+      expect(warn).toHaveBeenCalledWith(
+        "[factory] Board 'triage' phase 'sorting' runs on agent 'support-agent', but the host declares no such agent. Pass it in MastraFactory({ agents }).",
+      );
+      warn.mockClear();
+
+      new MastraFactory({
+        secretEncryption,
+        storage: fakeStorage(),
+        boards: [triageBoard],
+        agents: [{ id: 'support-agent', name: 'Support' }],
+      });
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("Board 'triage'"));
+    });
+
+    it('rejects agents with a malformed or repeated id', () => {
+      const withAgents = (agents: unknown) => () =>
+        new MastraFactory({ secretEncryption, storage: fakeStorage(), agents: agents as never });
+      expect(withAgents('support-agent')).toThrow("MastraFactory: 'agents' must be an array of agents with an id.");
+      expect(withAgents([{ id: 'not an id' }])).toThrow("MastraFactory: 'not an id' in 'agents' is not an agent id.");
+      expect(withAgents([{ id: 'support-agent' }, { id: 'support-agent' }])).toThrow(
+        "MastraFactory: duplicate agent id 'support-agent' in 'agents'.",
+      );
+      expect(withAgents([{ id: 'support-agent' }, { name: 'Nameless' }])).toThrow(
+        "MastraFactory: 'agents' must be an array of agents with an id.",
+      );
+    });
+  });
+
   it('accepts and ignores the retired includeDefaultBoards, warning once per process', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const retired = (message: unknown) => String(message).includes('MastraFactory({ includeDefaultBoards })');

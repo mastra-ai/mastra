@@ -381,7 +381,8 @@ describe('installed board catalog', () => {
   it('supports an empty installation', async () => {
     const app = buildApp(orgUser, undefined, undefined, boardRegistryOf([]));
     const response = await app.request(`/web/factory/projects/${PROJECT_ID}/boards`);
-    expect(await response.json()).toEqual({ boards: [] });
+    // With no host agents declared, the only agent a phase may name is Factory's own.
+    expect(await response.json()).toEqual({ boards: [], agents: [{ id: 'code-agent' }] });
   });
 
   it('requires authentication and project membership', async () => {

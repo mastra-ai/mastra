@@ -29,6 +29,7 @@ import type {
 } from '@internal/factory-contract';
 import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import {
+  isAgentId,
   isBoardIdentifier,
   MAX_ROLE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
@@ -76,7 +77,7 @@ const BOARD_EVENT_NAMES: Readonly<Record<BoardEventIntegration, readonly string[
   incidentio: FACTORY_INCIDENTIO_EVENTS,
 };
 
-/** The agent Factory runs every phase with. */
+/** The agent Factory runs itself, and the one a phase runs on unless it names another. */
 export const FACTORY_AGENT_ID = CODE_AGENT_ID;
 
 /** The session context a working phase runs in when it names none. */
@@ -90,9 +91,16 @@ export const REVIEW_CONTEXT = 'review';
 
 /** Who runs a working phase, and with what. */
 export interface BoardPhaseRunner {
-  /** Must be `code-agent`, the agent Factory runs; omitted means that agent. */
+  /**
+   * The agent that runs the phase; omitted means `code-agent`, the agent Factory runs. Name one
+   * of the agents the host declares (`MastraFactory({ agents })`) to have the host run the phase:
+   * Factory queues the run and leaves it for the host, it never runs it on its own agent.
+   */
   readonly agentId?: string;
-  /** Skill started when a card enters the phase. Without one, entering the phase starts no run. */
+  /**
+   * Skill started when a card enters the phase. Without one, entering a `code-agent` phase starts
+   * no run, and a host agent's phase is prompted with the card and the runner's instructions.
+   */
   readonly skill?: string;
   /**
    * The session the phase runs in. Phases naming the same context share one session per card;
@@ -375,11 +383,10 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
   }
   const context = runner.context ?? role ?? DEFAULT_PHASE_CONTEXT;
   if (!isContext(context)) throw new BoardDefinitionError(`Working phase "${phaseId}" must declare a valid context.`);
+  // Only the id's shape is checked here: which agents exist is the host's to say, per write.
   const agentId = runner.agentId ?? FACTORY_AGENT_ID;
-  if (agentId !== FACTORY_AGENT_ID) {
-    throw new BoardDefinitionError(
-      `Phase "${phaseId}" names unknown agent "${String(agentId)}"; Factory runs "${FACTORY_AGENT_ID}".`,
-    );
+  if (!isAgentId(agentId)) {
+    throw new BoardDefinitionError(`Phase "${phaseId}" runner.agentId must be an agent id.`);
   }
   const skill = runner.skill;
   if (
@@ -394,7 +401,7 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
     MAX_INSTRUCTIONS_LENGTH,
   );
   const goal = resolveGoal(phaseId, runner.goal);
-  if (goal !== undefined && skill === undefined) {
+  if (goal !== undefined && skill === undefined && agentId === FACTORY_AGENT_ID) {
     throw new BoardDefinitionError(
       `Phase "${phaseId}" runner.goal needs runner.skill: the skill's run pursues the goal.`,
     );

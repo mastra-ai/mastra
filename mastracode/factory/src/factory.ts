@@ -64,6 +64,8 @@ import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { assertFactoryAgents, findBoardAgentProblems } from './boards/board-agents.js';
+import type { BoardAgent } from './boards/board-agents.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
 import type { BoardWriter } from './boards/board-writes.js';
 import { isDefinedBoard } from './boards/define-board.js';
@@ -505,6 +507,13 @@ export interface MastraFactoryConfig {
    */
   skills?: readonly InlineSkill[];
   /**
+   * The agents your app runs, which a board phase can name in `runner.agentId` instead of
+   * Factory's code agent. Factory queues such a phase's run and leaves it for your app to claim: it
+   * never runs it on its own agent. A board naming an agent that is not listed here is refused when
+   * it is stored (`unknown_agent`). `name` is what the board shows; without one it shows the id.
+   */
+  agents?: readonly BoardAgent[];
+  /**
    * @deprecated Ignored, and removed in a future release. Every project gets Factory's Work board
    * when it has no boards yet; one that has any keeps what it has. To run your own Work board,
    * store it under the `work` key with `factory.upsertBoard(board, { projects: 'all' })`.
@@ -707,6 +716,7 @@ export class MastraFactory {
     | { writes: BoardWrites; boards: ProjectBoardCache; projects: FactoryProjectsStorage; audit: AuditDomain }
     | undefined;
   readonly #skills: readonly InlineSkill[];
+  readonly #agents: readonly BoardAgent[];
   readonly #configVersion: string;
   /** Recall embedder, built once from `config.embedder`. Undefined → the SDK's local fastembed. */
   readonly #embedder: MastraEmbeddingModel<string> | undefined;
@@ -771,7 +781,11 @@ export class MastraFactory {
     }
     this.#skills = assertFactorySkills(config.skills);
     this.#forcedIntake = intakeEvaluatorFrom(process.env);
-    for (const problem of findBoardSkillProblems(this.#boards, this.#skills)) {
+    this.#agents = assertFactoryAgents(config.agents);
+    for (const problem of [
+      ...findBoardSkillProblems(this.#boards, this.#skills),
+      ...findBoardAgentProblems(this.#boards, this.#agents),
+    ]) {
       console.warn(`[factory] ${problem}`);
     }
     this.#configVersion = assertFactoryConfigVersion(config.configVersion ?? DEFAULT_FACTORY_CONFIG_VERSION);
@@ -806,7 +820,7 @@ export class MastraFactory {
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
    * project must have it, while a board for `'all'` projects may only run the app's skills. Each write is audited
    * as `factory.board.created` or `factory.board.updated` by `system:factory`. Refusals throw a
-   * `BoardWriteError` (`invalid_board`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
+   * `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
    * still has an open card in the project, `project_not_found`). Projects are written one at a
    * time and the call stops at the first one that refuses: the projects before it keep the board,
@@ -1209,6 +1223,7 @@ export class MastraFactory {
         storage: storedBoardsStorage,
         projects: factoryProjectsStorage,
         codeSkills: this.#skills,
+        agents: this.#agents,
         // Runners may also name the skills a project created in Settings › Skills.
         ...(storage.isDomainReady('skill-overrides')
           ? { projectSkills: projectSkillNamesOf(skillOverridesStorage) }

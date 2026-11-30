@@ -14,6 +14,8 @@ import type { RetiredAutomationSettings } from '../storage/domains/projects/base
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { LEGACY_REVIEW_BOARD } from '../storage/domains/work-items/legacy-review.js';
 import type { ReviewBoardInUse } from '../storage/domains/work-items/legacy-review.js';
+import { assertFactoryAgents, findBoardAgentProblems } from './board-agents.js';
+import type { BoardAgent } from './board-agents.js';
 import { boardRegistryOf, createBoardRegistry, defaultBoards } from './registry.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { reviewBoard } from './review.js';
@@ -98,6 +100,8 @@ export interface ProjectBoardSource {
   readonly [PROJECT_BOARD_SOURCE]: true;
   /** The code boards: built-in and app boards, served to every project as code built them. */
   readonly codeRegistry: BoardRegistry;
+  /** The agents a phase may name in `runner.agentId`. Absent means Factory's code agent only. */
+  readonly agents?: readonly BoardAgent[];
   load(scope: StoredBoardScope): Promise<BoardRegistry>;
   forProject(scope: StoredBoardScope): BoardRegistry;
   describe?(scope: StoredBoardScope): Promise<ProjectBoards>;
@@ -162,6 +166,11 @@ export interface ProjectBoardCacheOptions {
     ops: FactoryStorageOps,
   ) => Promise<ReadonlyMap<string, ReadonlySet<string>> | null>;
   codeSkills?: readonly InlineSkill[];
+  /**
+   * The agents the host runs, which a phase may name in `runner.agentId` besides Factory's code
+   * agent. A board naming any other agent is refused when written and flagged when loaded.
+   */
+  agents?: readonly BoardAgent[];
   /** The skills each project created. Without it, runners may only name the app's skills. */
   projectSkills?: ProjectSkillNames;
   /**
@@ -218,6 +227,8 @@ export function occupiedPhasesOf(workItems: Pick<WorkItemsStorage, 'listWith' | 
 export class ProjectBoardCache implements ProjectBoardSource {
   readonly [PROJECT_BOARD_SOURCE] = true;
   readonly codeRegistry: BoardRegistry;
+  /** Factory's code agent, then the agents the host declared. */
+  readonly agents: readonly BoardAgent[];
   readonly #codeDetails: ReadonlyMap<string, StoredBoardDetails>;
   readonly #storage: StoredBoardsStorage;
   readonly #projects: ProjectBoardCacheOptions['projects'];
@@ -246,6 +257,7 @@ export class ProjectBoardCache implements ProjectBoardSource {
     this.#occupiedPhases = options.occupiedPhases;
     this.#projects = options.projects;
     this.#codeSkills = options.codeSkills ?? [];
+    this.agents = assertFactoryAgents(options.agents);
     this.#projectSkills = options.projectSkills;
     this.#recheckMs = options.recheckMs ?? DEFAULT_RECHECK_MS;
     this.#now = options.now ?? Date.now;
@@ -256,7 +268,7 @@ export class ProjectBoardCache implements ProjectBoardSource {
         {
           source: defaultBoards.includes(board) ? 'builtin' : 'app',
           editable: true,
-          problems: this.#skillProblems(board),
+          problems: this.#runnerProblems(board),
         },
       ]),
     );
@@ -594,7 +606,7 @@ export class ProjectBoardCache implements ProjectBoardSource {
       report(row, merged.problems);
       details.set(code.id, {
         ...details.get(code.id)!,
-        problems: [...merged.problems, ...this.#skillProblems(merged.board, projectSkills)],
+        problems: [...merged.problems, ...this.#runnerProblems(merged.board, projectSkills)],
       });
       boards.push(merged.board);
     }
@@ -621,7 +633,7 @@ export class ProjectBoardCache implements ProjectBoardSource {
         continue;
       }
       boards.push(board);
-      details.set(row.key, { source: 'stored', editable: true, problems: this.#skillProblems(board, projectSkills) });
+      details.set(row.key, { source: 'stored', editable: true, problems: this.#runnerProblems(board, projectSkills) });
     }
     return {
       registry: boardRegistryOf(boards),
@@ -630,8 +642,13 @@ export class ProjectBoardCache implements ProjectBoardSource {
     };
   }
 
-  #skillProblems(board: InstalledBoard, projectSkills?: ReadonlySet<string>): string[] {
-    return findBoardSkillProblems(boardRegistryOf([board]), this.#codeSkills, undefined, projectSkills);
+  /** Problems with what the board's runners name: a skill that does not exist, an agent no host declared. */
+  #runnerProblems(board: InstalledBoard, projectSkills?: ReadonlySet<string>): string[] {
+    const registry = boardRegistryOf([board]);
+    return [
+      ...findBoardSkillProblems(registry, this.#codeSkills, undefined, projectSkills),
+      ...findBoardAgentProblems(registry, this.agents),
+    ];
   }
 
   #warnOnce(key: string, message: string, debug = false): void {

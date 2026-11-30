@@ -1,8 +1,8 @@
 /**
  * Writes to a project's stored boards, shared by the boards API and `MastraFactory#upsertBoard()`.
  *
- * Every write is checked against the rules `defineBoard()` enforces, the skills its runners name,
- * the code behaviour of a code board's copy, and the cards sitting on the board. It then
+ * Every write is checked against the rules `defineBoard()` enforces, the skills and agents its
+ * runners name, the code behaviour of a code board's copy, and the cards sitting on the board. It then
  * invalidates the project's board cache and records an audit event.
  */
 
@@ -21,6 +21,8 @@ import type {
 } from '../storage/domains/boards/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { LEGACY_REVIEW_BOARD, ReviewBoardInUseError } from '../storage/domains/work-items/legacy-review.js';
+import { FACTORY_AGENTS, findBoardAgentProblems } from './board-agents.js';
+import type { BoardAgent } from './board-agents.js';
 import { codeBoardOf } from './define-board.js';
 import { isUntouchedReviewSeed } from './project-boards.js';
 import type { ProjectBoardCache } from './project-boards.js';
@@ -36,11 +38,14 @@ import { workBoard } from './work.js';
 
 export interface BoardWritesDeps {
   storage: StoredBoardsStorage;
-  /** The per-project boards: the code boards and their seeds, skills, and the cache to invalidate. */
+  /**
+   * The per-project boards: the code boards and their seeds, skills, and the cache to invalidate.
+   * `agents` are the ones a runner may name; without it, only Factory's code agent.
+   */
   boards: Pick<
     ProjectBoardCache,
     'describe' | 'invalidate' | 'codeRegistry' | 'codeSkills' | 'projectSkillNames' | 'seedFor'
-  >;
+  > & { readonly agents?: readonly BoardAgent[] };
   /** Read to refuse edits that would strand cards; the retired Review board's cards leave `review` through it. */
   workItems: Pick<WorkItemsStorage, 'listShared' | 'releaseReviewCards'>;
 }
@@ -123,10 +128,11 @@ export class BoardWrites {
   }
 
   /**
-   * Validates a definition the way `defineBoard()` does, plus the skills its runners name: the app's,
-   * and `projectSkills`, the skills the project it is stored in created. `null` leaves the runners'
-   * skills unchecked, for a caller that checks them per project. A code board's copy is also checked
-   * against the code behaviour of its board and phase keys.
+   * Validates a definition the way `defineBoard()` does, plus the agents its runners name, which the
+   * host must have declared, and the skills they name: the app's, and `projectSkills`, the skills the
+   * project it is stored in created. `null` leaves the runners' skills unchecked, for a caller that
+   * checks them per project. A code board's copy is also checked against the code behaviour of its
+   * board and phase keys.
    */
   validate(input: unknown, projectSkills?: ReadonlySet<string> | null): StoredBoardInput {
     const { boards } = this.deps;
@@ -141,9 +147,13 @@ export class BoardWrites {
         throw new BoardWriteError(422, { error: 'code_behaviour', message: conflicts.join(' '), conflicts });
       }
     }
-    const board = code ? compileStoredBoard(parsed.data, code) : compileStoredBoard(parsed.data);
+    const registry = boardRegistryOf([code ? compileStoredBoard(parsed.data, code) : compileStoredBoard(parsed.data)]);
+    const undeclared = findBoardAgentProblems(registry, boards.agents ?? FACTORY_AGENTS);
+    if (undeclared.length > 0) {
+      throw new BoardWriteError(422, { error: 'unknown_agent', message: undeclared.join(' ') });
+    }
     if (projectSkills === null) return parsed.data;
-    const problems = findBoardSkillProblems(boardRegistryOf([board]), boards.codeSkills, undefined, projectSkills);
+    const problems = findBoardSkillProblems(registry, boards.codeSkills, undefined, projectSkills);
     const unknown = problems.filter(problem => problem.includes(UNKNOWN_SKILL));
     if (unknown.length > 0) throw new BoardWriteError(422, { error: 'unknown_skill', message: unknown.join(' ') });
     return parsed.data;

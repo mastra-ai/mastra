@@ -14,10 +14,13 @@ import type { StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { BoardAgent } from './board-agents.js';
 import { BoardWriteError, BoardWrites } from './board-writes.js';
 import type { BoardWriter } from './board-writes.js';
+import { defineBoard } from './define-board.js';
 import { ProjectBoardCache } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
+import type { InstalledBoard } from './registry.js';
 import { boardDefinitionOf } from './stored-board.js';
 import { workBoard } from './work.js';
 
@@ -45,7 +48,7 @@ async function refusal(write: () => Promise<unknown>): Promise<BoardWriteError> 
 }
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on %s', backend => {
-  async function setup() {
+  async function setup(host: { agents?: readonly BoardAgent[]; codeBoards?: readonly InstalledBoard[] } = {}) {
     let url = ':memory:';
     if (backend === 'libsql') {
       const dir = mkdtempSync(join(tmpdir(), 'factory-board-writes-'));
@@ -66,20 +69,80 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     const orgId = `org-${randomUUID()}`;
     const project = await projects.create({ orgId, userId: 'admin', input: { name: 'Acme' } });
     const scope = { orgId, factoryProjectId: project.id };
-    const boards = new ProjectBoardCache({
-      codeRegistry: createBoardRegistry(),
-      storage,
-      projects,
-      projectSkills: projectSkillNamesOf(skillOverrides),
-      recheckMs: 0,
-      warn: () => {},
-    });
+    const cache = (agents?: readonly BoardAgent[]) =>
+      new ProjectBoardCache({
+        codeRegistry: createBoardRegistry({ boards: host.codeBoards ?? [] }),
+        storage,
+        projects,
+        projectSkills: projectSkillNamesOf(skillOverrides),
+        ...(agents ? { agents } : {}),
+        recheckMs: 0,
+        warn: () => {},
+      });
+    const boards = cache(host.agents);
     const audits: EmitAuditInput[] = [];
     const writer: BoardWriter = { id: 'admin', audit: async input => void audits.push(input) };
     const writes = new BoardWrites({ storage, boards, workItems });
     const served = async (key: string) => (await boards.describe(scope)).registry.get(key);
-    return { storage, workItems, skillOverrides, scope, boards, writes, writer, audits, served };
+    return { storage, workItems, skillOverrides, scope, boards, cache, writes, writer, audits, served };
   }
+
+  const supportBugs = {
+    ...bugs,
+    phases: bugs.phases.map(phase =>
+      phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'support-agent' } } : phase,
+    ),
+  };
+  const UNDECLARED =
+    "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but the host declares no such agent. Pass it in MastraFactory({ agents }).";
+
+  it('refuses a board that names an agent the host did not declare, on create and on edit', async () => {
+    const { writes, writer, scope, storage } = await setup();
+
+    const created = await refusal(() => writes.create(scope, supportBugs, writer));
+    expect(created).toMatchObject({ status: 422, code: 'unknown_agent', message: UNDECLARED });
+    expect(await storage.get(scope, 'bugs')).toBeNull();
+
+    await writes.create(scope, bugs, writer);
+    const { key: _key, ...definition } = supportBugs;
+    expect(
+      await refusal(() => writes.replace(scope, 'bugs', definition, { expectedRevision: 1, writer })),
+    ).toMatchObject({ status: 422, code: 'unknown_agent' });
+    expect((await storage.get(scope, 'bugs'))?.revision).toBe(1);
+  });
+
+  it('stores a board that names a declared agent, and flags it once the host stops declaring the agent', async () => {
+    const { writes, writer, scope, served, boards, cache } = await setup({ agents: [{ id: 'support-agent' }] });
+
+    await writes.create(scope, supportBugs, writer);
+    expect((await served('bugs'))?.phases.fixing?.runner?.agentId).toBe('support-agent');
+    expect((await boards.describe(scope)).details.get('bugs')?.problems).toEqual([]);
+
+    // The same project served by a host that declares no agents: the board loads, with the problem on it.
+    const undeclared = await cache().describe(scope);
+    expect(undeclared.registry.get('bugs')?.phases.fixing?.runner?.agentId).toBe('support-agent');
+    expect(undeclared.details.get('bugs')?.problems).toEqual([UNDECLARED]);
+  });
+
+  it('flags a code board that names an agent the host did not declare', async () => {
+    const triage = defineBoard({
+      id: 'triage',
+      name: 'Triage',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sorting'] },
+        sorting: { name: 'Sorting', kind: 'working', runner: { agentId: 'support-agent' }, nextPhases: ['inbox'] },
+      },
+    });
+    const problem =
+      "Board 'triage' phase 'sorting' runs on agent 'support-agent', but the host declares no such agent. Pass it in MastraFactory({ agents }).";
+
+    const undeclared = await setup({ codeBoards: [triage] });
+    expect((await undeclared.boards.describe(undeclared.scope)).details.get('triage')?.problems).toEqual([problem]);
+
+    const declared = await setup({ codeBoards: [triage], agents: [{ id: 'support-agent' }] });
+    expect((await declared.boards.describe(declared.scope)).details.get('triage')?.problems).toEqual([]);
+  });
 
   it("runs a skill the project created, and flags the phase once it's deleted", async () => {
     const { writes, writer, scope, boards, skillOverrides } = await setup();
