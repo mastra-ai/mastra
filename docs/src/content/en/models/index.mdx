@@ -482,6 +482,28 @@ const agent = new Agent({
 
 You can use an AI SDK model (e.g. `groq('gemma2-9b-it')`) anywhere that accepts a `"provider/model"` string, including within model router fallbacks and [scorers](/docs/evals/overview).
 
+### Custom base URL
+
+AI SDK provider factories, such as `createOpenAI()` or `createAnthropic()`, accept a `baseURL` option. Use it to send requests to a proxy, a self-hosted deployment, or another service that implements the same API as the provider.
+
+```typescript title="src/mastra/agents/my-agent.ts"
+import { createOpenAI } from "@ai-sdk/openai";
+import { Agent } from "@mastra/core/agent";
+
+const provider = createOpenAI({
+  baseURL: "https://your-endpoint.example.com/v1",
+  apiKey: process.env.YOUR_ENDPOINT_API_KEY
+});
+
+const agent = new Agent({
+  id: "my-agent",
+  name: "My Agent",
+  model: provider("your-model-id")
+})
+```
+
+For an OpenAI-compatible endpoint, you can also pass a `url` to the model router instead. See [Use local models with Mastra](#use-local-models-with-mastra).
+
 <Inject>
   ## All providers
 
