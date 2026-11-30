@@ -46,16 +46,6 @@ declare function connectEventFields(
 
 Returns the field paths an event type's payload can be filtered on, such as `pull_request.number` or `review.user.login`. Returns `undefined` when Connect has no payload type for the event.
 
-## connectEventFieldTypes()
-
-```typescript
-declare function connectEventFieldTypes(provider: string): string[]
-```
-
-Returns the event types of a provider that have built-in filterable fields, sorted. Returns an empty array for a provider without payload types. Use it to offer an agent the event types it can filter by payload field.
-
-The list doesn't cover every event a provider can deliver. Connect can still deliver event types that aren't on it, such as those of custom providers, but their payloads can't be checked against known fields.
-
 ## unknownConnectEventFields()
 
 ```typescript
