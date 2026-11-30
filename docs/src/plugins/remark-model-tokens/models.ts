@@ -18,10 +18,10 @@
 
 export const MODEL_TOKENS: Record<string, string> = {
   // OpenAI
-  __GATEWAY_OPENAI_MODEL__: 'openai/gpt-6.1-sol',
+  __GATEWAY_OPENAI_MODEL__: 'openai/gpt-6.2-sol',
   __GATEWAY_OPENAI_MODEL_LUNA__: 'openai/gpt-6-luna',
-  __GATEWAY_OPENAI_MODEL_BASE__: 'openai/gpt-5.6-sol',
-  __AI_SDK_OPENAI_MODEL_BASE__: 'gpt-5.6',
+  __GATEWAY_OPENAI_MODEL_BASE__: 'openai/gpt-6.2-sol',
+  __AI_SDK_OPENAI_MODEL_BASE__: 'gpt-6.2-sol',
   __GATEWAY_OPENAI_EMBEDDING_MODEL__: 'openai/text-embedding-3-small',
   __AI_SDK_OPENAI_EMBEDDING_MODEL__: 'text-embedding-3-small',
   __AI_SDK_OPENAI_MODEL_REALTIME__: 'gpt-realtime-2.1',
