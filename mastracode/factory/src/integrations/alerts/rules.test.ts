@@ -247,6 +247,44 @@ describe('PlatformAlertRules', () => {
     expect(state(card!).incidents.i1?.resolvedAt).toBeTruthy();
   });
 
+  it('retries a held resolve whose rule failed on the next delivery, without counting the fire again', async () => {
+    let failing = true;
+    const { ingest, drain, cards, timeline, state } = await setup({
+      rules: {
+        ...defaultPlatformAlertRules,
+        alertResolved: () => {
+          if (failing) throw new Error('rules service unavailable');
+        },
+      },
+    });
+    await ingest(alert('alert.opened', 'i1'));
+    await ingest(alert('alert.resolved', 'i1'), T0 + MIN);
+    await drain();
+    // The redelivery fails instead of acknowledging an opened whose recovery didn't land.
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 2 * MIN)).rejects.toThrow(/held resolve/);
+    expect(timeline((await cards())[0]!)).toEqual(['fired']);
+    failing = false;
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 3 * MIN)).resolves.toMatchObject({ status: 'replayed' });
+    const [card] = await cards();
+    expect(timeline(card!)).toEqual(['fired', 'recovered']);
+    expect(state(card!).fireCount).toBe(1);
+  });
+
+  it('drops a held resolve the rules deliberately reject', async () => {
+    const { ingest, drain, cards, timeline } = await setup({
+      rules: {
+        ...defaultPlatformAlertRules,
+        alertResolved: () => ({ type: 'reject', code: 'muted', reason: 'Muted.' }),
+      },
+    });
+    await ingest(alert('alert.opened', 'i1'));
+    await ingest(alert('alert.resolved', 'i1'), T0 + MIN);
+    await drain();
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 2 * MIN)).resolves.toMatchObject({ status: 'replayed' });
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 3 * MIN)).resolves.toMatchObject({ status: 'replayed' });
+    expect(timeline((await cards())[0]!)).toEqual(['fired']);
+  });
+
   it('keeps a held resolve through a below-floor opened, for the raise that files the incident', async () => {
     const { ingest, drain, cards, timeline } = await setup();
     await expect(ingest(alert('alert.resolved', 'i1'))).resolves.toEqual({ status: 'remembered' });
