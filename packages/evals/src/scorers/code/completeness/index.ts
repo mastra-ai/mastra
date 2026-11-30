@@ -81,6 +81,13 @@ function calculateCoverage({ original, simplified }: { original: string[]; simpl
   return covered.length / original.length;
 }
 
+// A workflow step can use any input and output shape, so fall back to the text of every value in it
+function textOfValues(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if (value && typeof value === 'object') return Object.values(value).map(textOfValues).join(' ');
+  return '';
+}
+
 export function createCompletenessScorer() {
   return createScorer({
     id: 'completeness-scorer',
@@ -97,10 +104,10 @@ export function createCompletenessScorer() {
       // An agent run carries message arrays; a workflow step hands over its own input and output objects
       const input = Array.isArray(run.input.inputMessages)
         ? run.input.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
-        : (getUserMessageFromRunInput(run.input) ?? '');
+        : getUserMessageFromRunInput(run.input) || textOfValues(run.input);
       const output = Array.isArray(run.output)
         ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
-        : (getAssistantMessageFromRunOutput(run.output) ?? '');
+        : getAssistantMessageFromRunOutput(run.output) || textOfValues(run.output);
 
       const inputDoc = nlp(input.trim());
       const outputDoc = nlp(output.trim());

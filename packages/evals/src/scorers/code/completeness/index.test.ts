@@ -119,6 +119,13 @@ describe('CompletenessMetric', () => {
       expect(result.score).toBeGreaterThan(0.5);
       expect(result.preprocessStepResult?.missingElements).toContain('brown');
     });
+
+    it('scores a step with its own field names on the text of its values', async () => {
+      const score = async (reply: string) =>
+        (await scorer.run({ input: { question: 'What is the weather in Paris today?' }, output: { reply } })).score;
+
+      expect(await score('The weather in Paris today is sunny.')).toBeGreaterThan(await score('I like pizza'));
+    });
   });
 
   describe('special cases', () => {
