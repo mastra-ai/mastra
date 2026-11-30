@@ -6,6 +6,7 @@ import { InMemoryStore } from '../../storage';
 import { InMemoryKnowledgeStorage } from '../../storage/domains/knowledge/inmemory';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge, knowledgePersonaScopes } from '../index';
+import type { KnowledgeScopeDeclarations } from '../index';
 
 // Store calls an agent turn makes for pinned context, counted where Knowledge calls the store. With the
 // batched reads, three pinned pages in three more scopes cost two more pin reads (the scopes, then
@@ -46,13 +47,13 @@ function model(prompts: string[]) {
   });
 }
 
-async function turn(persona: boolean) {
+async function turn(persona: boolean, scopes?: KnowledgeScopeDeclarations) {
   const calls: Record<string, number> = {};
   const prompts: string[] = [];
   const storage = new InMemoryStore();
   const knowledge = new Knowledge({
     storage,
-    scopes: { ...knowledgeMemoryScopes(), ...(persona ? knowledgePersonaScopes() : {}) },
+    scopes: scopes ?? { ...knowledgeMemoryScopes(), ...(persona ? knowledgePersonaScopes() : {}) },
     tools: true,
     pinnedContext: true,
   });
@@ -124,6 +125,22 @@ describe('pinned context store reads', () => {
     expect(withPersona.calls.listPins ?? 0).toBe(0);
     expect(withPersona.calls.getPageByPath ?? 0).toBe(0);
     expect(pinReads(withPersona.calls) - pinReads(memoryOnly.calls)).toBe(2);
+  });
+
+  it('skips the path lookup when every config pin is a scope listing', async () => {
+    const memory = knowledgeMemoryScopes();
+    const memoryOnly = await turn(false);
+    const { calls } = await turn(false, {
+      ...memory,
+      'resource:$resourceId': {
+        ...memory['resource:$resourceId'],
+        pinnedContext: [{ list: 'resource:$resourceId', depth: 1 }],
+      },
+    });
+    // The listing pin is bound: its scope is read once more than in a memory-only turn.
+    expect(calls.getScopesByAddress).toBe(memoryOnly.calls.getScopesByAddress + 1);
+    expect(calls.getPagesAtPaths ?? 0).toBe(0);
+    expect(calls.getPageByPath ?? 0).toBe(0);
   });
 
   it('falls back to per-tier and per-path reads on stores without the batched methods, delivering the same pins', async () => {
