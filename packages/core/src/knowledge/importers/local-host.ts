@@ -345,7 +345,7 @@ export function createLocalKnowledgeImporterHost(
   const listBindings = async () =>
     typeof options.bindings === 'function' ? await options.bindings() : options.bindings;
 
-  // Runs already told their store can't place items by path; cleared when the run finishes.
+  // Runs already told their store can't place items by path; cleared when the run ends.
   const pathWarned = new Set<string>();
 
   const storageAndImporters = async (): Promise<{
@@ -409,6 +409,7 @@ export function createLocalKnowledgeImporterHost(
       finish,
       status: finish.outcome === 'canceled' ? 'canceled' : 'failed',
     });
+    pathWarned.delete(run.id);
     return true;
   };
   const reclaimStaleRuns = async (importers: KnowledgeImportersStorage, bindingId: string) => {
@@ -616,11 +617,13 @@ export function createLocalKnowledgeImporterHost(
       let settling = false;
       // Logged once the flush commits: a rollback after the op-by-op save applies nothing.
       let fallbackWarning: string | undefined;
+      let pathsUnsupported = false;
       try {
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
               fallbackWarning = undefined;
+              pathsUnsupported = false;
               const importers = tx.importers!;
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
@@ -685,12 +688,7 @@ export function createLocalKnowledgeImporterHost(
               if (applied.fallback) {
                 fallbackWarning = `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`;
               }
-              if (applied.pathsUnsupported && !pathWarned.has(run.id)) {
-                pathWarned.add(run.id);
-                writer.warn(
-                  `Knowledge importer: run ${run.id} refused items placed by path: path placement needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
-                );
-              }
+              pathsUnsupported = !!applied.pathsUnsupported;
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
               if (settled && (settled.cursor ?? '') !== (hostState[SETTLE_CURSOR_KEY] ?? '')) {
@@ -744,6 +742,12 @@ export function createLocalKnowledgeImporterHost(
           }
         }
         if (fallbackWarning) writer.warn(fallbackWarning);
+        if (pathsUnsupported && !pathWarned.has(flush.runId)) {
+          pathWarned.add(flush.runId);
+          writer.warn(
+            `Knowledge importer: run ${flush.runId} refused items placed by path: path placement needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
+          );
+        }
         await runEmbeds(storage, embeds);
         return receipt;
       } catch (error) {
@@ -849,9 +853,8 @@ export function createLocalKnowledgeImporterHost(
         throw new KnowledgeImporterHostError(`Malformed finish: ${(error as Error).message}`, 400);
       }
       const { storage } = await storageAndImporters();
-      pathWarned.delete(request.runId);
       try {
-        return await storage.transaction(async tx => {
+        const receipt = await storage.transaction(async tx => {
           const importers = tx.importers!;
           const guard = await importers.lockWriterGuard('share');
           const run = await importers.lockRun(request.runId);
@@ -910,6 +913,8 @@ export function createLocalKnowledgeImporterHost(
           });
           return runReceipt(finished);
         });
+        pathWarned.delete(request.runId);
+        return receipt;
       } catch (error) {
         throw hostError(error);
       }

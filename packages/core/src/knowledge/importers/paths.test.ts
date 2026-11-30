@@ -130,6 +130,18 @@ describe('importer item paths', () => {
     expect(String(pathWarnings[0]![0])).toMatch(/supports page re-key; InMemoryKnowledgeStorage does not/);
   });
 
+  it('warns only for a flush that commits', async () => {
+    const { knowledge, run } = setup();
+    await withoutRekey(knowledge);
+    const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+    const storage = await knowledge.getStorage();
+    // Every save of this run's flush rolls back after the sink refused its path item.
+    vi.spyOn(Object.getPrototypeOf(storage.importers!), 'recordFlush').mockRejectedValue(new Error('disk full'));
+    const receipt = await run([{ op: 'declare', item: { sourceId: 'p', title: 'P', path: ['p'] } }]);
+    expect(receipt.outcome).toBe('failed');
+    expect(warn.mock.calls.filter(([message]) => /placed by path/.test(String(message)))).toHaveLength(0);
+  });
+
   it('warns once for a run whose path items span several flushes', async () => {
     const { knowledge, run } = setup();
     await withoutRekey(knowledge);
