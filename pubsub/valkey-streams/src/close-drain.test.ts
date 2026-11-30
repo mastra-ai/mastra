@@ -66,9 +66,9 @@ describe('close() drains in-flight publishes', () => {
   });
 
   it('releases a lease while close() flushes, and not once the writer has quit', async () => {
-    // A step that fails during shutdown releases its lease and nacks. The nack
-    // republishes through the writer that close() still holds open, so the release
-    // must go through too or the redelivered step finds its lease held.
+    // A run that ends during shutdown releases its agent thread lease and nacks.
+    // The nack republishes through the writer that close() still holds open, so the
+    // release must go through too or the redelivery finds the thread lease held.
     const xAdd = deferred<void>();
     const order: string[] = [];
     const writer = {
