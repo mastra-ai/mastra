@@ -16,6 +16,7 @@ type Env = {
   branch: string | null;
   envVars: Record<string, string> | null;
   deletedAt: string | null;
+  undoUntil?: string;
 };
 type Deploy = { id: string; environmentId: string; status: string; logs: string };
 
@@ -30,6 +31,10 @@ function environmentsApi() {
   const stored = new Map<string, Record<string, string>>();
   const deploys = new Map<string, Deploy>();
   let nextId = 1;
+  // The fixture's clock, which tests move forward to pass the undo window.
+  let offsetMs = 0;
+  const now = () => Date.now() + offsetMs;
+  const UNDO_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
 
   const wire = (env: Env) => {
     const vars = stored.get(env.id);
@@ -85,6 +90,7 @@ function environmentsApi() {
     if (!env) return send(404, { error: 'Environment not found' });
     if (rest === '/undelete' && method === 'POST') {
       if (!env.deletedAt) return send(409, { detail: 'Environment is not deleted' });
+      if (now() > Date.parse(env.undoUntil!)) return send(409, { detail: 'The undo window has passed' });
       env.deletedAt = null;
       return send(200, { ok: true, environment: wire(env) });
     }
@@ -99,13 +105,14 @@ function environmentsApi() {
         return send(200, { environment: wire(env) });
       }
       if (method === 'DELETE') {
-        const deletedAt = new Date().toISOString();
+        const deletedAt = new Date(now()).toISOString();
         if (url.searchParams.get('immediate') === 'true') {
           environments.delete(env.id);
           return send(200, { success: true, deletedAt, undoUntil: null });
         }
         env.deletedAt = deletedAt;
-        return send(200, { success: true, deletedAt, undoUntil: '2026-11-29T00:00:00.000Z' });
+        env.undoUntil = new Date(now() + UNDO_WINDOW_MS).toISOString();
+        return send(200, { success: true, deletedAt, undoUntil: env.undoUntil });
       }
     }
     const own = [...deploys.values()].filter(d => d.environmentId === env.id);
@@ -123,7 +130,8 @@ function environmentsApi() {
       const { logs: _, ...d } = deploy;
       return send(200, { deploy: { ...d, publicUrls: null } });
     }
-    if (dm![2] === '/logs') return send(200, { logs: deploy.logs });
+    if (dm![2] === '/logs' && method === 'GET') return send(200, { logs: deploy.logs });
+    if (dm![2] !== '/cancel' || method !== 'POST') return send(405, { detail: 'Method not allowed' });
     if (deploy.status !== 'queued') return send(400, { detail: 'Deploy can no longer be cancelled' });
     deploy.status = 'cancelled';
     return send(200, { id: deploy.id, status: deploy.status });
@@ -137,6 +145,10 @@ function environmentsApi() {
       const deploy = { id: `deploy_${nextId++}`, environmentId, status, logs };
       deploys.set(deploy.id, deploy);
       return deploy.id;
+    },
+    /** Moves the fixture's clock forward. */
+    advance(ms: number) {
+      offsetMs += ms;
     },
     get apiUrl() {
       return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -195,15 +207,21 @@ describe('MastraProject environments', () => {
     const { environments } = project();
     const env = await environments.create({ name: 'Doomed', type: 'preview' });
 
-    expect(await environments.delete(env.id)).toEqual({
-      deletedAt: expect.any(String),
-      undoUntil: '2026-11-29T00:00:00.000Z',
-    });
+    const deleted = await environments.delete(env.id);
+    expect(Date.parse(deleted.undoUntil!)).toBeGreaterThan(Date.parse(deleted.deletedAt!));
     await expect(environments.get(env.id)).rejects.toMatchObject({ status: 404 });
     expect(await environments.restore(env.id)).toMatchObject({ id: env.id, name: 'Doomed' });
 
     expect(await environments.delete(env.id, { immediate: true })).toMatchObject({ undoUntil: null });
     await expect(environments.restore(env.id)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('refuses to restore an environment past its undo window', async () => {
+    const { environments } = project();
+    const env = await environments.create({ name: 'Too late', type: 'preview' });
+    await environments.delete(env.id);
+    api.advance(3 * 24 * 60 * 60 * 1000);
+    await expect(environments.restore(env.id)).rejects.toThrow('The undo window has passed');
   });
 
   it("reads an environment's deploys and logs, cancels a queued one, and restarts the server", async () => {

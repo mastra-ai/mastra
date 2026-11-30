@@ -18,7 +18,10 @@ export interface GatewayKey {
   keyPrefix: string;
   region: GatewayRegion;
   revoked: boolean;
-  /** Changes whenever the key's settings do. `updateKey` uses it to refuse writing over a newer change. */
+  /**
+   * Changes whenever the key's settings do. Pass the revision of the key you edited as `updateKey`'s
+   * `expectedRevision` to refuse writing over a newer change.
+   */
   policyRevision: string;
   /** The models the key may call. `null` allows every model. */
   allowedModels: string[] | null;
@@ -56,8 +59,9 @@ export interface UpdateGatewayKeyInput {
   /** `null` removes the limit. */
   spendLimit?: GatewaySpendLimit | null;
   /**
-   * The `policyRevision` the change is based on. The update is refused when the key changed since.
-   * Defaults to the key's current revision, so the update wins over earlier changes.
+   * The `policyRevision` of the key the change is based on. The update is refused when the key
+   * changed since. When omitted, `updateKey` reads the current revision first, which only guards
+   * against changes made after that read.
    */
   expectedRevision?: string;
 }
@@ -148,7 +152,7 @@ export class PlatformGateway {
   /** Renames a key or changes its spend limit. */
   async updateKey(keyId: string, input: UpdateGatewayKeyInput): Promise<GatewayKey> {
     let { expectedRevision, ...changes } = input;
-    if (!expectedRevision) {
+    if (expectedRevision === undefined) {
       const key = (await this.listKeys()).find(k => k.keyId === keyId);
       if (!key) throw new MastraPlatformError(`Gateway key ${keyId} not found`, 404, null);
       expectedRevision = key.policyRevision;

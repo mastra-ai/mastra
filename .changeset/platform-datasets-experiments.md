@@ -14,7 +14,9 @@ const dataset = await project.datasets.get({ id: 'ds_123' });
 
 const { version } = await dataset.getDetails();
 const { experimentId } = await dataset.createExperiment({ name: 'baseline', version });
-for (const item of await dataset.listItems({ version })) {
+// A version on its own returns every item at that version, as an array.
+const items = await dataset.listItems({ version });
+for (const item of Array.isArray(items) ? items : items.items) {
   const output = await answer(item.input);
   await dataset.submitExperimentResult({
     experimentId,

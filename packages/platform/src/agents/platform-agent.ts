@@ -7,14 +7,15 @@ import type {
 import { Agent, MessageList } from '@mastra/core/agent';
 import type { AgentExecutionOptionsBase, PublicStructuredOutputOptions, ToolsInput } from '@mastra/core/agent';
 import type { AIV5ResponseMessage, MessageListInput } from '@mastra/core/agent/message-list';
+import { getErrorFromUnknown } from '@mastra/core/error';
 import type { LanguageModel } from '@mastra/core/llm';
 import type { MastraMemory } from '@mastra/core/memory';
-import { getErrorFromUnknown } from '@mastra/core/error';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { toStandardSchema } from '@mastra/core/schema';
 import { MastraModelOutput } from '@mastra/core/stream';
 import type { ChunkType, FullOutput } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
+import { MastraPlatformError } from '../provisioning/index';
 
 type ClientAgent = ReturnType<MastraClient['getAgent']>;
 
@@ -177,6 +178,8 @@ export class PlatformAgent extends Agent<string> {
   readonly #memory: PlatformAgentConfig['memory'];
   // Core's description is fixed at construction; `update()` can change the Platform's.
   #description: string | undefined;
+  // Counts tool refreshes, so an older refresh that answers last can't install stale tools.
+  #toolsRevision = 0;
 
   constructor(client: MastraClient, config: PlatformAgentConfig) {
     super({
@@ -235,7 +238,13 @@ export class PlatformAgent extends Agent<string> {
     return this.#description ?? '';
   }
 
-  /** Updates the agent and publishes a new version. Only the fields you pass change. */
+  /**
+   * Updates the agent and publishes a new version. Only the fields you pass change.
+   *
+   * Changing connections, skills, built-in tools, or code mode also reloads the agent's tools. If
+   * the update is published but that reload fails, this throws a `MastraPlatformError` whose
+   * `body` is the published agent; call {@link refreshTools} to retry the reload alone.
+   */
   async update(input: UpdatePlatformAgentInput): Promise<PlatformAgentRecord> {
     const record = await this.#client.request<PlatformAgentRecord>(this.#path, {
       method: 'PATCH',
@@ -247,9 +256,27 @@ export class PlatformAgent extends Agent<string> {
     if (input.model !== undefined) this.__updateModel({ model: platformModel(input.model) });
     // Connections, skills, and built-in tools change the agent's tools.
     if (input.connectionIds || input.skillIds || input.builtinTools || input.codeMode !== undefined) {
-      this.__setTools(this.#tools((await this.details()).tools ?? {}));
+      try {
+        await this.refreshTools();
+      } catch (error) {
+        throw new MastraPlatformError(
+          `Updated agent ${this.id}, but couldn't reload its tools: ${getErrorFromUnknown(error).message}. Call refreshTools() to retry.`,
+          undefined,
+          record,
+          { cause: error },
+        );
+      }
     }
     return record;
+  }
+
+  /** Reloads the agent's tools from the Platform, e.g. after its connections change elsewhere. */
+  async refreshTools(): Promise<void> {
+    const revision = ++this.#toolsRevision;
+    const { tools } = await this.details();
+    // A newer refresh started while this one waited; its tools are the current ones.
+    if (revision !== this.#toolsRevision) return;
+    this.__setTools(this.#tools(tools ?? {}));
   }
 
   /** Deletes the agent, its workspace bucket, and its Gateway key. */

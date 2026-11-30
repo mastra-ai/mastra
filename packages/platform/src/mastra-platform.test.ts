@@ -16,9 +16,9 @@ import { MastraServer } from '@mastra/hono';
 import { Memory } from '@mastra/memory';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { MastraPlatform, MastraProject, PlatformAgent, PlatformMemory } from './index';
+import { MastraPlatform, MastraPlatformError, MastraProject, PlatformAgent, PlatformMemory } from './index';
 
 const PROJECT_ID = 'proj_123';
 // A project access token is a JWT naming its project; the Platform verifies the signature.
@@ -186,8 +186,13 @@ afterEach(() => {
   process.env = { ...originalEnv };
 });
 
-function platform() {
-  return new MastraPlatform({ accessToken: ACCESS_TOKEN, apiUrl: platformApi.apiUrl });
+function platform(fetchImpl?: typeof fetch) {
+  return new MastraPlatform({
+    accessToken: ACCESS_TOKEN,
+    projectId: PROJECT_ID,
+    apiUrl: platformApi.apiUrl,
+    ...(fetchImpl && { fetch: fetchImpl }),
+  });
 }
 
 /** What a run's output says, without the ids and timestamps that differ between runs. */
@@ -363,6 +368,63 @@ describe('MastraPlatform managed agents', () => {
     expect(Object.keys(await client.listAgents())).not.toContain(agent.id);
     await expect(agent.delete()).rejects.toThrow(/404/);
     await expect(client.getAgent(agent.id)).rejects.toThrow(/404/);
+  });
+});
+
+describe("updating an agent's tools", () => {
+  const isDetailsRead = (input: RequestInfo | URL, init?: RequestInit) =>
+    (init?.method ?? 'GET') === 'GET' && /\/agents\/agent_\d+$/.test(String(input));
+
+  it('reports a published update whose tool reload failed, and reloads the tools alone on retry', async () => {
+    let failDetails = false;
+    const client = platform(async (input, init) => {
+      if (failDetails && isDetailsRead(input, init)) return new Response('busy', { status: 503 });
+      return fetch(input, init);
+    });
+    const agent = await client.createAgent({ name: 'Triage', instructions: 'Route incoming tickets.' });
+    agent.__setTools({});
+
+    failDetails = true;
+    const error = await agent.update({ name: 'Ticket triage', builtinTools: ['web_search'] }).catch(e => e);
+    expect(error).toBeInstanceOf(MastraPlatformError);
+    expect(error.message).toMatch(/^Updated agent agent_\d+, but couldn't reload its tools: .*refreshTools\(\)/);
+    expect(error.body).toMatchObject({ id: agent.id, name: 'Ticket triage' });
+    expect(agent.name).toBe('Ticket triage');
+    expect(Object.keys(await agent.listTools())).toEqual([]);
+
+    failDetails = false;
+    const patches = platformApi.updated.length;
+    await agent.refreshTools();
+    expect(platformApi.updated.length).toBe(patches);
+    expect(Object.keys(await agent.listTools())).toEqual(['lookupInvoice']);
+  });
+
+  it('keeps the tools of the latest refresh when an earlier one answers last', async () => {
+    const held: Array<() => void> = [];
+    let hold = false;
+    const client = platform(async (input, init) => {
+      if (hold && isDetailsRead(input, init)) {
+        const response = await fetch(input, init);
+        const body = (await response.json()) as { tools?: Record<string, unknown> };
+        const tools = held.length === 0 ? { stale: body.tools!.lookupInvoice } : body.tools;
+        const gate = new Promise<void>(resolve => held.push(resolve));
+        await gate;
+        return Response.json({ ...body, tools });
+      }
+      return fetch(input, init);
+    });
+    const agent = await client.createAgent({ name: 'Triage', instructions: 'Route incoming tickets.' });
+
+    hold = true;
+    const older = agent.refreshTools();
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const newer = agent.refreshTools();
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    held[1]!();
+    await newer;
+    held[0]!();
+    await older;
+    expect(Object.keys(await agent.listTools())).toEqual(['lookupInvoice']);
   });
 });
 
@@ -641,6 +703,27 @@ describe('MastraPlatform credentials', () => {
     // The client it came from still works in its own project.
     expect(client.projectId).toBe('proj_other');
     await agent.delete();
+  });
+
+  it('names the created agent when reading it back fails', async () => {
+    const project = new MastraProject({
+      accessToken: ACCESS_TOKEN,
+      projectId: PROJECT_ID,
+      apiUrl: platformApi.apiUrl,
+      // The Platform creates the agent, then fails the read that follows.
+      fetch: async (input, init) =>
+        (init?.method ?? 'GET') === 'GET' && String(input).includes('/agents/')
+          ? new Response(JSON.stringify({ error: 'Service unavailable' }), { status: 503 })
+          : fetch(input, init),
+    });
+
+    const error = await project.createAgent({ name: 'Half made', instructions: 'Help.' }).catch(e => e);
+
+    expect(error).toBeInstanceOf(MastraPlatformError);
+    expect(error.message).toMatch(/^Created agent \S+, but reading it back failed/);
+    expect(error.status).toBe(503);
+    expect(Object.keys(await project.listAgents())).toContain(error.body.id);
+    await (await platform().getAgent(error.body.id)).delete();
   });
 
   it('works in one project on its own, without the organization client', async () => {

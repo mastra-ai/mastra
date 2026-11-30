@@ -167,7 +167,7 @@ export class PlatformDatasets extends DatasetsManager {
       record =>
         (name === undefined || record.name.toLowerCase().includes(name)) &&
         (!filters?.datasetIds || filters.datasetIds.includes(record.id)) &&
-        (!filters?.targetIds || filters.targetIds.some(id => record.targetIds?.includes(id))),
+        (!filters?.targetIds?.length || filters.targetIds.some(id => record.targetIds?.includes(id))),
     );
     const { rows, pagination } = paginate(matches, page, perPage);
     return { datasets: rows, pagination };
