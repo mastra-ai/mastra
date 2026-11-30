@@ -1,8 +1,8 @@
 ---
-'@mastra/playground-ui': major
+'@mastra/playground-ui': minor
 ---
 
-**Breaking:** Removed the `@mastra/playground-ui/domains/skills/new-skill-editor` and `@mastra/playground-ui/domains/skills/use-new-skill-draft` subpaths. `SkillEditor` now edits saved skills and creates new ones, and creating a skill can start from an uploaded SKILL.md file or skill folder.
+Removed the `@mastra/playground-ui/domains/skills/new-skill-editor` and `@mastra/playground-ui/domains/skills/use-new-skill-draft` subpaths. `SkillEditor` now edits saved skills and creates new ones, and creating a skill can start from an uploaded SKILL.md file or skill folder.
 
 Pass `onCreate` and `useSkillEdits(NEW_SKILL)` to create a skill. The name becomes editable, the save bar says Create, and a Write or Upload switch lets people fill the fields from a SKILL.md.
 
