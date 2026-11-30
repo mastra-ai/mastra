@@ -2665,6 +2665,13 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect((await sequencePage('feed/plain')).sequence).toBeNull();
     });
 
+    it('refuses a declaration with a schema the store rejects, on a live page', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      const receipt = await run([channel({ orderBy: 'timeline', propertiesSchema: { type: 'array' } as never })]);
+      expect(receipt).toMatchObject({ counts: { refused: 1 }, refused: [{ sourceId: 'general', reason: 'invalid' }] });
+      expect((await sequencePage('feed/general')).sequence).toBeNull();
+    });
+
     it('refuses a declaration that changes a sequence order, and keeps the sequence as it was', async () => {
       const { run, sequencePage } = sequenceSetup();
       await run([channel({ orderBy: 'timeline' })]);
@@ -2703,6 +2710,9 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
 
       const receipt = await run([channel({ orderBy: 'timeline' })]);
       expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { merged: 1, refused: 0 }, refused: [] });
+      // A declaration the store would refuse is skipped the same way, not refused.
+      const invalid = await run([channel({ orderBy: 'timeline', propertiesSchema: { type: 'array' } as never })]);
+      expect(invalid).toMatchObject({ outcome: 'succeeded', counts: { merged: 1, refused: 0 }, refused: [] });
     });
 
     it('does not count a sequence write timeout after the settle pass against settling', async () => {
