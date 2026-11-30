@@ -3371,7 +3371,8 @@ class SessionState<TState = unknown> {
   ): Promise<boolean> {
     if (shouldApply && !shouldApply()) return false;
     const changedKeys = Object.keys(updates as Record<string, unknown>);
-    const newState = { ...this.#read(source), ...(updates as Record<string, unknown>) };
+    const previousState = this.#read(source) as Record<string, unknown>;
+    const newState = { ...previousState, ...(updates as Record<string, unknown>) };
     let validatedState: TState;
 
     if (this.#schema) {
@@ -3388,10 +3389,11 @@ class SessionState<TState = unknown> {
     if (
       !hydrating &&
       source.threadId &&
-      changedKeys.includes(ISOLATED_MEMORY_KEY) &&
-      (validatedState as Record<string, unknown>)[ISOLATED_MEMORY_KEY] === true
+      (validatedState as Record<string, unknown>)[ISOLATED_MEMORY_KEY] === true &&
+      (changedKeys.includes(ISOLATED_MEMORY_KEY) || previousState[ISOLATED_MEMORY_KEY] !== true)
     ) {
       await this.assertCanIsolateMemory(source.threadId);
+      if (!changedKeys.includes(ISOLATED_MEMORY_KEY)) changedKeys.push(ISOLATED_MEMORY_KEY);
     }
 
     // Re-check after async schema validation, immediately before mutating the

@@ -304,6 +304,8 @@ export interface TUIState {
   pendingNewThread: boolean;
   /** `/new --isolated` or `--new --isolated`: the pending new thread starts with no memory of earlier threads. */
   pendingThreadIsolatedMemory?: boolean;
+  /** Counts pending-thread requests, so a failed creation can tell whether a newer one replaced it. */
+  pendingThreadRequest?: number;
   /** In-flight creation of the pending new thread, shared by concurrent submissions. */
   pendingNewThreadCreation?: Promise<void>;
   /** Current thread title (for display in status line) */

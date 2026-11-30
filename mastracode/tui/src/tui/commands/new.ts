@@ -1,4 +1,5 @@
 import { disposeAssistantRenderState } from '../assistant-render-registry.js';
+import { requestPendingThread } from '../pending-thread.js';
 import { clearPendingTools } from '../state.js';
 import { setCurrentThreadTitle } from '../thread-title.js';
 import type { SlashCommandContext } from './types.js';
@@ -22,8 +23,7 @@ export async function handleNewCommand(ctx: SlashCommandContext, args: string[] 
   // stays local, so another instance running the thread keeps its run.
   state.session.thread.detachFromCurrent();
 
-  state.pendingNewThread = true;
-  state.pendingThreadIsolatedMemory = isolated;
+  requestPendingThread(state, isolated);
   state.globalBackgroundNotice.setActivities([]);
   setCurrentThreadTitle(state, undefined);
   disposeAssistantRenderState(state);

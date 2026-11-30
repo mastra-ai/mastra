@@ -2,6 +2,7 @@ import { ThreadLockError } from '@mastra/code-sdk/utils/thread-lock';
 import { SimpleProgressComponent } from './components/simple-progress.js';
 import { askModalQuestion } from './modal-question.js';
 import { showModalOverlay } from './overlay.js';
+import { requestPendingThread } from './pending-thread.js';
 import type { LocalRuntime } from './runtime.js';
 import type { TUIState } from './state.js';
 
@@ -12,8 +13,7 @@ export type StartupResumeIssue =
 /** `mastracode --new`: leave the session pending a new thread instead of resuming the latest one. */
 export async function startNewThreadOnStartup(state: TUIState): Promise<void> {
   if (state.local && state.session.thread.getId()) await startPendingNewThread(state, state.local);
-  state.pendingNewThread = true;
-  state.pendingThreadIsolatedMemory = state.options.startIsolatedThread === true;
+  requestPendingThread(state, state.options.startIsolatedThread === true);
 }
 
 /**

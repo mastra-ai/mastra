@@ -29,6 +29,7 @@ import { GOAL_JUDGE_INPUT_LOCK_MESSAGE } from '../goal-input-lock.js';
 import { handleAgentAborted, handleAgentEnd, handleGoalEvaluation } from '../handlers/agent-lifecycle.js';
 import type { EventHandlerContext } from '../handlers/types.js';
 import { MastraTUI, consumePendingImages, syncInitialThreadState } from '../mastra-tui.js';
+import { requestPendingThread } from '../pending-thread.js';
 import type { TUIState } from '../state.js';
 
 function createQueueState(overrides: Partial<TUIState> = {}): TUIState {
@@ -587,6 +588,46 @@ describe('MastraTUI queueing', () => {
     expect(queueMessage.mock.calls.map(([arg]) => arg.content)).toEqual(['first', 'second']);
     expect(tui.state.pendingNewThreadCreation).toBeUndefined();
   });
+
+  it.each([
+    ['finishes', (finish: { resolve: () => void; reject: (error: Error) => void }) => finish.resolve()],
+    ['fails', (finish: { resolve: () => void; reject: (error: Error) => void }) => finish.reject(new Error('boom'))],
+  ])(
+    'gives a /new --isolated issued during an earlier creation its own isolated thread when the earlier one %s',
+    async (_label, settleEarlier) => {
+      let earlier!: { resolve: () => void; reject: (error: Error) => void };
+      const create = vi
+        .fn()
+        .mockReturnValueOnce(new Promise<void>((resolve, reject) => (earlier = { resolve, reject })))
+        .mockResolvedValueOnce(undefined);
+      const queueMessage = vi.fn().mockResolvedValue(undefined);
+      const tui = Object.create(MastraTUI.prototype) as { state: any; queueFollowUpMessage: (text: string) => void };
+      tui.state = {
+        session: { queueMessage, thread: { create }, stream: { isActive: () => true } },
+        pendingNewThread: true,
+        pendingQueueSubmissions: 0,
+        pendingSlashCommands: [],
+        pendingSlashCommandMessageIds: [],
+        pendingImages: [],
+        ui: { requestRender: vi.fn() },
+      };
+      (tui as any).getEventContext = () => ({ state: tui.state });
+
+      tui.queueFollowUpMessage('for the ordinary thread');
+      requestPendingThread(tui.state, true);
+      tui.queueFollowUpMessage('for the isolated thread');
+      expect(create).toHaveBeenCalledTimes(1);
+
+      settleEarlier(earlier);
+      await vi.waitFor(() => expect(tui.state.pendingQueueSubmissions).toBe(0));
+
+      expect(create.mock.calls).toEqual([[{}], [{ isolatedMemory: true }]]);
+      const isolatedSend = queueMessage.mock.calls.findIndex(([arg]) => arg.content === 'for the isolated thread');
+      expect(queueMessage.mock.invocationCallOrder[isolatedSend]).toBeGreaterThan(create.mock.invocationCallOrder[1]!);
+      expect(tui.state.pendingNewThread).toBe(false);
+      expect(tui.state.pendingNewThreadCreation).toBeUndefined();
+    },
+  );
 
   it('runs held slash commands when the last queued submission fails while idle', async () => {
     const handleSlashCommand = vi.fn().mockResolvedValue(undefined);

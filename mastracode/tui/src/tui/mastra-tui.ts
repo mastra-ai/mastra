@@ -567,13 +567,15 @@ export class MastraTUI {
   }
 
   private createPendingNewThread(): Promise<void> | undefined {
-    if (this.state.pendingNewThreadCreation) return this.state.pendingNewThreadCreation;
-    if (!this.state.pendingNewThread) return undefined;
+    const inFlight = this.state.pendingNewThreadCreation;
+    if (!this.state.pendingNewThread) return inFlight;
     this.state.pendingNewThread = false;
-    const creation = createPendingThread(this.state).then(
+    // A /new issued while an earlier creation runs gets its own thread once that creation settles.
+    const start = () => createPendingThread(this.state);
+    const creation: Promise<void> = (inFlight ? inFlight.then(start, start) : start()).then(
       () => undefined,
       (error: unknown) => {
-        this.state.pendingNewThread = true;
+        if (this.state.pendingNewThreadCreation === creation) this.state.pendingNewThread = true;
         throw error;
       },
     );

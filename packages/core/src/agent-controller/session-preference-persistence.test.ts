@@ -297,6 +297,39 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     expect((await memory.getThreadById({ threadId: thread.id }))?.metadata?.isolatedMemory).toBeUndefined();
   });
 
+  it('checks isolatedMemory that a schema transform derives from another field', async () => {
+    const stateSchema = z
+      .object({ privateMode: z.boolean().optional(), isolatedMemory: z.boolean().optional() })
+      .transform(state => (state.privateMode ? { ...state, isolatedMemory: true } : state));
+    const controller = createController(storage, {}, stateSchema as any);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const memory = (await storage.getStore('memory'))!;
+
+    const fresh = await session.thread.create();
+    await session.state.set({ privateMode: true } as any);
+    expect((session.state.get() as any).isolatedMemory).toBe(true);
+    expect((await memory.getThreadById({ threadId: fresh.id }))?.metadata?.isolatedMemory).toBe(true);
+
+    const populated = await session.thread.create();
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'earlier',
+          role: 'user',
+          threadId: populated.id,
+          resourceId: populated.resourceId,
+          createdAt: new Date(),
+          content: { format: 2, parts: [{ type: 'text', text: 'earlier work' }] },
+        },
+      ] as any,
+    });
+
+    await expect(session.state.set({ privateMode: true } as any)).rejects.toThrow(/already has messages/);
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+    expect((await memory.getThreadById({ threadId: populated.id }))?.metadata?.isolatedMemory).toBeUndefined();
+  });
+
   it('does not seed isolatedMemory from a session tag', async () => {
     const controller = createController(storage);
     await controller.init();
