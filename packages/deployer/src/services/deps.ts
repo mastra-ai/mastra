@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { MastraBase } from '@internal/core/base';
 import { ErrorCategory, ErrorDomain, MastraError } from '@internal/core/error';
 import type { BundlerConfig } from '@internal/deployer';
+import { findWorkspaces } from '@internal/find-workspaces';
 import { parsePkgAndParentSelector } from '@pnpm/config.parse-overrides';
 import type { PackageSelector } from '@pnpm/config.parse-overrides';
 import { readJSON, writeJSON, ensureFile } from 'fs-extra/esm';
@@ -607,6 +608,83 @@ function resolveCatalogSpec(workspace: Record<string, unknown>, name: string, sp
   return isRecord(catalog) ? catalog[name] : undefined;
 }
 
+type BunOverride = string | { [name: string]: BunOverride };
+
+// Order Bun 1.4 searches the root manifest for a `$name` reference.
+const BUN_REFERENCE_FIELDS = ['optionalDependencies', 'devDependencies', 'dependencies', 'peerDependencies'];
+
+/** Splits a Bun `overrides` key into the package name and the optional version range after it. */
+function parseBunOverrideKey(key: string): { name: string; range?: string } {
+  const at = key.indexOf('@', 1);
+  return at === -1 ? { name: key } : { name: key.slice(0, at), range: key.slice(at + 1) };
+}
+
+function bunRangeMatches(range: string | undefined, version: string | undefined): boolean {
+  return range === undefined || (!!version && semver.satisfies(version, range));
+}
+
+/**
+ * Orders the keys targeting one package so that merging them in order reproduces the rule Bun applies:
+ * a `name@range` key beats the bare `name` key, and between ranged keys the one that sorts first wins.
+ */
+function byBunPrecedence(a: string, b: string): number {
+  const ranged =
+    Number(parseBunOverrideKey(a).range !== undefined) - Number(parseBunOverrideKey(b).range !== undefined);
+  return ranged || (a < b ? 1 : a > b ? -1 : 0);
+}
+
+/**
+ * Returns the override with `$name` and `catalog:` references resolved against the source root manifest,
+ * dropping (with a warning) any spec only the source workspace can resolve.
+ */
+function toPortableBunOverride(
+  root: Record<string, unknown>,
+  selector: string,
+  name: string,
+  spec: unknown,
+  warn: (message: string) => void,
+): BunOverride | undefined {
+  if (isRecord(spec)) {
+    const nested: Record<string, BunOverride> = {};
+    for (const [key, value] of Object.entries(spec)) {
+      const childName = key === '.' ? name : parseBunOverrideKey(key).name;
+      const portable = toPortableBunOverride(root, `${selector} > ${key}`, childName, value, warn);
+      if (portable !== undefined) nested[key] = portable;
+    }
+    return Object.keys(nested).length > 0 ? nested : undefined;
+  }
+  if (typeof spec !== 'string') return undefined;
+
+  let resolved: unknown = spec;
+  if (spec.startsWith('$')) {
+    const reference = spec.slice(1);
+    resolved = BUN_REFERENCE_FIELDS.map(field => root[field])
+      .filter(isRecord)
+      .find(deps => typeof deps[reference] === 'string')?.[reference];
+  } else if (spec.startsWith('catalog:')) {
+    resolved =
+      (isRecord(root.workspaces) ? resolveCatalogSpec(root.workspaces, name, spec) : undefined) ??
+      resolveCatalogSpec(root, name, spec);
+  }
+  if (typeof resolved !== 'string' || SOURCE_WORKSPACE_SPEC.test(resolved)) {
+    warn(`Skipping Bun override "${selector}": "${spec}" can only be resolved from the source workspace.`);
+    return undefined;
+  }
+  return resolved;
+}
+
+function mergeBunOverride(target: Record<string, BunOverride>, key: string, value: BunOverride) {
+  const current = target[key];
+  target[key] = isRecord(current) && isRecord(value) ? { ...current, ...value } : value;
+}
+
+/** Returns the package names in a Bun `resolutions` key (`ms`, `debug/ms`, `@scope/pkg@^1`), ignoring leading globstars. */
+function parseBunResolutionKey(key: string): string[] {
+  return (key.replace(/^(?:\*\*\/)+/, '').match(/@[^/]+\/[^/]+|[^/]+/g) ?? []).map(
+    segment => parseBunOverrideKey(segment).name,
+  );
+}
+
 /** Returns the extension with catalog specs resolved, or the first spec the output directory can't install. */
 function resolvePackageExtension(
   workspace: Record<string, unknown>,
@@ -1022,6 +1100,114 @@ export class Deps extends MastraBase {
     await writeJSON(outputPackageJsonPath, outputPkg, { spaces: 2 });
   }
 
+  /**
+   * Copies the source root's Bun `overrides` (or `resolutions` when it declares no `overrides`) into the
+   * output's package.json so `bun install` there resolves the versions the project pinned. Bun reads
+   * `overrides` ahead of `resolutions`, so the packed workspace tarballs the deployer pins in `resolutions`
+   * are written into the same field and keep winning over a source override for the same package.
+   */
+  private async copyBunOverridesToOutput(dir: string): Promise<void> {
+    if (!this.lockFile) return;
+    const sourceRoot = path.dirname(this.lockFile.path);
+    const outputDir = path.resolve(dir);
+    if (outputDir === path.resolve(sourceRoot) || outputDir === path.resolve(this.rootDir)) return;
+
+    const outputManifestPath = path.join(dir, 'package.json');
+    let root: unknown;
+    let output: unknown;
+    try {
+      root = await readJSON(path.join(sourceRoot, 'package.json'));
+      output = await readJSON(outputManifestPath);
+    } catch {
+      return;
+    }
+    if (!isRecord(root) || !isRecord(output)) return;
+
+    const field = isRecord(root.overrides) ? 'overrides' : isRecord(root.resolutions) ? 'resolutions' : undefined;
+    if (!field) return;
+    const entries = root[field] as Record<string, unknown>;
+
+    const warn = (message: string) => this.logger.warn(message);
+    const packed: Record<string, string> = {};
+    if (isRecord(output.resolutions)) {
+      for (const [name, spec] of Object.entries(output.resolutions)) {
+        if (typeof spec === 'string' && spec.startsWith('file:./workspace-module/')) packed[name] = spec;
+      }
+    }
+    const outputName = typeof output.name === 'string' ? output.name : undefined;
+    const app = await readPackageIdentity(path.join(this.rootDir, 'package.json'));
+    const appName = app && app.name !== outputName ? app.name : undefined;
+    // A package of the source install that shares the generated name; the app itself may also be called that.
+    const takenName = app?.name === outputName ? undefined : outputName;
+    const carried: Record<string, BunOverride> = {};
+
+    if (field === 'resolutions') {
+      for (const [key, spec] of Object.entries(entries)) {
+        const segments = parseBunResolutionKey(key);
+        const target = segments.at(-1);
+        if (!target) continue;
+        if (packed[target]) {
+          warn(`Not copying Bun resolution "${key}": the packed workspace tarball replaces "${target}".`);
+          continue;
+        }
+        if (segments.length === 2 && segments[0] === takenName) {
+          warn(`Not copying Bun resolution "${key}": "${outputName}" is the name of the output package.`);
+          continue;
+        }
+        const portable = toPortableBunOverride(root, key, target, spec, warn);
+        if (typeof portable !== 'string') continue;
+        carried[segments.length === 2 && segments[0] === appName ? `${outputName}/${target}` : key] = portable;
+      }
+    } else {
+      const workspaceVersions = new Map<string, string | undefined>();
+      if (Object.keys(packed).length > 0) {
+        for (const workspace of (await findWorkspaces(sourceRoot)) ?? []) {
+          workspaceVersions.set(workspace.package.name, workspace.package.version);
+        }
+      }
+      // Version-qualified keys for the app and packed packages are folded into one bare key, because
+      // those packages change name or version in the output. Merging in Bun's precedence order keeps the
+      // nested pins Bun applied in the source install.
+      for (const key of Object.keys(entries).sort(byBunPrecedence)) {
+        const { name, range } = parseBunOverrideKey(key);
+        const spec = entries[key];
+        const nested = () =>
+          isRecord(spec)
+            ? toPortableBunOverride(
+                root,
+                key,
+                name,
+                Object.fromEntries(Object.entries(spec).filter(([k]) => k !== '.')),
+                warn,
+              )
+            : undefined;
+
+        if (name === appName && outputName) {
+          if (!isRecord(spec) || !bunRangeMatches(range, app?.version)) continue;
+          const value = nested();
+          if (isRecord(value)) mergeBunOverride(carried, outputName, value);
+        } else if (name === takenName) {
+          warn(`Not copying Bun override "${key}": "${outputName}" is the name of the output package.`);
+        } else if (packed[name]) {
+          if (!isRecord(spec)) {
+            warn(`Not copying Bun override "${key}": the packed workspace tarball replaces "${name}".`);
+            continue;
+          }
+          if (!bunRangeMatches(range, workspaceVersions.get(name))) continue;
+          const value = nested();
+          mergeBunOverride(carried, name, { ...(isRecord(value) ? value : {}), '.': packed[name] });
+        } else {
+          const value = toPortableBunOverride(root, key, name, spec, warn);
+          if (value !== undefined) carried[key] = value;
+        }
+      }
+    }
+
+    if (Object.keys(carried).length === 0) return;
+    output[field] = field === 'overrides' ? { ...packed, ...carried } : { ...carried, ...packed };
+    await writeJSON(outputManifestPath, output, { spaces: 2 });
+  }
+
   private getNpmArgs(options: ArchitectureOptions): string[] {
     const args: string[] = [];
     if (options.cpu) args.push(`--cpu=${options.cpu.join(',')}`);
@@ -1112,6 +1298,7 @@ export class Deps extends MastraBase {
         await this.copyYarnPatches(dir);
         break;
       case 'bun':
+        await this.copyBunOverridesToOutput(dir);
         await this.copyBunPatchesToOutput(dir);
         break;
       case 'npm':
