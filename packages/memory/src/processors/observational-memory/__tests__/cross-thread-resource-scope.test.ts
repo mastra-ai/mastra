@@ -291,60 +291,75 @@ describe('repro #15367 — cross-thread messages with resource-scoped OM', () =>
 });
 
 describe('isolated threads under resource-scoped OM', () => {
-  it('keeps a thread marked isolatedMemory out of a sibling thread observer batch', async () => {
-    const store = new InMemoryStore();
-    const observerModel = createSimpleModel(resourceObserverText);
-    const memory = new Memory({
-      storage: store,
-      options: {
-        lastMessages: 5,
-        observationalMemory: {
-          enabled: true,
-          scope: 'resource',
-          observation: { model: observerModel as any, messageTokens: 20, bufferTokens: false },
-          reflection: { model: createSimpleModel(observerText) as any, observationTokens: 50000 },
-        },
-      },
-    });
-    const agent = new Agent({
-      id: 'isolated-sibling',
-      name: 'isolated-sibling',
-      instructions: 'helpful',
-      model: createMockOmModel(longResponseText) as any,
-      tools: { test: omTriggerTool },
-      memory,
-    });
-
-    const resource = 'resource-isolated';
-    await memory.createThread({
-      threadId: 'thread-isolated',
-      resourceId: resource,
-      metadata: { isolatedMemory: true },
-    });
-    const memoryStore = await store.getStore('memory');
-    await memoryStore!.saveMessages({
-      messages: [
-        {
-          id: 'isolated-user-1',
-          threadId: 'thread-isolated',
-          resourceId: resource,
-          role: 'user',
-          createdAt: new Date(Date.now() - 60_000),
-          content: {
-            format: 2,
-            parts: [{ type: 'text', text: 'ISOLATED-ONLY planning notes for the private thread' }],
+  it.each([0, 100])(
+    'keeps a thread marked isolatedMemory out of a sibling observer batch with %i newer threads',
+    async newerThreads => {
+      const store = new InMemoryStore();
+      const observerModel = createSimpleModel(resourceObserverText);
+      const memory = new Memory({
+        storage: store,
+        options: {
+          lastMessages: 5,
+          observationalMemory: {
+            enabled: true,
+            scope: 'resource',
+            observation: { model: observerModel as any, messageTokens: 20, bufferTokens: false },
+            reflection: { model: createSimpleModel(observerText) as any, observationTokens: 50000 },
           },
-        } as any,
-      ],
-    });
+        },
+      });
+      const agent = new Agent({
+        id: 'isolated-sibling',
+        name: 'isolated-sibling',
+        instructions: 'helpful',
+        model: createMockOmModel(longResponseText) as any,
+        tools: { test: omTriggerTool },
+        memory,
+      });
 
-    await agent.generate('Hello from thread B, I need help with something important.', {
-      memory: { thread: 'thread-B', resource },
-    });
+      const resource = 'resource-isolated';
+      const memoryStore = await store.getStore('memory');
+      const dayAgo = new Date(Date.now() - 86_400_000);
+      await memoryStore!.saveThread({
+        thread: {
+          id: 'thread-isolated',
+          resourceId: resource,
+          title: 'isolated',
+          createdAt: dayAgo,
+          updatedAt: dayAgo,
+          metadata: { isolatedMemory: true },
+        },
+      });
+      for (let i = 0; i < newerThreads; i++) {
+        await memory.createThread({ threadId: `thread-newer-${i}`, resourceId: resource });
+      }
+      const { threads: firstPage } = await memoryStore!.listThreads({ filter: { resourceId: resource } });
+      expect(firstPage.some(thread => thread.id === 'thread-isolated')).toBe(newerThreads === 0);
+      await memoryStore!.saveMessages({
+        messages: [
+          {
+            id: 'isolated-user-1',
+            threadId: 'thread-isolated',
+            resourceId: resource,
+            role: 'user',
+            createdAt: new Date(Date.now() - 60_000),
+            content: {
+              format: 2,
+              parts: [{ type: 'text', text: 'ISOLATED-ONLY planning notes for the private thread' }],
+            },
+          } as any,
+        ],
+      });
 
-    expect(observerModel.doStreamCalls.length).toBeGreaterThan(0);
-    expect(JSON.stringify(observerModel.doStreamCalls.map(call => call.prompt))).not.toContain('ISOLATED-ONLY');
-    const isolated = await memory.getThreadById({ threadId: 'thread-isolated' });
-    expect(getThreadOMMetadata(isolated?.metadata)).toBeUndefined();
-  }, 60000);
+      await agent.generate('Hello from thread B, I need help with something important.', {
+        memory: { thread: 'thread-B', resource },
+      });
+
+      expect(observerModel.doStreamCalls.length).toBeGreaterThan(0);
+      expect(JSON.stringify(observerModel.doStreamCalls.map(call => call.prompt))).not.toContain('ISOLATED-ONLY');
+      const isolated = await memory.getThreadById({ threadId: 'thread-isolated' });
+      expect(getThreadOMMetadata(isolated?.metadata)).toBeUndefined();
+    },
+    60000,
+  );
 });

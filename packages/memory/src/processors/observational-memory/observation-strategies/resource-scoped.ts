@@ -105,6 +105,17 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
         .map(thread => thread.id),
     );
     const allThreads = resourceThreads.filter(thread => !isolatedThreadIds.has(thread.id));
+    // listThreads is paged, but the current context can hold messages from any thread of the resource.
+    const listedThreadIds = new Set(resourceThreads.map(thread => thread.id));
+    const unlistedSourceThreadIds = new Set(
+      currentThreadMessages
+        .map(msg => msg.threadId)
+        .filter((id): id is string => !!id && id !== currentThreadId && !listedThreadIds.has(id)),
+    );
+    for (const threadId of unlistedSourceThreadIds) {
+      const thread = await this.storage.getThreadById({ threadId });
+      if (thread?.metadata?.isolatedMemory === true) isolatedThreadIds.add(threadId);
+    }
     const threadMetadataMap = new Map<string, { lastObservedAt?: string }>();
 
     for (const thread of allThreads) {
