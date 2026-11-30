@@ -64,7 +64,8 @@ thrown. Note that `id` and `description` can only be set at creation time.
   {
     name: 'vectorStoreName',
     type: 'string',
-    description: 'Name of the vector store to query. (Can be set at creation or overridden at runtime.)',
+    description:
+      'Name of the vector store to query. (Can be set at creation or overridden at runtime.) Optional when you pass `vectorStore` directly.',
     isOptional: false,
   },
   {
@@ -107,8 +108,8 @@ thrown. Note that `id` and `description` can only be set at creation time.
         parameters: [
           {
             name: 'model',
-            type: 'MastraLanguageModel',
-            description: 'Language model to use for reranking',
+            type: 'MastraLanguageModel | RelevanceScoreProvider',
+            description: 'Language model or relevance score provider to use for reranking',
             isOptional: false,
           },
           {
