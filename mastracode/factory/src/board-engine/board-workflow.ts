@@ -1,3 +1,4 @@
+import { CARD_RUN_STATES } from '@internal/factory-contract';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 
@@ -10,15 +11,8 @@ export function boardRunId(workItemId: string): string {
   return `${RUN_ID_PREFIX}${workItemId}`;
 }
 
-export const FACTORY_CARD_STEP_STATES = [
-  'resting',
-  'awaiting_start',
-  'running',
-  'probing',
-  'awaiting_approval',
-  'needs_attention',
-  'terminal',
-] as const;
+/** The wire's run states, so what the engine records is what the card detail route answers. */
+export const FACTORY_CARD_STEP_STATES = CARD_RUN_STATES;
 
 /** How many run ends a card's run remembers; a telling that comes later than this many others is rare. */
 export const COUNTED_RUN_ENDS = 8;

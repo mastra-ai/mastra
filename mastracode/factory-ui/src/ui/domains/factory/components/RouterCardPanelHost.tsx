@@ -13,6 +13,7 @@ import { CardPanelHostContext } from '@mastra/playground-ui/domains/factory';
 import type { CardPanelHost } from '@mastra/playground-ui/domains/factory';
 import { relationshipPath } from '../services/relationshipPath';
 import { useSourceDescription } from './BoardCardDetails';
+import { CardRunState } from './CardRunState';
 
 /** Factory's card panel host: router links, provider descriptions and session liveness. */
 export function RouterCardPanelHost({ factoryId, children }: { factoryId: string; children: ReactNode }) {
@@ -37,6 +38,7 @@ export function RouterCardPanelHost({ factoryId, children }: { factoryId: string
         const projectRepositoryId = cardProjectRepositoryId(repositories, item, repository?.projectRepositoryId);
         return useSourceDescription(item, projectRepositoryId, factoryId);
       },
+      cardRunState: (item, boards) => <CardRunState item={item} factoryId={factoryId} boards={boards} />,
       workspaceSkeleton: <WorkspaceSectionSkeleton />,
     }),
     [factoryId],
