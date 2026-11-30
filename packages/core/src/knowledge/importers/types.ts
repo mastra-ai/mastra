@@ -65,6 +65,8 @@ export interface KnowledgeImportCounts {
   moved: number;
   removed: number;
   stubbed: number;
+  /** Upserts skipped because someone merged the item's page into another page. */
+  merged: number;
   refused: number;
 }
 
@@ -78,6 +80,11 @@ export interface KnowledgeImporterFlushReceipt extends Omit<KnowledgeImportCount
    * allows; each does one bounded slice. Stored with the receipt, so a replay returns the same value.
    */
   pending?: boolean;
+  /**
+   * Why the host saved this flush op by op instead of in one batch, when it did. Diagnostics only:
+   * the end state is the same either way. The run's counts add `fallbacks: 1` for each such flush.
+   */
+  fallback?: string;
 }
 
 /** One numbered batch from the runner. All or nothing. */

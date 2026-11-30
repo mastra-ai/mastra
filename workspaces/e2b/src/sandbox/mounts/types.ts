@@ -26,6 +26,17 @@ export interface MountContext {
     warn: (message: string, ...args: unknown[]) => void;
     error: (message: string, ...args: unknown[]) => void;
   };
+  /**
+   * Called immediately before the provider issues its FUSE mount command, and
+   * throws when the mount() call that started this provider mount no longer owns
+   * the path (a newer mount() or an explicit unmount() took it, or the sandbox
+   * stopped while this call was preparing).
+   *
+   * The provider has to ask at this point because it runs several remote commands
+   * of its own before the mount command: a call that lost the path during them
+   * must not issue a stale FUSE mount after a newer mount has already succeeded.
+   */
+  assertMountStillOwned?: () => void;
 }
 
 /**
