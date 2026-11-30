@@ -87,6 +87,42 @@ function getObservationalMemoryProcessorStore(processor: unknown): MemoryStorage
     : undefined;
 }
 
+type ProcessorGraphEntry = { type: string; step?: unknown; steps?: ProcessorGraphEntry[] };
+
+/**
+ * Whether a processor workflow contains a step wrapping the processor with `id`, anywhere in its
+ * graph (sequential, branch, parallel, loop, foreach, nested workflow). Mirrors the detection
+ * `@mastra/memory` uses to let such a processor replace its config-enabled default.
+ */
+function workflowContainsProcessorId(workflow: unknown, id: string): boolean {
+  const seen = new Set<unknown>();
+
+  const matchesStep = (step: unknown): boolean => {
+    if (!step || typeof step !== 'object' || seen.has(step)) return false;
+    seen.add(step);
+    const {
+      processorId,
+      id: stepId,
+      stepGraph,
+    } = step as {
+      processorId?: unknown;
+      id?: unknown;
+      stepGraph?: ProcessorGraphEntry[];
+    };
+    if (Array.isArray(stepGraph)) return stepGraph.some(matchesEntry);
+    return processorId !== undefined ? processorId === id : stepId === `processor:${id}`;
+  };
+
+  const isEntry = (value: unknown): value is ProcessorGraphEntry =>
+    !!value && typeof value === 'object' && 'type' in value && 'step' in value;
+
+  const matchesEntry = (entry: ProcessorGraphEntry): boolean =>
+    (isEntry(entry.step) ? matchesEntry(entry.step) : matchesStep(entry.step)) ||
+    (entry.steps ?? []).some(matchesEntry);
+
+  return matchesStep(workflow);
+}
+
 export type MemoryProcessorOpts = {
   systemMessage?: string;
   memorySystemMessage?: string;
@@ -867,6 +903,7 @@ https://mastra.ai/en/docs/memory/overview`,
    * Config-enabled observational memory runs on this Memory's store. An explicitly configured
    * processor runs on the store of its own engine, which can differ from this Memory's store,
    * and replaces the config-enabled processor for that phase, so only its store is checked.
+   * A processor nested in a processor workflow replaces it as well.
    */
   protected observationalMemoryHandlesHistory(
     configuredProcessors: (InputProcessorOrWorkflow | OutputProcessorOrWorkflow)[],
@@ -877,6 +914,12 @@ https://mastra.ai/en/docs/memory/overview`,
       .filter(p => !isProcessorWorkflow(p) && p.id === 'observational-memory')
       .map(p => getObservationalMemoryProcessorStore(p) ?? memoryStore);
     if (storesInUse.length === 0 && isObservationalMemoryEnabled(config.observationalMemory)) {
+      // A processor nested in a processor workflow also replaces the config-enabled one. Its
+      // engine is not reachable through the workflow step, so its store cannot be checked here.
+      const nestedProcessorReplacesConfig = configuredProcessors.some(
+        p => isProcessorWorkflow(p) && workflowContainsProcessorId(p, 'observational-memory'),
+      );
+      if (nestedProcessorReplacesConfig) return true;
       storesInUse.push(memoryStore);
     }
     if (storesInUse.length === 0) return false;

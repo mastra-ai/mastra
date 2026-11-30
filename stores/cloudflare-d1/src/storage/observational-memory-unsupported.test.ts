@@ -1,7 +1,9 @@
 import { Agent } from '@mastra/core/agent';
-import type { Processor } from '@mastra/core/processors';
+import { ProcessorStepSchema } from '@mastra/core/processors';
+import type { Processor, ProcessorWorkflow } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
+import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { Memory } from '@mastra/memory';
 import { Miniflare } from 'miniflare';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -38,7 +40,11 @@ describe('Observational memory on D1 (unsupported store)', () => {
     });
   }
 
-  function createAgent(memory: Memory, processors: Processor[] = [], outputProcessors: Processor[] = processors) {
+  function createAgent(
+    memory: Memory,
+    processors: (Processor | ProcessorWorkflow)[] = [],
+    outputProcessors: (Processor | ProcessorWorkflow)[] = processors,
+  ) {
     const prompts: unknown[] = [];
     const agent = new Agent({
       id: 'om-unsupported-agent',
@@ -132,6 +138,29 @@ describe('Observational memory on D1 (unsupported store)', () => {
 
     expect(prompts).toHaveLength(2);
     // The explicit processor saved the first turn and loaded it into the second.
+    expect(JSON.stringify(prompts[1])).toContain('My favourite colour is teal.');
+  });
+
+  it('uses an explicit processor nested in a processor workflow when observational memory is also enabled in config', async () => {
+    // Same as above, but the explicit processor runs as a step inside a processor workflow.
+    const memory = await createMemory('om_workflow_wins');
+    const supportedMemory = new Memory({
+      storage: new InMemoryStore(),
+      options: { observationalMemory: { model: 'openai/gpt-4o-mini' } },
+    });
+    const omProcessor = (await supportedMemory.getInputProcessors()).find(p => p.id === 'observational-memory');
+    expect(omProcessor).toBeDefined();
+    const wrap = (id: string) =>
+      createWorkflow({ id, inputSchema: ProcessorStepSchema, outputSchema: ProcessorStepSchema })
+        .then(createStep(omProcessor!))
+        .commit();
+    const { agent, prompts } = createAgent(memory, [wrap('om-input-workflow')], [wrap('om-output-workflow')]);
+    const memoryOptions = { thread: 'thread-workflow-wins', resource: 'user-1' };
+
+    await agent.generate('My favourite colour is teal.', { memory: memoryOptions });
+    await agent.generate('What is my favourite colour?', { memory: memoryOptions });
+
+    expect(prompts).toHaveLength(2);
     expect(JSON.stringify(prompts[1])).toContain('My favourite colour is teal.');
   });
 
