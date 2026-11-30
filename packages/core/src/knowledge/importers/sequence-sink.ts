@@ -4,6 +4,7 @@ import type { KnowledgeImportersStorage } from '../../storage/domains/knowledge/
 import {
   checkKnowledgeSequenceLightItem,
   KnowledgeSequenceOrderByChangeError,
+  KnowledgeSequenceNotFoundError,
   KnowledgeSequencePageItemError,
   KnowledgeSequenceSchemaInvalidError,
   KnowledgeSequenceTooManyChildrenError,
@@ -155,26 +156,40 @@ export async function applyKnowledgeImportSequenceOps(
       }
       removes.push({ externalId, writtenBy });
     }
+    // Bulk writers check the sequence's live page before writing, unlike getSequence. Each call
+    // refuses only its own items: upserts that committed stay counted if the removes then miss.
+    const refuseIfGone = (error: unknown, items: { externalId: string }[]) => {
+      if (!(error instanceof KnowledgeSequenceNotFoundError)) throw error;
+      for (const item of items) refuse(sequence, item.externalId);
+    };
     if (upserts.length > 0) {
-      const results = await sequences.upsertItems({
-        sequenceId: pageId,
-        items: upserts.map(item => toInput(item, writtenBy)),
-        refusals: 'report',
-      });
-      results.forEach((written, i) => {
-        if (written.status === 'refused') return refuse(sequence, upserts[i]!.externalId);
-        if (written.status === 'created' || written.status === 'updated') {
-          result.items[written.status]++;
-          result.applied = true;
-        } else result.items.unchanged++;
-      });
+      try {
+        const results = await sequences.upsertItems({
+          sequenceId: pageId,
+          items: upserts.map(item => toInput(item, writtenBy)),
+          refusals: 'report',
+        });
+        results.forEach((written, i) => {
+          if (written.status === 'refused') return refuse(sequence, upserts[i]!.externalId);
+          if (written.status === 'created' || written.status === 'updated') {
+            result.items[written.status]++;
+            result.applied = true;
+          } else result.items.unchanged++;
+        });
+      } catch (error) {
+        refuseIfGone(error, upserts);
+      }
     }
     if (removes.length > 0) {
-      for (const removed of await sequences.removeItems({ sequenceId: pageId, items: removes })) {
-        if (removed.status === 'removed') {
-          result.items.removed++;
-          result.applied = true;
-        } else result.items.unchanged++;
+      try {
+        for (const removed of await sequences.removeItems({ sequenceId: pageId, items: removes })) {
+          if (removed.status === 'removed') {
+            result.items.removed++;
+            result.applied = true;
+          } else result.items.unchanged++;
+        }
+      } catch (error) {
+        refuseIfGone(error, removes);
       }
     }
   }

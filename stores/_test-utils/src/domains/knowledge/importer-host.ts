@@ -2715,6 +2715,45 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(invalid).toMatchObject({ outcome: 'succeeded', counts: { merged: 1, refused: 0 }, refused: [] });
     });
 
+    it.each([
+      ['sequenceItem', 'merged'],
+      ['removeSequenceItem', 'merged'],
+      ['sequenceItem', 'deleted'],
+      ['removeSequenceItem', 'deleted'],
+    ] as const)('refuses %s on a %s sequence without rolling back a valid sibling write', async (op, state) => {
+      const { knowledge, run, sequencePage } = sequenceSetup();
+      await run([channel(), message('m1')]);
+      const storage = await knowledge.getStorage();
+      const { page: source } = await sequencePage('feed/general');
+      const keeper = await storage.createPage({
+        parentId: source!.parentId!,
+        key: 'keeper',
+        name: 'Keeper',
+        body: 'kept',
+        provenance: { author: 'agent:dana' },
+      });
+      if (state === 'merged') {
+        await storage.mergePages({
+          sourceId: source!.id,
+          sourceVersion: source!.version,
+          targetId: keeper.id,
+          provenance: { author: 'agent:dana' },
+        });
+      } else {
+        await storage.deletePage({ id: source!.id, expectedVersion: source!.version, deletedBy: 'agent:dana' });
+      }
+      const receipt = await run([
+        { op: 'upsert', item: { sourceId: 'sibling', title: 'Sibling', body: 'must commit' } },
+        op === 'sequenceItem' ? message('m1') : { op, sequence: 'general', externalId: 'm1' },
+      ]);
+      expect(receipt).toMatchObject({
+        outcome: 'succeeded',
+        counts: { created: 1, items: { created: 0, updated: 0, removed: 0, refused: 1 } },
+        refused: [{ sourceId: 'general', externalId: 'm1', reason: 'invalid' }],
+      });
+      expect((await sequencePage('feed/sibling')).page).toMatchObject({ body: 'must commit' });
+    });
+
     it('does not count a sequence write timeout after the settle pass against settling', async () => {
       const { knowledge, run } = sequenceSetup();
       // The first run makes the binding folder, so the next flush runs a settle pass before its items.
