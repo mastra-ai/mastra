@@ -1051,6 +1051,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                 parts: [{ type: 'text', text: feedback }],
                 metadata: {
                   mode: 'stream',
+                  iterationFeedback: true,
                   completionResult: { suppressFeedback: true },
                 },
                 format: 2,
