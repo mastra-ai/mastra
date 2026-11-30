@@ -142,7 +142,7 @@ function patchedFields(patch: Record<string, unknown>): string[] {
 }
 
 /** Audits a change that is already saved: a failed emit must not turn the saved change into an error. */
-async function emitCommitted(audit: AuditEmitter, event: Parameters<AuditEmitter['emit']>[0]): Promise<void> {
+export async function emitCommitted(audit: AuditEmitter, event: Parameters<AuditEmitter['emit']>[0]): Promise<void> {
   try {
     await audit.emit(event);
   } catch (error) {

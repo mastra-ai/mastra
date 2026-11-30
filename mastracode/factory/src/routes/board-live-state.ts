@@ -15,6 +15,7 @@ import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { resolveFactoryProposal, retryFactoryDecision } from '../work-items/decision-actions.js';
+import { emitCommitted } from './board-work-items.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { decisionSummary, encodeDecisionCursor } from './decision-wire.js';
 import type { RouteDependencies } from './route.js';
@@ -76,7 +77,8 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
         const registry = await boards.load(resolved);
         const settled = await resolveFactoryProposal({
           workItems,
-          audit: input => audit.emit({ context, input }),
+          // The decision is saved before its audit; a failed audit is logged, not the request's error.
+          audit: input => emitCommitted(audit, { context, input }),
           orgId: resolved.orgId,
           factoryProjectId: resolved.factoryProjectId,
           userId: resolved.userId,
