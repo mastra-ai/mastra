@@ -23,12 +23,15 @@ export interface AlertProjectCursor {
   /** Stream id of the last event this project settled; null starts at the oldest retained event. */
   after: string | null;
   /**
-   * Set on the first pass after the project was bound, so old fires do not file cards: events up to
-   * `until` are only applied for `incidents`, the incidents still open when it was bound. After a
-   * rebind they are applied except for `closed`, the incidents that opened and resolved while the
-   * project was unbound.
+   * Set on the first pass after the project was bound: events up to `until` are only applied for
+   * `incidents`, the incidents still open when it was bound, so old fires do not file cards.
    */
-  backfill?: { until: string; incidents?: string[]; closed?: string[] };
+  backfill?: { until: string; incidents: string[] };
+  /**
+   * Set on the first pass after a rebind: events up to `until` are applied except for `closed`, the
+   * incidents that opened and resolved while the project was unbound.
+   */
+  gap?: { until: string; closed: string[] };
   /**
    * Set while the scan of a newly bound project is under way, a few pages per sync: the last event
    * read and the incidents open as of it. A rebind scans from its place and also collects `closed`.
@@ -111,7 +114,7 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
 
   /**
    * Reads a few more pages of a newly bound project's scan. Once it reaches the log's end the
-   * project backfills up to there (see `AlertProjectCursor.backfill`); true when it has.
+   * project backfills up to there (see `AlertProjectCursor.backfill` and `gap`); true when it has.
    */
   const scanStep = async (place: AlertProjectCursor): Promise<boolean> => {
     const resumed = place.scan?.closed !== undefined;
@@ -131,7 +134,8 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
       if (!page.nextCursor || page.events.length === 0) {
         delete place.scan;
         if (through && through !== place.after) {
-          place.backfill = resumed ? { until: through, closed: [...closed] } : { until: through, incidents: [...open] };
+          if (resumed) place.gap = { until: through, closed: [...closed] };
+          else place.backfill = { until: through, incidents: [...open] };
         }
         return true;
       }
@@ -173,8 +177,7 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
       const boundAt = new Date(binding.createdAt).toISOString();
       let place = projects[factoryProjectId];
       const rebound = place?.boundAt !== undefined && place.boundAt !== boundAt;
-      if (!place || (rebound && place.backfill)) {
-        // New, or rebound before its first backfill finished: scan the log from the start.
+      if (!place) {
         place = { after: null, boundAt, scan: { through: null, open: [] } };
         projects[factoryProjectId] = place;
         await save();
@@ -197,8 +200,11 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
       const ingestFor = (event: AlertEventPage['events'][number]): boolean => {
         const backfill = project.backfill;
         if (backfill && compareStreamIds(event.streamId, backfill.until) <= 0) {
-          if (backfill.incidents && !backfill.incidents.includes(event.incident.id)) return false;
-          if (backfill.closed?.includes(event.incident.id)) return false;
+          if (!backfill.incidents.includes(event.incident.id)) return false;
+        }
+        const gap = project.gap;
+        if (gap && compareStreamIds(event.streamId, gap.until) <= 0 && gap.closed.includes(event.incident.id)) {
+          return false;
         }
         if (event.type !== 'alert.opened') return true;
         return takes(event);
@@ -263,6 +269,7 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
           pendingTicks.delete(pendingKey);
           project.after = streamId;
           if (project.backfill && compareStreamIds(streamId, project.backfill.until) >= 0) delete project.backfill;
+          if (project.gap && compareStreamIds(streamId, project.gap.until) >= 0) delete project.gap;
           await save();
         }
         if (!page.nextCursor) break;
