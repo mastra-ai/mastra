@@ -163,6 +163,17 @@ describe('planAlertEvent', () => {
     expect(card?.timeline.map(entry => entry.kind)).toEqual(['fired', 'recovered', 'flapping']);
   });
 
+  it('keeps one flap entry when a severity raise lands between two flapping fires', () => {
+    const { card } = run([
+      { event: event('alert.opened', 'i0'), now: T0 },
+      { event: event('alert.opened', 'i1'), now: at(MIN) },
+      { event: event('alert.severity_raised', 'i1', { severity: 'critical' }), now: at(MIN + 30_000) },
+      { event: event('alert.opened', 'i2'), now: at(2 * MIN) },
+    ]);
+    expect(card?.timeline.map(entry => entry.kind)).toEqual(['fired', 'flapping', 'severity_raised']);
+    expect(card?.timeline.find(entry => entry.kind === 'flapping')?.count).toBe(3);
+  });
+
   it('times the flap window by when each alert fired, not when the Factory polled it', () => {
     // The Factory was down for an hour; two fires 30 minutes apart arrive in the same poll.
     const { card } = run([

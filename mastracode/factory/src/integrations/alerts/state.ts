@@ -222,11 +222,23 @@ function upsertFlapping(
   recoveredAt?: string,
 ): AlertTimelineEntry[] {
   const text = `${name} is flapping: fired ${count}× in a short window${recoveredAt ? `, last recovered ${recoveredAt}` : ''}.`;
-  const last = timeline.at(-1);
-  if (last?.kind === 'flapping') {
-    return [...timeline.slice(0, -1), { ...last, text, count, incidentId, at: recoveredAt ? last.at : at }];
+  const index = currentFlapIndex(timeline);
+  const current = timeline[index];
+  if (current) {
+    const updated = { ...current, text, count, incidentId, at: recoveredAt ? current.at : at };
+    return timeline.map((entry, i) => (i === index ? updated : entry));
   }
   return appendTimeline(timeline, { at, kind: 'flapping', text, count, incidentId });
+}
+
+/** The flap entry of the episode in progress, or -1. A fire outside the flap window starts a new episode. */
+function currentFlapIndex(timeline: AlertTimelineEntry[]): number {
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const kind = timeline[i]!.kind;
+    if (kind === 'flapping') return i;
+    if (kind === 'fired' || kind === 'fired_again' || kind === 'reopened') return -1;
+  }
+  return -1;
 }
 
 function maxSeverity(a: AlertSeverity, b: AlertSeverity): AlertSeverity {
@@ -334,7 +346,7 @@ export function planAlertEvent(input: PlanAlertEventInput): AlertPlan {
         seenEventIds: seen(card.state, event.eventId),
       };
       const timeline =
-        card.state.flapCount > 1 && card.timeline.at(-1)?.kind === 'flapping'
+        card.state.flapCount > 1 && currentFlapIndex(card.timeline) >= 0
           ? upsertFlapping(card.timeline, at, label(event), card.state.flapCount, event.incident.id, resolvedAt)
           : appendTimeline(card.timeline, {
               at,
