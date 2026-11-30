@@ -27,6 +27,7 @@ import type {
 import { applyKnowledgeImportSequenceOps } from './sequence-sink';
 import {
   applyKnowledgeImportFlush,
+  coalesceKnowledgeImportOps,
   KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY,
   KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY,
   parseKnowledgeImportTarget,
@@ -725,16 +726,22 @@ export function createLocalKnowledgeImporterHost(
               }
               // Sequence declarations and items land after the pages they name, in the same transaction.
               const refusedPages = new Set(applied.refused.map(refusal => refusal.sourceId));
+              // A sequence write that runs out of time is not the settle pass's timeout; a deadline at
+              // commit still is, as the settle work it rolls back may be what ran long.
+              const wasSettling = settling;
+              settling = false;
               const sequenced = await applyKnowledgeImportSequenceOps({
                 storage: tx,
                 importers,
                 bindingId: binding.id,
-                declarations: pageOps.flatMap(op =>
+                // From the op that wins for each page, as the page sink applies them.
+                declarations: coalesceKnowledgeImportOps(pageOps).flatMap(op =>
                   op.op !== 'remove' && op.item.sequence && !refusedPages.has(op.item.sourceId) ? [op.item] : [],
                 ),
                 ops: sequenceOps,
                 writtenBy: resolvedAuthor.author,
               });
+              settling = wasSettling;
               const refused = [...applied.refused, ...sequenced.refused];
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};

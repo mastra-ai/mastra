@@ -2673,6 +2673,38 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect((await sequencePage('feed/general')).sequence).toMatchObject({ orderBy: 'timeline' });
     });
 
+    it('declares the sequence from the upsert that wins for a page, not an earlier one in the flush', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      const receipt = await run([channel({ orderBy: 'position' }), channel({ orderBy: 'timeline' }), message('m1')]);
+      expect(receipt).toMatchObject({ counts: { created: 1, refused: 0, items: { created: 1, refused: 0 } } });
+      expect((await sequencePage('feed/general')).sequence).toMatchObject({ orderBy: 'timeline' });
+    });
+
+    it('does not count a sequence write timeout after the settle pass against settling', async () => {
+      const { knowledge, run } = sequenceSetup();
+      // The first run makes the binding folder, so the next flush runs a settle pass before its items.
+      await run([channel()]);
+      const storage = await knowledge.getStorage();
+      const proto = Object.getPrototypeOf(storage.sequences!) as NonNullable<typeof storage.sequences>;
+      let writes = 0;
+      const spy = vi.spyOn(proto, 'upsertItems').mockImplementation(() => {
+        writes++;
+        throw Object.assign(new Error('deadline'), { name: 'KnowledgeTransactionDeadlineError' });
+      });
+      const host = knowledge.importers!.host;
+      const started = await host.startRun('b1');
+      if (started.status === 'skipped') throw new Error('skipped');
+      try {
+        await expect(
+          flushOnce(host, started.runId, started.generation, 1, [channel(), message('m1')]),
+        ).rejects.toThrow();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(writes).toBe(1);
+      expect((await storage.importers!.getState('b1'))['mastra:settle:timeouts'] ?? '').toBe('');
+    });
+
     it('replays a committed sequence flush to its stored receipt without writing again', async () => {
       const { knowledge, sequencePage } = sequenceSetup();
       const host = knowledge.importers!.host;
