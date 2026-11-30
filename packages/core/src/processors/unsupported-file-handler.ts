@@ -220,10 +220,22 @@ function toolModelOutputOf(part: MastraToolInvocationPart): { type: 'content'; v
     : undefined;
 }
 
-/** Whether a tool result's content item is a file or image given inline. */
+/** Whether a tool result's content item is a file or image given inline, not by URL. */
 function isToolMediaItem(item: unknown): item is ToolMediaItem {
   const { type, data } = (item ?? {}) as { type?: unknown; data?: unknown };
-  return (type === 'media' || type === 'image-data' || type === 'file-data') && typeof data === 'string';
+  return (
+    (type === 'media' || type === 'image-data' || type === 'file-data') && typeof data === 'string' && !isUrl(data)
+  );
+}
+
+/** A URL other than a `data:` URL. Base64 has no colon, so a scheme prefix tells the two apart. */
+const isUrl = (data: string) => !data.startsWith('data:') && /^[a-z][a-z\d+.-]*:/i.test(data);
+
+/** The URL a tool result's content item points at: `image-url`/`file-url`'s `url`, or a legacy `media` item's `data`. */
+function urlOf(item: unknown): string | undefined {
+  const { url, data } = (item ?? {}) as { url?: unknown; data?: unknown };
+  if (typeof url === 'string') return url;
+  return typeof data === 'string' && isUrl(data) ? data : undefined;
 }
 
 /** The base64 of inline file data, without the prefix of a `data:` URL. */
@@ -419,8 +431,8 @@ function isSentAs(item: unknown, block: Record<string, unknown>): boolean {
       (mediaType === undefined || normalizedMediaType(mediaType) === normalizedMediaType(item.mediaType ?? ''))
     );
   }
-  const { url } = (item ?? {}) as { url?: unknown };
-  return typeof url === 'string' && url === source.url;
+  const url = urlOf(item);
+  return url !== undefined && url === source.url;
 }
 
 function toolResultIn(body: Record<string, unknown>, path: string[]): Record<string, unknown> | undefined {

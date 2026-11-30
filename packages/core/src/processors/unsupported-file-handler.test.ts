@@ -890,20 +890,50 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
     ]);
   });
 
+  const CHART_URL = 'https://example.com/chart.png';
+  const IMAGE_URL_ITEM = { type: 'image-url', url: CHART_URL };
+  // The legacy stored form: a `media` item whose data is the URL.
+  const LEGACY_URL_ITEM = { type: 'media', data: CHART_URL, mediaType: 'image/png' };
   it.each([
-    ['the same bytes', WEBP, 'image/webp'],
-    ['different bytes', PNG, 'image/png'],
+    {
+      urlLabel: 'an image-url item',
+      urlItem: IMAGE_URL_ITEM,
+      siblingLabel: 'the same bytes',
+      siblingBytes: WEBP,
+      siblingType: 'image/webp',
+    },
+    {
+      urlLabel: 'an image-url item',
+      urlItem: IMAGE_URL_ITEM,
+      siblingLabel: 'different bytes',
+      siblingBytes: PNG,
+      siblingType: 'image/png',
+    },
+    {
+      urlLabel: 'a legacy media URL',
+      urlItem: LEGACY_URL_ITEM,
+      siblingLabel: 'the same bytes',
+      siblingBytes: WEBP,
+      siblingType: 'image/webp',
+    },
+    {
+      urlLabel: 'a legacy media URL',
+      urlItem: LEGACY_URL_ITEM,
+      siblingLabel: 'different bytes',
+      siblingBytes: PNG,
+      siblingType: 'image/png',
+    },
   ])(
-    'maps an exact path past an image URL to the rejected item, keeping a sibling with %s',
-    async (_label, siblingBytes, siblingType) => {
-      const url = 'https://example.com/chart.png';
+    'maps an exact path past $urlLabel to the rejected item, keeping the URL and a sibling with $siblingLabel',
+    async ({ urlItem, siblingBytes, siblingType }) => {
+      const url = CHART_URL;
       const rejected = { type: 'media', data: WEBP.toString('base64'), mediaType: 'image/png' };
       const sibling = { type: 'media', data: siblingBytes.toString('base64'), mediaType: siblingType };
       const viewed = {
         path: 'screens',
         bytes: WEBP,
         mediaType: 'image/png',
-        items: [{ type: 'image-url', url }, rejected, sibling],
+        items: [urlItem, rejected, sibling],
       };
       // The request as the AI SDK v6 Anthropic package sends it: the URL is a media block too, before the rejected one.
       const toolResult = {
@@ -933,19 +963,10 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
 
       expect((await agent.generate('Look at the files', { memory: MEMORY })).text).toBe('ok');
       expect(prompts).toHaveLength(3);
-      expect(toolTexts(prompts[2]!)).toEqual([viewed.path, NOTE('image/png')]);
-      expect(toolMedia(prompts[2]!)).toEqual([sibling]);
-      expect(await storedModelOutputs(recall)).toEqual([
-        {
-          type: 'content',
-          value: [
-            { type: 'text', text: viewed.path },
-            { type: 'image-url', url },
-            { type: 'text', text: NOTE('image/png') },
-            sibling,
-          ],
-        },
-      ]);
+      // The retry and the stored history keep the URL and the sibling; only the rejected item becomes a note.
+      const kept = [{ type: 'text', text: viewed.path }, urlItem, { type: 'text', text: NOTE('image/png') }, sibling];
+      expect(toolItems(prompts[2]!)).toEqual(kept);
+      expect(await storedModelOutputs(recall)).toEqual([{ type: 'content', value: kept }]);
     },
   );
 
