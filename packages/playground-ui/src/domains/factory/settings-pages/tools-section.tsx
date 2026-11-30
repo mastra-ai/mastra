@@ -194,7 +194,7 @@ function ConnectionList({
           toggle={
             selection && (
               <Switch
-                aria-label={`Use ${connection.providerName} in sessions`}
+                aria-label={`Select ${connection.providerName}`}
                 checked={selection.enabledIds.includes(connection.id)}
                 disabled={selection.disabled}
                 onCheckedChange={enabled => selection.onToggle(connection.id, enabled)}

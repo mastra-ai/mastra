@@ -133,7 +133,7 @@ describe('ToolsSection', () => {
       },
       <ToolsSection />,
     );
-    const toggle = screen.getByRole('switch', { name: 'Use Linear in sessions' });
+    const toggle = screen.getByRole('switch', { name: 'Select Linear' });
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(toggle);
     expect(onToggle).toHaveBeenCalledWith('c1', true);

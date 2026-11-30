@@ -47,4 +47,16 @@ describe('factoryToolsRoutes', () => {
     const { app, path } = await setup();
     expect((await app.request(path, { headers: { 'x-org': 'org-2' } })).status).toBe(404);
   });
+
+  it('answers 404 for a malformed project id on GET and PUT', async () => {
+    const { app } = await setup();
+    const path = '/web/factory/projects/not-a-uuid/tools';
+    expect((await app.request(path)).status).toBe(404);
+    const put = await app.request(path, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectConnectionIds: ['conn_a'] }),
+    });
+    expect(put.status).toBe(404);
+  });
 });

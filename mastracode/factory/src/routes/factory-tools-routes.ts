@@ -4,7 +4,10 @@ import type { Context } from 'hono';
 import { z } from 'zod';
 
 import type { FactoryProject, UpdateFactoryProjectInput } from '../storage/domains/projects/base.js';
+import { UUID_PATTERN } from './contracts.js';
 import type { RouteAuth } from './route.js';
+
+const UUID_RE = new RegExp(UUID_PATTERN);
 
 const toolsUpdateSchema = z.object({ connectConnectionIds: z.array(z.string().min(1)).max(100) });
 
@@ -33,7 +36,7 @@ export function factoryToolsRoutes({
     if (!tenant?.orgId) return { response: c.json({ error: 'unauthorized' }, 401) };
     await projects.ensureReady();
     const id = c.req.param('id');
-    const project = id ? await projects.get({ orgId: tenant.orgId, id }) : null;
+    const project = id && UUID_RE.test(id) ? await projects.get({ orgId: tenant.orgId, id }) : null;
     if (!id || !project) return { response: c.json({ error: 'Project not found' }, 404) };
     return { orgId: tenant.orgId, id, project };
   };
