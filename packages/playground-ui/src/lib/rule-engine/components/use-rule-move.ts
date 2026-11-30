@@ -150,7 +150,8 @@ export function useRuleMove({
 }: {
   root: RuleGroup | undefined;
   maxDepth: number;
-  onDrop: (next: RuleGroup) => void;
+  /** The rule after the drop, and where the dropped row landed. */
+  onDrop: (next: { root: RuleGroup; path: RulePath }) => void;
 }) {
   const active = React.useRef<Move | undefined>(undefined);
   // The click that ends a move would open the grip's menu.
@@ -242,7 +243,7 @@ export function useRuleMove({
         const landing = move.over && dropResult(root, move.path, move.dragged, move.over.zone, maxDepth);
         if (finish(move)) {
           swallowClick.current = true;
-          if (landing) onDrop(landing.root);
+          if (landing) onDrop(landing);
         }
       },
       onPointerCancel: (event: React.PointerEvent<HTMLElement>) => {

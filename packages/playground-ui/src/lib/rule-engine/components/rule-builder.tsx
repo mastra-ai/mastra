@@ -7,7 +7,7 @@ import { RuleBuilderEmpty } from './rule-builder-empty';
 import { RuleGroupView } from './rule-group-view';
 import { HistoryButtons } from './rule-history-buttons';
 import { MAX_RULE_DEPTH } from './rule-tree';
-import { ACTION_REDO, ACTION_UNDO, RuleTreeContext, fieldOf } from './rule-tree-context';
+import { ACTION_REDO, ACTION_UNDO, RuleTreeContext, fieldOf, gripOf } from './rule-tree-context';
 import type { RuleTreeContextValue } from './rule-tree-context';
 import type { RuleBuilderProps } from './types';
 import { useRuleFocus } from './use-rule-focus';
@@ -71,7 +71,13 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
     focus.requestFocus({ selector: ACTION_REDO, ifLost: true });
     history.redo();
   };
-  const move = useRuleMove({ root: ruleGroup, maxDepth: depth, onDrop: next => commit(next) });
+  // A drop into another group remounts the row, so focus follows it to its new grip; otherwise it falls to the page and
+  // the undo shortcut stops reaching the builder.
+  const move = useRuleMove({
+    root: ruleGroup,
+    maxDepth: depth,
+    onDrop: next => commit(next.root, { focus: { selector: gripOf(next.path) } }),
+  });
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const step = historyShortcut(event);
