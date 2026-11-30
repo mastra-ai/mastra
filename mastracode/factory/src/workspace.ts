@@ -61,6 +61,7 @@ import {
   evictSessionSandbox,
   getSessionSandbox,
   hasFailedSetupCommand,
+  readCheckoutHeads,
   recordFailedSetupCommand,
   resolveSessionWorkdir,
 } from './sandbox/session-sandbox.js';
@@ -1888,6 +1889,31 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           inFlight = undefined;
         }
         inFlight = undefined;
+        // A sandbox created from the build began at the build's commits, so the
+        // agent learns the commit setup ran on and whether the sync moved past
+        // it. A reattached sandbox may come from an older build: say nothing.
+        if (setupOnlyInBuild && gate.created) {
+          const built = states.flatMap(state => {
+            const repo = repos.find(candidate => candidate.slug === state.slug);
+            // A repository the build couldn't clone never ran setup.
+            if (!repo?.setupCommand || state.buildError) return [];
+            // Only the build's own marker proves setup ran there; a failed sync
+            // also reads `failed`. The commit is the one the template's
+            // checkout was on, read before the sync.
+            const repoGate = gate.repos.find(candidate => candidate.slug === state.slug)?.gate;
+            if (!repoGate?.startCommit || (!repoGate.setupDone && !repoGate.failedInBuild)) return [];
+            return [{ state, commit: repoGate.startCommit }];
+          });
+          const checkouts = await readCheckoutHeads(
+            target,
+            built.map(({ state }) => state.dir),
+          );
+          for (const { state, commit } of built) {
+            state.builtCommit = commit;
+            const checkout = checkouts.get(state.dir);
+            if (checkout && checkout !== commit) state.checkoutCommit = checkout;
+          }
+        }
         const workspaceCommand = environment!.workspaceSetupCommand;
         if (workspaceCommand && !gate.workspace.setupDone && !gate.workspace.notBuilt) {
           // Fatal on its first failure, skipped afterwards: like the per-repo
