@@ -354,22 +354,13 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
    * Saving an API key replaces every OAuth subscription at that scope.
    */
   async setCredential(tenant: CredentialTenant, provider: string, credential: AuthCredential): Promise<void> {
-    await this.#upsertFirst(tenant, provider, credential, null);
-  }
-
-  async #upsertFirst(
-    tenant: CredentialTenant,
-    provider: string,
-    credential: AuthCredential,
-    label: string | null,
-  ): Promise<void> {
     const where = tenantWhere(tenant, provider);
     const encrypted = await this.encryption.encrypt(credential);
     const update = async () =>
       this.#db.updateMany('model_provider_credentials', where, {
         type: credential.type,
         data: encrypted,
-        label,
+        label: null,
         ...(credential.type === 'api_key' ? { account_id: null, extra_accounts: null } : {}),
         updated_at: new Date(),
         refresh_failed_at: null,
@@ -379,18 +370,8 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     for (let attempt = 0; attempt < 2; attempt++) {
       if ((await update()) > 0) return;
 
-      const now = new Date();
       try {
-        await this.#db.insertOne<CredentialDbRow>('model_provider_credentials', {
-          org_id: tenant.orgId,
-          user_id: tenant.userId ?? null,
-          provider,
-          type: credential.type,
-          data: encrypted,
-          label,
-          created_at: now,
-          updated_at: now,
-        });
+        await this.#insertRow(tenant, provider, credential.type, encrypted, null);
         return;
       } catch (error) {
         if (!(error instanceof UniqueViolationError)) throw error;
@@ -398,6 +379,27 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
       }
     }
     throw lastError;
+  }
+
+  /** @throws UniqueViolationError when the tenant already has a row for the provider. */
+  async #insertRow(
+    tenant: CredentialTenant,
+    provider: string,
+    type: AuthCredential['type'],
+    data: unknown,
+    label: string | null,
+  ): Promise<void> {
+    const now = new Date();
+    await this.#db.insertOne<CredentialDbRow>('model_provider_credentials', {
+      org_id: tenant.orgId,
+      user_id: tenant.userId ?? null,
+      provider,
+      type,
+      data,
+      label,
+      created_at: now,
+      updated_at: now,
+    });
   }
 
   /**
@@ -424,10 +426,8 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     const label = options.label !== undefined ? { label: options.label } : {};
     const { replace } = options;
     let full = false;
-    const updated = await this.#db.updateAtomic<CredentialDbRow>(
-      'model_provider_credentials',
-      tenantWhere(tenant, provider),
-      async row => {
+    const addToRow = () =>
+      this.#db.updateAtomic<CredentialDbRow>('model_provider_credentials', tenantWhere(tenant, provider), async row => {
         const first = await this.#decryptCredential(row.data);
         const fresh = { data: encrypted, updated_at: now, refresh_failed_at: null };
         if (first.type !== 'oauth') {
@@ -453,10 +453,21 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
           extras.push({ id: randomUUID(), ...label, credential, addedAt: now.toISOString() });
         }
         return { extra_accounts: await this.#encryptExtras(extras), updated_at: now };
-      },
-    );
-    if (full) throw new OAuthAccountLimitError(provider);
-    if (!updated) await this.#upsertFirst(tenant, provider, credential, options.label ?? null);
+      });
+
+    for (let attempt = 0; ; attempt++) {
+      const added = await addToRow();
+      if (full) throw new OAuthAccountLimitError(provider);
+      if (added) return;
+      try {
+        await this.#insertRow(tenant, provider, credential.type, encrypted, options.label ?? null);
+        return;
+      } catch (error) {
+        // Another sign-in created the row first: add this one beside it through the
+        // locked update, where the duplicate check and the cap run.
+        if (!(error instanceof UniqueViolationError) || attempt > 0) throw error;
+      }
+    }
   }
 
   /** The row's OAuth subscriptions; `first` is its already decrypted `data`. */

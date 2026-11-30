@@ -472,6 +472,26 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         'at-third',
       ]);
     });
+
+    it('keeps both subscriptions when the first two sign-ins land at the same time', async () => {
+      const store = await makeStore();
+
+      await Promise.all([
+        store.addAccount(alice, 'anthropic', oauth('first', fresh())),
+        store.addAccount(alice, 'anthropic', oauth('second', fresh())),
+        store.addAccount(alice, 'openai-codex', codex('tab-one', 'acct-1')),
+        store.addAccount(alice, 'openai-codex', codex('tab-two', 'acct-1')),
+      ]);
+
+      const accounts = await store.listAccounts(org, 'alice');
+      const held = (provider: string) =>
+        accounts
+          .filter(account => account.provider === provider)
+          .map(account => account.credential.access)
+          .sort();
+      expect(held('anthropic')).toEqual(['at-first', 'at-second']);
+      expect(held('openai-codex')).toHaveLength(1);
+    });
   },
 );
 
