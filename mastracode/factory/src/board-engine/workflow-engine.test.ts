@@ -1441,10 +1441,22 @@ describe('the workflow board engine', () => {
   it("records on the card's audit trail when it comes to need attention, once for each time it does", async () => {
     const { storage, engine, mastra, item, binding, audited } = await setup();
     const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await engine.runFailed(seat, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     expect(audited).toEqual([]);
 
-    await engine.runFailed(seat, { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'decision-1' });
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 2,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     expect(audited).toEqual([
       {
         orgId: ORG,
@@ -1465,18 +1477,34 @@ describe('the workflow board engine', () => {
     ]);
 
     // Told again, or told of another failure or a Stop while it already needs attention: nothing more.
-    await engine.runFailed(seat, { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'decision-1' });
-    await engine.runFailed(seat, { code: 'run_overdue', attempt: 1, terminal: true, decisionId: 'decision-2' });
-    await engine.runStopped(seat, { userId: 'user-1' });
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 2,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+    await engine.runFailed(seat, {
+      code: 'run_overdue',
+      attempt: 1,
+      terminal: true,
+      decisionId: 'decision-2',
+      runKey: 'decision-2-key',
+    });
+    await engine.runStopped({ ...seat, runKey: 'decision-2-key' }, { userId: 'user-1' });
     expect(audited).toHaveLength(1);
 
     // Started again and stopped by a person: a second entry, under that person.
     await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
-    await engine.runStopped(seat, {
-      userId: 'user-1',
-      actorProfile: { name: 'Ada Lovelace' },
-      context: { userAgent: 'test-browser' },
-    });
+    const [started] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+    await engine.runStopped(
+      { ...seat, runKey: String(started!.decision.idempotencyKey) },
+      {
+        userId: 'user-1',
+        actorProfile: { name: 'Ada Lovelace' },
+        context: { userAgent: 'test-browser' },
+      },
+    );
     expect(audited).toHaveLength(2);
     expect(audited[1]).toMatchObject({
       actorId: 'user-1',
@@ -2039,10 +2067,42 @@ describe('the workflow board engine', () => {
     await expect(second).resolves.toMatchObject({ status: 'rejected', code: 'stale' });
   });
 
+  it("records that a card needs attention by its id when its title can't be read", async () => {
+    const { storage, engine, item, binding, audited } = await setup();
+    const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    // Only the read that names the card on its trail fails; the card's run reads it as before.
+    const get = storage.get.bind(storage);
+    vi.spyOn(storage, 'get').mockImplementation(async input =>
+      new Error().stack?.includes('auditNeedsAttention')
+        ? Promise.reject(new Error('The database is away.'))
+        : get(input),
+    );
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+    expect(audited).toHaveLength(1);
+    expect(audited[0]).toMatchObject({
+      action: 'factory.work_item.needs_attention',
+      targets: [{ type: 'work_item', id: item.id }],
+      metadata: { reason: 'Agent run ended in error' },
+    });
+    expect(audited[0]!.targets[0]).not.toHaveProperty('name');
+  });
+
   it("records no needs-attention entry for a flag the card's run could not keep", async () => {
     const { engine, mastra, item, binding, audited } = await setup();
     const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await engine.runFailed(seat, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     const workflows = (await mastra.getStorage()!.getStore('workflows'))!;
     const before = await workflows.loadWorkflowSnapshot({ workflowName: 'factory-board', runId: boardRunId(item.id) });
     // The step flags the card, then another process replaces the run before this one is saved.
@@ -2061,12 +2121,24 @@ describe('the workflow board engine', () => {
       });
       return run;
     });
-    await engine.runFailed(seat, { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'decision-1' });
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 2,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     expect(audited).toEqual([]);
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
 
     // The failure that does flag the card, as the run keeps it, is its one entry.
-    await engine.runFailed(seat, { code: 'run_failed', attempt: 3, terminal: true, decisionId: 'decision-1' });
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 3,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
     expect(audited).toHaveLength(1);
     expect(audited[0]).toMatchObject({ metadata: { attempts: 3 } });

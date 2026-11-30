@@ -701,8 +701,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (!audit) return;
     const card = addressOf(pending);
     const by = 'runStopped' in pending ? pending.by : undefined;
+    // The card's title only names it on the trail: without it the entry is still recorded, by id.
+    const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId }).catch(() => null);
     try {
-      const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
       await audit.record({
         orgId: card.orgId,
         factoryProjectId: card.factoryProjectId,
