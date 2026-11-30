@@ -149,6 +149,24 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     expect((restartedSession.state.get() as any).isolatedMemory).toBe(true);
   });
 
+  it('does not seed isolatedMemory from a session tag', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({
+      id: 'test-session',
+      ownerId: 'test-owner',
+      tags: { isolatedMemory: 'team-a', projectPath: '/repo' },
+    });
+
+    const thread = await session.thread.create();
+    expect((session.state.get() as any).isolatedMemory).toBeUndefined();
+    expect((session.state.get() as any).projectPath).toBe('/repo');
+
+    const memory = await storage.getStore('memory');
+    const saved = await memory?.getThreadById({ threadId: thread.id });
+    expect(saved?.metadata?.isolatedMemory).toBeUndefined();
+  });
+
   it('restores each valid preference even when the other stored value is invalid', async () => {
     const stateSchema = z.object({
       thinkingLevel: z.enum(['off', 'low', 'medium', 'high']).optional(),

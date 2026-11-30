@@ -2529,6 +2529,40 @@ describe('Memory Handlers', () => {
       });
     });
 
+    describe('thread metadata writes cannot set or erase isolatedMemory', () => {
+      it('keeps the stored isolatedMemory when a client replaces the metadata', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({
+          threadId: 'isolated-thread',
+          resourceId: 'user-1',
+          metadata: { isolatedMemory: true, tag: 'old' },
+        });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'isolated-thread',
+          metadata: { tag: 'new' },
+        });
+
+        expect(result.metadata).toEqual({ tag: 'new', isolatedMemory: true });
+      });
+
+      it('drops a client isolatedMemory when the thread has none stored', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({ threadId: 'plain-thread', resourceId: 'user-1' });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'plain-thread',
+          metadata: { isolatedMemory: 'team-a' },
+        });
+
+        expect(result.metadata).toEqual({});
+      });
+    });
+
     describe('UPDATE_THREAD_ROUTE - clearing title/metadata', () => {
       it('should clear the title when an empty string is provided', async () => {
         const mastra = new Mastra({

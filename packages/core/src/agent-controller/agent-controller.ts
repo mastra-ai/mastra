@@ -736,8 +736,10 @@ export class AgentController<TState = {}> {
     // a different repo).
     const requestContext = overrides?.requestContext ?? new RequestContext();
     let initialState = structuredClone(this.config.initialState);
-    if (tags && Object.keys(tags).length > 0) {
-      initialState = { ...initialState, ...tags } as TState;
+    // Reserved keys are thread settings with their own types, so a tag never seeds them.
+    const stateTags = Object.entries(tags ?? {}).filter(([key]) => !isReservedThreadMetadataKey(key));
+    if (stateTags.length > 0) {
+      initialState = { ...initialState, ...Object.fromEntries(stateTags) } as TState;
     }
     // Check before provisioning a workspace, so a refused resume leaves nothing behind.
     if (overrides?.resumeOnly) {
