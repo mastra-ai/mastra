@@ -148,14 +148,14 @@ describe('RuleBuilder', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(result.current?.conditions).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-    expect(result.current).toEqual(original);
+    // Undo holds focus through its last step, and once out of steps a press changes nothing.
     const undo = screen.getByRole('button', { name: 'Undo' });
-    expect(undo.getAttribute('aria-disabled')).toBe('true');
-    // Out of steps, Undo keeps keyboard focus, and pressing it again changes nothing.
     undo.focus();
     fireEvent.click(undo);
+    expect(result.current).toEqual(original);
+    expect(undo.getAttribute('aria-disabled')).toBe('true');
     expect(document.activeElement).toBe(undo);
+    fireEvent.click(undo);
     expect(result.current).toEqual(original);
 
     fireEvent.click(screen.getByRole('button', { name: 'Redo' }));
