@@ -111,6 +111,26 @@ const files = await project.filesystems.create({ environmentId: production.id, n
 
 Creating Memory instances, Knowledge instances, and databases requires the `admin` role.
 
+### Environments
+
+`project.environments` manages a project's environments: their variables, deploys, and lifecycle.
+
+```ts
+const staging = await project.environments.create({ name: 'Staging', type: 'staging', branch: 'develop' });
+
+// Change some variables and keep the rest. They take effect on the next deploy or restart.
+await project.environments.setVars(staging.id, { LOG_LEVEL: 'debug', OPENAI_API_KEY: process.env.OPENAI_API_KEY! });
+await project.environments.unsetVars(staging.id, ['LEGACY_FLAG']);
+await project.environments.restart(staging.id);
+
+const [latest] = await project.environments.listDeploys(staging.id);
+console.log(latest.status, await project.environments.deployLogs(staging.id, latest.id));
+
+await project.environments.delete(staging.id); // restore() brings it back until `undoUntil`
+```
+
+Where the project keeps secrets encrypted, a secret reads back as `__mastra_secret__`. `setVars` and `unsetVars` send it back as is, which keeps the stored secret. They read the variables and write them all back, so a change someone else saves in between is lost. Deploying is done with `mastra deploy`.
+
 ### Datasets and experiments
 
 `project.datasets` has the same methods as `mastra.datasets`, and the datasets it returns have the same methods as `Dataset` from `@mastra/core/datasets`. Reads and writes go to the project's datasets, which Studio shows. Code written against `mastra.datasets` works when given `{ datasets: project.datasets }`.
