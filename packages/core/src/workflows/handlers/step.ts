@@ -169,23 +169,32 @@ export async function executeStep(
     resumeDataToUse = (stepResults[step.id] as { resumePayload?: unknown }).resumePayload;
   }
 
-  // Whether this start write may overwrite the stored `suspended` snapshot with `running`.
-  // A resumed step records its start so a crash/restart resumes from it instead of replaying
-  // the suspension (issue #31873): a resume with no `resumeData` is a supported call shape
-  // (e.g. `run.resume({ step: 'gate' })`), and that write is what marks the resume as under way.
-  // A nested workflow step is different: its parent re-enters it to continue a run whose
-  // nested child was resumed, and the nested run holds the parent's lease until it finishes.
-  // Recording the start for that re-entry would flip the parent's persisted status to
-  // `running` before the hand-back, so the exception is limited to directly resumed steps.
-  const recordResumedStepStartException =
-    (resumeDataToUse !== undefined || (isResumeTarget && step.component !== 'WORKFLOW')) &&
-    executionContext.foreachIndex === undefined;
-
-  // Extract suspend data if this step was previously suspended
-  // A resumed step re-run after a crash is stored as 'running' but still carries its suspendPayload.
   const priorStatus = stepResults[step.id]?.status;
+  const hasResumeData = resumeDataToUse !== undefined;
+
+  // A resume with no `resumeData` (e.g. `run.resume({ step })`) still records its start so a
+  // crash/restart resumes from it instead of replaying the suspension (issue #31873). During a
+  // `restart()` the original `resume` object is gone, so the same call shape is recognized from
+  // the persisted evidence: the resumed step is in flight (`running`) and kept its `suspendPayload`.
+  // A nested workflow step is excluded: its parent re-enters it to continue a run whose nested
+  // child was resumed, the nested run holds the parent's lease until it finishes, and recording
+  // that re-entry would flip the parent's persisted status to `running` before the hand-back.
+  const isPayloadFreeResumeTarget =
+    step.component !== 'WORKFLOW' &&
+    executionContext.foreachIndex === undefined &&
+    (isResumeTarget ||
+      (restart?.activeStepsPath?.[step.id] !== undefined &&
+        priorStatus === 'running' &&
+        stepResults[step.id]?.suspendPayload !== undefined));
+
+  // Whether this start write may overwrite the stored `suspended` snapshot with `running`.
+  const recordResumedStepStartException = hasResumeData || isPayloadFreeResumeTarget;
+
+  // Extract suspend data if this step was previously suspended. A payload-free resume of a
+  // step stored as `running` must keep reading its `suspendPayload`, exactly as a resume with
+  // data does, so a restart after another crash still restores the original suspend data.
   let suspendDataToUse =
-    priorStatus === 'suspended' || (priorStatus === 'running' && resumeDataToUse !== undefined)
+    priorStatus === 'suspended' || (priorStatus === 'running' && (hasResumeData || isPayloadFreeResumeTarget))
       ? stepResults[step.id]?.suspendPayload
       : undefined;
 
@@ -209,7 +218,6 @@ export async function executeStep(
     suspendDataToUse = userSuspendData;
   }
 
-  const hasResumeData = resumeDataToUse !== undefined;
   const startTime = hasResumeData ? undefined : Date.now();
   const resumeTime = hasResumeData ? Date.now() : undefined;
 
@@ -219,7 +227,8 @@ export async function executeStep(
     ...omitForeachProgress(omitPriorCompletionFields((stepResults[step.id] ?? {}) as Record<string, unknown>)),
     ...(hasResumeData ? { resumePayload: resumeDataToUse } : { payload: inputData, resumePayload: undefined }),
     // Keep the suspend payload while the resumed step runs so a restart after a crash still sees it.
-    ...(hasResumeData && stepResults[step.id]?.suspendPayload !== undefined
+    // A payload-free resume records its start too, so the payload has to stay on that record.
+    ...((hasResumeData || isPayloadFreeResumeTarget) && stepResults[step.id]?.suspendPayload !== undefined
       ? { suspendPayload: stepResults[step.id]?.suspendPayload }
       : {}),
     ...(startTime ? { startedAt: startTime } : {}),

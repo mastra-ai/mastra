@@ -28,8 +28,22 @@ import { createStep } from './workflow';
 
 const anySchema = z.any();
 
+/** Marks a resume call that deliberately omits the `resumeData` property entirely. */
+const OMITTED = Symbol('omitted-resume-data');
+
 type Fn = ReturnType<typeof vi.fn>;
-type Built = { workflow: any; fns: Record<string, Fn> };
+type Built = {
+  workflow: any;
+  fns: Record<string, Fn>;
+  workflows?: Record<string, any>;
+  /** Optional per-build observation hooks the tests read back after a run. */
+  seen?: Record<string, Array<Record<string, unknown>>>;
+};
+
+/** The ids of the workflow and of every nested workflow it composes, for write capture. */
+function workflowIdsOf(built: Built): string[] {
+  return [built.workflow.id, ...Object.values(built.workflows ?? {}).map((w: any) => w.id)];
+}
 
 function step(id: string, execute: (params: { inputData: any }) => Promise<any>) {
   const fn = vi.fn(execute);
@@ -68,6 +82,27 @@ function suspendOnceStep(id: string) {
   };
 }
 
+/**
+ * A step that suspends with a caller-supplied payload on its first run, and on every later run
+ * records the `suspendData` / `resumeData` it was handed so a restarted run can be inspected.
+ */
+function payloadGateStep(id: string, suspendData: unknown) {
+  const seen: Array<{ suspendData: unknown; resumeData: unknown }> = [];
+  const fn = vi.fn(async ({ resumeData, suspend, suspendData: incoming }: any) => {
+    seen.push({ suspendData: incoming, resumeData });
+    if (incoming === undefined) {
+      await suspend(suspendData);
+      return { done: false };
+    }
+    return { done: true };
+  });
+  return {
+    seen,
+    fn,
+    step: createStep({ id, inputSchema: anySchema, outputSchema: anySchema, resumeSchema: anySchema, execute: fn }),
+  };
+}
+
 const RUN_TABLES = ['workflows', 'workflowRunHeaders', 'workflowRunEntries'] as const;
 const WRITE_METHODS = [
   'persistWorkflowSnapshot',
@@ -98,18 +133,20 @@ function restoreRunTables(tables: RunTables, copy: RunTables) {
   }
 }
 
-type Capture = { tables: RunTables; snapshot: WorkflowRunState | undefined };
+type Capture = { workflowName: string; tables: RunTables; snapshot: WorkflowRunState | undefined };
 
 /**
  * Copies the run's tables after every write made while the returned callback runs.
- * Covers the writes of both storage versions.
+ * Covers the writes of both storage versions. Pass several workflow ids to also
+ * capture the writes of nested child workflows; the array order is write order.
  */
 async function captureWrites(
   storage: InstanceType<typeof MockStore>,
-  workflowId: string,
+  workflowIds: string | string[],
   runId: string,
   run: () => Promise<unknown>,
 ): Promise<Capture[]> {
+  const ids = new Set(Array.isArray(workflowIds) ? workflowIds : [workflowIds]);
   const store: any = (await storage.getStore('workflows'))!;
   const tables = await runTablesOf(storage);
   const load = store.loadWorkflowSnapshot.bind(store);
@@ -122,9 +159,10 @@ async function captureWrites(
       spies.push(
         vi.spyOn(store, method).mockImplementation(async (args: any) => {
           const result = await write(args);
-          if (args?.workflowName !== workflowId) return result;
-          const snapshot = await load({ workflowName: workflowId, runId });
+          if (!ids.has(args?.workflowName)) return result;
+          const snapshot = await load({ workflowName: args.workflowName, runId });
           captures.push({
+            workflowName: args.workflowName,
             tables: copyRunTables(tables),
             snapshot: snapshot ? JSON.parse(JSON.stringify(snapshot)) : undefined,
           });
@@ -144,20 +182,24 @@ async function captureWrites(
 /**
  * The checkpoint a finished block should have left: the top-level pointer at the
  * block, nothing in flight, every step of the block done and the next entry not started.
+ * Pass `workflowName` to look at a nested parent's own writes; pass `null` for
+ * `nextStepId` when the boundary is the run's last entry.
  */
 function completedBlockCapture(
   captures: Capture[],
   index: number,
   blockStepIds: string[],
-  nextStepId: string,
+  nextStepId: string | null,
+  workflowName?: string,
 ): Capture | undefined {
   return captures.findLast(capture => {
+    if (workflowName !== undefined && capture.workflowName !== workflowName) return false;
     const snapshot = capture.snapshot;
     if (!snapshot || snapshot.status !== 'running') return false;
     if (snapshot.activePaths.length !== 1 || snapshot.activePaths[0] !== index) return false;
     if (Object.keys(snapshot.activeStepsPath ?? {}).length > 0) return false;
     if (!blockStepIds.every(id => snapshot.context[id]?.status === 'success')) return false;
-    return snapshot.context[nextStepId] === undefined;
+    return nextStepId === null || snapshot.context[nextStepId] === undefined;
   });
 }
 
@@ -165,7 +207,11 @@ function completedBlockCapture(
 async function restartFromCapture(build: () => Built, runId: string, capture: Capture) {
   const next = build();
   const storage = new MockStore();
-  new Mastra({ logger: false, storage, workflows: { wf: next.workflow } });
+  new Mastra({
+    logger: false,
+    storage,
+    workflows: { wf: next.workflow, ...(next.workflows ?? {}) },
+  });
   restoreRunTables(await runTablesOf(storage), capture.tables);
 
   const store = (await storage.getStore('workflows'))!;
@@ -173,7 +219,7 @@ async function restartFromCapture(build: () => Built, runId: string, capture: Ca
   expect(stored?.status).toBe('running');
 
   const restarted = await (await next.workflow.createRun({ runId })).restart();
-  return { restarted: restarted as any, stored, fns: next.fns };
+  return { restarted: restarted as any, stored, fns: next.fns, built: next };
 }
 
 afterEach(() => {
@@ -186,16 +232,27 @@ describe.each([1, 2] as const)(
     const workflowOf = (id: string) =>
       createWorkflow({ id, inputSchema: anySchema, outputSchema: anySchema, options: { storageVersion } });
 
-    /** Starts the block, resumes the suspended arm, and returns the writes the resume made. */
+    /** Registers the built workflow and any nested ones under stable ids. */
+    const register = (storage: InstanceType<typeof MockStore>, built: Built) =>
+      new Mastra({
+        logger: false,
+        storage,
+        workflows: { wf: built.workflow, child: built.workflows?.child, ...(built.workflows ?? {}) },
+      });
+
+    /**
+     * Starts the block, resumes the suspended arm, and returns the writes the resume made.
+     * `step` may be a single id or a path into nested workflows.
+     */
     async function resumeBlock(
       build: () => Built,
-      suspendedStep: string,
+      suspendedStep: string | string[],
       resumeData: unknown = true,
       resumeOptions: Record<string, unknown> = {},
     ) {
       const first = build();
       const storage = new MockStore();
-      new Mastra({ logger: false, storage, workflows: { wf: first.workflow } });
+      register(storage, first);
 
       const run = await first.workflow.createRun();
       const started = await run.start({ inputData: {} });
@@ -203,8 +260,31 @@ describe.each([1, 2] as const)(
 
       const base = (await storage.getStore('workflows'))!;
       let resumed: any;
-      const captures = await captureWrites(storage, first.workflow.id, run.runId, async () => {
+      const captures = await captureWrites(storage, workflowIdsOf(first), run.runId, async () => {
         resumed = await run.resume({ step: suspendedStep, resumeData, ...resumeOptions });
+      });
+
+      return { first, run, resumed, captures, store: base };
+    }
+
+    /**
+     * Starts the block, resumes the suspended arm with the given arguments, and returns the writes
+     * the resume made. `resumeData === OMITTED` calls `run.resume({ step })` with no `resumeData`
+     * property at all; `false` / `null` are passed through verbatim.
+     */
+    async function resumeWithArgs(build: () => Built, resumeArgs: Record<string, unknown>) {
+      const first = build();
+      const storage = new MockStore();
+      register(storage, first);
+
+      const run = await first.workflow.createRun();
+      const started = await run.start({ inputData: {} });
+      expect(started.status).toBe('suspended');
+
+      const base = (await storage.getStore('workflows'))!;
+      let resumed: any;
+      const captures = await captureWrites(storage, workflowIdsOf(first), run.runId, async () => {
+        resumed = await run.resume(resumeArgs as any);
       });
 
       return { first, run, resumed, captures, store: base };
@@ -214,10 +294,10 @@ describe.each([1, 2] as const)(
      * Starts the block and resumes the suspended arm with no resume data at all,
      * i.e. `run.resume({ step })`. The resumed step still has to record its start.
      */
-    async function resumeBlockWithoutData(build: () => Built, suspendedStep: string) {
+    async function resumeBlockWithoutData(build: () => Built, suspendedStep: string | string[]) {
       const first = build();
       const storage = new MockStore();
-      new Mastra({ logger: false, storage, workflows: { wf: first.workflow } });
+      register(storage, first);
 
       const run = await first.workflow.createRun();
       const started = await run.start({ inputData: {} });
@@ -225,7 +305,7 @@ describe.each([1, 2] as const)(
 
       const base = (await storage.getStore('workflows'))!;
       let resumed: any;
-      const captures = await captureWrites(storage, first.workflow.id, run.runId, async () => {
+      const captures = await captureWrites(storage, workflowIdsOf(first), run.runId, async () => {
         resumed = await run.resume({ step: suspendedStep });
       });
 
@@ -460,6 +540,248 @@ describe.each([1, 2] as const)(
       expect(first.fns.gate).toHaveBeenCalledTimes(2);
       expect(first.fns.other).toHaveBeenCalledTimes(1);
       expect(first.fns.after).not.toHaveBeenCalled();
+    });
+
+    describe('payload-free resume keeps the suspend data across a crash (issue #31873)', () => {
+      const originalSuspendData = { token: 'original-suspend-data' };
+      // `false` / `null` are compatibility controls: they are resume *data*, so the suspended
+      // step's payload must survive exactly as it does for any other defined value. Only the
+      // `OMITTED` row exercises the payload-free call shape this fix targets.
+      const cases: Array<{ name: string; resumeArgs: Record<string, unknown>; expectResumeData: unknown }> = [
+        { name: 'resumeData omitted', resumeArgs: { step: 'gate' }, expectResumeData: undefined },
+        { name: 'resumeData false', resumeArgs: { step: 'gate', resumeData: false }, expectResumeData: false },
+        { name: 'resumeData null', resumeArgs: { step: 'gate', resumeData: null }, expectResumeData: null },
+      ];
+
+      it.each(cases)('restores the payload after a restart when $name', async ({ resumeArgs, expectResumeData }) => {
+        const build = (): Built => {
+          const start = step('start', async () => ({}));
+          const gate = payloadGateStep('gate', originalSuspendData);
+          const other = step('other', async () => ({ other: true }));
+          const after = step('after', async () => ({ after: true }));
+          const workflow = workflowOf('resume-suspend-data')
+            .then(start.step)
+            .parallel([gate.step, other.step])
+            .then(after.step)
+            .commit();
+          return {
+            workflow,
+            fns: { start: start.fn, gate: gate.fn, other: other.fn, after: after.fn },
+            seen: { gate: gate.seen },
+          };
+        };
+
+        const { first, run, resumed, captures } = await resumeWithArgs(build, resumeArgs);
+        expect(resumed.status).toBe('success');
+
+        // The write the resumed step made when it started running, before it completed.
+        const startCapture = captures.findLast(
+          capture =>
+            capture.workflowName === first.workflow.id &&
+            capture.snapshot?.context.gate?.status === 'running' &&
+            capture.snapshot?.context.after === undefined,
+        );
+        expect(startCapture, 'the resumed step never recorded a running start').toBeDefined();
+        expect(startCapture!.snapshot!.context.gate.suspendPayload).toEqual(originalSuspendData);
+
+        // Crash right there: restore the running start record into fresh storage and restart.
+        const { restarted, built } = await restartFromCapture(build, run.runId, startCapture!);
+        expect(restarted.status).toBe('success');
+        expect(restarted.result).toEqual(resumed.result);
+
+        // The restarted run re-enters the gate exactly once, still handed the original suspend data
+        // and the resume data verbatim (a payload-free resume passes `undefined`, never a stand-in).
+        const gateCalls = built.seen!.gate!;
+        expect(gateCalls).toHaveLength(1);
+        expect(gateCalls[0]).toEqual({ suspendData: originalSuspendData, resumeData: expectResumeData });
+        // The completed run does not leave the suspend payload on the finished step result.
+        expect(restarted.result).not.toHaveProperty('suspendPayload');
+      });
+    });
+
+    describe('payload-free resume of a nested run publishes the parent boundary (issue #31873)', () => {
+      it('persists the parent block completion after resuming a nested run without data', async () => {
+        const build = (): Built => {
+          const start = step('start', async () => ({}));
+          const gate = suspendOnceStep('gate');
+          const sibling = step('sibling', async () => ({ sibling: true }));
+          const after = step('after', async () => ({ after: true }));
+
+          const child = workflowOf('nested-child').then(gate.step).commit();
+          const workflow = workflowOf('nested-parent-parallel')
+            .then(start.step)
+            .parallel([child, sibling.step])
+            .then(after.step)
+            .commit();
+
+          return {
+            workflow,
+            workflows: { child },
+            fns: { start: start.fn, gate: gate.fn, sibling: sibling.fn, after: after.fn },
+          };
+        };
+
+        const { first, run, resumed, captures } = await resumeBlockWithoutData(build, ['nested-child', 'gate']);
+        expect(resumed.status).toBe('success');
+        expect(first.fns.after).toHaveBeenCalledTimes(1);
+
+        // The parent's own completed-block checkpoint must exist: the nested step done, nothing
+        // in flight, and `after` not started.
+        const parentBoundary = completedBlockCapture(captures, 1, ['nested-child'], 'after', first.workflow.id);
+        expect(
+          parentBoundary,
+          'a payload-free nested resume never persisted the parent block completion',
+        ).toBeDefined();
+
+        // The child finished before the parent's boundary was written.
+        const childSuccessIndex = captures.findIndex(
+          capture =>
+            capture.workflowName === 'nested-child' &&
+            capture.snapshot?.status === 'success' &&
+            capture.snapshot?.context?.gate?.status === 'success',
+        );
+        const parentBoundaryIndex = captures.indexOf(parentBoundary!);
+        expect(childSuccessIndex).toBeGreaterThanOrEqual(0);
+        expect(childSuccessIndex).toBeLessThan(parentBoundaryIndex);
+
+        const { restarted, fns } = await restartFromCapture(build, run.runId, parentBoundary!);
+        expect(restarted.status).toBe('success');
+        expect(fns.gate).not.toHaveBeenCalled();
+        expect(fns.sibling).not.toHaveBeenCalled();
+        expect(fns.after).toHaveBeenCalledTimes(1);
+        expect(restarted.result).toEqual(resumed.result);
+      });
+
+      it('leaves the parent suspended when an independent arm has not resumed', async () => {
+        // The nested arm completes without data while the sibling arm stays suspended, so the
+        // parent must not publish a running completed-block checkpoint yet.
+        const build = (): Built => {
+          const start = step('start', async () => ({}));
+          const gate = suspendOnceStep('gate');
+          const sibling = approvalStep('sibling');
+          const after = step('after', async () => ({ after: true }));
+
+          const child = workflowOf('nested-child-partial').then(gate.step).commit();
+          const workflow = workflowOf('nested-parent-partial')
+            .then(start.step)
+            .parallel([child, sibling.step])
+            .then(after.step)
+            .commit();
+
+          return {
+            workflow,
+            workflows: { child },
+            fns: { start: start.fn, gate: gate.fn, sibling: sibling.fn, after: after.fn },
+          };
+        };
+
+        const { first, run, resumed, captures, store } = await resumeBlockWithoutData(build, [
+          'nested-child-partial',
+          'gate',
+        ]);
+        expect(resumed.status).toBe('suspended');
+
+        const stored = await store.loadWorkflowSnapshot({ workflowName: first.workflow.id, runId: run.runId });
+        expect(stored?.status).toBe('suspended');
+        expect(stored?.context.after).toBeUndefined();
+        expect(stored?.context.sibling.status).toBe('suspended');
+
+        // No parent running checkpoint claims the block finished.
+        const parentBoundary = completedBlockCapture(
+          captures,
+          1,
+          ['nested-child-partial', 'sibling'],
+          'after',
+          first.workflow.id,
+        );
+        expect(parentBoundary).toBeUndefined();
+        // The nested arm is done and keeps its own terminal write with its suspend payload intact.
+        expect(stored?.context['nested-child-partial'].status).toBe('success');
+      });
+    });
+
+    describe('two-level payload-free resume unwinds the boundaries in order (issue #31873)', () => {
+      it('writes inner terminal, middle completion, then the outer completion', async () => {
+        const build = (): Built => {
+          const start = step('start', async () => ({}));
+          const gate = suspendOnceStep('gate');
+          const middlePeer = step('middlePeer', async () => ({ middlePeer: true }));
+          const outerPeer = step('outerPeer', async () => ({ outerPeer: true }));
+          const after = step('after', async () => ({ after: true }));
+
+          const inner = workflowOf('unwind-inner').then(gate.step).commit();
+          const middle = workflowOf('unwind-middle').parallel([inner, middlePeer.step]).commit();
+          const workflow = workflowOf('unwind-outer')
+            .then(start.step)
+            .parallel([middle, outerPeer.step])
+            .then(after.step)
+            .commit();
+
+          return {
+            workflow,
+            workflows: { 'unwind-inner': inner, 'unwind-middle': middle },
+            fns: {
+              start: start.fn,
+              gate: gate.fn,
+              middlePeer: middlePeer.fn,
+              outerPeer: outerPeer.fn,
+              after: after.fn,
+            },
+          };
+        };
+
+        const { first, run, resumed, captures } = await resumeBlockWithoutData(build, [
+          'unwind-middle',
+          'unwind-inner',
+          'gate',
+        ]);
+        expect(resumed.status).toBe('success');
+        expect(first.fns.after).toHaveBeenCalledTimes(1);
+
+        const indexOf = (predicate: (capture: Capture) => boolean) => captures.findIndex(predicate);
+
+        // Inner terminal success is written before the middle block's completion boundary, which is
+        // written before the outer block's completion boundary.
+        const innerTerminal = indexOf(
+          capture =>
+            capture.workflowName === 'unwind-inner' &&
+            capture.snapshot?.status === 'success' &&
+            capture.snapshot?.context?.gate?.status === 'success',
+        );
+        const middleBoundary = indexOf(
+          capture =>
+            capture.workflowName === 'unwind-middle' &&
+            capture.snapshot?.status === 'running' &&
+            capture.snapshot?.context?.['unwind-inner']?.status === 'success' &&
+            capture.snapshot?.context?.middlePeer?.status === 'success' &&
+            Object.keys(capture.snapshot?.activeStepsPath ?? {}).length === 0,
+        );
+        const outerBoundary = indexOf(
+          capture =>
+            capture.workflowName === first.workflow.id &&
+            capture.snapshot?.status === 'running' &&
+            capture.snapshot?.context?.['unwind-middle']?.status === 'success' &&
+            capture.snapshot?.context?.outerPeer?.status === 'success' &&
+            capture.snapshot?.context?.after === undefined &&
+            Object.keys(capture.snapshot?.activeStepsPath ?? {}).length === 0,
+        );
+
+        expect(innerTerminal, 'the inner run never reported terminal success').toBeGreaterThanOrEqual(0);
+        expect(middleBoundary, 'the middle block never recorded its own completion').toBeGreaterThanOrEqual(0);
+        expect(outerBoundary, 'the outer block never recorded its own completion').toBeGreaterThanOrEqual(0);
+        expect(innerTerminal).toBeLessThan(middleBoundary);
+        expect(middleBoundary).toBeLessThan(outerBoundary);
+
+        // Restarting from the outer boundary runs only the trailing step.
+        const outerCapture = captures[outerBoundary]!;
+        const { restarted, fns } = await restartFromCapture(build, run.runId, outerCapture);
+        expect(restarted.status).toBe('success');
+        expect(fns.gate).not.toHaveBeenCalled();
+        expect(fns.middlePeer).not.toHaveBeenCalled();
+        expect(fns.outerPeer).not.toHaveBeenCalled();
+        expect(fns.after).toHaveBeenCalledTimes(1);
+        expect(restarted.result).toEqual(resumed.result);
+      });
     });
   },
 );
