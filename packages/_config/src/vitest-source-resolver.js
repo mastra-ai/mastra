@@ -33,8 +33,17 @@ export function workspaceSourceResolver(options = {}) {
     enforce: 'pre',
     // Vitest caches transforms on disk keyed by plugin names, not plugin code. Transformed modules bake in
     // resolved import paths, so key them on this resolver's code and the workspace export maps too.
-    configureVitest({ defineCacheKeyGenerator }) {
-      if (disabled || !defineCacheKeyGenerator) return;
+    configureVitest({ project, defineCacheKeyGenerator }) {
+      if (disabled) return;
+      // Suites listed in vitest.dist-tests.json test build output, so source runs skip them, whether
+      // started from the repo root or from the package.
+      const distExcludes = distTestExcludes(workspaceRoot, project.config.root);
+      // Projects without their own excludes share the default arrays, so replace rather than push.
+      if (distExcludes.length > 0) {
+        project.config.exclude = [...project.config.exclude, ...distExcludes];
+        project.config.typecheck.exclude = [...project.config.typecheck.exclude, ...distExcludes];
+      }
+      if (!defineCacheKeyGenerator) return;
       const cacheKey = resolverCacheKey(workspaceRoot, getIndex());
       defineCacheKeyGenerator(() => cacheKey);
     },
@@ -70,6 +79,31 @@ export function workspaceSourceResolver(options = {}) {
       });
     },
   };
+}
+
+const distTestsCache = new Map();
+
+/**
+ * Globs, relative to the project root, for the suites vitest.dist-tests.json lists inside it.
+ * @param {string} workspaceRoot
+ * @param {string} projectRoot
+ */
+export function distTestExcludes(workspaceRoot, projectRoot) {
+  let paths = distTestsCache.get(workspaceRoot);
+  if (!paths) {
+    const manifest = join(workspaceRoot, 'vitest.dist-tests.json');
+    paths = existsSync(manifest) ? Object.keys(JSON.parse(readFileSync(manifest, 'utf8'))) : [];
+    distTestsCache.set(workspaceRoot, paths);
+  }
+
+  const excludes = [];
+  for (const path of paths) {
+    const rel = relative(projectRoot, join(workspaceRoot, path)).split(sep).join('/');
+    if (rel.startsWith('..') || isAbsolute(rel)) continue;
+    if (rel === '') excludes.push('**');
+    else excludes.push(SOURCE_FILE_RE.test(rel) ? rel : `${rel}/**`);
+  }
+  return excludes;
 }
 
 function resolverCacheKey(workspaceRoot, packages) {

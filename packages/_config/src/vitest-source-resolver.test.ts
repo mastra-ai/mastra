@@ -19,6 +19,10 @@ function makeWorkspace() {
   return root;
 }
 
+function testProject(root: string, exclude: string[] = ['**/node_modules/**']) {
+  return { config: { root, exclude, typecheck: { exclude } } };
+}
+
 function writePackage(root: string, dir: string, manifest: Record<string, any>, files: string[] = []) {
   const packageDir = join(root, dir);
   mkdirSync(packageDir, { recursive: true });
@@ -472,6 +476,7 @@ describe('workspace source resolver', () => {
       writePackage(root, 'packages/core', { name: '@mastra/core', exports: { '.': target } }, ['src/index.ts']);
       let generator: (() => string) | undefined;
       (workspaceSourceResolver({ root, disabled: false }) as any).configureVitest({
+        project: testProject(root),
         defineCacheKeyGenerator: (callback: () => string) => (generator = callback),
       });
       return generator?.();
@@ -480,5 +485,35 @@ describe('workspace source resolver', () => {
     const key = cacheKey('./dist/index.js');
     expect(key).toMatch(/^[0-9a-f]{40}$/);
     expect(cacheKey('./dist/main.js')).not.toBe(key);
+  });
+
+  it('skips the suites vitest.dist-tests.json lists, without leaking into projects sharing default excludes', () => {
+    const root = makeWorkspace();
+    writeFileSync(
+      join(root, 'vitest.dist-tests.json'),
+      JSON.stringify({
+        'packages/core/src/bundle.test.ts': 'bundles dist',
+        'packages/memory/type-tests': 'checks built types',
+        'tools/only-dist': 'whole package needs dist',
+      }),
+    );
+    const configure = (projectDir: string, exclude: string[], disabled = false) => {
+      const project = testProject(join(root, projectDir), exclude);
+      (workspaceSourceResolver({ root, disabled }) as any).configureVitest({ project });
+      return project.config;
+    };
+
+    const sharedDefaults = ['**/node_modules/**'];
+    const core = configure('packages/core', sharedDefaults);
+    expect(core.exclude).toEqual(['**/node_modules/**', 'src/bundle.test.ts']);
+    expect(configure('packages/memory', sharedDefaults).typecheck.exclude).toEqual([
+      '**/node_modules/**',
+      'type-tests/**',
+    ]);
+    expect(configure('tools/only-dist', sharedDefaults).exclude).toEqual(['**/node_modules/**', '**']);
+
+    expect(sharedDefaults).toEqual(['**/node_modules/**']);
+    expect(configure('packages/other', sharedDefaults).exclude).toBe(sharedDefaults);
+    expect(configure('packages/core', ['a'], true).exclude).toEqual(['a']);
   });
 });
