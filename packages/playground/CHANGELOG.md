@@ -1,5 +1,137 @@
 # @internal/playground
 
+## 1.40.3-alpha.12
+
+### Patch Changes
+
+- Updated dependencies [[`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`cf58288`](https://github.com/mastra-ai/mastra/commit/cf582889407095bc48e6bcd21668c660b7cb8007), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`ee3b8bf`](https://github.com/mastra-ai/mastra/commit/ee3b8bf02105e3ab9cfef228cd09cb70d246d505), [`cbbf051`](https://github.com/mastra-ai/mastra/commit/cbbf0519857a1c4842483a8be51d4016069bccde), [`cbbf051`](https://github.com/mastra-ai/mastra/commit/cbbf0519857a1c4842483a8be51d4016069bccde), [`cbbf051`](https://github.com/mastra-ai/mastra/commit/cbbf0519857a1c4842483a8be51d4016069bccde), [`c63257d`](https://github.com/mastra-ai/mastra/commit/c63257dc8c4e9062a61299b2d20ca6aea561f638), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`2f53350`](https://github.com/mastra-ai/mastra/commit/2f5335063e3b9c3e6fca9c55bdeb79abbedfef0c), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`e98d6b4`](https://github.com/mastra-ai/mastra/commit/e98d6b4f90a48033e0f86eb0d657ec60d06b8b5a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`bab5b9c`](https://github.com/mastra-ai/mastra/commit/bab5b9cfb8af4e5ea456cb8a6c9edf70460f7ec8), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`e98d6b4`](https://github.com/mastra-ai/mastra/commit/e98d6b4f90a48033e0f86eb0d657ec60d06b8b5a), [`914bf07`](https://github.com/mastra-ai/mastra/commit/914bf07a9b976418fb2fc97bcce8883e1340631f), [`914bf07`](https://github.com/mastra-ai/mastra/commit/914bf07a9b976418fb2fc97bcce8883e1340631f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`bab5b9c`](https://github.com/mastra-ai/mastra/commit/bab5b9cfb8af4e5ea456cb8a6c9edf70460f7ec8), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/playground-ui@72.0.0-alpha.13
+  - @mastra/core@1.87.0-alpha.12
+  - @mastra/client-js@1.63.0-alpha.12
+  - @mastra/react@1.17.0-alpha.12
+
+## 1.40.3-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`6e78e85`](https://github.com/mastra-ai/mastra/commit/6e78e85f4497229d9718115c959690401c372043), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/playground-ui@72.0.0-alpha.12
+  - @mastra/client-js@1.63.0-alpha.11
+  - @mastra/core@1.87.0-alpha.11
+  - @mastra/react@1.17.0-alpha.11
+
+## 1.40.3-alpha.10
+
+### Patch Changes
+
+- Updated dependencies [[`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1)]:
+  - @mastra/core@1.87.0-alpha.10
+  - @mastra/client-js@1.63.0-alpha.10
+  - @mastra/react@1.17.0-alpha.10
+  - @mastra/playground-ui@72.0.0-alpha.11
+
+## 1.40.3-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/client-js@1.63.0-alpha.9
+  - @mastra/react@1.17.0-alpha.9
+  - @mastra/playground-ui@72.0.0-alpha.10
+
+## 1.40.3-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`2b1b692`](https://github.com/mastra-ai/mastra/commit/2b1b692d08564d1f79fb162b2b1146cc55491877), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed)]:
+  - @mastra/core@1.87.0-alpha.8
+  - @mastra/client-js@1.63.0-alpha.8
+  - @mastra/react@1.17.0-alpha.8
+  - @mastra/playground-ui@72.0.0-alpha.9
+
+## 1.40.3-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`41b475a`](https://github.com/mastra-ai/mastra/commit/41b475ab731972a18e8b3307a4326165d912e7ca), [`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051)]:
+  - @mastra/playground-ui@72.0.0-alpha.8
+  - @mastra/core@1.87.0-alpha.7
+  - @mastra/client-js@1.63.0-alpha.7
+  - @mastra/react@1.17.0-alpha.7
+
+## 1.40.3-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`561a1c0`](https://github.com/mastra-ai/mastra/commit/561a1c0ebd573d2a26e397bc0845f5e63d287b3a), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`20db056`](https://github.com/mastra-ai/mastra/commit/20db05670e4f9ca3c67dbb9abbaa6f03987fa3f5), [`ec989c1`](https://github.com/mastra-ai/mastra/commit/ec989c1d22426dbdf4c027d92d6d65194b5d5416), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f)]:
+  - @mastra/core@1.87.0-alpha.6
+  - @mastra/playground-ui@72.0.0-alpha.7
+  - @mastra/client-js@1.63.0-alpha.6
+  - @mastra/react@1.17.0-alpha.6
+
+## 1.40.3-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`4e762e3`](https://github.com/mastra-ai/mastra/commit/4e762e39efee28c70efec215363adaa5aecb8b3d), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`e5d9763`](https://github.com/mastra-ai/mastra/commit/e5d9763789bee75d3a06e83cae2fd22ff12128b4), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`4e762e3`](https://github.com/mastra-ai/mastra/commit/4e762e39efee28c70efec215363adaa5aecb8b3d), [`b72b22c`](https://github.com/mastra-ai/mastra/commit/b72b22cc09a56191f0ebcddc3062abd932c0fd1d), [`9449ecf`](https://github.com/mastra-ai/mastra/commit/9449ecfa414b03f57fc5a313078a87eb1c9b91a2), [`4e9b43a`](https://github.com/mastra-ai/mastra/commit/4e9b43af305de739a604c709a09b19ed65c7702d), [`39592e2`](https://github.com/mastra-ai/mastra/commit/39592e2c748462d01ea3764f2a40eaff082c9b1d), [`39a7550`](https://github.com/mastra-ai/mastra/commit/39a7550d6ce0e2860ab19b1b646738fde5bb1766), [`283511e`](https://github.com/mastra-ai/mastra/commit/283511e7c03fb82228f28a468d67cac50018e405), [`4e9b43a`](https://github.com/mastra-ai/mastra/commit/4e9b43af305de739a604c709a09b19ed65c7702d), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481)]:
+  - @mastra/core@1.87.0-alpha.5
+  - @mastra/client-js@1.63.0-alpha.5
+  - @mastra/playground-ui@72.0.0-alpha.6
+  - @mastra/react@1.17.0-alpha.5
+
+## 1.40.3-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`9e04806`](https://github.com/mastra-ai/mastra/commit/9e048062244f0ff70b481feb1ac377b8f2c19af8), [`a6f3753`](https://github.com/mastra-ai/mastra/commit/a6f37539414da8216254b3279f9be9882cad7844), [`7584ed0`](https://github.com/mastra-ai/mastra/commit/7584ed0437d57a38ef2db548b4f885a54b963f9a), [`6af07e7`](https://github.com/mastra-ai/mastra/commit/6af07e76acda2c15c9b85675a428baab774d8606), [`6c8e676`](https://github.com/mastra-ai/mastra/commit/6c8e6764f0ad206c41adc1da08d4c66d451e8028), [`116f675`](https://github.com/mastra-ai/mastra/commit/116f6755907feea0c97d78c0b9d22fe0df436823), [`5af764a`](https://github.com/mastra-ai/mastra/commit/5af764a61c49ccb7587ab45afc82e8c65830f419), [`c4d377d`](https://github.com/mastra-ai/mastra/commit/c4d377d782073727e1b32c4cefdbf44f6b471251), [`4fc0e35`](https://github.com/mastra-ai/mastra/commit/4fc0e35fba47ed82986d94be7241ec097a5d4bb8), [`f825a48`](https://github.com/mastra-ai/mastra/commit/f825a4872f6f7182a5d864035d5f63a6e4b2f09b), [`e939c37`](https://github.com/mastra-ai/mastra/commit/e939c37b1b4f5299c0c66cd85e4ca1e6938a785a), [`a414673`](https://github.com/mastra-ai/mastra/commit/a414673fc9f725e40ec24cfc83eb84554ed514a2), [`237add3`](https://github.com/mastra-ai/mastra/commit/237add377a4006b02336800155140ccfb9cd86d3), [`cfa1aea`](https://github.com/mastra-ai/mastra/commit/cfa1aea7e917c810c21705fa197af7c832d0b951), [`33d6cd3`](https://github.com/mastra-ai/mastra/commit/33d6cd375873ff937f1a33f74170d2a905479549), [`872fa49`](https://github.com/mastra-ai/mastra/commit/872fa49c0830395a358815eb5ca092545a8a3410), [`872fa49`](https://github.com/mastra-ai/mastra/commit/872fa49c0830395a358815eb5ca092545a8a3410), [`924f611`](https://github.com/mastra-ai/mastra/commit/924f61111845538890982caff2cef7942f7a305f), [`13e3ee5`](https://github.com/mastra-ai/mastra/commit/13e3ee583ba28264029f92fd4e13035bdf398c26), [`821e068`](https://github.com/mastra-ai/mastra/commit/821e0681ab62bb112ac572baf8d97b922485feb0), [`cb1e294`](https://github.com/mastra-ai/mastra/commit/cb1e294b282dcdd420876b537e69128bcfa89d81), [`afdf069`](https://github.com/mastra-ai/mastra/commit/afdf069f29d34a2d51b7e458b071c42d23e6b2c4), [`d890f2d`](https://github.com/mastra-ai/mastra/commit/d890f2dacbb5f62fe809ed165e42278810eb66bd), [`19a6eaf`](https://github.com/mastra-ai/mastra/commit/19a6eaf8bf53b388001e83b44d7ab5450dfdd222), [`cb1e294`](https://github.com/mastra-ai/mastra/commit/cb1e294b282dcdd420876b537e69128bcfa89d81), [`f191321`](https://github.com/mastra-ai/mastra/commit/f191321203830f38fa5ed51cfcc4c4fe0d44c350), [`5793d03`](https://github.com/mastra-ai/mastra/commit/5793d03b44a6e59a8a63873ed2a0ddc1b9a20a4d), [`f7147b3`](https://github.com/mastra-ai/mastra/commit/f7147b37355e2984de1bff51e908ca7c1fffb8e8), [`f08871e`](https://github.com/mastra-ai/mastra/commit/f08871e03f3d0eab0037683ff56f88bb09a1894f), [`13e3ee5`](https://github.com/mastra-ai/mastra/commit/13e3ee583ba28264029f92fd4e13035bdf398c26), [`7967489`](https://github.com/mastra-ai/mastra/commit/7967489aa73653c1540435e624458fa808d3e1a3), [`94632dc`](https://github.com/mastra-ai/mastra/commit/94632dc1213ceba62caf1b40514c7ad39f2b65b2), [`b5755a5`](https://github.com/mastra-ai/mastra/commit/b5755a5e10386f424c3ec76663ea6a57543c648a), [`cab572d`](https://github.com/mastra-ai/mastra/commit/cab572d9c3a9b85bb35f25da40765ff21f3d5959)]:
+  - @mastra/playground-ui@72.0.0-alpha.5
+  - @mastra/core@1.87.0-alpha.4
+  - @mastra/client-js@1.62.1-alpha.4
+  - @mastra/react@1.17.0-alpha.4
+
+## 1.40.3-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`d2ac0b7`](https://github.com/mastra-ai/mastra/commit/d2ac0b705c184143ae9af79ffad282fbdd90fc6f), [`fdd61b8`](https://github.com/mastra-ai/mastra/commit/fdd61b879d9119e5aab763cffc908045ae95d709), [`c5a632e`](https://github.com/mastra-ai/mastra/commit/c5a632e892d70f330de4bc2bf5a9054b91186405), [`9047217`](https://github.com/mastra-ai/mastra/commit/904721797d4576fdd0afaabee7da8fc7e5a72792), [`0d5613a`](https://github.com/mastra-ai/mastra/commit/0d5613a29c62d540370a72c485efff4059e151f8)]:
+  - @mastra/core@1.87.0-alpha.3
+  - @mastra/client-js@1.62.1-alpha.3
+  - @mastra/react@1.17.0-alpha.3
+  - @mastra/playground-ui@72.0.0-alpha.4
+
+## 1.40.3-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`d8c3485`](https://github.com/mastra-ai/mastra/commit/d8c348506b260c0e86956056724124feba33bf9e), [`67c1571`](https://github.com/mastra-ai/mastra/commit/67c15714862bbc881bb5191a079abc39ec62c45e)]:
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/core@1.87.0-alpha.2
+  - @mastra/playground-ui@72.0.0-alpha.3
+  - @mastra/client-js@1.62.1-alpha.2
+  - @mastra/react@1.17.0-alpha.2
+
+## 1.40.3-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`f19b0cf`](https://github.com/mastra-ai/mastra/commit/f19b0cf20c347921358943bb70c14051493088de), [`18439ea`](https://github.com/mastra-ai/mastra/commit/18439ea68fd5b009119e80af05cabc5ce5004c2b), [`21aee63`](https://github.com/mastra-ai/mastra/commit/21aee631dbb59e843b265706438865928185d500), [`60baf88`](https://github.com/mastra-ai/mastra/commit/60baf88856caa96e06e27d76a938f50c0c854658)]:
+  - @mastra/core@1.87.0-alpha.1
+  - @mastra/playground-ui@72.0.0-alpha.1
+  - @mastra/client-js@1.62.1-alpha.1
+  - @mastra/react@1.17.0-alpha.1
+
+## 1.40.3-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`0aec008`](https://github.com/mastra-ai/mastra/commit/0aec008954c873153e6037f1d11b26d1a3156d87), [`bd6e62f`](https://github.com/mastra-ai/mastra/commit/bd6e62fe098784b149d7d04948bc66ca68108d0b), [`dc78e49`](https://github.com/mastra-ai/mastra/commit/dc78e49845d7e5bfc2aa826b24e9a104f9428c33), [`8d97b8e`](https://github.com/mastra-ai/mastra/commit/8d97b8e1144ecd3ede78bb81b9285e01ee8ca0d7), [`9a6be2d`](https://github.com/mastra-ai/mastra/commit/9a6be2d940906b37b573bbf14fdd6ee7633e4c5e), [`9e26798`](https://github.com/mastra-ai/mastra/commit/9e267983f26898471c9a4f3d8938cbf2711193fd), [`7e1eab0`](https://github.com/mastra-ai/mastra/commit/7e1eab088a61f88cd7875bf50118ff3223b5efd7), [`ec2619c`](https://github.com/mastra-ai/mastra/commit/ec2619c57e1978ffbdfc5380cc11b88b4fe418b3), [`c2b28d4`](https://github.com/mastra-ai/mastra/commit/c2b28d49a7ba6e0339b694e22607869f75b1dd04), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`4fb02e4`](https://github.com/mastra-ai/mastra/commit/4fb02e4f6205d7ee6f1335279ac09841d2482d13), [`d6f54c1`](https://github.com/mastra-ai/mastra/commit/d6f54c1a148edc2d605b3a4c9194d30a85929320), [`7b44eda`](https://github.com/mastra-ai/mastra/commit/7b44edab709c2df1c33d7e7be545c38397b37d63), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`d24e94e`](https://github.com/mastra-ai/mastra/commit/d24e94e13bce7ec2b69f2e3d070a7daa8bf86ec7), [`25ee705`](https://github.com/mastra-ai/mastra/commit/25ee705cca0e1cd58783730215502d8fda84f77d), [`43e4576`](https://github.com/mastra-ai/mastra/commit/43e45769d8623575ba548d6ba55ee6d8ab0a9fe7), [`9ae7b38`](https://github.com/mastra-ai/mastra/commit/9ae7b38db5b62dbf05dcc3a5045aab937f158004), [`c394668`](https://github.com/mastra-ai/mastra/commit/c39466815eee39baae2350ce59514e270fe8c91e), [`fa0e79d`](https://github.com/mastra-ai/mastra/commit/fa0e79da78f292230444c8481010158ffd8f1561), [`dd23914`](https://github.com/mastra-ai/mastra/commit/dd239141c545248a4581981256d6a01d81022a72), [`2fa9b3e`](https://github.com/mastra-ai/mastra/commit/2fa9b3e0396ccadc359eb562c32588d7dfad88b4), [`d24e94e`](https://github.com/mastra-ai/mastra/commit/d24e94e13bce7ec2b69f2e3d070a7daa8bf86ec7), [`8d97b8e`](https://github.com/mastra-ai/mastra/commit/8d97b8e1144ecd3ede78bb81b9285e01ee8ca0d7), [`b15af8b`](https://github.com/mastra-ai/mastra/commit/b15af8be275465422d016ebba2882ee5252a69e2), [`ab3f19d`](https://github.com/mastra-ai/mastra/commit/ab3f19dad1e65ad176c97e71ffacad5d5b5fd773), [`17cfd26`](https://github.com/mastra-ai/mastra/commit/17cfd2613995be04e9f3ab8a1b91d4d0a26ae800), [`04b03dd`](https://github.com/mastra-ai/mastra/commit/04b03dd6a50a60cc900f255485f8993ade206a35), [`82630e3`](https://github.com/mastra-ai/mastra/commit/82630e381d1314d5f16016584ba66a92f596750e), [`6cbb8cf`](https://github.com/mastra-ai/mastra/commit/6cbb8cf59412d602d77cec8a34848f0746bb56c7), [`2d35c78`](https://github.com/mastra-ai/mastra/commit/2d35c78da97db7d3ce5570882cac441a51f4386a), [`ab30ac2`](https://github.com/mastra-ai/mastra/commit/ab30ac2b5ff3bbd6c00bd1623bac1c2d517bbcd1), [`b6df61e`](https://github.com/mastra-ai/mastra/commit/b6df61eec51f6352696c7eca45beadf00f794230), [`8d97b8e`](https://github.com/mastra-ai/mastra/commit/8d97b8e1144ecd3ede78bb81b9285e01ee8ca0d7), [`0e27198`](https://github.com/mastra-ai/mastra/commit/0e27198791549ae6a4d4e64e24ba8c2b56afde46), [`ad02b1c`](https://github.com/mastra-ai/mastra/commit/ad02b1c61743b71d32728947a2d7c0ab1700d1b5), [`127897c`](https://github.com/mastra-ai/mastra/commit/127897c8573c62cdedad921b4ad33138b25f181c), [`a2d68e1`](https://github.com/mastra-ai/mastra/commit/a2d68e16e3ebf9206ef8576ace145ac1ba13c862), [`da66164`](https://github.com/mastra-ai/mastra/commit/da66164f2827ee6cee59d1691a2c78e58601cf2f), [`3a325bb`](https://github.com/mastra-ai/mastra/commit/3a325bb29be1bf6f64dd06b3c129a64a2b706069), [`7a3b196`](https://github.com/mastra-ai/mastra/commit/7a3b1968272b9689cb2c760efed87d53cba39259), [`5f18150`](https://github.com/mastra-ai/mastra/commit/5f18150e3feef8b2db5f8072ffd6851e42051c21), [`f6c87b1`](https://github.com/mastra-ai/mastra/commit/f6c87b1089a1be0a0eac7cb47541a3c3c8df20e4), [`f6c87b1`](https://github.com/mastra-ai/mastra/commit/f6c87b1089a1be0a0eac7cb47541a3c3c8df20e4), [`178e12f`](https://github.com/mastra-ai/mastra/commit/178e12fbeabbe096418e63a9eab4a1153cc61d89), [`9de2483`](https://github.com/mastra-ai/mastra/commit/9de24839be8a44477b56c61a9878282781b12c84), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`9100eb8`](https://github.com/mastra-ai/mastra/commit/9100eb8a78c79046d0001541734fc769254f7119), [`3f526af`](https://github.com/mastra-ai/mastra/commit/3f526aff4a2d59f1dc4bb778e7181cdedd954ec0), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`a8da237`](https://github.com/mastra-ai/mastra/commit/a8da23761ffbaad568ada80dd6c2d50955881a50), [`615fd6d`](https://github.com/mastra-ai/mastra/commit/615fd6d111303014d8486611d8439760e09f5ca2), [`f7471e5`](https://github.com/mastra-ai/mastra/commit/f7471e5a0bcaf260b66476a4bb9a01be71b03738), [`4af262e`](https://github.com/mastra-ai/mastra/commit/4af262e9c0c47e414cfe0cbc9e0c61275a7441bc), [`d66b3f1`](https://github.com/mastra-ai/mastra/commit/d66b3f151be25128500d1d1acd1d9701b191b623)]:
+  - @mastra/core@1.87.0-alpha.0
+  - @mastra/playground-ui@72.0.0-alpha.0
+  - @mastra/client-js@1.62.1-alpha.0
+  - @mastra/react@1.17.0-alpha.0
+  - @mastra/ai-sdk@1.12.2-alpha.0
+
 ## 1.40.2
 
 ### Patch Changes

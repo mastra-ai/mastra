@@ -1,5 +1,456 @@
 # @mastra/factory
 
+## 0.32.0-alpha.12
+
+### Minor Changes
+
+- Added standalone route classes for the board catalog (`BoardCatalogRoutes`), work items (`BoardWorkItemRoutes`) and live state (`BoardLiveStateRoutes`, for decisions and the run queue). They need only Factory storage, so a server other than Factory's own app can serve a Factory board. Factory's `WorkItemRoutes` now delegates to them. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+### Patch Changes
+
+- Added Factory activity reads. In `@mastra/client-js`, `Factory.auditEvents()` pages a project's audit events and refuses a page with a malformed shape, and `Factory.sessionActivity()` reads which sessions are running or parked. In `@mastra/react`, `useRecentAuditEvents`, `useSessionActivityQuery` and `useCardSessions` wrap them. ([#31814](https://github.com/mastra-ai/mastra/pull/31814))
+
+  `@mastra/factory/model-packs` and `@mastra/factory/session/session-row-query` resolve again, and `@mastra/factory/rules/validation` exports `IDENTIFIER_RE`, `BOARD_IDENTIFIER_RE` and `MAX_BOARD_IDENTIFIER_LENGTH` again.
+
+- Added `findByName` to the Factory projects storage, so a host can key a project by its name. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Updated dependencies [[`67deeba`](https://github.com/mastra-ai/mastra/commit/67deebacbac5b6f5123377b523d03df2445f54af), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`2f53350`](https://github.com/mastra-ai/mastra/commit/2f5335063e3b9c3e6fca9c55bdeb79abbedfef0c), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`e7ef5df`](https://github.com/mastra-ai/mastra/commit/e7ef5dfacbe7e333d83ac3403c0aea07ab99a4b5), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/code-sdk@1.22.0-alpha.12
+  - @mastra/core@1.87.0-alpha.12
+  - @mastra/connect@1.6.0-alpha.3
+
+## 0.32.0-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+  - @mastra/code-sdk@1.22.0-alpha.11
+  - @mastra/mcp@2.11.1-alpha.1
+
+## 0.32.0-alpha.10
+
+### Patch Changes
+
+- Fixed `submit_plan` rejecting a readable plan with "this session has no workspace root" when a Factory session's remote sandbox was still cold when its workspace was resolved. The session's workspace root is now set as soon as the first file operation resolves the remote checkout. ([#31536](https://github.com/mastra-ai/mastra/pull/31536))
+
+- Updated dependencies [[`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1)]:
+  - @mastra/core@1.87.0-alpha.10
+  - @mastra/code-sdk@1.22.0-alpha.10
+
+## 0.32.0-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42), [`b96acde`](https://github.com/mastra-ai/mastra/commit/b96acde59d865c3931331c890fab98e8e0b43227)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/platform-workspace@1.15.0-alpha.1
+  - @mastra/code-sdk@1.22.0-alpha.9
+
+## 0.32.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89)]:
+  - @mastra/core@1.87.0-alpha.8
+  - @mastra/code-sdk@1.22.0-alpha.8
+
+## 0.32.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`c515708`](https://github.com/mastra-ai/mastra/commit/c515708726842a39883633b6ddac1d454c068f62), [`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051)]:
+  - @mastra/mcp@2.11.1-alpha.1
+  - @mastra/core@1.87.0-alpha.7
+  - @mastra/code-sdk@1.22.0-alpha.7
+
+## 0.32.0-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f)]:
+  - @mastra/core@1.87.0-alpha.6
+  - @mastra/code-sdk@1.22.0-alpha.6
+
+## 0.32.0-alpha.5
+
+### Patch Changes
+
+- Factory's browser-safe types and board helpers (default board, busy-card rule, intake order, card labels, people, change requests, source filters, rules, audit actors) now come from an internal package that Factory bundles. No change to Factory's behavior. This lets Factory's client and UI packages share the same code without installing Factory's server dependencies. ([#31784](https://github.com/mastra-ai/mastra/pull/31784))
+
+- Updated dependencies [[`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`20d88c3`](https://github.com/mastra-ai/mastra/commit/20d88c33385b4cc8b1830eac96bb4c9504efb11e), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481)]:
+  - @mastra/core@1.87.0-alpha.5
+  - @mastra/mcp@2.11.1-alpha.0
+  - @mastra/code-sdk@1.22.0-alpha.5
+  - @mastra/connect@1.6.0-alpha.2
+
+## 0.32.0-alpha.4
+
+### Minor Changes
+
+- A person's move now interrupts a running phase on workflow boards. With `createWorkflowBoardEngine`, dragging a card whose phase's run is going into another phase that runs work used to be refused with `card_busy`. The engine now stops the card's runs, waits up to two minutes for them to end, and commits the move. A run that is still going after that, that another Factory process holds, or that runs in someone else's private session keeps the `card_busy` refusal. The default engine still refuses it. ([#31633](https://github.com/mastra-ai/mastra/pull/31633))
+
+  Deleting a card now ends its `factory-board` run. Custom engines can hear of a delete through the new optional `cardDeleted`, and reach a card's runs through the new optional `runs` on the engine context:
+
+  ```ts
+  const boardEngine: FactoryBoardEngineFactory = context => {
+    const inner = createDispatcherBoardEngine(context);
+    return {
+      ...inner,
+      requestMove: request => inner.requestMove(request),
+      requestPlacement: placement => inner.requestPlacement(placement),
+      runEnded: (binding, engine) => inner.runEnded(binding, engine),
+      cardDeleted: async card => console.log('deleted', card.workItemId),
+    };
+  };
+  ```
+
+- Added a later answer for board moves on the workflow board engine. `POST /work-items/:id/transition` now answers `202` with an `inputId` once the move passes its first checks, and the move's answer follows on the project's feed stream as a `move` event with the same `inputId`. The board keeps the card moving until that event arrives and shows the reason when the move was refused. Moves that fail the first checks still answer `409` or `422`, and the default board engine still answers `200` with the result. ([#31636](https://github.com/mastra-ai/mastra/pull/31636))
+
+  Board engines can opt in with the new optional `submitMove`:
+
+  ```ts
+  const engine: FactoryBoardEngine = {
+    ...inner,
+    submitMove: async request => ({ inputId: crypto.randomUUID(), settled: inner.requestMove(request) }),
+  };
+  ```
+
+- Platform Linear now runs on Mastra Connect. `PlatformLinearIntegration` reads every workspace through its project-linked `linear` connection, reads Linear's webhooks from each connection's platform event log through the shared Connect event poller, and reconciles hourly. ([#30365](https://github.com/mastra-ai/mastra/pull/30365))
+
+  - Workspaces connected before this change hold their tokens on the platform. Factory moves them onto Mastra Connect on its own, at boot and whenever the hourly check finds one left. Their sources, routing and cards carry over unchanged. Until a workspace has moved, its status reads `migration_required`; there is no fallback to the old platform routes.
+  - Before upgrading, grant the Factory's Platform credential the `integrations:write` permission; moving a workspace and linking its connection to the project both need it. The move covers the whole organization and can't be undone. Factory deployments in the organization that haven't been upgraded keep serving moved workspaces through the platform's older Linear routes, so deployments can be upgraded in any order.
+  - Each workspace is moved once and becomes a single Connect connection. A workspace that has already moved is never moved again, even when its connection isn't linked to this Factory's project; the status and diagnostics list it under `migration.notLinked`, and an admin links it in the platform.
+  - **Settings → Work Intake** shows a move in progress, a stalled move and any skipped workspaces. Organization admins can retry it with **Retry now**, or with a request made as an organization admin:
+
+    ```bash
+    curl -X POST "$FACTORY_URL/web/integrations/platform/linear/migrate"
+    ```
+
+  - A Linear webhook updates only cards that already track its issue, and only in the organization that owns the connection it came through. Where that can't be told (an org-level connection on a deployment serving several organizations), only cards that know the issue's Linear id are updated, never one matched by its identifier alone.
+  - On a Platform server, Linear connects in a Mastra Connect window instead of redirecting away from Factory, in Settings, onboarding and the create-Factory wizard. Reconnecting a workspace starts a fresh connection.
+  - The `platform-linear-events` worker and the `/auth/linear/*` routes are gone from Platform Linear. Self-managed `LinearIntegration` is unchanged.
+
+- Added step states to the workflow board engine. A card's `factory-board` run now records what the card is doing (`resting`, `awaiting_start`, `running`, `probing`, `awaiting_approval`, `needs_attention`, `terminal`), with its phase, how many runs ended there without an outcome, and the last outcome. Read it with the engine's new optional `describe`: ([#31630](https://github.com/mastra-ai/mastra/pull/31630))
+
+  ```ts
+  const engine = createWorkflowBoardEngine(context);
+  const doing = await engine.describe({ workItemId });
+  // { state: 'probing', phase: 'execute', probes: 1 }
+  ```
+
+  A run that ends without an outcome is run once more, and after a second such end the card needs attention, with a reason; a run that ends that way with no retry left flags the card at once. A Factory host answers 404 for Mastra's workflow routes on the board engine's workflows and leaves them out of its built-in MCP endpoint, so one organization can't read another's cards there. A session waiting on a person (a submitted plan, a held tool call) leaves its card awaiting approval; custom engines can hear of it through the new optional `runPaused(binding, 'approval')`. The default engine behaves as before.
+
+- Redesigned board settings in the Factory UI as one canvas. Before, phases, rules and card moves each had their own page. Now the board's name and description head the page as its title, edited where they're shown, with Reset and Delete in the menu beside the name. Below, the board's phases run top to bottom, and each rule sits beside the phase it files items into, with a line into that phase's card and how many items it filed in the last 30 days. Clicking a phase or a rule opens it in a side panel. Phases and the side panel are wide enough to read rule names and moves in full, and the links between cards meet at ports on their edges and round their corners. The links stay quiet in dark mode, and the Routing tab draws its links the same way. The canvas centers on the page and glides aside only as far as it must when the side panel opens, so it no longer scrolls sideways when it fits. The panel slides in and out, stays in place when you switch from a phase to a rule, and eases to its new height. A condition eases open when you click it to edit it, and closed again. ([#31649](https://github.com/mastra-ai/mastra/pull/31649))
+
+  **Rules**
+
+  - A rule's panel shows its trigger, its conditions and where it sends items as editable cells, plus the order it's checked in with the other rules on that trigger. Arrows beside each rule in that order move it earlier or later.
+  - Each condition offers "+ And" and "+ Or", and the word between two conditions switches its group between all must match and any can match.
+  - The canvas dims a rule that a rule above it always beats, and marks a phase no rule leads to. If the rules don't load, it says so.
+  - Pointing at a rule lists its conditions. On a numbered rule, it also lights the other rules on its trigger and names the rules checked before it.
+  - A rule from another board that moves cards here shows Off when it's switched off. One that names a phase this board no longer has is listed under "Into a removed phase".
+  - A new rule waits for you to pick a phase instead of defaulting to the board's first one.
+  - Add a rule from the "+ Rule" that shows beside a phase when you point at it. The rule starts out filing items into that phase.
+  - The Routing tab orders the boards for new items and lists what wasn't routed. Each board there links to all its rules. A Not routed item says when no board's rules match it, and Route again says to change a board's rules first.
+  - At the top of the canvas, a "New issues and pull requests" card says where the board stands in the intake order. A line runs from it to every trigger new items arrive on, so you see which rules they reach and in which phases they land. Triggers wear the same icons on the canvas and in the Routing tab.
+
+  **Phases**
+
+  - Phase edits share one draft with a save bar. Leaving with unsaved changes asks first. The phase panel shows its sections as steps joined by a line, in the order a card goes through them.
+  - A phase's "Only when" conditions for starting and approving use the same condition cells as rules, and say why a condition can't be saved. The JSON editor for them is gone.
+  - Instructions and goal are written in a markdown editor.
+  - A phase card flags a skill the project doesn't have or can't load, and the first phase says new cards start there. The phase panel links to all skills and, when you can edit them, to a new one.
+  - Screen readers hear that Alt+Up and Alt+Down move a phase, and where it landed.
+  - Dragging a phase, or a board in the Routing tab, moves the others aside as you drag, so you see the new order before you drop.
+  - Add a phase from the "+ Phase" button that shows halfway along the link between two phases when you point at it, or below the last one. You name it in a card right where it will stand, in place of the old dialog.
+
+  **Testing**
+
+  - Paste an issue or pull request URL into the bar at the bottom. The canvas lights the rules and phases it went through, and the side panel explains each step. Until there's a result, the panel says which links it can read.
+
+  **On a phone**
+
+  - The canvas runs in one column as wide as the screen. Each phase's rules sit above its card, and the links run down the left edge. The view tabs scroll away with the flow.
+  - A phase, a rule or a test opens in a bottom sheet over the toolbar. Swipe it down to close it.
+  - "+ Rule" and "+ Phase" always show, since there's no pointer to bring them up.
+  - The Routing tab stacks its sources above the intake order.
+
+  Links to the old rules and card-move pages now open the canvas. The Cards tab goes back to the board view you last used.
+
+### Patch Changes
+
+- The Factory now links each of the organization's Jira, incident.io, GitLab and Vanta connections to its Mastra platform project at most once. ([#30365](https://github.com/mastra-ai/mastra/pull/30365))
+
+  - A connection you remove from the project, on its **Connect** page in Mastra Platform, stays removed when the Factory restarts. A connection created at the organization level later is linked on the next startup.
+  - `POST /web/integrations/platform/:provider/link-connections` also links again connections that were removed from the project. Connections removed from the project are listed under `detached` in the integration's diagnostics and connections listing. As an organization admin:
+
+    ```bash
+    curl -X POST "$FACTORY_URL/web/integrations/platform/jira/link-connections"
+    ```
+
+  - If the Factory can't read which connections the project has had, it links nothing that startup and tries again on the next one.
+  - While a Vanta connection is removed from the project, the Vanta sync waits rather than read its vulnerabilities as resolved.
+
+- Factory agents still recover a sandbox that stopped responding with `factory_recreate_sandbox`. The tool now warns that anything not saved outside the sandbox may be lost, instead of assuming a git checkout. ([#31668](https://github.com/mastra-ai/mastra/pull/31668))
+
+- Dates and times in Factory now follow the browser's locale and clock. Session timelines used to force 24-hour times, and activity chart hours had no minutes in 24-hour browsers (`9 – 15` is now `09:00 – 15:00`). ([#31293](https://github.com/mastra-ai/mastra/pull/31293))
+
+- Moved Skills into Settings in the Factory UI. Settings › Skills lists every skill in the project with the board phases that run it, and each phase links to its place on the board's canvas. A skill and the new skill form open in Settings too. Opening a skill from a phase keeps your place, so Back to app returns to that phase. Old skill links beside a board redirect to Settings. ([#31655](https://github.com/mastra-ai/mastra/pull/31655))
+
+- Updated dependencies [[`6af07e7`](https://github.com/mastra-ai/mastra/commit/6af07e76acda2c15c9b85675a428baab774d8606), [`116f675`](https://github.com/mastra-ai/mastra/commit/116f6755907feea0c97d78c0b9d22fe0df436823), [`5af764a`](https://github.com/mastra-ai/mastra/commit/5af764a61c49ccb7587ab45afc82e8c65830f419), [`dbcd013`](https://github.com/mastra-ai/mastra/commit/dbcd013833a593ef3d1f258b48569c12527fc144), [`a414673`](https://github.com/mastra-ai/mastra/commit/a414673fc9f725e40ec24cfc83eb84554ed514a2), [`237add3`](https://github.com/mastra-ai/mastra/commit/237add377a4006b02336800155140ccfb9cd86d3), [`cfa1aea`](https://github.com/mastra-ai/mastra/commit/cfa1aea7e917c810c21705fa197af7c832d0b951), [`afdf069`](https://github.com/mastra-ai/mastra/commit/afdf069f29d34a2d51b7e458b071c42d23e6b2c4), [`d890f2d`](https://github.com/mastra-ai/mastra/commit/d890f2dacbb5f62fe809ed165e42278810eb66bd), [`5793d03`](https://github.com/mastra-ai/mastra/commit/5793d03b44a6e59a8a63873ed2a0ddc1b9a20a4d), [`b5755a5`](https://github.com/mastra-ai/mastra/commit/b5755a5e10386f424c3ec76663ea6a57543c648a), [`ca62f91`](https://github.com/mastra-ai/mastra/commit/ca62f91089f167ebc497b418d3a152c45f4dcf4c)]:
+  - @mastra/core@1.87.0-alpha.4
+  - @mastra/code-sdk@1.22.0-alpha.4
+  - @mastra/auth-workos@1.7.1-alpha.0
+  - @mastra/mcp@2.11.0
+
+## 0.32.0-alpha.3
+
+### Minor Changes
+
+- Added `createWorkflowBoardEngine`, a board engine that runs each card on a `factory-board` workflow run of its own. Pass it as `boardEngine` and every move and run end for a card goes through that card's run, one at a time; moves still commit with every board check. `MastraFactory` registers the workflow with your Mastra, and a custom engine can list its own workflows under `workflows` to have them registered too. ([#31569](https://github.com/mastra-ai/mastra/pull/31569))
+
+  ```ts
+  import { MastraFactory, createWorkflowBoardEngine } from '@mastra/factory';
+
+  const factory = new MastraFactory({
+    storage,
+    boardEngine: createWorkflowBoardEngine,
+  });
+  ```
+
+- Added `runEnded(binding, engine)` to `FactoryBoardEngine`. Factory now asks the board engine what a finished run means for its card instead of applying the run's outcome itself, so a custom engine decides when a phase ends. ([#31532](https://github.com/mastra-ai/mastra/pull/31532))
+
+  **Custom engines must implement `runEnded`.** An engine that wraps the default one keeps today's behaviour, and still sees every move, by forwarding it with the engine it is given:
+
+  ```ts
+  // Before
+  const boardEngine: FactoryBoardEngineFactory = context => {
+    const inner = createDispatcherBoardEngine(context);
+    return {
+      requestMove: request => inner.requestMove(request),
+      requestPlacement: placement => inner.requestPlacement(placement),
+    };
+  };
+
+  // After
+  const boardEngine: FactoryBoardEngineFactory = context => {
+    const inner = createDispatcherBoardEngine(context);
+    return {
+      requestMove: request => inner.requestMove(request),
+      requestPlacement: placement => inner.requestPlacement(placement),
+      runEnded: (binding, engine) => inner.runEnded(binding, engine),
+    };
+  };
+  ```
+
+  **The engine context also carries `workItems` and `boards`.** Engine factories passed to `MastraFactory` receive them already. Code that constructs `DispatcherBoardEngine` itself must pass them:
+
+  ```ts
+  // Before
+  new DispatcherBoardEngine({ transitionService });
+
+  // After
+  new DispatcherBoardEngine({ transitionService, workItems, boards });
+  ```
+
+### Patch Changes
+
+- Fixed the bundled `configure-factory-rules` skill recommending ignored options. It now tells agents to replace Work by writing a board under the `work` key with `factory.upsertBoard()` instead of setting `includeDefaultBoards: false`, and to triage arrivals with an intake route and the phase's `autoStart` (optionally narrowed by `autoStartWhen`) instead of a lifecycle handler. ([#31509](https://github.com/mastra-ai/mastra/pull/31509))
+
+- Updated dependencies [[`d2ac0b7`](https://github.com/mastra-ai/mastra/commit/d2ac0b705c184143ae9af79ffad282fbdd90fc6f), [`c5a632e`](https://github.com/mastra-ai/mastra/commit/c5a632e892d70f330de4bc2bf5a9054b91186405), [`9047217`](https://github.com/mastra-ai/mastra/commit/904721797d4576fdd0afaabee7da8fc7e5a72792), [`0d5613a`](https://github.com/mastra-ai/mastra/commit/0d5613a29c62d540370a72c485efff4059e151f8)]:
+  - @mastra/core@1.87.0-alpha.3
+  - @mastra/code-sdk@1.22.0-alpha.3
+
+## 0.32.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`67c1571`](https://github.com/mastra-ai/mastra/commit/67c15714862bbc881bb5191a079abc39ec62c45e)]:
+  - @mastra/core@1.87.0-alpha.2
+  - @mastra/code-sdk@1.22.0-alpha.2
+
+## 0.32.0-alpha.1
+
+### Minor Changes
+
+- Added connection checks, an auth scheme and custom headers for custom OpenAI-compatible endpoints. ([#31567](https://github.com/mastra-ai/mastra/pull/31567))
+
+  **New fields on `POST /web/config/custom-providers`**
+
+  ```json
+  {
+    "name": "Team gateway",
+    "url": "https://llm.example.com/v1",
+    "apiKey": "sk-team",
+    "authScheme": "x-api-key",
+    "headers": [
+      { "name": "X-Tenant", "value": "acme" },
+      { "name": "X-Region", "value": "eu-west", "secret": false }
+    ],
+    "check": true
+  }
+  ```
+
+  - `authScheme` is `bearer` (the default) or `x-api-key`.
+  - `headers` is the full list. A header is secret unless it is sent with `secret: false`, and secret values are never returned. On an edit, leave out `headers` to keep the saved list, or send a header without `value` to keep its saved value.
+  - `check: true` calls `GET {url}/models` first and saves only when the endpoint lists its models. Otherwise the response is 422 `custom_endpoint_check_failed` with the upstream `failure`, and nothing is saved.
+
+  Each provider in `GET /web/config/custom-providers` now has `authScheme`, `headers` (with values for plain headers only) and `lastCheck`. `lastCheck` is absent until a connection test has run, and an edit that changes the URL, key, auth scheme or headers without `check: true` clears it. A save with `check: true` that passes stores a fresh `lastCheck`. It records the connection test only, never a test message.
+
+  **New route `POST /web/config/custom-providers/check`**
+
+  Send the same fields as a save to test a draft without saving it, or only `previousId` to test a saved provider and record the result as its `lastCheck`. A saved organization provider also needs its scope:
+
+  ```json
+  { "previousId": "team-gateway", "scope": "org" }
+  ```
+
+  Add `model` to also send one test message to that model. A failing check is returned in a 200 response, with the HTTP status and the upstream error text. A hosted Factory returns only the upstream error message or page title. Checking an organization provider needs an organization admin, like changing one.
+
+  **New error codes**
+
+  - 400 `header_refused`: a header name or value is not allowed.
+  - 400 `header_value_required`: a header value must be typed again. This happens for a new header, for a secret header made plain, and for a saved secret header when the URL moves to another origin.
+  - 409 `custom_provider_changed`: the provider was edited while a save with `check: true` was testing it. Nothing is saved, and the save can be sent again.
+  - 422 `custom_endpoint_check_failed`: a save with `check: true` failed its connection test.
+
+### Patch Changes
+
+- Organization admins can now change the model and thinking level of a card session the Factory owns, using the Factory's models and organization keys. The choice applies to that session only; the Factory default is unchanged. Before, nobody could change it. The session response now also says why a session can't change owner (a card, a Slack thread, or a side session), so the UI can explain a missing takeover. ([#31576](https://github.com/mastra-ai/mastra/pull/31576))
+
+- Improved Slack replies so Factory uses the same reply mode as any Mastra agent. The reply tool, "Open session ↗" link, typing status and reply reminder work as before. The shared part of the channel prompt is now worded more generally, for example "conversation" instead of "session". ([#31573](https://github.com/mastra-ai/mastra/pull/31573))
+
+- Fixed a saved sandbox setting staying on a value the sandbox no longer accepts. When the environment settings are read, a saved value the sandbox's settings now reject is removed and saved, so the sandbox uses its default for it and the settings page shows that default. ([#31570](https://github.com/mastra-ai/mastra/pull/31570))
+
+- Fixed new sessions starting their own environment build every time a repository changed. A new session now starts from the environment the Factory last built, and still checks out the newest commit. A session that creates a new sandbox asks for a rebuild only when a repository changed since that build, at most once per build debounce window, so the environment keeps up without sessions building on their own. The settings page now calls this setting "Build debounce" and shows it even when rebuilding on push is off. ([#30953](https://github.com/mastra-ai/mastra/pull/30953))
+
+  The default debounce window for new Factories is now 30 minutes, up from 10, so a rebuild is less likely to start while the previous one is still running. Existing Factories keep their setting.
+
+  Repositories in GitLab subgroups (`group/subgroup/repo`) now match their built environment by their full path.
+
+- Fixed GitHub and GitLab pull request events being dropped when the subscribed session was open on a different thread. Delivery now switches the session onto the pull request's thread as the subscribing user, so CI results, reviews and merges reach the session instead of failing with "the request has no authenticated user". ([#31572](https://github.com/mastra-ai/mastra/pull/31572))
+
+- Updated dependencies [[`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`f19b0cf`](https://github.com/mastra-ai/mastra/commit/f19b0cf20c347921358943bb70c14051493088de), [`b47a298`](https://github.com/mastra-ai/mastra/commit/b47a2988caa0d906eb344fe35455200687cb99b3), [`18439ea`](https://github.com/mastra-ai/mastra/commit/18439ea68fd5b009119e80af05cabc5ce5004c2b), [`21aee63`](https://github.com/mastra-ai/mastra/commit/21aee631dbb59e843b265706438865928185d500), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`6ae02c2`](https://github.com/mastra-ai/mastra/commit/6ae02c23a7aff35f229f46cc413c661309016e95)]:
+  - @mastra/core@1.87.0-alpha.1
+  - @mastra/platform-workspace@1.14.1-alpha.0
+  - @mastra/slack@1.11.0-alpha.0
+  - @mastra/code-sdk@1.22.0-alpha.1
+  - @mastra/connect@1.6.0-alpha.1
+
+## 0.32.0-alpha.0
+
+### Minor Changes
+
+- Factory sessions and runs now use model packs. A pack is a named list of up to 4 models, each with its own thinking level. The first model runs the session; when it is rate-limited, out of credits, unauthorized or unavailable, the run continues on the next model in the pack that has a key. ([#31231](https://github.com/mastra-ai/mastra/pull/31231))
+
+  A Factory and each person can keep up to 8 packs, and one of them is the default. A session runs either a pack or an exact model. On a pack, every request runs the pack's current models in order, so edits to the pack apply on the next request; sessions on the default follow whichever pack is the default. An exact model runs alone at its own thinking level, with no fallbacks. Existing default models show up as a pack called "Default".
+
+  API changes:
+
+  - `POST /web/factory/projects` accepts `defaultModelId`, so any member can pick the model when creating a Factory. The new Factory gets a "Default" pack on that model.
+  - `PATCH /web/factory/projects/:id` accepts `modelPacks` and `defaultModelPackId`, sent together. After creation, only organization admins can change the packs or `defaultModelId`. `defaultModelId` replaces the first model of the default pack and no longer accepts `null`.
+  - `GET /web/config/default-model` returns `modelPacks` and `defaultModelPackId` next to `modelId` and `thinkingLevel`.
+  - `PUT /web/config/model-packs` replaces your personal packs.
+  - `PUT /web/config/session-model` runs a session you own on the default pack, one of your packs, or an exact model, for example `{ "resourceId": "…", "threadId": "…", "selection": { "kind": "pack", "packId": "review" } }` or `{ …, "selection": { "kind": "model", "modelId": "openai/gpt-5.6-sol", "thinkingLevel": "high" } }`. It returns the session's `modelSelection`. Teammates get a 403.
+  - `GET /web/config/models` for a session returns `modelPacks`, `defaultModelPackId` and the session's `modelSelection`: `{ "kind": "pack", "packId": "…" }` or `{ "kind": "model" }`.
+  - `POST /web/factory/projects/:id/apply-default-model`, `POST /web/config/default-model/apply` and `DELETE /web/config/default-model` are removed. Sessions follow pack edits on their own; to change your default, edit your packs with `PUT /web/config/model-packs`.
+  - `PUT /web/config/default-model/thinking` and the `defaultThinkingLevel` field of `PATCH /web/factory/projects/:id` are removed. Each model in a pack carries its own thinking level.
+
+  Model IDs must use the `provider/model` form. The settings API rejects any other value with a 400, so add the provider to a bare ID before sending it:
+
+  ```diff
+  - { "defaultModelId": "claude-opus-5.5" }
+  + { "defaultModelId": "anthropic/claude-opus-5.5" }
+  ```
+
+- Added model packs to the Factory UI. A model pack is a named list of up to 4 models, each with its own thinking level. The first model runs the session, and the others are fallbacks, tried in order when it can't answer. Under Settings → Models, each Factory or person can keep up to 8 packs. The default pack is shown first; open Other packs to see the rest or choose a new default. Change models and thinking inline with the same picker as chat, and set the thinking level while adding a model. When a pack has fallbacks, the connectors show the order they're tried in. ([#31232](https://github.com/mastra-ai/mastra/pull/31232))
+
+  Each pack sits in its own box, and its menu renames it in place, makes it the default, or deletes it. With no packs, the list names the model new sessions start on, such as `Claude Fable 5`, and says they have no fallbacks. Choosing a model there creates the default pack, named "Default". Under Model routing, the Personal and Factory defaults cards stack vertically like the other settings, and each card's header shows which lanes use it. Add a provider from the "+" next to the Providers heading. Provider menus now have icons, and removing a key or signing out is styled as destructive.
+
+  The chat model picker lists the packs above the models. Each pack shows its models in fallback order, with the same connectors and thinking icons as Settings. A session runs either a pack or an exact model, so the picker shows one check: on the pack, or on the model. Picking a pack runs its models in order and puts the pack's name on the trigger. Picking a model or a thinking level, even while on a pack, runs that model alone with no fallbacks. In a new draft, the pick is applied as soon as the session starts. Edits to a pack reach the sessions on it on their next message, so the "Switch running sessions" and "Apply to my running chats" prompts are gone. When a run switches to a fallback, the reply shows one muted line such as `Claude Opus 5.5 is rate-limited, switched to GPT-5.6 Sol`.
+
+  Every model picker in settings, including the Observer and Reflector models, now only saves a `provider/model` ID such as `anthropic/claude-opus-5.5`. Before, a search typed into a model picker and submitted with Enter, such as `sonnet 5.5`, was saved as the model ID.
+
+- Fixed the Factory MCP endpoint accepting any Mastra Platform login. It now accepts only access tokens issued for that endpoint, and the Factory's other routes refuse those tokens (with WorkOS or Platform auth, any token issued for another resource), so a token handed to an MCP client works on that endpoint alone, not on the rest of the Factory or on another Factory. ([#30896](https://github.com/mastra-ai/mastra/pull/30896))
+
+  The endpoint moved to `https://<your-factory>/mcp` and serves the organization's Factory project (its first, if it created more). Its authorization server must issue tokens bound to this URL (RFC 8707 Resource Indicators): on Mastra Platform, register `https://<your-factory>/mcp` as a resource in AuthKit. Connectors set up with the old `/web/factory/projects/<projectId>/mcp` URL need to be added again with the new one.
+
+  ```bash
+  # Before: POST https://<your-factory>/web/factory/projects/<projectId>/mcp
+  curl -X POST https://<your-factory>/mcp \
+    -H "Authorization: Bearer $ACCESS_TOKEN" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+  ```
+
+  With self-managed WorkOS auth, every MCP request also checks the caller's current organization membership in WorkOS, so removing someone from the organization ends their MCP access immediately, and audit entries for MCP changes show their name.
+
+- Deprecated creating more than one Factory project in an organization. Each organization will have one Factory project. The Factory UI no longer shows **Create factory** in the project switcher: onboarding creates the first project, and the switcher still lists projects that already exist. ([#31397](https://github.com/mastra-ai/mastra/pull/31397))
+
+  `POST /web/factory/projects` still creates a second project, and Factory logs a deprecation warning once per process when it does. Existing projects keep working.
+
+- Factory board sessions now report an outcome instead of moving their card. Each working phase lists the outcomes its session may report, and Factory moves the card when the run ends. ([#31337](https://github.com/mastra-ai/mastra/pull/31337))
+
+  ```ts
+  planning: {
+    kind: 'working',
+    nextPhases: ['execute', 'intake'],
+    outcomes: [
+      { key: 'advance', label: 'Plan approved', to: 'execute' },
+      { key: 'rest', label: 'Needs a person', to: 'intake' },
+    ],
+  }
+  ```
+
+  Sessions call `factory_report_outcome({ outcome, reason })`; they no longer get `factory_transition_work_item`. An approved `submit_plan` reports `advance`, and a self-review that requests changes sends the card back to Building. A phase without `outcomes` offers one per next phase. An outcome whose `to` is not one of the phase's `nextPhases` fails the board's compile. Existing Work boards get the new outcomes and Building goal on load.
+
+- Added a `boardEngine` option to `MastraFactory`. Every stage move from people, chat, card creation, run starts, agent moves and review verdicts now goes through one board engine instead of calling the transition service directly. The default `createDispatcherBoardEngine` keeps today's behavior; pass your own factory to observe or replace how cards move. ([#31260](https://github.com/mastra-ai/mastra/pull/31260))
+
+  ```typescript
+  import { MastraFactory, createDispatcherBoardEngine } from '@mastra/factory';
+
+  const factory = new MastraFactory({
+    storage,
+    boardEngine: context => {
+      const engine = createDispatcherBoardEngine(context);
+      return {
+        requestMove: request => {
+          console.log('move', request.workItemId, request.stage);
+          return engine.requestMove(request);
+        },
+        requestPlacement: placement => engine.requestPlacement(placement),
+      };
+    },
+  });
+  ```
+
+### Patch Changes
+
+- Fixed Factory losing track of running agent runs when several Factory workers share a database. Each open run is now stored as its own row, so runs starting, heartbeating and ending on the same thread from different workers can no longer overwrite each other. During an upgrade, runs that a worker on the previous release still tracks in the thread's metadata are read there and left to that worker; once their owner is gone they move to the new storage. ([#31276](https://github.com/mastra-ai/mastra/pull/31276))
+
+- Fixed sessions re-running a repository setup command that had already failed while the Factory environment was built. A session now starts right away and reports that repository's setup as failed, instead of running the same command again and holding the session up until it fails. ([#31557](https://github.com/mastra-ai/mastra/pull/31557))
+
+- Fixed Factory agents not finding a board by the name shown in the UI. Asking an agent to list or file cards on a renamed board, like "the Open source board" stored as `work`, now finds that board instead of reporting it missing. Work item listings also return each board's id and displayed name, and a name shared by several boards asks for the board's id instead of guessing. Fixes [#30461](https://github.com/mastra-ai/mastra/issues/30461). ([#31562](https://github.com/mastra-ai/mastra/pull/31562))
+
+- A Factory phase run whose worker stopped mid-run now resumes on the worker that picks its kickoff back up. Previously the reclaimed kickoff was taken as already done, so the card stayed in its phase with nobody working on it. The lost run is recorded as aborted and the session gets a continuation telling it to pick up where it left off. ([#31287](https://github.com/mastra-ai/mastra/pull/31287))
+
+- Factory now recognizes a phase run's end even when the run finished in another process. Each run's end is recorded on the run's own row in Factory storage, and a dispatcher that doesn't see the run's `agent_end` reads it there. Before, the dispatcher failed the run with "terminal event was not observed". While another process still heartbeats the run, the dispatcher keeps waiting. Thread metadata, which API clients can write, plays no part in deciding how a run ended. ([#31276](https://github.com/mastra-ai/mastra/pull/31276))
+
+- Slack sessions keep follow-up work in side sessions. Work that grows out of a side session, such as acting on its findings or fixing its pull request, now goes back to that side session instead of onto a new board card. Once someone in a conversation asks for side sessions or says not to use the board, their later requests in that conversation run in side sessions too, until they ask for a card. ([#31540](https://github.com/mastra-ai/mastra/pull/31540))
+
+- Slack error cards now show a **Continue** button for failures where continuing the run can help, such as timeouts, rate limits and unavailable providers. The timeout and unavailable-provider messages now say to click Continue or send a message. ([#31091](https://github.com/mastra-ai/mastra/pull/31091))
+
+- Factory's Slack posts are written for the people in the thread. They lead with the answer or outcome, stay short, and describe what code does instead of naming functions, files, tools, session ids or status shorthand like "CHECKPOINT 3/4". Side-session reports are put in plain words instead of being pasted. ([#31542](https://github.com/mastra-ai/mastra/pull/31542))
+
+- Updated dependencies [[`0aec008`](https://github.com/mastra-ai/mastra/commit/0aec008954c873153e6037f1d11b26d1a3156d87), [`bd6e62f`](https://github.com/mastra-ai/mastra/commit/bd6e62fe098784b149d7d04948bc66ca68108d0b), [`dc78e49`](https://github.com/mastra-ai/mastra/commit/dc78e49845d7e5bfc2aa826b24e9a104f9428c33), [`9a6be2d`](https://github.com/mastra-ai/mastra/commit/9a6be2d940906b37b573bbf14fdd6ee7633e4c5e), [`e65fada`](https://github.com/mastra-ai/mastra/commit/e65fada8a5c14dc70c95602409380be878c147be), [`e65fada`](https://github.com/mastra-ai/mastra/commit/e65fada8a5c14dc70c95602409380be878c147be), [`c4bffad`](https://github.com/mastra-ai/mastra/commit/c4bffad0b05956e9fcd40875d65fa56f2080a072), [`285192e`](https://github.com/mastra-ai/mastra/commit/285192eed26633b52a51d427fd659290f38bf1cf), [`e65fada`](https://github.com/mastra-ai/mastra/commit/e65fada8a5c14dc70c95602409380be878c147be), [`7e1eab0`](https://github.com/mastra-ai/mastra/commit/7e1eab088a61f88cd7875bf50118ff3223b5efd7), [`c2b28d4`](https://github.com/mastra-ai/mastra/commit/c2b28d49a7ba6e0339b694e22607869f75b1dd04), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`4fb02e4`](https://github.com/mastra-ai/mastra/commit/4fb02e4f6205d7ee6f1335279ac09841d2482d13), [`d6f54c1`](https://github.com/mastra-ai/mastra/commit/d6f54c1a148edc2d605b3a4c9194d30a85929320), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`2fa9b3e`](https://github.com/mastra-ai/mastra/commit/2fa9b3e0396ccadc359eb562c32588d7dfad88b4), [`b15af8b`](https://github.com/mastra-ai/mastra/commit/b15af8be275465422d016ebba2882ee5252a69e2), [`ab3f19d`](https://github.com/mastra-ai/mastra/commit/ab3f19dad1e65ad176c97e71ffacad5d5b5fd773), [`17cfd26`](https://github.com/mastra-ai/mastra/commit/17cfd2613995be04e9f3ab8a1b91d4d0a26ae800), [`04b03dd`](https://github.com/mastra-ai/mastra/commit/04b03dd6a50a60cc900f255485f8993ade206a35), [`f636a9f`](https://github.com/mastra-ai/mastra/commit/f636a9f13dc880f60679fc49fc39a51c124b5599), [`2d35c78`](https://github.com/mastra-ai/mastra/commit/2d35c78da97db7d3ce5570882cac441a51f4386a), [`b6df61e`](https://github.com/mastra-ai/mastra/commit/b6df61eec51f6352696c7eca45beadf00f794230), [`0e27198`](https://github.com/mastra-ai/mastra/commit/0e27198791549ae6a4d4e64e24ba8c2b56afde46), [`ad02b1c`](https://github.com/mastra-ai/mastra/commit/ad02b1c61743b71d32728947a2d7c0ab1700d1b5), [`127897c`](https://github.com/mastra-ai/mastra/commit/127897c8573c62cdedad921b4ad33138b25f181c), [`61b3be7`](https://github.com/mastra-ai/mastra/commit/61b3be723dee1824159ea68469718582f8844e6a), [`da66164`](https://github.com/mastra-ai/mastra/commit/da66164f2827ee6cee59d1691a2c78e58601cf2f), [`3a325bb`](https://github.com/mastra-ai/mastra/commit/3a325bb29be1bf6f64dd06b3c129a64a2b706069), [`178e12f`](https://github.com/mastra-ai/mastra/commit/178e12fbeabbe096418e63a9eab4a1153cc61d89), [`9de2483`](https://github.com/mastra-ai/mastra/commit/9de24839be8a44477b56c61a9878282781b12c84), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`9100eb8`](https://github.com/mastra-ai/mastra/commit/9100eb8a78c79046d0001541734fc769254f7119), [`3f526af`](https://github.com/mastra-ai/mastra/commit/3f526aff4a2d59f1dc4bb778e7181cdedd954ec0), [`da66164`](https://github.com/mastra-ai/mastra/commit/da66164f2827ee6cee59d1691a2c78e58601cf2f), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`4af262e`](https://github.com/mastra-ai/mastra/commit/4af262e9c0c47e414cfe0cbc9e0c61275a7441bc), [`d66b3f1`](https://github.com/mastra-ai/mastra/commit/d66b3f151be25128500d1d1acd1d9701b191b623)]:
+  - @mastra/core@1.87.0-alpha.0
+  - @mastra/connect@1.6.0-alpha.0
+  - @mastra/code-sdk@1.22.0-alpha.0
+  - @mastra/auth-studio@1.4.3-alpha.0
+  - @mastra/mcp@2.11.0
+
 ## 0.31.0
 
 ### Minor Changes

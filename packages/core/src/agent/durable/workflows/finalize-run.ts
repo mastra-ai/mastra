@@ -1,3 +1,4 @@
+import { isRestoredWorkerControllerContext } from '../../../agent-controller/worker-run-binding';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { IMastraLogger } from '../../../logger';
 import { noopLogger } from '../../../logger/noop-logger';
@@ -15,6 +16,7 @@ import { toStandardSchema } from '../../../schema';
 import {
   clearStepPartIndexes,
   findIterationOffsetInParts,
+  isFeedbackContinuation,
   findStepPartBoundaries,
   persistProcessorDataChunk,
   reconcileBufferedStepTexts,
@@ -109,7 +111,11 @@ function mergeRequestContextForFinalization(
   const restored = new RequestContext<unknown>(fallback?.entries());
   // The snapshot's token and signed-in user belong to whoever started the run;
   // the live ones in `fallback` are kept.
-  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries))) restored.set(key, value);
+  const controller = fallback?.get('controller');
+  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries))) {
+    if (key === 'controller' && isRestoredWorkerControllerContext(controller)) continue;
+    restored.set(key, value);
+  }
   restoreRunAgentScopes(restored);
   return restored;
 }
@@ -172,6 +178,7 @@ export async function runDurableFinishSideEffects({
         agentId: initData.agentId,
         // initData read back from a snapshot may keep saved messages as refs.
         input: { ...initData, messageListState },
+        requestContext,
         logger: effectiveLogger,
       });
       rebuiltSaveQueueManager = resolved.saveQueueManager;
@@ -189,7 +196,7 @@ export async function runDurableFinishSideEffects({
   const effectiveRequestContext = mergeRequestContextForFinalization(
     initData.requestContextEntries,
     requestContext,
-    getLiveRunRequestContext(registryEntry),
+    getLiveRunRequestContext(registryEntry, runId, requestContext),
   );
   // Snapshots drop MastraMemory (it holds a live instance), but memory processors read
   // memoryConfig (e.g. readOnly) from it. Restore it from durable state when it's missing.
@@ -348,16 +355,7 @@ export async function runDurableFinishSideEffects({
       });
       const steps = outputResult?.steps;
       const lastStep = steps?.at(-1);
-      const responses = messageList.get.response.db();
-      const feedbackContinuation =
-        steps &&
-        steps.length > 1 &&
-        responses.some(msg => {
-          const result = msg.content.metadata?.completionResult;
-          return (
-            result && typeof result === 'object' && 'suppressFeedback' in result && result.suppressFeedback === true
-          );
-        });
+      const feedbackContinuation = isFeedbackContinuation(messageList, steps);
       const reply = feedbackContinuation ? resolveOutputMessageSkippingCompletionChecks(messageList) : undefined;
       const parts = reply?.content.parts;
       const offset = parts ? findIterationOffsetInParts(parts, lastStep?.text) : undefined;
@@ -613,6 +611,19 @@ export function deadlineMessageListState(
 }
 
 /**
+ * The ids of the signals a transcript holds: a signal's message id is its signal id. A total deadline closes a run
+ * that stores its signals with the ids of the transcript it saves, so exactly the signals that reach memory are
+ * deleted and the run's other rows are left to the thread's next run.
+ */
+export function transcriptSignalIds(messageListState: SerializedMessageListState): string[] {
+  return new MessageList()
+    .deserialize(messageListState)
+    .get.all.db()
+    .filter(message => message.role === 'signal')
+    .map(message => message.id);
+}
+
+/**
  * Give the output processors (and with them memory) their one pass when a total deadline ends a
  * durable run. The run never reaches its finish step, so this runs over what the deadline saves
  * (see `deadlineMessageListState`), as the default loop's deadline pass does.
@@ -623,6 +634,7 @@ export async function runDurableDeadlineOutputPass({
   messageListState,
   cutOffText,
   entry,
+  executionId,
   mastra,
   tracingContext,
   logger,
@@ -635,6 +647,7 @@ export async function runDurableDeadlineOutputPass({
   messageListState: SerializedMessageListState;
   cutOffText?: string;
   entry: RunRegistryEntry;
+  executionId: string;
   mastra?: Mastra;
   /** The run's agent span, so the deadline pass shows in the run's trace as the finish pass does. */
   tracingContext?: TracingContext;
@@ -644,7 +657,7 @@ export async function runDurableDeadlineOutputPass({
   const requestContext = mergeRequestContextForFinalization(
     initData.requestContextEntries,
     undefined,
-    getLiveRunRequestContext(entry),
+    getLiveRunRequestContext(entry, runId, undefined, executionId),
   );
   if (!requestContext.has('MastraMemory') && durableState?.threadId) {
     requestContext.set('MastraMemory', {

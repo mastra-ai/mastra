@@ -1,5 +1,23 @@
 # @mastra/e2b
 
+## 0.18.2-alpha.1
+
+### Patch Changes
+
+- Fixed sandbox mounts being lost after `stop()`. Stopping a sandbox now keeps its mount registrations and marks them to be mounted again, so the next `start()` remounts them instead of starting with an empty mount list and no way to reach the filesystems. A filesystem registered while the sandbox is stopping stays registered, a mount that `stop()` detached while it was still in flight stays registered for the next `start()` instead of reporting itself as mounted, and a direct `mount()` at a path that already has a registration replaces the filesystem that was registered there. Two overlapping `mount()` calls for one path are resolved in favour of the newest one: the older call no longer issues its mount command after the newer one has succeeded, and an older automatic remount no longer writes its result over the mount a newer direct `mount()` just created. `unmount()` on a stopped sandbox now forgets the registration (so the next `start()` does not remount a filesystem the caller removed) instead of throwing. ([#31850](https://github.com/mastra-ai/mastra/pull/31850))
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+
+## 0.18.2-alpha.0
+
+### Patch Changes
+
+- Fixed the `E2BFactorySandbox` CPU setting accepting counts a sandbox can't be created with. The setting is now a list of valid counts: 1, or an even number up to 64, up from 8. Your E2B plan's own limit still applies. A count saved or configured before that is not on the list uses the default instead (2 unless a default is configured), so its sandboxes start again without anyone changing the setting. ([#31570](https://github.com/mastra-ai/mastra/pull/31570))
+
+- Updated dependencies [[`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`f19b0cf`](https://github.com/mastra-ai/mastra/commit/f19b0cf20c347921358943bb70c14051493088de), [`18439ea`](https://github.com/mastra-ai/mastra/commit/18439ea68fd5b009119e80af05cabc5ce5004c2b), [`21aee63`](https://github.com/mastra-ai/mastra/commit/21aee631dbb59e843b265706438865928185d500)]:
+  - @mastra/core@1.87.0-alpha.1
+
 ## 0.18.1
 
 ### Patch Changes

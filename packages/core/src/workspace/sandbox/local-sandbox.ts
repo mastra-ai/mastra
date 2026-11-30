@@ -90,6 +90,12 @@ export interface LocalSandboxOptions extends Omit<MastraSandboxOptions, 'process
   /** Working directory for command execution */
   workingDirectory?: string;
   /**
+   * Explicit shell for non-isolated Unix execution. Use an absolute executable path.
+   * Set nativePipefail only if known for this exact executable when invoked with -c;
+   * the capability must remain valid if the executable or its startup configuration changes.
+   */
+  shell?: { path: string; nativePipefail?: boolean };
+  /**
    * Environment variables to set for command execution.
    * PATH is included by default unless overridden (needed for finding executables).
    * Other host environment variables are not inherited unless explicitly passed.
@@ -238,9 +244,18 @@ export class LocalSandbox extends MastraSandbox<string> {
     return this._workingDirectory!;
   }
 
+  readonly commandShell?: string;
+  readonly nativePipefail?: boolean;
+
   constructor(options: LocalSandboxOptions = {}) {
     // Validate isolation backend before super (fail fast)
     const requestedIsolation = options.isolation ?? 'none';
+    if (
+      options.shell &&
+      (process.platform === 'win32' || requestedIsolation !== 'none' || !path.isAbsolute(options.shell.path))
+    ) {
+      throw new Error('LocalSandbox shell requires an absolute path and non-isolated Unix execution.');
+    }
     if (requestedIsolation === 'seatbelt' && process.platform === 'win32') {
       throw new IsolationUnavailableError('seatbelt', 'Seatbelt isolation is only supported on macOS, not Windows.');
     }
@@ -272,6 +287,8 @@ export class LocalSandbox extends MastraSandbox<string> {
     this._initialReadWritePaths = new Set(this._nativeSandboxConfig.readWritePaths ?? []);
     this._initialDenyWritePaths = new Set(this._nativeSandboxConfig.denyWritePaths ?? []);
     this.isolation = requestedIsolation;
+    this.commandShell = options.shell?.path;
+    this.nativePipefail = options.shell?.nativePipefail;
     this._instructionsOverride = options.instructions;
     this._checkpointName = options.checkpointName;
     this._seedCheckpointName = options.seedCheckpointName;
@@ -301,6 +318,7 @@ export class LocalSandbox extends MastraSandbox<string> {
       env: options.env ?? this.env,
       timeout: this.timeout,
       isolation: this.isolation,
+      shell: this.commandShell ? { path: this.commandShell, nativePipefail: this.nativePipefail } : undefined,
       outputEncoding: this._outputEncoding,
       nativeSandbox: {
         ...this._nativeSandboxConfig,

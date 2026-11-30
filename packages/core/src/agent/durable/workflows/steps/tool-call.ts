@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MastraFGAPermissions } from '../../../../auth/ee';
 import { executeAdoptedBackgroundOperation } from '../../../../background-tasks/adoption';
+import { sanitizeToolArguments } from '../../../../background-tasks/resolve-config';
 import type { ToolBackgroundConfig } from '../../../../background-tasks/types';
 import type { PubSub } from '../../../../events/pubsub';
 import { STEP_MODEL_MESSAGES_KEY } from '../../../../loop/run-scope-keys';
@@ -92,7 +93,14 @@ import {
   runFencedToClaim,
 } from '../../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../../memory-fga';
-import { clearResumeInFlight, getRunRegistryEntry, globalRunRegistry, markRunActive } from '../../run-registry';
+import {
+  clearResumeInFlight,
+  DURABLE_CONTEXT_SEGMENT_KEY,
+  getLiveRunRequestContext,
+  getRunRegistryEntry,
+  globalRunRegistry,
+  markRunActive,
+} from '../../run-registry';
 import { claimSegmentEnd, liveSegmentSpan, segmentOwnsStep, segmentSpanData } from '../../segment-spans';
 import { emitSuspendedEvent, emitChunkEvent } from '../../stream-adapter';
 import type {
@@ -320,6 +328,20 @@ async function flushMessagesBeforeSuspension({
   }
 }
 
+/**
+ * Context for output processors on a tool result. A live context is reused only for the execution that
+ * owns it. A context rebuilt from the run snapshot is returned as before; whether a rebuilt entry can
+ * outlive a resume by another caller is tracked in COR-1660.
+ */
+function toolResultRequestContext(
+  registryEntry: RunRegistryEntry | undefined,
+  runId: string,
+  stepRequestContext: RequestContext | undefined,
+) {
+  if (registryEntry?.requestContextRebuilt) return registryEntry.requestContext;
+  return getLiveRunRequestContext(registryEntry, runId, stepRequestContext) ?? stepRequestContext;
+}
+
 class DurableOutputProcessorError extends Error {
   constructor(error: unknown) {
     super(error instanceof Error ? error.message : String(error), { cause: error });
@@ -346,6 +368,7 @@ class DurableChunkPublishError extends Error {
 async function processChunkThroughOutputProcessors(
   chunk: ChunkType,
   registryEntry: RunRegistryEntry | undefined,
+  stepRequestContext: RequestContext | undefined,
   pubsub: PubSub | undefined,
   runId: string,
   agentName: string,
@@ -371,7 +394,7 @@ async function processChunkThroughOutputProcessors(
     runner,
     processorStates: registryEntry?.processorStates as Map<string, ProcessorState> | undefined,
     observabilityContext,
-    requestContext: registryEntry?.requestContext,
+    requestContext: toolResultRequestContext(registryEntry, runId, stepRequestContext),
     messageList,
     streamWriter: pubsub
       ? {
@@ -872,6 +895,19 @@ export function createDurableToolCallStep() {
         return { ...typedInput, error };
       }
 
+      // Drop a `_background` override the resolved policy disallows (#31614, #31612) before the
+      // args reach schema validation, the approval checks, `beforeApproval`, and execute, so a
+      // stray model field cannot fail a strict schema or leak into the tool. An allowed override
+      // is left in place for the background dispatch extraction below.
+      if (typeof args === 'object' && args !== null) {
+        args = sanitizeToolArguments({
+          args,
+          toolName,
+          toolConfig: (tool as { backgroundConfig?: ToolBackgroundConfig } | undefined)?.backgroundConfig,
+          agentConfig: registryEntry?.backgroundTasksConfig,
+        });
+      }
+
       // Get memory-related state for message persistence. Fall back to the
       // values rebuilt from Mastra above (cross-process worker), so workspace
       // tools receive their `workspace` and message flushing still works.
@@ -1002,7 +1038,7 @@ export function createDurableToolCallStep() {
           const authorizationRequestContext = restoreRequestContext(
             initData.requestContextEntries,
             requestContext,
-            registryEntry?.requestContext,
+            getLiveRunRequestContext(registryEntry, runId, requestContext),
           );
           const authorizeMemory = (permission: Parameters<typeof authorizeDurableMemory>[1]['permission']) =>
             authorizeDurableMemory(getDurableMemoryAuthorizationChecks(registryEntry), {
@@ -1066,12 +1102,14 @@ export function createDurableToolCallStep() {
       const approvalRequestContext = restoreRequestContext(
         initData.requestContextEntries,
         requestContext,
-        registryEntry?.requestContext,
+        getLiveRunRequestContext(registryEntry, runId, requestContext),
       );
       const requiresApproval = await toolRequiresApproval(tool, effectiveRequireToolApproval, args, {
         toolName,
         requestContext: Object.fromEntries(
-          [...approvalRequestContext.entries()].filter(([key]) => !INTERNAL_APPROVAL_KEYS.has(key)),
+          [...approvalRequestContext.entries()].filter(
+            ([key]) => key !== DURABLE_CONTEXT_SEGMENT_KEY && !INTERNAL_APPROVAL_KEYS.has(key),
+          ),
         ),
         // Use the same rebuilt-workspace fallback as execution (above), so
         // workspace-aware approval policies see their workspace cross-process.
@@ -1323,6 +1361,7 @@ export function createDurableToolCallStep() {
               await processChunkThroughOutputProcessors(
                 resultChunk,
                 registryEntry,
+                requestContext,
                 pubsub,
                 runId,
                 initData.agentId,
@@ -1486,6 +1525,7 @@ export function createDurableToolCallStep() {
               await processChunkThroughOutputProcessors(
                 deniedChunk as ChunkType,
                 registryEntry,
+                requestContext,
                 pubsub,
                 runId,
                 initData.agentId,
@@ -2206,7 +2246,7 @@ export function createDurableToolCallStep() {
                   requestContext: restoreRequestContext(
                     initData.requestContextEntries,
                     requestContext,
-                    registryEntry?.requestContext,
+                    getLiveRunRequestContext(registryEntry, runId, requestContext),
                   ),
                 });
               }
@@ -2620,7 +2660,7 @@ export function createDurableToolCallStep() {
               result,
               modelOutput: readModelOutput(providerMetadata),
               ...(processorObservabilityContext ?? {}),
-              requestContext: registryEntry.requestContext,
+              requestContext: toolResultRequestContext(registryEntry, runId, requestContext),
               retryCount: 0,
               writer: pubsub
                 ? {
@@ -2764,6 +2804,7 @@ export function createDurableToolCallStep() {
             await processChunkThroughOutputProcessors(
               resultChunk,
               registryEntry,
+              requestContext,
               pubsub,
               runId,
               initData.agentId,
@@ -2881,6 +2922,7 @@ export function createDurableToolCallStep() {
             await processChunkThroughOutputProcessors(
               errorChunk,
               registryEntry,
+              requestContext,
               pubsub,
               runId,
               initData.agentId,

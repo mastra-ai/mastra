@@ -15,6 +15,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { PostgresStore } from '@mastra/pg';
+import { RedisStreamsPubSub } from '@mastra/redis-streams';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -154,6 +155,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       mock.onMessage(/.*/, { content: 'Carrying on.' });
       const shipped: string[] = [];
 
+      const redisUrl = process.env.FACTORY_TEST_REDIS_URL;
+      const pubsub =
+        backend === 'postgres' && redisUrl
+          ? new RedisStreamsPubSub({ url: redisUrl, keyPrefix: `approval-answer:${randomUUID()}` })
+          : new EventEmitterPubSub();
+      if (pubsub instanceof RedisStreamsPubSub) {
+        vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+        stops.push(() => pubsub.close());
+      }
+
       const code = await createMastraCode({
         cwd: directory,
         homeDir: directory,
@@ -161,7 +172,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         settingsPath,
         storage: await sessionStorage(backend),
         storageBackend: backend === 'libsql' ? 'libsql' : 'pg',
-        pubsub: new EventEmitterPubSub(),
+        pubsub,
         disableMcp: true,
         disableHooks: true,
         disableEnvFile: true,
@@ -359,7 +370,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       const waitingOn = () =>
         session.suspensions.resolve({ toolCallId: parked.toolCallId })?.toolName ??
         session.approval.list().find(gate => gate.toolCallId === parked.toolCallId)?.toolName;
-      await vi.waitFor(() => expect(waitingOn()).toBe(parked.toolName), { timeout: 30_000 });
+      await vi.waitFor(
+        () => {
+          expect(errors).toEqual([]);
+          expect(waitingOn()).toBe(parked.toolName);
+        },
+        { timeout: 30_000 },
+      );
       expect(errors).toEqual([]);
 
       const audit: Array<{ actorId: string }> = [];
