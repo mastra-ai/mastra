@@ -702,6 +702,45 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(read.items.map(i => i.externalId)).toEqual(['root', 'reply']);
       });
 
+      it("reports a refused item in its own slot with refusals: 'report', and writes the rest", async () => {
+        const { page, sequences } = await setup();
+        await sequences.upsertItems({
+          sequenceId: page.id,
+          items: [body('root', 0), body('reply', 1, { externalParentId: 'root' })],
+        });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          refusals: 'report',
+          items: [
+            body('fine', 2),
+            body('empty', 3, { body: undefined }),
+            body('orphan', 4, { externalParentId: 'nope' }),
+            body('deeper', 5, { externalParentId: 'reply' }),
+            body('page:x', 6),
+            // A refused item is not in the call's view: what names it fails as if it was never sent.
+            body('under-empty', 7, { externalParentId: 'empty' }),
+            body('under-fine', 8, { externalParentId: 'fine' }),
+          ],
+        });
+        expect(results.map(result => result.status)).toEqual([
+          'created',
+          'refused',
+          'refused',
+          'refused',
+          'refused',
+          'refused',
+          'created',
+        ]);
+        const errors = results.map(result => (result.status === 'refused' ? result.error : null));
+        expect(errors[1]).toBeInstanceOf(KnowledgeSequenceItemInvalidError);
+        expect(errors[2]).toBeInstanceOf(KnowledgeSequenceParentNotFoundError);
+        expect(errors[3]).toBeInstanceOf(KnowledgeSequenceParentNestedError);
+        expect(errors[4]).toBeInstanceOf(KnowledgeSequencePageItemError);
+        expect(errors[5]).toBeInstanceOf(KnowledgeSequenceParentNotFoundError);
+        const read = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10, order: 'asc' });
+        expect(read.items.map(i => i.externalId)).toEqual(['root', 'reply', 'fine', 'under-fine']);
+      });
+
       it('refuses an item gaining a parent while an earlier item in the call is under it', async () => {
         const { page, sequences } = await setup();
         await sequences.upsertItems({ sequenceId: page.id, items: [body('a', 0), body('b', 1), body('c', 2)] });
@@ -1010,6 +1049,23 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await put('d', { before: 'b' });
         await put('e', { before: 'a' });
         expect(await ids()).toEqual(['e', 'a', 'c', 'd', 'b']);
+      });
+
+      it("reports a held key or unknown anchor in its slot with refusals: 'report', and places the rest", async () => {
+        const { put, ids, sequences, list } = await positioned();
+        await put('a', { position: 'm' });
+        const results = await sequences.upsertItems({
+          sequenceId: list.id,
+          refusals: 'report',
+          items: [
+            { externalId: 'b', position: 'm', body: 'b', writtenBy: importer },
+            { externalId: 'c', after: 'nope', body: 'c', writtenBy: importer },
+            { externalId: 'd', after: 'a', body: 'd', writtenBy: importer },
+            { externalId: 'e', after: 'b', body: 'e', writtenBy: importer },
+          ],
+        });
+        expect(results.map(result => result.status)).toEqual(['refused', 'refused', 'created', 'refused']);
+        expect(await ids()).toEqual(['a', 'd']);
       });
 
       it('gives concurrent appends distinct keys in call order', async () => {

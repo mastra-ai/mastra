@@ -31,6 +31,7 @@ import type {
   KnowledgeSequenceItemRecord,
   KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemBatchResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequencePurgeResult,
   ListKnowledgeSequenceItemsInput,
@@ -263,36 +264,52 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
-  }): Promise<KnowledgeSequenceItemUpsertResult[]> {
+    refusals: 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw';
+  }): Promise<KnowledgeSequenceItemUpsertResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw' | 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return Promise.resolve([]);
     return this.#serialized(async () => {
       const sequence = this.#liveSequence(input.sequenceId);
       const { sequenceId } = input;
       const all = () => [...this.#s.items.values()].filter(item => item.sequenceId === sequenceId);
       const positioned = (skip: string) => this.#positioned(sequenceId, skip);
-      const { results, writes } = await planKnowledgeSequenceItemUpserts(sequence, input.items, {
-        items: async ids => ids.flatMap(id => this.#s.items.get(keyOf(sequenceId, id)) ?? []).map(copy),
-        children: async ids =>
-          all().filter(item => item.externalParentId !== null && ids.includes(item.externalParentId)),
-        holders: async positions =>
-          all().flatMap(item =>
-            item.position !== null && positions.includes(item.position)
-              ? [{ position: item.position, externalId: item.externalId }]
-              : [],
-          ),
-        last: async () => positioned('').at(-1)?.position ?? null,
-        nearest: async requests => {
-          const held = positioned('').map(item => ({ position: item.position!, externalId: item.externalId }));
-          return requests.map(({ position, side }) =>
-            side === 'after'
-              ? held.filter(row => row.position > position).slice(0, 2)
-              : held
-                  .filter(row => row.position < position)
-                  .slice(-2)
-                  .reverse(),
-          );
+      const { results, writes } = await planKnowledgeSequenceItemUpserts(
+        sequence,
+        input.items,
+        {
+          items: async ids => ids.flatMap(id => this.#s.items.get(keyOf(sequenceId, id)) ?? []).map(copy),
+          children: async ids =>
+            all().filter(item => item.externalParentId !== null && ids.includes(item.externalParentId)),
+          holders: async positions =>
+            all().flatMap(item =>
+              item.position !== null && positions.includes(item.position)
+                ? [{ position: item.position, externalId: item.externalId }]
+                : [],
+            ),
+          last: async () => positioned('').at(-1)?.position ?? null,
+          nearest: async requests => {
+            const held = positioned('').map(item => ({ position: item.position!, externalId: item.externalId }));
+            return requests.map(({ position, side }) =>
+              side === 'after'
+                ? held.filter(row => row.position > position).slice(0, 2)
+                : held
+                    .filter(row => row.position < position)
+                    .slice(-2)
+                    .reverse(),
+            );
+          },
         },
-      });
+        { refusals: input.refusals },
+      );
       for (const { item } of writes) this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
       return results;
     });

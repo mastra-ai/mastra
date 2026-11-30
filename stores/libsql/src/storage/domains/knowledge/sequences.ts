@@ -5,6 +5,7 @@ import type {
   KnowledgeSequenceItemRecord,
   KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemBatchResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
@@ -494,66 +495,82 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
   }
 
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals: 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw';
+  }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   async upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
-  }): Promise<KnowledgeSequenceItemUpsertResult[]> {
+    refusals?: 'throw' | 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
     const { planKnowledgeSequenceItemUpserts } = await loadCore();
     const { sequenceId } = input;
     return this.#transaction(async tx => {
       const sequence = await this.#liveSequence(tx, sequenceId);
-      const { results, writes } = await planKnowledgeSequenceItemUpserts(sequence, input.items, {
-        items: externalIds => this.#items(tx, sequenceId, externalIds),
-        children: async externalIds =>
-          (
-            await tx.execute({
-              sql: `SELECT externalId, externalParentId FROM "${T.items}" WHERE sequenceId = ? AND externalParentId IN (SELECT value FROM json_each(?))`,
-              args: [sequenceId, JSON.stringify(externalIds)],
-            })
-          ).rows.map(row => ({ externalId: String(row.externalId), externalParentId: String(row.externalParentId) })),
-        holders: async positions =>
-          (
-            await tx.execute({
-              sql: `SELECT position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position IN (SELECT value FROM json_each(?))`,
-              args: [sequenceId, JSON.stringify(positions)],
-            })
-          ).rows.map(row => ({ position: String(row.position), externalId: String(row.externalId) })),
-        last: async () => {
-          const row = (
-            await tx.execute({
-              sql: `SELECT MAX(position) AS position FROM "${T.items}" WHERE sequenceId = ? AND position IS NOT NULL`,
-              args: [sequenceId],
-            })
-          ).rows[0];
-          return row?.position == null ? null : String(row.position);
-        },
-        nearest: async requests => {
-          const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
-          for (let start = 0; start < requests.length; start += LIBSQL_SEQUENCE_NEAREST_CHUNK) {
-            const chunk = requests.slice(start, start + LIBSQL_SEQUENCE_NEAREST_CHUNK);
-            const sql = chunk
-              .map(({ side }) => {
-                const [op, order] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
-                return `SELECT * FROM (SELECT ? AS i, position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position ${op} ? ORDER BY position ${order} LIMIT 2)`;
+      const { results, writes } = await planKnowledgeSequenceItemUpserts(
+        sequence,
+        input.items,
+        {
+          items: externalIds => this.#items(tx, sequenceId, externalIds),
+          children: async externalIds =>
+            (
+              await tx.execute({
+                sql: `SELECT externalId, externalParentId FROM "${T.items}" WHERE sequenceId = ? AND externalParentId IN (SELECT value FROM json_each(?))`,
+                args: [sequenceId, JSON.stringify(externalIds)],
               })
-              .join(' UNION ALL ');
-            const args = chunk.flatMap(({ position }, i) => [start + i, sequenceId, position]);
-            const rows = (await tx.execute({ sql, args })).rows;
-            // UNION ALL keeps no order across members; re-sort each request's rows nearest first.
-            for (const row of rows) {
-              nearest[Number(row.i)]!.push({ position: String(row.position), externalId: String(row.externalId) });
+            ).rows.map(row => ({ externalId: String(row.externalId), externalParentId: String(row.externalParentId) })),
+          holders: async positions =>
+            (
+              await tx.execute({
+                sql: `SELECT position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position IN (SELECT value FROM json_each(?))`,
+                args: [sequenceId, JSON.stringify(positions)],
+              })
+            ).rows.map(row => ({ position: String(row.position), externalId: String(row.externalId) })),
+          last: async () => {
+            const row = (
+              await tx.execute({
+                sql: `SELECT MAX(position) AS position FROM "${T.items}" WHERE sequenceId = ? AND position IS NOT NULL`,
+                args: [sequenceId],
+              })
+            ).rows[0];
+            return row?.position == null ? null : String(row.position);
+          },
+          nearest: async requests => {
+            const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
+            for (let start = 0; start < requests.length; start += LIBSQL_SEQUENCE_NEAREST_CHUNK) {
+              const chunk = requests.slice(start, start + LIBSQL_SEQUENCE_NEAREST_CHUNK);
+              const sql = chunk
+                .map(({ side }) => {
+                  const [op, order] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
+                  return `SELECT * FROM (SELECT ? AS i, position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position ${op} ? ORDER BY position ${order} LIMIT 2)`;
+                })
+                .join(' UNION ALL ');
+              const args = chunk.flatMap(({ position }, i) => [start + i, sequenceId, position]);
+              const rows = (await tx.execute({ sql, args })).rows;
+              // UNION ALL keeps no order across members; re-sort each request's rows nearest first.
+              for (const row of rows) {
+                nearest[Number(row.i)]!.push({ position: String(row.position), externalId: String(row.externalId) });
+              }
+              for (let i = start; i < start + chunk.length; i++) {
+                const side = requests[i]!.side;
+                nearest[i]!.sort((a, b) =>
+                  side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
+                );
+              }
             }
-            for (let i = start; i < start + chunk.length; i++) {
-              const side = requests[i]!.side;
-              nearest[i]!.sort((a, b) =>
-                side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
-              );
-            }
-          }
-          return nearest;
+            return nearest;
+          },
         },
-      });
+        { refusals: input.refusals },
+      );
       return storedResults(
         results,
         await this.#write(

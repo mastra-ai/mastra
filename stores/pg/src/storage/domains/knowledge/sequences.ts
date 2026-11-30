@@ -5,6 +5,7 @@ import type {
   KnowledgeSequenceItemRecord,
   KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemBatchResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
@@ -487,41 +488,55 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
   }
 
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals: 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw';
+  }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   async upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
-  }): Promise<KnowledgeSequenceItemUpsertResult[]> {
+    refusals?: 'throw' | 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
     const { planKnowledgeSequenceItemUpserts } = await loadCore();
     const { sequenceId } = input;
     return this.#client.tx(async tx => {
       const sequence = await this.#lockLive(tx, sequenceId);
-      const { results, writes } = await planKnowledgeSequenceItemUpserts(sequence, input.items, {
-        items: externalIds => this.#items(tx, sequenceId, externalIds),
-        children: async externalIds =>
-          (
-            await tx.any(
-              `SELECT "externalId", "externalParentId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalParentId" = ANY($2::text[])`,
-              [sequenceId, externalIds],
-            )
-          ).map(row => ({ externalId: row.externalId, externalParentId: row.externalParentId })),
-        holders: async positions =>
-          (
-            await tx.any(
-              `SELECT "position", "externalId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" = ANY($2::text[])`,
-              [sequenceId, positions],
-            )
-          ).map(row => ({ position: row.position, externalId: row.externalId })),
-        last: async () =>
-          (
-            await tx.oneOrNone(
-              `SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" IS NOT NULL`,
-              [sequenceId],
-            )
-          )?.position ?? null,
-        nearest: async requests => {
-          const rows = await tx.any(
-            `SELECT r.i, x."position", x."externalId"
+      const { results, writes } = await planKnowledgeSequenceItemUpserts(
+        sequence,
+        input.items,
+        {
+          items: externalIds => this.#items(tx, sequenceId, externalIds),
+          children: async externalIds =>
+            (
+              await tx.any(
+                `SELECT "externalId", "externalParentId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalParentId" = ANY($2::text[])`,
+                [sequenceId, externalIds],
+              )
+            ).map(row => ({ externalId: row.externalId, externalParentId: row.externalParentId })),
+          holders: async positions =>
+            (
+              await tx.any(
+                `SELECT "position", "externalId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" = ANY($2::text[])`,
+                [sequenceId, positions],
+              )
+            ).map(row => ({ position: row.position, externalId: row.externalId })),
+          last: async () =>
+            (
+              await tx.oneOrNone(
+                `SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" IS NOT NULL`,
+                [sequenceId],
+              )
+            )?.position ?? null,
+          nearest: async requests => {
+            const rows = await tx.any(
+              `SELECT r.i, x."position", x."externalId"
                FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS r("position", side, i)
                CROSS JOIN LATERAL (
                  SELECT "position", "externalId" FROM ${this.#t.items}
@@ -532,14 +547,16 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
                   LIMIT 2
                ) x
               ORDER BY r.i`,
-            [sequenceId, requests.map(request => request.position), requests.map(request => request.side)],
-          );
-          const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
-          for (const row of rows)
-            nearest[Number(row.i) - 1]!.push({ position: row.position, externalId: row.externalId });
-          return nearest;
+              [sequenceId, requests.map(request => request.position), requests.map(request => request.side)],
+            );
+            const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
+            for (const row of rows)
+              nearest[Number(row.i) - 1]!.push({ position: row.position, externalId: row.externalId });
+            return nearest;
+          },
         },
-      });
+        { refusals: input.refusals },
+      );
       const stored = await this.#write(
         tx,
         writes.map(write => write.item),

@@ -209,6 +209,22 @@ export type KnowledgeSequenceItemUpsertResult =
    */
   | { status: 'ignored'; reason: 'deleted' | 'stale'; item: KnowledgeSequenceItemRecord };
 
+/**
+ * One slot of {@link KnowledgeSequencesStorage.upsertItems}: an upsert result, or, with
+ * `refusals: 'report'`, the refusal of that item. A refused item writes nothing and the rest of the
+ * call sees the store as if it had never been sent.
+ */
+export type KnowledgeSequenceItemBatchResult =
+  | KnowledgeSequenceItemUpsertResult
+  | { status: 'refused'; error: KnowledgeSequenceItemRefusal };
+
+/** The errors that refuse one item for what it says, not for the call as a whole. */
+export type KnowledgeSequenceItemRefusal =
+  | TypeError
+  | KnowledgeSequencePageItemError
+  | KnowledgeSequenceParentNotFoundError
+  | KnowledgeSequenceParentNestedError;
+
 export type KnowledgeSequenceItemRemoveResult =
   | { status: 'removed' | 'unchanged'; item: KnowledgeSequenceItemRecord }
   /** No item with that `externalId`; nothing was stored. */
@@ -483,7 +499,9 @@ export abstract class KnowledgeSequencesStorage {
   /**
    * Upserts `items` in order, in one transaction, each as {@link upsertItem} would after the ones
    * before it: an item may name a parent or anchor written earlier in the call, and an `externalId`
-   * may repeat. Results come in input order. Any refusal refuses the whole call and writes nothing.
+   * may repeat. Results come in input order. Any refusal refuses the whole call and writes nothing,
+   * unless `refusals` is `'report'`: then a refused item gets `{ status: 'refused', error }` in its
+   * slot, writes nothing, and the items after it are planned as if it was never sent.
    * Stores read and write in chunks ({@link planKnowledgeSequenceItemUpserts}), so the statements a
    * call costs grow with its chunks, not its items; an `after` / `before` placement reads its
    * neighbour on its own. An empty call writes and checks nothing.
@@ -491,6 +509,12 @@ export abstract class KnowledgeSequencesStorage {
   abstract upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals: 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  abstract upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw';
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   /**
    * Marks the item deleted and clears its content, keeping its type. Only on a positive signal from the
@@ -1169,24 +1193,46 @@ export function copyKnowledgeSequenceItem(item: KnowledgeSequenceItemRecord): Kn
   };
 }
 
+function isKnowledgeSequenceItemRefusal(error: unknown): error is KnowledgeSequenceItemRefusal {
+  return (
+    error instanceof TypeError ||
+    error instanceof KnowledgeSequencePageItemError ||
+    error instanceof KnowledgeSequenceParentNotFoundError ||
+    error instanceof KnowledgeSequenceParentNestedError
+  );
+}
+
 /**
  * Plans {@link KnowledgeSequencesStorage.upsertItems} for a store: checks every item, reads what the
  * call needs in a fixed number of batched reads (anchors on stored items in one grouped read), applies
  * the items in order over what it read, and returns each result and the rows to write. The store
  * writes the rows, one per `externalId`, in chunks. Throws on the first refusal, before anything is
- * written. Every store runs this, so the item rules live in one place.
+ * written, unless `options.refusals` is `'report'` (see {@link KnowledgeSequencesStorage.upsertItems}).
+ * Every store runs this, so the item rules live in one place.
  */
 export async function planKnowledgeSequenceItemUpserts(
   sequence: KnowledgeSequenceRecord,
   inputs: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[],
   reads: KnowledgeSequenceItemReads,
-): Promise<{ results: KnowledgeSequenceItemUpsertResult[]; writes: KnowledgeSequenceItemWrite[] }> {
+  options: { refusals?: 'throw' | 'report' } = {},
+): Promise<{ results: KnowledgeSequenceItemBatchResult[]; writes: KnowledgeSequenceItemWrite[] }> {
   const sequenceId = sequence.pageId;
-  const items = inputs.map(input => ({ ...input, sequenceId }));
-  for (const input of items) {
-    checkKnowledgeSequenceLightItem(sequenceId, input.externalId);
-    checkKnowledgeSequenceItemInput(input, sequence);
-  }
+  // With `refusals: 'report'`, an item refused for what it says takes its error into its slot.
+  const refused = new Map<number, KnowledgeSequenceItemRefusal>();
+  const refuse = (index: number, error: unknown) => {
+    if (options.refusals !== 'report' || !isKnowledgeSequenceItemRefusal(error)) throw error;
+    refused.set(index, error);
+  };
+  const all = inputs.map(input => ({ ...input, sequenceId }));
+  all.forEach((input, index) => {
+    try {
+      checkKnowledgeSequenceLightItem(sequenceId, input.externalId);
+      checkKnowledgeSequenceItemInput(input, sequence);
+    } catch (error) {
+      refuse(index, error);
+    }
+  });
+  const items = all.filter((_, index) => !refused.has(index));
   const wanted = new Set<string>();
   for (const input of items) {
     wanted.add(input.externalId);
@@ -1299,11 +1345,23 @@ export async function planKnowledgeSequenceItemUpserts(
     }
   };
 
-  const results: KnowledgeSequenceItemUpsertResult[] = [];
+  const results: KnowledgeSequenceItemBatchResult[] = [];
   const changed = new Set<string>();
-  for (const input of items) {
+  for (const [index, input] of all.entries()) {
+    const early = refused.get(index);
+    if (early) {
+      results.push({ status: 'refused', error: early });
+      continue;
+    }
     const stored = now.get(input.externalId);
-    const position = positioned ? await place(input, stored) : null;
+    let position: string | null;
+    try {
+      position = positioned ? await place(input, stored) : null;
+    } catch (error) {
+      refuse(index, error);
+      results.push({ status: 'refused', error: refused.get(index)! });
+      continue;
+    }
     const fields = {
       occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
       position,
@@ -1315,8 +1373,18 @@ export async function planKnowledgeSequenceItemUpserts(
     };
     let item: KnowledgeSequenceItemRecord;
     let status: 'created' | 'updated';
+    const parentOk = () => {
+      try {
+        checkParent(input.externalId, fields.externalParentId);
+        return true;
+      } catch (error) {
+        refuse(index, error);
+        results.push({ status: 'refused', error: refused.get(index)! });
+        return false;
+      }
+    };
     if (!stored) {
-      checkParent(input.externalId, fields.externalParentId);
+      if (!parentOk()) continue;
       item = {
         id: createKnowledgeUlid(),
         sequenceId,
@@ -1342,7 +1410,7 @@ export async function planKnowledgeSequenceItemUpserts(
           continue;
         }
       }
-      checkParent(input.externalId, fields.externalParentId);
+      if (!parentOk()) continue;
       item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };
       // An item the call created stays `created` in the store's eyes; only its result says `updated`.
       status = 'updated';
