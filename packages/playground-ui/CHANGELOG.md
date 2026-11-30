@@ -1,5 +1,155 @@
 # @mastra/playground-ui
 
+## 72.0.0-alpha.16
+
+### Minor Changes
+
+- `AgentEditMenu` takes `onOpenChannels` to open channels over the current page, such as a dialog on the chat, instead of following `channelsHref`. Pass one or the other. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentChatFeatures` takes `landing: 'bottom'` to dock an empty thread's greeting and composer at the bottom, where an open thread keeps its composer, instead of centering them. A `DetailsCard` in `ChatLayout` runs the full height of its column and scrolls its sections; elsewhere it keeps the height of its content. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Command search now ranks results by how well they match, so the best match is listed first. Typing `ship` lists `Shipyard` before `Mothership`: a name that starts with the typed word ranks above one that only contains it, and a whole word ranks above part of one. Every typed word must still match. Groups reorder too, so the group holding the best match comes first. This applies to `Command` and `CommandDialog` alike; pass `filter` to use your own matching, or `shouldFilter={false}` to filter the list yourself. ([#32006](https://github.com/mastra-ai/mastra/pull/32006))
+
+  The same ranking is available for any list through `@mastra/playground-ui/lib/search`:
+
+  ```tsx
+  import { rankBySearch, scoreSearch } from '@mastra/playground-ui/lib/search';
+
+  rankBySearch(projects, query, project => project.name); // best match first, ties keep their order
+  scoreSearch('Shipyard', 'ship'); // 0 when it does not match, up to 1 for an exact match
+  ```
+
+  Words passed to a `CommandItem` through `keywords` still find the item, but rank below a match in its own `value`. Use them for aliases and ids.
+
+  **Removed**
+
+  - `CommandPaletteDialog`, `CommandPaletteInput`, `CommandPaletteBody`, `CommandPaletteRail`, `CommandPaletteScope`, `CommandPaletteResults`, `CommandPaletteItem` and `CommandPaletteFooter` (`@mastra/playground-ui/components/CommandPalette`): use `CommandDialog` with `variant="inset"`. `CommandItemText` gives a row a second line, and `CommandKeyHints` fills the dialog's footer.
+
+  ```tsx
+  <CommandDialog open={open} onOpenChange={setOpen} variant="inset" size="lg" showOverlay footer={<CommandKeyHints />}>
+    <CommandInput placeholder="Search" />
+    <CommandList scrollArea>
+      <CommandGroup heading="Projects">
+        <CommandItem value={`${project.name} ${project.id}`} keywords={['project']}>
+          <IconFolder1 />
+          <CommandItemText title={project.name} description={project.slug} />
+        </CommandItem>
+      </CommandGroup>
+    </CommandList>
+  </CommandDialog>
+  ```
+
+- `DocumentEditor.TitleInput` and `DocumentEditor.DescriptionInput` edit a document's name and description in place in `DocumentEditor.Header`. They read as the header text, at the same size and position, and show a dashed outline on hover and focus. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+  `DocumentEditor.Main` scrolls the page gutter with the text, so the scrollbar sits at the page edge and those outlines aren't clipped.
+
+- `MarkdownEditor` takes `variables`, a JSON schema: typing `{{` suggests them, and `{{name}}` placeholders are highlighted, like `CodeEditor`. `AlertDialog.Action` takes `variant="destructive"` for a delete or remove confirm, and the prompt block Delete confirm now uses it. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- Added `filterBySearch`, and made the search boxes and lists in Playground UI match the same way as the command search, through `rankBySearch` and `filterBySearch`. ([#32026](https://github.com/mastra-ai/mastra/pull/32026))
+
+  ```tsx
+  import { filterBySearch, rankBySearch } from '@mastra/playground-ui/lib/search';
+
+  // A search box or picker: best match first (`ship` lists Shipyard before Mothership).
+  const results = rankBySearch(
+    projects,
+    query,
+    project => project.name,
+    project => [project.slug],
+  );
+
+  // A list the user sorts: same matching, sorted order kept.
+  const rows = filterBySearch(
+    workflows,
+    query,
+    workflow => workflow.name,
+    workflow => [workflow.description],
+  );
+  ```
+
+  Typed words can come in any order, case and accents are ignored, and words that match only a description or id still find the item, after the items whose name matches.
+
+  The workflows, datasets, experiments and prompts lists, the prompt-block, tool and provider pickers, the board filter search and the property filter options now use this matching. A search such as `weather agent` now also finds "Agent for weather"; pickers list the best match first.
+
+- Improved `RuleBuilder`, the display conditions editor, so it matches the design system and is easier to edit. ([#31993](https://github.com/mastra-ai/mastra/pull/31993))
+
+  - Rules sit in a settings card, which becomes an inset inside a dialog. The first rule reads "Where" and each later rule starts with an and/or picker that switches its whole group.
+  - Drag a rule or group by its grip to move it, within its group or into another one. The rows hold still and a line shows where it will land, as in the dashboard editor. Escape cancels. Click the grip to add a rule above or below, duplicate, move it up or down, into the group above or out of its group, or remove it.
+  - Hover between two rules to add one there.
+  - Undo and Redo buttons, and Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, step back and forward through changes. Typing in one value counts as a single step.
+  - Every control now has an accessible name, and number values no longer show the browser spinner.
+
+- `ThreadsCard.FilterMenu` filters by when a thread was last updated (any time, past 24 hours, 7 days or 30 days), and Clear filters resets it. `recency` and `onRecencyChange` are required, so existing callers need to add them. Use `updatedWithin` to apply the picked window to your threads. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+  **Before**
+
+  ```tsx
+  <ThreadsCard.FilterMenu
+    agents={agents}
+    agentIds={agentIds}
+    onAgentIdsChange={setAgentIds}
+    visibility={visibility}
+    onVisibilityChange={setVisibility}
+  />
+  ```
+
+  **After**
+
+  ```tsx
+  import { ThreadsCard, updatedWithin } from '@mastra/playground-ui/domains/managed-agents';
+  import type { ThreadRecencyFilter } from '@mastra/playground-ui/domains/managed-agents';
+
+  const [recency, setRecency] = useState<ThreadRecencyFilter>('any');
+  const shown = threads.filter(thread => updatedWithin({ updatedAt: thread.updatedAt, recency }));
+
+  <ThreadsCard.FilterMenu
+    agents={agents}
+    agentIds={agentIds}
+    onAgentIdsChange={setAgentIds}
+    visibility={visibility}
+    onVisibilityChange={setVisibility}
+    recency={recency}
+    onRecencyChange={setRecency}
+  />;
+  ```
+
+- `AgentChatSlots` takes `welcomeAgentName`, rendered in place of the agent's name in an empty thread's greeting, such as a picker of other agents to talk to. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+### Patch Changes
+
+- `AgentEditMenu` shows an icon beside each item. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentTabs` hides the Versions tab when `versionsHref` is left out, for hosts without a versions page, and takes `threads` so clicking the active Chat tab opens and closes the threads list. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentTabs` labels its first tab Threads instead of Chat, since on the chat page it opens and closes the threads list. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Agent chat takes two more slots through `AgentChatFeaturesProvider`: `composerStatus`, rendered under the composer for a `ComposerStatus` line, and `transcriptStart`, rendered above the first message, such as a `ChannelThreadStart`. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `DetailsCard.Chips` uses the medium badge, so tool and skill names read at 12px like the rest of the card. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Managed agents parts now use the design system's text roles: `ThreadsCard` and `DetailsCard` titles are `subheading`, `DetailsCard.Section` labels are `column`, `DetailsCard.Stat` values are `title`, agent tab labels are `label`, thread times are mono, and thread row markers use the faint ink instead of a token that didn't exist. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- On screens 640px and wider, a dialog opened over another dialog now dims and blurs the one under it, the way the first dialog dims the page. Below 640px, where dialogs open as drawers, the drawer underneath still dims without a blur. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Exports `PromptBlockVariablesEditor`, the variables editor from the prompt block sidebar, so a host can show it in its own layout. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- The prompt block variables editor shows each variable as a row in one inset card: name, type and remove on one line, Optional and Nullable under it. The card appears once there's a variable, with Add variable below. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- Settings pages (`PageLayout variant="settings"`) line their title, section titles and descriptions up with the cards' left edge, the way form pages do, instead of insetting them 10px. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `Sidebar.NavStack.View`'s back row puts its title next to the arrow, like every other sidebar link, instead of centering it. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `ThreadsCard.FilterMenu` shows Clear filters at the bottom while an agent or visibility filter is on. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `ThreadsCard.Row` marks where a thread started with `origin` (`'slack'` or `'schedule'`) and who shared it with `owner`. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`aad34fb`](https://github.com/mastra-ai/mastra/commit/aad34fbe4a48f85cda8552da2df69a7f4b1854a8), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+  - @mastra/memory@1.42.0-alpha.5
+  - @mastra/client-js@1.63.0-alpha.15
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/react@1.17.0-alpha.15
+
 ## 72.0.0-alpha.15
 
 ### Minor Changes
