@@ -1,6 +1,6 @@
+import type { Rule, RuleGroup } from '@mastra/core/storage';
 import { describe, it, expect } from 'vitest';
 import { evaluateRuleGroup } from './rule-evaluator';
-import type { Rule, RuleGroup } from '@mastra/core/storage';
 
 describe('evaluateRuleGroup', () => {
   describe('empty conditions', () => {
