@@ -56,6 +56,9 @@ export type {
   FactoryBoardEngine,
   FactoryBoardEngineContext,
   FactoryBoardEngineFactory,
+  FactoryCardSeat,
+  FactoryCardStop,
+  FactoryRunFailure,
   FactorySubmittedMove,
 } from './board-engine/engine.js';
 export type { FactoryTransitionRequest } from './rules/transition-service.js';

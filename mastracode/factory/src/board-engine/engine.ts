@@ -1,4 +1,8 @@
-import type { FactoryTransitionResult } from '@internal/factory-contract';
+import type {
+  FactoryDispatchFailureCode,
+  FactoryRuleRejectionCode,
+  FactoryTransitionResult,
+} from '@internal/factory-contract';
 
 import type { AnyWorkflow } from '@mastra/core/workflows';
 import type { BoardRegistry } from '../boards/index.js';
@@ -36,6 +40,31 @@ export type FactoryRunEndedBinding = Pick<
    */
   runsAgain?: boolean;
 };
+
+/** A card and the role whose runs work it: the seat a run of the card's phase sits in, bound or not yet. */
+export type FactoryCardSeat = Pick<FactoryRunEndedBinding, 'role' | 'orgId' | 'factoryProjectId' | 'workItemId'>;
+
+/**
+ * A person's Stop of a card's run: the seat, and the key (`idempotencyKey`) of the phase run decision
+ * the stopped run was started by, read before the abort.
+ */
+export interface FactoryCardStop extends FactoryCardSeat {
+  runKey: string;
+}
+
+/** One failed attempt at running a card's phase: its failure code, never its error text. */
+export interface FactoryRunFailure {
+  /** The dispatch failure's code, or a board rule's refusal code when a rule refused the run's move. */
+  code: FactoryDispatchFailureCode | FactoryRuleRejectionCode;
+  /** Which attempt of the decision failed, counting from 1. */
+  attempt: number;
+  /** True when no attempt follows this one. */
+  terminal: boolean;
+  /** The decision that ran the phase; with `attempt`, it names this failure. */
+  decisionId: string;
+  /** The decision's `idempotencyKey`: a failure of another run than the card's current one is not its. */
+  runKey: string;
+}
 
 /**
  * Decides how a card moves across its board. Every stage change from outside the engine (a
@@ -77,6 +106,18 @@ export interface FactoryBoardEngine {
    * on once someone answers. For an engine that keeps what a card is doing.
    */
   runPaused?(binding: FactoryRunEndedBinding, reason: 'approval'): Promise<void>;
+  /**
+   * Tells the engine that an attempt at running a card's phase failed, for an engine that keeps
+   * what a card is doing. The dispatcher tells it once it recorded the failure, `terminal` when
+   * it won't try again. It can be told more than once for one attempt.
+   */
+  runFailed?(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<void>;
+  /**
+   * Tells the engine that a person stopped the run of a session bound to a card, for an engine
+   * that keeps what a card is doing. The card stays in its phase until someone starts it again.
+   * A Stop naming another run than the one the card's last move started (one before a restart) changes nothing.
+   */
+  runStopped?(stop: FactoryCardStop): Promise<void>;
   /**
    * What the card is doing as the engine last recorded it, for an engine that keeps that. Nothing
    * for a card it has no record of.

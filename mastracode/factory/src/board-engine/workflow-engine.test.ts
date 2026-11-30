@@ -568,6 +568,315 @@ describe('the workflow board engine', () => {
     });
   });
 
+  it('counts failed attempts at the phase, and flags the card with the last failure’s label', async () => {
+    const { storage, engine, mastra, item, binding } = await setup();
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'running',
+      phase: 'planning',
+      probes: 0,
+      attempts: 1,
+    });
+
+    // The run that ran again ended without an outcome: probing keeps the attempts counted.
+    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', attempts: 1 });
+
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 2,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'needs_attention',
+      phase: 'planning',
+      probes: 1,
+      attempts: 2,
+      failure: 'run_failed',
+      reason: 'Agent run ended in error',
+    });
+    expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
+    // The failure's code and label are all the run keeps of it.
+    const stored = JSON.stringify(await mastra.getWorkflow('factory-board').getWorkflowRunById(boardRunId(item.id)));
+    expect(stored).not.toContain('user-1');
+    expect(stored).not.toContain(ORG);
+  });
+
+  it("flags the card on a board rule's refusal with the refusal's wording", async () => {
+    const { engine, item, binding } = await setup();
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+
+    await engine.runFailed(card, {
+      code: 'forbidden',
+      attempt: 1,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+      state: 'needs_attention',
+      attempts: 1,
+      failure: 'forbidden',
+      reason: "A board rule refused the run's move: the board refused the move",
+    });
+  });
+
+  it('counts a failed attempt once, however many times it is told', async () => {
+    const { engine, item, binding } = await setup();
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    const probing = await engine.describe({ workItemId: item.id });
+
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+
+    expect(probing).toMatchObject({ state: 'probing', attempts: 1 });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(probing);
+  });
+
+  it('keeps the last attempt where it stands when an earlier attempt of the run is told after it', async () => {
+    const { storage, engine, item, binding } = await setup();
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    // Started by a person, the card's run names the run its move queued.
+    await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+    const [started] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+    const failure = {
+      code: 'run_failed' as const,
+      decisionId: started!.id,
+      runKey: String(started!.decision.idempotencyKey),
+    };
+    await engine.runFailed(card, { ...failure, attempt: 2, terminal: true });
+    const flagged = await engine.describe({ workItemId: item.id });
+    expect(flagged).toMatchObject({ state: 'needs_attention', attempts: 2 });
+
+    await engine.runFailed(card, { ...failure, attempt: 1, terminal: false });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(flagged);
+  });
+
+  it("keeps a person's Stop when a retryable failure of the run it stopped is told after it", async () => {
+    const { storage, engine, item, binding } = await setup();
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+    const [started] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+    const runKey = String(started!.decision.idempotencyKey);
+    await engine.runStopped({ ...card, runKey });
+    const stopped = await engine.describe({ workItemId: item.id });
+    expect(stopped).toMatchObject({ state: 'needs_attention', reason: 'Stopped by a person.' });
+
+    // Attempt 1's report waited in the card's queue while its retry ran and was stopped.
+    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: started!.id, runKey });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(stopped);
+  });
+
+  it('leaves a card whose move queued no run alone when a failure of the run before it is told late', async () => {
+    const { storage, runsUrl, item, binding } = await setup();
+    const boards = createBoardRegistry();
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards });
+    let queuesRuns = true;
+    const engine = new WorkflowBoardEngine({
+      transitionService: {
+        // A move that queued no run, as when the phase's run can't be queued yet.
+        transition: async request => {
+          const result = await service.transition(request);
+          return result.status === 'accepted' && !queuesRuns
+            ? { ...result, decisions: result.decisions.filter(decision => decision.type !== 'invokeSkill') }
+            : result;
+        },
+      },
+      workItems: storage,
+      boards,
+    });
+    const mastra = new Mastra({
+      storage: new LibSQLStore({ id: `board-runs-${randomUUID()}`, url: runsUrl }),
+      workflows: engine.workflows,
+      logger: false,
+    });
+    onTestFinished(() => mastra.shutdown().catch(() => undefined));
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+    const [started] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+    const before = { decisionId: started!.id, runKey: String(started!.decision.idempotencyKey) };
+
+    // Planning's run failed for good, and before its report reaches the card's run, a person moves
+    // the card on to Execute, the same role's.
+    const now = new Date();
+    for (const claimed of await storage.claimDeferredDecisions({
+      ownerId: 'worker',
+      now,
+      leaseExpiresAt: new Date(now.getTime() + 30_000),
+      limit: 10,
+    })) {
+      await storage.completeDeferredDecision({ ...claimed, ownerId: 'worker' }, now);
+    }
+    queuesRuns = false;
+    await engine.requestMove(await personMove(storage, item.id, 'execute', 'drag-1')());
+    const moved = await engine.describe({ workItemId: item.id });
+    expect(moved).toMatchObject({ state: 'awaiting_start', phase: 'execute' });
+
+    await engine.runFailed(card, { code: 'run_failed', attempt: 3, terminal: true, ...before });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(moved);
+  });
+
+  it("starts the attempt count over in the card's next phase, and counts nothing for a session that doesn't work it", async () => {
+    const { storage, engine, item, binding } = await setup();
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 2,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+
+    await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-1')());
+    const byRule = await personMove(storage, item.id, 'planning', 'rule-1')();
+    await engine.requestMove({
+      ...byRule,
+      actor: { type: 'system', id: 'rule' },
+      ingress: { type: 'rule', identity: 'rule-1' },
+    });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'awaiting_start',
+      phase: 'planning',
+      probes: 0,
+    });
+
+    // A failure of the run before, told after a move that queued no run: there is no run to fail.
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 3,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'awaiting_start',
+      phase: 'planning',
+      probes: 0,
+    });
+
+    const other = { ...card, role: 'review' };
+    await engine.runFailed(other, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: true,
+      decisionId: 'decision-2',
+      runKey: 'decision-2-key',
+    });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'awaiting_start',
+      phase: 'planning',
+      probes: 0,
+    });
+  });
+
+  it('leaves a stopped card in its phase needing attention, and a card no run works as it was', async () => {
+    const { storage, engine, mastra, item, binding } = await setup();
+    const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    const stop = { ...seat, runKey: 'decision-1-key' };
+    // Nothing recorded working the phase yet: a Stop of the session flags nothing.
+    await engine.runStopped(stop);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toBeUndefined();
+
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
+    // A session working another role's phase doesn't stop this one.
+    await engine.runStopped({ ...stop, role: 'review' });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
+
+    await engine.runStopped(stop);
+    await engine.runStopped(stop);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'needs_attention',
+      phase: 'planning',
+      probes: 0,
+      attempts: 1,
+      reason: 'Stopped by a person.',
+    });
+    expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
+    const stored = JSON.stringify(await mastra.getWorkflow('factory-board').getWorkflowRunById(boardRunId(item.id)));
+    expect(stored).not.toContain('user-1');
+    expect(stored).not.toContain(ORG);
+
+    // Start enters the phase again, with a go-ahead: its run is queued, and the card is running.
+    await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'running',
+      phase: 'planning',
+      probes: 0,
+    });
+  });
+
+  it('leaves the run a person started again alone when the Stop of the one before it is told late', async () => {
+    const { storage, engine, item, binding } = await setup();
+    const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    // A person stopped the card's run, then started the card again before the Stop's notice came:
+    // the notice names the run before, whatever either process's clock reads.
+    await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+    const [started] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+    const runKey = String(started!.decision.idempotencyKey);
+    await engine.runStopped({ ...seat, runKey: 'ingress-before:planning:plan' });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'running',
+      phase: 'planning',
+      probes: 0,
+    });
+
+    // Nor is a failure of the run before, told late.
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 5,
+      terminal: true,
+      decisionId: 'decision-before',
+      runKey: 'ingress-before:planning:plan',
+    });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'running',
+      phase: 'planning',
+      probes: 0,
+    });
+    // The new run ends without an outcome and is probed: it is still the run the card names.
+    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
+    await engine.runStopped({ ...seat, runKey: 'ingress-before:planning:plan' });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing' });
+
+    // A Stop of the run going now still flags the card.
+    await engine.runStopped({ ...seat, runKey });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+      state: 'needs_attention',
+      reason: 'Stopped by a person.',
+    });
+  });
+
   it('counts a run end once, however many times it is told', async () => {
     const { engine, item, binding } = await setup();
 
