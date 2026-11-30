@@ -78,7 +78,9 @@ describe('QueuedEnvironmentBuilds', () => {
     await builds.handle(check.task);
     expect(settled).toEqual([{ outcome: 'started', buildId: 'b1', status: 'ready' }]);
     await Promise.resolve();
-    expect(enqueued[2]).toEqual({ task: { kind: 'start', projectId: 'p1', trigger: 'settings', afterBuild: true } });
+    expect(enqueued[2]).toEqual({
+      task: { kind: 'start', projectId: 'p1', trigger: 'settings', settledBuildId: 'b1' },
+    });
   });
 
   it('goes quiet after a build settles and the save behind it changed nothing', async () => {
@@ -100,6 +102,19 @@ describe('QueuedEnvironmentBuilds', () => {
     });
     await builds.handle(enqueued[0]!.task);
     expect(enqueued).toHaveLength(1);
+  });
+
+  it('still polls a newer recorded build when the save behind an older settled one replays', async () => {
+    const { builds, enqueued } = setup();
+    runEnvironmentBuild.mockResolvedValueOnce({
+      outcome: 'skipped',
+      reason: 'unchanged',
+      buildId: 'b2',
+      heads: { r: 'sha2' },
+    });
+    await builds.handle({ kind: 'start', projectId: 'p1', trigger: 'settings', settledBuildId: 'b1' });
+    expect(enqueued).toHaveLength(1);
+    expect(enqueued[0]).toMatchObject({ task: { kind: 'check', buildId: 'b2', heads: { r: 'sha2' } } });
   });
 
   it('gives up on a build that outlives the wait', async () => {

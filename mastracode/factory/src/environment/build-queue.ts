@@ -25,8 +25,8 @@ export type EnvironmentBuildTask =
       kind: 'start';
       projectId: string;
       trigger: EnvironmentBuildTrigger;
-      /** Queued when a build settled: an unchanged result is that build, already watched to the end. */
-      afterBuild?: true;
+      /** Queued when this build settled: an unchanged result naming it was already watched to the end. */
+      settledBuildId?: string;
     }
   | {
       kind: 'check';
@@ -96,7 +96,7 @@ export class QueuedEnvironmentBuilds {
   start = async (
     projectId: string,
     trigger: EnvironmentBuildTrigger,
-    options?: { afterBuild?: boolean },
+    options?: { settledBuildId?: string },
   ): Promise<EnvironmentBuildOutcome> => {
     const deps = await this.#options.deps(projectId);
     const outcome = await runEnvironmentBuild(deps, { projectId, trigger });
@@ -107,7 +107,8 @@ export class QueuedEnvironmentBuilds {
     const polls =
       outcome.outcome === 'started' ||
       (outcome.outcome === 'skipped' &&
-        (outcome.reason === 'in_progress' || (outcome.reason === 'unchanged' && !options?.afterBuild)));
+        (outcome.reason === 'in_progress' ||
+          (outcome.reason === 'unchanged' && outcome.buildId !== options?.settledBuildId)));
     if (polls && outcome.buildId && outcome.heads) {
       await this.#enqueueCheck({
         kind: 'check',
@@ -130,7 +131,11 @@ export class QueuedEnvironmentBuilds {
   /** The worker entry: runs one queued task. */
   handle = async (task: EnvironmentBuildTask): Promise<void> => {
     if (task.kind === 'start') {
-      await this.start(task.projectId, task.trigger, { afterBuild: task.afterBuild === true });
+      await this.start(
+        task.projectId,
+        task.trigger,
+        task.settledBuildId ? { settledBuildId: task.settledBuildId } : undefined,
+      );
       return;
     }
     const deps = await this.#options.deps(task.projectId);
@@ -154,14 +159,15 @@ export class QueuedEnvironmentBuilds {
   #settled(projectId: string, result: EnvironmentBuildWorkflowResult) {
     this.#options.onSettled?.(projectId, result);
     // A save skipped against this build builds now if it moved the inputs.
-    void this.#enqueueSave(projectId, { afterBuild: true });
+    if (result.buildId) void this.#enqueueSave(projectId, { settledBuildId: result.buildId });
+    else void this.#enqueueSave(projectId);
   }
 
   #now() {
     return (this.#options.now ?? (() => new Date()))();
   }
 
-  async #enqueueSave(projectId: string, options?: { afterBuild?: true }) {
+  async #enqueueSave(projectId: string, options?: { settledBuildId?: string }) {
     try {
       const trigger = this.#options.saveTrigger ? await this.#options.saveTrigger(projectId) : 'settings';
       if (trigger) await this.#enqueueStart(projectId, trigger, undefined, options);
@@ -177,7 +183,7 @@ export class QueuedEnvironmentBuilds {
     projectId: string,
     trigger: EnvironmentBuildTrigger,
     delaySeconds?: number,
-    options?: { afterBuild?: true },
+    options?: { settledBuildId?: string },
   ) {
     try {
       await this.#options.queue.enqueue({
