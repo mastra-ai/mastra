@@ -13,14 +13,15 @@ export function PromptBlockVariableField({
   return (
     <div className="py-2" style={{ paddingLeft: depth * 8 }}>
       <JSONSchemaForm.Field key={field.id} field={field} parentPath={parentPath} depth={depth}>
-        <div className="space-y-2 px-2">
-          <div className="flex flex-row items-center gap-4">
-            <JSONSchemaForm.FieldName labelIsHidden placeholder="Variable name" size="md" className="w-full" />
-
+        <div className="flex flex-col gap-2 px-2">
+          <div className="flex items-center gap-2">
+            <JSONSchemaForm.FieldName labelIsHidden placeholder="Variable name" size="md" className="min-w-0 flex-1" />
             <JSONSchemaForm.FieldType placeholder="Type" />
+            <JSONSchemaForm.FieldRemove variant="ghost" tooltip="Remove variable" aria-label="Remove variable" />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <JSONSchemaForm.FieldOptional />
             <JSONSchemaForm.FieldNullable />
-            <JSONSchemaForm.FieldRemove />
           </div>
         </div>
 
