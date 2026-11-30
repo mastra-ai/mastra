@@ -1,6 +1,6 @@
 ---
 title: "Reference: Configuration | Observability"
-description: "Configure Mastra observability instances, tracing exporters, sampling, propagation, span filters, and the global observability registry."
+description: "Configure Mastra observability instances, tracing exporters, sampling, propagation, span filters, metric label cardinality, and the global observability registry."
 packages:
   - "@mastra/core"
   - "@mastra/observability"
@@ -26,7 +26,8 @@ interface ObservabilityRegistryConfig {
   {
     name: 'default',
     type: '{ enabled?: boolean }',
-    description: 'Enable default configuration with MastraStorageExporter and MastraPlatformExporter',
+    description:
+      '**Deprecated.** Use explicit `configs` with MastraStorageExporter, MastraPlatformExporter, and SensitiveDataFilter instead. Enables default configuration with MastraStorageExporter and MastraPlatformExporter',
     required: false,
   },
   {
@@ -66,6 +67,7 @@ interface ObservabilityInstanceConfig {
   spanFilter?: (span: AnyExportedSpan) => boolean
   requestContextKeys?: string[]
   serializationOptions?: SerializationOptions
+  cardinality?: CardinalityConfig
   logging?: { enabled?: boolean; level?: LogLevel }
 }
 ```
@@ -173,6 +175,33 @@ interface ObservabilityInstanceConfig {
     ],
   },
   {
+    name: 'cardinality',
+    type: 'CardinalityConfig',
+    description:
+      'Controls which metric labels are removed before storage, for both automatic and custom metrics. By default, Mastra removes high-cardinality labels such as `trace_id` and `user_id`, and labels whose value is a UUID. See [cardinality protection](/reference/observability/metrics/metrics-context#cardinality-protection) for the defaults.',
+    required: false,
+    properties: [
+      {
+        type: 'CardinalityConfig',
+        parameters: [
+          {
+            name: 'blockedLabels',
+            type: 'string[]',
+            description:
+              'Label names to remove. Replaces the default list; spread `DEFAULT_BLOCKED_LABELS` from `@mastra/core/observability` to extend it, or pass `[]` to allow every label name.',
+            isOptional: true,
+          },
+          {
+            name: 'blockUUIDs',
+            type: 'boolean',
+            description: 'Remove labels whose value is a UUID (default: true)',
+            isOptional: true,
+          },
+        ],
+      },
+    ],
+  },
+  {
     name: 'logging',
     type: '{ enabled?: boolean; level?: LogLevel }',
     description:
@@ -192,7 +221,7 @@ interface ObservabilityInstanceConfig {
             name: 'level',
             type: 'LogLevel',
             description:
-              "Minimum log level to forward. One of 'debug', 'info', 'warn', 'error', 'fatal' (default: 'debug')",
+              "Minimum log level to forward. One of 'debug', 'info', 'warn', 'error', 'fatal' (default: 'warn')",
             isOptional: true,
           },
         ],

@@ -1,46 +1,62 @@
+import { defaultModelPack } from '@internal/factory-contract';
+import type { ModelPackSet, ModelSelectionRequest } from '@internal/factory-contract';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 
-import { useDefaultModelQuery } from '../../../../hooks/use-default-model';
-import { useFallbackModelQuery } from '../../../../hooks/useAvailableModels';
-import { useChatModelScope } from './useChatModelScope';
-import { useSwitchAgentControllerModelMutation } from '../../../../hooks/useAgentControllerStateMutations';
-import { AGENT_CONTROLLER_ID } from '../services/constants';
-import { routedDefaultModelId } from './chatDefaultModel';
-import { ChatModelsContext } from './ChatModelsContext';
-import type { ChatModelsApi } from './ChatModelsContext';
-import { useChatConnection } from './useChatConnection';
-import { useChatSessionContext } from './useChatSessionContext';
+import { useDefaultModelQuery, useFallbackModelQuery } from '@mastra/react/hooks/factory';
+import { usePendingSessionModel, useSetSessionModelMutation } from '../../../../hooks/useSessionModel';
+import {
+  DEFAULT_MODEL_SELECTION,
+  selectionPack,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/modelSelection';
+import { routedModelDefaults } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/chatDefaultModel';
+import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import type { ChatModelsApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import { useChatConnection } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatConnection';
+import { useChatModelScope } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelScope';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 
 /** One provider for a draft and its thread, so a Start keeps the picked model on screen. */
 export function ChatModelsProvider({
   children,
-  initialDraftModelId,
+  initialDraftSelection,
 }: {
   children: ReactNode;
-  initialDraftModelId?: string;
+  initialDraftSelection?: ModelSelectionRequest;
 }) {
   const { draftSessionId } = useChatSessionContext();
-  const [draftModelId, setDraftModelId] = useState(initialDraftModelId);
-  const draft = useDraftModels(draftModelId, setDraftModelId);
-  const live = useLiveModels(draftModelId);
-  return <ChatModelsContext.Provider value={draftSessionId ? draft : live}>{children}</ChatModelsContext.Provider>;
+  const [draftSelection, setDraftSelection] = useState(initialDraftSelection ?? DEFAULT_MODEL_SELECTION);
+  const draft = useDraftModels(draftSelection, setDraftSelection);
+  const live = useLiveModels(draft.activeModelId);
+  return (
+    <ChatModelsContext.Provider value={draftSessionId ? draft : { ...live, selection: draftSelection }}>
+      {children}
+    </ChatModelsContext.Provider>
+  );
 }
 
-function useDraftModels(draftModelId: string | undefined, setDraftModelId: (modelId: string) => void): ChatModelsApi {
+function useDraftModels(
+  selection: ModelSelectionRequest,
+  setSelection: (selection: ModelSelectionRequest) => void,
+): ChatModelsApi {
   const { projectQuery, modelScope, catalogTarget } = useChatModelScope();
   const defaultModelQuery = useDefaultModelQuery();
   const fallbackModelQuery = useFallbackModelQuery(catalogTarget);
-  const defaultModelId = routedDefaultModelId(modelScope, {
-    factory: projectQuery.data?.defaultModelId,
-    personal: defaultModelQuery.data?.modelId,
-  });
+  const defaults = routedModelDefaults(modelScope, projectQuery.data, defaultModelQuery.data);
+  const selectedPack = selectionPack(selection, defaults);
+  const exactModelId = selection.kind === 'model' ? selection.modelId : undefined;
   const personalDefaultUsed = modelScope !== 'factory';
-  const usesFallback = !defaultModelId;
+  const usesFallback = !selectedPack && !exactModelId;
+  const activeModelId = selectedPack?.models[0]?.modelId ?? exactModelId ?? fallbackModelQuery.data;
   return {
-    activeModelId: draftModelId ?? defaultModelId ?? fallbackModelQuery.data,
-    defaultModelId,
-    pendingModelId: undefined,
+    activeModelId,
+    modelPacks: defaults.modelPacks,
+    defaultModelPack: defaultModelPack(defaults),
+    selectedPack,
+    selection,
+    selectedThinkingLevel:
+      selectedPack?.models[0]?.thinkingLevel ?? (selection.kind === 'model' ? selection.thinkingLevel : undefined),
+    switching: false,
     isLoading:
       projectQuery.isPending ||
       (personalDefaultUsed && defaultModelQuery.isPending) ||
@@ -50,42 +66,46 @@ function useDraftModels(draftModelId: string | undefined, setDraftModelId: (mode
       (personalDefaultUsed ? defaultModelQuery.error : null) ??
       (usesFallback ? fallbackModelQuery.error : null) ??
       undefined,
-    setModel: modelId => {
-      setDraftModelId(modelId);
-      return Promise.resolve();
+    select: async next => {
+      setSelection(next);
     },
   };
 }
 
-function useLiveModels(draftModelId: string | undefined): ChatModelsApi {
-  const { sessionId, baseUrl, sessionEnabled } = useChatSessionContext();
+function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 'selection'> {
+  const { sessionId, resourceId, sessionThreadId } = useChatSessionContext();
   const { state } = useChatConnection();
-  const { projectQuery, modelScope, sessionModelsQuery } = useChatModelScope();
-  const defaultModelQuery = useDefaultModelQuery();
-  const localDefaultModelId = routedDefaultModelId(modelScope, {
-    factory: projectQuery.data?.defaultModelId,
-    personal: defaultModelQuery.data?.modelId,
-  });
-  const defaultModelId = sessionModelsQuery.isSuccess
-    ? (('defaultModelId' in sessionModelsQuery.data ? sessionModelsQuery.data.defaultModelId : localDefaultModelId) ??
-      undefined)
-    : undefined;
-  const {
-    mutateAsync: switchModel,
-    isPending: switching,
-    variables: switchingTo,
-  } = useSwitchAgentControllerModelMutation({
-    agentControllerId: AGENT_CONTROLLER_ID,
+  const { catalogTarget, sessionModelsQuery } = useChatModelScope();
+  const catalog = sessionModelsQuery.data;
+  const packSet: ModelPackSet = {
+    modelPacks: catalog?.modelPacks ?? [],
+    defaultModelPackId: catalog?.defaultModelPackId ?? null,
+  };
+  const { mutateAsync: setSessionModel } = useSetSessionModelMutation({
+    resourceId,
+    threadId: catalogTarget.threadId ?? sessionThreadId ?? sessionId,
     sessionId,
-    baseUrl,
-    enabled: sessionEnabled,
   });
+  const pending = usePendingSessionModel(sessionId);
+  const stored = catalog?.modelSelection;
+  const selectedPack = pending
+    ? selectionPack(pending, packSet)
+    : stored?.kind === 'pack'
+      ? packSet.modelPacks.find(pack => pack.id === stored.packId)
+      : undefined;
+  const pendingModel = pending?.kind === 'model' ? pending : undefined;
+  const activeModelId = selectedPack?.models[0]?.modelId ?? pendingModel?.modelId ?? state?.modelId ?? draftModelId;
   return {
-    activeModelId: state?.modelId ?? draftModelId,
-    defaultModelId,
-    pendingModelId: switching ? switchingTo?.modelId : undefined,
+    activeModelId,
+    modelPacks: packSet.modelPacks,
+    defaultModelPack: defaultModelPack(packSet),
+    selectedPack,
+    selectedThinkingLevel: selectedPack?.models[0]?.thinkingLevel ?? pendingModel?.thinkingLevel,
+    switching: pending !== undefined,
     isLoading: sessionModelsQuery.isPending,
     error: sessionModelsQuery.error ?? undefined,
-    setModel: modelId => switchModel({ modelId }),
+    select: async next => {
+      await setSessionModel(next);
+    },
   };
 }

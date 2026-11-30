@@ -60,6 +60,7 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
       export const proxyActivities = (...args) => getMock().proxyActivities(...args);
       export const setHandler = (...args) => getMock().setHandler(...args);
       export const sleep = (...args) => getMock().sleep(...args);
+      export const patched = (...args) => getMock().patched(...args);
       export const log = { info: (...args) => getMock().log.info(...args) };
     `,
   );
@@ -253,6 +254,7 @@ describe('Temporal prebuild integration', () => {
       defineQuery: vi.fn((name: string) => name),
       defineSignal: vi.fn((name: string) => name),
       executeChild,
+      patched: vi.fn(() => true),
       proxyActivities,
       setHandler: vi.fn(),
       sleep,
@@ -370,6 +372,7 @@ describe('Temporal prebuild integration', () => {
         defineQuery: (name: string) => name,
         defineSignal: (name: string) => name,
         proxyActivities: () => activities,
+        patched: () => true,
         executeChild: (workflowType: string, { args }: { args: [never] }) => workflows[workflowType]!(...args),
         setHandler: () => {},
         sleep: async () => {},
