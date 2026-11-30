@@ -261,6 +261,7 @@ import type { FactoryToolDependencies } from './tools/index.js';
 import {
   createSessionApprovalNotifier,
   createSessionRunEndReporter,
+  createEnvironmentBuildNotifier,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
@@ -1744,38 +1745,11 @@ export class MastraFactory {
           {
             getMastra: () => this.#prepared?.base.controller.getMastra(),
             // Only sessions whose command was refused for the build hear how it ended.
-            notifySession: async (waiter, message) => {
-              const reporting = await factoryReporting();
-              // The workspace may not know the run's thread; a live session's current thread is the one that waited.
-              const threadId =
-                waiter.threadId ??
-                (await this.#prepared?.base.controller.getSession(waiter.sessionId))?.thread.getId() ??
-                undefined;
-              if (!reporting || !threadId) {
-                console.info('[Mastra Factory] environment build waiter not told', {
-                  sessionId: waiter.sessionId,
-                  reason: reporting ? 'no-thread' : 'no-reporting',
-                });
-                return;
-              }
-              const result = await reporting.deliver(
-                { sessionId: waiter.sessionId, threadId },
-                {
-                  kind: 'environment-build',
-                  priority: 'medium',
-                  summary: message,
-                  payload: { message },
-                  sourceId: waiter.sessionId,
-                },
-              );
-              if (result.delivered === 'skipped') {
-                console.info('[Mastra Factory] environment build waiter not told', {
-                  sessionId: waiter.sessionId,
-                  threadId,
-                  reason: result.reason,
-                });
-              }
-            },
+            notifySession: createEnvironmentBuildNotifier({
+              reporting: factoryReporting,
+              currentThreadId: async sessionId =>
+                (await this.#prepared?.base.controller.getSession(sessionId))?.thread.getId() ?? undefined,
+            }),
           },
         )
       : undefined;
