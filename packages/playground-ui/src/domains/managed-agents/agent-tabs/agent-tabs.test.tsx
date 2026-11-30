@@ -14,11 +14,11 @@ describe('AgentTabs', () => {
     expect(screen.getByRole('link', { name: 'Versions' })).toBeTruthy();
   });
 
-  it('opens and closes the threads list from the active Chat tab', () => {
+  it('opens and closes the threads list from the active Threads tab', () => {
     const onOpenChange = vi.fn();
     render(<AgentTabs active="chat" chatHref="/chat" tracesHref="/traces" threads={{ open: true, onOpenChange }} />);
 
-    const chat = screen.getByRole('button', { name: 'Chat' });
+    const chat = screen.getByRole('button', { name: 'Threads' });
     expect(chat.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(chat);
     expect(onOpenChange).toHaveBeenCalledWith(false);

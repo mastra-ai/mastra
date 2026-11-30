@@ -12,7 +12,7 @@ export interface AgentTabsProps {
   tracesHref: string;
   /** Leave out when the host has no versions page. */
   versionsHref?: string;
-  /** While Chat is open, clicking Chat opens and closes the threads list. */
+  /** On the chat page, the Threads tab opens and closes the threads list. */
   threads?: { open: boolean; onOpenChange: (open: boolean) => void };
   actions?: ReactNode;
 }
@@ -25,7 +25,7 @@ export function AgentTabs({ active, chatHref, tracesHref, versionsHref, threads,
           href={chatHref}
           active={active === 'chat'}
           icon={<IconChatBubble7 />}
-          label="Chat"
+          label="Threads"
           toggle={threads}
         />
         <AgentTabLink href={tracesHref} active={active === 'traces'} icon={<TraceIcon />} label="Traces" />
