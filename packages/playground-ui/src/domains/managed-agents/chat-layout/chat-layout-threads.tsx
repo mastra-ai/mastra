@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { ChatLayoutSide } from './chat-layout-side';
 import { SideDrawer } from './side-drawer';
+import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
+import { cn } from '@/lib/utils';
 
 export function ChatLayoutThreads({
   mobile,
@@ -22,9 +24,7 @@ export function ChatLayoutThreads({
   }
   return (
     <ChatLayoutSide side="start" open={open}>
-      <div className="flex w-65 flex-col overflow-hidden rounded-card bg-card shadow-[inset_0_0_0_1px_var(--surface-rim)]">
-        {children}
-      </div>
+      <div className={cn('flex w-65 flex-col overflow-hidden rounded-card', raisedSurfaceStyle)}>{children}</div>
     </ChatLayoutSide>
   );
 }
