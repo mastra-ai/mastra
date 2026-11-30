@@ -107,6 +107,7 @@ export interface ModelPickerPanelProps {
   settings?: ReactNode;
   addProvider?: ModelPickerAddProvider;
   reset?: { label: string; onClick: () => void };
+  /** Closes the picker: after the "+" link, or a notice's action. */
   onAddProvider: () => void;
   /** Bottom-sheet layout: 44px touch targets and a taller list. */
   sheet: boolean;
@@ -281,7 +282,14 @@ export function ModelPickerPanel({
               </div>
             ) : null}
             {inView?.notice && !deferredQuery && !browsingMore ? (
-              <div className="px-3 pt-0.5 pb-1.5" onKeyDown={keepKeysFromList}>
+              <div
+                className="px-3 pt-0.5 pb-1.5"
+                onKeyDown={keepKeysFromList}
+                // Its action leads somewhere else (a page, a dialog), so the picker steps aside.
+                onClick={event => {
+                  if ((event.target as HTMLElement).closest('a, button')) onAddProvider();
+                }}
+              >
                 <ModelNotice role="status" action={inView.notice.action}>
                   {inView.notice.message}
                 </ModelNotice>

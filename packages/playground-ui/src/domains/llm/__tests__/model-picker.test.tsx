@@ -392,8 +392,10 @@ describe('ModelPicker', () => {
       expect(screen.getByRole('button', { name: "Model: Claude Sonnet 4.6, can't run" })).toBeTruthy();
       const status = screen.getByRole('status');
       expect(status.textContent).toContain('Set ANTHROPIC_API_KEY to use Anthropic');
-      expect(within(status).getByRole('link', { name: 'How to set it up' })).toBeTruthy();
       expect(list).toBeTruthy();
+
+      fireEvent.click(within(status).getByRole('link', { name: 'How to set it up' }));
+      expect(screen.queryByRole('listbox')).toBeNull();
     });
 
     it('given a provider that runs, shows no notice', () => {
