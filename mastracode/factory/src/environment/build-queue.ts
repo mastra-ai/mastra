@@ -75,15 +75,25 @@ export class QueuedEnvironmentBuilds {
     void this.#enqueueStart(projectId, 'session');
   };
 
-  /** Queues a start for any trigger; the host picks `manual` for an environment's first build. */
-  enqueue = (projectId: string, trigger: EnvironmentBuildTrigger): Promise<void> =>
-    this.#enqueueStart(projectId, trigger);
+  /**
+   * Queues a start for any trigger; the host picks `manual` for an environment's
+   * first build. Rejects when the queue does, so a schedule fire is not recorded
+   * without its task. `name` dedupes, e.g. one task per schedule occurrence.
+   */
+  enqueue = (projectId: string, trigger: EnvironmentBuildTrigger, options?: { name?: string }): Promise<void> =>
+    this.#options.queue.enqueue({
+      task: { kind: 'start', projectId, trigger },
+      ...(options?.name ? { name: options.name } : {}),
+    });
 
   /** Starts a build now and queues its first check; for routes that answer with the build id. */
   start = async (projectId: string, trigger: EnvironmentBuildTrigger): Promise<EnvironmentBuildOutcome> => {
     const deps = await this.#options.deps(projectId);
     const outcome = await runEnvironmentBuild(deps, { projectId, trigger });
-    if (outcome.outcome === 'started' && outcome.buildId && outcome.heads) {
+    // A recorded build still running is polled again: a replay after its first
+    // check failed to enqueue must not leave it unwatched.
+    const polls = outcome.outcome === 'started' || (outcome.outcome === 'skipped' && outcome.reason === 'in_progress');
+    if (polls && outcome.buildId && outcome.heads) {
       await this.#enqueueCheck({
         kind: 'check',
         projectId,

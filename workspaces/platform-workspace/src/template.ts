@@ -295,6 +295,33 @@ async function buildSandboxTemplate(
   return (await response.json()) as SandboxTemplateBuildResult;
 }
 
+export interface SandboxTemplateBuildStatus {
+  templateId: string;
+  status: 'pending' | 'building' | 'ready' | 'failed';
+  updatedAt: string;
+}
+
+/**
+ * Reads one template build's status without submitting a definition, so a
+ * status check never starts a build. Looks among the environment's latest
+ * builds; `undefined` when the build is not among them.
+ */
+export async function getSandboxTemplateBuild(
+  templateId: string,
+  options: SandboxTemplateBuildOptions = {},
+): Promise<SandboxTemplateBuildStatus | undefined> {
+  const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
+  if (!environmentId) {
+    throw new Error('environmentId is required. Pass it or set MASTRA_ENVIRONMENT_ID.');
+  }
+  const client = new PlatformClient(options);
+  const response = await client.requestProvider('/sandbox/templates/builds', {
+    query: { environmentId, limit: 50 },
+  });
+  const body = (await response.json()) as { builds: SandboxTemplateBuildStatus[] };
+  return body.builds.find(build => build.templateId === templateId);
+}
+
 function validateResourceValue(value: unknown, name: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
     throw new TypeError(`${name} must be a positive safe integer`);

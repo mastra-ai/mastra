@@ -95,6 +95,33 @@ describe('QueuedEnvironmentBuilds', () => {
     expect(enqueued.every(e => e.task.kind === 'start')).toBe(true);
   });
 
+  it('polls a recorded running build again when a replayed start finds it', async () => {
+    const { builds, enqueued } = setup();
+    runEnvironmentBuild.mockResolvedValueOnce({
+      outcome: 'skipped',
+      reason: 'in_progress',
+      buildId: 'b1',
+      heads: { r: 'sha' },
+    });
+    await builds.handle({ kind: 'start', projectId: 'p1', trigger: 'manual' });
+    expect(enqueued).toMatchObject([{ task: { kind: 'check', buildId: 'b1', heads: { r: 'sha' } } }]);
+  });
+
+  it('rejects a queued start the queue refuses, and names it when asked', async () => {
+    const names: (string | undefined)[] = [];
+    const builds = new QueuedEnvironmentBuilds({
+      queue: {
+        enqueue: async input => {
+          names.push(input.name);
+          throw new Error('queue down');
+        },
+      },
+      deps: vi.fn(),
+    });
+    await expect(builds.enqueue('p1', 'schedule', { name: 'occ-1' })).rejects.toThrow('queue down');
+    expect(names).toEqual(['occ-1']);
+  });
+
   it('retries a settings start later when another run is starting a build', async () => {
     const { builds, enqueued } = setup();
     runEnvironmentBuild.mockResolvedValueOnce({ outcome: 'skipped', reason: 'starting' });

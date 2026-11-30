@@ -327,7 +327,7 @@ describe('runEnvironmentBuild', () => {
     for (const trigger of ['manual', 'schedule', 'push'] as const) {
       await expect(
         runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger }),
-      ).resolves.toEqual({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
+      ).resolves.toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
     }
     expect(sandbox.starts).toEqual([]);
   });
@@ -695,7 +695,7 @@ describe('runEnvironmentBuild', () => {
       ],
     ]);
     // From here the recorded build-2 governs: it is running, so a push waits for it.
-    await expect(at(lapsedAt + UNRESOLVED_BUILD_START_TIMEOUT_MS + 60_000, 'push')).resolves.toEqual({
+    await expect(at(lapsedAt + UNRESOLVED_BUILD_START_TIMEOUT_MS + 60_000, 'push')).resolves.toMatchObject({
       outcome: 'skipped',
       reason: 'in_progress',
       buildId: 'build-2',
@@ -795,7 +795,7 @@ describe('runEnvironmentBuild', () => {
     // A second change that lands while the build runs waits for it, then builds.
     sandbox.statusOf = () => 'building';
     await seed.projects.update({ orgId: 'org-1', id: project.id, input: { workspaceSetupCommand: 'pnpm build' } });
-    expect(await settings()).toEqual({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-1' });
+    expect(await settings()).toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-1' });
     sandbox.statusOf = () => 'ready';
     await expect(settings()).resolves.toMatchObject({ outcome: 'started', buildId: 'build-2' });
     expect(sandbox.starts).toHaveLength(2);
@@ -813,7 +813,9 @@ describe('runEnvironmentBuild', () => {
     // The push lands commit B while the manual build runs on A.
     heads.byBranch.set('acme/api@main', SHA_B);
     clock = new Date(clock.getTime() + 60_000);
-    expect(await runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'push' })).toEqual({
+    expect(
+      await runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'push' }),
+    ).toMatchObject({
       outcome: 'skipped',
       reason: 'in_progress',
       buildId: 'build-1',
@@ -904,7 +906,7 @@ describe('runEnvironmentBuild', () => {
     sandbox.statusOf = () => 'building';
     await expect(
       runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'manual' }),
-    ).resolves.toEqual({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
+    ).resolves.toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
     expect(sandbox.starts).toEqual([]);
   });
 });

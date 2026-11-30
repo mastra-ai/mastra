@@ -12,6 +12,7 @@ import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
 import type { PlatformSandboxOptions } from './sandbox.js';
+import { getSandboxTemplateBuild } from './template.js';
 import type { SandboxTemplateBuilder, SandboxTemplateBuildResult } from './template.js';
 
 /** User-tunable settings of a platform factory sandbox. Every field is optional; absent means the provider default. */
@@ -152,7 +153,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   readonly builds: FactorySandboxBuilds<PlatformFactorySandboxSettings> = {
     start: (ctx, settings) => this.#startBuild(ctx, settings),
-    get: (ctx, settings, buildId) => this.#getBuild(ctx, settings, buildId),
+    get: (_ctx, _settings, buildId) => this.#getBuild(buildId),
   };
 
   constructor(options: PlatformFactorySandboxOptions = {}) {
@@ -213,23 +214,11 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
     return { buildId: result.templateId, templateId: result.templateId, status: mapStatus(result.status) };
   }
 
-  /**
-   * Platform's template build call is idempotent: re-submitting the same
-   * definition returns that build's current status. So any process (e.g. a
-   * queued build check) can read a build from the context that started it.
-   * A context that now yields a different template means the build is stale.
-   */
-  async #getBuild(
-    ctx: FactorySandboxContext,
-    settings: PlatformFactorySandboxSettings,
-    buildId: string,
-  ): Promise<FactorySandboxBuild> {
-    const builder = await this.#resolveBuilder(ctx, settings);
-    const result = await builder.build(this.#buildOptions());
-    if (result.templateId !== buildId) {
-      return { buildId, status: 'unknown', error: `Build ${buildId} no longer matches the environment's template.` };
-    }
-    return toBuild(result);
+  /** Reads the build by id; never submits a definition, so a read cannot start a build. */
+  async #getBuild(buildId: string): Promise<FactorySandboxBuild> {
+    const found = await getSandboxTemplateBuild(buildId, this.#buildOptions());
+    if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+    return { buildId, templateId: found.templateId, status: found.status };
   }
 
   async #resolveBuilder(
@@ -249,13 +238,4 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
 function mapStatus(status: SandboxTemplateBuildResult['status']): FactorySandboxBuildStatus {
   return status;
-}
-
-function toBuild(result: SandboxTemplateBuildResult): FactorySandboxBuild {
-  return {
-    buildId: result.templateId,
-    templateId: result.templateId,
-    status: mapStatus(result.status),
-    ...(result.error ? { error: result.error } : {}),
-  };
 }

@@ -390,7 +390,13 @@ export async function runEnvironmentBuild(
         // build is never joined by a second one, whatever asked.
         if (last.status === 'pending' || last.status === 'building') {
           await release();
-          return { outcome: 'skipped', reason: 'in_progress', buildId: project.lastBuildId };
+          return {
+            outcome: 'skipped',
+            reason: 'in_progress',
+            buildId: project.lastBuildId,
+            ...(last.templateId ? { templateId: last.templateId } : {}),
+            ...(project.lastBuildHeads ? { heads: project.lastBuildHeads } : {}),
+          };
         }
         // A ready build whose poll ran out or died with its host was never
         // pinned; pin it now so the skip below compares against what it built.
