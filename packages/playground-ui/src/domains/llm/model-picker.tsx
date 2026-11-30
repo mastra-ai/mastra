@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ModelPickerPanel } from './model-picker-panel';
 import type { ModelPickerAddProvider, ModelPickerProvider, ModelPickerValue } from './model-picker-types';
@@ -10,6 +10,7 @@ import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from '@/ds/componen
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
+import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { focusRing } from '@/ds/primitives/transitions';
 import { useIsMobile } from '@/hooks/use-is-mobile';
 import { cn } from '@/utils/cn';
@@ -51,6 +52,14 @@ export interface ModelPickerProps {
   'aria-label'?: string;
 }
 
+/** The trigger's leading mark: the provider's icon, or a warning triangle while the picked model can't run. */
+function TriggerMark({ blocked, icon }: { blocked: boolean; icon: ReactNode }) {
+  // `!`: a ghost button paints every icon inside it with its own icon color.
+  if (blocked)
+    return <IconExclamationTriangle aria-hidden className="size-icon-sm shrink-0 text-warning-foreground!" />;
+  return <span className="flex shrink-0">{icon}</span>;
+}
+
 const defaultProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={14} />;
 
 /**
@@ -83,6 +92,9 @@ export function ModelPicker({
   const sheet = useIsMobile(DIALOG_DRAWER_BREAKPOINT_PX);
   const [open, setOpen] = useState(false);
   const selectedProvider = providers.find(provider => provider.id === value?.provider);
+  // The picked model can't run: the trigger turns the warning color, a triangle in the logo's place.
+  const blocked = Boolean(selectedProvider?.notice);
+  const blockedId = useId();
   const close = () => setOpen(false);
   const select = (next: ModelPickerValue) => {
     close();
@@ -93,6 +105,8 @@ export function ModelPicker({
     type: 'button' as const,
     disabled: busy,
     'aria-label': ariaLabel ?? (!children && value?.model ? `Model: ${formatModelName(value.model)}` : undefined),
+    // A description, so it's read whatever name the trigger has (a caller's `aria-label` included).
+    'aria-describedby': blocked ? blockedId : undefined,
     'aria-busy': busy,
     title: value ? `${value.provider}/${value.model}` : undefined,
   };
@@ -105,12 +119,20 @@ export function ModelPicker({
       {children ?? (
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="sr-only">Model: </span>
-          {value?.provider ? <span className="flex shrink-0">{renderProviderIcon(value.provider)}</span> : null}
-          <span className="truncate max-sm:max-w-28" data-composer-line-hidden={value?.provider ? true : undefined}>
+          {value?.provider ? <TriggerMark blocked={blocked} icon={renderProviderIcon(value.provider)} /> : null}
+          <span
+            className={cn('truncate max-sm:max-w-28', blocked && 'text-warning-foreground')}
+            data-composer-line-hidden={value?.provider ? true : undefined}
+          >
             {value?.model ? formatModelName(value.model) : 'Select model'}
           </span>
         </span>
       )}
+      {blocked ? (
+        <span id={blockedId} className="sr-only">
+          Can't run
+        </span>
+      ) : null}
       {chevron && (
         <IconChevronDownMedium
           aria-hidden
