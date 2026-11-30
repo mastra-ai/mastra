@@ -73,7 +73,7 @@ export const releaseChecklist = createSkill({
     'changelog-format.md': '# Changelog Format\nUse Keep a Changelog...',
   },
   scripts: {
-    'tag-release.sh': '#!/bin/sh\ngit tag "v$1" && git push --tags',
+    'tag-release.sh': '#!/bin/sh\ngit tag "v$1" && git push origin "refs/tags/v$1"',
   },
 })
 ```
