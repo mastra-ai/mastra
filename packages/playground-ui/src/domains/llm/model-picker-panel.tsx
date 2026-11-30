@@ -221,10 +221,7 @@ export function ModelPickerPanel({
         loop
         shouldFilter={false}
         data-heading-case="sentence"
-        className={cn(
-          modelPickerStyles.command,
-          sheet && 'mx-2 w-auto rounded-2xl bg-card **:[[cmdk-input]]:h-11 **:[[cmdk-item]]:min-h-11',
-        )}
+        className={cn(modelPickerStyles.command, sheet && modelPickerStyles.sheet)}
       >
         <div className={modelPickerStyles.header}>
           <CommandInput

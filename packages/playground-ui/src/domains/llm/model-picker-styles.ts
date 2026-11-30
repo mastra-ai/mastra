@@ -19,4 +19,10 @@ export const modelPickerStyles = {
   list: 'max-h-dropdown overflow-x-hidden overflow-y-auto overscroll-contain p-1 scroll-py-1',
   empty: cn(menuEmptyClass, 'm-1'),
   note: 'px-[calc(var(--spacing)*2+1px)] py-1.5',
+  /** The phone sheet: touch-sized search and rows, with body-size text to match. */
+  sheet: cn(
+    'mx-2 w-auto rounded-2xl bg-card',
+    '**:[[cmdk-input]]:h-11 **:[[cmdk-input]]:text-body',
+    '**:[[cmdk-item]]:min-h-11 **:[[cmdk-item]]:gap-3 **:[[cmdk-item]]:text-body',
+  ),
 } as const;

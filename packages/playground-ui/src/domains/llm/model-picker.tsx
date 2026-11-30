@@ -62,6 +62,8 @@ function TriggerMark({ blocked, icon }: { blocked: boolean; icon: ReactNode }) {
 }
 
 const defaultProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={14} />;
+// The phone sheet's rows and filters are touch-sized (44px), so its logos grow with them.
+const sheetProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={18} />;
 
 /**
  * One trigger for provider and model: a ghost button with the provider's icon and the model's name. It
@@ -213,7 +215,7 @@ export function ModelPicker({
       onSelect={select}
       customModel={customModel}
       initialProviderFilter={openOnSelectedProvider ? selectedProvider?.id : undefined}
-      renderProviderIcon={renderProviderIcon}
+      renderProviderIcon={sheet && renderProviderIcon === defaultProviderIcon ? sheetProviderIcon : renderProviderIcon}
       header={header}
       settings={settings}
       addProvider={addProvider}
