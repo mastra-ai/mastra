@@ -426,6 +426,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const moves = previous.appliedMoves ? { appliedMoves: previous.appliedMoves } : {};
     const counted = {
       ...moves,
+      // The run working this visit stays named, so a late Stop or failure of an earlier one is told apart.
+      ...(previous.runKey !== undefined && sameVisit(previous, board.id, phase) ? { runKey: previous.runKey } : {}),
       ...(previous.countedFailures ? { countedFailures: previous.countedFailures } : {}),
       ...attemptsIn(previous, board.id, phase),
       ...(binding.runEnd && !heard.includes(binding.runEnd)
@@ -502,6 +504,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (!item || !phase) return undefined;
     const board = (await toBoardSource(this.#context.boards).load(card)).get(boardForWorkItem(item));
     if (!board || board.phaseKind(phase) !== 'working' || board.roleForPhase(phase) !== card.role) return undefined;
+    // Told late, a failure of a run before the card's current one (an earlier phase's, or the one
+    // before a restart) is not this run's.
+    if (previous.runKey !== undefined && failure.runKey !== previous.runKey) return undefined;
     const key = `${failure.decisionId}:${failure.attempt}`;
     const heard = previous.countedFailures ?? [];
     if (heard.includes(key)) return undefined;
@@ -529,7 +534,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     previous: FactoryCardRunRecord,
   ): Promise<FactoryCardRunRecord | undefined> {
     // Told late, a Stop of the run before a person started the card again is not this run's.
-    if (seat.runKey !== undefined && previous.runKey !== undefined && seat.runKey !== previous.runKey) return undefined;
+    if (previous.runKey !== undefined && seat.runKey !== previous.runKey) return undefined;
     const item = await this.#context.workItems.get({ orgId: seat.orgId, id: seat.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase || !RUN_STATES.has(previous.state)) return undefined;

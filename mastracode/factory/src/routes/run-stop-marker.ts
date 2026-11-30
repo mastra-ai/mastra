@@ -55,7 +55,8 @@ export function createRunStopMarker({
           stopped = await Promise.all(
             bindings.map(async ({ orgId, factoryProjectId, workItemId, role }) => {
               // The phase run going is the card's leased run decision of this role: naming it lets
-              // the card's run tell this Stop from one of a run a person started after it.
+              // the card's run tell this Stop from one of a run a person started after it. A seat with
+              // no leased run decision has no phase run to stop, and is not told.
               const leased = await storage.listDeferredDecisions(orgId, factoryProjectId, {
                 statuses: ['leased'],
                 workItemId,
@@ -63,15 +64,11 @@ export function createRunStopMarker({
               const run = leased.find(
                 ({ decision }) => decision.type === 'invokeSkill' && decision.role === role,
               )?.decision;
-              return {
-                orgId,
-                factoryProjectId,
-                workItemId,
-                role,
-                ...(run ? { runKey: String(run.idempotencyKey) } : {}),
-              };
+              return run
+                ? { orgId, factoryProjectId, workItemId, role, runKey: String(run.idempotencyKey) }
+                : undefined;
             }),
-          );
+          ).then(seats => seats.filter(seat => seat !== undefined));
         }
       }
     } catch (error) {

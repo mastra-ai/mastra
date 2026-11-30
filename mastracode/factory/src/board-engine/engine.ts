@@ -46,10 +46,10 @@ export type FactoryCardSeat = Pick<FactoryRunEndedBinding, 'role' | 'orgId' | 'f
 
 /**
  * A person's Stop of a card's run: the seat, and the key (`idempotencyKey`) of the phase run decision
- * the stopped run was started by, read before the abort. Without one, the Stop names no run.
+ * the stopped run was started by, read before the abort.
  */
 export interface FactoryCardStop extends FactoryCardSeat {
-  runKey?: string;
+  runKey: string;
 }
 
 /** One failed attempt at running a card's phase: its failure code, never its error text. */
@@ -62,6 +62,8 @@ export interface FactoryRunFailure {
   terminal: boolean;
   /** The decision that ran the phase; with `attempt`, it names this failure. */
   decisionId: string;
+  /** The decision's `idempotencyKey`: a failure of another run than the card's current one is not its. */
+  runKey: string;
 }
 
 /**

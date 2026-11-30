@@ -572,7 +572,13 @@ describe('the workflow board engine', () => {
     const { storage, engine, mastra, item, binding } = await setup();
     const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
 
-    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'running',
       phase: 'planning',
@@ -584,7 +590,13 @@ describe('the workflow board engine', () => {
     await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', attempts: 1 });
 
-    await engine.runFailed(card, { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 2,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'needs_attention',
       phase: 'planning',
@@ -604,7 +616,13 @@ describe('the workflow board engine', () => {
     const { engine, item, binding } = await setup();
     const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
 
-    await engine.runFailed(card, { code: 'forbidden', attempt: 1, terminal: true, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'forbidden',
+      attempt: 1,
+      terminal: true,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
 
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
       state: 'needs_attention',
@@ -617,11 +635,23 @@ describe('the workflow board engine', () => {
   it('counts a failed attempt once, however many times it is told', async () => {
     const { engine, item, binding } = await setup();
     const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
     const probing = await engine.describe({ workItemId: item.id });
 
-    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
 
     expect(probing).toMatchObject({ state: 'probing', attempts: 1 });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(probing);
@@ -630,7 +660,13 @@ describe('the workflow board engine', () => {
   it("starts the attempt count over in the card's next phase, and counts nothing for a session that doesn't work it", async () => {
     const { storage, engine, item, binding } = await setup();
     const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await engine.runFailed(card, { code: 'run_failed', attempt: 2, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 2,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
 
     await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-1')());
     const byRule = await personMove(storage, item.id, 'planning', 'rule-1')();
@@ -646,7 +682,13 @@ describe('the workflow board engine', () => {
     });
 
     const other = { ...card, role: 'review' };
-    await engine.runFailed(other, { code: 'run_failed', attempt: 1, terminal: true, decisionId: 'decision-2' });
+    await engine.runFailed(other, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: true,
+      decisionId: 'decision-2',
+      runKey: 'decision-2-key',
+    });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'awaiting_start',
       phase: 'planning',
@@ -657,17 +699,24 @@ describe('the workflow board engine', () => {
   it('leaves a stopped card in its phase needing attention, and a card no run works as it was', async () => {
     const { storage, engine, mastra, item, binding } = await setup();
     const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    const stop = { ...seat, runKey: 'decision-1-key' };
     // Nothing recorded working the phase yet: a Stop of the session flags nothing.
-    await engine.runStopped(seat);
+    await engine.runStopped(stop);
     await expect(engine.describe({ workItemId: item.id })).resolves.toBeUndefined();
 
-    await engine.runFailed(seat, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     // A session working another role's phase doesn't stop this one.
-    await engine.runStopped({ ...seat, role: 'review' });
+    await engine.runStopped({ ...stop, role: 'review' });
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
 
-    await engine.runStopped(seat);
-    await engine.runStopped(seat);
+    await engine.runStopped(stop);
+    await engine.runStopped(stop);
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'needs_attention',
       phase: 'planning',
@@ -703,6 +752,25 @@ describe('the workflow board engine', () => {
       phase: 'planning',
       probes: 0,
     });
+
+    // Nor is a failure of the run before, told late.
+    await engine.runFailed(seat, {
+      code: 'run_failed',
+      attempt: 5,
+      terminal: true,
+      decisionId: 'decision-before',
+      runKey: 'ingress-before:planning:plan',
+    });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'running',
+      phase: 'planning',
+      probes: 0,
+    });
+    // The new run ends without an outcome and is probed: it is still the run the card names.
+    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
+    await engine.runStopped({ ...seat, runKey: 'ingress-before:planning:plan' });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing' });
 
     // A Stop of the run going now still flags the card.
     await engine.runStopped({ ...seat, runKey });

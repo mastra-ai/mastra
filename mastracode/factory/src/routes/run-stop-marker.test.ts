@@ -148,6 +148,12 @@ describe('createRunStopMarker', () => {
     expect(heard).toEqual([]);
 
     running = true;
+    // A run going with no leased run decision of the card's role is no phase run of the card: not told.
+    decisions.mockResolvedValueOnce([]);
+    await app.request('/api/agent-controller/code/sessions/session-1/abort', { method: 'POST' });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(heard).toEqual([]);
+
     await app.request('/api/agent-controller/code/sessions/session-1/abort', { method: 'POST' });
     await vi.waitFor(() =>
       expect(heard).toEqual([

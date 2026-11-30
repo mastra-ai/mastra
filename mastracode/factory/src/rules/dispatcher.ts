@@ -1384,6 +1384,7 @@ export class FactoryDecisionDispatcher {
           attempt: record.attempts,
           terminal,
           decisionId: record.id,
+          runKey: String(record.decision.idempotencyKey),
         },
       );
     } catch (reportError) {
