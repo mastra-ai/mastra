@@ -239,6 +239,18 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await store.listAccounts(org, 'alice')).toHaveLength(1);
     });
 
+    it('saving an API key signs every subscription out at that scope', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', oauth('first', fresh()));
+      await store.addAccount(alice, 'anthropic', oauth('second', fresh()));
+      await store.setCredential(alice, 'anthropic', { type: 'api_key', key: 'sk-alice' });
+
+      expect(await store.listAccounts(org, 'alice')).toEqual([]);
+
+      await store.addAccount(alice, 'anthropic', oauth('third', fresh()));
+      expect((await store.listAccounts(org, 'alice')).map(a => a.credential.access)).toEqual(['at-third']);
+    });
+
     it('signing in again to one account replaces only that account', async () => {
       const store = await makeStore();
       await store.addAccount(alice, 'anthropic', oauth('first', fresh()));
