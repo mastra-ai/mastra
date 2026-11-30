@@ -1,0 +1,16 @@
+---
+'@mastra/client-js': minor
+---
+
+Added calls for several subscriptions of one provider to `client.getFactoryWeb()`. `startProviderOAuth` takes `addAccount: true` to sign in one more subscription, or `accountId` to sign in again to one that is already connected. `removeProviderAccount` signs out a single subscription and keeps the others. Each provider returned by `providers()` lists its subscriptions in `accounts`.
+
+```ts
+const web = client.getFactoryWeb();
+
+await web.startProviderOAuth('anthropic', { addAccount: true });
+
+const { providers } = await web.providers();
+const accounts = providers.find(info => info.provider === 'anthropic')?.accounts ?? [];
+const expired = accounts.find(account => account.expired);
+if (expired) await web.removeProviderAccount('anthropic', expired.id);
+```
