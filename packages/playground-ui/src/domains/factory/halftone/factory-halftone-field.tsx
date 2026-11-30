@@ -1,5 +1,5 @@
-import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEffect, useRef } from 'react';
+import { Txt } from '@/ds/components/Txt';
 
 import './factory-halftone-field.css';
 
