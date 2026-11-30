@@ -101,7 +101,20 @@ type PendingInput =
       bindings: FactoryRunBindingRecord[];
       /** The run end it told the card's run of, when the card holds an outcome to move it by. */
       answer?: DeadlineAnswer | { error: unknown };
+    }
+  | {
+      /** A card filed under another engine, taken on in the state read for it. */
+      adopt: CardAddress;
+      found: AdoptedState;
+      answer?: { adopted: boolean } | { error: unknown };
     };
+
+/**
+ * What a card adopted into a working phase was found doing: a run going or about to (with the
+ * key of its decision), a run parked on a person's answer, or a run waiting for a person's Start.
+ * Nothing found leaves it waiting for a Start.
+ */
+type AdoptedState = { state?: 'running' | 'awaiting_approval' | 'awaiting_start'; runKey?: string };
 
 type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;
 
@@ -119,7 +132,9 @@ function addressOf(pending: PendingInput): CardAddress {
           ? pending.runStopped
           : 'deadline' in pending
             ? pending.deadline
-            : pending.request;
+            : 'adopt' in pending
+              ? pending.adopt
+              : pending.request;
 }
 
 /** The record a board run's stored snapshot holds for its card. */
@@ -275,6 +290,17 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       try {
         const next = await this.#stateAfterRunStop(pending.runStopped, state);
         pending.answer = { heard: true };
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if ('adopt' in pending) {
+      if (pending.adopt.workItemId !== workItemId) return undefined;
+      try {
+        const next = await this.#stateAfterAdopt(pending.adopt, pending.found, state);
+        pending.answer = { adopted: next !== undefined };
         return next;
       } catch (error) {
         pending.answer = { error };
@@ -452,6 +478,66 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     >;
     await this.#ask(stop, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+  }
+
+  /**
+   * Takes on a card filed under another engine: its run starts at the card's board and phase, in
+   * the state the card is in. A run parked on a person's answer awaits approval; a phase run the
+   * dispatcher holds, has queued, or retries is running (the dispatcher starts or watches it); a
+   * run waiting for a person's go-ahead (proposed) awaits a Start; so does a working phase with
+   * nothing found. A card whose run already recorded something is left as it is, so adopting it
+   * again, from here or another process, changes nothing.
+   */
+  async adopt(card: CardAddress): Promise<boolean> {
+    const found = await this.#adoptionFound(card);
+    const pending = { adopt: card, found } satisfies PendingInput as Extract<PendingInput, { adopt: unknown }>;
+    await this.#ask(card, pending);
+    if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+    return pending.answer?.adopted ?? false;
+  }
+
+  /** What the card's working phase is doing, read before its run is asked to take it on. */
+  async #adoptionFound(card: CardAddress): Promise<AdoptedState> {
+    const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
+    const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
+    if (!item || !phase) return {};
+    const board = (await toBoardSource(this.#context.boards).load(card)).get(boardForWorkItem(item));
+    const role = board?.phaseKind(phase) === 'working' ? board.roleForPhase(phase) : undefined;
+    if (!role) return {};
+    if (await this.#context.runs?.parked?.({ ...card, role })) return { state: 'awaiting_approval' };
+    const decisions =
+      (await this.#context.workItems.listDeferredDecisions?.(card.orgId, card.factoryProjectId, {
+        workItemId: card.workItemId,
+        statuses: [...UNSETTLED_DECISIONS, 'proposed'],
+      })) ?? [];
+    const runs = decisions.filter(record => record.decision.type === 'invokeSkill' && record.decision.role === role);
+    const going = runs.find(record => record.status !== 'proposed');
+    if (going) return { state: 'running', runKey: String(going.decision.idempotencyKey) };
+    if (await this.#context.runs?.inFlight(card)) return { state: 'running' };
+    return { state: 'awaiting_start' };
+  }
+
+  /** The adopted card's record, from the phase it sits in; nothing for a card its run already holds. */
+  async #stateAfterAdopt(
+    card: CardAddress,
+    found: AdoptedState,
+    previous: FactoryCardRunRecord,
+  ): Promise<FactoryCardRunRecord | undefined> {
+    if (previous.state) return undefined;
+    const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
+    const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
+    if (!item || !phase) return undefined;
+    const board = boardForWorkItem(item);
+    const kind = (await toBoardSource(this.#context.boards).load(card)).get(board)?.phaseKind(phase);
+    if (!kind) return undefined;
+    if (kind !== 'working') return { state: kind, phase, board, probes: 0 };
+    return {
+      state: found.state ?? 'awaiting_start',
+      phase,
+      board,
+      probes: 0,
+      ...(found.runKey !== undefined ? { runKey: found.runKey } : {}),
+    };
   }
 
   /** What the card's run last recorded the card doing; nothing for a card no input was asked of. */
@@ -915,6 +1001,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     else if ('runPaused' in pending) pending.answer = { paused: true };
     else if ('runFailed' in pending || 'runStopped' in pending) pending.answer = { heard: true };
     else if ('deadline' in pending) pending.answer = {};
+    else if ('adopt' in pending) pending.answer = { adopted: false };
     else pending.answer = { result: await this.#context.transitionService.transition(pending.request) };
     return true;
   }
