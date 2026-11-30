@@ -8,7 +8,10 @@ export interface AgentEditMenuProps {
   instructionsHref: string;
   toolsHref: string;
   skillsHref: string;
-  channelsHref: string;
+  /** Leave out when `onOpenChannels` opens channels in place. */
+  channelsHref?: string;
+  /** Opens channels over the current page, such as a dialog on the chat, instead of following `channelsHref`. */
+  onOpenChannels?: () => void;
   settingsHref: string;
 }
 
@@ -17,6 +20,7 @@ export function AgentEditMenu({
   toolsHref,
   skillsHref,
   channelsHref,
+  onOpenChannels,
   settingsHref,
 }: AgentEditMenuProps) {
   const { Link } = useLinkComponent();
@@ -33,7 +37,11 @@ export function AgentEditMenu({
         <DropdownMenu.Item render={<Link href={instructionsHref} />}>Instructions</DropdownMenu.Item>
         <DropdownMenu.Item render={<Link href={toolsHref} />}>Tools and connections</DropdownMenu.Item>
         <DropdownMenu.Item render={<Link href={skillsHref} />}>Skills</DropdownMenu.Item>
-        <DropdownMenu.Item render={<Link href={channelsHref} />}>Channels and workspace</DropdownMenu.Item>
+        {onOpenChannels ? (
+          <DropdownMenu.Item onClick={onOpenChannels}>Channels and workspace</DropdownMenu.Item>
+        ) : (
+          <DropdownMenu.Item render={<Link href={channelsHref} />}>Channels and workspace</DropdownMenu.Item>
+        )}
         <DropdownMenu.Separator />
         <DropdownMenu.Item render={<Link href={settingsHref} />}>Agent settings</DropdownMenu.Item>
       </DropdownMenu.Content>
