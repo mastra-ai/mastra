@@ -221,8 +221,10 @@ function scanSimpleWord(src: string, from: number): number | undefined {
  * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
  * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
  * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after the
- * guard. Pipelines whose inline dispatch exceeds the byte budget also run unchanged after the guard.
- * Without native `pipefail`, these pipelines report only the last stage's status. Windows LocalSandbox
+ * guard. A pipeline too long to write twice is written once and evaluated, which keeps the status but
+ * shifts diagnostic line numbers by the newlines in it. One whose single copy still exceeds the byte
+ * budget runs unchanged after the guard. Without native `pipefail`, unchanged pipelines report only the
+ * last stage's status. Windows LocalSandbox
  * uses cmd.exe, so neither path applies.
  */
 function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
@@ -234,12 +236,36 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
   if (!stages) return guard + command;
 
   const before = trimmed.slice(0, stages[0]!.start);
-  const pipeline = trimmed.slice(before.length);
+  const after = command.slice(trimmed.length);
+  const texts = stages.map(({ start, end }) => trimmed.slice(start, end));
+  const fits = (script: string) => Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES;
+  // The pipeline appears twice, native and emulated, so Bash keeps its own line numbers.
+  const inline = pipefailDispatch(before, trimmed.slice(before.length), texts, after);
+  if (fits(inline)) return inline;
+  // Too long to repeat: each stage is written once, into a variable that either path evaluates.
+  // Stages are separated by single `|` characters, so joining them rebuilds the pipeline exactly.
+  const names = texts.map((_, index) => `__mastra_pf_s${index + 1}`);
+  const compact =
+    texts.map((text, index) => `${names[index]}='${text.replace(/'/g, `'\\''`)}'; `).join('') +
+    pipefailDispatch(
+      before,
+      `eval "${names.map(name => `$${name}`).join('|')}"`,
+      names.map(name => `eval "$${name}"`),
+      after,
+    );
+  return fits(compact) ? compact : guard + command;
+}
+
+/**
+ * Choose native `pipefail` or the emulation at run time, in the configured shell. `pipeline` runs on
+ * the native path; `stages` are the emulated path's stage commands.
+ */
+function pipefailDispatch(before: string, pipeline: string, stages: string[], after: string): string {
   // Restore both the previous `$?` and `errexit` before expanding each stage's words. Protect the
   // restoration itself from `errexit`; the stage that follows still runs with the caller's setting.
-  const wrappedStages = stages.map(({ start, end }, index) => {
-    const stage = `( command eval "$__mastra_pf_init" && :; ${trimmed.slice(start, end)} ) 8>&- 9>&-`;
-    return index === stages.length - 1 ? stage : `{ ${stage}; command printf '${index + 1}:%s ' "$?" >&9; }`;
+  const wrappedStages = stages.map((stage, index) => {
+    const wrapped = `( command eval "$__mastra_pf_init" && :; ${stage} ) 8>&- 9>&-`;
+    return index === stages.length - 1 ? wrapped : `{ ${wrapped}; command printf '${index + 1}:%s ' "$?" >&9; }`;
   });
   const rightToLeft = stages
     .slice(1)
@@ -263,14 +289,14 @@ function reportUpstreamPipelineFailure(command: string, sandboxProvider: string)
     `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&-`;
 
   // Save the probe status without changing the status seen by the first user command. A case
-  // at the pipeline site preserves list operators and $? without a subshell or an eval on the
-  // native path. Share the prefix so it runs once and retains its original line numbers.
-  const dispatch =
+  // at the pipeline site preserves list operators and $? without a subshell on the native path.
+  // Share the prefix so it runs once and retains its original line numbers.
+  return (
     `if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ` +
     `else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ` +
     `${before}${/^$|\s$/.test(before) ? '' : ' '}case "$__mastra_pf_probe" in ` +
-    `0) ${pipeline} ;; *) ${emulated} ;; esac${command.slice(trimmed.length)}`;
-  return Buffer.byteLength(dispatch) <= MAX_PIPEFAIL_DISPATCH_BYTES ? dispatch : guard + command;
+    `0) ${pipeline} ;; *) ${emulated} ;; esac${after}`
+  );
 }
 
 const ABORTED_COMMAND_NOTE =

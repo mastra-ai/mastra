@@ -1069,15 +1069,29 @@ describe('executeCommandTool data chunks', () => {
       expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
     });
 
+    // Too long to repeat the pipeline inline, but short enough to pass to the shell once.
+    it.skipIf(!dashLacksPipefail)('emulates pipefail in legacy dash for a pipeline too long to repeat', async () => {
+      const payload = 'é'.repeat(34_000);
+      const command = `false | printf '%s' "${payload}" | tail -1`;
+      expect(spawnSync('dash', ['-c', command]).status).toBe(0);
+      const { status, stdout, stderr } = await runInShell('dash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
+    });
+
     it.skipIf(!dashLacksPipefail)(
-      'keeps final-stage status in legacy dash when inline dispatch exceeds the byte budget',
+      'keeps quotes, the previous status and errexit in legacy dash for a pipeline too long to repeat',
       async () => {
         const payload = 'é'.repeat(34_000);
-        const command = `false | printf '%s' "${payload}" | tail -1`;
+        const command = `set -e; false || sh -c 'exit 3' |\n printf '%s:%s' "$?" 'a'\\''b${payload}' | tail -1`;
         const { status, stdout, stderr } = await runInShell('dash', command);
-        expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: payload, stderr: '' });
+        expect({ status, stdout, stderr }).toEqual({ status: 3, stdout: `1:a'b${payload}`, stderr: '' });
       },
     );
+
+    it('falls back to the guard when even one copy of the pipeline exceeds the byte budget', async () => {
+      const command = `false | printf '%s' "${'é'.repeat(61_000)}" | tail -1`;
+      expect(await receivedCommandFor(command)).toBe(`(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`);
+    });
 
     it.skipIf(!bashHasPipefail)('starts Bash once and keeps native pipefail for a long UTF-8 pipeline', async () => {
       const cwd = await mkdtemp(join(tmpdir(), 'mastra-pipefail-bash-'));
