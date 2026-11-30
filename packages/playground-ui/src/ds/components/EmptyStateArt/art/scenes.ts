@@ -1,5 +1,6 @@
 import { AlertsScene } from './alerts-scene';
 import { ApiKeysScene } from './api-keys-scene';
+import { BrowsersScene } from './browsers-scene';
 import { ByokScene } from './byok-scene';
 import { ConnectScene } from './connect-scene';
 import { DatabasesScene } from './databases-scene';
@@ -39,6 +40,7 @@ export type EmptyStateArtName =
   | 'workspaces'
   | 'filesystems'
   | 'sandboxes'
+  | 'browsers'
   | 'vault'
   | 'secrets'
   | 'environments'
@@ -74,6 +76,7 @@ export const sceneByName: Record<EmptyStateArtName, Scene> = {
   knowledge: { Scene: KnowledgeScene, viewBox: '-39.4 -83.5 94.4 134.8', width: 105.7, height: 151, hue: 'purple' },
   workspaces: { Scene: WorkspacesScene, viewBox: '-46.4 -80.8 135.3 149.2', width: 151.5, height: 167.1, hue: 'blue' },
   filesystems: { Scene: FilesystemsScene, viewBox: '-25.2 -40.6 66.4 77.1', width: 74.4, height: 86.4, hue: 'blue' },
+  browsers: { Scene: BrowsersScene, viewBox: '-72 -34.5 132 105.5', width: 147.8, height: 118.2, hue: 'blue' },
   sandboxes: { Scene: SandboxesScene, viewBox: '-70.8 -30.1 140.2 102.6', width: 157, height: 114.9, hue: 'yellow' },
   vault: { Scene: VaultScene, viewBox: '-31.2 -51.5 106.2 104.2', width: 118.9, height: 116.7, hue: 'yellow' },
   secrets: { Scene: SecretsScene, viewBox: '-12.2 -27.3 63.8 58.3', width: 71.5, height: 65.3, hue: 'green' },
