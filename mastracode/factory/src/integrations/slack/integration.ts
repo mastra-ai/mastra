@@ -26,8 +26,9 @@ import type { ApiRoute } from '@mastra/core/server';
 import type { SlackAdapterChannelConfig } from '@mastra/slack';
 
 import { factoryWorkItemUrl } from '../../links.js';
-import type { WorkItemsStorage } from '../../storage/domains/work-items/base.js';
+import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import { createAlertThreads } from '../alerts/mention.js';
+import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
 import { alertThreadOwnsPullRequestAnnouncements } from '../alerts/slack-status.js';
 import type { FactoryChannelsConfig, FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
 import { parseCreatedPullRequest } from '../github/session-subscriptions.js';
@@ -203,10 +204,20 @@ export class SlackIntegration implements FactoryIntegration {
    * Slack read, post,
    * search, lookup and DM tools. The tools find the thread to post into when
    * they are called.
+   *
+   * A Mastra Alerts card's run reads untrusted alert content, so it gets none of these: it replies
+   * in the alert's own thread only, with `reply_in_thread` and `alert_post_update`. A run whose card
+   * can't be looked up gets none either.
    */
   async agentTools({ requestContext }: { requestContext: RequestContext }): Promise<IntegrationTools> {
     const slackThread = await slackThreadOf(requestContext, this.#deps);
     if (!slackThread) return {};
+    try {
+      if ((await this.#runCard(requestContext))?.externalSource?.integrationId === ALERT_INTEGRATION_ID) return {};
+    } catch (error) {
+      console.warn('[slack] Could not check whether this run works on an alert; leaving out Slack tools:', error);
+      return {};
+    }
     const chat = this.#channels?.()?.sdk;
     const sessionThreadId = slackThread.threadId;
     return {
@@ -217,24 +228,26 @@ export class SlackIntegration implements FactoryIntegration {
     };
   }
 
-  /** A Mastra Alerts card's own Slack status carries its PR link; see `alertThreadOwnsPullRequestAnnouncements`. */
-  async #alertOwnsAnnouncements(requestContext: RequestContext): Promise<boolean> {
+  /** The card the session's active run works on, or null. */
+  async #runCard(requestContext: RequestContext): Promise<Card | null> {
     const controller = requestContext.get('controller') as
       { threadId?: string; resourceId?: string; sessionId?: string } | undefined;
     const user = requestContext.get('user') as { organizationId?: string } | undefined;
-    if (!this.#workItems || !controller?.threadId || !controller.resourceId || !controller.sessionId) return false;
-    if (!user?.organizationId) return false;
+    if (!this.#workItems || !controller?.threadId || !controller.resourceId || !controller.sessionId) return null;
+    if (!user?.organizationId) return null;
+    const binding = await this.#workItems.findActiveRunBindingByThread({
+      orgId: user.organizationId,
+      threadId: controller.threadId,
+      resourceId: controller.resourceId,
+      sessionId: controller.sessionId,
+    });
+    return binding ? this.#workItems.get({ orgId: binding.orgId, id: binding.workItemId }) : null;
+  }
+
+  /** A Mastra Alerts card's own Slack status carries its PR link; see `alertThreadOwnsPullRequestAnnouncements`. */
+  async #alertOwnsAnnouncements(requestContext: RequestContext): Promise<boolean> {
     try {
-      const binding = await this.#workItems.findActiveRunBindingByThread({
-        orgId: user.organizationId,
-        threadId: controller.threadId,
-        resourceId: controller.resourceId,
-        sessionId: controller.sessionId,
-      });
-      if (!binding) return false;
-      return alertThreadOwnsPullRequestAnnouncements(
-        await this.#workItems.get({ orgId: binding.orgId, id: binding.workItemId }),
-      );
+      return alertThreadOwnsPullRequestAnnouncements(await this.#runCard(requestContext));
     } catch (error) {
       // A duplicate announcement beats a missing one.
       console.warn('[slack] Could not check whether an alert owns this thread:', error);
