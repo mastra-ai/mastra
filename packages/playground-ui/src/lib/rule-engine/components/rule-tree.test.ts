@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Rule, RuleGroup } from '../types';
-import { findPath, moveNode, pathAfterRemoval, removeNode } from './rule-tree';
+import { moveNode, pathAfterRemoval, removeNode } from './rule-tree';
 
 const plan: Rule = { field: 'plan', operator: 'equals', value: 'pro' };
 const seats: Rule = { field: 'seats', operator: 'greater_than', value: 5 };
@@ -18,13 +18,18 @@ describe('rule tree', () => {
     expect(pathAfterRemoval(removeNode(next, [0]), [0])).toBeUndefined();
   });
 
-  it('finds where a menu move put a rule, so focus can follow it', () => {
-    const root: RuleGroup = { operator: 'AND', conditions: [plan, { operator: 'OR', conditions: [seats] }] };
+  it('reports where a moved group lands, including when the group it left drops out', () => {
+    const root: RuleGroup = {
+      operator: 'AND',
+      conditions: [{ operator: 'OR', conditions: [{ operator: 'AND', conditions: [seats] }] }, plan],
+    };
 
-    const moved = moveNode(root, [0], [1], 1, 3);
-    if (!moved) throw new Error('Moving the first rule into the group should change the tree');
-
-    expect(findPath(moved, plan)).toEqual([0, 1]);
+    expect(moveNode(root, [1], [], 0, 3)?.path).toEqual([0]);
+    // The inner group leaves its parent empty, so the parent drops out and the inner group takes its place.
+    expect(moveNode(root, [0, 0], [], 2, 3)).toEqual({
+      root: { operator: 'AND', conditions: [plan, { operator: 'AND', conditions: [seats] }] },
+      path: [1],
+    });
   });
 
   it('drags a rule into a later group, out of one it empties, and never into itself or past the depth limit', () => {
@@ -34,7 +39,7 @@ describe('rule tree', () => {
     };
 
     // Removing `plan` shifts both groups up; it still lands first in what was the group at index 2.
-    expect(moveNode(root, [0], [2], 0, 3)).toEqual({
+    expect(moveNode(root, [0], [2], 0, 3)?.root).toEqual({
       operator: 'AND',
       conditions: [
         { operator: 'OR', conditions: [seats] },
@@ -42,7 +47,7 @@ describe('rule tree', () => {
       ],
     });
     // `seats` leaves its group empty, so the group drops out and the rule takes the slot asked for.
-    expect(moveNode(root, [1, 0], [], 3, 3)).toEqual({
+    expect(moveNode(root, [1, 0], [], 3, 3)?.root).toEqual({
       operator: 'AND',
       conditions: [plan, { operator: 'OR', conditions: [region] }, seats],
     });

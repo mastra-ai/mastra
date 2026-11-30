@@ -158,7 +158,7 @@ export function useRuleMove({
     move.started = true;
     move.zones = [...builder.querySelectorAll<HTMLElement>('[data-drop-zone]')].flatMap(element => {
       const zone = parseZone(element);
-      const next = zone && moveNode(root, move.path, zone.group, zone.index, maxDepth);
+      const next = zone && moveNode(root, move.path, zone.group, zone.index, maxDepth)?.root;
       return next ? [{ element, next }] : [];
     });
     move.ghost = createGhost(move.row);

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { useState } from 'react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import type { RuleGroup } from '../types';
+import type { Rule, RuleGroup, RuleGroupDepth1 } from '../types';
 import { RuleBuilder } from './rule-builder';
 import type { JsonSchema } from './types';
 import { TooltipProvider } from '@/ds/components/Tooltip';
@@ -175,5 +175,37 @@ describe('RuleBuilder', () => {
     expect(value.isConnected).toBe(true);
     expect(document.activeElement).toBe(value);
     expect(result.current?.conditions[0]).toEqual({ field: 'plan', operator: 'equals', value: 'team' });
+  });
+
+  it('moves a group with every grip menu action', async () => {
+    const plan: Rule = { field: 'plan', operator: 'equals', value: 'pro' };
+    const first: RuleGroupDepth1 = {
+      operator: 'OR',
+      conditions: [{ field: 'seats', operator: 'greater_than', value: 5 }],
+    };
+    const second: RuleGroupDepth1 = {
+      operator: 'AND',
+      conditions: [{ field: 'plan', operator: 'equals', value: 'team' }],
+    };
+    const result = renderBuilder({ operator: 'AND', conditions: [plan, first, second] }, undefined, {
+      copyOnChange: true,
+    });
+    const runAction = async (grip: number, action: string) => {
+      fireEvent.click(screen.getAllByRole('button', { name: 'Group actions' })[grip]);
+      fireEvent.click(await screen.findByRole('menuitem', { name: action }));
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    };
+
+    await runAction(1, 'Move up');
+    expect(result.current?.conditions).toEqual([plan, second, first]);
+
+    await runAction(0, 'Move down');
+    expect(result.current?.conditions).toEqual([plan, first, second]);
+
+    await runAction(1, 'Move into group above');
+    expect(result.current?.conditions).toEqual([plan, { ...first, conditions: [...first.conditions, second] }]);
+
+    await runAction(1, 'Move out of group');
+    expect(result.current?.conditions).toEqual([plan, first, second]);
   });
 });

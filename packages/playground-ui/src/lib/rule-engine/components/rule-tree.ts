@@ -133,7 +133,7 @@ export function canMoveInto(root: RuleGroup, path: RulePath, groupPath: RulePath
 
 /**
  * Moves the node at `path` to position `index` of the group at `groupPath`, both read before the move. Returns the
- * tree, or `undefined` when the move isn't allowed or changes nothing.
+ * tree and where the node landed, or `undefined` when the move isn't allowed or changes nothing.
  */
 export function moveNode(
   root: RuleGroup,
@@ -141,7 +141,7 @@ export function moveNode(
   groupPath: RulePath,
   index: number,
   maxDepth: number,
-): RuleGroup | undefined {
+): { root: RuleGroup; path: RulePath } | undefined {
   const node = getNode(root, path);
   if (!node || !canMoveInto(root, path, groupPath, maxDepth)) return undefined;
   const from = parentOf(path);
@@ -157,7 +157,11 @@ export function moveNode(
   const at = sameGroup && index > fromIndex ? index - 1 : index;
 
   const withoutNode = updateGroup(root, from, conditions => conditions.toSpliced(fromIndex, 1));
-  return toRuleGroup(pruneEmpty(updateGroup(withoutNode, target, conditions => conditions.toSpliced(at, 0, node))));
+  const moved = pruneEmpty(updateGroup(withoutNode, target, conditions => conditions.toSpliced(at, 0, node)));
+  // Found before `toRuleGroup` rebuilds every group, while the moved node is still the same object. Dropping an
+  // emptied group can shift it, so the path is looked up rather than computed.
+  const landed = findPath(moved, node);
+  return landed && { root: toRuleGroup(moved), path: landed };
 }
 
 /**

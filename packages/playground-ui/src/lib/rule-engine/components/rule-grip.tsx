@@ -3,7 +3,7 @@ import * as React from 'react';
 import type { RuleGroup } from '../types';
 import { createDefaultRule } from '../utils';
 
-import { canMoveInto, duplicateNode, findPath, getNode, insertNode, isRule, moveNode } from './rule-tree';
+import { canMoveInto, duplicateNode, getNode, insertNode, isRule, moveNode } from './rule-tree';
 import type { RuleNode, RulePath } from './rule-tree';
 import { fieldOf, gripOf, useRuleTree } from './rule-tree-context';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
@@ -32,9 +32,8 @@ export function RuleGrip({
     commit(next, { focus: { selector, viaMenu: getNode(next, path) !== undefined } });
   };
   const moveTo = (targetGroup: RulePath, at: number) => {
-    const next = moveNode(root, path, targetGroup, at, maxDepth);
-    const moved = next && findPath(next, node);
-    if (next && moved) commitFromMenu(next, gripOf(moved));
+    const moved = moveNode(root, path, targetGroup, at, maxDepth);
+    if (moved) commitFromMenu(moved.root, gripOf(moved.path));
   };
   const insertRule = (at: number) => {
     commitFromMenu(insertNode(root, groupPath, at, createDefaultRule()), fieldOf([...groupPath, at]));
