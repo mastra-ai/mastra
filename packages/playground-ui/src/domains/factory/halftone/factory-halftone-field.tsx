@@ -1,7 +1,7 @@
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEffect, useRef } from 'react';
 
-import './sign-in-page.css';
+import './factory-halftone-field.css';
 
 const BAYER_8 = [
   [0, 48, 12, 60, 3, 51, 15, 63],
@@ -133,7 +133,7 @@ export function FactoryHalftoneField({ variant = 'panel' }: { variant?: 'panel' 
           const laneProgress = (horizontalProgress * 4) % 1;
           const laneInset = smoothstep(0.035, 0.095, laneProgress) * (1 - smoothstep(0.9, 0.97, laneProgress));
           const density = densityAt(lane, laneProgress, verticalProgress, time) * laneInset;
-          const threshold = (BAYER_8[row % 8][column % 8] + 0.5) / 64;
+          const threshold = ((BAYER_8[row % 8]?.[column % 8] ?? 0) + 0.5) / 64;
 
           if (density <= threshold) continue;
 
@@ -143,7 +143,7 @@ export function FactoryHalftoneField({ variant = 'panel' }: { variant?: 'panel' 
           const offset = (step - size) * 0.5;
 
           context.globalAlpha = 0.34 + density * 0.46 + spotlight * 0.2;
-          context.fillStyle = spotlight > 0.24 ? stageColors[lane] : baseDot;
+          context.fillStyle = spotlight > 0.24 ? (stageColors[lane] ?? baseDot) : baseDot;
           context.fillRect(Math.round(x + offset), Math.round(y + offset), Math.ceil(size), Math.ceil(size));
         }
       }
@@ -168,7 +168,7 @@ export function FactoryHalftoneField({ variant = 'panel' }: { variant?: 'panel' 
       context.lineTo(width, railY);
       context.stroke();
       context.setLineDash([]);
-      context.fillStyle = stageColors[Math.min(3, Math.floor(travel * 4))];
+      context.fillStyle = stageColors[Math.min(3, Math.floor(travel * 4))] ?? baseDot;
       context.fillRect(Math.round(travel * (width - 8)), Math.round(railY - 4), 8, 8);
     };
 
@@ -260,10 +260,7 @@ export function FactoryHalftoneField({ variant = 'panel' }: { variant?: 'panel' 
 
   return (
     <div ref={containerRef} className="factory-halftone-field relative min-h-96 min-w-0 overflow-hidden lg:min-h-150">
-      <div
-        className="pointer-events-none absolute top-6 right-0 left-0 z-2 grid grid-cols-4 lg:top-11"
-        aria-hidden="true"
-      >
+      <div className="pointer-events-none absolute inset-x-0 top-6 z-2 grid grid-cols-4 lg:top-11" aria-hidden="true">
         <Txt as="span" variant="body-sm" tone="muted" className="factory-stage-label">
           Intake
         </Txt>

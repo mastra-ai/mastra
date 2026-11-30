@@ -16,4 +16,5 @@ export * from './settings';
 export * from './card-panel';
 export * from './sessions-nav';
 export * from './settings-pages';
+export * from './halftone';
 export * from './illustration';
