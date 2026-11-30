@@ -131,6 +131,29 @@ await project.environments.delete(staging.id); // restore() brings it back until
 
 Where the project keeps secrets encrypted, a secret reads back as `__mastra_secret__`. `setVars` and `unsetVars` send it back as is, which keeps the stored secret. They read the variables and write them all back, so a change someone else saves in between is lost. Deploying is done with `mastra deploy`.
 
+### Gateway
+
+`project.gateway` manages the project's [Mastra Gateway](https://mastra.ai/docs/mastra-platform/gateway/overview) keys and reports their usage. An agent calls Gateway models as `mastra/<model>` with a key in `MASTRA_GATEWAY_API_KEY`.
+
+```ts
+const { keyId, apiKey } = await project.gateway.createKey({
+  label: 'support-backend',
+  allowedModels: ['openai/gpt-5-mini'],
+  spendLimit: { limitUsd: '50', reset: { every: 1, unit: 'month' } },
+});
+// `apiKey` is only returned now: store it as MASTRA_GATEWAY_API_KEY.
+
+const budget = await project.gateway.keyBudget(keyId); // null for a key without a spend limit
+await project.gateway.updateKey(keyId, { spendLimit: { limitUsd: '100' } });
+
+const byModel = await project.gateway.usage({ from: '2026-11-01', to: '2026-11-30', groupBy: 'model' });
+const models = await project.gateway.listModels({ region: 'eu' });
+
+await project.gateway.revokeKey(keyId);
+```
+
+`updateKey` applies on top of the key's current settings. Pass `expectedRevision` (a key's `policyRevision`) to have it refused when someone changed the key since you read it.
+
 ### Datasets and experiments
 
 `project.datasets` has the same methods as `mastra.datasets`, and the datasets it returns have the same methods as `Dataset` from `@mastra/core/datasets`. Reads and writes go to the project's datasets, which Studio shows. Code written against `mastra.datasets` works when given `{ datasets: project.datasets }`.
