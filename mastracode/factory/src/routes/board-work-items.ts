@@ -495,7 +495,8 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               factoryProjectId: existing.factoryProjectId,
             });
             const board = boards.get(patch.board);
-            const stage = patch.stages?.[0];
+            // Assigning a board takes exactly one stage; any other count is an invalid migration phase.
+            const stage = patch.stages?.length === 1 ? patch.stages[0] : undefined;
             if (existing.board !== null) {
               return c.json({ error: 'board_already_assigned' }, 409);
             }

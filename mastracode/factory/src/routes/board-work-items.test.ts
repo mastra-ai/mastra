@@ -101,6 +101,35 @@ describe('BoardWorkItemRoutes on a host serving some projects', () => {
     expect((await seed.workItems.get({ orgId: 'org1', id }))?.title).toBe('A card');
   });
 
+  it('answers a wrong stage count on board assignment after the existing checks', async () => {
+    const card = (board?: string) =>
+      seed.workItems.upsert({
+        orgId: 'org1',
+        userId: 'u1',
+        factoryProjectId: served,
+        input: {
+          title: 'A card',
+          stages: ['intake'],
+          sessions: {},
+          metadata: {},
+          ...(board ? { board } : {}),
+          externalSource: null,
+        },
+      });
+    const hono = app(onlyServed());
+    const assign = { board: 'work', stages: ['intake', 'triage'] };
+
+    const { item: assigned } = await card('work');
+    const conflict = await request(hono, 'PATCH', `/web/factory/work-items/${assigned.id}`, assign);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({ error: 'board_already_assigned' });
+
+    const { item: loose } = await card();
+    const invalid = await request(hono, 'PATCH', `/web/factory/work-items/${loose.id}`, assign);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: 'invalid_board_migration_phase' });
+  });
+
   it('moves a card through the engine the host supplies', async () => {
     const id = await file(served);
     const card = await seed.workItems.get({ orgId: 'org1', id });
