@@ -9,16 +9,17 @@ import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { SkillIcon } from '@/ds/icons/SkillIcon';
 import { useLinkComponent } from '@/lib/framework';
 
-export interface AgentEditMenuProps {
+/** Channels either link to a page or open over the current one, such as a dialog on the chat. */
+type AgentEditMenuChannels =
+  | { channelsHref: string; onOpenChannels?: undefined }
+  | { onOpenChannels: () => void; channelsHref?: undefined };
+
+export type AgentEditMenuProps = {
   instructionsHref: string;
   toolsHref: string;
   skillsHref: string;
-  /** Leave out when `onOpenChannels` opens channels in place. */
-  channelsHref?: string;
-  /** Opens channels over the current page, such as a dialog on the chat, instead of following `channelsHref`. */
-  onOpenChannels?: () => void;
   settingsHref: string;
-}
+} & AgentEditMenuChannels;
 
 export function AgentEditMenu({
   instructionsHref,
