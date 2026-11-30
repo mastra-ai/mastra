@@ -43,6 +43,10 @@ export async function startPlatformApi() {
     { resource: string; agentId: string; messages: string[]; replies: string[]; updatedAt: string }
   >();
   const commands: { sandboxId: string; command: string; cwd?: string }[] = [];
+  const browsers = new Map<
+    string,
+    Record<string, unknown> & { id: string; platformProjectId: string; status: string }
+  >();
   const gatewayKeys = new Map<string, Record<string, unknown> & { keyId: string; projectId: string }>();
   /** Gateway calls made with the project's keys, which usage reports on. */
   const gatewayCalls: { projectId: string; keyId: string; model: string; at: string; tokens: number }[] = [];
@@ -107,6 +111,109 @@ export async function startPlatformApi() {
         sandbox.status = 'destroyed';
         return send(204);
       }
+    }
+    // —— Hosted browser sessions (workspace proxy, project-scoped) ——
+    if ((m = path.match(/^\/v1\/projects\/([^/]+)\/browsers(?:\/([^/]+))?(\/[a-z-]+)?$/))) {
+      const [, browserProjectId, sessionId, action] = m;
+      if (!projects.has(browserProjectId!)) return send(404, { error: 'Project not found' });
+      if (body !== undefined && req.headers['content-type'] !== 'application/json')
+        return send(415, { error: 'JSON only' });
+      const inProject = (environmentId: unknown) =>
+        environments.some(e => e.id === environmentId && e.projectId === browserProjectId);
+      if (sessionId === 'capabilities') {
+        return send(200, {
+          region: 'us',
+          stealth: true,
+          liveView: { readOnly: false },
+          recording: { formats: ['mp4'] },
+          activityLog: true,
+          maxIdleTimeoutSeconds: 3600,
+          maxDurationSeconds: 21600,
+        });
+      }
+      if (sessionId === 'usage') {
+        const list = [...browsers.values()].filter(
+          b => b.platformProjectId === browserProjectId && b.environmentId === searchParams.get('environmentId'),
+        );
+        return send(200, {
+          since: `days=${searchParams.get('days') ?? '30'}`,
+          until: '2026-11-30T00:00:00.000Z',
+          sessions: list.length,
+          failed: 0,
+          live: list.filter(b => b.status === 'running').length,
+          browserSeconds: 60 * list.length,
+        });
+      }
+      if (!sessionId && method === 'POST') {
+        if (!inProject(body.environmentId)) return send(400, { error: 'Unknown environment' });
+        const session = {
+          id: `brs_${nextId++}`,
+          platformProjectId: browserProjectId,
+          provider: 'browserbase',
+          region: 'us',
+          status: 'running',
+          endReason: null,
+          error: null,
+          idleTimeoutSeconds: 300,
+          maxDurationSeconds: null,
+          viewport: null,
+          stealth: false,
+          recording: false,
+          startedAt: '2026-11-30T00:00:00.000Z',
+          endedAt: null,
+          createdAt: '2026-11-30T00:00:00.000Z',
+          updatedAt: '2026-11-30T00:00:00.000Z',
+          ...body,
+        };
+        browsers.set(session.id, session);
+        return send(201, session);
+      }
+      if (!sessionId && method === 'GET') {
+        const list = [...browsers.values()].filter(
+          b => b.platformProjectId === browserProjectId && b.environmentId === searchParams.get('environmentId'),
+        );
+        return send(200, { browserSessions: list, hasMore: false });
+      }
+      const session = sessionId ? browsers.get(sessionId) : undefined;
+      if (!session || session.platformProjectId !== browserProjectId)
+        return send(404, { error: 'Browser session not found' });
+      if (!action && method === 'GET') return send(200, session);
+      if (!action && method === 'DELETE') {
+        Object.assign(session, { status: 'ended', endReason: 'user', endedAt: '2026-11-30T00:05:00.000Z' });
+        return send(200, session);
+      }
+      if (session.status !== 'running' && (action === '/cdp-url' || action === '/live-view')) {
+        return send(409, { error: 'Browser session has ended' });
+      }
+      if (action === '/cdp-url') {
+        return send(200, { url: `wss://cdp.example/${sessionId}?ttl=${body?.ttlSeconds ?? 300}`, expiresAt: null });
+      }
+      if (action === '/live-view') {
+        const readOnly = body?.readOnly ?? true;
+        return send(200, { url: `https://live.example/${sessionId}?readOnly=${readOnly}`, expiresAt: null });
+      }
+      if (action === '/activity') {
+        const entries = Array.from({ length: 3 }, (_, i) => ({
+          at: `2026-11-30T00:00:0${i}.000Z`,
+          kind: 'navigation',
+          level: 'info',
+          message: `Visited page ${i}`,
+          url: `https://example.com/${i}`,
+          details: null,
+        }));
+        const start = Number(searchParams.get('cursor') ?? 0);
+        const limit = Number(searchParams.get('limit') ?? 100);
+        const next = start + limit < entries.length ? String(start + limit) : null;
+        return send(200, { entries: entries.slice(start, start + limit), nextCursor: next });
+      }
+      if (action === '/recordings') {
+        return send(200, {
+          recordings: session.recording
+            ? [{ recordingId: `rec_${sessionId}`, format: 'mp4', status: 'ready', startedAt: null, endedAt: null }]
+            : [],
+        });
+      }
+      return send(404, { error: 'Not found' });
     }
     if (path.startsWith('/v1/railway/')) return send(404, { error: { type: 'not_found', message: 'Not found' } });
 
@@ -464,6 +571,7 @@ export async function startPlatformApi() {
     threads,
     gatewayKeys,
     gatewayCalls,
+    browsers,
     close: () =>
       new Promise<void>(resolve => {
         shell.close();
