@@ -201,6 +201,15 @@ describe('Prebuild test tiers', () => {
     expect(tiered({ ...input, fullSuite: true }).tiers.skippedJobs).toEqual([]);
   });
 
+  test('the full-tests label starts Mastra Code E2E and workspace tests for a core-only PR', () => {
+    const coreOnly = { changedFiles: ['packages/core/src/index.ts'], affectedTests: ['workspaces/s3/src/a.test.ts'] };
+
+    expect(tiered(coreOnly).flags).toMatchObject({ mastracode_e2e_changed: false, workspaces_changed: false });
+    const labeled = tiered(coreOnly, true);
+    expect(labeled.flags).toMatchObject({ mastracode_e2e_changed: true, workspaces_changed: true });
+    expect(labeled.workspaceUnitRun).toEqual(['s3']);
+  });
+
   test('the E2E workflow still starts for npm import when every tiered E2E job is quiet', () => {
     const e2eJobs = Object.fromEntries(
       [

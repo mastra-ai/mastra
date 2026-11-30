@@ -103,10 +103,12 @@ function routeTests({
           file === '.github/workflows/e2e-tests.yml',
       ),
     experiment_worker_e2e_changed: fullSuite || experimentWorkerE2eChanged(codeFiles, experimentEntryDiff),
-    // Only Mastra Code's own changes start its E2E; core and dependency changes reach Mastra Code
-    // through its unit tests in the affected-unit job.
+    // Only Mastra Code's own changes (or the full-tests label) start its E2E; core and dependency
+    // changes reach Mastra Code through its unit tests in the affected-unit job.
     mastracode_e2e_changed:
-      fullSuite || changed(file => file.startsWith('mastracode/') || file === '.github/workflows/mastracode-e2e.yml'),
+      fullSuite ||
+      tiers.fullTestsLabel ||
+      changed(file => file.startsWith('mastracode/') || file === '.github/workflows/mastracode-e2e.yml'),
     // The worker-takeover suite drives real child processes against Redis streams and a
     // Postgres workflow store; it only exercises the paths that matter when lease
     // ownership, evented delivery, or the workflow store change.
@@ -154,10 +156,13 @@ function routeTests({
     ...tierInput,
   });
   const runs = key => !jobs.skipped.includes(key);
-  // The workspace-tests job runs only when the PR edits workspaces/ or its routing; packages that
-  // upstream changes reach still run their unit tests in the affected-unit job.
+  // The workspace-tests job runs only when the PR edits workspaces/ or its routing, or has the
+  // full-tests label; packages that upstream changes reach still run their unit tests in the
+  // affected-unit job.
   const workspacesEdited =
-    workspaceSelection.reason !== 'affected-packages' || changed(file => file.startsWith('workspaces/'));
+    tiers.fullTestsLabel ||
+    workspaceSelection.reason !== 'affected-packages' ||
+    changed(file => file.startsWith('workspaces/'));
   // A gate whose every job is skipped turns off, so its workflow doesn't start at all.
   const workspaceUnitRun = workspacesEdited
     ? workspaceSelection.packages.filter(name => runs(`job:workspace-unit/${name}`))
