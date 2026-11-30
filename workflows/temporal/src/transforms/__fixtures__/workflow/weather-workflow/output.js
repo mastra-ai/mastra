@@ -1,7 +1,8 @@
-import { defineSignal, defineQuery, proxyActivities, setHandler, isCancellation, TemporalFailure, ApplicationFailure, condition, log, sleep, executeChild } from '@temporalio/workflow';
+import { defineSignal, defineQuery, proxyActivities, setHandler, isCancellation, TemporalFailure, ApplicationFailure, sleep, condition, log, patched, executeChild } from '@temporalio/workflow';
 
 const resumeSignal = defineSignal('mastra.resume');
 const statusQuery = defineQuery('mastra.status');
+const SLEEP_UNTIL_ACTIVITY_PATCH = 'mastra.sleep-until-identifier-activity';
 // The step error an Activity or child Workflow put in its failure details. Failures without them
 // (timeouts, Activities from an older Worker) give the innermost cause's type and message.
 function readStepFailure(error) {
@@ -133,6 +134,28 @@ class TemporalExecutionEngine {
       return labeledStep !== undefined && this.suspendedSteps.has(labeledStep) ? labeledStep : undefined;
     }
     return this.suspendedSteps.size === 1 ? [...this.suspendedSteps][0] : undefined;
+  }
+
+  // Records a sleep as waiting while its Timer runs and as succeeded with its input as output
+  // after, as core does. Only the step records change, never the scheduled Timer.
+  async waitTimer(stepResults, id, payload, duration) {
+    const startedAt = Date.now();
+    stepResults[id] = {
+      __temporalStepResult: true,
+      status: 'waiting',
+      payload,
+      startedAt
+    };
+    await sleep(duration);
+    stepResults[id] = {
+      __temporalStepResult: true,
+      status: 'success',
+      payload,
+      output: payload,
+      startedAt,
+      endedAt: Date.now()
+    };
+    return payload;
   }
 
   // Record steps in the core StepResult shape ({ status, payload, output, startedAt, endedAt }).
@@ -275,19 +298,29 @@ class TemporalExecutionEngine {
             id: entry.id,
             duration
           });
-          await sleep(duration);
-          return inputData;
+          return this.waitTimer(stepResults, entry.id, inputData, duration);
         }
       case 'sleepUntil':
         {
-          const date = entry.date != null ? new Date(entry.date) : entry.fn ? new Date(await this.activityHandle[entry.fn](this.activityParams(inputData))) : new Date();
+          let date;
+          if (entry.date != null) {
+            date = new Date(entry.date);
+          } else if (entry.fn && entry.legacyDate != null && !patched(SLEEP_UNTIL_ACTIVITY_PATCH)) {
+            // Replaying a run recorded before the fix: that run started a Timer for this date-like
+            // identifier name, so scheduling the activity here would fail the Workflow Task as
+            // non-deterministic. `legacyDate` is the deadline that same name used to resolve to.
+            date = new Date(entry.legacyDate);
+          } else if (entry.fn) {
+            date = new Date(await this.activityHandle[entry.fn](this.activityParams(inputData)));
+          } else {
+            date = new Date();
+          }
           log.info('sleepUntil', {
             id: entry.id,
             date: date.toISOString()
           });
           const duration = Math.max(0, date.getTime() - Date.now());
-          await sleep(duration);
-          return inputData;
+          return this.waitTimer(stepResults, entry.id, inputData, duration);
         }
       case 'parallel':
         {
@@ -414,6 +447,11 @@ function createWorkflow(workflowId, options) {
   const stepFlow = [];
   let autoId = 0;
   const nextId = prefix => `${prefix}_${autoId++}`;
+  // A nonempty custom id wins, as in core; the generated id is still taken so later ids keep their numbers.
+  const timerId = (prefix, timerOptions) => {
+    const generated = nextId(prefix);
+    return typeof timerOptions?.id === 'string' && timerOptions.id !== '' ? timerOptions.id : generated;
+  };
   const workflow = async startArgs => {
     const engine = new TemporalExecutionEngine({
       options
@@ -458,39 +496,55 @@ function createWorkflow(workflowId, options) {
       });
       return workflow;
     },
-    sleep(durationOrFnId) {
+    sleep(durationOrFnId, timerOptions) {
+      const id = timerId('sleep', timerOptions);
       if (typeof durationOrFnId === 'number') {
         stepFlow.push({
           type: 'sleep',
-          id: nextId('sleep'),
+          id,
           duration: durationOrFnId
         });
       } else {
         stepFlow.push({
           type: 'sleep',
-          id: nextId('sleep'),
+          id,
           fn: durationOrFnId
         });
       }
       return workflow;
     },
-    sleepUntil(dateOrFnId) {
-      if (dateOrFnId instanceof Date) {
+    sleepUntil(dateOrFnId, timerOptions) {
+      const id = timerId('sleepUntil', timerOptions);
+      if (dateOrFnId && typeof dateOrFnId === 'object' && typeof dateOrFnId.fn === 'string') {
+        // Transform-emitted `{ fn }` wrapper: the identifier is always a deadline activity, even when
+        // its name parses as a date (e.g. "jan1"), which the string branch below would misread.
+        // Runs recorded before that fix read such a name as a literal deadline, so carry the
+        // deadline it used to resolve to for the replay-safe fallback in executeEntry.
+        const name = dateOrFnId.fn;
         stepFlow.push({
           type: 'sleepUntil',
-          id: nextId('sleepUntil'),
+          id,
+          fn: name,
+          ...(isNaN(Date.parse(name)) ? {} : {
+            legacyDate: new Date(name).toISOString()
+          })
+        });
+      } else if (dateOrFnId instanceof Date) {
+        stepFlow.push({
+          type: 'sleepUntil',
+          id,
           date: dateOrFnId.toISOString()
         });
       } else if (typeof dateOrFnId === 'number' || typeof dateOrFnId === 'string' && !isNaN(Date.parse(dateOrFnId))) {
         stepFlow.push({
           type: 'sleepUntil',
-          id: nextId('sleepUntil'),
+          id,
           date: new Date(dateOrFnId).toISOString()
         });
       } else {
         stepFlow.push({
           type: 'sleepUntil',
-          id: nextId('sleepUntil'),
+          id,
           fn: dateOrFnId
         });
       }

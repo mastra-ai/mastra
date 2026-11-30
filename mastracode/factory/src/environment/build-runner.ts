@@ -60,7 +60,25 @@ export interface EnvironmentBuildDecision {
   note?: string;
 }
 
-export const ENVIRONMENT_BUILT_MESSAGE = 'The environment build finished; the sandbox is ready.';
+/** What a session's agent is told while its sandbox waits on an environment build. */
+export const BUILD_MESSAGES = {
+  /** No finished build and the first one is running: the command is refused until it ends. */
+  building: "The sandbox can't start yet: the environment is being built. You'll be told when it finishes.",
+  /** A saved change is being built: the command is refused until it ends. */
+  rebuilding:
+    "The sandbox can't start yet: the environment is being rebuilt with its latest saved change. You'll be told when it finishes.",
+  /** No finished build and the last one failed: the command is refused, and the session waits on the next build. */
+  failedRefusal: (reason: string) =>
+    `The sandbox can't start because the environment build failed: ${reason}. It starts once a build succeeds, so tell the user what failed. You'll be told when a build finishes.`,
+  /** Sent to a session that waited on a first build that failed. */
+  failed: (reason: string) =>
+    `The environment build failed: ${reason}. The sandbox starts once a build succeeds, so tell the user what failed.`,
+  /** A saved change failed to build: the sandbox boots the previous build with this note, and waiting sessions are sent it. */
+  previousBuild: (reason: string) =>
+    `The environment's latest saved change failed to build, so this sandbox runs the previous build: ${reason}`,
+  /** Sent to each session that waited on a build that finished. */
+  finished: 'The environment build finished. Run the command again to start the sandbox.',
+};
 
 export class EnvironmentBuildRunner {
   readonly workflow;
@@ -215,7 +233,7 @@ export class EnvironmentBuildRunner {
     const reason = failed ?? (outcome?.outcome === 'failed' ? outcome.reason : undefined);
     if (rebuild && reason !== undefined) {
       return {
-        note: `The environment's latest saved change failed to build (${reason}), so this sandbox runs the previous build. See the environment settings page.`,
+        note: BUILD_MESSAGES.previousBuild(reason),
       };
     }
     const waiting = this.#waiting.get(project.id) ?? new Map<string, EnvironmentBuildWaiter & { rebuild: boolean }>();
@@ -223,14 +241,10 @@ export class EnvironmentBuildRunner {
     this.#waiting.set(project.id, waiting);
     if (reason !== undefined) {
       return {
-        refuse: `The environment build failed: ${reason}. Fix it on the environment settings page, or start a build there; you'll be told when one finishes. Recreating the sandbox won't help: a new one waits for the same build.`,
+        refuse: BUILD_MESSAGES.failedRefusal(reason),
       };
     }
-    return {
-      refuse: rebuild
-        ? "The sandbox can't start yet: the environment is being rebuilt with its latest saved change. You'll be told when it finishes, usually within 15 minutes. Recreating the sandbox won't help: a new one waits for the same build."
-        : "The sandbox can't start yet: the environment is being built. You'll be told when it finishes, usually within 15 minutes. Recreating the sandbox won't help: a new one waits for the same build.",
-    };
+    return { refuse: rebuild ? BUILD_MESSAGES.rebuilding : BUILD_MESSAGES.building };
   };
 
   /** Whether the active build predates a saved change; a build pinned before its inputs were recorded never does. */
@@ -251,19 +265,19 @@ export class EnvironmentBuildRunner {
 
   /** Tell every session waiting on the project's build how it ended. */
   #buildEnded(projectId: string, result: EnvironmentBuildWorkflowResult): void {
+    const reason = result.reason ?? 'the build did not finish';
     if (result.status === 'ready') this.#failed.delete(projectId);
-    else this.#failed.set(projectId, result.reason ?? 'the build did not finish');
+    else this.#failed.set(projectId, reason);
     const waiting = this.#waiting.get(projectId);
     if (!waiting || !this.#notifySession) return;
     this.#waiting.delete(projectId);
-    const failure = `The environment build failed: ${result.reason ?? 'the build did not finish'}. See the environment settings page.`;
     for (const { rebuild, ...waiter } of waiting.values()) {
       const message =
         result.status === 'ready'
-          ? ENVIRONMENT_BUILT_MESSAGE
+          ? BUILD_MESSAGES.finished
           : rebuild
-            ? `${failure} The sandbox starts from the previous build.`
-            : failure;
+            ? BUILD_MESSAGES.previousBuild(reason)
+            : BUILD_MESSAGES.failed(reason);
       this.#notifySession(waiter, message).catch((error: unknown) => {
         this.#logger?.info('environment build waiter could not be told', {
           factoryProjectId: projectId,

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getBranchHead } from '../integrations/github/commits.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { ENVIRONMENT_BUILT_MESSAGE, EnvironmentBuildRunner } from './build-runner.js';
+import { BUILD_MESSAGES, EnvironmentBuildRunner } from './build-runner.js';
 import {
   ensureSchedule,
   invalidCronMessage,
@@ -245,7 +245,6 @@ describe('factory-environment-build workflow', () => {
       await runner.awaitEnvironmentBuild(project, { sessionId: 's-1', threadId: 't-1' });
 
       expect(first.refuse).toMatch(/the environment is being built\./);
-      expect(first.refuse).toMatch(/Recreating the sandbox won't help/);
       expect(second).toEqual(first);
       expect(starts).toHaveBeenCalledTimes(1);
       expect(notifySession).not.toHaveBeenCalled();
@@ -253,8 +252,8 @@ describe('factory-environment-build workflow', () => {
       release();
       await vi.waitFor(() => expect(notifySession).toHaveBeenCalledTimes(2));
       expect(notifySession.mock.calls).toEqual([
-        [{ sessionId: 's-1', threadId: 't-1' }, ENVIRONMENT_BUILT_MESSAGE],
-        [{ sessionId: 's-2', threadId: 't-2' }, ENVIRONMENT_BUILT_MESSAGE],
+        [{ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.finished],
+        [{ sessionId: 's-2', threadId: 't-2' }, BUILD_MESSAGES.finished],
       ]);
 
       // A build that ends with nobody waiting tells nobody.
@@ -273,14 +272,12 @@ describe('factory-environment-build workflow', () => {
       await runner.awaitEnvironmentBuild(project, { sessionId: 's-1', threadId: 't-1' });
       release();
       await vi.waitFor(() => expect(notifySession).toHaveBeenCalledTimes(1));
-      expect(notifySession).toHaveBeenCalledWith(
-        { sessionId: 's-1', threadId: 't-1' },
-        'The environment build failed: boom. See the environment settings page.',
-      );
+      expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.failed('boom'));
 
       const next = await runner.awaitEnvironmentBuild(project, { sessionId: 's-2', threadId: 't-2' });
-      expect(next.refuse).toMatch(/^The environment build failed: boom\. Fix it on the environment settings page/);
-      expect(next.refuse).toMatch(/Recreating the sandbox won't help/);
+      expect(next.refuse).toMatch(
+        /^The sandbox can't start because the environment build failed: boom\. It starts once a build succeeds/,
+      );
       expect(starts).toHaveBeenCalledTimes(1);
     });
   });
@@ -327,7 +324,7 @@ describe('factory-environment-build workflow', () => {
       expect(decision.refuse).toMatch(/being rebuilt with its latest saved change/);
       expect(starts).toHaveBeenCalledTimes(2);
       await vi.waitFor(() =>
-        expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1', threadId: 't-1' }, ENVIRONMENT_BUILT_MESSAGE),
+        expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.finished),
       );
       await expect(runner.awaitEnvironmentBuild(await current(), { sessionId: 's-2' })).resolves.toEqual({});
       expect(starts).toHaveBeenCalledTimes(2);
@@ -343,13 +340,13 @@ describe('factory-environment-build workflow', () => {
       await vi.waitFor(() =>
         expect(notifySession).toHaveBeenCalledWith(
           { sessionId: 's-1', threadId: 't-1' },
-          'The environment build failed: setup exited 1. See the environment settings page. The sandbox starts from the previous build.',
+          BUILD_MESSAGES.previousBuild('setup exited 1'),
         ),
       );
 
       const next = await runner.awaitEnvironmentBuild(await current(), { sessionId: 's-1', threadId: 't-1' });
       expect(next).toEqual({
-        note: "The environment's latest saved change failed to build (setup exited 1), so this sandbox runs the previous build. See the environment settings page.",
+        note: "The environment's latest saved change failed to build, so this sandbox runs the previous build: setup exited 1",
       });
       expect(starts).toHaveBeenCalledTimes(2);
     });

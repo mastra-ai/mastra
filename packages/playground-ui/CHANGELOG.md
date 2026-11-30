@@ -1,5 +1,257 @@
 # @mastra/playground-ui
 
+## 72.0.0-alpha.13
+
+### Minor Changes
+
+- Share the Factory board page. `BoardContent` and its view, item, composer, decision and deep-link hooks now live in `@mastra/playground-ui/domains/factory`; the host passes who is looking, the repository, connected sources and intake setup through `host`, and links through `BoardNavigationProvider`. ([#31816](https://github.com/mastra-ai/mastra/pull/31816))
+
+- Share the Factory board routing tab (intake order, sources, Not routed, reroute notice) through `RoutingPage`. Hosts supply intake providers (and `intakeProvidersFailed` when they don’t load), URL hash and routing links through `BoardSettingsHost`. ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Share the Factory board settings page. `BoardCanvas` and its phase, rule and test panels now live in `@mastra/playground-ui/domains/factory` and read links, skills, source suggestions and the unsaved-changes guard from a `BoardSettingsHostContext` the host app provides. ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Share the Factory card panel: `CardPanelOverview` (source, description, change requests, related cards and moves graph) and `CardPanelStageBar` now live in playground-ui. Hosts supply links, live-session checks, source descriptions and the workspace skeleton through `CardPanelHostContext`. ([#31835](https://github.com/mastra-ai/mastra/pull/31835))
+
+- Added `FactoryIllustration`, Factory's animated drawing, to `@mastra/playground-ui/domains/factory/illustration` so other hosts can show the same artwork. Factory's onboarding and model routing dialog now use it. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Add the Factory session thread view at `@mastra/playground-ui/domains/factory/session/thread`. `SessionView` renders a thread's transcript, composer, status line and goal panel from chat contexts and a `SessionHostContext`, so any agent runtime can mount it by providing those contexts. Goal, thread list, thinking, model switching and permissions are optional and hidden when the host doesn't provide them. ([#31839](https://github.com/mastra-ai/mastra/pull/31839))
+
+- Add `ManagedAgentSessionProvider` at `@mastra/playground-ui/domains/factory/session/thread`. It backs the Factory `SessionView` with an agent's memory threads instead of Agent Controller: the transcript comes from the thread subscription, sends and tool approvals go to the agent's thread routes, and the thread list comes from memory. Goal, permissions, thinking and model switching are left out, so the view hides them. ([#31840](https://github.com/mastra-ai/mastra/pull/31840))
+
+- Factory boards can now run under any host's routes. Wrap the board in `BoardNavigationProvider` with your app's link component and URL builders; `BoardEmptyStateActions` and `ConfigureBoardButton` read their links from it. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+  `RunQueueIndicator` shows the board's run queue with links to each queued card, and `relativeTime` formats compact timestamps ("5m", "3h", "Jun 29") for dense board rows.
+
+- The Factory board card is now shared. `WorkItemCard`, its list and grid rows, menu items, relationship links and the card helpers behind them (stages, phases, rework reasons, card controls) are exported from `@mastra/playground-ui/domains/factory`. Hosts pass the card's repository as a prop and supply links through `BoardNavigationProvider`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Factory's phase setup now lives in `@mastra/playground-ui`: `BoardPhaseSetup`, `BoardPhaseSetupHoverCard`, `BoardPhaseSetupCard`, `AutoStartSwitch`, `RuleRow` and `usePhaseArrivals`, plus the rule helpers they read (board drafts, board flow, rule lanes, rule targets and condition fields). `@mastra/client-js` exports the rule types `RuleCondition`, `RuleGroup`, `RuleOperator` and `RuleValue`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Added a shared session sidebar: `SessionNavRow`, `SessionGroupList`, `SessionGroupMenu`, session menu items, rename and delete dialogs, `groupSessionItems` and a pinned-sessions store keyed by the host. Factory's sessions sidebar now renders through them. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel subject, overview and card stage bar now live in `@mastra/playground-ui/domains/factory`. They read the card, repository and pull request subscriptions from the session host, so any host can draw the same panel. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+  A host that provides `useSessionCard` now returns a `SessionCardState`: the card, the session's other cards, the boards they sit on, and loading and failure flags for each. A host that provides `useSessionRepository` returns a `SessionRepositoryState`: the repository, its change-request provider, and loading and failure flags.
+
+- Replaced `SkillCreateDialog` with `SkillEditorDialog`, which draws Factory's skill editor (inline name and description, markdown instructions, and a save bar once something changes) in a dialog. Removed `SkillSaveButton` (`domains/skills/skill-save-button`); the save bar replaces it. `NewSkillEditor`, `SkillEditor`, `SkillSaveBar`, `useNewSkillDraft` and `useSkillEdits` are shared so other hosts can draw the same editor over their own APIs. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+  The dialog now owns its fields, so hosts pass callbacks that receive the values instead of form state:
+
+  ```tsx
+  // Before
+  import { SkillCreateDialog } from '@mastra/playground-ui/domains/skills/skill-create-dialog';
+
+  <SkillCreateDialog
+    fields={fields}
+    editing={Boolean(skill)}
+    pending={pending}
+    error={error}
+    onClose={close}
+    onCreate={save}
+  />;
+
+  // After
+  import { SkillEditorDialog } from '@mastra/playground-ui/domains/skills/skill-create-dialog';
+
+  <SkillEditorDialog
+    skill={skill} // { name, description, instructions }; omit to create one
+    status="Changes apply to every agent using this skill."
+    pending={pending}
+    error={error}
+    onClose={close}
+    onCreate={({ name, description, instructions }) => create({ name, description, instructions })}
+    onSave={({ description, instructions }) => update({ description, instructions })}
+  />;
+  ```
+
+- Add `SkillEditorFields`, the inline skill name, description and markdown instructions editor that `NewSkillEditor` and `SkillEditor` build on, so stored-skill editors match the Factory skill editor. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added thread goal routes (`GET/PUT/PATCH/DELETE /agents/:agentId/threads/:threadId/objective`), matching client methods (`agent.getObjective`, `setObjective`, `updateObjective`, `clearObjective`) and the `useAgentObjective` / `useAgentObjectiveActions` hooks. Managed-agent sessions in the Factory session view can now set, pause, resume and clear a goal, and show each goal evaluation. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+### Patch Changes
+
+- Fold each connected intake integration's configuration behind a Configure toggle, keeping cards open while they report a problem, and name the settings page Intake. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `@mastra/playground-ui` now requires `@mastra/core >=1.87.0-alpha.12 <2.0.0-0`. The Factory session view imports `@mastra/core/llm/reasoning`, which this release adds to core. The previous range also accepted `1.87.0-alpha.0` through `1.87.0-alpha.11`, none of which export it, so an app that upgraded only `@mastra/playground-ui` failed to build with a missing-export error instead of getting a peer warning. ([#31878](https://github.com/mastra-ai/mastra/pull/31878))
+
+  Upgrade `@mastra/core` together with `@mastra/playground-ui`, to `1.87.0-alpha.12` or newer, or to `1.87.0` once it ships.
+
+- Intake settings can show a host link to where source accounts are managed. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Managed-agent sessions report the open thread's activity (working or waiting on you) through `onActivityChange`, so hosts can draw the sidebar belt. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `ManagedAgentSessionProvider` takes `beforeFirstSend`, which runs before the message that creates a thread, so a host can tie the new thread to a board card first. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Moved the completion Notifications control from Behavior to Preferences in Factory settings. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added `@mastra/core/memory/om-events`, a browser-safe `omEventFromChunk` that turns Observational Memory `data-om-*` stream parts into the events the Agent Controller emits. The controller now uses it, and managed-agent sessions in the session view show memory budgets and the observing/reflecting phase from the thread stream. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The plan approval card keeps Approve & build and Reject together in the middle of the card instead of drifting apart. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Let settings hosts rename the Preferences group so it doesn't repeat the page title. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Let settings hosts hide the Preferences theme row when they offer theme elsewhere. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `ProviderList` takes `gatewayIncluded` for hosts that connect every agent to Mastra Gateway themselves: the list always shows Mastra Gateway connected, without actions or a credits notice, and the add drawer stops offering it. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Raised the `@mastra/core` peer floor to 1.87.0. The Factory session view's thinking level and model fallback code now imports `@mastra/core/llm/reasoning`, which first ships in that release, so older core versions would fail to load it. ([#31839](https://github.com/mastra-ai/mastra/pull/31839))
+
+- Fixed a finished reply that kept typing out after the next reply had started, which made two blocks grow at once and the chat scroll jump. A reply now shows its remaining text as soon as it stops streaming. ([#31880](https://github.com/mastra-ai/mastra/pull/31880))
+
+- Sandbox environment variables show their empty state as a settings row. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The shared session panel only counts a thread's workspace when the host passes `renderViewer`, so a host without a workspace viewer shows no empty panel toggle on threads with no card. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The session view offers `/clone` when its host can copy threads; managed-agent sessions clone through the memory clone route and open the copy. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- SettingsNavigation's back link is optional, so hosts with their own back control don't draw two. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's custom OpenAI-compatible endpoint form, dialog and row moved into `@mastra/playground-ui/domains/factory`, with `ProviderListWithCustomEndpoints` pairing them with the provider list, so any Factory host can add, test and edit custom endpoints. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Share the Linear intake source model (teams, projects and their grouping) so other settings hosts can offer the Linear source picker. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added the Factory model provider list (subscription sign-in, API keys, Mastra Gateway) to `@mastra/playground-ui/domains/factory`, so other hosts can let people connect model providers with the same UI. Hosts pass their sign-in state and can add their own custom endpoint rows. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session frame (header with title, stage bar and actions, plus the floating session panel and its toggle) is now in `@mastra/playground-ui/domains/factory`. Hosts pass their own workspace viewer through `renderViewer`; without one the panel shows the page overview. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added shared Factory settings shell (`SettingsNavigation`, `SettingsHeader`, `SettingsSections`) so hosts can render their own subset of settings sections and link-out items. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Share the board phases that run each Factory skill so every settings host lists them the same way. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's new-thread and card-draft empty states are now shared: `EmptyThreadState` (with a `details` slot) and `CardDraftEmptyState` (card title, draft copy and the card's suggested moves). ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel Workspace section (repository, branch, pull request edge and changes card) now lives in playground-ui so other hosts can draw it. `@mastra/client-js` exports the `WorkspaceChange`, `PullRequestSubscription` and `LinkedRepositoryPayload` types it uses. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added `thinkingProviderOptions` to `@mastra/core/llm/reasoning`, turning a model id and thinking level into provider options. Managed-agent sessions now store the picked model and thinking level on the thread and send them with every message, so the model picker, `/model` and `/think` work there. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Settings hosts can set the scope badge on the Tools section. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`cf58288`](https://github.com/mastra-ai/mastra/commit/cf582889407095bc48e6bcd21668c660b7cb8007), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`cbbf051`](https://github.com/mastra-ai/mastra/commit/cbbf0519857a1c4842483a8be51d4016069bccde), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`686e85f`](https://github.com/mastra-ai/mastra/commit/686e85f07dc0a94bb0a3ab8f71155400f0a224c0), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`914bf07`](https://github.com/mastra-ai/mastra/commit/914bf07a9b976418fb2fc97bcce8883e1340631f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`bab5b9c`](https://github.com/mastra-ai/mastra/commit/bab5b9cfb8af4e5ea456cb8a6c9edf70460f7ec8), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+  - @mastra/client-js@1.63.0-alpha.12
+  - @mastra/react@1.17.0-alpha.12
+  - @mastra/memory@1.42.0-alpha.3
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
+## 72.0.0-alpha.12
+
+### Patch Changes
+
+- Dashboard tables, score widgets and charts reading traces or spans now say why the server refused their query. When the request fails with a 422 whose first issue carries a message, the card shows that message instead of "Couldn't load this data. Try again in a moment.", and drops the Retry button, since retrying gets the same refusal. Every other error keeps its existing behavior. ([#31865](https://github.com/mastra-ai/mastra/pull/31865))
+
+- Updated dependencies [[`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`9900fbd`](https://github.com/mastra-ai/mastra/commit/9900fbdc2032be19867dfa86500d8aee09650b52), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/memory@1.42.0-alpha.2
+  - @mastra/client-js@1.63.0-alpha.11
+  - @mastra/core@1.87.0-alpha.11
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/react@1.17.0-alpha.11
+
+## 72.0.0-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1)]:
+  - @mastra/core@1.87.0-alpha.10
+  - @mastra/client-js@1.63.0-alpha.10
+  - @mastra/react@1.17.0-alpha.10
+
+## 72.0.0-alpha.10
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/client-js@1.63.0-alpha.9
+  - @mastra/react@1.17.0-alpha.9
+
+## 72.0.0-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`2b1b692`](https://github.com/mastra-ai/mastra/commit/2b1b692d08564d1f79fb162b2b1146cc55491877), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`dcc769b`](https://github.com/mastra-ai/mastra/commit/dcc769b81cd723efcce4ba75ee1d001b8bd86983), [`3c40be9`](https://github.com/mastra-ai/mastra/commit/3c40be9868aca6d7ba46f0d7f145adbbf4f97411), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed)]:
+  - @mastra/core@1.87.0-alpha.8
+  - @mastra/client-js@1.63.0-alpha.8
+  - @mastra/memory@1.41.4-alpha.1
+  - @mastra/react@1.17.0-alpha.8
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
+## 72.0.0-alpha.8
+
+### Minor Changes
+
+- Added the parts for a managed agent's chat page, and a few small additions they need: ([#31795](https://github.com/mastra-ai/mastra/pull/31795))
+
+  - **`ChatLayout`** puts threads in a card on the left and Details in a card on the right, with the chat flat between them. Opening or closing either card slides it while the chat resizes. `{` toggles threads and `]` toggles Details; on phones both open as drawers.
+  - **`ThreadsCard`** lists threads with their agents' avatars and a lock on private ones. `ThreadsCard.FilterMenu` filters by agent and visibility from inside the search field.
+  - **`AgentTabs`** and **`AgentEditMenu`** hold the agent's Chat, Traces and Versions tabs and its Edit menu.
+  - **`DetailsCard`** is the shared Details card, used by `ChatLayout` and `DocumentEditor`, with sections, facts, stats, chips that fold into `+N`, and a hover pencil for editing a section.
+  - **`ToolRow`** and **`AddToolsDialog`** add and connect tools.
+  - `SearchInput` takes an `action` for a control at the end of the field, and `ProviderLogo` takes `tinted` for one-color logos that should follow the text color.
+
+  ```tsx
+  const [detailsOpen, setDetailsOpen] = useState(true);
+
+  <ChatLayout
+    threads={<ThreadsCard>…</ThreadsCard>}
+    details={<DetailsCard>…</DetailsCard>}
+    detailsOpen={detailsOpen}
+    onDetailsOpenChange={setDetailsOpen}
+  >
+    {conversation}
+  </ChatLayout>;
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051)]:
+  - @mastra/core@1.87.0-alpha.7
+  - @mastra/client-js@1.63.0-alpha.7
+  - @mastra/react@1.17.0-alpha.7
+
+## 72.0.0-alpha.7
+
+### Minor Changes
+
+- Form pages can now show breadcrumbs instead of a back link, and put their side panel on the left. Use them for multi-step create flows such as onboarding, so the page keeps the same way back as the rest of the app and its step list sits before the form. ([#31702](https://github.com/mastra-ai/mastra/pull/31702))
+
+  ```tsx
+  <PageLayout
+    variant="form"
+    breadcrumbs={<Breadcrumb>{/* Agents / New agent */}</Breadcrumb>}
+    title="New agent"
+    aside={<Steps>{/* Basics, Instructions, Tools, Review */}</Steps>}
+    asidePlacement="start"
+  >
+    {sections}
+  </PageLayout>
+  ```
+
+  A form shows one way back: passing `breadcrumbs` together with `backHref` or `backLabel` is a type error. `asidePlacement` defaults to `end`, so existing forms look the same. A start-side aside hides on narrow screens, where a step list would push the fields down.
+
+- Added three parts for editing documents such as prompts and skills: ([#31704](https://github.com/mastra-ai/mastra/pull/31704))
+
+  - **`MarkdownDiff`** shows how a markdown document changed as rendered text, with removed words struck through and added words underlined. Headings, lists and code keep their formatting.
+  - **`SaveBar`** holds an editor's status and its Save and Publish actions. `tone="success"` and `tone="error"` color the status and add an icon; an error also shakes the bar once and is announced as an alert.
+  - **`VersionTimeline`** lists a document's versions with their state, author and actions such as Compare and Restore.
+
+  ```tsx
+  <SaveBar status="Couldn’t publish. Your draft is saved." tone="error">
+    <Button variant="primary">Try again</Button>
+  </SaveBar>
+
+  <MarkdownDiff before={published} after={draft} />
+  ```
+
+  `SettingsContainer` now turns into an inset inside any element marked `data-surface="card"`, the same way it does inside a dialog.
+
+### Patch Changes
+
+- Fixed code blocks in your own chat messages collapsing to the width of a short line of text above them. The message now widens to fit the code, up to its usual maximum width, and longer lines scroll inside the block. ([#31801](https://github.com/mastra-ai/mastra/pull/31801))
+
+- Updated dependencies [[`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f)]:
+  - @mastra/core@1.87.0-alpha.6
+  - @mastra/client-js@1.63.0-alpha.6
+  - @mastra/react@1.17.0-alpha.6
+
 ## 72.0.0-alpha.6
 
 ### Minor Changes

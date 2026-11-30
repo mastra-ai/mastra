@@ -97,7 +97,7 @@
     "qwen4-max"
   ],
   "reasoning": {
-    "qwen3.5-27b": [
+    "qwen3-vl-plus": [
       {
         "type": "toggle"
       },
@@ -105,15 +105,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen3.5-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3-vl-30b-a3b": [
+    "qwen3.6-plus": [
       {
         "type": "toggle"
       },
@@ -134,57 +126,7 @@
         "type": "toggle"
       }
     ],
-    "qwen3.7-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "max": 262144
-      }
-    ],
-    "deepseek-v4-flash-0731": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen3.6-35b-a3b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3.7-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3.7-max": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3.8-max": [
+    "qwen3.8-flash": [
       {
         "type": "toggle"
       },
@@ -194,8 +136,50 @@
       },
       {
         "type": "budget_tokens",
-        "min": 0,
         "max": 262144
+      }
+    ],
+    "glm-5.2": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "qwen3.6-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen3.5-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "kimi-k3.1-pro-prime": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "kimi-k3.1-pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
       }
     ],
     "qwen3.5-flash": [
@@ -207,7 +191,7 @@
         "max": 81920
       }
     ],
-    "qwen3.6-flash": [
+    "qwen-flash": [
       {
         "type": "toggle"
       },
@@ -215,21 +199,9 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen3-vl-plus": [
+    "qwen3.7-flash": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3.8-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
       },
       {
         "type": "budget_tokens",
@@ -244,12 +216,13 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen3.6-plus": [
+    "kimi-k3": [
       {
         "type": "toggle"
       },
       {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "qwen3.8-omni-flash": [
@@ -258,7 +231,7 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "qwen3.5-397b-a17b": [
+    "qwen3.7-plus": [
       {
         "type": "toggle"
       },
@@ -266,7 +239,32 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen-plus": [
+    "qwen3.6-35b-a3b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen3.6-27b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "deepseek-v4-flash-0731": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen3-vl-30b-a3b": [
       {
         "type": "toggle"
       },
@@ -285,22 +283,36 @@
         "max": 262144
       }
     ],
-    "kimi-k3.1-pro-prime": [
+    "qwen-plus": [
       {
         "type": "toggle"
       },
       {
-        "type": "effort",
-        "values": ["low", "medium", "high", "max"]
+        "type": "budget_tokens"
       }
     ],
-    "glm-5.2": [
+    "qwen3.7-max": [
       {
         "type": "toggle"
       },
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen3.5-397b-a17b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen3.5-27b": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
     "glm-5.3-prime": [
@@ -309,30 +321,24 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "kimi-k3": [
+    "qwen3.8-max": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "xhigh"]
+      },
+      {
+        "type": "budget_tokens",
+        "min": 0,
+        "max": 262144
       }
     ],
-    "kimi-k3.1-pro": [
-      {
-        "type": "toggle"
-      },
+    "mindlab/macaron-v1.1-venti-pro": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "max"]
-      }
-    ],
-    "qwen3.6-27b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "mindlab/macaron-v1-tall": [
@@ -348,12 +354,6 @@
       }
     ],
     "mindlab/macaron-v1.1-venti": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "mindlab/macaron-v1.1-venti-pro": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
