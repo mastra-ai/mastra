@@ -1,4 +1,5 @@
 import {
+  assertKnowledgePageWritesBatchable,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgePageKeyProblem,
   knowledgeSearchWords,
@@ -32,6 +33,7 @@ import type {
   KnowledgePageLinkKind,
   KnowledgePageSearchHit,
   KnowledgePageStore,
+  KnowledgePageWrite,
   KnowledgePin,
   KnowledgePinKind,
   KnowledgeProvenance,
@@ -436,6 +438,16 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return page && this.#pageReadable(page, input.read) ? clone(page) : null;
   }
 
+  async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
+    const parents: KnowledgePage[] = [];
+    let page = this.#pages.get(input.parentId);
+    while (page && this.#pageReadable(page, input.read) && parents.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
+      parents.push(clone(page));
+      page = page.isScope || !page.parentId ? undefined : this.#pages.get(page.parentId);
+    }
+    return parents;
+  }
+
   async getPages(input: Parameters<Store['getPages']>[0]) {
     return [...new Set(input.ids)]
       .map(id => this.#pages.get(id))
@@ -454,6 +466,52 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return page && this.#pageReadable(page, input.read) ? clone(page) : null;
   }
 
+  async getPageChains(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>> {
+    const ids = [...new Set(input.ids)];
+    const chains = await Promise.all(ids.map(id => this.getPageParents({ parentId: id, read: input.read })));
+    return Object.fromEntries(ids.map((id, i) => [id, chains[i]!]));
+  }
+
+  async getPagesByPaths(input: {
+    scopeId: string;
+    paths: string[][];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    return Promise.all(input.paths.map(path => this.getPageByPath({ scopeId: input.scopeId, path, read: input.read })));
+  }
+
+  async getLastChildPositions(input: { parentIds: string[] }): Promise<Record<string, string | null>> {
+    return Object.fromEntries(
+      [...new Set(input.parentIds)].map(id => [id, this.#children(id).sort(byPosition).at(-1)?.position ?? null]),
+    );
+  }
+
+  async getPageSubtrees(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>> {
+    const out: Record<string, KnowledgePage[] | null> = Object.fromEntries(input.rootIds.map(id => [id, null]));
+    for (const rootId of new Set(input.rootIds)) {
+      const pages: KnowledgePage[] = [];
+      for (let i = -1; i < pages.length && pages.length <= input.limit; i++) {
+        const parentId = i < 0 ? rootId : pages[i]!.id;
+        pages.push(...this.#children(parentId).filter(page => !page.isScope));
+      }
+      out[rootId] = pages.length > input.limit ? null : pages.map(clone);
+    }
+    return out;
+  }
+
+  async listNotesByPages(input: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<Record<string, KnowledgeNote[]>> {
+    const notes: Record<string, KnowledgeNote[]> = Object.fromEntries([...new Set(input.pageIds)].map(id => [id, []]));
+    for (const note of [...this.#notes.values()].sort(oldestFirst)) {
+      if (Object.hasOwn(notes, note.pageId) && !note.deletedAt && this.#noteVisible(note, input.read)) {
+        notes[note.pageId]!.push(clone(note));
+      }
+    }
+    return notes;
+  }
+
   async findPagesByName(input: Parameters<Store['findPagesByName']>[0]) {
     const name = canonicalKnowledgeName(input.name);
     return [...this.#pages.values()]
@@ -467,6 +525,17 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .sort(newestFirst)
       .slice(0, pageSize(input.limit))
       .map(clone);
+  }
+
+  async findPagesByNames(input: {
+    names: string[];
+    read: Parameters<Store['findPagesByName']>[0]['read'];
+    scopeId?: string;
+    limit?: number;
+  }): Promise<Record<string, KnowledgePage[]>> {
+    const names = [...new Set(input.names)];
+    const found = await Promise.all(names.map(name => this.findPagesByName({ ...input, name })));
+    return Object.fromEntries(names.map((name, i) => [name, found[i]!]));
   }
 
   async listChildPages(input: Parameters<Store['listChildPages']>[0]) {
@@ -592,6 +661,53 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .sort(byName);
     const { items, nextCursor } = paginate(pages, input.cursor, input.limit);
     return { pages: items.map(clone), ...(nextCursor ? { nextCursor } : {}) };
+  }
+
+  /** The single writes, one by one in input order; all undone if one fails. */
+  async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+    assertKnowledgePageWritesBatchable(input.writes);
+    const before = this.snapshot();
+    try {
+      for (const write of input.writes) {
+        switch (write.op) {
+          case 'create': {
+            const { op: _op, scopeId: _scope, depth: _depth, ...create } = write;
+            await this.createPage(create);
+            break;
+          }
+          case 'update': {
+            const { op: _op, scopeId: _scope, ...update } = write;
+            await this.updatePage(update);
+            break;
+          }
+          case 'move': {
+            const { op: _op, scopeId: _scope, fromScopeId: _from, depth: _depth, ...move } = write;
+            await this.movePage(move);
+            break;
+          }
+          case 'delete':
+            await this.deletePage({ id: write.id, expectedVersion: write.expectedVersion, deletedBy: write.deletedBy });
+            break;
+          case 'add-note': {
+            const { op: _op, scopeId: _scope, ...note } = write;
+            await this.addNote(note);
+            break;
+          }
+          case 'remove-note': {
+            const note = await this.getNote({ id: write.id, read: 'all', includeDeleted: true });
+            if (note && note.pageId !== write.pageId) throw new KnowledgeConflictError(write.id);
+            await this.removeNote({ id: write.id, deletedBy: write.deletedBy, provenance: write.provenance });
+            break;
+          }
+          case 'replace-links':
+            await this.replacePageBodyLinks({ pageId: write.pageId, links: write.links });
+            break;
+        }
+      }
+    } catch (error) {
+      this.restore(before);
+      throw error;
+    }
   }
 
   async createPage(input: Parameters<Store['createPage']>[0]) {

@@ -181,6 +181,7 @@ export function StudioPanel(props: Partial<TracesExplorerPanelProps>) {
   return (
     <TracesExplorer.Panel
       trace={trace}
+      spans={<TracesExplorer.Spans traceSpans={trace?.fullTrace?.spans} />}
       navigation={{ ...studioNavigation, onOpenTrace: traceHref ? traceId => navigate(traceHref(traceId)) : undefined }}
       scorers={scorers.data}
       isLoadingScorers={scorers.isLoading}
