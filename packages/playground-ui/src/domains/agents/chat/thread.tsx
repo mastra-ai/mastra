@@ -222,6 +222,7 @@ const ThreadContent = ({
                 >
                   <BracketOverlay containerRef={messagesContainerRef} />
                   <TranscriptAnnotations />
+                  {features.slots?.transcriptStart}
                   {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
                   <ArrivalScope>
                     {turnGroups.map((group, index) => {

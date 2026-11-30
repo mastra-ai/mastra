@@ -52,6 +52,8 @@ export interface AgentChatSlots {
   voiceCallButton?: ReactNode;
   /** A status line under the composer: where the run happens, what it costs, what it remembers. */
   composerStatus?: ReactNode;
+  /** Above the first message, such as where a channel thread started. */
+  transcriptStart?: ReactNode;
 }
 
 export interface AgentChatObservationalMemory {
