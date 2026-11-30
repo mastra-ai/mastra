@@ -35,6 +35,7 @@ function member(userId: string, firstName: string, lastName: string | null = nul
 let members: Member[];
 let memberListRequests: Array<{ authorization?: string; organization?: string; after: string | null }>;
 let failMemberList: boolean;
+let endlessCursor: boolean;
 
 let originalCwd: string;
 let cwdWithoutProjectConfig: string;
@@ -68,7 +69,7 @@ beforeAll(async () => {
     res.writeHead(200, { 'content-type': 'application/json' }).end(
       JSON.stringify({
         members: members.slice(start, end),
-        nextCursor: end < members.length ? String(end) : null,
+        nextCursor: endlessCursor || end < members.length ? String(end) : null,
         canLeaveOrganization: true,
       }),
     );
@@ -89,6 +90,7 @@ beforeEach(() => {
   members = [member('user_alice', 'Alice', 'Smith'), member('user_bob', 'Bob'), member('user_carol', 'Carol')];
   memberListRequests = [];
   failMemberList = false;
+  endlessCursor = false;
 });
 
 afterEach(() => {
@@ -191,6 +193,31 @@ describe('MastraAuthStudio member lookup', () => {
   it('uses the deployment platform token from the environment', async () => {
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', TOKEN);
     const auth = createAuth({});
+
+    expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
+  });
+
+  it('falls back to the org secret key when the shared API refuses the deployment token', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'project_jwt');
+    vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', TOKEN);
+    const auth = createAuth({});
+
+    expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
+    expect(memberListRequests.map(request => request.authorization)).toEqual([
+      'Bearer project_jwt',
+      `Bearer ${TOKEN}`,
+      `Bearer ${TOKEN}`,
+    ]);
+  });
+
+  it('keeps the last full list when a refresh hits the page cap before the list ends', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const auth = createAuth();
+    await auth.getUser('user_alice');
+
+    members[0] = member('user_alice', 'Alicia', 'Smith');
+    endlessCursor = true;
+    advanceClock(DAY_MS);
 
     expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
   });

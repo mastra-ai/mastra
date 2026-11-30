@@ -80,7 +80,8 @@ export interface MastraAuthStudioOptions extends MastraAuthProviderOptions<Studi
   /**
    * Platform credential used to list the organization's members, so user IDs
    * (e.g. a resource's author or owner) resolve to names and avatars.
-   * Falls back to `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`.
+   * Falls back to `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`;
+   * a credential the shared API refuses is skipped in favor of the next one.
    * Without one, `getUser` and `getUsers` resolve nothing.
    */
   platformAccessToken?: string;
@@ -267,7 +268,7 @@ export class MastraAuthStudio
   /** The request's current sealed cookie once a shared API call renewed it: the inbound one's refresh token is spent. */
   private renewedSessionCookies = new WeakMap<Request, string>();
 
-  private platformAccessToken: string | undefined;
+  private platformCredentials: string[];
   private memberDirectory: MemberDirectory | null = null;
   private memberDirectoryRefresh: Promise<MemberDirectory | null> | null = null;
   private memberDirectoryFetchStartedAt: number | undefined;
@@ -282,11 +283,13 @@ export class MastraAuthStudio
     // env var typically isn't exported but the project is linked to an org.
     this.organizationId =
       options?.organizationId || process.env.MASTRA_ORGANIZATION_ID || readOrganizationIdFromProjectConfig();
-    this.platformAccessToken =
-      options?.platformAccessToken?.trim() ||
-      process.env.MASTRA_PLATFORM_ACCESS_TOKEN?.trim() ||
-      process.env.MASTRA_PLATFORM_SECRET_KEY?.trim() ||
-      undefined;
+    this.platformCredentials = [
+      ...new Set(
+        [options?.platformAccessToken, process.env.MASTRA_PLATFORM_ACCESS_TOKEN, process.env.MASTRA_PLATFORM_SECRET_KEY]
+          .map(credential => credential?.trim())
+          .filter((credential): credential is string => !!credential),
+      ),
+    ];
 
     // Strip trailing slash
     if (this.sharedApiUrl.endsWith('/')) {
@@ -701,17 +704,26 @@ export class MastraAuthStudio
   }
 
   private refreshMemberDirectory(): Promise<MemberDirectory | null> {
-    if (!this.platformAccessToken) return Promise.resolve(null);
+    if (this.platformCredentials.length === 0) return Promise.resolve(null);
     if (!this.memberDirectoryRefresh) {
       this.memberDirectoryFetchStartedAt = Date.now();
-      this.memberDirectoryRefresh = this.fetchMemberDirectory(this.platformAccessToken).finally(() => {
+      this.memberDirectoryRefresh = this.fetchMemberDirectoryWithAnyCredential().finally(() => {
         this.memberDirectoryRefresh = null;
       });
     }
     return this.memberDirectoryRefresh;
   }
 
-  private async fetchMemberDirectory(token: string): Promise<MemberDirectory | null> {
+  /** Try each credential in order, moving on only when the shared API refuses one (401/403). */
+  private async fetchMemberDirectoryWithAnyCredential(): Promise<MemberDirectory | null> {
+    for (const token of this.platformCredentials) {
+      const result = await this.fetchMemberDirectory(token);
+      if (result !== 'refused') return result;
+    }
+    return null;
+  }
+
+  private async fetchMemberDirectory(token: string): Promise<MemberDirectory | 'refused' | null> {
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
     if (this.organizationId) headers['x-organization-id'] = this.organizationId;
     const users = new Map<string, StudioUser>();
@@ -726,7 +738,7 @@ export class MastraAuthStudio
         });
         if (!res.ok) {
           this.reportMemberDirectoryFailure('shared API refused the member list', { status: res.status });
-          return null;
+          return res.status === 401 || res.status === 403 ? 'refused' : null;
         }
         const data = (await res.json()) as MemberListPage;
         for (const member of data.members) {
@@ -739,7 +751,10 @@ export class MastraAuthStudio
             role: member.role ?? undefined,
           });
         }
-        if (!data.nextCursor) break;
+        if (!data.nextCursor) {
+          this.memberDirectory = { users, fetchedAt: Date.now() };
+          return this.memberDirectory;
+        }
         after = data.nextCursor;
       }
     } catch (error) {
@@ -748,8 +763,11 @@ export class MastraAuthStudio
       });
       return null;
     }
-    this.memberDirectory = { users, fetchedAt: Date.now() };
-    return this.memberDirectory;
+    // A list cut off at the page cap would drop members, so keep the previous one.
+    this.reportMemberDirectoryFailure('member list exceeded the page limit', {
+      pages: MEMBER_DIRECTORY_MAX_PAGES,
+    });
+    return null;
   }
 
   /** Warn on the first failure only: every lookup retries, so later ones would repeat it each minute. */
