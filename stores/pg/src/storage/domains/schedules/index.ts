@@ -55,12 +55,12 @@ function toNumber(val: unknown): number {
 
 /**
  * Root rows keep the public id as their `id`, exactly as before tenants. A
- * tenant's row gets a random `id` and keeps its public id in `local_id`, unique
+ * tenant's row gets a random `id` and keeps its public id in `tenant_key`, unique
  * per tenant, so tenant ids never collide with root ids (including ids saved
  * before this release) or with another tenant's.
  */
 function publicId(row: Record<string, any>): string {
-  return String(row.local_id ?? row.id);
+  return String(row.tenant_key ?? row.id);
 }
 
 /**
@@ -69,7 +69,7 @@ function publicId(row: Record<string, any>): string {
  */
 const TENANT_COLUMNS = {
   tenant_id: { type: 'text', nullable: true },
-  local_id: { type: 'text', nullable: true },
+  tenant_key: { type: 'text', nullable: true },
 } as const;
 const SCHEDULES_SCHEMA = { ...TABLE_SCHEMAS[TABLE_SCHEDULES], ...TENANT_COLUMNS };
 const TRIGGERS_SCHEMA = { ...TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS], ...TENANT_COLUMNS };
@@ -170,12 +170,12 @@ export class SchedulesPG extends SchedulesStorage {
     params.push(id);
     const idParam = `$${params.length}`;
     if (this.#tenantId === undefined) return `id = ${idParam} AND tenant_id IS NULL`;
-    return `local_id = ${idParam} AND ${this.#tenantCondition(params)}`;
+    return `tenant_key = ${idParam} AND ${this.#tenantCondition(params)}`;
   }
 
-  /** `id` and `local_id` for a new row with this public id. */
-  #keys(id: string): { id: string; local_id: string | null } {
-    return this.#tenantId === undefined ? { id, local_id: null } : { id: crypto.randomUUID(), local_id: id };
+  /** `id` and `tenant_key` for a new row with this public id. */
+  #keys(id: string): { id: string; tenant_key: string | null } {
+    return this.#tenantId === undefined ? { id, tenant_key: null } : { id: crypto.randomUUID(), tenant_key: id };
   }
 
   /** `tenant_id` match for this view; `$n` is pushed onto `params`. */
@@ -190,13 +190,13 @@ export class SchedulesPG extends SchedulesStorage {
     await this.#db.alterTable({
       tableName: TABLE_SCHEDULES,
       schema: SCHEDULES_SCHEMA,
-      ifNotExists: ['run_at', 'end_at', 'tenant_id', 'local_id'],
+      ifNotExists: ['run_at', 'end_at', 'tenant_id', 'tenant_key'],
     });
     await this.#db.createTable({ tableName: TABLE_SCHEDULE_TRIGGERS, schema: TRIGGERS_SCHEMA });
     await this.#db.alterTable({
       tableName: TABLE_SCHEDULE_TRIGGERS,
       schema: TRIGGERS_SCHEMA,
-      ifNotExists: ['tenant_id', 'local_id'],
+      ifNotExists: ['tenant_id', 'tenant_key'],
     });
     // Required (not a default index): it is what keeps a tenant's ids unique.
     for (const def of SchedulesPG.getTenantKeyIndexDefs()) await this.#db.createIndex(def);
@@ -270,7 +270,7 @@ export class SchedulesPG extends SchedulesStorage {
   }
 
   /**
-   * Unique `(tenant_id, local_id)` on both tables: one public id per tenant.
+   * Unique `(tenant_id, tenant_key)` on both tables: one public id per tenant.
    * Unprefixed (index names are already per schema) so a long schema name can
    * never push this required index past Postgres' 63-character limit.
    */
@@ -278,7 +278,7 @@ export class SchedulesPG extends SchedulesStorage {
     return [
       { name: 'mastra_schedules_tenant_key', table: TABLE_SCHEDULES },
       { name: 'mastra_schedule_triggers_tenant_key', table: TABLE_SCHEDULE_TRIGGERS },
-    ].map(def => ({ ...def, columns: ['tenant_id', 'local_id'], unique: true }));
+    ].map(def => ({ ...def, columns: ['tenant_id', 'tenant_key'], unique: true }));
   }
 
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
