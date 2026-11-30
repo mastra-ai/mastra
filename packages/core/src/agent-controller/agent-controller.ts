@@ -1176,6 +1176,7 @@ export class AgentController<TState = {}> {
         ...(this.config.observability ? { observability: this.config.observability } : {}),
         ...(gateways ? { gateways } : {}),
       });
+      this.#internalMastra.__setStandaloneAgentController(this);
       await this.#internalMastra.getStorage()!.init();
     } else if (this.#externalMastra) {
       // Registered on a parent Mastra: don't build an internal Mastra, but make
@@ -2998,6 +2999,7 @@ export class AgentController<TState = {}> {
     // The AgentController owns no session; per-session teardown (thread-subscription
     // cleanup) is the caller's responsibility via `session.thread.*`. Here we
     // only tear down AgentController-shared resources.
+    this.#internalMastra?.__unregisterHooks();
     await this.stopIntervals();
   }
 
