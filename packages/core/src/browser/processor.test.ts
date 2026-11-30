@@ -87,23 +87,26 @@ describe('BrowserContextProcessor', () => {
       expect(systemMessages[0].content).not.toContain('test-session-123');
     });
 
-    it('keeps the system text identical when the session id and CDP URL change', () => {
-      const contentFor = (sessionId: string, cdpUrl: string) => {
+    it('keeps the system text identical when the session id changes', () => {
+      const contentFor = (sessionId: string) => {
         const requestContext = threadContext();
         requestContext.set('browser', {
           provider: 'agent-browser',
           providerType: 'cli',
           sessionId,
-          cdpUrl,
+          cdpUrl: 'ws://127.0.0.1:9222/a',
           headless: false,
         });
         return (processor.processInput(createInputArgs({ requestContext })) as any).systemMessages[0].content;
       };
 
-      const first = contentFor('agent-browser-1', 'ws://127.0.0.1:9222/a');
-      const second = contentFor('agent-browser-2', 'ws://127.0.0.1:9333/b');
-      expect(first === second, 'browser system text changed with session id or CDP URL').toBe(true);
-      expect(first.includes('CDP WebSocket URL'), 'CDP URL in system text').toBe(false);
+      const first = contentFor('agent-browser-1');
+      const second = contentFor('agent-browser-2');
+      expect(first === second, 'browser system text changed with the session id').toBe(true);
+      // The CDP URL can carry credentials, so it never moves into persisted, client-visible state.
+      expect(first.includes('CDP WebSocket URL: ws://127.0.0.1:9222/a'), 'CDP URL missing from system text').toBe(
+        true,
+      );
     });
 
     it('keeps the session id and CDP URL in system text when no thread can carry the state', () => {
@@ -249,22 +252,22 @@ describe('BrowserContextProcessor', () => {
       );
     });
 
-    it('names the session id and CDP URL in the open browser snapshot', async () => {
+    it('names the session id in the open browser snapshot and keeps the CDP URL out of the state', async () => {
       const result = await processor.computeStateSignal(
         createStateArgs({
           provider: 'agent-browser',
           providerType: 'cli',
           sessionId: 'agent-browser-1',
-          cdpUrl: 'ws://127.0.0.1:9222/a',
+          cdpUrl: 'wss://connect.example.test/?apiKey=secret-token',
           isOpen: true,
         }),
       );
 
       expect(result?.contents).toContain('Session ID: agent-browser-1.');
-      expect(result?.contents).toContain('CDP WebSocket URL: ws://127.0.0.1:9222/a.');
-      expect(result?.value).toEqual(
-        expect.objectContaining({ sessionId: 'agent-browser-1', cdpUrl: 'ws://127.0.0.1:9222/a' }),
-      );
+      expect(result?.value).toEqual(expect.objectContaining({ sessionId: 'agent-browser-1' }));
+      const serialized = JSON.stringify(result);
+      expect(serialized.includes('secret-token'), 'CDP URL reached the persisted state signal').toBe(false);
+      expect(serialized.includes('connect.example.test'), 'CDP URL reached the persisted state signal').toBe(false);
     });
 
     it('does not emit again while the session id and CDP URL stay the same', async () => {
@@ -288,35 +291,64 @@ describe('BrowserContextProcessor', () => {
       expect(await processor.computeStateSignal(createStateArgs(ctx, [active as any]))).toBeUndefined();
     });
 
-    it('sends a delta when the CDP URL changes', async () => {
+    it('sends no update when only the CDP URL changes', async () => {
+      const ctx = (cdpUrl: string): BrowserContext => ({
+        provider: 'agent-browser',
+        providerType: 'cli',
+        sessionId: 'agent-browser-1',
+        cdpUrl,
+        isOpen: true,
+      });
+      const first = await processor.computeStateSignal(createStateArgs(ctx('ws://127.0.0.1:9222/a')));
+      const active = createSignal({
+        type: 'state',
+        contents: first!.contents as string,
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: first!.cacheKey, version: 1 },
+          browser: first!.value,
+        },
+      });
+
+      expect(
+        await processor.computeStateSignal(createStateArgs(ctx('ws://127.0.0.1:9333/b'), [active as any])),
+      ).toBeUndefined();
+    });
+
+    it('sends a delta when the session id changes', async () => {
       const active = createSignal({
         type: 'state',
         contents: 'Browser is open.',
         metadata: {
           state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
-          browser: { open: true, sessionId: 'agent-browser-1', cdpUrl: 'ws://127.0.0.1:9222/a' },
+          browser: { open: true, sessionId: 'agent-browser-1' },
         },
       });
 
       const result = await processor.computeStateSignal(
-        createStateArgs(
-          {
-            provider: 'agent-browser',
-            providerType: 'cli',
-            sessionId: 'agent-browser-1',
-            cdpUrl: 'ws://127.0.0.1:9333/b',
-            isOpen: true,
-          },
-          [active as any],
-        ),
+        createStateArgs({ provider: 'agent-browser', sessionId: 'agent-browser-2', isOpen: true }, [active as any]),
       );
 
       expect(result).toEqual(
-        expect.objectContaining({
-          mode: 'delta',
-          contents: 'changed: CDP WebSocket URL changed to ws://127.0.0.1:9333/b',
-          delta: { cdpUrl: 'ws://127.0.0.1:9333/b' },
-        }),
+        expect.objectContaining({ mode: 'delta', contents: 'changed: session ID changed to agent-browser-2' }),
+      );
+    });
+
+    it('says the session id is gone when an open browser loses it', async () => {
+      const active = createSignal({
+        type: 'state',
+        contents: 'Browser is open.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          browser: { open: true, sessionId: 'agent-browser-1' },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', isOpen: true }, [active as any]),
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({ mode: 'delta', contents: 'changed: session ID is no longer available' }),
       );
     });
 

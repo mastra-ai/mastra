@@ -353,17 +353,16 @@ describe('Agent browser integration', () => {
       expect(system.includes('Session ID: agent-browser-1000'), 'session id missing from the prompt').toBe(true);
     });
 
-    it('keeps the CLI CDP URL out of system text and gives it in the browser state', async () => {
-      const first = await promptFor({ id: 'agent-browser-1000', providerType: 'cli', cdpUrl: 'ws://127.0.0.1:9222/a' });
-      const second = await promptFor({
-        id: 'agent-browser-2000',
-        providerType: 'cli',
-        cdpUrl: 'ws://127.0.0.1:9333/b',
-      });
+    it('keeps the CLI CDP URL in system text and out of the thread state', async () => {
+      // A CDP URL can carry credentials. State signals are stored on the thread and streamed to
+      // clients, so the URL stays in the system message only.
+      const cdpUrl = 'wss://connect.example.test/?apiKey=secret-token';
+      const first = await promptFor({ id: 'agent-browser-1000', providerType: 'cli', cdpUrl });
+      const second = await promptFor({ id: 'agent-browser-2000', providerType: 'cli', cdpUrl });
 
-      expect(first.system.includes('ws://127.0.0.1:9222/a'), 'CDP URL leaked into system text').toBe(false);
+      expect(first.system.includes(`CDP WebSocket URL: ${cdpUrl}`), 'CDP URL missing from system text').toBe(true);
       expect(first.system === second.system, 'system text differs between processes').toBe(true);
-      expect(first.rest.includes('CDP WebSocket URL: ws://127.0.0.1:9222/a'), 'CDP URL missing from state').toBe(true);
+      expect(first.rest.includes('secret-token'), 'CDP URL reached the thread state').toBe(false);
     });
   });
 });
