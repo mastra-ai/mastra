@@ -4,6 +4,10 @@
  * caching follow https://github.com/modelcontextprotocol/experimental-ext-server-card (commit 28db12c).
  */
 
+import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/server';
+
+import { MCP_PROTOCOL_VERSION } from './types';
+
 /** The only `$schema` value a v1 Server Card may carry. */
 export const SERVER_CARD_SCHEMA_URL = 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
 /** Media type Server Cards are served with. */
@@ -132,9 +136,14 @@ function assertText(field: string, value: string | undefined): void {
   }
 }
 
+/** Whether `name` is a valid Server Card name: reverse-DNS with exactly one slash, 3–200 characters. */
+export function isServerCardName(name: string): boolean {
+  return name.length >= 3 && name.length <= 200 && NAME_PATTERN.test(name);
+}
+
 /** Throws when `name` isn't a valid Server Card name. */
 export function assertServerCardName(name: string): void {
-  if (name.length < 3 || name.length > 200 || !NAME_PATTERN.test(name)) {
+  if (!isServerCardName(name)) {
     throw new Error(
       `Server Card name "${name}" must be a reverse-DNS name with exactly one slash, such as "com.example/weather"`,
     );
@@ -165,6 +174,14 @@ export function defaultServerCardName(endpointUrl: string, id: string): string {
     : hostname.split('.').reverse().join('.');
   const slug = id.replace(/[^a-zA-Z0-9._-]/g, '-') || 'server';
   return `${namespace || 'localhost'}/${slug}`;
+}
+
+/**
+ * Protocol revisions an `MCPServer` Streamable HTTP endpoint negotiates, for a card's `supportedProtocolVersions`:
+ * 2026-07-28, plus the SDK's 2025-era revisions (down to 2024-10-07) when it runs with `legacy: 'stateless'`.
+ */
+export function serverCardProtocolVersions(legacy: 'reject' | 'stateless' = 'reject'): string[] {
+  return legacy === 'stateless' ? [MCP_PROTOCOL_VERSION, ...SUPPORTED_PROTOCOL_VERSIONS] : [MCP_PROTOCOL_VERSION];
 }
 
 /**

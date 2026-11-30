@@ -53,7 +53,6 @@ import {
   inputRequired,
   inputResponse,
   isInitializeRequest,
-  SUPPORTED_PROTOCOL_VERSIONS,
   specTypeSchemas,
 } from '@modelcontextprotocol/server';
 import type {
@@ -109,7 +108,9 @@ import {
   SERVER_CARD_PATH_SUFFIX,
   createServerCard,
   defaultServerCardName,
+  isServerCardName,
   renderServerCard,
+  serverCardProtocolVersions,
   toServerCardText,
   validateServerCardOptions,
 } from './server-card';
@@ -144,7 +145,6 @@ import {
   withLoadedSteps,
 } from './tasks/workflow-runs';
 import type { AnsweredSuspension, WorkflowRunView, WorkflowTaskContext } from './tasks/workflow-runs';
-import { MCP_PROTOCOL_VERSION } from './types';
 import type {
   AppResources,
   MCPAuthInfoToUserMapper,
@@ -2600,13 +2600,6 @@ export class MCPServer extends MCPServerBase {
     }
   }
 
-  /** Protocol revisions the Streamable HTTP endpoint negotiates: 2026-07-28, plus the 2025-era ones under `legacy: 'stateless'`. */
-  private supportedProtocolVersions(): string[] {
-    return this.legacy === 'stateless'
-      ? [MCP_PROTOCOL_VERSION, ...SUPPORTED_PROTOCOL_VERSIONS]
-      : [MCP_PROTOCOL_VERSION];
-  }
-
   /**
    * Builds this server's MCP Server Card (SEP-2127) for its Streamable HTTP endpoint, applying the `serverCard`
    * overrides. Use it to serve the card from your own host; `startHTTP` serves it when `serverCard` is set.
@@ -2621,11 +2614,7 @@ export class MCPServer extends MCPServerBase {
       overrides.repository ??
       (this.repository && { url: this.repository.url, source: this.repository.source, id: this.repository.id });
     return createServerCard({
-      name:
-        overrides.name ??
-        (/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/.test(this.name) && this.name.length <= 200
-          ? this.name
-          : defaultServerCardName(endpoint, this.id)),
+      name: overrides.name ?? (isServerCardName(this.name) ? this.name : defaultServerCardName(endpoint, this.id)),
       version: this.version,
       description: overrides.description ?? toServerCardText(this.description || `${this.name} MCP server`),
       title: overrides.title ?? toServerCardText(this.title || this.name),
@@ -2633,7 +2622,7 @@ export class MCPServer extends MCPServerBase {
       repository,
       icons: overrides.icons ?? this.icons,
       remotes: [
-        { type: 'streamable-http', url: endpoint, supportedProtocolVersions: this.supportedProtocolVersions() },
+        { type: 'streamable-http', url: endpoint, supportedProtocolVersions: serverCardProtocolVersions(this.legacy) },
       ],
     });
   }

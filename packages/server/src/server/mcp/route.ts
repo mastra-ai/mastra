@@ -278,26 +278,28 @@ export const BUILTIN_MCP_SERVER_CARD_ROUTE: ServerRoute = createRoute({
       throw new HTTPException(404, { message: 'Not Found' });
     }
     const mcp = await importMCP(mastra);
-    // `@mastra/mcp` versions before Server Card support.
-    if (typeof mcp.serverCardResponse !== 'function') throw new HTTPException(404, { message: 'Not Found' });
+    // `@mastra/mcp` versions before these Server Card helpers.
+    if (typeof mcp.serverCardProtocolVersions !== 'function') throw new HTTPException(404, { message: 'Not Found' });
     const { url: cardUrl, ...overrides } = mcpConfig?.card ?? {};
     const serverInfo = mcpConfig?.serverInfo ?? {};
+    const name = serverInfo.name ?? 'Mastra';
     const requestUrl = request?.url ?? `http://localhost${routePrefix ?? ''}${BUILTIN_MCP_SERVER_CARD_ROUTE.path}`;
     const pinnedUrl = cardUrl ?? mcpConfig?.oauth?.resource;
     const url = pinnedUrl ?? `${new URL(requestUrl).origin}${routePrefix ?? ''}${getBuiltinMCPMountedPath(mastra)}`;
-    const server = new mcp.MCPServer({
-      id: BUILTIN_MCP_SERVER_ID,
-      name: serverInfo.name ?? 'Mastra',
+    const card = mcp.createServerCard({
+      ...overrides,
+      name:
+        overrides.name ?? (mcp.isServerCardName(name) ? name : mcp.defaultServerCardName(url, BUILTIN_MCP_SERVER_ID)),
       version: serverInfo.version ?? '1.0.0',
-      title: serverInfo.title,
-      tools: {},
-      legacy: 'stateless',
-      requestState: { key: getRequestStateKey() },
-      serverCard: { description: BUILTIN_MCP_CARD_DESCRIPTION, ...overrides, url },
+      description: overrides.description ?? BUILTIN_MCP_CARD_DESCRIPTION,
+      title: overrides.title ?? mcp.toServerCardText(serverInfo.title || name),
+      // The built-in MCP route runs its MCPServer with `legacy: 'stateless'`.
+      remotes: [
+        { type: 'streamable-http', url, supportedProtocolVersions: mcp.serverCardProtocolVersions('stateless') },
+      ],
     });
-    server.__setLogger(mastra.getLogger());
     // A card derived from the request's Host may differ per Host: shared caches revalidate it with the ETag.
-    return mcp.serverCardResponse(server.getServerCard({ url }), request ?? new Request(requestUrl), {
+    return mcp.serverCardResponse(card, request ?? new Request(requestUrl), {
       cacheControl: pinnedUrl ? undefined : 'no-cache',
     });
   },
