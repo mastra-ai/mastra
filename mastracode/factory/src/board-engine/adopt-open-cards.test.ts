@@ -65,4 +65,27 @@ describe('adoptOpenCards', () => {
     expect(asked.length).toBeLessThan(cards.length);
     expect(result).toEqual({ adopted: asked.length - 1, skipped: 0, failed: 1 });
   });
+
+  it("goes on to the next project when one project's cards can't be read", async () => {
+    const asked: string[] = [];
+    const broken = { id: 'fp-broken', orgId: 'org-1' } as FactoryProject;
+    const result = await adoptOpenCards({
+      engine: {
+        adopt: async card => {
+          asked.push(`${card.factoryProjectId}/${card.workItemId}`);
+          return true;
+        },
+      } as FactoryBoardEngine,
+      projects: { listAll: async () => [broken, project] },
+      workItems: {
+        listShared: async scope => {
+          if (scope.factoryProjectId === broken.id) throw new Error('The database is away.');
+          return [cardIn('a', 'making')];
+        },
+      },
+      boards: createBoardRegistry({ boards: [board] }),
+    });
+    expect(asked).toEqual(['fp-1/a']);
+    expect(result).toEqual({ adopted: 1, skipped: 0, failed: 0 });
+  });
 });
