@@ -11,6 +11,6 @@ const { keyId, apiKey } = await project.gateway.createKey({
   spendLimit: { limitUsd: '50', reset: { every: 1, unit: 'month' } },
 });
 
-const { remainingUsd } = await project.gateway.keyBudget(keyId);
+const budget = await project.gateway.keyBudget(keyId); // null without a spend limit
 const byModel = await project.gateway.usage({ from: '2026-11-01', to: '2026-11-30', groupBy: 'model' });
 ```

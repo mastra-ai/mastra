@@ -166,9 +166,13 @@ export class PlatformGateway {
     await this.api.request('DELETE', this.#keys(`/${id(keyId)}`));
   }
 
-  /** What a key with a spend limit has spent and has left in the current period. */
-  async keyBudget(keyId: string): Promise<GatewayKeyBudget> {
-    return (await this.api.request<{ budget: GatewayKeyBudget }>('GET', this.#keys(`/${id(keyId)}/budget`))).budget;
+  /**
+   * What a key with a spend limit has spent and has left in the current period; `null` for a key
+   * without a spend limit.
+   */
+  async keyBudget(keyId: string): Promise<GatewayKeyBudget | null> {
+    const path = this.#keys(`/${id(keyId)}/budget`);
+    return (await this.api.request<{ budget: GatewayKeyBudget | null }>('GET', path)).budget ?? null;
   }
 
   /** The models keys of a region can call. Defaults to `us`. */
@@ -181,6 +185,7 @@ export class PlatformGateway {
   /** The project's Gateway requests in a period, totalled or grouped. */
   async usage(options: GatewayUsageOptions & { view: 'attempts' }): Promise<GatewayAttemptUsage[]>;
   async usage(options: GatewayUsageOptions & { view?: 'requests' }): Promise<GatewayRequestUsage[]>;
+  async usage(options: GatewayUsageOptions): Promise<GatewayRequestUsage[] | GatewayAttemptUsage[]>;
   async usage(options: GatewayUsageOptions): Promise<GatewayRequestUsage[] | GatewayAttemptUsage[]> {
     const query = new URLSearchParams({ from: bound(options.from), to: bound(options.to), projectId: this.projectId });
     if (options.view) query.set('view', options.view);

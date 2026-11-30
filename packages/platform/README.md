@@ -123,7 +123,7 @@ const { keyId, apiKey } = await project.gateway.createKey({
 });
 // `apiKey` is only returned now: store it as MASTRA_GATEWAY_API_KEY.
 
-const { remainingUsd } = await project.gateway.keyBudget(keyId);
+const budget = await project.gateway.keyBudget(keyId); // null for a key without a spend limit
 await project.gateway.updateKey(keyId, { spendLimit: { limitUsd: '100' } });
 
 const byModel = await project.gateway.usage({ from: '2026-11-01', to: '2026-11-30', groupBy: 'model' });
@@ -134,28 +134,65 @@ await project.gateway.revokeKey(keyId);
 
 `updateKey` applies on top of the key's current settings. Pass `expectedRevision` (a key's `policyRevision`) to have it refused when someone changed the key since you read it.
 
+### Datasets and experiments
+
+`project.datasets` has the same methods as `mastra.datasets`, and the datasets it returns have the same methods as `Dataset` from `@mastra/core/datasets`. Reads and writes go to the project's datasets, which Studio shows. Code written against `mastra.datasets` works when given `{ datasets: project.datasets }`.
+
+Experiments are driven by your code: create one, run each item however you like, submit its result with any scores, and finalize it. Results and scores show in Studio.
+
+```ts
+const project = new MastraProject({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
+
+const dataset = await project.datasets.create({ name: 'Billing questions' });
+await dataset.addItems({ items: [{ input: 'Where is my invoice?', groundTruth: 'Billing > Invoices' }] });
+
+const { version } = await dataset.getDetails();
+const { experimentId } = await dataset.createExperiment({ name: 'baseline', version });
+for (const item of await dataset.listItems({ version })) {
+  const output = await answer(item.input);
+  await dataset.submitExperimentResult({
+    experimentId,
+    itemId: item.id,
+    output,
+    scores: [{ scorerId: 'accuracy', score: output === item.groundTruth ? 1 : 0 }],
+    completedAt: new Date(),
+  });
+}
+await dataset.finalizeExperiment({ experimentId });
+```
+
+Compare two to ten experiments of one dataset with `project.datasets.compareExperiments`. Each item comes back with every experiment's output and scores, the first experiment as the baseline unless `baselineId` names another. Studio's Experiments page compares them too.
+
+```ts
+const { baselineId, items } = await project.datasets.compareExperiments({ experimentIds: [baseline, candidate] });
+```
+
+The project needs managed agents set up (`project.setupAgents()`), since its datasets live in their database, and observability on to store scores. The token needs `datasets:write` and `experiments:write`; comparing only needs `experiments:read`. Some core options aren't available and throw a `MastraPlatformError` (status 400, with `body.code` naming the refusal) instead of being ignored:
+
+- The Platform assigns dataset IDs, so `create` takes no `id`.
+- Experiments created from code have no target, so `createExperiment` takes no `targetType`, `targetId`, or `scorers`. Record what ran in `metadata` or `provenance`.
+- `startExperiment`, `startExperimentAsync`, and `runExperimentItem` aren't supported, and neither are the tenancy options (`organizationId`, `projectId`).
+
+Errors the Platform answers with also throw `MastraPlatformError`, carrying its status and body. As with `mastra.datasets`, `get` throws core's `DATASET_NOT_FOUND` for a missing dataset, and `getItem` and `getExperiment` return `null`.
+
 ### Hosted browser
 
-Create a hosted browser from your Mastra Platform project's browser page, then pass its CDP URL to `PlatformBrowser`. Treat the CDP URL as a secret: anyone holding it can connect to that browser. Keep it server-side, do not commit it, and use a secure environment variable such as `MASTRA_BROWSER_CDP_URL`.
+`PlatformBrowser` starts hosted browsers in your Mastra Platform project and connects the agent to them. Set `MASTRA_PLATFORM_ACCESS_TOKEN` (or `MASTRA_PLATFORM_SECRET_KEY`), `MASTRA_PROJECT_ID` and `MASTRA_ENVIRONMENT_ID`, or pass `accessToken`, `projectId` and `environmentId`.
 
 ```ts
 import { Agent } from '@mastra/core/agent';
 import { PlatformBrowser } from '@mastra/platform';
 
 const agent = new Agent({
-  name: 'browser-agent',
+  id: 'browser-agent',
+  name: 'Browser Agent',
+  instructions: 'You browse the web to answer questions.',
   model: 'openai/gpt-4o-mini',
-  browser: new PlatformBrowser({ cdpUrl: process.env.MASTRA_BROWSER_CDP_URL! }),
+  browser: new PlatformBrowser(),
 });
 ```
 
-Alternatively, provide a Mastra Platform project ID and access token to provision a new Browserbase-backed session on demand. Browserbase credentials stay on the Platform server.
-
-```ts
-const browser = new PlatformBrowser({ projectId: 'your-project-id' });
-```
-
-`PlatformBrowser` uses `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY` and `MASTRA_PROJECT_ID` when the corresponding options are omitted for on-demand provisioning. It POSTs `{ projectId }` to `https://platform.mastra.ai/v1/browsers/sessions` (overridable with `apiUrl` or `MASTRA_BROWSER_API_URL`) and connects to the returned CDP URL with shared browser scope. A project access token must be authorized for that project. Supplying `cdpUrl` skips provisioning and does not require a Platform token or project ID.
+By default each thread gets its own browser, which ends when the thread session closes. Use `scope: 'shared'` for one browser across threads. Session settings such as `idleTimeoutSeconds`, `maxDurationSeconds`, `stealth` and `recording` go under `session`. Hosted browsers must be enabled for your organization.
 
 ### Knowledge transport contract
 

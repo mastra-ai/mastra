@@ -1,5 +1,69 @@
 # @mastra/vercel
 
+## 1.6.5-alpha.1
+
+### Patch Changes
+
+- `VercelSandbox` now forwards three Vercel Sandbox options: `region`, `failoverRegions`, and `mounts`. ([#31799](https://github.com/mastra-ai/mastra/pull/31799))
+
+  ```ts
+  import { Drive } from '@vercel/sandbox';
+  import { VercelSandbox } from '@mastra/vercel';
+
+  // Pin creation to a region and list the regions Vercel can fall back to.
+  // A failover region must not repeat `region`.
+  const sandbox = new VercelSandbox({
+    region: 'fra1',
+    failoverRegions: ['iad1', 'sfo1'],
+  });
+
+  // Mount a Drive. A sandbox's main region must match the Drive's region,
+  // so pass the Drive's region here.
+  const drive = await Drive.getOrCreate({ name: 'agent-data' });
+  const mounted = new VercelSandbox({
+    region: drive.region,
+    mounts: { '/data': drive },
+  });
+  ```
+
+  `region` pins sandbox creation to a Vercel region, and `failoverRegions` lists the regions Vercel can fall back to, in order. `mounts` attaches a Vercel Drive to a path inside the sandbox; each value is a `Drive` instance, a `drive.snapshot()` read-only copy, or an explicit `{ drive: string, mode }` pair where `drive` is the Drive's name. A sandbox's main region must match each mounted Drive's region, and only one sandbox at a time can mount a Drive read-write.
+
+  All three options are passed to `Sandbox.create()` and `Sandbox.getOrCreate()`, so a sandbox created for a name uses them. When a sandbox with that name already exists, `getOrCreate` resumes it unchanged: the supplied `region`, `failoverRegions`, and `mounts` don't reconfigure it. Before, the adapter ignored them: every sandbox ran in the SDK default region and no Drives could be attached.
+
+- Updated dependencies [[`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f)]:
+  - @mastra/core@1.87.0-alpha.6
+
+## 1.6.5-alpha.0
+
+### Patch Changes
+
+- Added `VercelSandbox.extendTimeout(ms)` to keep a running MicroVM session alive for longer. Call it when a run would otherwise outlive the sandbox timeout created at construction: ([#31767](https://github.com/mastra-ai/mastra/pull/31767))
+
+  ```typescript
+  const sandbox = new VercelSandbox({ timeout: 300_000 });
+  await sandbox.start();
+
+  await sandbox.extendTimeout(600_000);
+  ```
+
+  If the sandbox isn't running yet, `extendTimeout()` starts it first, and repeated calls reuse the same session instead of creating a new one. Vercel's plan-level maximum session duration still applies, and exceeding it rejects with the provider error unchanged.
+
+- `VercelSandbox` now exposes the creation-time controls the `@vercel/sandbox` SDK already supported. Pass `image` to start from a Vercel Container Registry image, `source: { type: 'snapshot', snapshotId }` to restore a filesystem snapshot, and `networkPolicy` to allow, deny or filter outbound traffic, protecting a newly created sandbox from its first command. Creation options apply only when a new sandbox is created, so an existing sandbox resumed by `sandboxName` keeps the configuration and network policy it was created with. ([#31778](https://github.com/mastra-ai/mastra/pull/31778))
+
+  `runtime` now only defaults to `'node24'` when the sandbox starts from a runtime. It is mutually exclusive with `image` and `source`, and the constructor throws a descriptive error if more than one environment is set. `clone()` inherits the selected image or snapshot source and the network policy along with the rest of the configuration.
+
+  ```ts
+  const offline = new VercelSandbox({ runtime: 'node24', networkPolicy: 'deny-all' });
+
+  const fromImage = new VercelSandbox({
+    image: 'my-repo:v1',
+    networkPolicy: { allow: ['registry.npmjs.org'] },
+  });
+  ```
+
+- Updated dependencies [[`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481)]:
+  - @mastra/core@1.87.0-alpha.5
+
 ## 1.6.4
 
 ### Patch Changes

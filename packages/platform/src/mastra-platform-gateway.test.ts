@@ -117,7 +117,8 @@ function gatewayApi() {
     const key = keys.get(keyId);
     if (!key || key.projectId !== projectId || key.revoked) return send(404, { error: 'Key not found' });
     if (budget) {
-      if (!key.spendLimit) return send(404, { error: 'Key has no spend limit' });
+      // As the Platform does, a key without a spend limit has no budget.
+      if (!key.spendLimit) return send(200, { budget: null });
       const spent = calls.filter(c => c.keyId === key.keyId).length * 0.25;
       return send(200, {
         budget: {
@@ -201,7 +202,7 @@ describe('MastraProject gateway', () => {
 
     const uncapped = await gateway.updateKey(keyId, { spendLimit: null });
     expect(uncapped.spendLimit).toBeUndefined();
-    await expect(gateway.keyBudget(keyId)).rejects.toMatchObject({ status: 404 });
+    expect(await gateway.keyBudget(keyId)).toBeNull();
   });
 
   it('refuses an update based on a revision that has since changed', async () => {
@@ -243,6 +244,9 @@ describe('MastraProject gateway', () => {
     expect(forA).toMatchObject({ dimension: null, requests: 2 });
 
     const [attempts] = await gateway.usage({ from, to, keyId: b.keyId, view: 'attempts' });
+    // A view chosen at run time is accepted too, and returns either kind of row.
+    const view = ['requests', 'attempts'][1] as 'requests' | 'attempts';
+    expect(await gateway.usage({ from, to, keyId: b.keyId, view })).toEqual([attempts]);
     expect(attempts).toMatchObject({ attempts: 1, totalTokens: { sum: 10 } });
 
     expect(api.usageQueries.every(q => q.get('projectId') === PROJECT_ID)).toBe(true);

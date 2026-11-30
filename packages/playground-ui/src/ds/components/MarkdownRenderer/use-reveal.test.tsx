@@ -193,7 +193,7 @@ describe('useRevealedText', () => {
     expect(result.current).toBe('one');
   });
 
-  it('finishes the last words after the reply stops streaming', () => {
+  it('shows the rest at once when the reply stops streaming', () => {
     const reply = 'A reply that just ended, mid reveal.';
     const { result, rerender } = stream(reply);
 
@@ -201,7 +201,6 @@ describe('useRevealedText', () => {
     expect(result.current).not.toBe(reply);
 
     rerender({ text: reply, streaming: false });
-    drain(() => result.current === reply);
 
     expect(result.current).toBe(reply);
   });
