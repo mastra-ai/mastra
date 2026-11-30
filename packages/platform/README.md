@@ -111,32 +111,80 @@ const files = await project.filesystems.create({ environmentId: production.id, n
 
 Creating Memory instances, Knowledge instances, and databases requires the `admin` role.
 
+### Datasets and experiments
+
+`project.datasets` has the same methods as `mastra.datasets`, and the datasets it returns have the same methods as `Dataset` from `@mastra/core/datasets`. Reads and writes go to the project's datasets, which Studio shows. Code written against `mastra.datasets` works when given `{ datasets: project.datasets }`.
+
+Experiments are driven by your code: create one, run each item however you like, submit its result with any scores, and finalize it. Results and scores show in Studio.
+
+```ts
+const project = new MastraProject({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
+
+const dataset = await project.datasets.create({ name: 'Billing questions' });
+await dataset.addItems({ items: [{ input: 'Where is my invoice?', groundTruth: 'Billing > Invoices' }] });
+
+const { version } = await dataset.getDetails();
+const { experimentId } = await dataset.createExperiment({ name: 'baseline', version });
+for (const item of await dataset.listItems({ version })) {
+  const output = await answer(item.input);
+  await dataset.submitExperimentResult({
+    experimentId,
+    itemId: item.id,
+    output,
+    scores: [{ scorerId: 'accuracy', score: output === item.groundTruth ? 1 : 0 }],
+    completedAt: new Date(),
+  });
+}
+await dataset.finalizeExperiment({ experimentId });
+```
+
+Compare two to ten experiments of one dataset with `project.datasets.compareExperiments`. Each item comes back with every experiment's output and scores, the first experiment as the baseline unless `baselineId` names another. Studio's Experiments page compares them too.
+
+```ts
+const { baselineId, items } = await project.datasets.compareExperiments({ experimentIds: [baseline, candidate] });
+```
+
+The project needs managed agents set up (`project.setupAgents()`), since its datasets live in their database, and observability on to store scores. The token needs `datasets:write` and `experiments:write`; comparing only needs `experiments:read`. Some core options aren't available and throw a `MastraPlatformError` (status 400, with `body.code` naming the refusal) instead of being ignored:
+
+- The Platform assigns dataset IDs, so `create` takes no `id`.
+- Experiments created from code have no target, so `createExperiment` takes no `targetType`, `targetId`, or `scorers`. Record what ran in `metadata` or `provenance`.
+- `startExperiment`, `startExperimentAsync`, and `runExperimentItem` aren't supported, and neither are the tenancy options (`organizationId`, `projectId`).
+
+Errors the Platform answers with also throw `MastraPlatformError`, carrying its status and body. As with `mastra.datasets`, `get` throws core's `DATASET_NOT_FOUND` for a missing dataset, and `getItem` and `getExperiment` return `null`.
+
 ### Hosted browser
 
-`createBrowser` starts a hosted browser session in one of the project's environments and returns a `PlatformBrowser`, a Stagehand browser connected to it. Hand it to an agent as its `browser`.
+`PlatformBrowser` starts hosted browsers in your Mastra Platform project and connects the agent to them. `createBrowser` returns one for the project; it needs an `environmentId` or `MASTRA_ENVIRONMENT_ID`.
 
 ```ts
 import { Agent } from '@mastra/core/agent';
 import { MastraPlatform } from '@mastra/platform';
 
 const platform = new MastraPlatform({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
-const browser = await platform.createBrowser({ environmentId: 'env_123', session: { idleTimeoutSeconds: 600 } });
 
-const agent = new Agent({ id: 'browser-agent', name: 'Browser agent', model: 'openai/gpt-4o-mini', browser });
-
-// Save browser.sessionId to reconnect later; getBrowser throws once the session has ended.
-const again = await platform.getBrowser(browser.sessionId!);
+const agent = new Agent({
+  id: 'browser-agent',
+  name: 'Browser Agent',
+  instructions: 'You browse the web to answer questions.',
+  model: 'openai/gpt-4o-mini',
+  browser: platform.createBrowser({ environmentId: 'env_123', session: { idleTimeoutSeconds: 600 } }),
+});
 ```
 
-A session ends after `idleTimeoutSeconds` (default 300) with nothing connected, or when you end it. `platform.browsers` manages the sessions themselves:
+By default each thread gets its own browser, which ends when the thread session closes. Use `scope: 'shared'` for one browser across threads. Session settings such as `idleTimeoutSeconds`, `maxDurationSeconds`, `stealth` and `recording` go under `session`. Hosted browsers must be enabled for your organization.
+
+`new PlatformBrowser({ environmentId })` also works on its own, with `MASTRA_PLATFORM_ACCESS_TOKEN` (or `MASTRA_PLATFORM_SECRET_KEY`) and `MASTRA_PROJECT_ID`.
+
+`platform.browsers` manages the sessions themselves: list them, watch one, read its activity and recordings, or end it.
 
 ```ts
 const sessions = await platform.browsers.list('env_123');
 const { url } = await platform.browsers.liveView(sessions[0].id);
 await platform.browsers.end(sessions[0].id);
+const usage = await platform.browsers.usage('env_123', { days: 7 });
 ```
 
-`new PlatformBrowser({ environmentId })` also works on its own with `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID`. It starts a session the first time it is used, and another if that one ends. To use a browser you already have, pass its CDP URL instead: `new PlatformBrowser({ cdpUrl })` calls nothing on the Platform. Treat CDP and live view URLs as secrets: anyone holding one can drive the browser until it expires.
+Treat CDP and live view URLs as secrets: anyone holding one can drive or watch the browser until it expires.
 
 ### Knowledge transport contract
 

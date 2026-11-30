@@ -1,338 +1,217 @@
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { getSystemChromePath } from '@internal/browser-test-utils';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MastraProject, PlatformBrowser } from '../index';
-import type { PlatformBrowserSession } from '../index';
-
-const TOKEN = 'project-token';
-const PROJECT_ID = 'proj_1';
-const CHROME = getSystemChromePath();
-
-/** A headless Chrome serving CDP: the browser a hosted session's CDP URL leads to. */
-async function launchChrome(executable: string) {
-  const profile = mkdtempSync(join(tmpdir(), 'platform-browser-'));
-  const chrome = spawn(
-    executable,
-    [
-      '--headless=new',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profile}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      'about:blank',
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
-  );
-  const wsUrl = await new Promise<string>((resolve, reject) => {
-    let output = '';
-    chrome.stderr.on('data', chunk => {
-      output += chunk;
-      const match = output.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (match) resolve(match[1]!);
-    });
-    chrome.once('exit', code => reject(new Error(`Chrome exited with ${code}: ${output}`)));
-  });
-  return {
-    wsUrl,
-    async close() {
-      if (chrome.exitCode === null) {
-        const exited = new Promise(resolve => chrome.once('exit', resolve));
-        chrome.kill();
-        await exited;
-      }
-      rmSync(profile, { recursive: true, force: true });
-    },
-  };
-}
-
 /**
- * A stand-in for the workspace proxy's hosted browser routes (`/v1/projects/:projectId/browsers`).
- * Sessions start running; a CDP URL is only issued for a running one, and leads to `cdpTarget`.
+ * PlatformBrowser against a fake workspace proxy that hands out CDP URLs for a real headless Chromium.
+ *
+ * The browser tests skip only when no Chromium is installed (`npx playwright-core install chromium-headless-shell`).
  */
-function browserProxy() {
-  const sessions = new Map<string, PlatformBrowserSession>();
-  const requests: string[] = [];
-  let nextId = 1;
-  const state = { cdpTarget: '' };
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
+import { chromium } from 'playwright-core';
+import type { Browser } from 'playwright-core';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-  function send(res: ServerResponse, status: number, body: unknown) {
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(body));
-  }
+import { MastraPlatform } from '../mastra-platform';
+import { PlatformBrowser } from './index';
 
-  async function handle(req: IncomingMessage, res: ServerResponse) {
-    const url = new URL(req.url!, 'http://proxy');
-    const method = req.method!;
-    requests.push(`${method} ${url.pathname}`);
-    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
-      return send(res, 401, { error: { type: 'authentication_error', message: 'Unauthorized' } });
-    }
-    const match = url.pathname.match(/^\/v1\/projects\/([^/]+)\/browsers(?:\/([^/]+))?(?:\/([^/]+))?$/);
-    if (!match || match[1] !== PROJECT_ID) return send(res, 404, { error: { type: 'not_found', message: 'nope' } });
-    const [, , sessionId, action] = match;
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    const body = raw ? JSON.parse(raw) : {};
-
-    if (sessionId === 'capabilities') {
-      return send(res, 200, {
-        region: 'us',
-        stealth: true,
-        liveView: { readOnly: false },
-        recording: { formats: ['rrweb'] },
-        activityLog: true,
-        maxIdleTimeoutSeconds: 3600,
-        maxDurationSeconds: 21600,
-      });
-    }
-    if (sessionId === 'usage') {
-      const environmentId = url.searchParams.get('environmentId');
-      const inEnv = [...sessions.values()].filter(s => s.environmentId === environmentId);
-      return send(res, 200, {
-        since: '2026-10-28T00:00:00.000Z',
-        until: '2026-11-27T00:00:00.000Z',
-        sessions: inEnv.length,
-        failed: 0,
-        live: inEnv.filter(s => s.status === 'running').length,
-        browserSeconds: Number(url.searchParams.get('days')) * 10,
-      });
-    }
-    if (!sessionId && method === 'POST') {
-      if (!body.environmentId) return send(res, 400, { error: { type: 'invalid_request', message: 'environmentId' } });
-      const now = new Date().toISOString();
-      const session: PlatformBrowserSession = {
-        id: `brs_${nextId++}`,
-        environmentId: body.environmentId,
-        platformProjectId: PROJECT_ID,
-        provider: 'browserbase',
-        region: 'us',
-        status: 'running',
-        endReason: null,
-        error: null,
-        idleTimeoutSeconds: body.idleTimeoutSeconds ?? 300,
-        maxDurationSeconds: body.maxDurationSeconds ?? null,
-        viewport: body.viewport ?? null,
-        stealth: body.stealth ?? false,
-        recording: body.recording ?? true,
-        startedAt: now,
-        endedAt: null,
-        createdAt: now,
-        updatedAt: now,
-      };
-      sessions.set(session.id, session);
-      return send(res, 201, session);
-    }
-    if (!sessionId && method === 'GET') {
-      const environmentId = url.searchParams.get('environmentId');
-      const page = Number(url.searchParams.get('page'));
-      const all = [...sessions.values()].filter(s => s.environmentId === environmentId).reverse();
-      return send(res, 200, {
-        browserSessions: all.slice((page - 1) * 2, page * 2),
-        hasMore: all.length > page * 2,
-        pageSize: 2,
-      });
-    }
-    const session = sessionId ? sessions.get(sessionId) : undefined;
-    if (!session) return send(res, 404, { error: { type: 'not_found', message: 'Browser session not found' } });
-    if (!action && method === 'GET') return send(res, 200, session);
-    if (!action && method === 'DELETE') {
-      Object.assign(session, { status: 'ended', endReason: 'user', endedAt: new Date().toISOString() });
-      return send(res, 200, session);
-    }
-    if (action === 'cdp-url' || action === 'live-view') {
-      if (session.status !== 'running') {
-        return send(res, 409, { error: { type: 'invalid_request', message: 'Browser session is not running' } });
-      }
-      return action === 'cdp-url'
-        ? send(res, 200, {
-            url: state.cdpTarget,
-            expiresAt: new Date(Date.now() + (body.ttlSeconds ?? 300) * 1000).toISOString(),
-          })
-        : send(res, 200, { url: `https://live.example/${session.id}?readOnly=${body.readOnly}`, expiresAt: null });
-    }
-    if (action === 'activity') {
-      return send(res, 200, {
-        entries: [
-          {
-            at: session.createdAt,
-            kind: 'navigation',
-            level: 'info',
-            message: 'Navigated',
-            url: 'https://example.com/',
-            details: null,
-          },
-        ],
-        nextCursor: url.searchParams.get('cursor') ? null : 'next',
-      });
-    }
-    if (action === 'recordings') {
-      return send(res, 200, {
-        recordings: [
-          { recordingId: 'rec_1', format: 'rrweb', status: 'ready', startedAt: session.startedAt, endedAt: null },
-        ],
-      });
-    }
-    return send(res, 404, { error: { type: 'not_found', message: `no route for ${method} ${url.pathname}` } });
-  }
-
-  const server = createServer((req, res) => {
-    handle(req, res).catch(error => send(res, 500, { error: { type: 'server_error', message: String(error) } }));
-  });
-  return { server, sessions, requests, state };
+interface Call {
+  method: string;
+  path: string;
+  authorization: string | undefined;
+  body: unknown;
 }
 
-describe('Platform hosted browsers', () => {
-  let proxy: ReturnType<typeof browserProxy>;
-  let proxyUrl: string;
+/** Starts a real Chromium the way a vendor would, and returns its CDP URL. */
+async function startVendorBrowser(): Promise<{ browser: Browser; cdpUrl: string }> {
+  const port = await freePort();
+  const browser = await chromium.launch({ args: [`--remote-debugging-port=${port}`] });
+  const version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as {
+    webSocketDebuggerUrl: string;
+  };
+  return { browser, cdpUrl: version.webSocketDebuggerUrl };
+}
 
-  beforeAll(async () => {
-    proxy = browserProxy();
-    await new Promise<void>(resolve => proxy.server.listen(0, '127.0.0.1', resolve));
-    const address = proxy.server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
-    proxyUrl = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterAll(async () => {
-    await new Promise<void>(resolve => proxy.server.close(() => resolve()));
-  });
-
-  beforeEach(() => {
-    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', proxyUrl);
-    proxy.requests.length = 0;
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  const project = (accessToken = TOKEN) => new MastraProject({ accessToken, projectId: PROJECT_ID, apiUrl: proxyUrl });
-
-  it('lists, reads, and reports on sessions', async () => {
-    const { browsers } = project();
-    const first = await browsers.create({ environmentId: 'env_list', idleTimeoutSeconds: 60, stealth: true });
-    expect(first).toMatchObject({ status: 'running', idleTimeoutSeconds: 60, stealth: true });
-    await browsers.create({ environmentId: 'env_list' });
-    await browsers.create({ environmentId: 'env_list' });
-
-    // Three sessions over two pages, newest first.
-    expect((await browsers.list('env_list')).map(s => s.id)).toEqual(
-      [...proxy.sessions.values()]
-        .filter(s => s.environmentId === 'env_list')
-        .map(s => s.id)
-        .reverse(),
-    );
-    expect(await browsers.get(first.id)).toEqual(first);
-    expect((await browsers.capabilities()).liveView).toEqual({ readOnly: false });
-    expect(await browsers.usage('env_list', { days: 7 })).toMatchObject({ sessions: 3, live: 3, browserSeconds: 70 });
-    expect((await browsers.activity(first.id)).nextCursor).toBe('next');
-    expect((await browsers.activity(first.id, { cursor: 'next', limit: 10 })).nextCursor).toBeNull();
-    expect(await browsers.recordings(first.id)).toEqual([expect.objectContaining({ recordingId: 'rec_1' })]);
-    expect((await browsers.liveView(first.id, { readOnly: false })).url).toBe(
-      `https://live.example/${first.id}?readOnly=false`,
-    );
-    expect((await browsers.cdpUrl(first.id, { ttlSeconds: 60 })).expiresAt).toEqual(expect.any(String));
-
-    expect(await browsers.end(first.id)).toMatchObject({ status: 'ended', endReason: 'user' });
-    await expect(browsers.cdpUrl(first.id)).rejects.toMatchObject({ status: 409 });
-  });
-
-  it('rejects a request made with a token the proxy does not accept', async () => {
-    await expect(project('sk_wrong').browsers.capabilities()).rejects.toMatchObject({ status: 401 });
-  });
-
-  it('needs an environment to start a session', () => {
-    vi.stubEnv('MASTRA_ENVIRONMENT_ID', '');
-    expect(() => new PlatformBrowser({ accessToken: TOKEN, projectId: PROJECT_ID })).toThrow(
-      'PlatformBrowser: environmentId is required',
-    );
-  });
-
-  describe.skipIf(!CHROME)('with a real browser', () => {
-    let chrome: Awaited<ReturnType<typeof launchChrome>>;
-    const opened: PlatformBrowser[] = [];
-
-    beforeEach(async () => {
-      chrome = await launchChrome(CHROME!);
-      proxy.state.cdpTarget = chrome.wsUrl;
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createNetServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as AddressInfo;
+      server.close(() => resolve(port));
     });
+  });
+}
 
-    afterEach(async () => {
-      for (const browser of opened.splice(0)) await browser.close().catch(() => {});
-      await chrome.close();
-    });
+let canLaunch = true;
+try {
+  await (await startVendorBrowser()).browser.close();
+} catch (error) {
+  if (!String(error).includes("Executable doesn't exist")) throw error;
+  canLaunch = false;
+}
 
-    async function visit(browser: PlatformBrowser, title: string) {
-      const url = `data:text/html,<title>${title}</title>`;
-      // What the browser tools do before each action.
-      await browser.ensureReady();
-      expect(await browser.navigate({ url })).toMatchObject({ success: true, title });
-      expect(await browser.getCurrentUrl()).toBe(url);
+/** Vendor browsers by session id; ending a session closes its browser. */
+const vendorBrowsers = new Map<string, { browser: Browser; cdpUrl: string }>();
+
+let proxy: Server;
+let calls: Call[];
+let nextId: number;
+let failWith: { path: RegExp; status: number; type: string; message: string } | undefined;
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  return raw ? JSON.parse(raw) : undefined;
+}
+
+beforeAll(async () => {
+  proxy = createServer(async (req, res) => {
+    const path = new URL(req.url!, 'http://proxy').pathname;
+    calls.push({ method: req.method!, path, authorization: req.headers.authorization, body: await readBody(req) });
+    res.setHeader('content-type', 'application/json');
+    if (failWith?.path.test(`${req.method} ${path}`)) {
+      res.statusCode = failWith.status;
+      res.end(JSON.stringify({ error: { type: failWith.type, message: failWith.message } }));
+      return;
     }
+    if (req.method === 'POST' && path === '/v1/projects/proj_1/browsers') {
+      const id = `brs_${++nextId}`;
+      if (canLaunch) vendorBrowsers.set(id, await startVendorBrowser());
+      res.statusCode = 201;
+      res.end(JSON.stringify({ id, status: 'running' }));
+    } else if (req.method === 'POST' && /^\/v1\/projects\/proj_1\/browsers\/[^/]+\/cdp-url$/.test(path)) {
+      res.statusCode = 201;
+      res.end(
+        JSON.stringify({
+          url: vendorBrowsers.get(path.split('/')[5]!)?.cdpUrl,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        }),
+      );
+    } else if (req.method === 'DELETE') {
+      const id = path.split('/').pop()!;
+      await vendorBrowsers.get(id)?.browser.close();
+      vendorBrowsers.delete(id);
+      res.end(JSON.stringify({ status: 'ended' }));
+    } else {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: { type: 'not_found', message: 'Not found' } }));
+    }
+  });
+  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  process.env.MASTRA_WORKSPACE_PROXY_URL = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+});
 
-    it('starts a session and drives the browser it leads to', async () => {
-      const browser = await project().createBrowser({ environmentId: 'env_1', session: { idleTimeoutSeconds: 60 } });
-      opened.push(browser);
+afterAll(async () => {
+  delete process.env.MASTRA_WORKSPACE_PROXY_URL;
+  await new Promise(resolve => proxy.close(resolve));
+  await Promise.all([...vendorBrowsers.values()].map(({ browser }) => browser.close()));
+});
 
-      expect(browser.sessionId).toMatch(/^brs_/);
-      expect(proxy.sessions.get(browser.sessionId!)).toMatchObject({ environmentId: 'env_1', idleTimeoutSeconds: 60 });
-      await visit(browser, 'started');
+beforeEach(() => {
+  calls = [];
+  nextId = 0;
+  failWith = undefined;
+});
+
+const options = { accessToken: 'tok_secret', projectId: 'proj_1', environmentId: 'env_1' };
+const created = () => calls.filter(call => call.method === 'POST' && call.path.endsWith('/browsers'));
+const ended = () => calls.filter(call => call.method === 'DELETE').map(call => call.path.split('/').pop());
+
+describe.skipIf(!canLaunch)('PlatformBrowser with a real browser', () => {
+  let browser: PlatformBrowser | undefined;
+  afterEach(async () => {
+    await browser?.close();
+    browser = undefined;
+  });
+
+  it('gives each thread its own hosted browser and ends it with the thread', async () => {
+    browser = new PlatformBrowser({
+      ...options,
+      viewport: { width: 1024, height: 768 },
+      session: { idleTimeoutSeconds: 120, recording: true },
     });
+    await browser.launch();
 
-    it('connects to a running session by ID, and refuses one that has ended', async () => {
-      // Even with an environment to start a replacement in.
-      vi.stubEnv('MASTRA_ENVIRONMENT_ID', 'env_1');
-      const platform = project();
-      const session = await platform.browsers.create({ environmentId: 'env_1' });
+    const page = await (await browser.getManagerForThread('thread-a')).getPage();
+    await page.goto('data:text/html,<title>from platform</title>');
+    expect(await page.title()).toBe('from platform');
+    await browser.getManagerForThread('thread-b');
 
-      const browser = await platform.getBrowser(session.id);
-      opened.push(browser);
-      expect(browser.sessionId).toBe(session.id);
-      await visit(browser, 'reattached');
+    expect(created().map(call => call.body)).toEqual([
+      { environmentId: 'env_1', idleTimeoutSeconds: 120, recording: true, viewport: { width: 1024, height: 768 } },
+      { environmentId: 'env_1', idleTimeoutSeconds: 120, recording: true, viewport: { width: 1024, height: 768 } },
+    ]);
+    expect(calls.every(call => call.authorization === 'Bearer tok_secret')).toBe(true);
 
-      await platform.browsers.end(session.id);
-      const started = proxy.sessions.size;
-      await expect(platform.getBrowser(session.id)).rejects.toThrow();
-      // It didn't start a replacement.
-      expect(proxy.sessions.size).toBe(started);
-    });
+    await browser.closeThreadSession('thread-a');
+    expect(ended()).toEqual(['brs_1']);
 
-    it('starts another session when the one it started has ended', async () => {
-      vi.stubEnv('MASTRA_ENVIRONMENT_ID', 'env_from_env');
-      const browser = new PlatformBrowser({ accessToken: TOKEN, projectId: PROJECT_ID });
-      opened.push(browser);
-      expect(browser.sessionId).toBeUndefined();
+    await browser.close();
+    browser = undefined;
+    expect(ended()).toEqual(['brs_1', 'brs_2']);
+  });
 
-      await visit(browser, 'first');
-      const first = browser.sessionId!;
-      expect(proxy.sessions.get(first)?.environmentId).toBe('env_from_env');
+  it('shares one hosted browser across threads and ends it on close', async () => {
+    browser = new PlatformBrowser({ ...options, scope: 'shared' });
+    await browser.launch();
+    await browser.getManagerForThread('thread-a');
+    await browser.getManagerForThread('thread-b');
+    expect(created()).toHaveLength(1);
 
-      await browser.close();
-      await project().browsers.end(first);
-      // The next session is a different browser.
-      await chrome.close();
-      chrome = await launchChrome(CHROME!);
-      proxy.state.cdpTarget = chrome.wsUrl;
+    await browser.close();
+    browser = undefined;
+    expect(ended()).toEqual(['brs_1']);
+  });
 
-      await visit(browser, 'second');
-      expect(browser.sessionId).not.toBe(first);
-      expect(proxy.sessions.get(browser.sessionId!)?.status).toBe('running');
-    });
+  it('starts browsers in the project createBrowser is called on', async () => {
+    const platform = new MastraPlatform({ accessToken: 'tok_secret', projectId: 'proj_other' });
+    browser = platform.getProject('proj_1').createBrowser({ environmentId: 'env_1', scope: 'shared' });
+    await browser.launch();
+    const page = await (await browser.getManagerForThread('thread-a')).getPage();
+    await page.goto('data:text/html,<title>from the project</title>');
+    expect(await page.title()).toBe('from the project');
+    expect(created().map(call => call.body)).toEqual([{ environmentId: 'env_1' }]);
+    expect(calls.every(call => call.authorization === 'Bearer tok_secret')).toBe(true);
+  });
+});
 
-    it('connects to a supplied CDP URL without calling the Platform', async () => {
-      vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', '');
-      vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', '');
-      const browser = new PlatformBrowser({ cdpUrl: chrome.wsUrl });
-      opened.push(browser);
+describe('PlatformBrowser errors', () => {
+  it('says when hosted browsers are off for the project, without leaking the token', async () => {
+    failWith = { path: /^POST .*\/browsers$/, status: 404, type: 'not_found', message: 'Hosted browsers are off' };
+    const browser = new PlatformBrowser({ ...options, scope: 'shared' });
+    const error = await browser.launch().then(
+      () => undefined,
+      (err: unknown) => err as Error,
+    );
+    expect(error?.message).toContain('PlatformBrowser: hosted browsers are not available for this project (404)');
+    expect(error?.message).not.toContain('tok_secret');
+    await browser.close();
+  });
 
-      await visit(browser, 'direct');
-      expect(browser.sessionId).toBeUndefined();
-      expect(proxy.requests).toEqual([]);
-    });
+  it('says when the org has started too many browsers', async () => {
+    failWith = { path: /^POST .*\/browsers$/, status: 429, type: 'rate_limited', message: 'Slow down' };
+    const browser = new PlatformBrowser({ ...options, scope: 'shared' });
+    await expect(browser.launch()).rejects.toThrow('too many browsers started');
+    await browser.close();
+  });
+
+  it('ends the browser it started when the CDP URL cannot be minted', async () => {
+    failWith = { path: /cdp-url$/, status: 501, type: 'provider_unconfigured', message: 'No relay' };
+    const browser = new PlatformBrowser({ ...options, scope: 'shared' });
+    await expect(browser.launch()).rejects.toThrow('not configured on this Platform deployment (501)');
+    expect(ended()).toEqual(['brs_1']);
+    await browser.close();
+  });
+
+  it('needs an environment', () => {
+    const saved = process.env.MASTRA_ENVIRONMENT_ID;
+    delete process.env.MASTRA_ENVIRONMENT_ID;
+    try {
+      expect(() => new PlatformBrowser({ accessToken: 'tok', projectId: 'proj_1' })).toThrow(
+        'PlatformBrowser: environmentId is required',
+      );
+    } finally {
+      if (saved !== undefined) process.env.MASTRA_ENVIRONMENT_ID = saved;
+    }
   });
 });

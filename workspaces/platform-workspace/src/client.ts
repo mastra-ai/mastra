@@ -171,7 +171,7 @@ export class PlatformClient {
     return this.requestAtPath(`/${this.sandboxProvider}`, path, options);
   }
 
-  /** Calls a project route the proxy serves for every provider, such as `/browsers`. */
+  /** Calls a project route that belongs to no sandbox provider, e.g. `/browsers`. */
   async requestProject(path: string, options: PlatformRequestOptions = {}): Promise<Response> {
     return this.requestAtPath('', path, options);
   }

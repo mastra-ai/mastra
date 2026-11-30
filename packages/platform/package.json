@@ -1,6 +1,6 @@
 {
   "name": "@mastra/platform",
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.0-alpha.3",
   "description": "Mastra Platform hosted Memory, Knowledge, Browser, and workspace clients",
   "type": "module",
   "main": "dist/index.js",
@@ -47,7 +47,7 @@
     "hono": "^4.13.13",
     "@mastra/libsql": "workspace:*",
     "@mastra/redis": "workspace:*",
-    "@internal/browser-test-utils": "workspace:*"
+    "playwright-core": "^1.64.1"
   },
   "peerDependencies": {
     "@mastra/core": ">=1.86.0-0 <2.0.0-0",
@@ -84,9 +84,9 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
+    "@mastra/agent-browser": "workspace:*",
     "@mastra/client-js": "workspace:*",
     "@mastra/connect": "workspace:*",
-    "@mastra/platform-workspace": "workspace:*",
-    "@mastra/stagehand": "workspace:*"
+    "@mastra/platform-workspace": "workspace:*"
   }
 }

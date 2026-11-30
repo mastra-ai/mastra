@@ -1,165 +1,127 @@
-import type { PlatformClient, PlatformRequestOptions } from '@mastra/platform-workspace';
+import { PlatformApiError, PlatformClient } from '@mastra/platform-workspace';
+import type { PlatformAccessToken } from '@mastra/platform-workspace';
 
-export type PlatformBrowserSessionStatus = 'starting' | 'running' | 'ended' | 'failed';
-
-/** A hosted browser session, as the Platform records it. */
-export interface PlatformBrowserSession {
-  id: string;
-  environmentId: string;
-  platformProjectId: string;
-  /** The vendor running the browser. */
-  provider: 'browserbase' | 'kernel' | 'sandbox';
-  region: string;
-  status: PlatformBrowserSessionStatus;
-  /** Why it ended: `user` when someone ended it, `provider` when the vendor did (for example after the idle timeout). */
-  endReason: 'user' | 'provider' | 'max_duration' | 'orphaned' | null;
-  error: string | null;
-  idleTimeoutSeconds: number;
-  maxDurationSeconds: number | null;
-  viewport: { width: number; height: number } | null;
-  stealth: boolean;
-  recording: boolean;
-  startedAt: string | null;
-  endedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface CreatePlatformBrowserSessionInput {
-  environmentId: string;
-  /** How long the browser survives with nothing connected to it. Defaults to 300. */
+/** Options sent when Platform starts a hosted browser. */
+export interface PlatformBrowserSessionOptions {
+  /** Seconds the browser survives with no CDP client connected. Platform defaults to 300. */
   idleTimeoutSeconds?: number;
-  /** Total lifetime cap. Defaults to the vendor's own limit. */
+  /** Total lifetime cap in seconds. Omit to use the vendor's own limit. */
   maxDurationSeconds?: number;
-  viewport?: { width: number; height: number };
+  /** Ask the vendor for anti-bot fingerprinting, where it offers it. */
   stealth?: boolean;
-  /** Defaults to on when the vendor can record. */
+  /** Record the session so it can be replayed in the Platform console, where the vendor offers it. */
   recording?: boolean;
 }
 
-/** What hosted browsers can do in the project's region. */
-export interface PlatformBrowserCapabilities {
-  region: string;
-  stealth: boolean;
-  liveView: { readOnly: boolean } | null;
-  recording: { formats: ('mp4' | 'rrweb')[] } | null;
-  activityLog: boolean;
-  maxIdleTimeoutSeconds: number;
-  maxDurationSeconds: number | null;
+export interface PlatformBrowserSessionsConfig {
+  accessToken?: PlatformAccessToken;
+  projectId?: string;
+  environmentId?: string;
+  fetch?: typeof fetch;
+  session?: PlatformBrowserSessionOptions;
+  viewport?: { width: number; height: number };
 }
 
-/** A URL that expires. Anyone holding it can use the session until then. */
-export interface PlatformBrowserUrl {
-  url: string;
-  expiresAt: string | null;
+export interface OpenedPlatformBrowserSession {
+  id: string;
+  cdpUrl: string;
 }
 
-export interface PlatformBrowserActivity {
-  /** Oldest first. URLs drop their query string, and credentials and typed input are redacted. */
-  entries: {
-    at: string;
-    kind: 'navigation' | 'console' | 'network' | 'protocol';
-    level: 'info' | 'warning' | 'error';
-    message: string;
-    url: string | null;
-    details: Record<string, unknown> | null;
-  }[];
-  nextCursor: string | null;
+/** Reasons the hosted browser routes give that a user can act on. */
+function describeFailure(error: unknown): Error {
+  if (!(error instanceof PlatformApiError)) return error instanceof Error ? error : new Error(String(error));
+  const detail = error.proxyMessage ? `: ${error.proxyMessage}` : '';
+  switch (error.status) {
+    case 401:
+    case 403:
+      return new Error(`PlatformBrowser: the access token was refused (${error.status})${detail}`);
+    case 404:
+      return new Error(`PlatformBrowser: hosted browsers are not available for this project (404)${detail}`);
+    case 429:
+      return new Error(`PlatformBrowser: too many browsers started, wait a minute and try again (429)${detail}`);
+    case 501:
+      return new Error(`PlatformBrowser: hosted browsers are not configured on this Platform deployment (501)`);
+    default:
+      return new Error(`PlatformBrowser: request failed (${error.status})${detail}`);
+  }
 }
 
-export interface PlatformBrowserRecording {
-  recordingId: string;
-  format: 'mp4' | 'rrweb';
-  status: 'recording' | 'ready' | 'failed';
-  startedAt: string | null;
-  endedAt: string | null;
-}
-
-export interface PlatformBrowserUsage {
-  since: string;
-  until: string;
-  sessions: number;
-  failed: number;
-  live: number;
-  browserSeconds: number;
-}
-
-/**
- * The project's hosted browser sessions. Use `createBrowser` or `getBrowser` on the project to
- * drive one from an agent.
- */
+/** Starts, connects to and ends hosted browsers through the Platform workspace proxy. */
 export class PlatformBrowserSessions {
-  constructor(private readonly client: PlatformClient) {}
+  readonly #client: PlatformClient;
+  readonly #environmentId: string;
+  readonly #session: PlatformBrowserSessionOptions;
+  readonly #viewport: { width: number; height: number } | undefined;
 
-  async #request<T>(path: string, options: PlatformRequestOptions = {}): Promise<T> {
-    const { body, ...rest } = options;
-    const response = await this.client.requestProject(`/browsers${path}`, {
-      ...rest,
-      ...(body !== undefined && { body, headers: { 'content-type': 'application/json' } }),
-    });
-    return (await response.json()) as T;
-  }
-
-  #session(sessionId: string, suffix = '') {
-    return `/${encodeURIComponent(sessionId)}${suffix}`;
-  }
-
-  /** Which features the project's browser vendor supports, and its limits. */
-  capabilities(): Promise<PlatformBrowserCapabilities> {
-    return this.#request('/capabilities');
-  }
-
-  /** Starts a browser session. It is running when this resolves. */
-  create(input: CreatePlatformBrowserSessionInput): Promise<PlatformBrowserSession> {
-    return this.#request('', { method: 'POST', body: JSON.stringify(input) });
-  }
-
-  /** Browser sessions in an environment, newest first. */
-  async list(environmentId: string): Promise<PlatformBrowserSession[]> {
-    const sessions: PlatformBrowserSession[] = [];
-    for (let page = 1; ; page++) {
-      const result = await this.#request<{ browserSessions: PlatformBrowserSession[]; hasMore: boolean }>('', {
-        query: { environmentId, page },
+  constructor(config: PlatformBrowserSessionsConfig) {
+    const environmentId = config.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
+    if (!environmentId) throw new Error('PlatformBrowser: environmentId is required');
+    try {
+      this.#client = new PlatformClient({
+        accessToken: config.accessToken,
+        projectId: config.projectId,
+        fetch: config.fetch,
       });
-      sessions.push(...result.browserSessions);
-      if (!result.hasMore) return sessions;
+    } catch (error) {
+      throw new Error(`PlatformBrowser: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    this.#environmentId = environmentId;
+    this.#session = config.session ?? {};
+    this.#viewport = config.viewport;
+  }
+
+  /** Starts a browser and returns a CDP URL for it. Ends the browser again if the URL can't be minted. */
+  async open(): Promise<OpenedPlatformBrowserSession> {
+    const id = await this.#start();
+    try {
+      return { id, cdpUrl: await this.#mintCdpUrl(id) };
+    } catch (error) {
+      await this.end(id).catch(() => {});
+      throw error;
     }
   }
 
-  get(sessionId: string): Promise<PlatformBrowserSession> {
-    return this.#request(this.#session(sessionId));
+  /** Ends a browser. Ending one that already ended is a no-op on Platform. */
+  async end(id: string): Promise<void> {
+    try {
+      await this.#client.requestProject(`/browsers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch (error) {
+      if (error instanceof PlatformApiError && error.status === 404) return;
+      throw describeFailure(error);
+    }
   }
 
-  /** Ends a session and releases its browser. */
-  end(sessionId: string): Promise<PlatformBrowserSession> {
-    return this.#request(this.#session(sessionId), { method: 'DELETE' });
+  async #start(): Promise<string> {
+    const response = await this.#call('/browsers', {
+      environmentId: this.#environmentId,
+      ...this.#session,
+      ...(this.#viewport && { viewport: this.#viewport }),
+    });
+    const body: unknown = await response.json();
+    if (!body || typeof body !== 'object' || !('id' in body) || typeof body.id !== 'string') {
+      throw new Error('PlatformBrowser: Platform returned no browser id');
+    }
+    return body.id;
   }
 
-  /**
-   * A `wss://` URL for Playwright `connectOverCDP` or any CDP client. It accepts new connections for
-   * `ttlSeconds` (default 300); a connection opened before then stays open.
-   */
-  cdpUrl(sessionId: string, options: { ttlSeconds?: number } = {}): Promise<PlatformBrowserUrl> {
-    return this.#request(this.#session(sessionId, '/cdp-url'), { method: 'POST', body: JSON.stringify(options) });
+  async #mintCdpUrl(id: string): Promise<string> {
+    const response = await this.#call(`/browsers/${encodeURIComponent(id)}/cdp-url`, {});
+    const body: unknown = await response.json();
+    if (!body || typeof body !== 'object' || !('url' in body) || typeof body.url !== 'string') {
+      throw new Error('PlatformBrowser: Platform returned no CDP URL');
+    }
+    return body.url;
   }
 
-  /** A URL to watch the running session, read-only unless `readOnly` is false. */
-  liveView(sessionId: string, options: { readOnly?: boolean } = {}): Promise<PlatformBrowserUrl> {
-    return this.#request(this.#session(sessionId, '/live-view'), { method: 'POST', body: JSON.stringify(options) });
-  }
-
-  /** One page of the session's navigation, console and network activity. */
-  activity(sessionId: string, options: { cursor?: string; limit?: number } = {}): Promise<PlatformBrowserActivity> {
-    return this.#request(this.#session(sessionId, '/activity'), { query: options });
-  }
-
-  async recordings(sessionId: string): Promise<PlatformBrowserRecording[]> {
-    return (await this.#request<{ recordings: PlatformBrowserRecording[] }>(this.#session(sessionId, '/recordings')))
-      .recordings;
-  }
-
-  /** Sessions and browser time in an environment over the last `days` (default 30). */
-  usage(environmentId: string, options: { days?: number } = {}): Promise<PlatformBrowserUsage> {
-    return this.#request('/usage', { query: { environmentId, days: options.days } });
+  async #call(path: string, body: Record<string, unknown>): Promise<Response> {
+    try {
+      return await this.#client.requestProject(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      throw describeFailure(error);
+    }
   }
 }

@@ -1,5 +1,32 @@
 # @mastra/connect
 
+## 1.6.0-alpha.3
+
+### Minor Changes
+
+- Added `connectEventFields()`, `unknownConnectEventFields()` and `matchesConnectEventFields()` for filtering Connect events by payload field. Connect now lists the filterable fields of every event type that has payload types, so an agent can choose at runtime which events it wants, such as reviews on one pull request, and have unknown fields rejected. ([#31800](https://github.com/mastra-ai/mastra/pull/31800))
+
+  ```ts
+  import { matchesConnectEventFields, unknownConnectEventFields } from '@mastra/connect';
+
+  const filters = { 'repository.full_name': 'acme/app', 'pull_request.number': 12 };
+  unknownConnectEventFields('github', 'pull_request_review.submitted', filters); // []
+  matchesConnectEventFields(event.payload, filters); // true for reviews on acme/app#12
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+
+## 1.6.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`20d88c3`](https://github.com/mastra-ai/mastra/commit/20d88c33385b4cc8b1830eac96bb4c9504efb11e), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481)]:
+  - @mastra/core@1.87.0-alpha.5
+  - @mastra/mcp@2.11.1-alpha.0
+
 ## 1.6.0-alpha.1
 
 ### Patch Changes
