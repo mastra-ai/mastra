@@ -132,6 +132,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   #usageSpans = new WeakSet<AnySpan>();
   // Usage of hidden model calls, held until the span that parents their usage spans ends.
   #pendingUsage = new WeakMap<AnySpan, UsageRollup[]>();
+  // Spans whose start event was exported. Exporters build a span from its start
+  // event, so only such a span can parent usage spans.
+  #startExported = new WeakSet<AnySpan>();
 
   constructor(config: ObservabilityInstanceConfig) {
     super({ component: RegisteredLogger.OBSERVABILITY, name: config.serviceName });
@@ -428,6 +431,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
 
     // Wire up lifecycle events (but skip SPAN_STARTED since it was already emitted)
     this.wireSpanLifecycle(span);
+    // The process that created the span emitted its start event.
+    if (!this.isFilteredFromExport(span)) this.#startExported.add(span);
 
     return span;
   }
@@ -934,6 +939,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   protected emitSpanStarted(span: AnySpan): void {
     const exportedSpan = this.getSpanForExport(span);
     if (exportedSpan) {
+      this.#startExported.add(span);
       const event: TracingEvent = { type: TracingEventType.SPAN_STARTED, exportedSpan };
       this.emitTracingEvent(event);
     }
@@ -988,8 +994,11 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     if (pendingUsage) {
       this.#pendingUsage.delete(span);
       // Before this span's end event, so exporters see the children before their parent ends.
-      if (exportedSpan) for (const rollup of pendingUsage) this.exportUsageSpans(span, rollup);
-      else this.queueUsageSpans(span.parent, pendingUsage);
+      // A span whose start was filtered still parents them when no span above
+      // can, for exporters that build spans from end events.
+      const movedUp =
+        !(exportedSpan && this.#startExported.has(span)) && this.queueUsageSpans(span.parent, pendingUsage);
+      if (exportedSpan && !movedUp) for (const rollup of pendingUsage) this.exportUsageSpans(span, rollup);
     }
 
     if (exportedSpan) {
@@ -1139,18 +1148,19 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
 
   /**
    * Hold the usage spans of hidden model calls until the closest open span
-   * that can parent them ends. Only then is it known whether that span is
-   * exported, because `spanFilter` sees each event of a span, and usage
-   * spans under a span missing from the trace would be orphans. A span that
-   * already ended can take no child: its exporters have closed it.
+   * that can parent them ends. Only then is it known whether both its start
+   * and its end are exported, because `spanFilter` sees each event of a span,
+   * and usage spans under a span missing from the trace would be orphans. A
+   * span that already ended can take no child: its exporters have closed it.
    */
-  private queueUsageSpans(from: AnySpan | undefined, rollups: UsageRollup[]): void {
+  private queueUsageSpans(from: AnySpan | undefined, rollups: UsageRollup[]): boolean {
     let parent = from;
     while (parent && (parent.endTime || this.isFilteredFromExport(parent))) parent = parent.parent;
-    if (!parent) return;
+    if (!parent) return false;
     const pending = this.#pendingUsage.get(parent);
     if (pending) pending.push(...rollups);
     else this.#pendingUsage.set(parent, [...rollups]);
+    return true;
   }
 
   /**
