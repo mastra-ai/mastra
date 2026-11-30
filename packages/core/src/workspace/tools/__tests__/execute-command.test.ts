@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -814,8 +814,11 @@ describe('executeCommandTool data chunks', () => {
     const bashHasPipefail = spawnSync('bash', ['-c', 'set -o pipefail']).status === 0;
     const dashLacksPipefail = spawnSync('dash', ['-c', 'set -o pipefail']).status === 2;
 
-    async function runInShell(shell: string, command: string, cwd?: string) {
-      const run = (script: string) => spawnSync(shell, ['-c', script], { encoding: 'utf8', cwd });
+    async function runInShell(shell: string, command: string, cwd?: string, bashEnv?: string) {
+      const run = (script: string) =>
+        bashEnv
+          ? spawnSync('env', [`BASH_ENV=${bashEnv}`, shell, '-c', script], { encoding: 'utf8', cwd })
+          : spawnSync(shell, ['-c', script], { encoding: 'utf8', cwd });
       const runs: ReturnType<typeof run>[] = [];
       const { context } = createMockContext({
         executeCommand: async cmd => {
@@ -1066,18 +1069,30 @@ describe('executeCommandTool data chunks', () => {
       expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
     });
 
-    it.skipIf(!dashLacksPipefail)('emulates a UTF-8 pipeline too large for duplicated dispatch', async () => {
-      const payload = 'é'.repeat(34_000);
-      const command = `false | printf '%s' "${payload}" | tail -1`;
-      const { status, stdout, stderr } = await runInShell('dash', command);
-      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
-    });
+    it.skipIf(!dashLacksPipefail)(
+      'keeps final-stage status in legacy dash when inline dispatch exceeds the byte budget',
+      async () => {
+        const payload = 'é'.repeat(34_000);
+        const command = `false | printf '%s' "${payload}" | tail -1`;
+        const { status, stdout, stderr } = await runInShell('dash', command);
+        expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: payload, stderr: '' });
+      },
+    );
 
-    it.skipIf(!bashHasPipefail)('keeps a long UTF-8 pipeline native in Bash', async () => {
-      const payload = 'é'.repeat(34_000);
-      const command = `false | printf '%s:%s' "$BASH_SUBSHELL" "${payload}" | tail -1`;
-      const { status, stdout, stderr } = await runInShell('bash', command);
-      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: `0:${payload}`, stderr: '' });
+    it.skipIf(!bashHasPipefail)('starts Bash once and keeps native pipefail for a long UTF-8 pipeline', async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'mastra-pipefail-bash-'));
+      try {
+        const startup = join(cwd, 'startup.sh');
+        const log = join(cwd, 'startups.log');
+        await writeFile(startup, `printf 'startup\\n' >> "${log}"\n`);
+        const payload = 'é'.repeat(34_000);
+        const command = `false | printf '%s:%s' "$BASH_SUBSHELL" "${payload}" | tail -1`;
+        const { status, stdout, stderr } = await runInShell('bash', command, cwd, startup);
+        expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: `0:${payload}`, stderr: '' });
+        expect(await readFile(log, 'utf8')).toBe('startup\n');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
     });
 
     it.skipIf(!dashLacksPipefail)('emulates a simple pipeline split after a pipe in dash', async () => {

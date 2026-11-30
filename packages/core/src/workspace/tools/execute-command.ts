@@ -68,7 +68,6 @@ export const executeCommandWithDescriptionAndBackgroundSchema = z.object({
 
 // Leave headroom below Linux's 128 KiB per-argument limit for inline dispatch.
 const MAX_PIPEFAIL_DISPATCH_BYTES = 120 * 1024;
-const LEGACY_PIPEFAIL_MARKER = 'mastra_no_native_pipefail';
 
 /** A command whose final pipeline stage is `tail`, e.g. `make test 2>&1 | tail -20`. */
 const TRAILING_TAIL_PIPE = /(?:^|[^|])\|\s*tail(?:\s[^|;&]*)?$/;
@@ -222,14 +221,11 @@ function scanSimpleWord(src: string, from: number): number | undefined {
  * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
  * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
  * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after the
- * guard. Large eligible pipelines use a separate capability probe so only one script is sent. Without native
- * `pipefail` they report only the last stage's status. Windows LocalSandbox uses cmd.exe, so neither
- * path applies.
+ * guard. Pipelines whose inline dispatch exceeds the byte budget also run unchanged after the guard.
+ * Without native `pipefail`, these pipelines report only the last stage's status. Windows LocalSandbox
+ * uses cmd.exe, so neither path applies.
  */
-function reportUpstreamPipelineFailure(
-  command: string,
-  sandboxProvider: string,
-): string | { native: string; legacy: string } {
+function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
   if (sandboxProvider === 'local' && process.platform === 'win32') return command;
   const trimmed = command.trimEnd();
   if (!TRAILING_TAIL_PIPE.test(trimmed.trim())) return command;
@@ -274,11 +270,7 @@ function reportUpstreamPipelineFailure(
     `else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ` +
     `${before}${/^$|\s$/.test(before) ? '' : ' '}case "$__mastra_pf_probe" in ` +
     `0) ${pipeline} ;; *) ${emulated} ;; esac${command.slice(trimmed.length)}`;
-  if (Buffer.byteLength(dispatch) <= MAX_PIPEFAIL_DISPATCH_BYTES) return dispatch;
-  return {
-    native: guard + command,
-    legacy: guard + before + emulated + command.slice(trimmed.length),
-  };
+  return Buffer.byteLength(dispatch) <= MAX_PIPEFAIL_DISPATCH_BYTES ? dispatch : guard + command;
 }
 
 const ABORTED_COMMAND_NOTE =
@@ -514,18 +506,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
   // (while the result is being reported) did not stop the command.
   let abortedWhenSettled = false;
   try {
-    const wrapped = reportUpstreamPipelineFailure(command, sandbox.provider);
-    let script: string;
-    if (typeof wrapped === 'string') {
-      script = wrapped;
-    } else {
-      const probe = await sandbox.executeCommand(
-        `if ! (set -o pipefail) 2>/dev/null; then command printf '%s' ${LEGACY_PIPEFAIL_MARKER}; fi`,
-        [],
-        { timeout: timeout ?? undefined, cwd: effectiveCwd, abortSignal: context?.abortSignal },
-      );
-      script = probe.exitCode === 0 && probe.stdout === LEGACY_PIPEFAIL_MARKER ? wrapped.legacy : wrapped.native;
-    }
+    const script = reportUpstreamPipelineFailure(command, sandbox.provider);
     const result = await sandbox
       .executeCommand(script, [], {
         timeout: timeout ?? undefined,
