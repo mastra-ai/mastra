@@ -313,4 +313,34 @@ describe('workflow transform', () => {
 
     expect(output).toMatch(/createWorkflow\('weather-workflow',\s*\{\s*startToCloseTimeout: '5 minutes'\s*\}\)/);
   });
+
+  // Regression for #31830: a `.sleepUntil(jan1)` identifier was emitted as the bare string "jan1",
+  // which the runtime then parsed as a literal date and never invoked as a deadline activity.
+  it('rewrites a sleepUntil activity identifier to the activity-reference wrapper', async () => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      const jan1 = async () => new Date(Date.now() + 250);
+
+      export const parent = createWorkflow({ id: 'parent' }).sleepUntil(jan1).commit();
+    `);
+
+    expect(output).toMatch(/\.sleepUntil\(\s*\{\s*fn:\s*['"]jan1['"]\s*\}\s*\)/);
+    expect(output).not.toMatch(/\.sleepUntil\(\s*['"]jan1['"]\s*\)/);
+  });
+
+  it.each([
+    ["'2099-01-01T00:00:00.000Z'", /\.sleepUntil\(\s*'2099-01-01T00:00:00\.000Z'\s*\)/],
+    ["new Date('2099-01-01T00:00:00.000Z')", /\.sleepUntil\(\s*new Date\('2099-01-01T00:00:00\.000Z'\)\s*\)/],
+    ['4070908800000', /\.sleepUntil\(\s*4070908800000\s*\)/],
+  ])('keeps the literal sleepUntil argument %s as a direct deadline', async (argument, expected) => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      export const parent = createWorkflow({ id: 'parent' }).sleepUntil(${argument}).commit();
+    `);
+
+    expect(output).toMatch(expected);
+    expect(output).not.toMatch(/\.sleepUntil\(\s*\{/);
+  });
 });

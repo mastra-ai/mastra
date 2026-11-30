@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct"
+  model: "tokenwatt/qwen/qwen3.8-27b"
 });
 
 // Generate a response
@@ -46,16 +46,16 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct",
+    "model": "tokenwatt/qwen/qwen3.8-27b",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
+    "reasoning": true,
+    "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.07,
-    "outputCost": 0.28
+    "inputCost": 0.06,
+    "outputCost": 2
   }
 ]}
 />
@@ -74,7 +74,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://api.tokenwatt.io/v1",
-    id: "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct",
+    id: "tokenwatt/qwen/qwen3.8-27b",
     apiKey: process.env.TOKENWATT_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -94,8 +94,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct"
-      : "tokenwatt/qwen/qwen3-coder-30b-a3b-instruct";
+      ? "tokenwatt/qwen/qwen3.8-27b"
+      : "tokenwatt/qwen/qwen3.8-27b";
   }
 });
 ```

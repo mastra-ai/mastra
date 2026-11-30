@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import type { Server as HttpServer } from 'node:http';
 import * as https from 'node:https';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -52,6 +52,156 @@ const getStudioPath = () => {
 
   const studioPath = process.env.MASTRA_STUDIO_PATH || join(__dirname, 'studio');
   return studioPath;
+};
+
+const STUDIO_STATIC_FILE_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.css',
+  '.map',
+  '.json',
+  '.txt',
+  '.xml',
+  '.webmanifest',
+  '.svg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.avif',
+  '.ico',
+  '.bmp',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.eot',
+  '.wasm',
+  '.mp4',
+  '.webm',
+  '.mp3',
+  '.wav',
+  '.pdf',
+  '.zip',
+  // Document and data types a file request can carry. They are listed so a
+  // missing file of one of these types 404s instead of being answered with the
+  // shell, together with the plan's asset extensions above.
+  '.csv',
+  '.tsv',
+  '.dat',
+  '.yml',
+  '.yaml',
+  '.toml',
+  '.ini',
+  '.log',
+  '.md',
+]);
+
+/**
+ * Classify a path that is already known to be inside the enabled Studio mount as
+ * a static-file request. `studioRelativePath` is the request path with the
+ * configured Studio base removed (root mounting passes the original path).
+ *
+ * A request is static when it lives where Studio only ever serves files from —
+ * `/assets/…` (Vite's hashed chunks), a top-level hidden asset folder such as
+ * `/.well-known/…`, or a top-level non-`.html` file — when its last segment ends
+ * in an extension the build serves files with, or when it maps to a real file in
+ * the build. A *missing* file in any of those locations must still 404 rather
+ * than silently become a successful HTML response, which is what the pre-fix
+ * server did for every dotted path.
+ *
+ * Everything else is a client-side route and reaches the injected Studio HTML
+ * fallback, so `/agents/lead.agent` and `/workflows/billing.v2/graph` work on a
+ * hard load, as does any route that merely *contains* a dotted segment. The
+ * decision never looks at the directories the build ships: a route may sit in a
+ * directory whose name the build also uses, so `/agents/lead.agent` keeps working
+ * even when a real `agents/` directory is part of the Studio build.
+ *
+ * Trade-off (maintainer decision, 2026-11-29, #30296): with no file behind it, a
+ * suffixed last segment cannot be told apart from a missing asset. The decision
+ * keeps the file: a route whose *last* segment names a file type is treated as a
+ * missing file, so `/agents/release.json` and `/agents/report.csv` 404 by design.
+ *
+ * The Studio root is normalised to an absolute path before any lookup:
+ * `getStudioPath()` can return a relative value (e.g. `MASTRA_STUDIO_PATH=studio`)
+ * or one with a trailing separator, and the containment check has to compare like
+ * with like or every lookup misses and real nested files fall through to the
+ * HTML shell.
+ */
+const isStudioStaticFileRequest = async (studioRelativePath: string) => {
+  // Explicit `.html` routes always render the injected shell, matching the
+  // pre-existing behaviour (e.g. `/index.html`, `/docs.html`).
+  if (studioRelativePath.endsWith('.html')) {
+    return false;
+  }
+  // Hashed Vite chunks and nested assets live under `/assets/`.
+  if (studioRelativePath.startsWith('/assets/')) {
+    return true;
+  }
+  // Top-level hidden asset folders such as `/.well-known/`.
+  if (studioRelativePath.startsWith('/.')) {
+    return true;
+  }
+  // A top-level file (no further `/`) that is not an explicit `.html` route.
+  const withoutLeadingSlash = studioRelativePath.slice(1);
+  const segments = withoutLeadingSlash.split('/');
+  if (segments.length === 1 && withoutLeadingSlash.includes('.')) {
+    return true;
+  }
+
+  // A terminal extension the build serves files with names a file wherever it
+  // sits: `/fonts/missing.dat` is a missing asset whose 404 must be preserved,
+  // and so is a path like that outside the directories the build ships. Only the
+  // *last* segment counts, so a route that merely contains a dotted segment
+  // (`/agents/list.v2.json/threads`) is unaffected, and taking the last non-empty
+  // segment stops a trailing slash from slipping a missing asset past the check.
+  const lastSegment = [...segments].reverse().find(segment => segment.length > 0) ?? '';
+  const extensionIndex = lastSegment.lastIndexOf('.');
+  if (
+    extensionIndex > 0 &&
+    extensionIndex < lastSegment.length - 1 &&
+    STUDIO_STATIC_FILE_EXTENSIONS.has(lastSegment.slice(extensionIndex).toLowerCase())
+  ) {
+    return true;
+  }
+
+  // Nothing above can recognise a nested file without a served extension
+  // (`data/robots`, `fonts/ui.custom`), so the build itself is the signal: a path
+  // that maps to a real file is static, anything else is a client-side route.
+  const root = resolve(getStudioPath());
+  const candidates = [studioRelativePath];
+  try {
+    const decoded = decodeURIComponent(studioRelativePath);
+    if (decoded !== studioRelativePath) {
+      candidates.push(decoded);
+    }
+  } catch {
+    // Malformed percent-encoding: fall back to the raw path.
+  }
+
+  for (const candidate of candidates) {
+    const resolved = resolve(root, `.${candidate}`);
+    // Never let a request escape the Studio directory.
+    if (!resolved.startsWith(`${root}${sep}`)) {
+      continue;
+    }
+    try {
+      if ((await stat(resolved)).isFile()) {
+        return true;
+      }
+    } catch {
+      // Missing or unreadable file: not static.
+    }
+  }
+
+  // No real file behind the path and no served extension: it is a client-side
+  // route and must reach the injected Studio shell. Deliberately unconditional —
+  // a route may live under a directory whose name the build also ships, so
+  // `/agents/lead.agent` still serves the shell when an unrelated public file has
+  // put a real `agents/` directory in the Studio build.
+  return false;
 };
 
 // Use adapter type definitions
@@ -106,6 +256,60 @@ function getCorsConfig(serverCors: CorsOptions | false | undefined, credentialsD
 function getRouteCorsConfig(apiRoutes: ApiRoute[] | undefined, pathname: string, method: string) {
   const route = findMatchingCustomRoute(pathname, method, apiRoutes)?.route;
   return route && !isSchemaApiRoute(route) ? route.cors : undefined;
+}
+
+// Split a comma- or semicolon-separated header value only at delimiters outside a quoted string.
+// RFC 9110 allows delimiters inside quoted parameter values, so `text/html;profile="x,
+// application/json, y"` is one media range rather than three, and the quoted `q=0` inside
+// `application/json;profile="x;q=0;y"` is part of a parameter value rather than a quality parameter.
+// One pass over the value, so the cost stays linear in the header length.
+const splitOnUnquoted = (headerValue: string, delimiter: string): string[] => {
+  const parts: string[] = [];
+  let currentPart = '';
+  let quoted = false;
+
+  for (let index = 0; index < headerValue.length; index += 1) {
+    const character = headerValue.charAt(index);
+    if (quoted && character === '\\') {
+      // A backslash-escaped character inside a quoted string never ends it.
+      currentPart += character + headerValue.charAt(index + 1);
+      index += 1;
+      continue;
+    }
+    if (character === '"') {
+      quoted = !quoted;
+    } else if (character === delimiter && !quoted) {
+      parts.push(currentPart);
+      currentPart = '';
+      continue;
+    }
+    currentPart += character;
+  }
+
+  parts.push(currentPart);
+  return parts;
+};
+
+// A client explicitly asks for a JSON payload when its Accept header carries an `application/json`
+// media range that is not excluded with `q=0`. Media types are case-insensitive and their parameters
+// never change the type, so `Application/JSON;charset=utf-8` matches while `application/json-seq` (a
+// distinct media type) and wildcards such as `*/*` do not. Quoted parameter values are inert: their
+// contents never become a media range or a quality parameter of their own.
+function explicitlyAcceptsJson(acceptHeader: string | undefined): boolean {
+  if (!acceptHeader) return false;
+
+  return splitOnUnquoted(acceptHeader, ',').some(mediaRange => {
+    const [mediaType, ...parameters] = splitOnUnquoted(mediaRange, ';');
+    if (mediaType?.trim().toLowerCase() !== 'application/json') return false;
+
+    const quality = parameters
+      .map(parameter => parameter.trim().toLowerCase())
+      .find(parameter => parameter.startsWith('q='));
+    if (quality === undefined) return true;
+
+    const qualityValue = Number.parseFloat(quality.slice(2));
+    return Number.isNaN(qualityValue) || qualityValue > 0;
+  });
 }
 
 export function getToolExports(tools: Record<string, Function>[]) {
@@ -496,15 +700,37 @@ export async function createHonoServer(
       return await next();
     }
 
-    // Skip if it's an asset file (has extension other than .html)
-    if (requestPath.includes('.') && !requestPath.endsWith('.html')) {
+    // Factory serves its optional JSON APIs under /web and only mounts them when Platform
+    // credentials are configured. An unmatched /web request from a client that explicitly accepts
+    // JSON must fall through to the ordinary 404 instead of the Studio/welcome HTML below, which
+    // would otherwise answer a missing API route with a false HTML 200 (#30943). Match /web exactly
+    // or as a /web/ prefix so unrelated paths like /webhooks are untouched.
+    if ((requestPath === '/web' || requestPath.startsWith('/web/')) && explicitlyAcceptsJson(c.req.header('Accept'))) {
       return await next();
     }
 
     // Only serve studio for routes matching the configured base path
     const isStudioRoute =
       studioBasePath === '' || requestPath === studioBasePath || requestPath.startsWith(`${studioBasePath}/`);
-    if (options?.studio && isStudioRoute) {
+    const servesStudio = Boolean(options?.studio && isStudioRoute);
+
+    // Static-file boundary. Inside Studio a path is a file when it lives where
+    // Studio serves files from — `/assets/…`, top-level hidden asset folders and
+    // top-level non-`.html` files — when its last segment names an extension in
+    // `STUDIO_STATIC_FILE_EXTENSIONS`, or when it maps to a real file in the
+    // build. A dotted client-side route such as `/agents/lead.agent` therefore
+    // reaches the SPA shell, while `/agents/release.json` 404s by design, exactly
+    // like the missing asset `/fonts/missing.css`. Outside Studio the legacy
+    // "any dotted path" skip is kept verbatim.
+    if (servesStudio) {
+      if (await isStudioStaticFileRequest(requestPath.slice(studioBasePath.length))) {
+        return await next();
+      }
+    } else if (requestPath.includes('.') && !requestPath.endsWith('.html')) {
+      return await next();
+    }
+
+    if (servesStudio) {
       // For HTML routes, serve index.html with dynamic replacements
       const studioPath = getStudioPath();
       let indexHtml = await readFile(join(studioPath, 'index.html'), 'utf-8');

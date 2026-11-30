@@ -338,7 +338,7 @@ await agent.network(`
   },
   {
     name: 'usage',
-    type: 'Promise<{ promptTokens: number; completionTokens: number; totalTokens: number }>',
+    type: 'Promise<{ inputTokens?: number; outputTokens?: number; totalTokens?: number; cachedInputTokens?: number; cacheCreationInputTokens?: number; reasoningTokens?: number }>',
     description: 'A promise that resolves to token usage statistics',
   },
   {

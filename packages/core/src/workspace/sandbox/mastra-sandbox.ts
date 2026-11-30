@@ -39,8 +39,37 @@ import type {
   WorkspaceSandbox,
   WriteFilesOptions,
 } from './sandbox';
+import { isInSandboxTeardown, isSandboxTeardownScopeSupported, runInSandboxTeardown } from './teardown-context';
 import type { CommandResult, ExecuteCommandOptions, SandboxInfo } from './types';
 import { shellQuote } from './utils';
+
+const DEFAULT_RESET_TIMEOUT_MS = 30_000;
+const DESTROYED_STATUSES: readonly ProviderStatus[] = ['destroying', 'destroyed'];
+
+/**
+ * A provider error meaning the environment is already gone: 410, or a 404
+ * coded `not_found` (or uncoded). A 404 with another code may be a routing
+ * error, not proof the environment is gone.
+ */
+function isEnvironmentGoneError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  if (status === 410) return true;
+  return status === 404 && (code === undefined || code === null || code === 'not_found');
+}
+
+/** True when `work` settled within `timeoutMs`; rejections propagate. */
+async function settledWithin(work: Promise<void>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<false>(resolve => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  try {
+    return await Promise.race([work.then(() => true as const), timedOut]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Lifecycle hook that fires during sandbox state transitions.
@@ -640,16 +669,39 @@ export abstract class MastraSandbox<THandle = unknown> extends MastraBase implem
    * ```
    */
   async ensureRunning(): Promise<void> {
+    // A call made by this sandbox's own stop()/destroy() — a hook, or provider
+    // process enumeration — must pass through: it is part of the teardown, and
+    // waiting on that teardown (or refusing it) would deadlock or break it.
+    if (isInSandboxTeardown(this)) {
+      return;
+    }
+
     // Already destroyed — cannot use this sandbox
     if (this.status === 'destroyed') {
       throw new SandboxNotReadyError(this.id);
     }
-    // During teardown the sandbox is still operational (e.g. destroy()
-    // may need to list/kill processes).  Allow operations to proceed
-    // without trying to restart.
-    if (this.status === 'destroying' || this.status === 'stopping') {
-      return;
+
+    // Destroy is in flight: the environment may already be gone, so an external
+    // command must not run against it.
+    if (this.status === 'destroying') {
+      throw new SandboxNotReadyError(this.id);
     }
+
+    // Stop is in flight: an external command waits for the sandbox to settle
+    // instead of interleaving with teardown, then starts it again below. A
+    // failed stop surfaces here rather than being masked by a restart.
+    if (this.status === 'stopping') {
+      // Without async teardown context we cannot tell this sandbox's own
+      // teardown traffic from an external caller, so awaiting would deadlock
+      // providers (their stop() lists processes through this method). Keep the
+      // legacy pass-through; `destroying` above still rejects.
+      if (!isSandboxTeardownScopeSupported()) {
+        return;
+      }
+      const stopPromise = this._stopPromise;
+      if (stopPromise) await stopPromise;
+    }
+
     if (this.status !== 'running') {
       await this._start();
     }
@@ -697,10 +749,14 @@ export abstract class MastraSandbox<THandle = unknown> extends MastraBase implem
     this.status = 'stopping';
 
     try {
-      // Fire onStop callback before stopping
-      await this._onStop?.({ sandbox: this });
+      // The scope lets this sandbox's own hook and provider process calls
+      // re-enter ensureRunning(), while external callers wait for the stop.
+      await runInSandboxTeardown(this, 'stopping', async () => {
+        // Fire onStop callback before stopping
+        await this._onStop?.({ sandbox: this });
 
-      await this.stop();
+        await this.stop();
+      });
       this.status = 'stopped';
     } catch (error) {
       this.status = 'error';
@@ -764,10 +820,14 @@ export abstract class MastraSandbox<THandle = unknown> extends MastraBase implem
     this.status = 'destroying';
 
     try {
-      // Fire onDestroy callback before destroying
-      await this._onDestroy?.({ sandbox: this });
+      // The scope lets this sandbox's own hook and provider process calls
+      // re-enter ensureRunning(), while external callers are rejected.
+      await runInSandboxTeardown(this, 'destroying', async () => {
+        // Fire onDestroy callback before destroying
+        await this._onDestroy?.({ sandbox: this });
 
-      await this.destroy();
+        await this.destroy();
+      });
       this.status = 'destroyed';
     } catch (error) {
       this.status = 'error';
@@ -783,6 +843,56 @@ export abstract class MastraSandbox<THandle = unknown> extends MastraBase implem
    */
   async destroy(): Promise<void> {
     // Default no-op - subclasses override
+  }
+
+  /**
+   * Replace the sandbox's environment while keeping this instance usable.
+   *
+   * For recovering from an environment that stopped answering. The provider's
+   * `destroy()` releases the environment, and the instance is left `stopped`,
+   * so the next command starts a fresh one and the `onStart` hook sets it up
+   * again. Unlike {@link _destroy}, this does not wait on a start in flight
+   * first (a start hung on the dead environment would block it forever), and
+   * the instance is not marked destroyed, so a run holding it carries on.
+   *
+   * Everything in the old environment is lost. Errors meaning the
+   * environment is already gone (410, or a 404 with no code or `not_found`)
+   * count as success. Each wait is bounded by `timeoutMs` (default 30s).
+   */
+  async _reset(options: { timeoutMs?: number } = {}): Promise<void> {
+    if (this.status === 'destroyed') throw new Error('Cannot reset a destroyed sandbox');
+    const timeoutMs = options.timeoutMs ?? DEFAULT_RESET_TIMEOUT_MS;
+    const release = async () => {
+      const released = this.destroy().catch(error => {
+        if (!isEnvironmentGoneError(error)) throw error;
+      });
+      if (!(await settledWithin(released, timeoutMs))) {
+        throw new Error('Timed out destroying the sandbox. Try again.');
+      }
+    };
+
+    // Released before waiting on a start in flight, so a start hung on the
+    // dead environment fails fast once it is gone.
+    await release();
+    const starting = this._startPromise;
+    if (starting) {
+      const settled = await settledWithin(
+        starting.then(
+          () => {},
+          () => {},
+        ),
+        timeoutMs,
+      );
+      if (!settled) throw new Error('The old sandbox is still starting. Try again.');
+      // That start may have found the old environment gone and made another.
+      await release();
+    }
+    // A `_destroy()` from outside may have finished while this waited; it wins.
+    // `includes` because the guard above narrowed `status`, which changes across the awaits.
+    if (DESTROYED_STATUSES.includes(this.status)) {
+      throw new Error('The sandbox was destroyed while it was being recreated.');
+    }
+    this.status = 'stopped';
   }
 
   // ---------------------------------------------------------------------------
