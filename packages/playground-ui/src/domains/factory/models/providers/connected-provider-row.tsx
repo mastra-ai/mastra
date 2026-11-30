@@ -90,6 +90,7 @@ export function ConnectedProviderRow({
   const signOutMutation = useSignOutProviderOAuth();
   const removeKeyMutation = useRemoveProviderKey();
   const startOAuthMutation = useStartProviderOAuth();
+  const removeAccountMutation = useRemoveProviderAccount();
   const pending = pendingStatus({
     signingOut: signOutMutation.isPending,
     removing: removeKeyMutation.isPending,
@@ -117,21 +118,33 @@ export function ConnectedProviderRow({
     );
   };
 
+  const removeAccount = (accountId: string) => {
+    removeAccountMutation.mutate(
+      { provider: provider.provider, accountId, scope: requestScope },
+      { onError: error => toast.error(error.message || 'Failed to remove account') },
+    );
+  };
+
   const onSignInStarted = provider.oauth?.supported === true ? onOAuthStarted : undefined;
   const accounts = credential === 'oauth' ? accountsAt(provider, requestScope ?? 'user') : [];
   const several = accounts.length > 1;
-  // One expired subscription does not stop the provider: the others still serve requests.
-  const rowStatus = several && !accounts.every(account => account.expired) ? CREDENTIAL_STATUS.oauth : status;
+  // Each account row says whether its own sign-in expired. One expired
+  // subscription does not stop the provider: the others still serve requests.
+  const accountsStatus = accounts.every(account => account.expired) ? undefined : CREDENTIAL_STATUS.oauth;
+  const rowStatus = several ? accountsStatus : status;
+  const removingAccountId = removeAccountMutation.isPending ? removeAccountMutation.variables.accountId : undefined;
+  // The provider's credentials change one action at a time.
+  const locked = disabled || pending !== undefined || removingAccountId !== undefined;
+  // A server that lists no account holds one sign-in per provider, and would replace it.
+  const canAddAccount = accounts.length > 0 && accounts.length < MAX_OAUTH_ACCOUNTS_PER_PROVIDER;
   const menu = credential ? (
     <CredentialMenu
       displayName={displayName}
       credential={credential}
-      disabled={disabled || pending !== undefined}
+      disabled={locked}
       onSignInAgain={onSignInStarted && signInExpired && !several ? () => startSignIn(onSignInStarted) : undefined}
       onAddAccount={
-        onSignInStarted && accounts.length < MAX_OAUTH_ACCOUNTS_PER_PROVIDER
-          ? () => startSignIn(onSignInStarted, { addAccount: true })
-          : undefined
+        onSignInStarted && canAddAccount ? () => startSignIn(onSignInStarted, { addAccount: true }) : undefined
       }
       signOutLabel={several ? 'Sign out of all accounts' : 'Sign out'}
       onSignOut={signOut}
@@ -172,12 +185,13 @@ export function ConnectedProviderRow({
         accounts.map((account, index) => (
           <AccountRow
             key={account.id}
-            provider={provider.provider}
+            providerName={displayName}
             account={account}
             label={accountLabel(account, index)}
-            requestScope={requestScope}
-            disabled={disabled || pending !== undefined}
+            removing={removingAccountId === account.id}
+            disabled={locked}
             onSignInAgain={onSignInStarted ? () => startSignIn(onSignInStarted, { accountId: account.id }) : undefined}
+            onRemove={() => removeAccount(account.id)}
           />
         ))}
     </>
@@ -186,44 +200,33 @@ export function ConnectedProviderRow({
 
 /** One of several subscriptions of a provider, under the provider's row. */
 function AccountRow({
-  provider,
+  providerName,
   account,
   label,
-  requestScope,
+  removing,
   disabled,
   onSignInAgain,
+  onRemove,
 }: {
-  provider: string;
+  providerName: string;
   account: ProviderAccount;
   label: string;
-  requestScope: CredentialScope | undefined;
+  removing: boolean;
   disabled: boolean;
   onSignInAgain: (() => void) | undefined;
+  onRemove: () => void;
 }) {
-  const removeMutation = useRemoveProviderAccount();
-  const remove = () => {
-    removeMutation.mutate(
-      { provider, accountId: account.id, scope: requestScope },
-      { onError: error => toast.error(error.message || 'Failed to remove account') },
-    );
-  };
-
   return (
     <ConnectedRow
       // An empty icon slot lines the label up under the provider's name.
       icon={<span aria-hidden="true" className="size-icon-md shrink-0" />}
       title={label}
-      status={removeMutation.isPending ? REMOVING_ACCOUNT_STATUS : account.expired ? SIGN_IN_EXPIRED_STATUS : undefined}
+      status={removing ? REMOVING_ACCOUNT_STATUS : account.expired ? SIGN_IN_EXPIRED_STATUS : undefined}
     >
       <DropdownMenu>
         <DropdownMenu.Trigger
           render={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`${label} actions`}
-              disabled={disabled || removeMutation.isPending}
-            >
+            <Button variant="ghost" size="icon-sm" aria-label={`${providerName} ${label} actions`} disabled={disabled}>
               <IconDotGrid1x3Horizontal />
             </Button>
           }
@@ -237,7 +240,7 @@ function AccountRow({
               <DropdownMenu.Separator />
             </>
           )}
-          <DropdownMenu.Item variant="destructive" onClick={remove}>
+          <DropdownMenu.Item variant="destructive" onClick={onRemove}>
             <IconArrowBoxLeft /> Remove account
           </DropdownMenu.Item>
         </DropdownMenu.Content>

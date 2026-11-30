@@ -786,7 +786,9 @@ describe('ProviderList with several subscriptions of one provider', () => {
     const user = userEvent.setup();
     renderWithProviders(<ProviderList credentialScope="user" />);
 
-    await user.click(within(await accountRow('Account 2')).getByRole('button', { name: 'Account 2 actions' }));
+    await user.click(
+      within(await accountRow('Account 2')).getByRole('button', { name: 'Anthropic Account 2 actions' }),
+    );
     await user.click(await screen.findByRole('menuitem', { name: 'Remove account' }));
 
     await waitFor(() => expect(removed).toBe('acc-home'));
@@ -809,11 +811,86 @@ describe('ProviderList with several subscriptions of one provider', () => {
     const expired = await accountRow('Account 2');
     expect(within(expired).getByText('Sign-in expired')).toBeInTheDocument();
     expect(within(await accountRow('work@example.com')).queryByText('Signed in')).not.toBeInTheDocument();
-    await user.click(within(expired).getByRole('button', { name: 'Account 2 actions' }));
+    await user.click(within(expired).getByRole('button', { name: 'Anthropic Account 2 actions' }));
     await user.click(await screen.findByRole('menuitem', { name: 'Sign in again' }));
 
     await waitFor(() => expect(startBody).toEqual({ mode: 'paste-code', accountId: 'acc-home' }));
     expect(await screen.findByLabelText('Authorization code')).toBeInTheDocument();
+  });
+
+  it('names an account menu after its provider, so the “Work” accounts of two providers are told apart', async () => {
+    const work = { id: 'acc-work', scope: 'user' as const, label: 'Work' };
+    stubProviders([claude([work, HOME]), { ...claude([work, HOME]), provider: 'github-copilot' }]);
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    expect(await screen.findByRole('button', { name: 'Anthropic Work actions' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'GitHub Copilot Work actions' })).toBeInTheDocument();
+  });
+
+  it('says an expired sign-in once, on each account, when every account of the provider expired', async () => {
+    stubProviders([
+      {
+        ...claude([
+          { ...WORK, expired: true },
+          { ...HOME, expired: true },
+        ]),
+        userCredentialExpired: true,
+      },
+    ]);
+    const user = userEvent.setup();
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    const home = await accountRow('Account 2');
+    expect(within(home).getByText('Sign-in expired')).toBeInTheDocument();
+    expect(within(await accountRow('work@example.com')).getByText('Sign-in expired')).toBeInTheDocument();
+    expect(within(rowFor('anthropic')).queryByText('Sign-in expired')).not.toBeInTheDocument();
+    await user.click(within(home).getByRole('button', { name: 'Anthropic Account 2 actions' }));
+    expect(await screen.findByRole('menuitem', { name: 'Sign in again' })).toBeInTheDocument();
+  });
+
+  it('locks the provider’s own menu while one of its accounts is being removed', async () => {
+    const providers = [claude([WORK, HOME])];
+    let releaseDelete = () => {};
+    const deleteHeld = new Promise<void>(resolve => {
+      releaseDelete = resolve;
+    });
+    let removing = false;
+    server.use(
+      http.get(PROVIDERS_URL, () => HttpResponse.json({ providers })),
+      http.delete(`${PROVIDERS_URL}/anthropic/oauth/accounts/:accountId`, async () => {
+        removing = true;
+        await deleteHeld;
+        providers[0] = claude([WORK]);
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    await user.click(
+      within(await accountRow('Account 2')).getByRole('button', { name: 'Anthropic Account 2 actions' }),
+    );
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove account' }));
+
+    await waitFor(() => expect(removing).toBe(true));
+    expect(within(await accountRow('Account 2')).getByText('Removing…')).toBeInTheDocument();
+    expect(within(rowFor('anthropic')).getByRole('button', { name: 'Anthropic actions' })).toBeDisabled();
+
+    releaseDelete();
+    await waitFor(() => expect(screen.queryByText('Account 2')).not.toBeInTheDocument());
+    expect(within(rowFor('anthropic')).getByRole('button', { name: 'Anthropic actions' })).toBeEnabled();
+  });
+
+  it('offers no further account on a server that lists none, where a sign-in would replace the held one', async () => {
+    stubProviders([claude(undefined)]);
+    const user = userEvent.setup();
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    await screen.findByText('Anthropic');
+    await user.click(within(rowFor('anthropic')).getByRole('button', { name: 'Anthropic actions' }));
+
+    expect(await screen.findByRole('menuitem', { name: 'Sign out' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Add another account' })).not.toBeInTheDocument();
   });
 
   it('signs out of every account at once from the provider row', async () => {
