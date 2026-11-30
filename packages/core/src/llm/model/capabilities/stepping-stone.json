@@ -40,7 +40,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "google/gemma-4-31B-it": [
+    "apertus-ai/Apertus-v1.5-8B": [
       {
         "type": "toggle"
       }
@@ -51,18 +51,17 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "apertus-ai/Apertus-v1.5-8B": [
+    "google/gemma-4-31B-it": [
       {
         "type": "toggle"
       }
     ],
-    "deepseek-ai/DeepSeek-V4-Flash-0731": [
+    "Qwen/Qwen3.5-35B-A3B-FP8": [
       {
         "type": "toggle"
       },
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "budget_tokens"
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -77,12 +76,13 @@
         "type": "budget_tokens"
       }
     ],
-    "Qwen/Qwen3.5-35B-A3B-FP8": [
+    "deepseek-ai/DeepSeek-V4-Flash-0731": [
       {
         "type": "toggle"
       },
       {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

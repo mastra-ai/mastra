@@ -46,7 +46,7 @@ import { loose, Route } from './route.js';
 
 export interface IntakeRouteRoutesDeps extends RouteDependencies {
   audit: AuditEmitter;
-  projects: FactoryProjectsStorage;
+  projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
   storage: StoredBoardsStorage;
   /** Files the cards a route change moves to another board. */
   boardEngine: Pick<FactoryBoardEngine, 'requestPlacement'>;

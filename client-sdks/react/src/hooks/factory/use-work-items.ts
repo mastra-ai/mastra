@@ -11,6 +11,7 @@ import type {
   WorkItem,
   WorkItemActivityResponse,
   WorkItemFilterOptionsResponse,
+  WorkItemRunStateResponse,
   WorkItemStageEntry,
   WorkItemStartersResponse,
 } from '@mastra/client-js';
@@ -334,6 +335,34 @@ export function useBoardPhasesQuery(factoryProjectId: string | undefined, reques
     ...boardPhasesQueryOptions(useFactory(factoryProjectId), request),
     placeholderData: keepPreviousData,
   });
+}
+
+/** What the card's board engine recorded it doing; `enabled: false` reads nothing. */
+export function workItemRunStateQueryOptions(
+  factory: Factory | undefined,
+  workItemId: string | undefined,
+  enabled = true,
+): UseQueryOptions<
+  WorkItemRunStateResponse,
+  Error,
+  WorkItemRunStateResponse['runState'],
+  ReturnType<typeof factoryKeys.workItemRunState>
+> {
+  return queryOptions({
+    queryKey: factoryKeys.workItemRunState(factory?.factoryProjectId, workItemId),
+    queryFn: factory && workItemId && enabled ? ({ signal }) => factory.runState(workItemId, { signal }) : skipToken,
+    select: answer => answer.runState,
+    // Refreshed with the board, by the feed provider and on return to a hidden tab.
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useWorkItemRunStateQuery(
+  factoryProjectId: string | undefined,
+  workItemId: string | undefined,
+  enabled = true,
+) {
+  return useQuery(workItemRunStateQueryOptions(useFactory(factoryProjectId), workItemId, enabled));
 }
 
 /** The labels and people the board's filter menus offer. */

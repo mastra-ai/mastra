@@ -25,31 +25,13 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "mistral4-119b": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "kolibri-1-tl5": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
     "deepseek-v4.1-flash-552b": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "max"]
       }
     ],
-    "gemma4-26b": [
+    "mistral4-119b": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -65,6 +47,24 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "kolibri-1-tl5": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "gemma4-26b": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "qwen3.8-27b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ]
   }

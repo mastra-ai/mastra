@@ -2,6 +2,7 @@
 import '@/test/inert-resize-observer';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FullTracePanel } from './compositions/full-trace-panel';
@@ -18,6 +19,24 @@ const baseProps: FullTracePanelProps = {
   onDownloadTrace: vi.fn(),
   placement: 'traces-list',
 };
+
+/** A host that holds the open span, as every host does (in its URL or its state), and passes it back to the panel. */
+function SelectionHost(props: FullTracePanelProps) {
+  const [spanId, setSpanId] = useState(props.initialSpanId);
+  return (
+    <FullTracePanel
+      {...props}
+      initialSpanId={spanId}
+      onSpanSelect={next => {
+        setSpanId(next);
+        props.onSpanSelect?.(next);
+      }}
+    />
+  );
+}
+
+const isSelectedRow = (name: string) =>
+  screen.getByLabelText(`View details for span ${name}`).getAttribute('aria-selected') === 'true';
 
 // jsdom has no layout, so it ships no scrollIntoView.
 const scrollIntoView = vi.fn();
@@ -304,24 +323,11 @@ describe('TracePanel, fully composed — summary row while loading', () => {
 describe('TracePanel, fully composed — span selected from the URL', () => {
   describe('when the trace is still loading', () => {
     it('keeps the requested span instead of clearing it', () => {
-      const onSpanSelect = vi.fn();
-      const { rerender } = render(
-        <FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="root" onSpanSelect={onSpanSelect} />,
-      );
+      const { rerender } = render(<FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="root" />);
 
-      expect(onSpanSelect).not.toHaveBeenCalled();
+      rerender(<FullTracePanel {...baseProps} spans={rootSpanFixture} isLoading={false} initialSpanId="root" />);
 
-      rerender(
-        <FullTracePanel
-          {...baseProps}
-          spans={rootSpanFixture}
-          isLoading={false}
-          initialSpanId="root"
-          onSpanSelect={onSpanSelect}
-        />,
-      );
-
-      expect(onSpanSelect).toHaveBeenCalledWith('root');
+      expect(isSelectedRow('agent run')).toBe(true);
     });
 
     it('scrolls the requested span into view once the timeline renders', () => {
@@ -339,12 +345,13 @@ describe('TracePanel, fully composed — span selected from the URL', () => {
     });
   });
 
-  describe('when the loaded trace has no such span', () => {
-    it('clears the selection', () => {
+  describe('when the spans do not hold the requested span', () => {
+    it('keeps it open rather than dropping it from the host', () => {
       const onSpanSelect = vi.fn();
       render(<FullTracePanel {...baseProps} initialSpanId="span-does-not-exist" onSpanSelect={onSpanSelect} />);
 
-      expect(onSpanSelect).toHaveBeenCalledWith(undefined);
+      // It may sit on a page not loaded yet: the span detail, not the span list, says whether it exists.
+      expect(onSpanSelect).not.toHaveBeenCalled();
     });
   });
 });
@@ -571,9 +578,19 @@ describe('TracePanel, fully composed — the actions row', () => {
 });
 
 describe('TracePanel, fully composed — span selection', () => {
+  describe('when no host holds the selection', () => {
+    it('selects the clicked span itself', () => {
+      render(<FullTracePanel {...baseProps} />);
+
+      fireEvent.click(screen.getByText('agent run'));
+
+      expect(isSelectedRow('agent run')).toBe(true);
+    });
+  });
+
   it('toggles a span off when it is clicked again', () => {
     const onSpanSelect = vi.fn();
-    render(<FullTracePanel {...baseProps} onSpanSelect={onSpanSelect} />);
+    render(<SelectionHost {...baseProps} onSpanSelect={onSpanSelect} />);
 
     const span = screen.getByText('agent run');
     fireEvent.click(span);
@@ -584,21 +601,11 @@ describe('TracePanel, fully composed — span selection', () => {
   });
 
   it('clears the selection the moment the requested span is taken away', () => {
-    const onSpanSelect = vi.fn();
-    const { rerender } = render(<FullTracePanel {...baseProps} initialSpanId="root" onSpanSelect={onSpanSelect} />);
-    onSpanSelect.mockClear();
+    const { rerender } = render(<FullTracePanel {...baseProps} initialSpanId="root" />);
 
-    rerender(<FullTracePanel {...baseProps} initialSpanId={undefined} onSpanSelect={onSpanSelect} />);
+    rerender(<FullTracePanel {...baseProps} initialSpanId={undefined} />);
 
-    expect(onSpanSelect).toHaveBeenCalledWith(undefined);
-  });
-
-  it('clears the selection when no span was asked for, without waiting for the trace', () => {
-    const onSpanSelect = vi.fn();
-    render(<FullTracePanel {...baseProps} spans={[]} isLoading onSpanSelect={onSpanSelect} />);
-
-    // Nothing was asked for, so there is nothing for the data to confirm.
-    expect(onSpanSelect).toHaveBeenCalledWith(undefined);
+    expect(isSelectedRow('agent run')).toBe(false);
   });
 
   it('holds a requested span while the trace is still loading', () => {
@@ -940,7 +947,7 @@ describe('TracePanel, fully composed — timeline view', () => {
 
   it('shares span selection between the timeline and tree views', () => {
     const onSpanSelect = vi.fn();
-    render(<FullTracePanel {...baseProps} spans={nestedSpanFixture} onSpanSelect={onSpanSelect} />);
+    render(<SelectionHost {...baseProps} spans={nestedSpanFixture} onSpanSelect={onSpanSelect} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
     fireEvent.click(within(screen.getByLabelText('View details for span weather tool')).getByRole('button'));
@@ -1125,11 +1132,10 @@ describe('TracePanel, fully composed — span search', () => {
     expect(searchField()).toBeTruthy();
   });
 
-  it('renders no search field when the trace has no spans', () => {
+  it('keeps the search field above a trace with no spans: the main column only lays its parts out', () => {
     render(<FullTracePanel {...baseProps} spans={[]} />);
 
-    expect(screen.getByText(/no spans found for this trace/i)).toBeTruthy();
-    expect(screen.queryByRole('searchbox', { name: /search spans/i })).toBeNull();
+    expect(searchField()).toBeTruthy();
   });
 
   const renderDeep = (props: Partial<FullTracePanelProps> = {}) =>

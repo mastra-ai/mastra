@@ -26,6 +26,9 @@ import type {
   BoardSnapshot,
   CreateWorkItemInput,
   FactoryBoard,
+  FactorySkillInfo,
+  FactorySkillsResponse,
+  FactorySkillWriteResponse,
   FactoryDecisionAction,
   FactoryDecisionPage,
   FactoryDecisionStatus,
@@ -42,6 +45,7 @@ import type {
   WorkItemActivityResponse,
   WorkItemFilterOptionsResponse,
   WorkItemListResponse,
+  WorkItemRunStateResponse,
   WorkItemSessionRepositoryResponse,
   WorkItemStartersResponse,
 } from '@internal/factory-contract';
@@ -52,6 +56,9 @@ import { BaseResource } from './base';
 
 export type {
   BoardCatalogResponse,
+  FactorySkillInfo,
+  FactorySkillsResponse,
+  FactorySkillWriteResponse,
   CreateBoardBody,
   IntakeRouteInput,
   IntakeRoutePatch,
@@ -112,6 +119,7 @@ export type {
   FactoryUserSession,
   LinkedRepositoryPayload,
   ModelPack,
+  WorkspaceChange,
   SessionRowStatus,
   SourceFilters,
   WireAuditActor,
@@ -122,6 +130,7 @@ export type {
   WorkItemActivityResponse,
   WorkItemBoardSource,
   WorkItemFilterOptionsResponse,
+  WorkItemRunStateResponse,
   WorkItemSessionRef,
   WorkItemSessionRepositoryResponse,
   WorkItemStageEntry,
@@ -312,6 +321,11 @@ export class Factory extends BaseResource {
 
   sessionRepository(workItemId: string, { signal }: Read = {}): Promise<WorkItemSessionRepositoryResponse> {
     return this.request(`${this.project}/work-items/${encodeURIComponent(workItemId)}/session-repository`, { signal });
+  }
+
+  /** What the card's board engine recorded it doing; empty on an engine that records nothing. */
+  runState(workItemId: string, { signal }: Read = {}): Promise<WorkItemRunStateResponse> {
+    return this.request(`${this.project}/work-items/${encodeURIComponent(workItemId)}/run-state`, { signal });
   }
 
   /** When the project's cards were created and completed since `since`, and how many cards it has in all. */
@@ -516,5 +530,35 @@ export class Factory extends BaseResource {
   /** Where one item, by URL or id, would land under the saved (or the sent) rules. */
   intakeTest(body: IntakeTestBody, { signal }: Read = {}): Promise<IntakeTestResponse> {
     return this.request(`${this.project}/intake/test`, { method: 'POST', body, signal });
+  }
+
+  /** The skills catalog with this project's edits, and whether the caller may edit them. */
+  skills({ signal }: Read = {}): Promise<FactorySkillsResponse> {
+    return this.request(`/skills?projectId=${encodeURIComponent(this.factoryProjectId)}`, { signal });
+  }
+
+  /** Creates a skill for this project. */
+  async createSkill(body: { name: string; content: string }): Promise<FactorySkillInfo> {
+    const { skill } = await this.request<FactorySkillWriteResponse>(`${this.project}/skills`, { method: 'POST', body });
+    if (!skill) throw new Error('Factory did not return the created skill');
+    return skill;
+  }
+
+  /** Saves this project's edit of a skill, or updates a skill it created. */
+  async saveSkill(name: string, content: string): Promise<FactorySkillInfo | undefined> {
+    const { skill } = await this.request<FactorySkillWriteResponse>(
+      `${this.project}/skills/${encodeURIComponent(name)}`,
+      { method: 'PUT', body: { content } },
+    );
+    return skill ?? undefined;
+  }
+
+  /** Reverts this project's edit of a skill, or deletes a skill it created. */
+  async revertSkill(name: string): Promise<FactorySkillInfo | undefined> {
+    const { skill } = await this.request<FactorySkillWriteResponse>(
+      `${this.project}/skills/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    );
+    return skill ?? undefined;
   }
 }

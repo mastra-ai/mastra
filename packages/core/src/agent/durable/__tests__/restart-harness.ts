@@ -545,8 +545,13 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
                 () => undefined,
                 (error: unknown) => String((error as Error)?.message ?? error),
               );
-        options.onRecoveredExecutionSettled?.();
-        recovered.cleanup?.();
+        try {
+          options.onRecoveredExecutionSettled?.();
+        } finally {
+          // The callback observes the run before cleanup, and its own error still
+          // reaches the test — but the recovered run is always cleaned up.
+          recovered.cleanup?.();
+        }
         return { text, usage, streamErrors, chunkTypes, executionError };
       })();
       const outcome = await withTimeout(attempt, timeoutMs, `recover(${options.runId})`);

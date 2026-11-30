@@ -3,7 +3,7 @@
 /**
  * The fields each event type's payload can be filtered on, by provider: `fields` lists the
  * provider's paths once and `events` gives each type's as indexes into it. Read it through
- * `connectEventFields`.
+ * `eventFields`.
  */
 export const connectEventFieldTable: {
   readonly [provider: string]: {

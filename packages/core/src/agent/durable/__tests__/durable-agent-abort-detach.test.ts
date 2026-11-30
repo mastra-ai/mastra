@@ -18,9 +18,12 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
 import { InMemoryStore } from '../../../storage';
 import type { WorkflowRunState } from '../../../workflows/types';
 import { Agent } from '../../agent';
+import { GOAL_STATE_TYPE } from '../../goal';
+import type { GoalConfig } from '../../types';
 import { DurableStepIds } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
 import { EXECUTION_LEASE_TTL_MS } from '../execution-fence';
@@ -111,19 +114,35 @@ function trackAbortListeners(owner: AbortController): AbortListenerTracker {
   };
 }
 
+function goalConfig(): GoalConfig {
+  // The goal loop reads the thread objective inside the run's workflow promise.
+  return { judge: 'mock-judge', maxRuns: 5, scorer: vi.fn().mockResolvedValue({ score: 1 }) as never };
+}
+
 function createAgent(options: {
   id: string;
   model: LanguageModelV2;
   pubsub: EventEmitterPubSub;
   storage?: InMemoryStore;
+  memory?: MockMemory;
+  goal?: GoalConfig;
+  /** Throws from `warn`/`error`, to check a logger failure cannot skip the release. */
+  logger?: Record<string, (...args: any[]) => unknown>;
 }) {
   const storage = options.storage ?? new InMemoryStore();
   const agent = createDurableAgent({
-    agent: new Agent({ id: options.id, name: options.id, instructions: 'Answer.', model: options.model }),
+    agent: new Agent({
+      id: options.id,
+      name: options.id,
+      instructions: 'Answer.',
+      model: options.model,
+      ...(options.memory ? { memory: options.memory } : {}),
+      ...(options.goal ? { goal: options.goal } : {}),
+    }),
     pubsub: options.pubsub,
   });
   new Mastra({
-    logger: false,
+    logger: (options.logger ?? false) as never,
     storage,
     pubsub: options.pubsub,
     agents: { [options.id]: agent },
@@ -238,22 +257,27 @@ describe('DurableAgent detaches the caller abort listener', () => {
       if (methodType === 'stream') {
         const result = await agent.stream('hi', { abortSignal: tracker.signal, modelSettings });
         const execution = globalRunRegistry.get(result.runId)?.workflowExecution;
+        const failures: string[] = [];
         try {
-          for await (const _ of result.fullStream) {
-            /* an error chunk ends the run */
+          for await (const chunk of result.fullStream) {
+            // The run fails through an error chunk; the stream itself may also reject.
+            if ((chunk as any).type === 'error') failures.push(String((chunk as any).payload?.error?.message));
           }
-        } catch {
-          /* the failure surfaces on the run, not as an unhandled rejection */
+        } catch (error) {
+          failures.push((error as Error).message);
         }
         await execution?.catch(() => {});
+        // The run really failed, so the listener accounting below is not vacuous.
+        expect(failures.join('\n')).toContain('model exploded');
         expect(tracker.added).toBeGreaterThanOrEqual(1);
         expect(tracker.active).toBe(0);
         result.cleanup();
       } else {
-        await agent.generate('hi', { abortSignal: tracker.signal, modelSettings }).then(
+        const rejection = await agent.generate('hi', { abortSignal: tracker.signal, modelSettings }).then(
           () => undefined,
-          () => undefined,
+          (error: Error) => error,
         );
+        expect(rejection?.message).toContain('model exploded');
         await settled(tracker);
         expect(tracker.added).toBeGreaterThanOrEqual(1);
         expect(tracker.active).toBe(0);
@@ -337,6 +361,7 @@ describe('DurableAgent detaches the caller abort listener', () => {
       await gate.reached;
       const recovered = await scenario.restart(await original.checkpoint());
       expect(recovered.streamErrors).toEqual([]);
+      expect(recovered.executionError).toBeUndefined();
       expect(recovered.text).toBe('recovered');
       // Read while the run is still live, before the harness's cleanup().
       expect(observed).toBeDefined();
@@ -368,6 +393,104 @@ describe('DurableAgent detaches the caller abort listener', () => {
       await expect(agent.recover(runId, { abortSignal: tracker.signal })).rejects.toMatchObject({
         id: 'DURABLE_AGENT_RUN_ACTIVE',
       });
+      expect(tracker.added).toBeGreaterThanOrEqual(1);
+      expect(tracker.active).toBe(0);
+    } finally {
+      await pubsub.close();
+    }
+  });
+
+  it('detaches when the run hits its total deadline while setup is still blocked', async () => {
+    const pubsub = new EventEmitterPubSub();
+    const storage = new InMemoryStore();
+    const gate = createGate();
+    let goalReadStarted = false;
+    let goalReadReleased = false;
+    // `beginGoalActivity` reads the thread objective inside the run's workflow
+    // promise, with no abort signal and no timeout of its own. Holding that read
+    // keeps the promise pending after the run's total deadline has already
+    // terminated it, which is when the caller's listener has to go.
+    const threadState = (await storage.getStore('threadState'))!;
+    const realGetState = threadState.getState.bind(threadState);
+    vi.spyOn(threadState, 'getState').mockImplementation(async (args: any) => {
+      if (args?.type === GOAL_STATE_TYPE) {
+        goalReadStarted = true;
+        await gate.wait();
+        goalReadReleased = true;
+        return undefined as never;
+      }
+      return realGetState(args);
+    });
+
+    try {
+      const { agent } = createAgent({
+        id: 'abort-detach-deadline',
+        model: answeringModel(),
+        pubsub,
+        storage,
+        memory: new MockMemory(),
+        goal: goalConfig(),
+      });
+      const tracker = trackedSignal();
+      const result = await agent.stream('hi', {
+        abortSignal: tracker.signal,
+        memory: { thread: 't', resource: 'r' },
+        modelSettings: { timeout: { totalMs: 60 } },
+      } as never);
+      const execution = globalRunRegistry.get(result.runId)?.workflowExecution;
+
+      await vi.waitFor(() => expect(goalReadStarted).toBe(true), { timeout: 2_000 });
+      await settled(tracker);
+      // Released by the deadline, not by the run settling: the read is still held.
+      expect(goalReadReleased).toBe(false);
+      expect(tracker.added).toBeGreaterThanOrEqual(1);
+      expect(tracker.active).toBe(0);
+
+      gate.release();
+      await execution?.catch(() => undefined);
+      result.cleanup();
+    } finally {
+      gate.release();
+      await pubsub.close();
+    }
+  }, 20_000);
+
+  it('detaches when recovery reporting fails', async () => {
+    const pubsub = new EventEmitterPubSub();
+    const storage = new InMemoryStore();
+    const runId = 'abort-detach-recover-report';
+    const agentId = 'abort-detach-recover-report-agent';
+    // A logger that throws turns the failure report itself into the error. The
+    // report runs before the old release line, so without an ownership guard the
+    // caller's listener would be retained.
+    const logger = {
+      debug() {},
+      info() {},
+      warn() {
+        throw new Error('logger exploded');
+      },
+      error() {
+        throw new Error('logger exploded');
+      },
+      trackException() {},
+      getTransports() {
+        return [];
+      },
+    };
+    const originalPublish = pubsub.publish.bind(pubsub);
+    vi.spyOn(pubsub, 'publish').mockImplementation(async (topic: never, message: never) => {
+      if ((message as unknown as { type?: string })?.type === 'error') throw new Error('publish failed');
+      return originalPublish(topic, message);
+    });
+
+    try {
+      const { agent } = createAgent({ id: agentId, model: answeringModel(), pubsub, storage, logger });
+      // A stored, unclaimed running run: the claim succeeds, so the listener is
+      // installed, and the failure comes from setup after it.
+      await seedRunningRun(storage, runId, agentId);
+
+      const tracker = trackedSignal();
+      await expect(agent.recover(runId, { abortSignal: tracker.signal })).rejects.toThrow('logger exploded');
       expect(tracker.added).toBeGreaterThanOrEqual(1);
       expect(tracker.active).toBe(0);
     } finally {

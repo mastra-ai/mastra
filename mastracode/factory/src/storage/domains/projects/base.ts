@@ -94,6 +94,8 @@ export interface FactoryProject {
   buildOnPushEnabled: boolean;
   /** Minutes after a push-triggered attempt during which further pushes do not build. */
   buildPushDebounceMinutes: number;
+  /** The project's saved selection of Connect connections for Factory sessions; hosts decide how runs use it. */
+  connectConnectionIds: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -130,6 +132,7 @@ export interface UpdateFactoryProjectInput {
   lastBuildAttemptedAt?: Date | null;
   buildOnPushEnabled?: boolean;
   buildPushDebounceMinutes?: number;
+  connectConnectionIds?: string[];
 }
 
 export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
@@ -169,6 +172,7 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     self_review_enabled: { type: 'boolean', default: false },
     /** Set once the source-control domain has backfilled repository positions and environment membership. */
     environment_backfilled_at: { type: 'timestamp', nullable: true },
+    connect_connection_ids: { type: 'json', nullable: true },
     created_at: { type: 'timestamp' },
     updated_at: { type: 'timestamp' },
   },
@@ -205,6 +209,7 @@ interface FactoryProjectDbRow extends Record<string, unknown> {
   build_push_debounce_minutes: number | null;
   self_review_enabled: boolean | null;
   environment_backfilled_at: Date | null;
+  connect_connection_ids: string[] | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -260,6 +265,7 @@ function toFactoryProject(row: FactoryProjectDbRow): FactoryProject {
     buildStartUncertainSince: row.build_start_uncertain_since ?? null,
     buildOnPushEnabled: row.build_on_push_enabled ?? false,
     buildPushDebounceMinutes: row.build_push_debounce_minutes ?? DEFAULT_BUILD_PUSH_DEBOUNCE_MINUTES,
+    connectConnectionIds: row.connect_connection_ids ?? [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -358,6 +364,16 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
     return { autoRunEnabled: Boolean(row.auto_run_enabled), selfReviewEnabled: Boolean(row.self_review_enabled) };
   }
 
+  /** The oldest project with this exact name, for hosts that key a project by name. */
+  async findByName({ orgId, name }: { orgId: string; name: string }): Promise<FactoryProject | null> {
+    const [row] = await this.#db.findMany<FactoryProjectDbRow>(
+      'factory_projects',
+      { org_id: orgId, name },
+      { orderBy: [['created_at', 'asc']], limit: 1 },
+    );
+    return row ? toFactoryProject(row) : null;
+  }
+
   async getById({ id }: { id: string }): Promise<FactoryProject | null> {
     const row = await this.#db.findOne<FactoryProjectDbRow>('factory_projects', { id });
     return row ? toFactoryProject(row) : null;
@@ -404,6 +420,9 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
           ...(changes.buildOnPushEnabled !== undefined ? { build_on_push_enabled: changes.buildOnPushEnabled } : {}),
           ...(changes.buildPushDebounceMinutes !== undefined
             ? { build_push_debounce_minutes: changes.buildPushDebounceMinutes }
+            : {}),
+          ...(changes.connectConnectionIds !== undefined
+            ? { connect_connection_ids: changes.connectConnectionIds }
             : {}),
           updated_at: new Date(),
         };

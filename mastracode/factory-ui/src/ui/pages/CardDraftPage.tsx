@@ -1,23 +1,21 @@
 import { cardThreadSession } from '@internal/factory-contract';
 import { Button, buttonVariants } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Logo } from '@mastra/playground-ui/components/Logo';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
-import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { IconTicket } from '@mastra/playground-ui/icons/central/IconTicket';
 import { useEffect, useEffectEvent } from 'react';
 import { Link, useParams } from 'react-router';
 
 import { ConfigurationErrorNotice, DraftStart, draftPageClass } from '../domains/chat/components/DraftStart';
-import { EmptyThreadState, emptyThreadClass } from '../domains/chat/components/EmptyThreadState';
+import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
 import { SessionView } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/SessionView';
 import { RouteThreadSync } from '../../hooks/useRouteThreadSync';
 import { useContinueIntoThread } from '../domains/chat/context/transcriptKey';
 import { useDraftModelGuards } from '../domains/chat/hooks/useDraftModelGuards';
-import { currentItemStage } from '@mastra/playground-ui/domains/factory';
-import { CardDraftActions } from '../domains/factory/components/CardDraftActions';
+import { currentItemStage, CardDraftEmptyState } from '@mastra/playground-ui/domains/factory';
+import { useFactoryAuth } from '../../hooks/useFactoryAuth';
 import { useCardSessionRepository } from '../domains/factory/hooks/useCardSessionRepository';
 import { useDraftCard } from '../domains/factory/hooks/useDraftCard';
 import { useStartCardSessionFromDraft } from '../domains/factory/hooks/useStartCardSessionFromDraft';
@@ -27,6 +25,7 @@ import { factoryHomePath } from '../domains/workspaces/services/factoryPaths';
 export function CardDraftPage({ workItemId }: { workItemId: string }) {
   const { factoryId = '', workItemId: routedWorkItemId } = useParams<{ factoryId: string; workItemId?: string }>();
   const guards = useDraftModelGuards(factoryId, 'factory');
+  const currentUserId = useFactoryAuth().data?.user?.userId;
   const { card, item, board } = useDraftCard(factoryId, workItemId);
   const factory = guards.activeFactory;
   const unconfigured = guards.missingModel || guards.missingCredential !== undefined;
@@ -107,20 +106,18 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
         start={openedSession ? { ...draftStart, ready: false } : draftStart}
         openingSession={Boolean(openedSession)}
         emptyState={
-          <section className={emptyThreadClass} aria-labelledby="card-draft-title">
-            <Logo size="md" aria-label="Mastra Code" />
-            <Txt as="h2" variant="title" tone="ink" id="card-draft-title" className="mt-7 max-w-2xl text-balance">
-              {item.title}
-            </Txt>
-            <Txt variant="body-sm" tone="muted" className="mt-2 max-w-lg text-pretty">
-              No session yet. Your first message starts one.
-            </Txt>
-            <div className="mt-7 flex w-full max-w-2xl flex-col items-center gap-3">
-              {guards.configurationError && <ConfigurationErrorNotice error={guards.configurationError} />}
-              <CardRepositoryNotice factoryId={factoryId} lookup={sessionRepository} />
-              {board && <CardDraftActions factory={factory} item={item} board={board} />}
-            </div>
-          </section>
+          <CardDraftEmptyState
+            item={item}
+            board={board}
+            factoryProjectId={factory.id}
+            currentUserId={currentUserId}
+            notices={
+              <>
+                {guards.configurationError && <ConfigurationErrorNotice error={guards.configurationError} />}
+                <CardRepositoryNotice factoryId={factoryId} lookup={sessionRepository} />
+              </>
+            }
+          />
         }
       />
     </>
