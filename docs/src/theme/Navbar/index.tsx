@@ -8,13 +8,13 @@ import { type ReactNode } from 'react'
 import { AskAI } from './ask-ai'
 import { Logo } from './logo'
 import { TabSwitcher } from './tab-switcher'
-import PlatformCta from '@site/src/components/platform-cta'
+import PlatformCta, { showsPlatformCta } from '@site/src/components/platform-cta'
 import { useLocation } from '@docusaurus/router'
 import clsx from 'clsx'
 
 function NavbarContentDesktop() {
   const { pathname } = useLocation()
-  const hasPlatformCta = /^\/(?:ja\/)?docs(?:\/|$)/.test(pathname)
+  const hasPlatformCta = showsPlatformCta(pathname)
 
   return (
     <div

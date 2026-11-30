@@ -3,8 +3,16 @@ import { ArrowUpRight, Cloud } from 'lucide-react'
 
 import { Button } from './ui/button'
 import { Card } from './ui/card'
+import { SITE_SECTION_ROOTS } from '@site/src/utils/canonical-url'
 
 const signupUrl = 'https://projects.mastra.ai/sign-up'
+
+const sectionPattern = new RegExp(`^(?:/ja)?(?:${Object.values(SITE_SECTION_ROOTS).join('|')})(?:/|$)`)
+
+/** Whether the platform CTA renders on this path: every docs, integrations, models and reference page. */
+export function showsPlatformCta(pathname: string): boolean {
+  return sectionPattern.test(pathname)
+}
 
 // Inverted fill: the one high-contrast action on the page, in both themes.
 const primaryAction =
@@ -13,7 +21,7 @@ const primaryAction =
 export default function PlatformCta({ placement }: { placement: 'header' | 'card' }) {
   const { pathname } = useLocation()
 
-  if (!/^\/(?:ja\/)?docs(?:\/|$)/.test(pathname)) return null
+  if (!showsPlatformCta(pathname)) return null
 
   if (placement === 'header') {
     return (
