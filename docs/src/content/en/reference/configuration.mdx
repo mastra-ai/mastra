@@ -919,6 +919,7 @@ Configures the [built-in MCP server](/docs/server/mcp) that exposes your agents,
 | `exclude` | `{ agents?: string[]; workflows?: string[]; tools?: string[] }` | `undefined` | Never exposed. Each entry matches a primitive's `id` or its registration key. Takes precedence over `include`. |
 | `serverInfo` | `{ name?: string; version?: string; title?: string; instructions?: string }` | `undefined` | Server identity reported to MCP clients. |
 | `oauth` | `{ resource?: string; requireAudience?: boolean; authorizationServers?: string[]; scopesSupported?: string[] }` | `undefined` | OAuth discovery and token audience settings. See [`server.mcp.oauth`](#servermcpoauth). |
+| `card` | `object \| false` | `{}` | The endpoint's public [MCP Server Card](/docs/server/mcp#server-card). `false` stops serving it. See [`server.mcp.card`](#servermcpcard). |
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -963,6 +964,38 @@ export const mastra = new Mastra({
     }),
     mcp: {
       oauth: { resource: 'https://my-app.example.com/api/mcp' },
+    },
+  },
+})
+```
+
+### `server.mcp.card`
+
+**Type:** `object | false`\
+**Default:** `{}`
+
+Overrides for the [MCP Server Card](/docs/server/mcp#server-card) served at `<endpoint>/server-card`. Every field is optional. The card is experimental and its shape may change.
+
+| Property | Type | Default | Description |
+| - | - | - | - |
+| `name` | `string` | The endpoint host in reverse-DNS order, then `/mastra` | Reverse-DNS name with exactly one `/`, for example `com.example/assistant`. |
+| `title` | `string` | `serverInfo.title`, then `serverInfo.name` | Display name, 1 to 100 characters. |
+| `description` | `string` | `'Mastra server exposing agents, workflows, and tools over MCP'` | 1 to 100 characters. |
+| `websiteUrl` | `string` | `undefined` | Homepage or documentation URL. |
+| `repository` | `{ url: string; source: string; subfolder?: string; id?: string }` | `undefined` | Where the server's source code lives. |
+| `icons` | `{ src: string; mimeType?: string; sizes?: string[]; theme?: 'light' \| 'dark' }[]` | `undefined` | Icons clients can show for the server. |
+| `url` | `string` | `oauth.resource`, then the URL the card was requested under | Public URL of the MCP endpoint. Set it behind a proxy so the card names the public URL. |
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    mcp: {
+      card: {
+        name: 'com.example/assistant',
+        url: 'https://my-app.example.com/api/mcp',
+      },
     },
   },
 })
