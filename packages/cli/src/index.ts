@@ -26,6 +26,7 @@ import { whoamiAction } from './commands/auth/whoami';
 import { registerBrowsersCommand } from './commands/browsers/browsers.js';
 import { connectProviderAction, listProvidersAction, removeConnectionAction } from './commands/connect/connect.js';
 import { configureCreateCommand } from './commands/create/create';
+import { registerDatasetsCommand } from './commands/datasets/datasets.js';
 import { registerEnvDbCommands } from './commands/db/index.js';
 import { unifiedDeployAction } from './commands/deploy/index.js';
 import { envSuggestionsAction } from './commands/env/deploy-suggestions.js';
@@ -123,6 +124,7 @@ registerFilesystemsCommand(program);
 registerSandboxesCommand(program);
 registerBrowsersCommand(program);
 registerGatewayCommand(program);
+registerDatasetsCommand(program);
 
 const tracesCommand = program.command('traces').description('Manage observability traces');
 const traceImportCommand = tracesCommand.command('import');

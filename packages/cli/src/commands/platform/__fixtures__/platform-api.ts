@@ -47,6 +47,12 @@ export async function startPlatformApi() {
     string,
     Record<string, unknown> & { id: string; platformProjectId: string; status: string }
   >();
+  type Row = Record<string, unknown> & { id: string };
+  const datasets = new Map<string, Row & { projectId: string }>();
+  const datasetItems = new Map<string, (Row & { deleted?: boolean })[]>();
+  /** Experiments and their results, seeded by tests: the CLI only reads them. */
+  const experiments = new Map<string, Row & { projectId: string; datasetId: string }>();
+  const experimentResults = new Map<string, (Row & { status: string | null })[]>();
   const gatewayKeys = new Map<string, Record<string, unknown> & { keyId: string; projectId: string }>();
   /** Gateway calls made with the project's keys, which usage reports on. */
   const gatewayCalls: { projectId: string; keyId: string; model: string; at: string; tokens: number }[] = [];
@@ -341,6 +347,105 @@ export async function startPlatformApi() {
       projects.delete(projectId);
       return send(200, { ok: true });
     }
+    // —— Datasets and experiments, through the project's Mastra server routes ——
+    if (rest.startsWith('/datasets') || rest.startsWith('/experiments')) {
+      const page = Number(searchParams.get('page') ?? 0);
+      const perPage = Number(searchParams.get('perPage') ?? 20);
+      const paged = <T>(key: string, rows: T[]) =>
+        send(200, {
+          [key]: rows.slice(page * perPage, (page + 1) * perPage),
+          pagination: { total: rows.length, page, perPage, hasMore: (page + 1) * perPage < rows.length },
+        });
+      const parts = rest.split('/').slice(1).map(decodeURIComponent);
+      if (parts[0] === 'experiments') {
+        const experiment = experiments.get(parts[1]!);
+        if (!experiment || experiment.projectId !== projectId) return send(404, { error: 'Experiment not found' });
+        if (method === 'DELETE') {
+          experiments.delete(experiment.id);
+          return send(200, { success: true });
+        }
+        return send(200, experiment);
+      }
+      const [, datasetId, sub, subId, subSub] = parts;
+      if (!datasetId && method === 'GET') {
+        return paged(
+          'datasets',
+          [...datasets.values()].filter(d => d.projectId === projectId),
+        );
+      }
+      if (!datasetId && method === 'POST') {
+        const now = new Date().toISOString();
+        const dataset = { id: `ds_${nextId++}`, projectId, version: 0, createdAt: now, updatedAt: now, ...body };
+        datasets.set(dataset.id, dataset);
+        datasetItems.set(dataset.id, []);
+        return send(200, dataset);
+      }
+      const dataset = datasetId ? datasets.get(datasetId) : undefined;
+      if (!dataset || dataset.projectId !== projectId) return send(404, { error: 'Dataset not found' });
+      const items = datasetItems.get(dataset.id)!;
+      if (!sub) {
+        if (method === 'GET') return send(200, dataset);
+        if (method === 'PATCH') return send(200, Object.assign(dataset, body));
+        if (method === 'DELETE') {
+          datasets.delete(dataset.id);
+          return send(200, { success: true });
+        }
+      }
+      const addItem = (payload: Record<string, unknown>) => {
+        dataset.version = Number(dataset.version) + 1;
+        const now = new Date().toISOString();
+        const item = {
+          id: `item_${nextId++}`,
+          datasetId: dataset.id,
+          datasetVersion: dataset.version,
+          createdAt: now,
+          updatedAt: now,
+          ...payload,
+        };
+        items.push(item);
+        return item;
+      };
+      if (sub === 'items' && !subId && method === 'GET') {
+        const search = searchParams.get('search');
+        const live = items.filter(i => !i.deleted && (!search || JSON.stringify(i.input).includes(search)));
+        return paged('items', live);
+      }
+      if (sub === 'items' && !subId && method === 'POST') return send(200, addItem(body));
+      if (sub === 'items' && subId === 'batch' && method === 'POST') {
+        return send(200, { items: (body.items as Record<string, unknown>[]).map(addItem) });
+      }
+      if (sub === 'items' && subId && method === 'DELETE') {
+        const item = items.find(i => i.id === subId && !i.deleted);
+        if (!item) return send(404, { error: 'Item not found' });
+        item.deleted = true;
+        dataset.version = Number(dataset.version) + 1;
+        return send(200, { success: true });
+      }
+      if (sub === 'experiments' && !subId) {
+        return paged(
+          'experiments',
+          [...experiments.values()].filter(e => e.datasetId === dataset.id && e.projectId === projectId),
+        );
+      }
+      if (sub === 'experiments' && subId && subSub === 'results') {
+        const experiment = experiments.get(subId);
+        if (!experiment || experiment.datasetId !== dataset.id) return send(404, { error: 'Experiment not found' });
+        const status = searchParams.get('status');
+        return paged(
+          'results',
+          (experimentResults.get(subId) ?? []).filter(r => !status || r.status === status),
+        );
+      }
+      if (sub === 'compare' && method === 'POST') {
+        const ids = body.experimentIds as string[];
+        if (ids.some(id => experiments.get(id)?.projectId !== projectId)) {
+          return send(404, { error: 'Experiment not found' });
+        }
+        return send(200, { baselineId: body.baselineId, items: [] });
+      }
+      return send(404, { error: 'Not found' });
+    }
+
     if (rest === '/environments')
       return send(200, { environments: environments.filter(e => e.projectId === projectId) });
 
@@ -572,6 +677,10 @@ export async function startPlatformApi() {
     gatewayKeys,
     gatewayCalls,
     browsers,
+    datasets,
+    datasetItems,
+    experiments,
+    experimentResults,
     close: () =>
       new Promise<void>(resolve => {
         shell.close();
