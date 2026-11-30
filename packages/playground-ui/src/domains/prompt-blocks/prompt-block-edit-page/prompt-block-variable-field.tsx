@@ -11,9 +11,9 @@ export function PromptBlockVariableField({
   depth: number;
 }) {
   return (
-    <div className="py-2" style={{ paddingLeft: depth * 8 }}>
+    <div style={{ paddingLeft: depth * 8 }}>
       <JSONSchemaForm.Field key={field.id} field={field} parentPath={parentPath} depth={depth}>
-        <div className="flex flex-col gap-2 px-2">
+        <div className="flex flex-col gap-2">
           <div className="flex items-center gap-2">
             <JSONSchemaForm.FieldName labelIsHidden placeholder="Variable name" size="md" className="min-w-0 flex-1" />
             <JSONSchemaForm.FieldType placeholder="Type" />
@@ -26,7 +26,7 @@ export function PromptBlockVariableField({
         </div>
 
         <JSONSchemaForm.NestedFields className="pl-2">
-          <JSONSchemaForm.FieldList>
+          <JSONSchemaForm.FieldList className="mt-3 flex flex-col gap-3">
             {(nestedField, _idx, nestedContext) => (
               <PromptBlockVariableField
                 key={nestedField.id}
