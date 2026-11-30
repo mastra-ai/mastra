@@ -40,7 +40,7 @@ import { Hono } from 'hono';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
-import { defineBoard } from './boards/index.js';
+import { defineBoard, REVIEW_CONTEXT } from './boards/index.js';
 import { createTestBoard } from './boards/test-utils.js';
 import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
@@ -1961,6 +1961,157 @@ describe('MastraFactory.prepare', () => {
       expect(await toolsWith('e2b')).not.toHaveProperty('factory_recreate_sandbox');
       expect(await toolsWith('local')).not.toHaveProperty('factory_recreate_sandbox');
       expect(await toolsWith(undefined)).not.toHaveProperty('factory_recreate_sandbox');
+    });
+
+    async function reviewFactory(
+      settings: Record<string, string> | null,
+      binding: 'review' | 'builder' | null | Error,
+      { interactive = false }: { interactive?: boolean } = {},
+    ) {
+      const reviewHead = 'cd1e5903851234567890abcdef1234567890abcd';
+      const storage = fakeStorage();
+      const createReview = vi.fn(async () => ({ id: 'review-1' }));
+      const getPullRequest = vi.fn(async () => ({ id: '34', state: 'open' as const, headSha: reviewHead }));
+      const settingsGet = vi.fn(async () => settings);
+      const github = fakeIntegration({
+        id: 'github',
+        versionControl: {
+          initialize: vi.fn(),
+          getRepositoryTarget: vi.fn(async () => ({
+            connection: { type: 'app-installation', installationId: 7 },
+            sourceId: 'mastra-ai/mastra',
+          })),
+          getPullRequest,
+          createReview,
+        } as unknown as VersionControl,
+        integrationStorage: { settings: { get: settingsGet } },
+      } as unknown as Partial<FactoryIntegration> & { id: string });
+
+      const config = await prepareFactory({ storage, integrations: [github] });
+      const project = await seedUserSession(storage);
+      const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+      const lookup = vi.spyOn(workItems, 'findActiveRunBindingByThread');
+      lookup.mockResolvedValue(
+        binding === null || binding instanceof Error
+          ? null
+          : {
+              id: 'binding-1',
+              orgId: 'org-1',
+              factoryProjectId: project.id,
+              workItemId: 'item-1',
+              role: binding === 'review' ? REVIEW_CONTEXT : 'builder',
+              threadId: 'thread-1',
+              resourceId: 'session-1',
+              sessionId: 'session-1',
+              branch: 'factory/issue-1',
+              status: 'active',
+              createdAt: new Date(),
+              revokedAt: null,
+            },
+      );
+      const extraTools = config.extraTools as (args: {
+        requestContext: RequestContext;
+      }) => Promise<Record<string, { execute: (input: unknown) => Promise<unknown> }>>;
+      const tools = await extraTools({ requestContext: sessionContext(interactive) });
+      // `extraTools` resolves the session address through the same lookup, so the
+      // storage failure only applies once the verdict itself is being sent.
+      if (binding instanceof Error) lookup.mockRejectedValue(binding);
+      return {
+        createReview,
+        getPullRequest,
+        settingsGet,
+        lookup,
+        review: () =>
+          tools.source_control_review_change_request!.execute({
+            changeRequestId: 34,
+            event: 'approve',
+            body: `Verdict: approve\nReviewed head: ${reviewHead}\n`,
+          }),
+      };
+    }
+
+    it('signs a review-session verdict with the org reviewer PAT, not the App', async () => {
+      const { createReview, getPullRequest, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      // Head validation still runs as the App; only the published review changes identity.
+      expect(getPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' }, event: 'approve' }),
+      );
+    });
+
+    it('falls back to the worker PAT when no reviewer PAT is configured', async () => {
+      const { createReview, review } = await reviewFactory({ pat: 'ghp_worker' }, 'review');
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_worker' } }),
+      );
+    });
+
+    it('posts as the App in a review session when the org has no PAT configured', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory({}, 'review');
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('posts as the App and reads no PAT in a builder session', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'builder',
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('posts as the App when the session has no run binding', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        null,
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('signs a review-session verdict the same way on an interactive turn', async () => {
+      const { createReview, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+        { interactive: true },
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' } }),
+      );
+    });
+
+    it('publishes no review when the run binding cannot be read', async () => {
+      const { createReview, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        new Error('work-items storage is unavailable'),
+      );
+
+      await expect(review()).rejects.toThrow(/work-items storage is unavailable/);
+      expect(createReview).not.toHaveBeenCalled();
     });
 
     it('refuses an approval answer on a woken turn, which a person in the same session could give', async () => {
