@@ -40,6 +40,23 @@ describe('CompletenessMetric', () => {
       expect(result.preprocessStepResult?.missingElements).toContain('lazy');
     });
 
+    it('scores every message of an agent run, not just the first and last', async () => {
+      const run = createAgentTestRun({
+        inputMessages: [
+          createTestMessage({ content: 'List the planets Mercury and Venus.', role: 'user', id: 'in-1' }),
+          createTestMessage({ content: 'Also mention Jupiter and Saturn.', role: 'user', id: 'in-2' }),
+        ],
+        output: [
+          createTestMessage({ content: 'Mercury and Venus are inner planets.', role: 'assistant', id: 'out-1' }),
+          createTestMessage({ content: 'Jupiter and Saturn are gas giants.', role: 'assistant', id: 'out-2' }),
+        ],
+      });
+      const result = await scorer.run(run);
+
+      expect(result.preprocessStepResult?.inputElements).toContain('jupiter');
+      expect(result.preprocessStepResult?.missingElements).not.toContain('mercury');
+    });
+
     it('should handle completely different texts', async () => {
       const original = 'The weather is sunny today';
       const simplified = 'I like to eat pizza';

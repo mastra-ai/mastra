@@ -1,6 +1,10 @@
 import { createScorer } from '@mastra/core/evals';
 import nlp from 'compromise';
-import { getAssistantMessageFromRunOutput, getUserMessageFromRunInput } from '../../utils';
+import {
+  getAssistantMessageFromRunOutput,
+  getTextContentFromMastraDBMessage,
+  getUserMessageFromRunInput,
+} from '../../utils';
 
 function normalizeString(str: string): string {
   // Remove diacritics and convert to lowercase
@@ -90,9 +94,13 @@ export function createCompletenessScorer() {
         throw new Error('Inputs cannot be null or undefined');
       }
 
-      // A workflow step hands over its own input and output objects, not agent messages
-      const input = getUserMessageFromRunInput(run.input) ?? '';
-      const output = getAssistantMessageFromRunOutput(run.output) ?? '';
+      // An agent run carries message arrays; a workflow step hands over its own input and output objects
+      const input = Array.isArray(run.input.inputMessages)
+        ? run.input.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : (getUserMessageFromRunInput(run.input) ?? '');
+      const output = Array.isArray(run.output)
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : (getAssistantMessageFromRunOutput(run.output) ?? '');
 
       const inputDoc = nlp(input.trim());
       const outputDoc = nlp(output.trim());
