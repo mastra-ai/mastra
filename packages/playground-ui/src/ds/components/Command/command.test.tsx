@@ -252,4 +252,58 @@ describe('Command', () => {
     const alphaItem = alpha;
     expect(Boolean(betaItem.compareDocumentPosition(alphaItem) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
+
+  it('ranks the best match first, across groups', async () => {
+    render(
+      <CommandDialog open onOpenChange={() => {}}>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandGroup heading="Pages">
+            <CommandItem value="Shipping settings">Shipping settings</CommandItem>
+          </CommandGroup>
+          <CommandGroup heading="Projects">
+            <CommandItem value="mothership p1">mothership</CommandItem>
+            <CommandItem value="shipyard p2">shipyard</CommandItem>
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>,
+    );
+
+    const input = screen.getByPlaceholderText('Search commands');
+    const shownOptions = () => screen.getAllByRole('option').map(option => option.textContent);
+
+    // `shipy` hides mothership; deleting the `y` brings it back, below the better match.
+    fireEvent.change(input, { target: { value: 'shipy' } });
+    await waitFor(() => expect(shownOptions()).toEqual(['shipyard']));
+    fireEvent.change(input, { target: { value: 'ship' } });
+    await waitFor(() => expect(shownOptions()).toEqual(['Shipping settings', 'shipyard', 'mothership']));
+
+    // Clearing the search puts every row back where the source has it.
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(shownOptions()).toEqual(['Shipping settings', 'mothership', 'shipyard']));
+  });
+
+  it('selects the best match when a row comes back into view above it', async () => {
+    render(
+      <CommandDialog open onOpenChange={() => {}}>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandGroup heading="Projects">
+            <CommandItem value="mothership p1">mothership</CommandItem>
+            <CommandItem value="shipyard p2">shipyard</CommandItem>
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>,
+    );
+    const input = screen.getByPlaceholderText('Search commands');
+
+    fireEvent.change(input, { target: { value: 'shipy' } });
+    await waitFor(() => expect(screen.queryByText('mothership')).toBeNull());
+    fireEvent.change(input, { target: { value: 'ship' } });
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['shipyard', 'mothership']);
+      expect(screen.getByRole('option', { selected: true }).textContent).toBe('shipyard');
+    });
+  });
 });
