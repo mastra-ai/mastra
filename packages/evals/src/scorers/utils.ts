@@ -1420,8 +1420,14 @@ function compareUnorderedPresence(
     }
     return false;
   };
+  // A failed search changes no pairing, so the actual steps it tried cannot help until a search succeeds
+  let tried = new Set<number>();
   for (let i = 0; i < expected.steps.length; i++) {
-    if (!expectedByActual.includes(i)) reassign(i, new Set());
+    if (expectedByActual.includes(i)) continue;
+    // Every step on a reassignment path has this name, so the path must end at a free actual step with it
+    const name = expected.steps[i]!.name;
+    if (!actual.steps.some((step, j) => expectedByActual[j] === -1 && step.name === name)) continue;
+    if (reassign(i, tried)) tried = new Set();
   }
   const matchedSteps = expectedByActual.filter(i => i !== -1).length;
 
