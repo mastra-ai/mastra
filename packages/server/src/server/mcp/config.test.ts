@@ -1,5 +1,5 @@
 import { Mastra } from '@mastra/core/mastra';
-import type { ServerConfig } from '@mastra/core/server';
+import type { ServerConfig, ServerMCPCardConfig } from '@mastra/core/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SERVER_ROUTES } from '../server-adapter/routes';
@@ -9,8 +9,9 @@ import {
   isBuiltinMCPEnabled,
   resolveBuiltinMCPConfig,
   resolveBuiltinMCPPath,
+  validateBuiltinMCPCard,
 } from './config';
-import { BUILTIN_MCP_HTTP_ROUTE, resolveServerRoute } from './route';
+import { BUILTIN_MCP_HTTP_ROUTE, BUILTIN_MCP_SERVER_CARD_ROUTE, resolveServerRoute } from './route';
 
 const auth = { authenticateToken: async () => null } as unknown as ServerConfig['auth'];
 const mastraWith = (server: ServerConfig) => new Mastra({ logger: false, server });
@@ -160,5 +161,60 @@ describe('resolveServerRoute', () => {
     const warn = vi.spyOn(mastra.getLogger(), 'warn');
     resolveServerRoute(BUILTIN_MCP_HTTP_ROUTE, mastra, SERVER_ROUTES);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('reserved for the built-in Mastra MCP server'));
+  });
+});
+
+const INVALID_CARDS: [NonNullable<ServerMCPCardConfig>, string][] = [
+  [{ name: 'Acme' }, 'name'],
+  [{ name: 'a/b/c' }, 'name'],
+  [{ title: 'x'.repeat(200) }, 'title'],
+  [{ title: '' }, 'title'],
+  [{ description: 'x'.repeat(101) }, 'description'],
+  [{ url: '/api/mcp' }, 'url'],
+  [{ url: 'ftp://example.com/mcp' }, 'url'],
+];
+
+describe('server.mcp.card validation', () => {
+  it('rejects an invalid card override when routes are registered, naming the field', () => {
+    for (const [card, field] of INVALID_CARDS) {
+      const mastra = mastraWith({ auth, mcp: { card } });
+      expect(() => resolveServerRoute(BUILTIN_MCP_SERVER_CARD_ROUTE, mastra, SERVER_ROUTES), field).toThrow(
+        new RegExp(`server\\.mcp\\.card\\.${field}`),
+      );
+    }
+  });
+
+  it('accepts valid overrides, and ignores the card while it is not served', () => {
+    const valid = { name: 'com.example/assistant', title: 'Assistant', url: 'https://api.example.com/api/mcp' };
+    expect(() => validateBuiltinMCPCard(mastraWith({ auth, mcp: { card: valid } }))).not.toThrow();
+    vi.stubEnv('MASTRA_DEV', '');
+    expect(() => validateBuiltinMCPCard(mastraWith({ mcp: { card: { name: 'Acme' } } }))).not.toThrow();
+    expect(() =>
+      validateBuiltinMCPCard(mastraWith({ auth, mcp: { enabled: false, card: { name: 'Acme' } } })),
+    ).not.toThrow();
+  });
+
+  it('applies the same rules as @mastra/mcp', async () => {
+    const { validateServerCardOptions } = await import('@mastra/mcp');
+    const valid = [{ name: 'com.example/a' }, { title: 'x'.repeat(100) }, { url: 'https://example.com/mcp' }];
+    for (const card of [...valid, ...INVALID_CARDS.map(([c]) => c)]) {
+      const mcpRejects = (() => {
+        try {
+          validateServerCardOptions(card);
+          return false;
+        } catch {
+          return true;
+        }
+      })();
+      const serverRejects = (() => {
+        try {
+          validateBuiltinMCPCard(mastraWith({ auth, mcp: { card } }));
+          return false;
+        } catch {
+          return true;
+        }
+      })();
+      expect(serverRejects, JSON.stringify(card)).toBe(mcpRejects);
+    }
   });
 });

@@ -11,6 +11,7 @@ import {
   isBuiltinMCPEnabled,
   resolveBuiltinMCPConfig,
   resolveBuiltinMCPPath,
+  validateBuiltinMCPCard,
   warnOnReservedMCPServerId,
 } from './config';
 
@@ -374,6 +375,7 @@ export function resolveServerRoute(
   routes: readonly ServerRoute[] = [],
 ): ServerRoute {
   if (route === BUILTIN_MCP_SERVER_CARD_ROUTE) {
+    validateBuiltinMCPCard(mastra);
     const path = `${resolveServerRoute(BUILTIN_MCP_HTTP_ROUTE, mastra, routes).path}/server-card`;
     return path === route.path ? route : { ...route, path };
   }

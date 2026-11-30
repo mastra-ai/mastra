@@ -129,5 +129,11 @@ export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCard
         expect((await fetch(`${url}/api/mcp/server-card`)).status, JSON.stringify(server.mcp)).toBe(404);
       }
     });
+
+    it('fails to start with an invalid card override', async () => {
+      await expect(serve({ auth: auth(), mcp: { card: { name: 'Acme' } } })).rejects.toThrow(
+        /server\.mcp\.card\.name "Acme"/,
+      );
+    });
   });
 }

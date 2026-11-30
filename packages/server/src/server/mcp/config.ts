@@ -204,3 +204,36 @@ export function getBuiltinMCPTransportOptions(mastra: Mastra) {
     allowedOrigins: hosts.flatMap(host => [`http://${host}`, `https://${host}`]),
   };
 }
+
+// The Server Card rules of `@mastra/mcp` (`validateServerCardOptions`), repeated here so a bad `server.mcp.card`
+// fails while routes are registered without loading `@mastra/mcp`, an optional peer. config.test.ts checks both agree.
+const CARD_NAME_PATTERN = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
+const CARD_URL_PATTERN = /^(https?:\/\/[^\s]+|\{[a-zA-Z_][a-zA-Z0-9_]*\}[^\s]*)$/;
+const CARD_MAX_TEXT = 100;
+
+/**
+ * Throws when `server.mcp.card` holds a value the MCP Server Card schema rejects, so the server fails to start
+ * instead of answering every card request with an error. Skipped while the card isn't served.
+ */
+export function validateBuiltinMCPCard(mastra: Mastra): void {
+  const { card } = getMCPConfig(mastra);
+  if (!card || !isBuiltinMCPEnabled(mastra)) return;
+  const fail = (field: string, value: string, rule: string) => {
+    throw new Error(`server.mcp.card.${field} ${JSON.stringify(value)} is invalid: ${rule}.`);
+  };
+  if (
+    card.name !== undefined &&
+    (card.name.length < 3 || card.name.length > 200 || !CARD_NAME_PATTERN.test(card.name))
+  ) {
+    fail('name', card.name, 'it must be a reverse-DNS name with exactly one slash, such as "com.example/weather"');
+  }
+  for (const field of ['title', 'description'] as const) {
+    const value = card[field];
+    if (value !== undefined && (value.length < 1 || value.length > CARD_MAX_TEXT)) {
+      fail(field, value, `it must be 1-${CARD_MAX_TEXT} characters, got ${value.length}`);
+    }
+  }
+  if (card.url !== undefined && !CARD_URL_PATTERN.test(card.url)) {
+    fail('url', card.url, 'it must be the absolute http(s) URL of the MCP endpoint');
+  }
+}
