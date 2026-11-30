@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentTabs } from './agent-tabs';
 
 afterEach(cleanup);
@@ -12,5 +12,15 @@ describe('AgentTabs', () => {
 
     rerender(<AgentTabs active="chat" chatHref="/chat" tracesHref="/traces" versionsHref="/versions" />);
     expect(screen.getByRole('link', { name: 'Versions' })).toBeTruthy();
+  });
+
+  it('opens and closes the threads list from the active Chat tab', () => {
+    const onOpenChange = vi.fn();
+    render(<AgentTabs active="chat" chatHref="/chat" tracesHref="/traces" threads={{ open: true, onOpenChange }} />);
+
+    const chat = screen.getByRole('button', { name: 'Chat' });
+    expect(chat.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(chat);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });
