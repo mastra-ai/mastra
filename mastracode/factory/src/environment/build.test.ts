@@ -14,6 +14,7 @@ import {
   BUILD_START_LEASE_MS,
   environmentBuildContext,
   environmentBuildInputs,
+  MAX_BUILD_WAIT_MS,
   redactCredentials,
   runEnvironmentBuild,
   UNRESOLVED_BUILD_START_TIMEOUT_MS,
@@ -332,6 +333,28 @@ describe('runEnvironmentBuild', () => {
     expect(sandbox.starts).toEqual([]);
   });
 
+  it('builds again once a build the provider still reports pending has outlived the workflow wait', async () => {
+    const { project } = await seedProject(seed, ['acme/api']);
+    const sandbox = new BuildingSandbox();
+    sandbox.statusOf = () => 'pending';
+    await seed.projects.update({
+      orgId: 'org-1',
+      id: project.id,
+      input: { lastBuildId: 'build-0', lastBuildAttemptedAt: clock },
+    });
+
+    clock = new Date(clock.getTime() + MAX_BUILD_WAIT_MS - 1);
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
+
+    clock = new Date(clock.getTime() + 1);
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'started' });
+    expect(sandbox.starts).toHaveLength(1);
+  });
+
   it('debounces pushes on the leading edge and lets the first push in the next window build', async () => {
     const { project } = await seedProject(seed, ['acme/api']);
     const sandbox = new BuildingSandbox();
@@ -633,6 +656,50 @@ describe('runEnvironmentBuild', () => {
       lastBuildId: 'build-2',
       buildStartUncertain: false,
     });
+  });
+
+  it('builds past an unrecorded build the provider still lists running once it outlived the build wait', async () => {
+    const { project } = await seedProject(seed, ['acme/api']);
+    const sandbox = new BuildingSandbox();
+    const projects = projectsWith(seed);
+    projects.releaseBuildStart = async args => {
+      if (args.changes?.lastBuildId) throw new Error('database unavailable');
+      return seed.projects.releaseBuildStart(args);
+    };
+    const deps = { ...depsFor(seed, sandbox, now), projects, sleep: async () => {} };
+    await runEnvironmentBuild(deps, { projectId: project.id, trigger: 'manual' });
+    sandbox.listed = [{ buildId: 'build-1', status: 'pending' }];
+
+    clock = new Date(clock.getTime() + 11 * 60_000);
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-1' });
+    const { buildStartUncertainSince } = (await seed.projects.getById({ id: project.id }))!;
+
+    clock = new Date(buildStartUncertainSince!.getTime() + MAX_BUILD_WAIT_MS);
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'started', buildId: 'build-2' });
+  });
+
+  it('ages a build stuck pending from the start the provider reports, not a later attempt', async () => {
+    const { project } = await seedProject(seed, ['acme/api']);
+    const sandbox = new BuildingSandbox();
+    const startedAt = clock.toISOString();
+    sandbox.statusOf = () => 'pending';
+    const get = sandbox.builds.get;
+    sandbox.builds.get = async (ctx, settings, buildId) => ({ ...(await get(ctx, settings, buildId)), startedAt });
+    clock = new Date(clock.getTime() + MAX_BUILD_WAIT_MS);
+    // A later failed read stamped a newer attempt onto the same build.
+    await seed.projects.update({
+      orgId: 'org-1',
+      id: project.id,
+      input: { lastBuildId: 'build-0', lastBuildAttemptedAt: new Date(clock.getTime() - 60_000) },
+    });
+
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'started' });
   });
 
   it('gives up on an unrecorded build the provider cannot list once it outlived the build wait', async () => {

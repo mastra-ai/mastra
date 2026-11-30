@@ -103,6 +103,27 @@ describe('FactoryEnvironmentStateProcessor', () => {
     );
   });
 
+  it('says the commit setup ran at, and warns when the checkout is at another one', async () => {
+    recordSessionEnvironment('sess-1', {
+      ...environment,
+      repositories: [
+        { ...environment.repositories[0]!, builtCommit: 'a'.repeat(40), checkoutCommit: 'c'.repeat(40) },
+        { ...environment.repositories[1]!, setupStatus: 'ok', builtCommit: 'b'.repeat(40) },
+      ],
+    });
+    const processor = new FactoryEnvironmentStateProcessor();
+
+    const contents = ((await processor.computeStateSignal(stateArgs(requestContext()))) as { contents: string })
+      .contents;
+
+    expect(contents).toContain(
+      '1. acme/template-docs-expert at /home/user/template-docs-expert on factory/issue-7 (default main, setup ok), setup ran at aaaaaaaaaaaa; the checkout is at cccccccccccc, so build output and installed dependencies may be out of date',
+    );
+    expect(contents).toContain(
+      '2. acme/mastra at /home/user/mastra on (detached) (default main, setup ok), setup ran at bbbbbbbbbbbb\n',
+    );
+  });
+
   it("tells the agent why the build couldn't provide a repository, under that repository", async () => {
     const buildError =
       "The environment build couldn't clone this repository, so its setup command didn't run: no access";

@@ -23,6 +23,13 @@ export interface SessionEnvironmentRepositoryState {
   buildError?: string;
   /** The change request this session opened in the repository, once it has. */
   changeRequestUrl?: string;
+  /**
+   * The commit the environment build ran this repository's setup command on,
+   * when the session's sandbox was created from that build.
+   */
+  builtCommit?: string;
+  /** The checkout's commit at boot, kept only when it differs from `builtCommit`. */
+  checkoutCommit?: string;
 }
 
 export interface SessionEnvironmentState {
@@ -169,6 +176,10 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
     const lines = state.repositories.map(
       (repo, index) =>
         `${index + 1}. ${escapeText(repo.slug)} at ${escapeText(repo.dir)} on ${escapeText(repo.branch ?? '(detached)')} (default ${escapeText(repo.defaultBranch)}, setup ${repo.setupStatus})` +
+        (repo.builtCommit ? `, setup ran at ${escapeText(repo.builtCommit.slice(0, 12))}` : '') +
+        (repo.builtCommit && repo.checkoutCommit
+          ? `; the checkout is at ${escapeText(repo.checkoutCommit.slice(0, 12))}, so build output and installed dependencies may be out of date`
+          : '') +
         (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : '') +
         (repo.buildError ? `\n   ${escapeText(repo.buildError)}` : ''),
     );
