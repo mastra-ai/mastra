@@ -774,7 +774,7 @@ describe('syncEnvironmentRepository', () => {
       if (script.includes('branch --show-current')) return OK; // detached template pin
       if (script.includes('rev-parse --verify')) return { exitCode: 1, stdout: '', stderr: '' }; // no local branch yet
       if (script.includes('ls-remote'))
-        return { exitCode: 0, stdout: 'abc123\trefs/heads/factory/issue-7\n', stderr: '' };
+        return { exitCode: 0, stdout: '0123456789abcdef0123456789abcdef01234567\trefs/heads/factory/issue-7\n', stderr: '' };
       return OK;
     });
 
@@ -798,7 +798,7 @@ describe('syncEnvironmentRepository', () => {
     const sandbox = new FakeSandbox(script => {
       if (script.includes('branch --show-current')) return { exitCode: 0, stdout: 'main\n', stderr: '' };
       if (script.includes('ls-remote'))
-        return { exitCode: 0, stdout: 'abc123\trefs/heads/factory/issue-7\n', stderr: '' };
+        return { exitCode: 0, stdout: '0123456789abcdef0123456789abcdef01234567\trefs/heads/factory/issue-7\n', stderr: '' };
       return OK; // rev-parse --verify succeeds: the branch exists locally
     });
 
@@ -889,7 +889,7 @@ describe('syncEnvironmentRepository', () => {
       if (script.includes('branch --show-current')) return { exitCode: 0, stdout: 'scratch\n', stderr: '' };
       if (script.includes('rev-parse --verify')) return { exitCode: 1, stdout: '', stderr: '' };
       if (script.includes('ls-remote'))
-        return { exitCode: 0, stdout: 'abc123\trefs/heads/factory/issue-7\n', stderr: '' };
+        return { exitCode: 0, stdout: '0123456789abcdef0123456789abcdef01234567\trefs/heads/factory/issue-7\n', stderr: '' };
       if (script.includes('checkout -B')) {
         return {
           exitCode: 1,

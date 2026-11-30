@@ -205,6 +205,53 @@ describe('environment branch selection with real Git', () => {
     );
   });
 
+  describe.each(['primary', 'secondary'] as const)('%s start point', role => {
+    const start = () =>
+      role === 'primary'
+        ? checkoutSessionBranch(sandbox, checkout, {
+            branch: 'session/task',
+            baseBranch: 'main',
+            token: 'test-token',
+            repoFullName: 'test/repo',
+          })
+        : sync();
+    const fetches = (calls: string[][]) => calls.filter(args => args.includes('fetch'));
+
+    it('branches from the remote tip without fetching when the checkout already has it', async () => {
+      // A template built at the remote tip already has its commit.
+      git(checkout, 'fetch', 'origin', 'main');
+      git(checkout, 'update-ref', 'refs/remotes/origin/main', initial);
+      const calls = recordCalls();
+
+      await start();
+
+      expect(fetches(calls)).toEqual([]);
+      expect(git(checkout, 'branch', '--show-current')).toBe('session/task');
+      expect(git(checkout, 'rev-parse', 'HEAD')).toBe(latest);
+      expect(git(checkout, 'rev-parse', 'refs/remotes/origin/main')).toBe(latest);
+    });
+
+    it('fetches when the checkout lacks the remote tip', async () => {
+      const calls = recordCalls();
+
+      await start();
+
+      expect(fetches(calls)).toHaveLength(1);
+      expect(git(checkout, 'rev-parse', 'HEAD')).toBe(latest);
+    });
+  });
+
+  /** Record each command's arguments from here on. */
+  function recordCalls(): string[][] {
+    const calls: string[][] = [];
+    const run = sandbox.executeCommand!.bind(sandbox);
+    sandbox.executeCommand = async (command, args = [], options) => {
+      calls.push([command, ...args]);
+      return run(command, args, options);
+    };
+    return calls;
+  }
+
   it.each(['main', 'detached'])('creates from the remote tip when starting on %s', async start => {
     if (start === 'detached') git(checkout, 'checkout', '--detach');
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(initial);

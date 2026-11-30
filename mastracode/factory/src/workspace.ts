@@ -1760,6 +1760,13 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           state: SessionEnvironmentRepositoryState;
           synced: boolean;
         }> = [];
+        let primary:
+          | {
+              repo: SessionEnvironmentRepo;
+              entry: (typeof gate.repos)[number];
+              state: SessionEnvironmentRepositoryState;
+            }
+          | undefined;
         for (const repo of repos) {
           const entry = gate.repos.find(candidate => candidate.slug === repo.slug);
           if (!entry) continue;
@@ -1775,37 +1782,14 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             secondaries.push({ repo, entry, state, synced: false });
             continue;
           }
-          inFlight = repo.slug;
-          try {
-            await runSessionSetup(target, primaryDir, entry.gate);
-            state.branch = session.branch;
-            if (entry.gate.cloneFailedInBuild !== undefined) {
-              state.setupStatus = 'failed';
-              state.buildError = cloneFailureMessage(entry.gate.cloneFailedInBuild);
-              failures.set(repo.slug, state.buildError);
-            } else if (repo.setupCommand && entry.gate.notBuilt) {
-              state.setupStatus = 'not built';
-            } else if (
-              repo.setupCommand &&
-              (entry.gate.failedInBuild || hasFailedSetupCommand(session.id, repo.setupCommand))
-            ) {
-              state.setupStatus = 'failed';
-              repeated.add(repo.slug);
-            }
-          } catch (error) {
-            if (!(error instanceof SetupCommandError)) throw error;
-            state.branch = session.branch;
-            state.setupStatus = 'failed';
-            failures.set(repo.slug, error.message);
-            primaryError = error;
-          }
-          inFlight = undefined;
+          primary = { repo, entry, state };
         }
-        // The other repositories sync side by side: each is a token mint, a
-        // clone or fetch and a branch sync in its own directory, so a boot
-        // costs the slowest repository rather than the sum. Setup commands
-        // still run one at a time below, so installs never compete.
-        await forEachConcurrently(secondaries, ENVIRONMENT_SYNC_CONCURRENCY, async secondary => {
+        // The other repositories sync side by side, and alongside the session's
+        // own repository: each is a token mint, a clone or fetch and a branch
+        // sync in its own directory, so a boot costs the slowest repository
+        // rather than the sum. Their setup commands still run one at a time
+        // below, so installs never compete.
+        const syncing = forEachConcurrently(secondaries, ENVIRONMENT_SYNC_CONCURRENCY, async secondary => {
           const { repo, entry, state } = secondary;
           // The build couldn't clone it; a session clone with the same access fails the same way.
           if (entry.gate.cloneFailedInBuild !== undefined) {
@@ -1857,6 +1841,39 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             failures.set(repo.slug, error instanceof Error ? error.message : String(error));
           }
         });
+        try {
+          if (primary) {
+            const { repo, entry, state } = primary;
+            inFlight = repo.slug;
+            try {
+              await runSessionSetup(target, primaryDir, entry.gate);
+              state.branch = session.branch;
+              if (entry.gate.cloneFailedInBuild !== undefined) {
+                state.setupStatus = 'failed';
+                state.buildError = cloneFailureMessage(entry.gate.cloneFailedInBuild);
+                failures.set(repo.slug, state.buildError);
+              } else if (repo.setupCommand && entry.gate.notBuilt) {
+                state.setupStatus = 'not built';
+              } else if (
+                repo.setupCommand &&
+                (entry.gate.failedInBuild || hasFailedSetupCommand(session.id, repo.setupCommand))
+              ) {
+                state.setupStatus = 'failed';
+                repeated.add(repo.slug);
+              }
+            } catch (error) {
+              if (!(error instanceof SetupCommandError)) throw error;
+              state.branch = session.branch;
+              state.setupStatus = 'failed';
+              failures.set(repo.slug, error.message);
+              primaryError = error;
+            }
+            inFlight = undefined;
+          }
+        } finally {
+          // A failed primary still waits, so no sync keeps running after the boot.
+          await syncing;
+        }
         for (const { repo, entry, state, synced } of secondaries) {
           if (!synced || !repo.setupCommand || entry.gate.setupDone) continue;
           if (entry.gate.notBuilt) {

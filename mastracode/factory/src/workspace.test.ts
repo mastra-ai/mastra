@@ -4748,8 +4748,13 @@ describe('factory environment sandbox context', () => {
 
       // The primary keeps today's path: materialize with the session store, then the session branch.
       expect(mocks.materializeRepo).toHaveBeenCalledTimes(2);
-      const [primary, docs] = mocks.materializeRepo.mock.calls.map(call => call[0] as any);
-      expect(primary.row.sandboxWorkdir).toBe('/home/user/hello');
+      // The two repositories materialize side by side, so look them up by directory.
+      const materialized = mocks.materializeRepo.mock.calls.map(call => call[0] as any);
+      const byDir = (dir: string) => materialized.find(call => call.row.sandboxWorkdir === dir);
+      const primary = byDir('/home/user/hello');
+      const docs = byDir('/home/user/docs');
+      expect(materialized).toHaveLength(2);
+      expect(primary).toBeDefined();
       expect(primary.token).toBe('repo-token-repository-1');
       expect(typeof primary.storage.markMaterialized).toBe('function');
       expect(mocks.checkoutSessionBranch).toHaveBeenCalledWith(
@@ -5164,6 +5169,51 @@ describe('factory environment sandbox context', () => {
         outcome: 'created' as const,
         branch: 'factory/issue-7',
       }));
+    });
+
+    it("syncs the other repositories while the session's own repository checks out", async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      let releaseCheckout!: () => void;
+      mocks.checkoutSessionBranch.mockImplementationOnce(
+        () => new Promise<void>(resolve => (releaseCheckout = resolve)),
+      );
+
+      const booted = boot(resolver);
+      await vi.waitFor(() => expect(mocks.checkoutSessionBranch).toHaveBeenCalled());
+      await vi.waitFor(() => expect(mocks.syncEnvironmentRepository).toHaveBeenCalled());
+      releaseCheckout();
+      await booted;
+
+      expect(peekSessionEnvironment('session-a')?.repositories.map(repo => repo.slug)).toEqual([
+        'octocat/hello',
+        'octocat/docs',
+      ]);
+    });
+
+    it("waits for the other repositories' sync before failing on the session's own repository", async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      let releaseSync!: () => void;
+      let syncDone = false;
+      mocks.syncEnvironmentRepository.mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => (releaseSync = resolve));
+        syncDone = true;
+        return { outcome: 'created' as const, branch: 'factory/issue-7' };
+      });
+      mocks.checkoutSessionBranch.mockRejectedValueOnce(new Error('checkout broke'));
+
+      let settled = false;
+      const booted = boot(resolver).finally(() => (settled = true));
+      await vi.waitFor(() => expect(mocks.checkoutSessionBranch).toHaveBeenCalled());
+      await vi.waitFor(() => expect(mocks.syncEnvironmentRepository).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+      releaseSync();
+      await expect(booted).rejects.toThrow(/checkout broke/);
+      expect(syncDone).toBe(true);
     });
 
     it('records the environment for teardown even when the workspace setup command fails', async () => {
