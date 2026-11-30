@@ -958,6 +958,41 @@ export function describeResumeOccurrenceCases({
       });
     }, 20_000);
 
+    // The first resume's worker stopped before acking it, and the stream hands it out again after a
+    // second resume finished the run. Only the latest applied resume was recognised, so the first
+    // one wrote its snapshot over the run and its step ran a third time.
+    it('keeps a finished run when an earlier resume is delivered again', async () => {
+      const rounds: number[] = [];
+      const ask = createStep({
+        id: 'ask',
+        inputSchema: Num,
+        outputSchema: Num,
+        resumeSchema: z.object({ round: z.number() }),
+        execute: async ({ inputData, resumeData, suspend }) => {
+          if (resumeData) rounds.push(resumeData.round);
+          if ((resumeData?.round ?? 0) < 2) return suspend({});
+          return { n: inputData.n + resumeData!.round };
+        },
+      });
+      const workflow = createWorkflow({ id: `late-resume-${randomUUID()}`, inputSchema: Num, outputSchema: Num })
+        .then(ask)
+        .commit();
+      await withHost({ [workflow.id]: workflow }, async ({ driver }) => {
+        const run = await workflow.createRun();
+        expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
+        const from = driver.events.length;
+        expect(await run.resume({ step: 'ask', resumeData: { round: 1 } })).toMatchObject({ status: 'suspended' });
+        const firstResume = driver.events
+          .slice(from)
+          .find(event => event.type === 'workflow.resume' && event.runId === run.runId)!;
+        expect(await run.resume({ step: 'ask', resumeData: { round: 2 } })).toMatchObject({ status: 'success' });
+        await driver.redeliverEvent(firstResume);
+        await drainHandlers();
+        expect((await storedSteps(workflow.id, run.runId))?.ask).toMatchObject({ status: 'success', output: { n: 2 } });
+        expect(rounds).toEqual([1, 2]);
+      });
+    }, 20_000);
+
     it('resumes a step inside a nested workflow by its path', async () => {
       const innerAsk = createStep({
         id: 'inner-ask',
