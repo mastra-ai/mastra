@@ -1,9 +1,9 @@
 import { useRef } from 'react';
 import type { ReactNode } from 'react';
 
+import { AvailableRepositories } from './available-repositories';
 import { RepositoryAccountMenu } from './repository-account-menu';
 import type { RepositoryAccount } from './repository-account-menu';
-import { RepositoryProviderIcon } from './repository-list';
 import type { RepositoryProvider } from './repository-list';
 import { Button } from '@/ds/components/Button';
 import {
@@ -15,13 +15,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/ds/components/Dialog';
-import { Metadata } from '@/ds/components/Metadata';
 import { Notice } from '@/ds/components/Notice';
 import { SearchInput } from '@/ds/components/SearchInput';
-import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateClockwise } from '@/ds/icons/central/IconArrowRotateClockwise';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
-import { SettingsContainer, SettingsItem, SettingsItemIcon, SettingsSkeleton } from '@/ds/new/settings';
 
 export interface AddRepositoryOption {
   /** Unique across providers. */
@@ -126,54 +123,15 @@ export function AddRepositoryDialog({
         <DialogBody>
           {error && <Notice variant="destructive">{error}</Notice>}
           {notices}
-          {loading ? (
-            <SettingsContainer>
-              <SettingsSkeleton label="Loading available repositories" variant="item" rows={3} />
-            </SettingsContainer>
-          ) : unavailableMessage ? (
-            <Txt as="p" variant="caption" tone="muted">
-              {unavailableMessage}
-            </Txt>
-          ) : repositories.length > 0 ? (
-            <SettingsContainer aria-label="Available repositories">
-              {repositories.map(repo => (
-                <SettingsItem
-                  key={repo.key}
-                  media={
-                    <SettingsItemIcon>
-                      <RepositoryProviderIcon provider={repo.provider} />
-                    </SettingsItemIcon>
-                  }
-                  title={<span title={repo.fullName}>{repo.fullName}</span>}
-                  description={
-                    <Metadata>
-                      {repo.private !== undefined && (
-                        <Metadata.Item>{repo.private ? 'Private' : 'Public'}</Metadata.Item>
-                      )}
-                      {repo.defaultBranch && <Metadata.Item>Default branch: {repo.defaultBranch}</Metadata.Item>}
-                    </Metadata>
-                  }
-                >
-                  <Button
-                    size="sm"
-                    icon={<IconPlusMedium />}
-                    aria-label={`Add ${repo.fullName}`}
-                    disabled={adding}
-                    onClick={() => onAdd(repo)}
-                    loading={addingKey === repo.key}
-                  >
-                    Add
-                  </Button>
-                </SettingsItem>
-              ))}
-            </SettingsContainer>
-          ) : (
-            !error && (
-              <Txt as="p" variant="caption" tone="muted">
-                {emptyMessage}
-              </Txt>
-            )
-          )}
+          <AvailableRepositories
+            repositories={repositories}
+            loading={loading}
+            showEmpty={!error}
+            unavailableMessage={unavailableMessage}
+            emptyMessage={emptyMessage}
+            addingKey={addingKey}
+            onAdd={onAdd}
+          />
         </DialogBody>
         <DialogFooter>
           {onConnectAccount && (
