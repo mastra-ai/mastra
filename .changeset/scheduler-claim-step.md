@@ -1,6 +1,7 @@
 ---
 '@mastra/core': minor
 '@mastra/pg': minor
+'@mastra/libsql': patch
 ---
 
 Schedules can run in hosts that serve many tenants from one database and drive ticks from outside the process.

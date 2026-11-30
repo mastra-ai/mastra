@@ -117,21 +117,25 @@ export class SchedulesLibSQL extends SchedulesStorage {
       tableName: TABLE_SCHEDULES,
       schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
     });
-    for (const column of ['run_at', 'end_at']) {
-      try {
-        await this.#db.alterTable({
-          tableName: TABLE_SCHEDULES,
-          schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
-          ifNotExists: [column],
-        });
-      } catch (error) {
-        if (!(await this.#db.hasColumn(TABLE_SCHEDULES, column))) throw error;
-      }
-    }
     await this.#db.createTable({
       tableName: TABLE_SCHEDULE_TRIGGERS,
       schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
     });
+    // Columns added after the first release. Another process sharing the
+    // database may add one between our check and ALTER; that is fine.
+    const added: Array<[typeof TABLE_SCHEDULES | typeof TABLE_SCHEDULE_TRIGGERS, string]> = [
+      [TABLE_SCHEDULES, 'run_at'],
+      [TABLE_SCHEDULES, 'end_at'],
+      [TABLE_SCHEDULES, 'tenant_id'],
+      [TABLE_SCHEDULE_TRIGGERS, 'tenant_id'],
+    ];
+    for (const [tableName, column] of added) {
+      try {
+        await this.#db.alterTable({ tableName, schema: TABLE_SCHEMAS[tableName], ifNotExists: [column] });
+      } catch (error) {
+        if (!(await this.#db.hasColumn(tableName, column))) throw error;
+      }
+    }
     // Tables created before ownership support lack these columns. Another
     // process sharing the database may add them between our check and ALTER;
     // that duplicate-column failure is fine once both columns exist.
