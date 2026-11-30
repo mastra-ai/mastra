@@ -2764,14 +2764,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               }
               throwIfInterrupted();
               cleanupToolObservabilitySpans(true);
-              logger?.error?.('Error processing LLM stream', { error, runId });
 
               const errorObj = error instanceof Error ? error : new Error(String(error));
-              if (modelSpanTracker) {
-                modelSpanTracker.reportGenerationError({ error: errorObj, endSpan: false });
-              } else if (modelSpan) {
-                modelSpan.error({ error: errorObj, endSpan: false });
-              }
 
               // If this error was triggered by abortSignal cancellation, surface an
               // abort event to the client so onAbort callbacks fire and bail out
@@ -2782,15 +2776,32 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               // errors whose message happens to mention "abort"; we only trust
               // the canonical AbortError name or an actual aborted signal.
               // A run-level budget expiry (#21724) is a failure, not a clean
-              // abort: rethrow so the outer catch routes it to the fatal
-              // error path (no retry, no fallback, error chunk emitted).
+              // abort: classify before logging so a total deadline, which also
+              // aborts the execution signal, is never mistaken for a caller
+              // cancellation.
               const innerTimeout = resolveTotalTimeoutAbort(executionAbortSignal, errorObj);
+              const isAbort =
+                !innerTimeout && (executionAbortSignal?.aborted === true || errorObj.name === 'AbortError');
+
+              if (!isAbort) {
+                logger?.error?.('Error processing LLM stream', { error, runId });
+
+                if (modelSpanTracker) {
+                  modelSpanTracker.reportGenerationError({ error: errorObj, endSpan: false });
+                } else if (modelSpan) {
+                  modelSpan.error({ error: errorObj, endSpan: false });
+                }
+              }
+
+              // A total deadline routes to the fatal error path via the outer
+              // catch (no retry, no fallback, error chunk emitted) — it keeps the
+              // error log and telemetry reported above.
               if (innerTimeout) {
                 throw innerTimeout;
               }
 
-              const isAbort = executionAbortSignal?.aborted === true || errorObj.name === 'AbortError';
               if (isAbort) {
+                logger?.debug?.('LLM stream aborted', { error: errorObj, runId });
                 // Persist already-streamed partial output (#22593).
                 materializeStreamedMessages();
                 // Return a clean output instead of throwing so the workflow
@@ -2869,25 +2880,35 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const streamError = outputStream.error;
             if (streamError) {
               const streamErrorObj = streamError instanceof Error ? streamError : new Error(String(streamError));
-              logger?.error?.('Stream captured error', { error: streamErrorObj, runId });
 
-              if (modelSpanTracker) {
-                modelSpanTracker.reportGenerationError({ error: streamErrorObj, endSpan: false });
-              } else if (modelSpan) {
-                modelSpan.error({ error: streamErrorObj, endSpan: false });
+              // Mirror the iterator catch: classify before logging so a
+              // run-level budget expiry (#21724), which also aborts the
+              // execution signal, is never mistaken for a caller cancellation.
+              const streamErrorTimeout = resolveTotalTimeoutAbort(executionAbortSignal, streamErrorObj);
+              const isStreamErrorAbort =
+                !streamErrorTimeout && (executionAbortSignal?.aborted === true || streamErrorObj.name === 'AbortError');
+
+              if (!isStreamErrorAbort) {
+                logger?.error?.('Stream captured error', { error: streamErrorObj, runId });
+
+                if (modelSpanTracker) {
+                  modelSpanTracker.reportGenerationError({ error: streamErrorObj, endSpan: false });
+                } else if (modelSpan) {
+                  modelSpan.error({ error: streamErrorObj, endSpan: false });
+                }
               }
 
               // Mirror the iterator catch: a run-level budget expiry (#21724)
-              // routes to the fatal error path via the outer catch.
-              const streamErrorTimeout = resolveTotalTimeoutAbort(executionAbortSignal, streamErrorObj);
+              // routes to the fatal error path via the outer catch, keeping the
+              // error log and telemetry reported above.
               if (streamErrorTimeout) {
                 throw streamErrorTimeout;
               }
 
               // Mirror the iterator catch: a captured stream error that turns out
               // to be a confirmed abort must short-circuit retry/fallback.
-              const isStreamErrorAbort = executionAbortSignal?.aborted === true || streamErrorObj.name === 'AbortError';
               if (isStreamErrorAbort) {
+                logger?.debug?.('Captured LLM stream aborted', { error: streamErrorObj, runId });
                 // Persist already-streamed partial output (#22593).
                 materializeStreamedMessages();
                 return {
