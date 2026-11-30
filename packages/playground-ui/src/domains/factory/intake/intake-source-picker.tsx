@@ -24,6 +24,7 @@ import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { SettingsRow, SettingsSkeleton } from '@/ds/new/settings';
+import { scoreSearch } from '@/lib/search/search-score';
 import { cn } from '@/utils/cn';
 
 /** A source row in the picker drawer, which has no settings card around it to space its rows. */
@@ -247,7 +248,7 @@ function SourcePickerDrawer({
   const searchInput = useRef<HTMLInputElement>(null);
   const addedHeading = useId();
   const normalizedQuery = query.trim().toLowerCase();
-  const matches = (item: SourcePickerItem) => sourcePickerItemText(item).toLowerCase().includes(normalizedQuery);
+  const matches = (item: SourcePickerItem) => scoreSearch(sourcePickerItemText(item), query) > 0;
   const selected = new Set(selectedIds);
   const added = resolveSelected(groups, selectedIds ?? [], fallbackLabel).filter(({ item }) => matches(item));
   const available = groups

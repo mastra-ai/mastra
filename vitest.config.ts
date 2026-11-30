@@ -1,12 +1,11 @@
 import { globSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import type { TestProjectConfiguration, UserWorkspaceConfig } from '@internal/lint/vitest';
+import { configDefaults, defineConfig } from '@internal/lint/vitest';
 import { loadConfigFromFile } from 'vite';
-import type { TestProjectConfiguration, UserWorkspaceConfig } from 'vitest/config';
-import { configDefaults, defineConfig } from 'vitest/config';
 
 // Directories to exclude from project discovery
 const EXCLUDED_DIRS = new Set([
-  'packages/_config',
   'packages/_vendored',
   'server-adapters/server-adapters-test-suite',
   'browser/_test-utils',
