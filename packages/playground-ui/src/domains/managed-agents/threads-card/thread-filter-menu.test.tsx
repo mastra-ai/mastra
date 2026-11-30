@@ -15,6 +15,7 @@ describe('ThreadFilterMenu', () => {
   it('clears every filter at once', async () => {
     const onAgentIdsChange = vi.fn();
     const onVisibilityChange = vi.fn();
+    const onRecencyChange = vi.fn();
     render(
       <ThreadFilterMenu
         agents={AGENTS}
@@ -22,6 +23,8 @@ describe('ThreadFilterMenu', () => {
         onAgentIdsChange={onAgentIdsChange}
         visibility="private"
         onVisibilityChange={onVisibilityChange}
+        recency="week"
+        onRecencyChange={onRecencyChange}
       />,
     );
 
@@ -30,6 +33,7 @@ describe('ThreadFilterMenu', () => {
 
     expect(onAgentIdsChange).toHaveBeenCalledWith([]);
     expect(onVisibilityChange).toHaveBeenCalledWith('all');
+    expect(onRecencyChange).toHaveBeenCalledWith('any');
   });
 
   it('offers no Clear filters while nothing is filtered', async () => {
@@ -40,11 +44,33 @@ describe('ThreadFilterMenu', () => {
         onAgentIdsChange={vi.fn()}
         visibility="all"
         onVisibilityChange={vi.fn()}
+        recency="any"
+        onRecencyChange={vi.fn()}
       />,
     );
 
     await userEvent.click(screen.getByRole('button', { name: 'Filter threads' }));
     await screen.findByRole('menuitemradio', { name: 'All threads' });
     expect(screen.queryByRole('menuitem', { name: 'Clear filters' })).toBeNull();
+  });
+
+  it('filters by how recently a thread was updated', async () => {
+    const onRecencyChange = vi.fn();
+    render(
+      <ThreadFilterMenu
+        agents={AGENTS}
+        agentIds={[]}
+        onAgentIdsChange={vi.fn()}
+        visibility="all"
+        onVisibilityChange={vi.fn()}
+        recency="any"
+        onRecencyChange={onRecencyChange}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Filter threads' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'Past 7 days' }));
+
+    expect(onRecencyChange).toHaveBeenCalledWith('week');
   });
 });

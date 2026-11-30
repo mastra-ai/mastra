@@ -5,7 +5,7 @@ import attio from '../../../../.storybook/fixtures/integration-logos/attio.svg';
 import { AgentEditMenu, AgentTabs } from '../agent-tabs';
 import { DetailsCard } from '../details-card';
 import { ThreadsCard } from '../threads-card';
-import type { ThreadFilterAgent, ThreadVisibilityFilter } from '../threads-card';
+import type { ThreadFilterAgent, ThreadRecencyFilter, ThreadVisibilityFilter } from '../threads-card';
 import { CHAT_LAYOUT_SHORTCUTS, ChatLayout } from './index';
 import { Badge } from '@/ds/components/Badge';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
@@ -137,6 +137,7 @@ function Threads() {
   const [agentIds, setAgentIds] = useState<string[]>([KIT.id, TRIAGE.id]);
   const [query, setQuery] = useState('');
   const [visibility, setVisibility] = useState<ThreadVisibilityFilter>('all');
+  const [recency, setRecency] = useState<ThreadRecencyFilter>('any');
   const picked = new Set(agentIds);
   const shown = THREADS.filter(thread => threadMatches(thread, { agentIds: picked, query, visibility }));
   return (
@@ -160,6 +161,8 @@ function Threads() {
               onAgentIdsChange={setAgentIds}
               visibility={visibility}
               onVisibilityChange={setVisibility}
+              recency={recency}
+              onRecencyChange={setRecency}
             />
           }
         />
