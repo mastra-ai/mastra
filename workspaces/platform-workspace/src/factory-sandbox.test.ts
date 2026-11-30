@@ -386,7 +386,7 @@ describe('PlatformFactorySandbox', () => {
       });
     }
 
-    it('starts the current template build and polls it through the cached builder', async () => {
+    it('starts the current template build and reads its status by re-submitting the same definition', async () => {
       const { fetchMock, bodies } = buildFetch([
         { status: 'pending', templateId: 'tpl_1' },
         { status: 'ready', templateId: 'tpl_1' },
@@ -402,25 +402,31 @@ describe('PlatformFactorySandbox', () => {
       expect(JSON.stringify(sent.templateDefinition)).toContain('"cpuCount"');
       expect(JSON.stringify(sent)).not.toContain('RUNTIME_ONLY');
 
-      const resolveCalls = (ctx.resolveHead as ReturnType<typeof vi.fn>).mock.calls.length;
       const polled = await sandbox.builds!.get(ctx, { cpuCount: 4 }, 'tpl_1');
       expect(polled).toEqual({ buildId: 'tpl_1', templateId: 'tpl_1', status: 'ready' });
-      // The cached builder is reused: no second head resolution.
-      expect((ctx.resolveHead as ReturnType<typeof vi.fn>).mock.calls.length).toBe(resolveCalls);
       expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(bodies[1]).toBe(bodies[0]);
     });
 
-    it('reports a build this process did not start as unknown without submitting a build', async () => {
+    it('reads a build another process started', async () => {
       const { fetchMock } = buildFetch([{ status: 'ready', templateId: 'tpl_1' }]);
       const fresh = buildSandbox(fetchMock as unknown as typeof fetch);
-      const ctx = listContext();
+      expect(await fresh.builds!.get(listContext(), {}, 'tpl_1')).toEqual({
+        buildId: 'tpl_1',
+        templateId: 'tpl_1',
+        status: 'ready',
+      });
+    });
 
-      const read = await fresh.builds!.get(ctx, {}, 'tpl_old_head');
-      expect(read.buildId).toBe('tpl_old_head');
+    it('reports a build whose template the context no longer yields as unknown', async () => {
+      const { fetchMock } = buildFetch([{ status: 'ready', templateId: 'tpl_1' }]);
+      const read = await buildSandbox(fetchMock as unknown as typeof fetch).builds!.get(
+        listContext(),
+        {},
+        'tpl_old_head',
+      );
       expect(read.status).toBe('unknown');
       expect(read.error).toContain('tpl_old_head');
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(ctx.resolveHead).not.toHaveBeenCalled();
     });
 
     it('reports a failed build through the builder that started it', async () => {
