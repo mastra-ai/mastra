@@ -51,8 +51,10 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
       return;
     }
     for (const [key, row] of this.db.schedules) if (this.#mine(row)) this.db.schedules.delete(key);
-    const kept = this.db.scheduleTriggers.filter(row => !this.#mine(row));
-    this.db.scheduleTriggers.splice(0, this.db.scheduleTriggers.length, ...kept);
+    const triggers = this.db.scheduleTriggers;
+    let kept = 0;
+    for (const row of triggers) if (!this.#mine(row)) triggers[kept++] = row;
+    triggers.length = kept;
   }
 
   async createSchedule(schedule: Schedule): Promise<Schedule> {

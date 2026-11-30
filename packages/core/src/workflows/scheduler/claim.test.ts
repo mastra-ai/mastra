@@ -134,6 +134,28 @@ describe('runScheduleTick', () => {
     expect(await b.getSchedule('daily')).not.toBeNull();
   });
 
+  it("clears a tenant's history without spreading the rest, even when it is huge", async () => {
+    const db = new InMemoryDB();
+    const root = new InMemorySchedulesStorage({ db });
+    const a = root.forTenant('org_a:p1');
+    const base = {
+      scheduleId: 'daily',
+      runId: null,
+      scheduledFireAt: NOW,
+      actualFireAt: NOW,
+      outcome: 'published' as const,
+    };
+    for (let i = 0; i < 300_000; i++) {
+      db.scheduleTriggers.push({ ...base, id: `t${i}`, tenantId: i % 3 ? 'org_b:p2' : 'org_a:p1' });
+    }
+
+    await a.dangerouslyClearAll();
+
+    expect(db.scheduleTriggers).toHaveLength(200_000);
+    expect(db.scheduleTriggers.every(row => row.tenantId === 'org_b:p2')).toBe(true);
+    expect(db.scheduleTriggers[0]!.id).toBe('t1');
+  });
+
   it('keeps tenants apart when a tenant id contains the key separator', async () => {
     const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
     await add(root.forTenant('a'), { id: 'b\u0000c', nextFireAt: NOW });
