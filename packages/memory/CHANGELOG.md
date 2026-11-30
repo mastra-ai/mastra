@@ -1,5 +1,58 @@
 # @mastra/memory
 
+## 1.42.0-alpha.3
+
+### Patch Changes
+
+- Fixed Observational Memory date hints changing the observation prompt prefix at midnight. Absolute observations and static date gaps remain in their original chunks; bounded live relative-date cues now follow the observation block and use its recorded time zone. The complete suffix, including tags, explanation and omission notice, stays within 8,000 characters and 64 date cues. This protects the observation prefix only, not later messages or provider cache-hit rates. ([#31004](https://github.com/mastra-ai/mastra/pull/31004))
+
+  Set `liveDateHints: false` to omit live date cues while preserving absolute observations and static date gaps. Live hints remain enabled by default.
+
+  ```typescript
+  new Memory({
+    options: { observationalMemory: { liveDateHints: false } },
+  });
+  ```
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+
+## 1.42.0-alpha.2
+
+### Minor Changes
+
+- Added `options.contextWindowOnly` to `memory.cloneThread()` and `memory.copyThread()`. Clones still copy every message by default. Pass `contextWindowOnly: true` to copy only what is still in the context window: the observations, plus the messages created after the memory's `lastObservedAt`. The earlier messages are not copied, because the observations already stand in for them. ([#31794](https://github.com/mastra-ai/mastra/pull/31794))
+
+  ```ts
+  const { thread } = await memory.cloneThread({
+    sourceThreadId: 'thread-123',
+    options: { contextWindowOnly: true },
+  });
+  ```
+
+  **What a context-window clone keeps**
+
+  - With thread-scoped memory, the model sees the same context in the clone as in the source: the same observations and the same unobserved messages.
+  - With resource-scoped memory cloned within the same resource, the clone shares the source's observations, and the resource's context can hold both the source's unobserved messages and their copies.
+  - The source thread keeps every message.
+  - Without observational memory configured, or when it hasn't observed anything yet, every message is still copied.
+
+  **What it leaves out**
+
+  - The clone's stored message history holds only the copied messages, and thread-scoped semantic recall searches only those. Semantic recall with resource scope, the default, searches every thread of the resource, so in a clone within the same resource it can still return the source's earlier messages.
+  - A resource-scoped clone into another resource doesn't carry the unobserved messages of the source resource's other threads.
+
+  `contextWindowOnly` can't be combined with `messageFilter` or `messageLimit`. It is also accepted by the agent controller's thread clones and the server's clone-thread endpoint.
+
+### Patch Changes
+
+- Each observation chunk in the agent's context is now its own `<observations>…</observations>` block, instead of every chunk sharing one block with a closing tag at the end. New observations now only add messages after the existing ones, so a prompt-cache breakpoint on the last observation stays valid after the next observation instead of being invalidated every time. ([#30591](https://github.com/mastra-ai/mastra/pull/30591))
+
+  Refs #30514
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+
 ## 1.41.4-alpha.1
 
 ### Patch Changes

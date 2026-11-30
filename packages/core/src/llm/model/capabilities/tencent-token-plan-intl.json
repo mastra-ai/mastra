@@ -38,16 +38,20 @@
     "mimo-v2.6-flash"
   ],
   "reasoning": {
-    "hy4": [
+    "mimo-v2.6-flash": [
       {
-        "type": "effort",
-        "values": ["none", "high"]
+        "type": "toggle"
       }
     ],
-    "hy4-flash": [
+    "glm-5.4": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "minimax-m3": [
+      {
+        "type": "toggle"
       }
     ],
     "minimax-m3.1-flash": [
@@ -71,26 +75,10 @@
         "values": ["high", "max"]
       }
     ],
-    "minimax-m3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "kimi-k3": [
+    "hy4-flash": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k2.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5.4": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "high"]
       }
     ],
     "kimi-k3.1-pro": [
@@ -99,7 +87,19 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "mimo-v2.6-flash": [
+    "kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "hy4": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "kimi-k2.6": [
       {
         "type": "toggle"
       }

@@ -307,7 +307,8 @@ type FieldKind =
   | 'author'
   | 'urlLinks'
   | 'jsonObject'
-  | 'sequence';
+  | 'sequence'
+  | 'segments';
 
 const DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
   sourceId: { kind: 'nonEmpty', required: true },
@@ -315,6 +316,7 @@ const DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }
   title: { kind: 'string', required: true },
   parent: { kind: 'nullableString' },
   fallbackParent: { kind: 'nonEmpty' },
+  path: { kind: 'segments' },
   sequence: { kind: 'sequence' },
 };
 
@@ -482,6 +484,10 @@ function checkFields<T>(
         break;
       case 'aliases':
         out[key] = checkDenseArray(field, at).map((alias, index) => checkString(alias, `${at}[${index}]`, true));
+        break;
+      case 'segments':
+        // Empty arrays and segments are well-formed here; the sink refuses them per op as `invalid`.
+        out[key] = checkDenseArray(field, at).map((segment, index) => checkString(segment, `${at}[${index}]`));
         break;
       case 'links':
         out[key] = checkDenseArray(field, at).map((link, index) =>

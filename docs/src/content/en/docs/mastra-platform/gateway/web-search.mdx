@@ -12,7 +12,7 @@ curl https://gateway-api.mastra.ai/v1/chat/completions \
   -H "Authorization: Bearer $MASTRA_GATEWAY_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "__GATEWAY_ANTHROPIC_MODEL_HAIKU__",
+    "model": "__MASTRA_GATEWAY_ANTHROPIC_MODEL_HAIKU__",
     "messages": [{ "role": "user", "content": "What changed in the latest Node.js release?" }],
     "tools": [{ "type": "mastra:web_search" }]
   }'

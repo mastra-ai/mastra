@@ -70,6 +70,7 @@ export const isolatedTestFiles = [
   'src/agent/durable/__tests__/restart-agreement.test.ts', // reset-modules
   'src/agent/durable/__tests__/restart-harness.test.ts', // reset-modules
   'src/agent/durable/__tests__/resume-claim-loser.test.ts', // env,reset-modules
+  'src/agent/durable/__tests__/stored-signal-hint.test.ts', // reset-modules
   'src/agent/durable/__tests__/workflow-restart-shapes.test.ts', // reset-modules
   'src/agent/durable/workflows/__tests__/finalize-run.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/llm-mapping-background-race.test.ts', // vi.mock
@@ -104,6 +105,7 @@ export const isolatedTestFiles = [
   'src/events/unix-socket-pubsub.test.ts', // heap
   'src/hooks/index.test.ts', // global
   'src/knowledge/importers/__tests__/runner.test.ts', // vi.mock
+  'src/knowledge/importers/read-once.test.ts', // vi.mock
   'src/llm/model/cloudflare-workers-ai-url.test.ts', // vi.mock,env
   'src/llm/model/gateways/azure.test.ts', // vi.mock,global
   'src/llm/model/gateways/custom-gateway.test.ts', // env
