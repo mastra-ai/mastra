@@ -101,11 +101,11 @@ describe('close() drains in-flight publishes', () => {
 
     const publish = pubsub.publish('workflows', { type: 'workflow.step.end', data: {}, runId: 'run-1' });
     const close = pubsub.close();
-    await pubsub.releaseLease('workflow-step-run:run-1:event-1', 'owner-1');
+    await pubsub.releaseLease('resource-1\u0000thread-1', 'owner-1');
     xAdd.resolve();
     await publish;
     await close;
-    await pubsub.releaseLease('workflow-step-run:run-1:event-1', 'owner-1');
+    await pubsub.releaseLease('resource-1\u0000thread-1', 'owner-1');
 
     expect(order).toEqual(['release', 'xAdd', 'quit']);
     expect(writer.connect).not.toHaveBeenCalled();
