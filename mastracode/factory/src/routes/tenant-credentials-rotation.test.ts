@@ -8,7 +8,9 @@ import { ACCOUNT_SWITCH_PART_TYPE } from '@mastra/code-sdk/auth/account-rotation
 import { EventEmitterPubSub } from '@mastra/core/events';
 import { RequestContext } from '@mastra/core/request-context';
 import { LibSQLStore } from '@mastra/libsql';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { http, HttpResponse, passthrough } from 'msw';
+import { setupServer } from 'msw/node';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
@@ -31,6 +33,27 @@ const subscription = (token: string) => ({
   expires: Date.now() + 3_600_000,
 });
 
+/** Sign-ins Anthropic no longer accepts. */
+let revoked: Set<string>;
+
+const anthropic = setupServer(
+  http.post('*/v1/messages', ({ request }) =>
+    revoked.has(request.headers.get('authorization') ?? '')
+      ? HttpResponse.json(
+          { type: 'error', error: { type: 'authentication_error', message: 'Invalid bearer token' } },
+          { status: 401 },
+        )
+      : passthrough(),
+  ),
+  // Every refresh hands out the same new sign-in.
+  http.post('https://console.anthropic.com/v1/oauth/token', () =>
+    HttpResponse.json({ access_token: 'fresh-token', refresh_token: 'refresh-fresh-token', expires_in: 3600 }),
+  ),
+);
+
+beforeAll(() => anthropic.listen({ onUnhandledRequest: 'bypass' }));
+afterAll(() => anthropic.close());
+
 let directory: string;
 let mock: LLMock;
 let seed: FactoryStorageTestSeed;
@@ -50,6 +73,7 @@ beforeEach(async () => {
   vi.stubEnv('VITEST', '');
   vi.stubEnv('NODE_ENV', 'development');
   stops = [];
+  revoked = new Set();
   seed = await createFactoryStorageForTests();
   recordTokensSent();
   registerTenantCredentialResolver(seed.credentials, new Set(), async requestContext =>
@@ -177,5 +201,27 @@ describe('a member with two Claude subscriptions whose first one is rate-limited
 
     expect(errors).toHaveLength(1);
     expect(tokensSent).toEqual(['Bearer work-token 429', 'Bearer home-token 429', 'Bearer home-token 429']);
+  });
+});
+
+describe('a member who signed out of Claude and back in on another server', () => {
+  it('refreshes the new sign-in when Anthropic rejects it, before this server has listed it', async () => {
+    await seed.credentials.addAccount(TENANT, 'anthropic', subscription('work-token'));
+    mock.on({ model: /claude/ }, { content: 'Reviewed' });
+    const { send, lastReply, errors } = await startSession();
+    await send('Review the diff.');
+
+    // Written straight to storage, as another server would: this server's list still names the old sign-in.
+    await seed.credentials.removeCredential(TENANT, 'anthropic');
+    await seed.credentials.addAccount(TENANT, 'anthropic', subscription('home-token'));
+    revoked.add('Bearer home-token');
+    mock.clearFixtures();
+    mock.on({ model: /claude/ }, { content: 'Reviewed on the refreshed sign-in' });
+    tokensSent = [];
+    await send('Again.');
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Reviewed on the refreshed sign-in');
+    expect(new Set(tokensSent)).toEqual(new Set(['Bearer home-token 401', 'Bearer fresh-token 200']));
   });
 });

@@ -654,14 +654,16 @@ export class AccountRotationProcessor implements Processor {
     // `ProviderAuthRequiredError` from an empty registry) a refresh can never
     // succeed, so skip it and fall through to the retry:false surface below,
     // which rethrows the original auth error instead of a generic pool
-    // exhaustion message. Stores without an account registry (deployed
-    // per-tenant stores) hold one credential per provider, so they refresh
-    // that credential instead.
+    // exhaustion message. Two stores refresh the sign-in they serve without
+    // an active account: one with no account registry, which holds a single
+    // credential per provider, and a per-tenant store whose account list
+    // trails that sign-in (signed out and back in on another server).
     const hasAccountRegistry = typeof store.listAccounts === 'function';
+    const servesUnlistedSignIn = accounts.length === 0 && store.get(providerId)?.type === 'oauth';
     if (
       classification.kind === 'rotate' &&
       classification.reason === 'auth-failed' &&
-      (active || !hasAccountRegistry)
+      (active || !hasAccountRegistry || servesUnlistedSignIn)
     ) {
       const forced = getForcedRefreshInstances(state);
       const refreshKey = `${providerId}:${active?.id ?? 'active'}`;
