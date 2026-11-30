@@ -1012,5 +1012,63 @@ export function describeOccurrenceReplayCases({
         }
       }
     }, 20_000);
+
+    // Two copies of a step run at once and both bail. The first ends the run; the second must not
+    // replace the saved result or end the run again.
+    it('keeps the first bail when an overlapping copy of the step bails too', async () => {
+      const driver = new RedeliveryDriver();
+      const schema = z.object({ n: z.number() });
+      const releases: Array<() => void> = [];
+      const held = [0, 1].map(() => new Promise<void>(resolve => releases.push(resolve)));
+      let calls = 0;
+      const workflow = createWorkflow({
+        id: `overlap-bail-${randomUUID()}`,
+        inputSchema: schema,
+        outputSchema: schema,
+      })
+        .then(
+          createStep({
+            id: 'bails',
+            inputSchema: schema,
+            outputSchema: schema,
+            execute: async ({ bail }) => {
+              const call = ++calls;
+              await held[call - 1];
+              return bail({ n: call });
+            },
+          }),
+        )
+        .commit();
+      const mastra = new Mastra({ storage, pubsub: driver.pubsub, workflows: { [workflow.id]: workflow } });
+      try {
+        await mastra.startWorkers();
+        const run = await workflow.createRun();
+        const result = run.start({ inputData: { n: 0 } });
+        await expect.poll(() => calls).toBe(1);
+        const original = driver.stepRuns({ spec: '0', runId: run.runId })[0]!;
+        const key = `workflow-step-run:${run.runId}:${original.id}`;
+        await driver.pubsub.releaseLease(key, (await driver.pubsub.getLeaseOwner(key))!);
+        const copy = driver.redeliverEvent(original);
+        await expect.poll(() => calls).toBe(2);
+        releases[0]!();
+        expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
+        releases[1]!();
+        await copy;
+        await drainHandlers();
+        const stored = await (await storage.getStore('workflows'))!.loadWorkflowSnapshot({
+          workflowName: workflow.id,
+          runId: run.runId,
+        });
+        expect(stored?.context.bails).toMatchObject({ output: { n: 1 } });
+        expect(driver.events.filter(e => e.type === 'workflow.end' && e.runId === run.runId)).toHaveLength(1);
+      } finally {
+        releases.forEach(resolve => resolve());
+        try {
+          await mastra.stopWorkers();
+        } finally {
+          driver.dispose();
+        }
+      }
+    }, 20_000);
   });
 }

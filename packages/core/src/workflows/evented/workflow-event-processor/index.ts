@@ -4033,6 +4033,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         result: stepResult,
         requestContext: withoutAuthToken(requestContext),
         state: updatedState,
+        ...(guardStart ? { completionGuard: { eventId: args.eventId! } } : {}),
       });
 
       // A bail ends this run, so it doesn't pause it.
