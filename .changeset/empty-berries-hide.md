@@ -12,4 +12,18 @@
 <TracesExplorer.Panel trace={trace} spans={<TracesExplorer.Spans traceSpans={trace?.fullTrace?.spans} />} />
 ```
 
-`TraceSpanPanelView` takes the spans as a required `spansSlot` (typically a `TracePanel.Spans`) and no longer accepts `featuredSpanIds` or `rootStreamingTimings`: pass them to that `TracePanel.Spans` instead. `TraceSpanPanel` is unchanged.
+`TraceSpanPanelView` takes the spans as a required `spansSlot` and no longer accepts `featuredSpanIds` or `rootStreamingTimings`. Pass them to a `TracePanel.Spans` in that slot, where the timings prop is named `streamingTimings`, and pass the full trace's spans as `traceSpans` so signal labels still show. `TraceSpanPanel` is unchanged.
+
+```tsx
+// Before
+<TraceSpanPanelView {...props} fullTrace={fullTrace} featuredSpanIds={featuredSpanIds} rootStreamingTimings={timings} />
+
+// After
+<TraceSpanPanelView
+  {...props}
+  fullTrace={fullTrace}
+  spansSlot={
+    <TracePanel.Spans featuredSpanIds={featuredSpanIds} streamingTimings={timings} traceSpans={fullTrace?.spans} />
+  }
+/>
+```
