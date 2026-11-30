@@ -66,6 +66,7 @@ describe('platform entry (src/mastra/index.ts)', () => {
       'SLACK_APP_TOKEN',
       'MASTRACODE_DISPATCH_MAX_IN_FLIGHT',
       'MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT',
+      'FACTORY_BOARD_ENGINE',
     ]) {
       vi.stubEnv(name, '');
     }
@@ -113,6 +114,39 @@ describe('platform entry (src/mastra/index.ts)', () => {
 
     expect(factoryConfigs).toHaveLength(1);
     expect(factoryConfigs[0]?.dispatcher).toEqual({ maxInFlight: 7, maxInteractiveInFlight: 0 });
+  });
+
+  it(
+    'keeps the default board engine when FACTORY_BOARD_ENGINE is unset or dispatcher',
+    { timeout: 60_000 },
+    async () => {
+      await import('./index.js');
+      vi.resetModules();
+      vi.stubEnv('FACTORY_BOARD_ENGINE', 'dispatcher');
+      await import('./index.js');
+
+      expect(factoryConfigs).toHaveLength(2);
+      expect(factoryConfigs[0]).not.toHaveProperty('boardEngine');
+      expect(factoryConfigs[1]).not.toHaveProperty('boardEngine');
+    },
+  );
+
+  it('runs boards on the workflow engine when FACTORY_BOARD_ENGINE is workflow', { timeout: 60_000 }, async () => {
+    vi.stubEnv('FACTORY_BOARD_ENGINE', ' workflow ');
+    const { createWorkflowBoardEngine } = await import('@mastra/factory');
+    await import('./index.js');
+
+    expect(factoryConfigs).toHaveLength(1);
+    expect(factoryConfigs[0]?.boardEngine).toBe(createWorkflowBoardEngine);
+  });
+
+  it('refuses to boot on an unknown FACTORY_BOARD_ENGINE', { timeout: 60_000 }, async () => {
+    vi.stubEnv('FACTORY_BOARD_ENGINE', 'workflows');
+
+    await expect(import('./index.js')).rejects.toThrow(
+      'FACTORY_BOARD_ENGINE must be "dispatcher" or "workflow", got "workflows".',
+    );
+    expect(factoryConfigs).toHaveLength(0);
   });
 
   it('uses the installed GitHub rules to retriage linked issue updates without moving their stage', async () => {

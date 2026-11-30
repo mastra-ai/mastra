@@ -76,6 +76,16 @@ Factory uses Mastra platform authentication by default. To use another provider,
 
 Read [Sandboxes](/configure/sandboxes) for provider precedence and how to verify a started session. Partial remote configuration can leave the local fallback active.
 
+## Board engine
+
+| Variable | Purpose |
+| - | - |
+| `FACTORY_BOARD_ENGINE` | `dispatcher` (the default when unset) or `workflow`. Any other value stops the server at boot. |
+
+With `workflow`, each card gets a durable board run that records its run state, gives a running or probing card a deadline, and flags a card that needs attention. On boot, Factory adopts every open card onto a board run in the state it's in, so cards already on the board keep going.
+
+To switch back, unset the variable and restart. Cards keep their stage, their queued runs and any approval a session waits on. Only the board runs' own records (run state, deadlines and counts of runs that ended without an outcome) are set aside. When you switch to `workflow` again, Factory takes on afresh each card that moved in the meantime.
+
 ## Slack
 
 | Variable | Purpose |
