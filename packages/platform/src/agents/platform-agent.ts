@@ -171,6 +171,8 @@ export class PlatformAgent extends Agent<string> {
   readonly #client: MastraClient;
   readonly #remote: ClientAgent;
   readonly #memory: PlatformAgentConfig['memory'];
+  // Core's description is fixed at construction; `update()` can change the Platform's.
+  #description: string | undefined;
 
   constructor(client: MastraClient, config: PlatformAgentConfig) {
     super({
@@ -183,6 +185,7 @@ export class PlatformAgent extends Agent<string> {
     this.#client = client;
     this.#remote = client.getAgent(config.id);
     this.#memory = config.memory;
+    this.#description = config.description;
     this.__setTools(this.#tools(config.tools ?? {}));
   }
 
@@ -224,6 +227,10 @@ export class PlatformAgent extends Agent<string> {
     return this.#remote.details();
   }
 
+  override getDescription(): string {
+    return this.#description ?? '';
+  }
+
   /** Updates the agent and publishes a new version. Only the fields you pass change. */
   async update(input: UpdatePlatformAgentInput): Promise<PlatformAgentRecord> {
     const record = await this.#client.request<PlatformAgentRecord>(this.#path, {
@@ -231,6 +238,7 @@ export class PlatformAgent extends Agent<string> {
       body: toAgentBody(input),
     });
     if (input.name !== undefined) this.name = input.name;
+    if (input.description !== undefined) this.#description = input.description;
     if (input.instructions !== undefined) this.__updateInstructions(input.instructions);
     if (input.model !== undefined) this.__updateModel({ model: platformModel(input.model) });
     // Connections, skills, and built-in tools change the agent's tools.

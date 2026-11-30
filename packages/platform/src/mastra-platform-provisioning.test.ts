@@ -350,9 +350,13 @@ describe('MastraPlatform project provisioning', () => {
   it('reports why provisioning failed instead of waiting forever', async () => {
     const project = signedIn().getProject((await signedIn().projects.create({ name: 'Broken' })).id);
     const database = await project.databases.create({ kind: 'turso', name: 'broken' });
-    await expect(project.databases.waitUntilReady(database.id, wait)).rejects.toThrow(
-      `Database ${database.id} is failed: upstream provider rejected the database`,
-    );
+    const error = await project.databases.waitUntilReady(database.id, wait).catch(e => e);
+    expect(error).toBeInstanceOf(MastraPlatformError);
+    expect(error).toMatchObject({
+      message: `Database ${database.id} is failed: upstream provider rejected the database`,
+      status: undefined,
+      body: { id: database.id, status: 'failed' },
+    });
   });
 
   it("surfaces the Platform's reason when a member who is not an admin provisions memory", async () => {

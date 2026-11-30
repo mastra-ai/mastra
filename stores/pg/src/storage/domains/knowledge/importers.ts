@@ -423,9 +423,24 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     );
     return row ? toNode(row) : null;
   }
+  async getNodes(bindingId: string, sourceIds: string[]) {
+    if (sourceIds.length === 0) return [];
+    const rows = await this.#client.manyOrNone(
+      `SELECT * FROM ${this.#t.nodes} WHERE binding_id = $1 AND source_id = ANY($2::text[])`,
+      [bindingId, [...new Set(sourceIds)]],
+    );
+    return rows.map(toNode);
+  }
   async getNodeByPage(pageId: string) {
     const row = await this.#client.oneOrNone(`SELECT * FROM ${this.#t.nodes} WHERE page_id = $1`, [pageId]);
     return row ? toNode(row) : null;
+  }
+  async getNodesByPages(pageIds: string[]) {
+    if (pageIds.length === 0) return [];
+    const rows = await this.#client.manyOrNone(`SELECT * FROM ${this.#t.nodes} WHERE page_id = ANY($1::text[])`, [
+      [...new Set(pageIds)],
+    ]);
+    return rows.map(toNode);
   }
   async saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>) {
     try {
@@ -469,6 +484,72 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new Error(`Knowledge page ${node.pageId} is already mapped to another imported node`, { cause: error });
+      }
+      throw error;
+    }
+  }
+  async writeNodes(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }) {
+    // A key saved twice keeps its last record, as saving one by one would.
+    const saves = [...new Map(input.saves.map(node => [`${node.bindingId}\u0000${node.sourceId}`, node])).values()];
+    if (!input.deletes.length && !saves.length) return;
+    try {
+      await this.#client.tx(async tx => {
+        // Saved keys are deleted too, so a page one of them frees is free for the others' inserts: the
+        // unique page check runs row by row, and only the final mapping must hold. The insert still
+        // upserts: a concurrent batch can commit the same key after this delete ran, and so the saved
+        // keys' link rows are deleted again once the upsert holds their rows, before new ones go in.
+        const keys = [...input.deletes, ...saves];
+        await tx.none(
+          `WITH k AS (SELECT * FROM unnest($1::text[], $2::text[]) AS k(b, s)),
+           links AS (DELETE FROM ${this.#t.nodeLinks} l USING k WHERE l.binding_id = k.b AND l.source_id = k.s)
+           DELETE FROM ${this.#t.nodes} n USING k WHERE n.binding_id = k.b AND n.source_id = k.s`,
+          [keys.map(k => k.bindingId), keys.map(k => k.sourceId)],
+        );
+        if (!saves.length) return;
+        await tx.none(
+          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled, updated_at)
+           SELECT v.b, v.s, v.page, v.kind, v.parent, ARRAY(SELECT e FROM jsonb_array_elements_text(v.aliases) WITH ORDINALITY AS a(e, i) ORDER BY i), ARRAY(SELECT e FROM jsonb_array_elements_text(v.unresolved) WITH ORDINALITY AS u(e, i) ORDER BY i), v.links, v.section, v.stub, v.adopted, v.unsettled, clock_timestamp()
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::jsonb[], $9::text[], $10::boolean[], $11::boolean[], $12::boolean[])
+             AS v(b, s, page, kind, parent, aliases, unresolved, links, section, stub, adopted, unsettled)
+           ON CONFLICT (binding_id, source_id) DO UPDATE SET
+             page_id = EXCLUDED.page_id, kind = EXCLUDED.kind, parent_source_id = EXCLUDED.parent_source_id,
+             aliases = EXCLUDED.aliases, unresolved_links = EXCLUDED.unresolved_links, links = EXCLUDED.links,
+             link_section = EXCLUDED.link_section, stub = EXCLUDED.stub, adopted = EXCLUDED.adopted,
+             unsettled = EXCLUDED.unsettled, updated_at = clock_timestamp()`,
+          [
+            saves.map(n => n.bindingId),
+            saves.map(n => n.sourceId),
+            saves.map(n => n.pageId),
+            saves.map(n => n.kind),
+            saves.map(n => n.parentSourceId),
+            saves.map(n => JSON.stringify(n.aliases)),
+            saves.map(n => JSON.stringify(n.unresolvedLinks)),
+            saves.map(n => JSON.stringify(n.links)),
+            saves.map(n => n.linkSection),
+            saves.map(n => n.stub),
+            saves.map(n => n.adopted),
+            saves.map(n => n.unsettled),
+          ],
+        );
+        await tx.none(
+          `DELETE FROM ${this.#t.nodeLinks} l USING unnest($1::text[], $2::text[]) AS k(b, s)
+           WHERE l.binding_id = k.b AND l.source_id = k.s`,
+          [saves.map(n => n.bindingId), saves.map(n => n.sourceId)],
+        );
+        const targets = saves.flatMap(n => [...new Set(n.links.map(link => link.sourceId))].map(t => [n, t] as const));
+        if (targets.length) {
+          await tx.none(
+            `INSERT INTO ${this.#t.nodeLinks} (binding_id, source_id, target_source_id) SELECT * FROM unnest($1::text[], $2::text[], $3::text[])`,
+            [targets.map(([n]) => n.bindingId), targets.map(([n]) => n.sourceId), targets.map(([, t]) => t)],
+          );
+        }
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new Error('Knowledge page writes map a page to two imported nodes', { cause: error });
       }
       throw error;
     }
@@ -552,6 +633,26 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
        ON CONFLICT (run_id, source_id) DO UPDATE SET
          page_id = EXCLUDED.page_id, change = EXCLUDED.change, title = EXCLUDED.title, path = EXCLUDED.path`,
       [change.runId, change.sourceId, change.pageId, change.change, change.title, change.path],
+    );
+  }
+  async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
+    // A key recorded twice keeps its first place and its last record; one statement can't upsert a row twice.
+    const rows = [...new Map(changes.map(change => [`${change.runId}\u0000${change.sourceId}`, change])).values()];
+    if (!rows.length) return;
+    await this.#client.none(
+      `INSERT INTO ${this.#t.changes} (run_id, source_id, page_id, change, title, path)
+       SELECT r, s, p, c, t, h FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) WITH ORDINALITY AS x(r, s, p, c, t, h, o)
+       ORDER BY o
+       ON CONFLICT (run_id, source_id) DO UPDATE SET
+         page_id = EXCLUDED.page_id, change = EXCLUDED.change, title = EXCLUDED.title, path = EXCLUDED.path`,
+      [
+        rows.map(row => row.runId),
+        rows.map(row => row.sourceId),
+        rows.map(row => row.pageId),
+        rows.map(row => row.change),
+        rows.map(row => row.title),
+        rows.map(row => row.path),
+      ],
     );
   }
   async listRunChanges(

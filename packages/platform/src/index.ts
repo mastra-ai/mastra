@@ -1,5 +1,10 @@
 export { MastraPlatform, MastraProject } from './mastra-platform';
-export type { MastraPlatformOptions, ManagedAgentsSetupStatus, PlatformStorageOptions } from './mastra-platform';
+export type {
+  MastraPlatformOptions,
+  MastraProjectOptions,
+  ManagedAgentsSetupStatus,
+  PlatformStorageOptions,
+} from './mastra-platform';
 export {
   MastraPlatformError,
   PlatformProjects,
@@ -33,6 +38,8 @@ export type {
   CreatePlatformFilesystemInput,
   PlatformSandboxRecord,
 } from './provisioning/index';
+export { PlatformDatasets } from './datasets/platform-datasets';
+export { PlatformDataset } from './datasets/platform-dataset';
 export { PlatformAgent } from './agents/platform-agent';
 export type {
   CreatePlatformAgentInput,
@@ -44,7 +51,7 @@ export type {
 export { ConnectClient, MastraConnectError } from '@mastra/connect';
 export * from './memory/index';
 export { PlatformBrowser } from './browser/index';
-export type { PlatformBrowserOptions } from './browser/index';
+export type { PlatformBrowserOptions, PlatformBrowserSessionOptions } from './browser/index';
 export { PlatformKnowledge } from './knowledge/index';
 export type { PlatformKnowledgeImporterClass, PlatformKnowledgeOptions } from './knowledge/index';
 export * from '@mastra/platform-workspace';

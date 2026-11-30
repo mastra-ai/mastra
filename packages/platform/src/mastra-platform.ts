@@ -5,6 +5,7 @@ import { PlatformFilesystem, PlatformSandbox } from '@mastra/platform-workspace'
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { PlatformAgent, toAgentBody } from './agents/platform-agent';
 import type { CreatePlatformAgentInput, PlatformAgentRecord } from './agents/platform-agent';
+import { PlatformDatasets } from './datasets/platform-datasets';
 import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
@@ -31,7 +32,7 @@ export interface PlatformStorageOptions {
 
 type ProjectScoped<T> = Omit<T, 'accessToken' | 'projectId' | 'fetch'>;
 
-export interface MastraPlatformOptions {
+export interface MastraProjectOptions {
   /**
    * Platform access token, organization API key, or `mastra auth login` session token. Falls back to
    * `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`.
@@ -39,7 +40,7 @@ export interface MastraPlatformOptions {
   accessToken?: string;
   /**
    * Mastra Platform project ID. Falls back to `MASTRA_PROJECT_ID`, then to the project a project
-   * access token was issued for. Only project methods need it.
+   * access token was issued for.
    */
   projectId?: string;
   /**
@@ -51,6 +52,12 @@ export interface MastraPlatformOptions {
   apiUrl?: string;
   fetch?: typeof fetch;
 }
+
+/**
+ * Options for `MastraPlatform`. The same as `MastraProjectOptions`, except that `projectId` is only
+ * needed by the methods that work in a project.
+ */
+export type MastraPlatformOptions = MastraProjectOptions;
 
 export type ManagedAgentsSetupStatus = 'none' | 'provisioning' | 'ready' | 'failed';
 
@@ -86,9 +93,11 @@ interface ProjectServices {
 }
 
 /** Credentials and endpoints from options, falling back to the environment. */
-function resolveOptions(options: MastraPlatformOptions) {
+function resolveOptions(options: MastraProjectOptions, client: string) {
   const accessToken = options.accessToken ?? env('MASTRA_PLATFORM_ACCESS_TOKEN') ?? env('MASTRA_PLATFORM_SECRET_KEY');
-  if (!accessToken) throw new Error('MastraPlatform: accessToken is required');
+  if (!accessToken) {
+    throw new Error(`${client}: accessToken is required. Pass it or set MASTRA_PLATFORM_ACCESS_TOKEN`);
+  }
   const apiUrl = options.apiUrl ?? env('MASTRA_PLATFORM_API_URL') ?? DEFAULT_API_URL;
   const organizationId = options.organizationId ?? env('MASTRA_ORG_ID');
   const api = new PlatformApi({ apiUrl, accessToken, organizationId, fetch: options.fetch });
@@ -107,16 +116,17 @@ function resolveOptions(options: MastraPlatformOptions) {
  * ```
  */
 export class MastraProject {
-  readonly #options: MastraPlatformOptions;
+  readonly #options: MastraProjectOptions;
   readonly #accessToken: string;
   readonly #apiUrl: string;
   readonly #organizationId: string | undefined;
   readonly #api: PlatformApi;
   readonly #projectId: string | undefined;
   #project: ProjectServices | undefined;
+  #datasets: PlatformDatasets | undefined;
 
-  constructor(options: MastraPlatformOptions = {}) {
-    const { accessToken, apiUrl, organizationId, api } = resolveOptions(options);
+  constructor(options: MastraProjectOptions = {}) {
+    const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, new.target.name);
     this.#options = options;
     this.#accessToken = accessToken;
     this.#apiUrl = apiUrl;
@@ -129,7 +139,9 @@ export class MastraProject {
   get projectId(): string {
     if (!this.#projectId) {
       throw new Error(
-        'MastraPlatform: projectId is required. Pass it, set MASTRA_PROJECT_ID, or use platform.getProject(id)',
+        this instanceof MastraPlatform
+          ? 'MastraPlatform: projectId is required. Pass it, set MASTRA_PROJECT_ID, or use platform.getProject(id)'
+          : 'MastraProject: projectId is required. Pass it or set MASTRA_PROJECT_ID',
       );
     }
     return this.#projectId;
@@ -201,6 +213,16 @@ export class MastraProject {
   /** The Platform's records of the project's sandboxes. Use `createSandbox` or `getSandbox` to run commands. */
   get sandboxes(): PlatformSandboxes {
     return this.#services.sandboxes;
+  }
+
+  /**
+   * The project's datasets and experiments, with the same methods as core's `mastra.datasets`.
+   * Run experiments from your own code and save them with `createExperiment`, `submitExperimentResult` and
+   * `finalizeExperiment`; `startExperiment` isn't supported. Needs managed agents set up.
+   */
+  get datasets(): PlatformDatasets {
+    this.#datasets ??= new PlatformDatasets(this.#services.client);
+    return this.#datasets;
   }
 
   /** Whether the project is set up to run managed agents. */
@@ -413,7 +435,7 @@ export class MastraPlatform extends MastraProject {
 
   constructor(options: MastraPlatformOptions = {}) {
     super(options);
-    const { accessToken, api } = resolveOptions(options);
+    const { accessToken, api } = resolveOptions(options, 'MastraPlatform');
     this.#options = { ...options, accessToken };
     this.projects = new PlatformProjects(api);
   }

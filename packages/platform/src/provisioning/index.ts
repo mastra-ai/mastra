@@ -1,8 +1,13 @@
 /** Thrown when the Platform API answers with an error status. */
+/**
+ * A Platform request or provisioning failure. `status` is the HTTP status when the Platform refused a
+ * request; it is undefined when a resource failed to provision or wasn't ready in time, and `body`
+ * then holds the resource as last seen.
+ */
 export class MastraPlatformError extends Error {
   constructor(
     message: string,
-    readonly status: number,
+    readonly status: number | undefined,
     readonly body: unknown,
   ) {
     super(message);
@@ -17,7 +22,7 @@ export interface PlatformApiOptions {
   fetch?: typeof fetch;
 }
 
-function errorMessage(body: unknown): string | undefined {
+export function errorMessage(body: unknown): string | undefined {
   if (!body || typeof body !== 'object') return undefined;
   // Problem details (RFC 9457), which the Platform API answers most errors with.
   if ('detail' in body && typeof body.detail === 'string' && body.detail) return body.detail;
@@ -82,9 +87,12 @@ export async function waitUntilReady<T extends { status: string; error?: string 
     const resource = await get();
     if (resource.status === 'ready') return resource;
     if (resource.status !== 'provisioning') {
-      throw new Error(`${label} is ${resource.status}${resource.error ? `: ${resource.error}` : ''}`);
+      const reason = resource.error ? `: ${resource.error}` : '';
+      throw new MastraPlatformError(`${label} is ${resource.status}${reason}`, undefined, resource);
     }
-    if (Date.now() + intervalMs > deadline) throw new Error(`${label} was not ready after ${timeoutMs}ms`);
+    if (Date.now() + intervalMs > deadline) {
+      throw new MastraPlatformError(`${label} was not ready after ${timeoutMs}ms`, undefined, resource);
+    }
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
 }
