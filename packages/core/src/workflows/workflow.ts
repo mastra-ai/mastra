@@ -2464,7 +2464,7 @@ export class Workflow<
     stepOptions?: { id?: string },
   ): Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TStepOutput, TRequestContext, TStorageVersion>;
   agent(
-    agentId: string,
+    agentId: string & RequireAgentInput<TPrevSchema>,
     options?: AgentStepOptions<any> & {
       retries?: number;
       scorers?: DynamicArgument<MastraScorers>;

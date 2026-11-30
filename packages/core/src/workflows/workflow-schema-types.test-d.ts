@@ -402,6 +402,20 @@ describe('Workflow schema type inference', () => {
       mapped.then(needsName);
     });
 
+    it("types the mapper's requestContext from the workflow's requestContextSchema", () => {
+      createWorkflow({
+        id: 'map-request-context',
+        inputSchema: z.object({ value: z.number() }),
+        outputSchema: z.object({ ok: z.boolean() }),
+        requestContextSchema: z.object({ userId: z.string() }),
+      }).map(async ({ requestContext }) => {
+        expectTypeOf(requestContext.get('userId')).toEqualTypeOf<string>();
+        // @ts-expect-error - 'other' is not a key of the workflow's requestContextSchema
+        requestContext.get('other');
+        return { name: requestContext.get('userId') };
+      });
+    });
+
     const optionalName = createStep({
       id: 'optional-name',
       inputSchema: z.object({ name: z.string().optional() }),
@@ -966,6 +980,20 @@ describe('declarative builder input chaining', () => {
     createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
       // @ts-expect-error - { value: number } is not assignable to agent input { prompt: string }
       .agent(agent);
+  });
+
+  it('string-id .agent() accepts a chain whose prev output is { prompt: string }', () => {
+    const wf = createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
+      .map(async ({ inputData }) => ({ prompt: String(inputData.value) }))
+      .agent('some-registered-agent');
+    expectTypeOf(wf).not.toBeNever();
+  });
+
+  it('string-id .agent() rejects a function `.map()` producing the wrong shape', () => {
+    createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
+      .map(async ({ inputData }) => ({ wrong: inputData.value }))
+      // @ts-expect-error - { wrong: number } is not assignable to agent input { prompt: string }
+      .agent('some-registered-agent');
   });
 
   it('.then(createStep(tool)) rejects a mismatched prev output', () => {
