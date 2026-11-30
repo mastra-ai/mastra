@@ -41,6 +41,41 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgeStorage['getPageParents']> {
     return this.#pageStore.getPageParents(input);
   }
+
+  override getPageChains(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageChains']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageChains']>> {
+    return this.#pageStore.getPageChains(input);
+  }
+
+  override getPagesByPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesByPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesByPaths']>> {
+    return this.#pageStore.getPagesByPaths(input);
+  }
+
+  override getLastChildPositions(
+    input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {
+    return this.#pageStore.getLastChildPositions(input);
+  }
+
+  override getPageSubtrees(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
+    return this.#pageStore.getPageSubtrees(input);
+  }
+
+  override listNotesByPages(
+    input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
+    return this.#pageStore.listNotesByPages(input);
+  }
+  override applyPageWrites(
+    input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
+    return this.#pageStore.applyPageWrites(input);
+  }
   override listScopeDeclarations(): ReturnType<KnowledgePageStore['listScopeDeclarations']> {
     return this.#pageStore.listScopeDeclarations();
   }
@@ -60,6 +95,12 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['getPageByPath']> {
     return this.#pageStore.getPageByPath(input);
   }
+  override findPagesByNames(
+    input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
+    return this.#pageStore.findPagesByNames(input);
+  }
+
   override findPagesByName(
     input: Parameters<KnowledgePageStore['findPagesByName']>[0],
   ): ReturnType<KnowledgePageStore['findPagesByName']> {
@@ -238,6 +279,11 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
+      // Transactions run one at a time. A write made on the store outside any transaction runs at
+      // once and is seen by an open one (see `transaction`); `lockPages` doesn't hold it off either,
+      // so reading again under the lock would add no isolation from it.
+      serializedWriteTransactions: true,
     } as const;
   }
 

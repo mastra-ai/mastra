@@ -37,7 +37,7 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "Qwen/Qwen3.6-35B-A3B-FP8": [
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B": [
       {
         "type": "effort",
         "values": ["none", "medium"]
@@ -49,19 +49,25 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
+    "Qwen/Qwen3.6-35B-A3B-FP8": [
+      {
+        "type": "effort",
+        "values": ["none", "medium"]
+      }
+    ],
     "openai/gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
       }
     ],
-    "google/diffusiongemma-26B-A4B-it": [
+    "google/gemma-4-26B-A4B-it": [
       {
         "type": "effort",
         "values": ["none", "medium"]
       }
     ],
-    "google/gemma-4-26B-A4B-it": [
+    "google/diffusiongemma-26B-A4B-it": [
       {
         "type": "effort",
         "values": ["none", "medium"]
@@ -73,22 +79,16 @@
         "values": ["none", "high", "max"]
       }
     ],
-    "zai-org/GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B": [
+    "zai-org/GLM-5.3": [
       {
         "type": "effort",
-        "values": ["none", "medium"]
+        "values": ["low", "high", "max"]
       }
     ]
   }

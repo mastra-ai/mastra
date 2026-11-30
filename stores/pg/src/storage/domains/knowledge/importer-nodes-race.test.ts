@@ -1,7 +1,7 @@
 import { Knowledge, KnowledgeImporter, knowledgeImportKey } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext, KnowledgeImporterOp, KnowledgeImportItem } from '@mastra/core/knowledge';
 import { Pool } from 'pg';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
@@ -111,7 +111,24 @@ describe('importer link targets are read when the link is rendered', () => {
     return runA;
   }
 
+  /**
+   * The two cases below pin the per-op path, whose renders read nodes and pages one call at a time.
+   * Without `writeNodes` the sink never tries the batched flush.
+   */
+  function perOpPath() {
+    const own = Object.getOwnPropertyDescriptor(PgKnowledgeImporters.prototype, 'writeNodes')!;
+    Object.defineProperty(PgKnowledgeImporters.prototype, 'writeNodes', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    onTestFinished(() => {
+      Object.defineProperty(PgKnowledgeImporters.prototype, 'writeNodes', own);
+    });
+  }
+
   it("renders a link unresolved when another binding took its target over after this flush's earlier ops", async () => {
+    perOpPath();
     const { run, at, store } = await setup();
     // A's next flush pauses once its first op is written, before the op that links to s.
     const { paused, release, hold } = gate();
@@ -136,6 +153,7 @@ describe('importer link targets are read when the link is rendered', () => {
   });
 
   it('renders a link unresolved when another binding took its target over while the same render read an earlier target', async () => {
+    perOpPath();
     const { run, at, store } = await setup();
     const u = (await at(`a/${knowledgeImportKey('u')}`))!;
     // A's render of l has read both targets' nodes and pauses on the first target's page.
@@ -159,5 +177,44 @@ describe('importer link targets are read when the link is rendered', () => {
     expect((await at(`a/${knowledgeImportKey('l')}`))?.body).toBe(
       `body of l\n\nLinks:\n- [[docs:acme#a/${knowledgeImportKey('u')}]]`,
     );
+  });
+
+  it('holds another binding taking a linked target over until a batched flush commits, then queues its repair', async () => {
+    const { run, at, store } = await setup();
+    // A's batched flush has gathered and locked its rows, s's page among them, and pauses before writing.
+    const { paused, release, hold } = gate();
+    const applyPageWrites = PgKnowledgePages.prototype.applyPageWrites;
+    const writes = vi.spyOn(PgKnowledgePages.prototype, 'applyPageWrites').mockImplementation(async function (
+      this: PgKnowledgePages,
+      input: Parameters<PgKnowledgePages['applyPageWrites']>[0],
+    ) {
+      await hold(true);
+      return applyPageWrites.call(this, input);
+    });
+    const finished: string[] = [];
+    const runA = run('a', [upsert({ sourceId: 'l', links: [{ sourceId: 's' }] })]).then(outcome => {
+      finished.push('a');
+      return outcome;
+    });
+    let runB: Promise<unknown> | undefined;
+    const outcome = await whilePaused(runA, { paused, release }, async () => {
+      runB = run('b', [upsert({ sourceId: 's' })]).then(outcome => {
+        finished.push('b');
+        return outcome;
+      });
+      // B waits on A's lock on s's page (and y, its parent) for as long as A stays open.
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      expect(finished).toEqual([]);
+    });
+    expect(outcome).toMatchObject({ outcome: 'succeeded' });
+    expect(await runB).toMatchObject({ outcome: 'succeeded' });
+    expect(finished).toEqual(['a', 'b']);
+    expect(writes).toHaveBeenCalled();
+    // A rendered s where it was when A read it; B's takeover then marked l for repair.
+    expect((await at(`a/${knowledgeImportKey('l')}`))?.body).toBe(
+      `body of l\n\nLinks:\n- [[docs:acme#y/${knowledgeImportKey('s')}]]`,
+    );
+    expect(await store.importers!.getNode('a', 's')).toBeNull();
+    expect(await store.importers!.getNode('a', 'l')).toMatchObject({ unsettled: true });
   });
 });

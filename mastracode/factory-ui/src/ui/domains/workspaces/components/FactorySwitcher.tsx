@@ -16,6 +16,17 @@ export function FactorySwitcher() {
   const factories = factoriesQuery.data ?? [];
   const activeFactory = activeFactoryQuery.data;
 
+  if (factories.length === 1) {
+    return (
+      <div className="h-control-sm text-label [&>svg]:size-icon-sm flex min-w-0 items-center gap-1 [&>svg]:shrink-0">
+        <FactoryIcon aria-hidden />
+        <Txt tone="ink" as="span" variant="caption" className="min-w-0 truncate">
+          {factories[0].name}
+        </Txt>
+      </div>
+    );
+  }
+
   return (
     <DropdownMenu>
       <DropdownMenu.Trigger

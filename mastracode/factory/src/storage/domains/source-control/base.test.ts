@@ -414,6 +414,49 @@ describe('SourceControlStorage', () => {
     );
   });
 
+  it('reports whether an organization still owns a session row, across providers and links', async () => {
+    const project = await createProject();
+    const githubLink = await linkRepository({ factoryProjectId: project.id });
+    const gitlabLink = await linkRepository({ handle: gitlab, factoryProjectId: project.id });
+    const githubSession = await github.sessions.create({
+      sessionId: '00000000-0000-4000-8000-000000000091',
+      projectRepositoryId: githubLink.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'user/session-91',
+      baseBranch: 'main',
+    });
+    const gitlabSession = await gitlab.sessions.create({
+      sessionId: '00000000-0000-4000-8000-000000000092',
+      projectRepositoryId: gitlabLink.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'user/session-92',
+      baseBranch: 'main',
+    });
+
+    await expect(domain.sessionExists({ orgId: 'org-1', sessionId: githubSession.sessionId })).resolves.toBe(true);
+    // Another provider's handle cannot see the row, but the row is still there.
+    await expect(github.sessions.getBySessionId(gitlabSession.sessionId)).resolves.toBeNull();
+    await expect(domain.sessionExists({ orgId: 'org-1', sessionId: gitlabSession.sessionId })).resolves.toBe(true);
+    await expect(domain.sessionExists({ orgId: 'org-2', sessionId: githubSession.sessionId })).resolves.toBe(false);
+
+    // A row whose repository link no longer resolves still belongs to the session.
+    await backend.ops.updateMany(
+      'source_control_sessions',
+      { session_id: githubSession.sessionId },
+      { project_repository_id: 'removed-link' },
+    );
+    await expect(github.sessions.getBySessionId(githubSession.sessionId)).resolves.toBeNull();
+    await expect(domain.sessionExists({ orgId: 'org-1', sessionId: githubSession.sessionId })).resolves.toBe(true);
+
+    await gitlab.sessions.delete(gitlabSession.id);
+    await expect(domain.sessionExists({ orgId: 'org-1', sessionId: gitlabSession.sessionId })).resolves.toBe(false);
+    await expect(
+      domain.sessionExists({ orgId: 'org-1', sessionId: '00000000-0000-4000-8000-000000000093' }),
+    ).resolves.toBe(false);
+  });
+
   it('creates sessions already on their memory resource, so the resource migration never reads them', async () => {
     const project = await createProject();
     const link = await linkRepository({ factoryProjectId: project.id });

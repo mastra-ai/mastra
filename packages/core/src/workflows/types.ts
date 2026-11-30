@@ -463,6 +463,12 @@ export interface WorkflowRunState {
    */
   guardedOnlySnapshot?: boolean;
   /**
+   * @internal Random id the execution that stored a guarded-only snapshot picked for it. A declined
+   * suspend deletes the record only while it still carries this id, so a newer record stored under
+   * the same run id is kept.
+   */
+  guardedOnlySnapshotId?: string;
+  /**
    * @internal The resume or time travel event the evented start handler last applied to this run,
    * so a repeated delivery of it does not rewrite the run again.
    */
