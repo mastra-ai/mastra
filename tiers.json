@@ -28459,9 +28459,9 @@
     },
     "server-adapters/express/src/__tests__/express-adapter.test.ts": {
       "tier": "in",
-      "since": "2026-10-30",
-      "last_failure": "2026-11-26",
-      "reason": "pr-catch",
+      "since": "2026-11-30",
+      "last_failure": "2026-11-30",
+      "reason": "versioning-fail",
       "pr_failures": {
         "133379581455": {
           "date": "2026-11-16",
