@@ -267,7 +267,7 @@ Or persist the selection in the Mastra Code settings file:
 
 The environment variable takes precedence over the persisted setting. Unset the variable and store `null` to use the standard coding agent. Any other value fails at startup instead of silently disabling or changing the requested experiment.
 
-The `evented` selection also fails at startup unless the agent is registered on a Mastra host whose workflow storage reports atomic concurrent-update support. LibSQL and PostgreSQL satisfy this requirement. On successful startup, Mastra Code prints `Experimental agent: native evented (workflow engine policy: evented)`.
+The `evented` selection also fails at startup unless the agent is registered on a Mastra host whose workflow storage reports atomic concurrent-update support. LibSQL and PostgreSQL satisfy this requirement. New evented runs use workflow storage version 2 (a run header plus per-step entries); runs created before the switch keep the version they were stored with. On successful startup, Mastra Code prints `Experimental agent: native evented (workflow engine policy: evented)`.
 
 This experiment does not make controller-local approvals or adopted background-operation handles restart-safe. Restarting the TUI still ends in-flight background operations, stale task recovery remains disabled, and distributed ownership, lease-loss, and pubsub limitations remain unchanged.
 

@@ -1411,7 +1411,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     id: CODE_AGENT_ID,
     name: 'Code Agent',
     ...(experimentalAgent === 'evented'
-      ? { durable: { executionEngine: 'evented' } }
+      ? { durable: { executionEngine: 'evented', storageVersion: 2 } }
       : agentStreamsOff
         ? { durable: false }
         : {}),

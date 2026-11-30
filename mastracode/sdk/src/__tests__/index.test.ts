@@ -836,7 +836,7 @@ describe('createMastraCode', () => {
     const { createMastraCodeAgentController } = await import('../index.js');
     const result = await createMastraCodeAgentController();
 
-    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented' });
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 2 });
     expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(result.codeAgent);
     expect(createDurableAgentMock).not.toHaveBeenCalled();
   });
