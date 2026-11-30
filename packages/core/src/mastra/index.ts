@@ -8183,6 +8183,12 @@ export class Mastra<
     }
 
     for (const worker of targets) {
+      // A sequential repeated `startWorkers()` must not reinitialize a worker
+      // that is already running: `SchedulerWorker.init()` replaces its
+      // scheduler with a fresh, never-started instance, so `stopWorkers()`
+      // would stop the replacement and orphan the original tick loop (#31010).
+      // Guard before `init()`, matching the lazy startup path.
+      if (worker.isRunning) continue;
       await worker.init(deps);
       await worker.start();
     }
