@@ -169,6 +169,33 @@ describe('Rubric Scorer (LLM)', () => {
       expect(result.reason).toContain('\u274C [required] Mentions the sky condition');
     });
 
+    // A judge entry that names one criterion must not also grade another criterion by its position.
+    it.each([
+      [
+        'reorders and rewords its answer',
+        [
+          { criterion: 'Mentions the sky condition', satisfied: true, required: true, reasoning: 'sunny' },
+          { criterion: 'States the temperature', satisfied: false, required: true, reasoning: 'no temperature' },
+        ],
+      ],
+      [
+        'repeats one criterion',
+        [
+          { criterion: 'Mentions the temperature', satisfied: true, required: true, reasoning: '72F' },
+          { criterion: 'Mentions the temperature', satisfied: true, required: true, reasoning: '72F' },
+        ],
+      ],
+    ])('scores 0 when the judge %s', async (_title, judged) => {
+      const scorer = createRubricScorer({
+        model: mockJudge({ criteria: judged, overallAssessment: 'ok' }),
+        criteria,
+      });
+
+      const result = await scorer.run(run('It is sunny.'));
+
+      expect(result.score).toBe(0);
+    });
+
     it('takes required from the configured rubric, not from the judge', async () => {
       const scorer = createRubricScorer({
         model: mockJudge({
