@@ -90,6 +90,12 @@ export interface SessionSetupGate {
    * the boot doesn't run it either.
    */
   cloneFailedInBuild?: string;
+  /**
+   * The commit the checkout was on when the sandbox started, read before any
+   * sync moves it. On a sandbox created from the environment build, that is
+   * the commit the build ran this repository's setup command on.
+   */
+  startCommit?: string;
   /** Write the marker once the setup command succeeded. Best-effort. */
   markSetupDone: () => Promise<void>;
 }
@@ -431,14 +437,18 @@ async function probeRepoSetup(
   root: string,
   repoDir: string,
   content: string,
-): Promise<'done' | 'failed-in-build' | 'missing'> {
+): Promise<{ setup: 'done' | 'failed-in-build' | 'missing'; commit?: string }> {
   const marker = `${root}/${repoSetupMarkerPath(repoDir)}`;
   const failed = `${root}/${SETUP_FAILED_MARKER_PATH}`;
+  // The checkout's commit rides along, read before the sync can move it.
   const probe = await sandbox.executeCommand!(
-    `test -d "${root}/${repoDir}/.git" && test -f "${marker}" && [ "$(cat "${marker}")" = ${shellQuote(content)} ] || exit 1; if grep -qxF -- ${shellQuote(repoDir)} "${failed}" 2>/dev/null; then exit ${SETUP_FAILED_IN_BUILD_EXIT_CODE}; fi`,
+    `test -d "${root}/${repoDir}/.git" && test -f "${marker}" && [ "$(cat "${marker}")" = ${shellQuote(content)} ] || exit 1; git -C "${root}/${repoDir}" rev-parse HEAD 2>/dev/null; if grep -qxF -- ${shellQuote(repoDir)} "${failed}" 2>/dev/null; then exit ${SETUP_FAILED_IN_BUILD_EXIT_CODE}; fi`,
   );
-  if (probe.exitCode === 0) return 'done';
-  return probe.exitCode === SETUP_FAILED_IN_BUILD_EXIT_CODE ? 'failed-in-build' : 'missing';
+  const sha = probe.stdout?.trim().split('\n')[0]?.trim();
+  const commit = sha && /^[0-9a-f]{40}$/.test(sha) ? sha : undefined;
+  const setup =
+    probe.exitCode === 0 ? 'done' : probe.exitCode === SETUP_FAILED_IN_BUILD_EXIT_CODE ? 'failed-in-build' : 'missing';
+  return { setup, ...(commit && setup !== 'missing' ? { commit } : {}) };
 }
 
 /**
@@ -555,9 +565,9 @@ export function createEnvironmentSetupHook(
         });
         continue;
       }
-      const setup = marker
+      const { setup, commit: startCommit } = marker
         ? await timedPhase(`workspace.setup-marker(${repoDir})`, () => probeRepoSetup(sandbox, root, repoDir, marker))
-        : 'done';
+        : { setup: 'done' as const, commit: undefined };
       const setupDone = setup === 'done';
       const failedInBuild = setup === 'failed-in-build';
       const notBuilt = setup === 'missing' && options.setupOnlyInBuild === true;
@@ -578,6 +588,7 @@ export function createEnvironmentSetupHook(
           setupDone,
           ...(failedInBuild ? { failedInBuild } : {}),
           ...(notBuilt ? { notBuilt } : {}),
+          ...(startCommit ? { startCommit } : {}),
           markSetupDone: () => (marker ? writeRepoMarker(sandbox, root, repoDir, marker) : Promise.resolve()),
         },
       });

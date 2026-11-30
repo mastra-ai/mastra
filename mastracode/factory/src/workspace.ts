@@ -1892,17 +1892,17 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         // A sandbox created from the build began at the build's commits, so the
         // agent learns the commit setup ran on and whether the sync moved past
         // it. A reattached sandbox may come from an older build: say nothing.
-        if (setupOnlyInBuild && gate.created && builtHeads) {
+        if (setupOnlyInBuild && gate.created) {
           const built = states.flatMap(state => {
             const repo = repos.find(candidate => candidate.slug === state.slug);
             // A repository the build couldn't clone never ran setup.
             if (!repo?.setupCommand || state.buildError) return [];
             // Only the build's own marker proves setup ran there; a failed sync
-            // also reads `failed`.
+            // also reads `failed`. The commit is the one the template's
+            // checkout was on, read before the sync.
             const repoGate = gate.repos.find(candidate => candidate.slug === state.slug)?.gate;
-            if (!repoGate?.setupDone && !repoGate?.failedInBuild) return [];
-            const slug = Object.keys(builtHeads!).find(key => key.toLowerCase() === state.slug.toLowerCase());
-            return slug ? [{ state, commit: builtHeads![slug]! }] : [];
+            if (!repoGate?.startCommit || (!repoGate.setupDone && !repoGate.failedInBuild)) return [];
+            return [{ state, commit: repoGate.startCommit }];
           });
           const checkouts = await readCheckoutHeads(
             target,

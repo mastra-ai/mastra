@@ -500,6 +500,37 @@ describe('environment setup hook', () => {
     await expect(fs.readFile(path.join(boot, '.mastra-sandbox/setup-failed'), 'utf8')).resolves.toBe('docs\n');
   });
 
+  it("reads each built repository's commit before the session moves it, also when its setup failed in the build", async () => {
+    const boot = path.join(dir, 'commits');
+    const commitIn = (repoDir: string) => {
+      const cwd = path.join(boot, repoDir);
+      execFileSync(
+        'sh',
+        ['-c', 'rm -rf .git && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init'],
+        { cwd },
+      );
+      return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+    };
+    await plantRepo(boot, 'api', API);
+    await plantRepo(boot, 'docs', DOCS);
+    await fs.writeFile(path.join(boot, '.mastra-sandbox/setup-failed'), 'docs\n');
+    const api = commitIn('api');
+    const docs = commitIn('docs');
+    let seen: Record<string, string | undefined> = {};
+    const onStart = createEnvironmentSetupHook(
+      async (_sb, env) => {
+        seen = Object.fromEntries(env.repos.map(repo => [repo.slug, repo.gate.startCommit]));
+      },
+      'sess-env',
+      'acme/api',
+      { repos },
+    );
+
+    await new LocalSandbox({ workingDirectory: boot, onStart })._start();
+
+    expect(seen).toEqual({ 'acme/api': api, 'acme/docs': docs });
+  });
+
   it("reads git's error for a repo the environment build couldn't clone and leaves its setup alone", async () => {
     const boot = path.join(dir, 'clone-failed');
     await plantRepo(boot, 'api', API);

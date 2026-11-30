@@ -4632,6 +4632,8 @@ describe('factory environment sandbox context', () => {
      * hook issues (per-repo markers are keyed by directory name, the
      * workspace marker by its path) and force the lazy start.
      */
+    const templateHeads: Record<string, string> = { hello: 'a'.repeat(40), docs: 'b'.repeat(40) };
+
     async function boot(
       resolver: (args: any) => Promise<any>,
       markers: {
@@ -4654,7 +4656,9 @@ describe('factory environment sandbox context', () => {
         const repoProbe = /test -d "[^"]*\/([^/"]+)\/\.git" && test -f/.exec(text);
         if (repoProbe) {
           const marker = markers.repos?.[repoProbe[1]!];
-          return { exitCode: marker === 'failed-in-build' ? 3 : marker ? 0 : 1, stdout: '', stderr: '' };
+          // A matching marker prints the template checkout's commit.
+          const head = marker ? (templateHeads[repoProbe[1]!] ?? '') : '';
+          return { exitCode: marker === 'failed-in-build' ? 3 : marker ? 0 : 1, stdout: head, stderr: '' };
         }
         if (text.includes('workspace-setup"') && text.startsWith('test -f')) {
           return { exitCode: markers.workspace ? 0 : 1, stdout: '', stderr: '' };
@@ -5305,7 +5309,7 @@ describe('factory environment sandbox context', () => {
         const original = exec.getMockImplementation()!;
         exec.mockImplementation(async (command: string, ...rest: unknown[]) => {
           const text = String(command);
-          if (text.includes('rev-parse HEAD')) {
+          if (text.includes('rev-parse HEAD 2>/dev/null || echo')) {
             const dirs = [...text.matchAll(/git -C '([^']+)' rev-parse/g)].map(match => match[1]!);
             return { exitCode: 0, stdout: dirs.map(dir => heads[dir.split('/').pop()!] ?? '').join('\n'), stderr: '' };
           }
@@ -5325,23 +5329,27 @@ describe('factory environment sandbox context', () => {
         addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
         const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
         const sandbox = mocks.createSandbox.mock.results[0]!.value as { exec: ReturnType<typeof vi.fn> };
-        checkoutHeads(sandbox.exec, { hello: 'c'.repeat(40), docs: 'b'.repeat(40) });
+        checkoutHeads(sandbox.exec, { hello: 'c'.repeat(40), docs: 'f'.repeat(40) });
         const probes = sandbox.exec.getMockImplementation()!;
-        sandbox.exec.mockImplementation(async (command: string, ...rest: unknown[]) =>
-          /test -d "[^"]*\/\.git" && test -f/.test(String(command))
-            ? { exitCode: 0, stdout: '', stderr: '' }
-            : probes(command, ...rest),
-        );
+        // The template's checkouts are at e… and f…, not the recorded build's
+        // a… and b…: the sandbox's own commits are what the agent hears.
+        const started: Record<string, string> = { hello: 'e'.repeat(40), docs: 'f'.repeat(40) };
+        sandbox.exec.mockImplementation(async (command: string, ...rest: unknown[]) => {
+          const probe = /test -d "[^"]*\/([^/"]+)\/\.git" && test -f/.exec(String(command));
+          return probe ? { exitCode: 0, stdout: `${started[probe[1]!]}\n`, stderr: '' } : probes(command, ...rest);
+        });
 
         await workspace.sandbox.getInfo();
 
         expect(peekSessionEnvironment('session-a')?.repositories).toMatchObject([
-          { slug: 'octocat/hello', builtCommit: 'a'.repeat(40), checkoutCommit: 'c'.repeat(40) },
-          { slug: 'octocat/docs', builtCommit: 'b'.repeat(40) },
+          { slug: 'octocat/hello', builtCommit: 'e'.repeat(40), checkoutCommit: 'c'.repeat(40) },
+          { slug: 'octocat/docs', builtCommit: 'f'.repeat(40) },
         ]);
         expect(peekSessionEnvironment('session-a')?.repositories[1]).not.toHaveProperty('checkoutCommit');
-        // One command reads every checkout's commit.
-        expect(sandbox.exec.mock.calls.filter(call => String(call[0]).includes('rev-parse HEAD'))).toHaveLength(1);
+        // One command reads every checkout's commit after the sync.
+        expect(
+          sandbox.exec.mock.calls.filter(call => String(call[0]).includes('rev-parse HEAD 2>/dev/null || echo')),
+        ).toHaveLength(1);
       });
 
       it('says nothing about the built commit on a reattached sandbox, which may come from an older build', async () => {
@@ -5354,7 +5362,9 @@ describe('factory environment sandbox context', () => {
 
         for (const repo of peekSessionEnvironment('session-a')!.repositories)
           expect(repo).not.toHaveProperty('builtCommit');
-        expect(exec.mock.calls.some(call => String(call[0]).includes('rev-parse HEAD'))).toBe(false);
+        expect(exec.mock.calls.some(call => String(call[0]).includes('rev-parse HEAD 2>/dev/null || echo'))).toBe(
+          false,
+        );
       });
 
       it('names no built commit for a repository the build did not set up or that has no setup command', async () => {
