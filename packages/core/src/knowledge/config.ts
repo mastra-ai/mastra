@@ -1,4 +1,5 @@
 import type { MastraCompositeStore } from '../storage';
+import type { KnowledgePropertySchema } from '../storage/domains/knowledge';
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from '../vector';
 import type { KnowledgeScopeDeclarations } from './declarations';
 import type { KnowledgeImporterBase } from './importers';
@@ -17,6 +18,12 @@ export interface KnowledgeConfig {
    * `resource:` scopes and an `org:` tenant; `{}` declares nothing.
    */
   scopes: KnowledgeScopeDeclarations;
+  /**
+   * Named property schemas, keyed by name (lowercase letters, digits, `_` and `-`, at most 64; at most
+   * 50 schemas). A sequence names the one its items follow with `itemSchema`; importers export theirs
+   * as plain values to spread in here. Checked when Knowledge is constructed.
+   */
+  propertySchemas?: Record<string, KnowledgePropertySchema>;
   storage?: MastraCompositeStore;
   /**
    * Vector store and embedder for semantic search. With both, `knowledge_search` blends keyword and

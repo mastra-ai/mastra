@@ -1,6 +1,7 @@
 import type { KnowledgeStorage, KnowledgeSequencesStorage } from '@mastra/core/storage';
 import {
   KnowledgeNotFoundError,
+  KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
   KnowledgeSequenceItemPropertiesError,
   KnowledgeSequenceNotFoundError,
@@ -54,6 +55,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(await sequences.markSequence({ pageId: page.id })).toEqual({ status: 'created' });
       const item = (externalId: string, minute: number, extra: Record<string, unknown> = {}) =>
         sequences.upsertItem({
+          resolvedSchema: null,
           sequenceId: page.id,
           externalId,
           occurredAt: at(minute),
@@ -82,6 +84,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const plain = await store.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
       await expect(
         sequences.upsertItem({
+          resolvedSchema: null,
           sequenceId: plain.id,
           externalId: '1',
           occurredAt: at(0),
@@ -326,6 +329,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const hidden = await store.createPage({ parentId: other.id, key: 'secret', name: '#secret', provenance: host });
       await sequences.markSequence({ pageId: hidden.id });
       await sequences.upsertItem({
+        resolvedSchema: null,
         sequenceId: hidden.id,
         externalId: 'h1',
         occurredAt: at(9),
@@ -445,6 +449,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const { sequences, page } = await setup();
       const put = (properties: Record<string, unknown>) =>
         sequences.upsertItem({
+          resolvedSchema: null,
           sequenceId: page.id,
           externalId: 'p',
           occurredAt: at(1),
@@ -493,6 +498,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const other = await store.createPage({ parentId: scope.id, key: 'other', name: '#other', provenance: host });
       await sequences.markSequence({ pageId: other.id });
       await sequences.upsertItem({
+        resolvedSchema: null,
         sequenceId: other.id,
         externalId: 'elsewhere',
         occurredAt: at(0),
@@ -604,6 +610,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       await expect(
         store.transaction(async tx => {
           await sequencesOf(tx).upsertItem({
+            resolvedSchema: null,
             sequenceId: page.id,
             externalId: 'tx',
             occurredAt: at(0),
@@ -625,6 +632,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       await expect(sequences.searchItems({ query: 'x', read: 'all', limit: 101 })).rejects.toBeInstanceOf(RangeError);
       await expect(
         sequences.upsertItem({
+          resolvedSchema: null,
           sequenceId: page.id,
           externalId: 'bad',
           occurredAt: new Date(Number.NaN),
@@ -636,6 +644,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
 
     describe('bulk item writes', () => {
       const body = (externalId: string, minute: number, extra: Record<string, unknown> = {}) => ({
+        resolvedSchema: null,
         externalId,
         occurredAt: at(minute),
         body: `message ${externalId}`,
@@ -732,6 +741,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
               ['c', 'p'],
             ] as const) {
               await sequences.upsertItem({
+                resolvedSchema: null,
                 sequenceId: list.id,
                 externalId,
                 title: externalId,
@@ -743,6 +753,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           }),
         );
         const put = (externalId: string, extra: Record<string, unknown>) => ({
+          resolvedSchema: null,
           externalId,
           title: externalId,
           writtenBy: importer,
@@ -793,6 +804,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         const list = await store.createPage({ parentId: scope.id, key: 'steps', name: 'Steps', provenance: host });
         await sequences.markSequence({ pageId: list.id, orderBy: 'position' });
         await sequences.upsertItem({
+          resolvedSchema: null,
           sequenceId: list.id,
           externalId: 'z',
           title: 'z',
@@ -800,6 +812,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           writtenBy: importer,
         });
         const put = (externalId: string, extra: Record<string, unknown> = {}) => ({
+          resolvedSchema: null,
           externalId,
           title: externalId,
           writtenBy: importer,
@@ -938,6 +951,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         });
         const put = (externalId: string, extra: Record<string, unknown> = {}) =>
           base.sequences.upsertItem({
+            resolvedSchema: null,
             sequenceId: list.id,
             externalId,
             title: externalId,
@@ -979,6 +993,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await put('a', { title: 'a2', after: 'c' })).toMatchObject({ status: 'updated' });
         expect(await ids()).toEqual(['b', 'c', 'a']);
         const dated = await sequences.upsertItem({
+          resolvedSchema: null,
           sequenceId: list.id,
           externalId: 'd',
           title: 'dated',
@@ -1067,7 +1082,13 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await expect(item('placed', 1, { after: 'x' })).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
         await expect(item('keyed', 1, { position: 'm' })).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
         await expect(
-          sequences.upsertItem({ sequenceId: page.id, externalId: 'undated', body: 'x', writtenBy: importer }),
+          sequences.upsertItem({
+            resolvedSchema: null,
+            sequenceId: page.id,
+            externalId: 'undated',
+            body: 'x',
+            writtenBy: importer,
+          }),
         ).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
         const created = await item('dated', 1);
         expect(created).toMatchObject({ status: 'created', item: { position: null } });
@@ -1122,9 +1143,21 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       it('gives a page created under a sequence its item, appended after the light items on a position sequence', async () => {
         const { list, make, sequences, titles, consistent } = await withChildren('position');
         await sequences.markSequence({ pageId: list.id, orderBy: 'position' });
-        await sequences.upsertItem({ sequenceId: list.id, externalId: 'a', title: 'a', writtenBy: 'agent:a' });
+        await sequences.upsertItem({
+          resolvedSchema: null,
+          sequenceId: list.id,
+          externalId: 'a',
+          title: 'a',
+          writtenBy: 'agent:a',
+        });
         await make('Page');
-        await sequences.upsertItem({ sequenceId: list.id, externalId: 'b', title: 'b', writtenBy: 'agent:a' });
+        await sequences.upsertItem({
+          resolvedSchema: null,
+          sequenceId: list.id,
+          externalId: 'b',
+          title: 'b',
+          writtenBy: 'agent:a',
+        });
         expect(await titles()).toEqual(['a', 'Page', 'b']);
         await consistent();
       });
@@ -1132,7 +1165,14 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       it('takes a page position as the item key, and refuses one another item holds', async () => {
         const { list, make, sequences, titles, consistent } = await withChildren('position');
         await sequences.markSequence({ pageId: list.id, orderBy: 'position' });
-        await sequences.upsertItem({ sequenceId: list.id, externalId: 'm', title: 'm', position: 'm', writtenBy: 'x' });
+        await sequences.upsertItem({
+          resolvedSchema: null,
+          sequenceId: list.id,
+          externalId: 'm',
+          title: 'm',
+          position: 'm',
+          writtenBy: 'x',
+        });
         await make('Early', { position: 'c' });
         await expect(make('Clash', { position: 'm' })).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
         expect(await titles()).toEqual(['Early', 'm']);
@@ -1182,6 +1222,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         const leaves = await make('Leaves');
         const goes = await make('Goes');
         const reply = await sequences.upsertItem({
+          resolvedSchema: null,
           sequenceId: list.id,
           externalId: 'reply',
           body: 'about Goes',
@@ -1291,6 +1332,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await store.updatePage({ id: page.id, name: 'New name', expectedVersion: page.version, provenance: host });
         expect(await titles()).toEqual(['New name']);
         await sequences.upsertItem({
+          resolvedSchema: null,
           sequenceId: list.id,
           externalId: 'after-page',
           title: 'after',
@@ -1300,6 +1342,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await titles()).toEqual(['New name', 'after']);
         await expect(
           sequences.upsertItem({
+            resolvedSchema: null,
             sequenceId: list.id,
             externalId: `page:${page.id}`,
             title: 'x',
@@ -1310,7 +1353,13 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           sequences.removeItem({ sequenceId: list.id, externalId: `page:${page.id}`, writtenBy: 'agent:a' }),
         ).rejects.toBeInstanceOf(KnowledgeSequencePageItemError);
         await expect(
-          sequences.upsertItem({ sequenceId: list.id, externalId: 'page:other', title: 'x', writtenBy: 'agent:a' }),
+          sequences.upsertItem({
+            resolvedSchema: null,
+            sequenceId: list.id,
+            externalId: 'page:other',
+            title: 'x',
+            writtenBy: 'agent:a',
+          }),
         ).rejects.toBeInstanceOf(KnowledgeSequencePageItemError);
         expect(await titles()).toEqual(['New name', 'after']);
       });
@@ -1349,14 +1398,18 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         note: { label: 'Note' },
       };
 
+      // What config's `propertySchemas.releases` resolves to; storage gets the body with each write.
+      const releases = { propertiesSchema: untypedSchema, types: itemTypes };
+
       async function typed() {
         const { store, scope, sequences } = await setup();
         const page = await store.createPage({ parentId: scope.id, name: 'Releases', provenance: host });
-        expect(await sequences.markSequence({ pageId: page.id, propertiesSchema: untypedSchema, itemTypes })).toEqual({
+        expect(await sequences.markSequence({ pageId: page.id, itemSchema: 'releases' })).toEqual({
           status: 'created',
         });
         const put = (externalId: string, extra: Record<string, unknown>) =>
           sequences.upsertItem({
+            resolvedSchema: releases,
             sequenceId: page.id,
             externalId,
             occurredAt: at(1),
@@ -1377,15 +1430,34 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(error).toMatchObject({ itemType, key });
       }
 
-      it('stores the schemas on the sequence and reads them back', async () => {
+      it('stores the item schema name on the sequence and reads it back', async () => {
         const { sequences, page } = await typed();
         expect(await sequences.getSequence({ pageId: page.id })).toEqual({
           pageId: page.id,
           orderBy: 'timeline',
-          propertiesSchema: untypedSchema,
-          itemTypes,
+          itemSchema: 'releases',
         });
         expect(await sequences.getSequence({ pageId: 'no-such-page' })).toBeNull();
+      });
+
+      it('refuses an item write without resolvedSchema, and writes nothing', async () => {
+        const { sequences, page, put } = await typed();
+        const { resolvedSchema: _, ...withoutSchema } = {
+          resolvedSchema: null,
+          sequenceId: page.id,
+          externalId: 'bare',
+          occurredAt: at(1),
+          title: 'bare',
+          writtenBy: importer,
+        };
+        await expect(
+          sequences.upsertItem(withoutSchema as Parameters<typeof sequences.upsertItem>[0]),
+        ).rejects.toBeInstanceOf(KnowledgeSchemaRequiredError);
+        await expect(put('also-bare', { resolvedSchema: undefined })).rejects.toBeInstanceOf(
+          KnowledgeSchemaRequiredError,
+        );
+        const { items } = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
+        expect(items).toEqual([]);
       });
 
       it('checks an untyped item against the sequence schema', async () => {
@@ -1463,74 +1535,31 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect((await put('e', { properties: { channel: 'c' }, editedAt: at(5) })).item.type).toBeNull();
       });
 
-      it('lets a sequence with no schemas take any properties', async () => {
+      it('lets a write with a null resolvedSchema take any properties', async () => {
         const { item } = await setup();
         expect((await item('free', 1, { type: 'deploy', properties: { env: 3 } })).status).toBe('created');
         expect((await item('free2', 2, { properties: { channel: 3 } })).status).toBe('created');
       });
 
-      it('refuses a bad schema or item-type map when marking, and writes nothing', async () => {
+      it('refuses a malformed item schema name when marking, and writes nothing', async () => {
         const { store, scope, sequences } = await setup();
         const page = await store.createPage({ parentId: scope.id, name: 'Bad', provenance: host });
-        const manyProps = Object.fromEntries(
-          Array.from({ length: 51 }, (_, i) => [`p${i}`, { type: 'string' as const }]),
-        );
-        const manyTypes = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`t${i}`, {}]));
-        const hugeTypes = Object.fromEntries(
-          Array.from({ length: 49 }, (_, i) => [`t${i}`, { description: 'x'.repeat(500), label: 'y'.repeat(80) }]),
-        );
-        const bigEnum = { type: 'object', properties: { e: { type: 'string', enum: ['x'.repeat(70 * 1024)] } } };
-        for (const declaration of [
-          { propertiesSchema: { type: 'object', properties: manyProps } },
-          { itemTypes: { deploy: { propertiesSchema: { type: 'object', properties: manyProps } } } },
-          { itemTypes: manyTypes },
-          { itemTypes: { ...hugeTypes, big: { propertiesSchema: bigEnum } } },
-          { itemTypes: { 'Bad Key': {} } },
-          { itemTypes: { deploy: { label: 'x'.repeat(81) } } },
-          { itemTypes: { deploy: { description: 'x'.repeat(501) } } },
-          { propertiesSchema: { type: 'array' } },
-          { propertiesSchema: { type: 'object', properties: { a: { type: 'object' } } } },
-          { propertiesSchema: { type: 'object', properties: { a: { type: 'array', items: { type: 'boolean' } } } } },
-          {
-            propertiesSchema: {
-              type: 'object',
-              properties: { a: { type: 'array', items: { type: 'string' }, maxItems: 1001 } },
-            },
-          },
-          { propertiesSchema: { type: 'object', properties: { a: { type: 'string', enum: [1] } } } },
-          { propertiesSchema: { type: 'object', properties: { a: { type: 'string', enum: [] } } } },
-          { propertiesSchema: { type: 'object', properties: { a: { type: 'string' } }, required: ['b'] } },
-          { propertiesSchema: { type: 'object', properties: { a: { type: 'string', pattern: '.*' } } } },
-          { propertiesSchema: { type: 'object', properties: {}, $ref: '#' } },
-        ]) {
-          await expect(sequences.markSequence({ pageId: page.id, ...(declaration as object) })).rejects.toBeInstanceOf(
-            KnowledgeSequenceSchemaInvalidError,
-          );
+        for (const itemSchema of ['', 'Has Space', 'UPPER', '-lead', 'x'.repeat(65), 3, { types: {} }]) {
+          await expect(
+            sequences.markSequence({ pageId: page.id, itemSchema: itemSchema as string }),
+          ).rejects.toBeInstanceOf(KnowledgeSequenceSchemaInvalidError);
         }
         expect(await sequences.getSequence({ pageId: page.id })).toBeNull();
         expect(await sequences.listSequenceIds({ pageIds: [page.id] })).toEqual([]);
       });
 
-      it('refuses a deeply nested declaration with a schema error, and writes nothing', async () => {
+      it('marks with a schema name config does not declare: storage checks the name only', async () => {
         const { store, scope, sequences } = await setup();
-        const page = await store.createPage({ parentId: scope.id, name: 'Deep', provenance: host });
-        const nested = (depth: number) => {
-          let value: Record<string, unknown> = {};
-          for (let i = 0; i < depth; i++) value = { a: value };
-          return value;
-        };
-        for (const [declaration, path] of [
-          [{ propertiesSchema: { type: 'object', properties: { value: nested(4000) } } }, 'propertiesSchema'],
-          [{ itemTypes: { deploy: { propertiesSchema: nested(4000) } } }, 'itemTypes'],
-        ] as const) {
-          const error = await sequences.markSequence({ pageId: page.id, ...(declaration as object) }).then(
-            () => undefined,
-            (e: unknown) => e,
-          );
-          expect(error).toBeInstanceOf(KnowledgeSequenceSchemaInvalidError);
-          expect((error as { path: string }).path.startsWith(path)).toBe(true);
-        }
-        expect(await sequences.getSequence({ pageId: page.id })).toBeNull();
+        const page = await store.createPage({ parentId: scope.id, name: 'Unknown', provenance: host });
+        expect(await sequences.markSequence({ pageId: page.id, itemSchema: 'not-declared-anywhere' })).toEqual({
+          status: 'created',
+        });
+        expect(await sequences.getSequence({ pageId: page.id })).toMatchObject({ itemSchema: 'not-declared-anywhere' });
       });
 
       it('takes free-form properties nested as deep as their byte limit allows, and replays them unchanged', async () => {
@@ -1544,6 +1573,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         };
         const write = (externalId: string, properties: Record<string, unknown>) =>
           sequences.upsertItem({
+            resolvedSchema: null,
             sequenceId: page.id,
             externalId,
             occurredAt: at(1),
@@ -1571,44 +1601,32 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(items.map(i => i.externalId).sort()).toEqual(['deep-2500', 'deep-65']);
       });
 
-      it('re-declares: same schemas in another key order write nothing, changed ones replace in place', async () => {
+      it('re-declares: the same name writes nothing, another name replaces it in place', async () => {
         const { sequences, page, put } = await typed();
         await put('kept', { type: 'deploy', properties: { env: 'production' } });
-        const reordered = {
-          note: { label: 'Note' },
-          deploy: {
-            propertiesSchema: { required: ['env'], properties: deploySchema.properties, type: 'object' as const },
-            description: 'A release to an environment',
-            label: 'Deploy',
-          },
-        };
-        expect(
-          await sequences.markSequence({ pageId: page.id, itemTypes: reordered, propertiesSchema: untypedSchema }),
-        ).toEqual({ status: 'unchanged' });
-
-        const loose = { deploy: { label: 'Deploy' } };
-        expect(await sequences.markSequence({ pageId: page.id, itemTypes: loose })).toEqual({ status: 'updated' });
-        expect(await sequences.getSequence({ pageId: page.id })).toMatchObject({
-          propertiesSchema: null,
-          itemTypes: loose,
+        expect(await sequences.markSequence({ pageId: page.id, itemSchema: 'releases' })).toEqual({
+          status: 'unchanged',
         });
-        expect(await sequences.markSequence({ pageId: page.id, itemTypes: loose })).toEqual({ status: 'unchanged' });
+
+        expect(await sequences.markSequence({ pageId: page.id, itemSchema: 'loose' })).toEqual({ status: 'updated' });
+        expect(await sequences.getSequence({ pageId: page.id })).toMatchObject({ itemSchema: 'loose' });
+        expect(await sequences.markSequence({ pageId: page.id, itemSchema: 'loose' })).toEqual({ status: 'unchanged' });
         await expect(
-          sequences.markSequence({ pageId: page.id, orderBy: 'position', itemTypes: loose }),
+          sequences.markSequence({ pageId: page.id, orderBy: 'position', itemSchema: 'loose' }),
         ).rejects.toBeInstanceOf(KnowledgeSequenceOrderByChangeError);
         expect(await sequences.getSequence({ pageId: page.id })).toMatchObject({
           orderBy: 'timeline',
-          itemTypes: loose,
+          itemSchema: 'loose',
         });
+        // Leaving the name out clears it: the sequence's items become free-form.
+        expect(await sequences.markSequence({ pageId: page.id })).toEqual({ status: 'updated' });
+        expect(await sequences.getSequence({ pageId: page.id })).toMatchObject({ itemSchema: null });
 
-        const { items } = await sequences.listItems({ sequenceId: page.id, read: acme, limit: 10 });
-        expect(items.map(item => [item.externalId, item.type, item.properties])).toEqual([
-          ['kept', 'deploy', { env: 'production' }],
-        ]);
-        expect((await put('loose', { type: 'deploy', properties: { env: 1 } })).status).toBe('created');
-
-        // Tightening again checks new writes only; items already stored stay as they are.
-        expect(await sequences.markSequence({ pageId: page.id, itemTypes: reordered })).toEqual({ status: 'updated' });
+        // Changing the schema checks new writes only; items already stored stay as they are.
+        const loose = { types: { deploy: { label: 'Deploy' } } };
+        expect((await put('loose', { type: 'deploy', properties: { env: 1 }, resolvedSchema: loose })).status).toBe(
+          'created',
+        );
         const after = await sequences.listItems({ sequenceId: page.id, read: acme, limit: 10 });
         expect(after.items.map(item => [item.externalId, item.properties]).sort()).toEqual([
           ['kept', { env: 'production' }],

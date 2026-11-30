@@ -25,6 +25,7 @@ function Edit() {
       status="Unsaved changes for this Factory. Running sessions keep the version they started with."
       saving={false}
       onSave={() => undefined}
+      files={['SKILL.md', 'examples/deal-table.md']}
     />
   );
 }

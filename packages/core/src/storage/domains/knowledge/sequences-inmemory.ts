@@ -4,7 +4,7 @@ import { knowledgePositionBetween } from './pages';
 import type { KnowledgePage, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeSequenceLightItem,
-  checkKnowledgeSequenceDeclaration,
+  checkKnowledgeSequenceMark,
   checkKnowledgeSequenceReadLimit,
   decodeKnowledgeSequenceCursor,
   encodeKnowledgeSequenceCursor,
@@ -22,7 +22,6 @@ import {
   KnowledgeSequenceOrderByChangeError,
   KnowledgeSequencePurgeRefusedError,
   KnowledgeSequencesStorage,
-  sameKnowledgeSequenceDeclaration,
 } from './sequences';
 import type {
   KnowledgeSequenceRecord,
@@ -211,23 +210,23 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   async markSequence({
     pageId,
     orderBy = 'timeline',
-    ...schemas
+    ...rest
   }: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }> {
-    const declaration = checkKnowledgeSequenceDeclaration(schemas);
+    const declaration = checkKnowledgeSequenceMark(rest);
     const found = this.lookup(pageId);
     if (!found || found.page.deletedAt) throw new KnowledgeNotFoundError('page', pageId);
     const marked = this.#s.sequences.get(pageId);
     if (marked) {
       if (marked.orderBy !== orderBy) throw new KnowledgeSequenceOrderByChangeError(pageId, marked.orderBy);
-      if (sameKnowledgeSequenceDeclaration(marked, declaration)) return { status: 'unchanged' };
-      this.#s.sequences.set(pageId, { ...marked, ...structuredClone(declaration) });
+      if (marked.itemSchema === declaration.itemSchema) return { status: 'unchanged' };
+      this.#s.sequences.set(pageId, { ...marked, ...declaration });
       return { status: 'updated' };
     }
     const children = this.pages.children(pageId);
     if (children.length > MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN) {
       throw new KnowledgeSequenceTooManyChildrenError(pageId, children.length);
     }
-    const sequence = { pageId, createdAt: new Date(), orderBy, ...structuredClone(declaration) };
+    const sequence = { pageId, createdAt: new Date(), orderBy, ...declaration };
     this.#s.sequences.set(pageId, sequence);
     if (orderBy === 'position') {
       for (const [id, position] of knowledgeSequenceMarkPositions(children)) {

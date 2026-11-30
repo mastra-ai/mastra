@@ -2249,7 +2249,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       let b1Single = 0;
       const at = (sourceId: string, path: string[], fields: Partial<KnowledgeImportItem> = {}) =>
         upsert({ sourceId, path, ...fields });
-      const both = async (ops: KnowledgeImporterOp[]) => {
+      const both = async (ops: KnowledgeImporterPageOp[]) => {
         const s = singles();
         const batched = await run(ops, 'b1');
         b1Single += singles() - s;
@@ -2506,7 +2506,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       if (!proto.applyPageWrites || !proto.getPagesByPaths || !importersProto.getNodesByPages) return;
       // The reads one run makes. getNodes starts each gather read: a rerun in place is one read, on a
       // store that runs one transaction at a time or one whose lock finds the pages as read.
-      const counted = async (ops: KnowledgeImporterOp[]) => {
+      const counted = async (ops: KnowledgeImporterPageOp[]) => {
         const spies = Object.fromEntries(
           ['getPagesByPaths', 'getLastChildPositions', 'listNotesByPages'].map(name => [
             name,
