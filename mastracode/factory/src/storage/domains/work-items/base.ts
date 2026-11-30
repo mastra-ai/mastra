@@ -2713,11 +2713,15 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         throw error;
       }
     };
-    try {
-      return await attempt();
-    } catch (error) {
-      if (!(error instanceof UniqueViolationError)) throw error;
-      return attempt();
+    // A concurrent write of the same ingress or of one of its decision keys rolls this commit
+    // back; the retry then reads that row. Each collision settles one key, so one retry per
+    // decision (plus the ingress) is enough.
+    for (let retries = input.decisions.length + 1; ; retries--) {
+      try {
+        return await attempt();
+      } catch (error) {
+        if (!(error instanceof UniqueViolationError) || retries === 0) throw error;
+      }
     }
   }
 
