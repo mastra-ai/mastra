@@ -905,12 +905,17 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   // Pages ----------------------------------------------------------------------------------------
 
-  /** Inside a transaction: locks the pages' rows until commit, in id order. */
-  async lockPages(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    await this.#client.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`, [
-      [...new Set(ids)],
-    ]);
+  /** Inside a transaction: locks the pages' rows until commit, in id order, and returns their versions. */
+  async lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
+    if (ids.length === 0) return [];
+    const result = await this.#client.query(
+      `SELECT "id", "version" FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`,
+      [[...new Set(ids)]],
+    );
+    return (result.rows as { id: string; version: number | string }[]).map(row => ({
+      id: row.id,
+      version: Number(row.version),
+    }));
   }
 
   async lockSubtree(rootId: string): Promise<string[]> {
@@ -1356,6 +1361,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
+      if (input.key !== undefined) {
+        const problem = knowledgePageKeyProblem(input.key);
+        if (problem) throw new Error(problem);
+      }
       if (input.parentId === input.id || (await this.#isInSubtree(tx, input.id, input.parentId))) {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
@@ -1368,7 +1377,18 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const newScopeId = parent.isScope ? parent.id : parent.scopeId;
       const newDepth = parent.isScope ? 1 : (await this.#depthOf(tx, parent.id)) + 1;
       const delta = newDepth - (await this.#depthOf(tx, page.id));
-      await this.#assertNoKeyConflicts(tx, { rootId: input.id }, parent.id);
+      if (input.key === undefined) await this.#assertNoKeyConflicts(tx, { rootId: input.id }, parent.id);
+      else if (
+        (
+          await this.#rows(
+            tx,
+            `SELECT 1 FROM ${this.#pages} WHERE "parentId" = $1 AND "key" = $2 AND "deletedAt" IS NULL AND "id" <> $3 LIMIT 1`,
+            [parent.id, input.key, input.id],
+          )
+        ).length
+      ) {
+        throw new core.KnowledgePageKeyConflictError(input.key, parent.id);
+      }
       if (stats.maxDepth + delta > core.MAX_KNOWLEDGE_PAGE_DEPTH || newDepth > core.MAX_KNOWLEDGE_PAGE_DEPTH) {
         throw new core.KnowledgePageDepthError(input.id);
       }
@@ -1387,8 +1407,17 @@ export class PgKnowledgePages implements KnowledgePageStore {
         );
         const rows = await this.#rows(
           tx,
-          `UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb WHERE "id" = $1 RETURNING *`,
-          [input.id, parent.id, newScopeId, newDepth, position, iso(now), JSON.stringify(input.provenance)],
+          `UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "key" = COALESCE($8, "key"), "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb WHERE "id" = $1 RETURNING *`,
+          [
+            input.id,
+            parent.id,
+            newScopeId,
+            newDepth,
+            position,
+            iso(now),
+            JSON.stringify(input.provenance),
+            input.key ?? null,
+          ],
         );
         await this.#logActivity(tx, {
           action: 'page-moved',
@@ -1400,7 +1429,9 @@ export class PgKnowledgePages implements KnowledgePageStore {
         return toPage(rows[0]!);
       } catch (error) {
         if (isUniqueViolation(error))
-          throw new KnowledgeConflictError(page.key ? `${newScopeId}#${page.key}` : input.id);
+          throw new KnowledgeConflictError(
+            (input.key ?? page.key) ? `${newScopeId}#${input.key ?? page.key}` : input.id,
+          );
         throw error;
       }
     });
@@ -1628,7 +1659,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (write.op === 'create' || write.op === 'update')
         bounds.assertKnowledgePageDescriptionWithinBound(write.description || undefined);
       if (write.op === 'add-note') bounds.assertKnowledgeNoteTextWithinBound(write.text);
-      if (write.op === 'create' && write.key !== undefined) {
+      if ((write.op === 'create' || write.op === 'move') && write.key !== undefined) {
         const problem = knowledgePageKeyProblem(write.key);
         if (problem) throw new Error(problem);
       }
@@ -1765,7 +1796,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
              ),
              old AS (SELECT "depth" FROM ${this.#pages} WHERE "id" = $1),
              moved AS (
-               UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb
+               UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "key" = COALESCE($10, "key"), "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb
                WHERE "id" = $1 AND "version" = $8 AND "deletedAt" IS NULL AND NOT "isScope" RETURNING "id"
              ),
              carried AS (
@@ -1783,6 +1814,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
               JSON.stringify(write.provenance),
               required.get(write)!,
               later,
+              write.key ?? null,
             ],
           ),
         );
