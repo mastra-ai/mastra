@@ -1,4 +1,4 @@
-import type { PlatformAlertEvent } from '../../rules/types.js';
+import type { PlatformAlertEvent } from '@internal/factory-contract';
 import { bindingTakesIssue, normalizeIntakeLabel } from '../../storage/domains/intake/base.js';
 import type { IntakeSourceBinding } from '../../storage/domains/intake/base.js';
 import type { IssueReconcileSummary } from '../issue-reconciler.js';

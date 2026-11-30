@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import type { PlatformAlertEvent } from '@internal/factory-contract';
 
-import type { PlatformAlertEvent } from '../../rules/types.js';
+import { describe, expect, it, vi } from 'vitest';
 
 import { AlertReadClient } from './read-tools.js';
 import type { PlatformAlertIngestResult } from './rules.js';
