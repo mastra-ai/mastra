@@ -5,12 +5,19 @@ import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
 import { SlackIntegration } from './integration.js';
 
-function ctxWith() {
+function ctxWith(boundCard: Record<string, unknown> | null = null) {
   return {
     storage: { channelIdentity: {}, projects: {}, memorySettings: {} },
-    runtime: { workItems: { findRunBindingByThread: async () => null } },
+    runtime: {
+      workItems: {
+        findRunBindingByThread: async () => null,
+        findActiveRunBindingByThread: async () => (boundCard ? { orgId: 'org-1', workItemId: 'card-1' } : null),
+        get: async () => boundCard,
+      },
+    },
   } as any;
 }
 
@@ -39,7 +46,14 @@ async function factoryWithSlack({
   threadMetadata = { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:171.1' } as Record<string, unknown>,
   textDisplay,
   bindChannels = true,
-}: { threadMetadata?: Record<string, unknown>; textDisplay?: 'show' | 'hidden'; bindChannels?: boolean } = {}) {
+  boundCard = null,
+}: {
+  threadMetadata?: Record<string, unknown>;
+  textDisplay?: 'show' | 'hidden';
+  bindChannels?: boolean;
+  /** The card the session's active run works on. */
+  boundCard?: Record<string, unknown> | null;
+} = {}) {
   const storage = new InMemoryStore();
   const memory = await storage.getStore('memory');
   await memory!.saveThread({
@@ -61,7 +75,7 @@ async function factoryWithSlack({
     ...(textDisplay ? { adapterOptions: { textDisplay } } : {}),
   });
   // The display options Factory hands to channels, with the test adapter in place of Slack's.
-  const { adapter: _real, ...options } = slack.channels(ctxWith()).adapters.slack as Record<string, unknown>;
+  const { adapter: _real, ...options } = slack.channels(ctxWith(boundCard)).adapters.slack as Record<string, unknown>;
   const channels = new AgentControllerChannels({
     adapters: { slack: { ...options, adapter, streaming: false } as any },
   });
@@ -71,6 +85,7 @@ async function factoryWithSlack({
   if (bindChannels) slack.initialize({ channels: () => channels });
 
   const requestContext = new RequestContext();
+  requestContext.set('user', { organizationId: 'org-1' });
   requestContext.set('controller', {
     threadId: 'thread-1',
     sessionId: 'session-1',
@@ -123,6 +138,21 @@ describe('Slack channel tools', () => {
 
     const unbound = await factoryWithSlack({ bindChannels: false });
     await expect(unbound.slack.agentTools({ requestContext: unbound.requestContext })).resolves.toEqual({});
+  });
+
+  it("confines an alert-triage run to replies in the alert's own thread: no reading or posting in other channels", async () => {
+    const normal = await factoryWithSlack({ boundCard: { id: 'card-1', externalSource: { integrationId: 'linear' } } });
+    expect(Object.keys(await normal.slack.agentTools({ requestContext: normal.requestContext }))).toEqual(
+      expect.arrayContaining(['fetchChannelMessages', 'postChannelMessage']),
+    );
+
+    const { slack, channels, requestContext, post } = await factoryWithSlack({
+      boundCard: { id: 'card-1', externalSource: { integrationId: ALERT_INTEGRATION_ID } },
+    });
+    await expect(slack.agentTools({ requestContext })).resolves.toEqual({});
+    const reply = (await stepTools(channels, requestContext))[REPLY_TOOL_NAME];
+    await (reply as unknown as Execute).execute({ text: 'Diagnosis posted.' }, {});
+    expect(post).toHaveBeenCalledWith({ markdown: 'Diagnosis posted.' });
   });
 
   it('leaves out the reply tool when reply text is shown', async () => {
