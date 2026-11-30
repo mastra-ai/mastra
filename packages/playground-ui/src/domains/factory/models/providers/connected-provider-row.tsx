@@ -1,5 +1,5 @@
 import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
-import type { OAuthStartResponse, ProviderInfo } from '@mastra/client-js';
+import type { OAuthStartResponse, ProviderAccountInfo, ProviderInfo } from '@mastra/client-js';
 import {
   useRemoveProviderAccount,
   useRemoveProviderKey,
@@ -15,7 +15,7 @@ import {
   accountsAt,
   signInRequest,
 } from './provider-credential';
-import type { CredentialScope, ProviderAccount, ProviderCredential, SignInTarget } from './provider-credential';
+import type { CredentialScope, ProviderCredential, SignInTarget } from './provider-credential';
 import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import type { StatusPresentation } from '@/ds/components/StatusIndicators';
@@ -209,7 +209,7 @@ function AccountRow({
   onRemove,
 }: {
   providerName: string;
-  account: ProviderAccount;
+  account: ProviderAccountInfo;
   label: string;
   removing: boolean;
   disabled: boolean;

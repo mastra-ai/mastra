@@ -232,6 +232,7 @@ export type {
   ModelCatalogTarget,
   ModelPackSet,
   ModelSelectionRequest,
+  ProviderAccountInfo,
   ProviderInfo,
   OAuthPollResponse,
   OAuthStartResponse,

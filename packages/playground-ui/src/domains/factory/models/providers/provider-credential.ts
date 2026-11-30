@@ -1,4 +1,4 @@
-import type { ProviderInfo } from '@mastra/client-js';
+import type { ProviderAccountInfo, ProviderInfo } from '@mastra/client-js';
 
 import { useOrgKeyAdminQuery } from '@mastra/react/hooks/factory';
 import type { StartProviderOAuthArgs } from '@mastra/react/hooks/factory';
@@ -88,15 +88,13 @@ export function isConnectedAt(provider: ProviderInfo, scope: CredentialScope): b
   return credentialAt(provider, scope) !== undefined || SHARED_SOURCE[provider.source] !== undefined;
 }
 
-export type ProviderAccount = NonNullable<ProviderInfo['accounts']>[number];
-
 /** The subscriptions signed in at exactly this scope, in sign-in order. */
-export function accountsAt(provider: ProviderInfo, scope: CredentialScope): ProviderAccount[] {
+export function accountsAt(provider: ProviderInfo, scope: CredentialScope): ProviderAccountInfo[] {
   return (provider.accounts ?? []).filter(account => (account.scope ?? 'user') === scope);
 }
 
 /** Providers that report no account name get a positional one. */
-export function accountLabel(account: ProviderAccount, index: number): string {
+export function accountLabel(account: ProviderAccountInfo, index: number): string {
   return account.label ?? `Account ${index + 1}`;
 }
 
