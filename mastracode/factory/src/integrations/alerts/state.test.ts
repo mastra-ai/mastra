@@ -170,8 +170,20 @@ describe('planAlertEvent', () => {
       { event: event('alert.severity_raised', 'i1', { severity: 'critical' }), now: at(MIN + 30_000) },
       { event: event('alert.opened', 'i2'), now: at(2 * MIN) },
     ]);
-    expect(card?.timeline.map(entry => entry.kind)).toEqual(['fired', 'flapping', 'severity_raised']);
-    expect(card?.timeline.find(entry => entry.kind === 'flapping')?.count).toBe(3);
+    expect(card?.timeline.map(entry => entry.kind)).toEqual(['fired', 'severity_raised', 'flapping']);
+    expect(card?.timeline.at(-1)?.count).toBe(3);
+    const times = card!.timeline.map(entry => Date.parse(entry.at));
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+  });
+
+  it('records a recovery after an escalation during flapping as the latest entry', () => {
+    const { card } = run([
+      { event: event('alert.opened', 'i0'), now: T0 },
+      { event: event('alert.opened', 'i1'), now: at(MIN) },
+      { event: event('alert.severity_raised', 'i1', { severity: 'critical' }), now: at(MIN + 30_000) },
+      { event: event('alert.resolved', 'i1'), now: at(MIN + 45_000) },
+    ]);
+    expect(card?.timeline.map(entry => entry.kind)).toEqual(['fired', 'flapping', 'severity_raised', 'recovered']);
   });
 
   it('times the flap window by when each alert fired, not when the Factory polled it', () => {
