@@ -10721,6 +10721,62 @@ describe('Async Buffering Config Validation', () => {
     expect(om.buffering.isAsyncReflectionEnabled()).toBe(false);
   });
 
+  describe('tiny messageTokens with fractional bufferTokens', () => {
+    const createOM = (observation: Record<string, unknown>) =>
+      new ObservationalMemory({
+        storage: createInMemoryStorage(),
+        scope: 'thread',
+        model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }),
+        observation: observation as any,
+      });
+
+    it('allows messageTokens: 2 with default buffering', () => {
+      const om = createOM({ messageTokens: 2 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+      expect(om.buffering.isAsyncObservationEnabled()).toBe(true);
+    });
+
+    it('allows messageTokens: 3 with default buffering', () => {
+      const om = createOM({ messageTokens: 3 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+    });
+
+    it('allows messageTokens: 2 with explicit bufferTokens: 0.2', () => {
+      const om = createOM({ messageTokens: 2, bufferTokens: 0.2 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+    });
+
+    it('names messageTokens and its minimum for messageTokens: 1 with default buffering', () => {
+      let error: Error | undefined;
+      try {
+        createOM({ messageTokens: 1 });
+      } catch (e) {
+        error = e as Error;
+      }
+      expect(error?.message).toContain('observation.messageTokens must be at least 2');
+      expect(error?.message).toContain('bufferTokens: false');
+      expect(error?.message).not.toContain('bufferTokens must be > 0');
+    });
+
+    it('allows messageTokens: 1 when buffering is disabled', () => {
+      const om = createOM({ messageTokens: 1, bufferTokens: false });
+      expect(om.buffering.isAsyncObservationEnabled()).toBe(false);
+    });
+
+    it('resolves memory.omEngine for messageTokens: 2', async () => {
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }) as any,
+            observation: { messageTokens: 2 },
+          },
+        },
+      });
+      await expect(memory.omEngine).resolves.toBeInstanceOf(ObservationalMemory);
+    });
+  });
+
   it('should throw if bufferActivation is zero', () => {
     expect(
       () =>
