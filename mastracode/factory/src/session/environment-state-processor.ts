@@ -19,6 +19,8 @@ export interface SessionEnvironmentRepositoryState {
    * setup command, `not built` is waiting for the next environment build.
    */
   setupStatus: EnvironmentRepositorySetupStatus;
+  /** Why the environment build couldn't provide this repository; never a credential. */
+  buildError?: string;
   /** The change request this session opened in the repository, once it has. */
   changeRequestUrl?: string;
 }
@@ -167,7 +169,8 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
     const lines = state.repositories.map(
       (repo, index) =>
         `${index + 1}. ${escapeText(repo.slug)} at ${escapeText(repo.dir)} on ${escapeText(repo.branch ?? '(detached)')} (default ${escapeText(repo.defaultBranch)}, setup ${repo.setupStatus})` +
-        (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : ''),
+        (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : '') +
+        (repo.buildError ? `\n   ${escapeText(repo.buildError)}` : ''),
     );
     const only = state.repositories.length === 1 ? state.repositories[0] : undefined;
     const contents =
