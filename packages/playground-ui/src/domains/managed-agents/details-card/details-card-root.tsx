@@ -5,6 +5,8 @@ import { ShortcutHint } from '@/ds/components/Kbd/shortcut-hint';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
+import { cn } from '@/lib/utils';
 
 export interface DetailsCardProps {
   onClose?: () => void;
@@ -17,7 +19,11 @@ export function DetailsCardRoot({ onClose, isLoading, children }: DetailsCardPro
     <aside
       aria-label="Details"
       aria-busy={isLoading || undefined}
-      className="flex w-75 shrink-0 flex-col self-start overflow-hidden rounded-card bg-card shadow-[inset_0_0_0_1px_var(--surface-rim)] [[role=dialog]_&]:w-full [[role=dialog]_&]:rounded-none [[role=dialog]_&]:bg-transparent [[role=dialog]_&]:shadow-none"
+      className={cn(
+        'flex w-75 shrink-0 flex-col self-start overflow-hidden rounded-card',
+        raisedSurfaceStyle,
+        '[[role=dialog]_&]:w-full [[role=dialog]_&]:rounded-none [[role=dialog]_&]:bg-transparent [[role=dialog]_&]:shadow-none',
+      )}
     >
       <div className="flex min-h-10 items-center justify-between border-b border-surface-rim pr-2 pl-4">
         <Txt as="h2" variant="label" tone="ink">

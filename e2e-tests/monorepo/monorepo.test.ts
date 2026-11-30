@@ -212,6 +212,7 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
         [
           'calculatorTool',
           'lodashTool',
+          'sharedWorkspaceTool',
           'hello-world',
           'generate-password',
           'compare-password',
@@ -1214,6 +1215,24 @@ export const mastra = new Mastra({
       const res = await fetch(`http://localhost:${port}/optional-peer`);
       expect(res.status).toBe(200);
       await expect(res.json()).resolves.toEqual({ peer: 'missing' });
+    });
+
+    it('should execute analyzed tool entries that share workspace code', async () => {
+      const calculatorRes = await fetch(`http://localhost:${port}/api/tools/calculator/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { a: 2, b: 3 } }),
+      });
+      expect(calculatorRes.status).toBe(200);
+      await expect(calculatorRes.json()).resolves.toEqual(5);
+
+      const sharedRes = await fetch(`http://localhost:${port}/api/tools/shared-workspace/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { value: 2.6 } }),
+      });
+      expect(sharedRes.status).toBe(200);
+      await expect(sharedRes.json()).resolves.toEqual({ entry: 'shared-workspace-tool', rounded: 3 });
     });
   });
 

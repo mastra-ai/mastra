@@ -1,5 +1,25 @@
 # @mastra/deployer
 
+## 1.87.0-alpha.12
+
+### Patch Changes
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+  - @mastra/server@1.87.0-alpha.12
+
+## 1.87.0-alpha.11
+
+### Patch Changes
+
+- Fixed HTML fallback responses for unavailable Factory API routes. ([#31858](https://github.com/mastra-ai/mastra/pull/31858))
+
+- Fixed Studio returning 404 on refresh for routes whose client-side segments contain a dot, such as `/agents/lead.agent` or `/workflows/billing.v2/graph`. Those routes now serve the Studio app shell, real files nested anywhere in the Studio build are still served, and a missing file still returns 404 — under `/assets/`, at the top level, under hidden folders, and for a path whose last segment names a file type, such as `/agents/report.csv`. ([#31856](https://github.com/mastra-ai/mastra/pull/31856))
+
+- Updated dependencies [[`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/server@1.87.0-alpha.11
+  - @mastra/core@1.87.0-alpha.11
+
 ## 1.87.0-alpha.10
 
 ### Patch Changes

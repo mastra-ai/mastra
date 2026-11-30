@@ -996,6 +996,143 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         expect(runsOf(requests, 'factory-build', 'Large rewrite')).not.toEqual([]);
       }, 120_000);
 
+      it('adopts the open cards a dispatcher-engine Factory left when it boots again on the workflow engine', async () => {
+        // Building errors while the first Factory runs it, and reports `done` once the second one does.
+        let building = 'broken';
+        const requests = stubModel(input => {
+          const call = shipyardAgent(input);
+          if (call?.name === 'factory_report_outcome' && building === 'broken') throw new Error('The model broke.');
+          return call;
+        });
+        const orgId = `org-${randomUUID()}`;
+        const db = database();
+        const first = await boot(db, orgId);
+        const projectId = await runnableProject(first, orgId);
+        await configureShipyard(first, projectId);
+        seedPlan(first, 'acme/shipyard');
+        const decisionsOf = async (replica: Awaited<ReturnType<typeof boot>>, card: { id: string }) =>
+          await replica.workItems.listDeferredDecisions(orgId, projectId, { workItemId: card.id });
+        const startOf = async (replica: Awaited<ReturnType<typeof boot>>, card: { id: string }, skillName: string) =>
+          (await decisionsOf(replica, card)).find(
+            record => record.decision.type === 'invokeSkill' && record.decision.skillName === skillName,
+          );
+
+        // Under the dispatcher: one card's Building run errors and waits for its retry, one card's
+        // plan waits for a person's approval, one card waits in Intake.
+        const quick = await githubIssue(first, projectId, 'Quick fix', { trusted: true, labels: ['effort:low'] });
+        const large = await githubIssue(first, projectId, 'Large rewrite', { trusted: true, labels: [] });
+        const outside = await githubIssue(first, projectId, 'Outside report', { trusted: false, labels: [] });
+        for (const card of [quick, large]) {
+          await vi.waitFor(
+            async () => expect((await startOf(first, card, 'factory-triage'))?.status).toBe('succeeded'),
+            {
+              timeout: 20_000,
+            },
+          );
+          await ruleMoves(first, orgId, projectId, card, 'planning');
+        }
+        await vi.waitFor(async () => expect((await startOf(first, quick, 'factory-build'))?.status).toBe('retry'), {
+          timeout: 30_000,
+        });
+        await vi.waitFor(async () => expect((await startOf(first, large, 'factory-plan'))?.status).toBe('proposed'), {
+          timeout: 20_000,
+        });
+        const approved = await first.send(
+          'POST',
+          `/web/factory/projects/${projectId}/decisions/${(await startOf(first, large, 'factory-plan'))!.id}/approve`,
+        );
+        expect(approved.status, JSON.stringify(approved.json)).toBe(200);
+        const [planSeat] = (await first.workItems.listRunBindings(orgId, projectId, large.id)).filter(
+          seat => seat.status === 'active',
+        );
+        const [controller] = Object.values(first.mastra.listAgentControllers());
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await controller!.getSession(planSeat!.sessionId))?.displayState.get().pendingSuspensions.size,
+            ).toBe(1),
+          { timeout: 30_000 },
+        );
+        await first.factory.shutdown();
+        await first.mastra.stopWorkers();
+        expect((await first.workItems.get({ orgId, id: quick.id }))!.stages).toEqual(['execute']);
+        expect((await first.workItems.get({ orgId, id: large.id }))!.stages).toEqual(['planning']);
+
+        // The same deployment boots on the workflow engine: each card's run starts in the state it's in.
+        building = 'working';
+        let engine!: FactoryBoardEngine;
+        // What each card's run recorded right as it took the card on.
+        const adoptedAs = new Map<string, unknown>();
+        const second = await boot(db, orgId, {
+          boardEngine: context => {
+            const inner = createWorkflowBoardEngine(context);
+            const adopt = inner.adopt.bind(inner);
+            inner.adopt = async card => {
+              const took = await adopt(card);
+              if (took) adoptedAs.set(card.workItemId, await inner.describe(card));
+              return took;
+            };
+            return (engine = inner);
+          },
+        });
+        await vi.waitFor(
+          async () => {
+            expect(adoptedAs.get(quick.id)).toEqual({
+              state: 'running',
+              phase: 'execute',
+              probes: 0,
+              deadlineAt: expect.any(Number),
+            });
+            expect(await engine.describe!({ workItemId: large.id })).toEqual({
+              state: 'awaiting_approval',
+              phase: 'planning',
+              probes: 0,
+            });
+            expect(await engine.describe!({ workItemId: outside.id })).toEqual({
+              state: 'resting',
+              phase: 'intake',
+              probes: 0,
+            });
+          },
+          { timeout: 20_000 },
+        );
+        // The errored run is retried by the dispatcher, and its outcome moves the card on.
+        await vi.waitFor(
+          async () => expect((await second.workItems.get({ orgId, id: quick.id }))!.stages).toEqual(['done']),
+          { timeout: 30_000 },
+        );
+        // The card's run records the move its outcome asked for once that move has landed.
+        await vi.waitFor(async () =>
+          expect(await engine.describe!({ workItemId: quick.id })).toMatchObject({
+            state: 'terminal',
+            phase: 'done',
+            lastOutcome: 'done',
+          }),
+        );
+        expect(runsOf(requests, 'factory-build', 'Quick fix').length).toBeGreaterThanOrEqual(2);
+        await second.factory.shutdown();
+        await second.mastra.stopWorkers();
+
+        // A third boot finds every open card on a run of its own, and adopts none.
+        let looked = new Set<string>();
+        let adopted = 0;
+        await boot(db, orgId, {
+          boardEngine: context => {
+            const inner = createWorkflowBoardEngine(context);
+            const adopt = inner.adopt.bind(inner);
+            inner.adopt = async card => {
+              const took = await adopt(card);
+              looked = new Set([...looked, card.workItemId]);
+              if (took) adopted += 1;
+              return took;
+            };
+            return inner;
+          },
+        });
+        await vi.waitFor(() => expect([...looked].sort()).toEqual([large.id, outside.id].sort()), { timeout: 20_000 });
+        expect(adopted).toBe(0);
+      }, 150_000);
+
       it("moves a card through a new project's Work, which has no Triage, starting Planning's run from Intake", async () => {
         const requests = stubModel();
         const orgId = `org-${randomUUID()}`;
