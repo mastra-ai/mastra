@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ModelPickerPanel } from './model-picker-panel';
 import type { ModelPickerAddProvider, ModelPickerProvider, ModelPickerValue } from './model-picker-types';
@@ -94,6 +94,7 @@ export function ModelPicker({
   const selectedProvider = providers.find(provider => provider.id === value?.provider);
   // The picked model can't run: the trigger turns the warning color, a triangle in the logo's place.
   const blocked = Boolean(selectedProvider?.notice);
+  const blockedId = useId();
   const close = () => setOpen(false);
   const select = (next: ModelPickerValue) => {
     close();
@@ -103,9 +104,9 @@ export function ModelPicker({
   const triggerProps = {
     type: 'button' as const,
     disabled: busy,
-    'aria-label':
-      ariaLabel ??
-      (!children && value?.model ? `Model: ${formatModelName(value.model)}${blocked ? ", can't run" : ''}` : undefined),
+    'aria-label': ariaLabel ?? (!children && value?.model ? `Model: ${formatModelName(value.model)}` : undefined),
+    // A description, so it's read whatever name the trigger has (a caller's `aria-label` included).
+    'aria-describedby': blocked ? blockedId : undefined,
     'aria-busy': busy,
     title: value ? `${value.provider}/${value.model}` : undefined,
   };
@@ -127,6 +128,11 @@ export function ModelPicker({
           </span>
         </span>
       )}
+      {blocked ? (
+        <span id={blockedId} className="sr-only">
+          Can't run
+        </span>
+      ) : null}
       {chevron && (
         <IconChevronDownMedium
           aria-hidden

@@ -389,7 +389,7 @@ describe('ModelPicker', () => {
       };
       const list = openPicker([blocked, openai]);
 
-      expect(screen.getByRole('button', { name: "Model: Claude Sonnet 4.6, can't run" })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Model: Claude Sonnet 4.6', description: "Can't run" })).toBeTruthy();
       const status = screen.getByRole('status');
       expect(status.textContent).toContain('Set ANTHROPIC_API_KEY to use Anthropic');
       expect(list).toBeTruthy();
@@ -398,11 +398,24 @@ describe('ModelPicker', () => {
       expect(screen.queryByRole('listbox')).toBeNull();
     });
 
+    it("given its own label, still says the picked model can't run", () => {
+      render(
+        <ModelPicker
+          aria-label="Model"
+          providers={[{ ...anthropic, notice: { message: 'Set ANTHROPIC_API_KEY to use Anthropic' } }]}
+          value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+          onValueChange={() => {}}
+        />,
+      );
+
+      expect(screen.getByRole('button', { name: 'Model', description: "Can't run" })).toBeTruthy();
+    });
+
     it('given a provider that runs, shows no notice', () => {
       openPicker([anthropic, openai]);
 
       expect(screen.queryByRole('status')).toBeNull();
-      expect(screen.queryByRole('button', { name: /can't run/ })).toBeNull();
+      expect(screen.queryByRole('button', { description: "Can't run" })).toBeNull();
     });
 
     it('given a recommended provider without credentials, keeps it in the filter and marks its group', () => {

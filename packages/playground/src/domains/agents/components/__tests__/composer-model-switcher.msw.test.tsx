@@ -156,7 +156,7 @@ describe('ComposerModelSwitcher', () => {
     const renderAnthropic = async () => {
       mockProviderRequests(Promise.resolve(), missingKeyProviders);
       renderSwitcher({ provider: 'anthropic', model: 'claude-sonnet-4-5' });
-      return screen.findByRole('button', { name: "Model: Claude Sonnet 4.5, can't run" });
+      return screen.findByRole('button', { name: 'Model: Claude Sonnet 4.5', description: "Can't run" });
     };
 
     it('says which key to set under the chat, and the guide shows the .env line', async () => {
