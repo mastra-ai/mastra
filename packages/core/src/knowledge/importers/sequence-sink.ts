@@ -75,8 +75,8 @@ const toInput = (
 /**
  * Applies a flush's sequence declarations and item ops, after its page ops, in the same transaction.
  * Each declaration marks its page a sequence; then each sequence's items go in one bulk upsert and
- * one bulk remove, in flush order within each. Upserts go before removes: an item the source both
- * sent and deleted in one flush ends deleted either way, as nothing an importer sends restores one.
+ * one bulk remove, in flush order within each. Upserts go before removes, so an item the source both
+ * sent and deleted in one flush ends deleted, whichever order the ops came in.
  * Every refusal is per op and the rest of the flush still commits; refusals happen before writes.
  */
 export async function applyKnowledgeImportSequenceOps(

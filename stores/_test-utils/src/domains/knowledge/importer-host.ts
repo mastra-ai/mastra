@@ -2627,6 +2627,18 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       ]);
     });
 
+    it('applies an upsert before a removal of the same item in one flush, so it ends deleted', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      const receipt = await run([
+        channel(),
+        { op: 'removeSequenceItem', sequence: 'general', externalId: 'm1' },
+        message('m1'),
+      ]);
+      expect(receipt).toMatchObject({ counts: { items: { created: 1, removed: 1, refused: 0 } } });
+      const { items } = await sequencePage('feed/general');
+      expect(items.map(i => [i.externalId, !!i.deletedAt])).toEqual([['m1', true]]);
+    });
+
     it('refuses bad items one by one and commits the rest of the flush', async () => {
       const { run, sequencePage } = sequenceSetup();
       const receipt = await run([
@@ -2680,6 +2692,34 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       host: setup().knowledge.importers!.host,
       bindingId: 'b1',
     }))) {
+      it(c.name, c.run);
+    }
+  });
+
+  describe('importer host conformance (local host over a store without sequence storage)', () => {
+    const noSequences = () => {
+      // The same store with its Knowledge sequence domain hidden, as on an adapter that has none.
+      const hide = <T extends object>(target: T, hidden: PropertyKey, wrap?: (value: any) => any): T =>
+        new Proxy(target, {
+          get: (t, key) => {
+            if (key === hidden) return wrap ? (...args: any[]) => wrap((t as any)[key](...args)) : undefined;
+            const value = Reflect.get(t, key);
+            return typeof value === 'function' ? value.bind(t) : value;
+          },
+        });
+      const storage = hide(fixture.storage, 'getStore', async (store: Promise<object | undefined>) => {
+        const domain = await store;
+        return domain && hide(domain, 'sequences');
+      });
+      const host = createKnowledgeImporterHost(new Knowledge({ scopes: { 'docs:$orgId': {} }, storage }), {
+        bindings: [{ id: 'b1', importer: 'notes', target: 'docs:acme#notion', settings: {}, credentials: {} }],
+      });
+      return { host, bindingId: 'b1' };
+    };
+    it('advertises no sequences', async () => {
+      expect(await noSequences().host.startRun('b1')).toMatchObject({ capabilities: { sequences: false } });
+    });
+    for (const c of importerHostConformance(async () => noSequences())) {
       it(c.name, c.run);
     }
   });

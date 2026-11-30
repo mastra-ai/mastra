@@ -613,9 +613,11 @@ export function createLocalKnowledgeImporterHost(
         if (isKnowledgeImporterSequenceOp(op)) sequenceOps.push(op);
         else pageOps.push(op);
       }
-      // A store without sequence storage takes no sequence items: the whole flush is refused before anything applies.
-      if (sequenceOps.length > 0 && !localCapabilities(storage).sequences) {
-        throw conflict('unsupported', 'This host takes no sequence items; nothing in the flush was applied.');
+      // A store without sequence storage takes no sequence items or declarations: the whole flush is
+      // refused before anything applies.
+      const declaresSequence = pageOps.some(op => op.op !== 'remove' && op.item.sequence);
+      if ((sequenceOps.length > 0 || declaresSequence) && !localCapabilities(storage).sequences) {
+        throw conflict('unsupported', 'This host takes no sequences; nothing in the flush was applied.');
       }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),

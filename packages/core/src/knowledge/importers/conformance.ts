@@ -98,6 +98,7 @@ export function importerHostConformance(
         const ops = [upsert('a'), item('a', '1')];
         await refused(() => t.flush(run, 1, ops, { cursor: 'after-items' }), 409, 'unsupported');
         await refused(() => t.flush(run, 1, [removeItem('a', '1')]), 409, 'unsupported');
+        await refused(() => t.flush(run, 1, [declare('a')]), 409, 'unsupported');
         // Nothing of the refused flush committed: seq 1 is still free and the state didn't move.
         const next = await t.flush(run, 1, [upsert('b')]);
         check(next.seq === 1 && next.created === 1, 'after an unsupported refusal, seq 1 is still the next seq');
@@ -347,6 +348,11 @@ function session({ host, bindingId }: KnowledgeImporterHostConformanceFixture): 
 const upsert = (sourceId: string): KnowledgeImporterOp => ({
   op: 'upsert',
   item: { sourceId, title: sourceId.toUpperCase(), body: `body of ${sourceId}` },
+});
+
+const declare = (sourceId: string): KnowledgeImporterOp => ({
+  op: 'upsert',
+  item: { sourceId, title: sourceId.toUpperCase(), body: '', sequence: { orderBy: 'timeline' } },
 });
 
 const item = (sequence: string, externalId: string): KnowledgeImporterOp => ({
