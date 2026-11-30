@@ -30,17 +30,20 @@ function walk(cards: Card[], engine: Pick<FactoryBoardEngine, 'adopt' | 'describ
 }
 
 describe('adoptOpenCards', () => {
-  it('adopts the open cards no board run holds, leaving finished and held ones alone', async () => {
+  it('adopts the open cards no board run holds where they are, leaving finished and held ones alone', async () => {
     const asked: string[] = [];
-    const result = await walk([cardIn('a', 'queued'), cardIn('b', 'making'), cardIn('c', 'shipped')], {
-      describe: async card => (card.workItemId === 'a' ? { state: 'resting', phase: 'queued', probes: 0 } : undefined),
+    const recorded = { state: 'resting', phase: 'queued', probes: 0 } as const;
+    // `d`'s run records the phase it rested in before a switch back to the other engine moved it on.
+    const cards = [cardIn('a', 'queued'), cardIn('b', 'making'), cardIn('c', 'shipped'), cardIn('d', 'making')];
+    const result = await walk(cards, {
+      describe: async card => (card.workItemId === 'a' || card.workItemId === 'd' ? recorded : undefined),
       adopt: async card => {
         asked.push(card.workItemId);
         return true;
       },
     });
-    expect(asked).toEqual(['b']);
-    expect(result).toEqual({ adopted: 1, skipped: 2, failed: 0 });
+    expect(asked).toEqual(['b', 'd']);
+    expect(result).toEqual({ adopted: 2, skipped: 2, failed: 0 });
   });
 
   it("goes on past a card whose adoption failed, and adopts no card once it's stopped", async () => {

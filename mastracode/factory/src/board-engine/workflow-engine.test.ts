@@ -2269,7 +2269,8 @@ describe('the workflow board engine', () => {
       const transitionService = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards });
       const dispatcher = new DispatcherBoardEngine({ transitionService, workItems: storage, boards });
       const request = await personMove(storage, id, stage, identity)();
-      const result = await dispatcher.requestMove({ ...request, reenter: request.stage === 'planning' });
+      const { stages } = (await storage.get({ orgId: ORG, id }))!;
+      const result = await dispatcher.requestMove({ ...request, reenter: stages.includes(stage) });
       expect(result).toMatchObject({ status: 'accepted' });
     }
 
@@ -2411,6 +2412,31 @@ describe('the workflow board engine', () => {
       expect(snapshot).not.toContain('Another item');
       expect(snapshot).not.toContain(ORG);
       expect(snapshot).not.toContain('user-1');
+    });
+
+    it('takes a card on afresh when its run records a phase it left under the other engine', async () => {
+      const { storage, engine, item } = await setup();
+      // On the workflow engine, the card rests in Intake; switched back, the dispatcher moves it on.
+      await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-1')());
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'resting', phase: 'intake' });
+      // The run the card had in Planning before is over.
+      const now = new Date();
+      for (const claimed of await storage.claimDeferredDecisions({
+        ownerId: 'worker',
+        now,
+        leaseExpiresAt: new Date(now.getTime() + 30_000),
+        limit: 10,
+      })) {
+        await storage.completeDeferredDecision(
+          { id: claimed.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'worker' },
+          now,
+        );
+      }
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-2');
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'running', phase: 'planning' });
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
     });
   });
 });
