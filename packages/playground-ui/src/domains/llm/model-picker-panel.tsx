@@ -4,6 +4,7 @@ import { ModelNotice } from './model-notice';
 import { ModelPickerOption } from './model-picker-option';
 import { ModelPickerProviderFilter } from './model-picker-provider-filter';
 import { ModelPickerProviderOption } from './model-picker-provider-option';
+import { modelPickerStyles } from './model-picker-styles';
 import type {
   ModelPickerAddProvider,
   ModelPickerModel,
@@ -24,7 +25,6 @@ import {
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
-import { useMeasuredAutoHeight } from '@/hooks/use-measured-auto-height';
 import { cn } from '@/utils/cn';
 import { compareModelReleaseDates } from '@/utils/model';
 
@@ -157,8 +157,6 @@ export function ModelPickerPanel({
   const [browsingMore, setBrowsingMore] = useState(false);
   // Typing stays ahead of the list, which catches up with the latest query.
   const deferredQuery = useDeferredValue(query);
-  const searchBar = useMeasuredAutoHeight();
-  const [scrolled, setScrolled] = useState(false);
   // Providers without credentials wait behind "+N" (or a search) unless picked or filtered to.
   const inRow = (provider: ModelPickerProvider) =>
     provider.recommended ||
@@ -222,148 +220,133 @@ export function ModelPickerPanel({
       <Command
         loop
         shouldFilter={false}
-        className={cn('bg-card', sheet && 'mx-2 w-auto rounded-2xl **:[[cmdk-input]]:h-11 **:[[cmdk-item]]:min-h-11')}
+        data-heading-case="sentence"
+        className={cn(
+          modelPickerStyles.command,
+          sheet && 'mx-2 w-auto rounded-2xl bg-card **:[[cmdk-input]]:h-11 **:[[cmdk-item]]:min-h-11',
+        )}
       >
-        {/* Search floats over the list, which scrolls up beneath it. */}
-        <div
-          className={cn(
-            'min-h-0 overflow-y-auto overscroll-contain',
-            sheet ? 'max-h-[calc(45dvh+6.5rem)]' : 'max-h-96',
-            'scroll-pb-1',
-          )}
-          // Keeps a row scrolled into view by the arrow keys clear of the search, and inset like the rest.
-          style={{ scrollPaddingTop: (searchBar.height ?? 0) + 4 }}
-          onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}
-        >
-          <div
-            ref={searchBar.ref}
-            data-scrolled={scrolled || undefined}
-            className={cn(
-              'sticky top-0 z-10 bg-card',
-              'after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-3 after:bg-linear-to-b after:from-card after:to-transparent after:opacity-0 after:transition-opacity after:duration-fast',
-              'data-scrolled:after:opacity-100',
-            )}
-          >
-            <CommandInput
-              placeholder="Search models"
-              value={query}
-              onValueChange={setQuery}
-              wrapperClassName={cn('border-b-0', addProvider && 'pr-1')}
-              rightSlot={
-                addProvider ? (
-                  <Button
-                    onKeyDown={keepKeysFromList}
-                    variant="ghost"
-                    size="icon-sm"
-                    className={cn('shrink-0', sheet && 'size-11')}
-                    aria-label={addProvider.label}
-                    tooltip={addProvider.label}
-                    render={addProvider.render}
-                    onClick={onAddProvider}
-                  >
-                    <IconPlusMedium aria-hidden />
-                  </Button>
-                ) : undefined
-              }
-            />
-            {filtering ? (
-              <div onKeyDown={keepKeysFromList}>
-                <ModelPickerProviderFilter
-                  providers={usable}
-                  value={providerFilter}
-                  onChange={filterTo}
-                  moreCount={others.length}
-                  browsingMore={browsingMore}
-                  onBrowseMore={() => {
-                    setProviderFilter(undefined);
-                    setBrowsingMore(true);
-                  }}
-                  renderProviderIcon={renderProviderIcon}
-                  sheet={sheet}
-                />
-              </div>
-            ) : null}
-            {inView?.notice && !deferredQuery && !browsingMore ? (
-              <div
-                className="px-3 pt-0.5 pb-1.5"
-                onKeyDown={keepKeysFromList}
-                // Its action leads somewhere else (a page, a dialog), so the picker steps aside.
-                onClick={event => {
-                  if (event.target instanceof Element && event.target.closest('a, button')) onAddProvider();
-                }}
-              >
-                <ModelNotice role="status" action={inView.notice.action}>
-                  {inView.notice.message}
-                </ModelNotice>
-              </div>
-            ) : null}
-          </div>
-          <CommandList className="max-h-none overflow-visible">
-            <CommandEmpty>No matching model.</CommandEmpty>
-            {deferredQuery ? (
-              <CommandGroup>
-                {matches.slice(0, MAX_SEARCH_RESULTS).map(({ provider, model }) => renderOption(provider, model))}
-                {matches.length > MAX_SEARCH_RESULTS ? (
-                  <Txt as="p" variant="caption" tone="muted" className="px-2 py-1.5">
-                    Refine the search to see more.
-                  </Txt>
-                ) : null}
-              </CommandGroup>
-            ) : browsingMore ? (
-              <CommandGroup
-                heading={others.some(provider => provider.connected !== false) ? 'More providers' : 'Not connected'}
-              >
-                {others.map(provider => (
-                  <ModelPickerProviderOption
-                    key={provider.id}
-                    provider={provider}
-                    onSelect={() => filterTo(provider.id)}
-                    renderProviderIcon={renderProviderIcon}
-                  />
-                ))}
-              </CommandGroup>
-            ) : (
-              <>
-                {shownProviders.map(provider => (
-                  <CommandGroup
-                    key={provider.id}
-                    heading={mixedProviders ? <GroupHeading provider={provider} /> : undefined}
-                  >
-                    {listedModels(provider).map(model => renderOption(provider, model))}
-                  </CommandGroup>
-                ))}
-                {capped ? (
-                  <Txt as="p" variant="caption" tone="muted" className="px-2 py-1.5">
-                    {filtering ? 'Search or pick a provider to see all models.' : 'Search to see the rest.'}
-                  </Txt>
-                ) : null}
-              </>
-            )}
-            {custom ? (
-              <CommandGroup>
-                <CommandItem value={`custom:${custom.provider}/${custom.model}`} onSelect={() => onSelect(custom)}>
+        <div className={modelPickerStyles.header}>
+          <CommandInput
+            placeholder="Search models"
+            value={query}
+            onValueChange={setQuery}
+            wrapperClassName={cn(modelPickerStyles.searchWrapper, addProvider && 'pr-1')}
+            className={modelPickerStyles.searchInput}
+            rightSlot={
+              addProvider ? (
+                <Button
+                  onKeyDown={keepKeysFromList}
+                  variant="ghost"
+                  size="icon-sm"
+                  className={cn('shrink-0', sheet && 'size-11')}
+                  aria-label={addProvider.label}
+                  tooltip={addProvider.label}
+                  render={addProvider.render}
+                  onClick={onAddProvider}
+                >
                   <IconPlusMedium aria-hidden />
-                  <span className="truncate">
-                    Use {custom.provider}/{custom.model}
-                  </span>
+                </Button>
+              ) : undefined
+            }
+          />
+          {filtering ? (
+            <div onKeyDown={keepKeysFromList}>
+              <ModelPickerProviderFilter
+                providers={usable}
+                value={providerFilter}
+                onChange={filterTo}
+                moreCount={others.length}
+                browsingMore={browsingMore}
+                onBrowseMore={() => {
+                  setProviderFilter(undefined);
+                  setBrowsingMore(true);
+                }}
+                renderProviderIcon={renderProviderIcon}
+                sheet={sheet}
+              />
+            </div>
+          ) : null}
+          {inView?.notice && !deferredQuery && !browsingMore ? (
+            <div
+              className="px-[calc(var(--spacing)*2+1px)] pt-0.5 pb-1.5"
+              onKeyDown={keepKeysFromList}
+              // Its action leads somewhere else (a page, a dialog), so the picker steps aside.
+              onClick={event => {
+                if (event.target instanceof Element && event.target.closest('a, button')) onAddProvider();
+              }}
+            >
+              <ModelNotice role="status" action={inView.notice.action}>
+                {inView.notice.message}
+              </ModelNotice>
+            </div>
+          ) : null}
+        </div>
+        <CommandList className={cn(modelPickerStyles.list, sheet && 'max-h-[45dvh]')}>
+          <CommandEmpty className={modelPickerStyles.empty}>No matching model.</CommandEmpty>
+          {deferredQuery ? (
+            <CommandGroup>
+              {matches.slice(0, MAX_SEARCH_RESULTS).map(({ provider, model }) => renderOption(provider, model))}
+              {matches.length > MAX_SEARCH_RESULTS ? (
+                <Txt as="p" variant="caption" tone="muted" className={modelPickerStyles.note}>
+                  Refine the search to see more.
+                </Txt>
+              ) : null}
+            </CommandGroup>
+          ) : browsingMore ? (
+            <CommandGroup
+              heading={others.some(provider => provider.connected !== false) ? 'More providers' : 'Not connected'}
+            >
+              {others.map(provider => (
+                <ModelPickerProviderOption
+                  key={provider.id}
+                  provider={provider}
+                  onSelect={() => filterTo(provider.id)}
+                  renderProviderIcon={renderProviderIcon}
+                />
+              ))}
+            </CommandGroup>
+          ) : (
+            <>
+              {shownProviders.map(provider => (
+                <CommandGroup
+                  key={provider.id}
+                  heading={mixedProviders ? <GroupHeading provider={provider} /> : undefined}
+                >
+                  {listedModels(provider).map(model => renderOption(provider, model))}
+                </CommandGroup>
+              ))}
+              {capped ? (
+                <Txt as="p" variant="caption" tone="muted" className={modelPickerStyles.note}>
+                  {filtering ? 'Search or pick a provider to see all models.' : 'Search to see the rest.'}
+                </Txt>
+              ) : null}
+            </>
+          )}
+          {custom ? (
+            <CommandGroup>
+              <CommandItem value={`custom:${custom.provider}/${custom.model}`} onSelect={() => onSelect(custom)}>
+                <IconPlusMedium aria-hidden />
+                <span className="truncate">
+                  Use {custom.provider}/{custom.model}
+                </span>
+              </CommandItem>
+            </CommandGroup>
+          ) : null}
+          {reset && !deferredQuery && !browsingMore ? (
+            <>
+              <CommandSeparator className="-mx-1 my-1" />
+              <CommandGroup>
+                <CommandItem value="action:reset" keywords={['reset', 'default', 'model']} onSelect={reset.onClick}>
+                  <IconArrowRotateCounterClockwise aria-hidden />
+                  <span>{reset.label}</span>
                 </CommandItem>
               </CommandGroup>
-            ) : null}
-            {reset && !deferredQuery && !browsingMore ? (
-              <>
-                <CommandSeparator />
-                <CommandGroup>
-                  <CommandItem value="action:reset" keywords={['reset', 'default', 'model']} onSelect={reset.onClick}>
-                    <IconArrowRotateCounterClockwise aria-hidden />
-                    <span>{reset.label}</span>
-                  </CommandItem>
-                </CommandGroup>
-              </>
-            ) : null}
-          </CommandList>
-        </div>
+            </>
+          ) : null}
+        </CommandList>
       </Command>
-      {settings ? <div className={cn('p-3', sheet && 'px-4')}>{settings}</div> : null}
+      {settings ? <div className={cn('border-t border-border p-3', sheet && 'px-4')}>{settings}</div> : null}
     </>
   );
 }

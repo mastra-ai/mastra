@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ModelPickerPanel } from './model-picker-panel';
+import { modelPickerStyles } from './model-picker-styles';
 import type { ModelPickerAddProvider, ModelPickerProvider, ModelPickerValue } from './model-picker-types';
 import { ProviderLogo } from './provider-logo';
 import { Button } from '@/ds/components/Button';
@@ -257,7 +258,7 @@ export function ModelPicker({
       <PopoverContent
         side={side}
         align={align}
-        className="w-80 rounded-[calc(var(--radius-xl)+--spacing(1))] p-1"
+        className={modelPickerStyles.popup}
         // A touch open (e.g. a tablet) would raise the keyboard over the list; search stays one tap away.
         initialFocus={openType => openType !== 'touch'}
       >

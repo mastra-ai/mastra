@@ -1,0 +1,22 @@
+import { menuEmptyClass, menuPopupClass, menuSearchClasses } from '@/ds/primitives/menu-item';
+import { cn } from '@/utils/cn';
+
+/**
+ * The picker wears the Combobox's look (`combobox-styles.ts`): the shared menu popup, a search row fixed on top with
+ * one divider under the filters, and rows on the menu item rhythm in a list that scrolls under them.
+ */
+export const modelPickerStyles = {
+  popup: cn(menuPopupClass, 'max-h-none w-80 overflow-hidden p-0'),
+  /** Groups lose their own inset (the list has it) and read as sentence-case labels, like a Combobox's. */
+  command: cn(
+    'rounded-none bg-transparent',
+    '**:[[cmdk-group-heading]]:px-[calc(var(--spacing)*2+1px)] **:[[cmdk-group]]:p-0',
+    '**:[[cmdk-item]]:min-h-control-md **:[[cmdk-item]]:gap-2 **:[[cmdk-item]]:py-1 **:[[cmdk-item]]:text-menu',
+  ),
+  header: 'border-b border-border',
+  searchWrapper: cn(menuSearchClasses.container, 'gap-0 border-b-0'),
+  searchInput: cn(menuSearchClasses.input, 'rounded-none py-0'),
+  list: 'max-h-dropdown overflow-x-hidden overflow-y-auto overscroll-contain p-1 scroll-py-1',
+  empty: cn(menuEmptyClass, 'm-1'),
+  note: 'px-[calc(var(--spacing)*2+1px)] py-1.5',
+} as const;
