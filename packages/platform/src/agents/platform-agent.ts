@@ -9,7 +9,9 @@ import type { AgentExecutionOptionsBase, PublicStructuredOutputOptions, ToolsInp
 import type { AIV5ResponseMessage, MessageListInput } from '@mastra/core/agent/message-list';
 import type { LanguageModel } from '@mastra/core/llm';
 import type { MastraMemory } from '@mastra/core/memory';
+import { getErrorFromUnknown } from '@mastra/core/error';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { toStandardSchema } from '@mastra/core/schema';
 import { MastraModelOutput } from '@mastra/core/stream';
 import type { ChunkType, FullOutput } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
@@ -76,6 +78,8 @@ export interface PlatformAgentConfig {
  * `maxSteps`, `modelSettings`, `toolChoice`, `activeTools`, `instructions`, `system`, `context`,
  * `savePerStep`, `providerOptions`, and `abortSignal`. `onChunk`, `onStepFinish`, `onFinish`, and
  * `onError` run locally. Options that act on a local run, such as tools or processors, are ignored.
+ * `requireToolApproval` is refused: the Platform can't yet pause a run for approval, and ignoring
+ * it would run the tools unapproved.
  *
  * A project access token is not tied to a user, so a run must name the end user it acts for with
  * `resourceId`, `memory.resource`, or the request context's `mastra__resourceId`.
@@ -302,12 +306,19 @@ export class PlatformAgent extends Agent<string> {
   }
 
   async #run(messages: MessageListInput, options: PlatformAgentRunOptions<any> = {}) {
+    if (options.requireToolApproval) {
+      throw new Error(
+        `Managed agent ${this.id} can't require tool approval: the Platform runs its tools without pausing for approval`,
+      );
+    }
     const runId = options.runId ?? crypto.randomUUID();
+    const localContext = options.requestContext instanceof RequestContext ? options.requestContext : undefined;
+    // The Platform authorizes the project token; the app's own users still need `agents:execute`.
+    await this.requireAgentExecutionFGA({ requestContext: localContext, memory: options.memory, runId });
     // The Platform reads the caller's end user from a top-level `resourceId`; `memory.resource`
     // alone is not enough for a project access token. A server that authenticated the end user
     // carries it in the request context, which also reaches agents run as workflow steps.
-    const contextResourceId =
-      options.requestContext instanceof RequestContext ? options.requestContext.get(MASTRA_RESOURCE_ID_KEY) : undefined;
+    const contextResourceId = localContext?.get(MASTRA_RESOURCE_ID_KEY);
     // As in a local run, the request context's end user wins over `memory.resource`.
     const resourceId =
       options.resourceId ??
@@ -323,11 +334,8 @@ export class PlatformAgent extends Agent<string> {
     if (resourceId !== undefined) body.resourceId = resourceId;
     const requestContext = wireRequestContext(options.requestContext);
     if (requestContext && Object.keys(requestContext).length > 0) body.requestContext = requestContext;
-    if (options.structuredOutput) {
-      // The model that would repair structured output locally cannot cross the wire.
-      const { model: _model, ...structuredOutput } = options.structuredOutput;
-      body.structuredOutput = structuredOutput;
-    }
+    // The model that would repair structured output locally cannot cross the wire.
+    if (options.structuredOutput) body.structuredOutput = { ...options.structuredOutput, model: undefined };
 
     const cancel = new AbortController();
     const signals = [cancel.signal, options.abortSignal].filter((signal): signal is AbortSignal => !!signal);
@@ -361,6 +369,13 @@ export class PlatformAgent extends Agent<string> {
       if (from < reply.length) messageList.add(reply.slice(from), 'response');
     };
     const { onChunk } = options;
+    // A failed run arrives as an error chunk and then fails the stream too; report it once.
+    let failed = false;
+    const onError = async (error: unknown) => {
+      if (failed) return;
+      failed = true;
+      await options.onError?.({ error: getErrorFromUnknown(error) });
+    };
     const chunks = new ReadableStream<ChunkType<any>>({
       start(controller) {
         response
@@ -378,13 +393,19 @@ export class PlatformAgent extends Agent<string> {
               if (chunk.type === 'finish' && chunk.payload.messages?.nonUser) {
                 addReply(chunk.payload.messages.nonUser);
               }
+              if (chunk.type === 'error') {
+                await onError(chunk.payload.error);
+              }
               await onChunk?.(chunk as never);
               controller.enqueue(chunk as ChunkType<any>);
             },
           })
           .then(
             () => controller.close(),
-            error => controller.error(error),
+            async error => {
+              await onError(error);
+              controller.error(error);
+            },
           );
       },
       cancel() {
@@ -400,7 +421,13 @@ export class PlatformAgent extends Agent<string> {
       messageId: crypto.randomUUID(),
       options: {
         runId,
-        requestContext: options.requestContext instanceof RequestContext ? options.requestContext : undefined,
+        // Without the schema, `object` resolves to `undefined` before the Platform's object arrives.
+        structuredOutput: options.structuredOutput && {
+          ...options.structuredOutput,
+          model: undefined,
+          schema: toStandardSchema(options.structuredOutput.schema),
+        },
+        requestContext: localContext,
         onFinish: options.onFinish,
         onStepFinish: options.onStepFinish,
       },

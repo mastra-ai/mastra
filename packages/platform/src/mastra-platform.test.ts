@@ -4,6 +4,8 @@ import type { ServerType } from '@hono/node-server';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { MastraClient } from '@mastra/client-js';
 import { Agent } from '@mastra/core/agent';
+import { FGADeniedError } from '@mastra/core/auth/ee';
+import type { IFGAProvider } from '@mastra/core/auth/ee';
 import { Mastra } from '@mastra/core/mastra';
 import type { ProcessInputStepArgs } from '@mastra/core/processors';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
@@ -271,6 +273,17 @@ describe('MastraPlatform managed agents', () => {
     expect(output.object).toEqual({ location: 'Billing > Invoices' });
   });
 
+  it('streams structured output that can be read before the stream is drained', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+
+    const output = await agent.stream('Where is my invoice?', {
+      resourceId: 'user-4',
+      structuredOutput: { schema: z.object({ location: z.string() }) },
+    });
+
+    expect(await output.object).toEqual({ location: 'Billing > Invoices' });
+  });
+
   it('reports the Platform error when a run names no end user', async () => {
     const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
 
@@ -281,6 +294,29 @@ describe('MastraPlatform managed agents', () => {
     const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
 
     await expect(agent.generate('Fail please', { resourceId: 'user-5' })).rejects.toThrow('The model is down');
+  });
+
+  it('calls onError with the error of a run that fails on the Platform', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const errors: unknown[] = [];
+
+    await expect(
+      agent.generate('Fail please', { resourceId: 'user-5', onError: ({ error }) => void errors.push(error) }),
+    ).rejects.toThrow('The model is down');
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(Error);
+    expect((errors[0] as Error).message).toContain('The model is down');
+  });
+
+  it('refuses requireToolApproval instead of running tools unapproved', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const runsBefore = platformApi.runs.length;
+
+    await expect(
+      agent.stream('Where is my invoice?', { resourceId: 'user-5', requireToolApproval: true }),
+    ).rejects.toThrow(/can't require tool approval/);
+    expect(platformApi.runs.length).toBe(runsBefore);
   });
 
   it('never sends local run state in the request context', async () => {
@@ -338,6 +374,42 @@ describe('PlatformAgent as a Mastra agent', () => {
     const output = await mastra.getAgent('billing').generate('Where is my invoice?', { resourceId: 'user-7' });
 
     expect(output.text).toBe(REPLY);
+  });
+
+  it("checks the caller's agents:execute permission before running on the Platform", async () => {
+    const billing = await platform().createAgent({ name: 'Billing', instructions: 'Answer billing questions.' });
+    const checked: unknown[] = [];
+    const fga: IFGAProvider = {
+      async check() {
+        return false;
+      },
+      async require(user, { resource, permission }) {
+        checked.push({ user: user.id, resource, permission });
+        if (user.id !== 'owner') throw new FGADeniedError(user, resource, permission);
+      },
+      async filterAccessible(_user, resources) {
+        return resources;
+      },
+    };
+    const mastra = new Mastra({ logger: false, agents: { billing }, server: { fga } });
+    const runsBefore = platformApi.runs.length;
+    const as = (id: string) => new RequestContext([['user', { id }]]);
+
+    const denied = mastra.getAgent('billing').stream('Where is my invoice?', {
+      resourceId: 'user-8',
+      requestContext: as('stranger'),
+    });
+
+    await expect(denied).rejects.toBeInstanceOf(FGADeniedError);
+    expect(platformApi.runs.length).toBe(runsBefore);
+    expect(checked).toEqual([
+      { user: 'stranger', resource: { type: 'agent', id: billing.id }, permission: 'agents:execute' },
+    ]);
+
+    const allowed = await mastra
+      .getAgent('billing')
+      .generate('Where is my invoice?', { resourceId: 'user-8', requestContext: as('owner') });
+    expect(allowed.text).toBe(REPLY);
   });
 
   it('answers as a sub-agent of a local supervisor', async () => {
