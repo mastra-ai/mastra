@@ -5080,6 +5080,8 @@ export class Session<TState = unknown> {
    * process reopening a run parked elsewhere) would leave the call waiting for
    * a click. Covers gates parked on this session and approvals stored with the
    * current thread's suspended runs. Calls still resolving to `ask` stay parked.
+   * A stored approval is only approved when a saved rule allows its tool, see
+   * `#savedRulesAllow`.
    */
   #parkedApprovalsCheck: Promise<void> = Promise.resolve();
   // Persisted calls this session already answered, so a later re-check (another
@@ -5110,6 +5112,18 @@ export class Session<TState = unknown> {
       // must not fail session creation or a rule write that already landed.
       console.error('Re-checking parked tool approvals against the current policy failed:', error);
     }
+  }
+
+  /**
+   * Whether the active thread's saved rules allow a tool, leaving out
+   * auto-approve and grants. Those live in session memory, so a session rebuilt
+   * after a restart, or opened by another process, holds the host's defaults
+   * for them, which the user may have changed before the call was parked.
+   */
+  #savedRulesAllow(toolName: string): boolean {
+    const rules = this.permissions.getRules();
+    const category = this.#resolveCategory?.(toolName);
+    return (rules.tools[toolName] ?? (category ? rules.categories[category] : undefined)) === 'allow';
   }
 
   async #applyToolPolicyToParkedApprovals(): Promise<void> {
@@ -5151,6 +5165,8 @@ export class Session<TState = unknown> {
         if (handled.has(key) || this.#answeredParkedApprovals.has(key)) continue;
         const policy = this.resolveToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
+        // A stored approval waits for the user's answer or a saved rule.
+        if (policy === 'allow' && !this.#savedRulesAllow(toolName)) continue;
         handled.add(key);
         this.#answeredParkedApprovals.add(key);
         const identity = {
