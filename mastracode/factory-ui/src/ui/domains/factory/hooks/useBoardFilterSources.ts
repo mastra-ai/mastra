@@ -6,8 +6,8 @@ import { useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
 import { useIncidentioStatusQuery } from '../../../../hooks/useIncidentioData';
 import { useJiraStatusQuery } from '../../../../hooks/useJiraData';
 import { useLinearProjectsQuery, useLinearStatusQuery } from '../../../../hooks/useLinearData';
+import { useMastraAlertsStatusQuery } from '../../../../hooks/useMastraAlertsStatus';
 import { activePlatformConnectionQueryOptions } from '../../../../hooks/usePlatformConnections';
-import { useMastraAlertsStatusQuery } from '../../settings/components/AlertsIntakeSection';
 
 export function useBoardFilterSources() {
   const { baseUrl } = useApiConfig();

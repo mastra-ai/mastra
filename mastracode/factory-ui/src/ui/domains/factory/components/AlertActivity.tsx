@@ -1,7 +1,6 @@
+import type { WorkItem } from '@internal/factory-contract';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-
-import { relativeTime } from '../../../../lib/date/relativeTime';
-import type { WorkItem } from '../services/workItems';
+import { relativeTime } from '@mastra/playground-ui/domains/factory';
 
 /** Written by the Mastra Alerts source (`alertTimeline`, newest last; capped server-side). */
 interface AlertTimelineEntry {
@@ -67,7 +66,7 @@ export function AlertActivity({ item }: { item: Pick<WorkItem, 'metadata'> }) {
   const parts = summary ? summaryParts(summary) : [];
 
   return (
-    <section aria-label="Alert activity" className="flex flex-col gap-1">
+    <section aria-label="Alert activity" className="flex flex-col gap-1 px-2">
       <Txt as="h4" variant="eyebrow" tone="muted" className="m-0">
         Alert activity
       </Txt>

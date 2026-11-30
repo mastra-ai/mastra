@@ -2,7 +2,7 @@ import type {
   FactoryPlatformAlertEventName,
   FactoryPlatformAlertRuleContext,
   FactoryRuleHandler,
-} from '../../rules/types.js';
+} from '@internal/factory-contract';
 
 export type PlatformAlertEventRules = Readonly<
   Record<FactoryPlatformAlertEventName, FactoryRuleHandler<FactoryPlatformAlertRuleContext> | null>

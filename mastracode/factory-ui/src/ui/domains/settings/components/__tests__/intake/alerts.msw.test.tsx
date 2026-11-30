@@ -7,6 +7,7 @@ import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL } from '../../../../../../../e2e/ui/render';
 import type { IntakeSourceBinding } from '../../../../factory/services/intake';
 import {
+  openSource,
   openSourcePicker,
   BINDINGS_URL,
   FACTORY_A,
@@ -108,6 +109,7 @@ describe('IntakeSection Mastra Alerts', () => {
       const saved = useAlertBindings();
 
       renderIntakeSection();
+      await openSource('Mastra Alerts');
 
       const section = await screen.findByRole('region', { name: 'Mastra Alerts' });
       expect(within(section).getByText('This organization')).toBeInTheDocument();
@@ -138,6 +140,7 @@ describe('IntakeSection Mastra Alerts', () => {
       const saved = useAlertBindings([binding(FACTORY_A, null)]);
 
       renderIntakeSection();
+      await openSource('Mastra Alerts');
 
       await userEvent.click(await screen.findByLabelText('Factory to add for Organization alerts'));
       await userEvent.click(await screen.findByRole('option', { name: 'Acme API' }));

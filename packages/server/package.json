@@ -1,10 +1,11 @@
 {
   "name": "@mastra/server",
-  "version": "1.86.0-alpha.2",
+  "version": "1.87.0-alpha.12",
   "description": "",
   "type": "module",
   "files": [
     "dist",
+    "!dist/**/*.d.*ts.map",
     "./**/*.d.ts"
   ],
   "main": "dist/index.js",
@@ -101,6 +102,7 @@
     "generate:api-cli-route-metadata": "tsx scripts/generate-api-cli-route-metadata.ts",
     "generate:route-types": "tsx scripts/generate-route-types.ts",
     "check:permissions": "tsx scripts/check-permissions.ts",
+    "sync:mastra-skills": "tsx scripts/sync-mastra-skills.ts",
     "test": "vitest run",
     "lint": "oxlint --type-aware .",
     "lint:fix": "oxlint --type-aware --fix ."

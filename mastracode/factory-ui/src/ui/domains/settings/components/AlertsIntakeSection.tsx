@@ -1,9 +1,11 @@
 import { Button } from '@mastra/playground-ui/components/Button';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { RotateCcw } from 'lucide-react';
 import { useApiConfig } from '../../../../api/config';
 import { useFactoriesQuery } from '../../../../hooks/useFactories';
+import { MASTRA_ALERTS_STATUS_KEY } from '../../../../hooks/useMastraAlertsStatus';
+import type { MastraAlertsStatus } from '../../../../hooks/useMastraAlertsStatus';
 import { useIntakeSelection } from '../hooks/useIntakeSelection';
 import { IntakeProviderCard, toggleSource } from './IntakeProviderCard';
 import type { IntakeSectionProps } from './IntakeProviderCard';
@@ -13,38 +15,12 @@ import type { RoutingTerms } from './label-routing/terms';
 
 export const MASTRA_ALERTS_INTEGRATION_ID = 'mastra-alerts';
 const ALERTS_SOURCE_ID = 'alerts';
-const STATUS_KEY = ['mastra-alerts', 'status'] as const;
 const ROUTING_TERMS: RoutingTerms = {
   integrationId: MASTRA_ALERTS_INTEGRATION_ID,
   provider: 'Mastra Alerts',
   source: 'source',
   items: 'alerts',
 };
-
-export interface MastraAlertsStatus {
-  enabled: boolean;
-  configured: boolean;
-  reason: 'ready' | 'missing_config' | 'organization_required' | 'auth_required';
-  connected?: boolean;
-}
-
-/** Mastra Alerts status; a 404 means this deployment has no Platform credentials, so the integration isn't installed. */
-export function useMastraAlertsStatusQuery() {
-  const { baseUrl } = useApiConfig();
-  return useQuery({
-    queryKey: STATUS_KEY,
-    queryFn: async () => {
-      const res = await fetch(`${baseUrl}/web/mastra-alerts/status`, {
-        headers: { Accept: 'application/json' },
-        credentials: 'include',
-      });
-      if (res.status === 404) throw new Error('Mastra Alerts is not available on this server.');
-      if (!res.ok && res.status !== 401) throw new Error(`Request failed (${res.status})`);
-      return (await res.json()) as MastraAlertsStatus;
-    },
-    retry: false,
-  });
-}
 
 function useConnectMastraAlertsMutation() {
   const { baseUrl } = useApiConfig();
@@ -57,7 +33,7 @@ function useConnectMastraAlertsMutation() {
         throw new Error(body.error ?? `Request failed (${res.status})`);
       }
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: STATUS_KEY }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: MASTRA_ALERTS_STATUS_KEY }),
   });
 }
 
@@ -65,7 +41,7 @@ export function AlertsIntakeSection({
   config,
   listed,
   statusQuery,
-}: IntakeSectionProps & { statusQuery: UseQueryResult<MastraAlertsStatus> }) {
+}: IntakeSectionProps & { statusQuery: UseQueryResult<MastraAlertsStatus | null> }) {
   const selection = useIntakeSelection(MASTRA_ALERTS_INTEGRATION_ID);
   const factories = useFactoriesQuery().data ?? [];
   const connect = useConnectMastraAlertsMutation();

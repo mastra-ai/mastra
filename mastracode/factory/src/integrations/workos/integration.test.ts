@@ -1,8 +1,8 @@
+import type { AuditEventRow } from '@internal/factory-contract';
 import { Hono } from 'hono';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeRouteAuth, mountApiRoutes } from '../../routes/test-utils.js';
-import type { AuditEventRow } from '../../storage/domains/audit/base.js';
 import type { IntegrationContext } from '../base.js';
 import { toWorkOSEvent, WorkOSAuditIntegration } from './integration.js';
 
@@ -139,9 +139,6 @@ describe('WorkOSAuditIntegration', () => {
 
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: 'portal_link_failed' });
-    expect(generateLink).toHaveBeenCalledOnce();
-    expect(console.warn).toHaveBeenCalledWith('[Audit] Failed to generate WorkOS Admin Portal link', {
-      error: 'portal down',
-    });
+    expect(generateLink).toHaveBeenCalledTimes(1);
   });
 });

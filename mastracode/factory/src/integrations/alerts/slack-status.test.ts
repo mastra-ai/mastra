@@ -1,8 +1,8 @@
+import type { PlatformAlertEvent } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
 import { createBoardRegistry } from '../../boards/index.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
-import type { PlatformAlertEvent } from '../../rules/types.js';
 import type { FactoryRunBindingRecord } from '../../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { createAlertThreads } from './mention.js';

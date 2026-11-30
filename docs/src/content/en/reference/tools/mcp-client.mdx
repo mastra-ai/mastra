@@ -145,6 +145,12 @@ export const mcp = new MCPClient<MCPServers>({
 })
 ```
 
+The command loads your client module with `tsx` and converts schemas with `json-schema-to-typescript-lite`. `@mastra/mcp` declares both as optional peer dependencies, so install them in your project first. Without them, the command exits before loading any module and prints the install command for npm, pnpm, Yarn, and Bun:
+
+```bash npm2yarn
+npm install --save-dev tsx@4 json-schema-to-typescript-lite@15
+```
+
 Set the environment variables and authentication credentials your module needs, then run this command from your project root:
 
 ```bash npm2yarn
@@ -306,7 +312,7 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
     type: 'MCPClientCapabilities',
     isOptional: true,
     description:
-      'Client capabilities to advertise: `elicitation` and `extensions`. `elicitation` is only accepted together with an `inputRequests` handler and defaults to form support when a handler is configured. Roots and sampling are not supported.',
+      "Client capabilities to advertise: `elicitation` and `extensions`. `elicitation` is only accepted together with an `inputRequests` handler and defaults to form support when a handler is configured. `extensions` is keyed by extension id: set an entry to `false` or `null` to opt out of an extension Mastra advertises by default (such as `io.modelcontextprotocol/ui` for MCP Apps), or to an object to customise its settings. One exception: enabling the server's `tasks` option takes precedence and advertises `io.modelcontextprotocol/tasks` as `{}`, overriding any entry set here for that id. Roots and sampling are not supported.",
   },
   {
     name: 'inputRequests',
@@ -972,6 +978,32 @@ mcpClient.resources.onListChanged('myWeatherServer', () => {
   // await mcpClient.resources.list();
 })
 ```
+
+### `skills` property
+
+Reads [Agent Skills](https://agentskills.io) that servers serve over the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview). When a skill lists its files, every file is checked against the size and SHA-256 digest the server listed for it. A file that isn't listed, or doesn't match, throws an error whose `cause` is a `SkillVerificationError`.
+
+A skill with `resources: 'dynamic'` lists no files, so its files are returned unchecked with `verified: false`. If your application needs verified content, check `verified` before using a file.
+
+```typescript
+const skills = await mcp.skills.list()
+const [skill] = skills.docsServer
+
+// SKILL.md, with its parsed frontmatter and the markdown after it
+const manifest = await mcp.skills.read('docsServer', skill)
+console.log(manifest.frontmatter.description, manifest.body)
+
+// Another file of the skill, by its path relative to the skill
+const reference = await mcp.skills.read('docsServer', skill, 'references/REFERENCE.md')
+console.log(reference.text)
+```
+
+- `list()`: The skills of every configured server, keyed by server name. A server without the extension lists none.
+- `get(serverName, uri)`: One skill by the URI of its `SKILL.md`, such as `skill://git-workflow/SKILL.md`.
+- `read(serverName, skill, ref?)`: Reads one file, and verifies it when the skill lists its files. `verified` in the result says whether it was checked. `ref` is a path relative to the skill, or an absolute `skill://` URI. Without it, reads the skill's `SKILL.md`. Returns `{ uri, mimeType, bytes, text, verified, frontmatter, body }`. `frontmatter` and `body` are set only for `SKILL.md`.
+- `readDirectory(serverName, uri)`: The files and folders directly inside a skill folder, such as `skill://git-workflow/references`. The server must support directory reads.
+
+The client only reads skills. Deciding which skills an agent uses, and asking a user before loading one, is up to your application.
 
 ### `prompts` property
 

@@ -1,3 +1,4 @@
+import type { PlatformAlertEvent } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
 import { BoardWrites } from '../../boards/board-writes.js';
 import { createIntegrationBoardSetup } from '../../boards/integration-board-setup.js';
@@ -5,7 +6,6 @@ import { ProjectBoardCache } from '../../boards/project-boards.js';
 import { createBoardRegistry } from '../../boards/registry.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
-import type { PlatformAlertEvent } from '../../rules/types.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { ALERT_TRIAGE_PHASE_KEY, ALERT_TRIAGE_ROUTE, setUpAlertTriage } from './board.js';
 import { ALERT_INTEGRATION_ID, PlatformAlertRules } from './rules.js';
