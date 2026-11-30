@@ -12,7 +12,7 @@ import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
-import { boardRegistryOf, createBoardRegistry, defineBoard, workBoard } from '../boards/index.js';
+import { boardRegistryOf, createBoardRegistry, defineBoard, FACTORY_AGENT_ID, workBoard } from '../boards/index.js';
 import type { BoardPhaseDefinition, BoardRegistry } from '../boards/index.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { reviewBoard } from '../boards/review.js';
@@ -12226,5 +12226,93 @@ describe('phase goals', () => {
     expect(await agent.getObjective({ threadId: 'thread-1' })).toBeUndefined();
     expect(sentIds(session)).toEqual([decision!.id]);
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.[PHASE_GOAL_METADATA_KEY]).toBeUndefined();
+  });
+});
+
+describe('a run queued for an agent the host runs', () => {
+  const HOST_RUN = {
+    type: 'invokeSkill',
+    role: 'work',
+    agentId: 'support-agent',
+    prompt: 'Answer the customer.',
+    idempotencyKey: 'host-run',
+  } as const;
+
+  /** The card already holds a live code-agent session: a misrouted run would start in it at once. */
+  async function queueRun(decision: FactoryCommitDecision) {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(storage, decision);
+    await bindWorkRun(storage, item.id);
+    const { controller, sendNotificationSignal } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      storage,
+      transitionService,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+      prepareBinding: vi.fn(),
+    });
+    return { seed, storage, dispatcher, sendNotificationSignal };
+  }
+
+  /** What the host's own worker does: claim the runs queued for its agent. */
+  const claimAsHost = (storage: WorkItemsStorage, now: Date) =>
+    storage.claimDeferredDecisions({
+      ownerId: 'host-worker',
+      now,
+      leaseExpiresAt: new Date(now.getTime() + 60_000),
+      limit: 10,
+      decisionFilter: decision => decision.type === 'invokeSkill' && decision.agentId === HOST_RUN.agentId,
+    });
+
+  it('cannot start a code-agent run when a person approves its phase', async () => {
+    const { seed, storage, dispatcher, sendNotificationSignal } = await queueRun(HOST_RUN);
+    const [parked] = await claimAsHost(storage, new Date('2030-01-01T00:00:00Z'));
+    await storage.proposeDeferredDecision(
+      { id: parked!.id, orgId: 'org-1', factoryProjectId: PROJECT_ID, ownerId: 'host-worker' },
+      new Date('2030-01-01T00:00:00Z'),
+    );
+    await storage.approveDeferredDecision(
+      'org-1',
+      PROJECT_ID,
+      parked!.id,
+      new Date('2030-01-01T00:01:00Z'),
+      'approver-2',
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
+
+    const started = (await seed.audit.list({ orgId: 'org-1' })).events.filter(
+      event => event.action === 'factory.run.started',
+    );
+    expect(started).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+    // Approved and still queued, so the host's worker is the one that starts it.
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([
+      { id: parked!.id, status: 'pending', approvedBy: 'approver-2', attempts: 0, lastError: null },
+    ]);
+    expect(await claimAsHost(storage, new Date('2030-01-01T00:03:00Z'))).toMatchObject([{ id: parked!.id }]);
+  });
+
+  it('is left queued for the host: not started, not parked for approval, not failed', async () => {
+    const { storage, dispatcher, sendNotificationSignal } = await queueRun(HOST_RUN);
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([
+      { status: 'pending', attempts: 0, lastError: null, failureCode: null },
+    ]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+    expect(await claimAsHost(storage, new Date('2030-01-01T00:01:00Z'))).toHaveLength(1);
+  });
+
+  it("is still Factory's own when it names the code agent", async () => {
+    const { storage, dispatcher } = await queueRun({ ...HOST_RUN, agentId: FACTORY_AGENT_ID });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    // Factory took it: a card nobody started waits for a person, as any code-agent run does.
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([{ status: 'proposed' }]);
   });
 });

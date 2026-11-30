@@ -47,6 +47,8 @@ const SOURCE_REFERENCE_RE = /^[a-z0-9_][a-z0-9_.\/-]*#\d+$/i;
 const LOGIN_RE = /^[a-z0-9_][a-z0-9_.-]*(\[bot\])?$/i;
 const MAX_LOGIN_LENGTH = 100;
 export const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** An agent id as a board phase or a run decision names it: a slug or a UUID. */
+const AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const SENSITIVE_KEY_RE = /(?:authorization|cookie|credential|password|secret|token)/i;
 const WORK_ITEM_SOURCES: readonly WorkItemSource[] = [
   'github-issue',
@@ -101,6 +103,10 @@ function boundedString(value: unknown, label: string, max: number, pattern?: Reg
     throw new FactoryRuleValidationError(`${label} is invalid.`);
   }
   return normalized;
+}
+
+export function isAgentId(value: unknown): value is string {
+  return typeof value === 'string' && AGENT_ID_RE.test(value);
 }
 
 export function isBoardIdentifier(value: unknown): value is string {
@@ -469,6 +475,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
           'untrustedPullRequestEvent',
           'resume',
           'goal',
+          'agentId',
         ],
         'Factory invoke skill decision',
       );
@@ -502,10 +509,15 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         throw new FactoryRuleValidationError('Factory skill resume requires skillName.');
       }
       const goal = invokeSkillGoal(value.goal);
+      const agentId = value.agentId;
+      if (agentId !== undefined && !isAgentId(agentId)) {
+        throw new FactoryRuleValidationError('Factory skill agent is invalid.');
+      }
       return {
         type,
         ...commonCommitFields(value),
         role: boundedString(value.role, 'Factory skill role', MAX_ROLE_LENGTH, IDENTIFIER_RE),
+        ...(agentId === undefined ? {} : { agentId }),
         ...(value.skillName === undefined
           ? { prompt: boundedString(value.prompt, 'Factory skill prompt', MAX_MESSAGE_LENGTH) }
           : {

@@ -27,6 +27,7 @@ import {
   boardFlow,
   boardForWorkItem,
   cardBoardFlow,
+  FACTORY_AGENT_ID,
   hasPullRequest,
   isPullRequestCard,
   isTerminalWorkItem,
@@ -163,8 +164,14 @@ export const isInteractiveDecision = (
   actor.human === true &&
   actor.trusted === true &&
   actor.factoryAuthored === false;
+/**
+ * A run for an agent the host runs (`runner.agentId`) is the host's to start. No lane here claims
+ * it, so it stays queued and untouched until the host's own worker claims it.
+ */
+const isHostAgentRun = (decision: Record<string, unknown>): boolean =>
+  decision.type === 'invokeSkill' && typeof decision.agentId === 'string' && decision.agentId !== FACTORY_AGENT_ID;
 const isAutomatedRunDecision = (decision: Record<string, unknown>, provenance: FactoryDecisionProvenance): boolean =>
-  isRunBearingDecision(decision) && !isInteractiveDecision(decision, provenance);
+  isRunBearingDecision(decision) && !isInteractiveDecision(decision, provenance) && !isHostAgentRun(decision);
 const MAX_INTERACTIVE_IN_FLIGHT = 2;
 const BOOKKEEPING_MAX_IN_FLIGHT = 4;
 // Staleness sweep: legacy/leaked active bindings (item deleted, transition
