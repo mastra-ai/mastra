@@ -1,4 +1,3 @@
-/** Thrown when the Platform API answers with an error status. */
 /**
  * A Platform request or provisioning failure. `status` is the HTTP status when the Platform refused a
  * request; it is undefined when a resource failed to provision or wasn't ready in time, and `body`
