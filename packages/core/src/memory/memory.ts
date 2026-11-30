@@ -23,7 +23,6 @@ import { assertEmbeddingDimension } from '../processors/memory/embedding-dimensi
 import type { RequestContext } from '../request-context';
 import type {
   MastraCompositeStore,
-  MemoryStorage,
   StorageListMessagesInput,
   StorageListThreadsInput,
   StorageListThreadsOutput,
@@ -73,54 +72,6 @@ function extractModelIdString(model: unknown): string | undefined {
     return (model as { id: string }).id;
   }
   return undefined;
-}
-
-/**
- * The store an `observational-memory` processor runs on, read from its engine.
- * Core cannot import the processor class from `@mastra/memory`, so this reads the shape structurally.
- */
-function getObservationalMemoryProcessorStore(processor: unknown): MemoryStorage | undefined {
-  const engine = (processor as { engine?: { getStorage?: () => unknown } }).engine;
-  const store = typeof engine?.getStorage === 'function' ? engine.getStorage() : undefined;
-  return store && typeof store === 'object' && 'supportsObservationalMemory' in store
-    ? (store as MemoryStorage)
-    : undefined;
-}
-
-type ProcessorGraphEntry = { type: string; step?: unknown; steps?: ProcessorGraphEntry[] };
-
-/**
- * Whether a processor workflow contains a step wrapping the processor with `id`, anywhere in its
- * graph (sequential, branch, parallel, loop, foreach, nested workflow). Mirrors the detection
- * `@mastra/memory` uses to let such a processor replace its config-enabled default.
- */
-function workflowContainsProcessorId(workflow: unknown, id: string): boolean {
-  const seen = new Set<unknown>();
-
-  const matchesStep = (step: unknown): boolean => {
-    if (!step || typeof step !== 'object' || seen.has(step)) return false;
-    seen.add(step);
-    const {
-      processorId,
-      id: stepId,
-      stepGraph,
-    } = step as {
-      processorId?: unknown;
-      id?: unknown;
-      stepGraph?: ProcessorGraphEntry[];
-    };
-    if (Array.isArray(stepGraph)) return stepGraph.some(matchesEntry);
-    return processorId !== undefined ? processorId === id : stepId === `processor:${id}`;
-  };
-
-  const isEntry = (value: unknown): value is ProcessorGraphEntry =>
-    !!value && typeof value === 'object' && 'type' in value && 'step' in value;
-
-  const matchesEntry = (entry: ProcessorGraphEntry): boolean =>
-    (isEntry(entry.step) ? matchesEntry(entry.step) : matchesStep(entry.step)) ||
-    (entry.steps ?? []).some(matchesEntry);
-
-  return matchesStep(workflow);
 }
 
 export type MemoryProcessorOpts = {
@@ -894,56 +845,6 @@ https://mastra.ai/en/docs/memory/overview`,
   }
 
   /**
-   * Whether observational memory takes over loading and saving message history.
-   * Observational memory is requested by config or by a configured `observational-memory`
-   * processor. It can only run on a memory store that supports it; on any other store this
-   * throws, because message history alone is not an equivalent substitute and silently
-   * dropping or degrading memory is worse than failing loudly.
-   *
-   * Config-enabled observational memory runs on this Memory's store. An explicitly configured
-   * processor runs on the store of its own engine, which can differ from this Memory's store,
-   * and replaces the config-enabled processor for that phase, so only its store is checked.
-   * A processor nested in a processor workflow replaces it as well.
-   */
-  protected observationalMemoryHandlesHistory(
-    configuredProcessors: (InputProcessorOrWorkflow | OutputProcessorOrWorkflow)[],
-    config: MemoryConfigInternal,
-    memoryStore: MemoryStorage | undefined,
-  ): boolean {
-    const storesInUse: (MemoryStorage | undefined)[] = configuredProcessors
-      .filter(p => !isProcessorWorkflow(p) && p.id === 'observational-memory')
-      .map(p => getObservationalMemoryProcessorStore(p) ?? memoryStore);
-    if (storesInUse.length === 0 && isObservationalMemoryEnabled(config.observationalMemory)) {
-      // A processor nested in a processor workflow also replaces the config-enabled one. Its
-      // engine is not reachable through the workflow step, so its store cannot be checked here.
-      const nestedProcessorReplacesConfig = configuredProcessors.some(
-        p => isProcessorWorkflow(p) && workflowContainsProcessorId(p, 'observational-memory'),
-      );
-      if (nestedProcessorReplacesConfig) return true;
-      storesInUse.push(memoryStore);
-    }
-    if (storesInUse.length === 0) return false;
-
-    const unsupportedStore = storesInUse.find(store => store && !store.supportsObservationalMemory);
-    if (!unsupportedStore) return true;
-
-    const storeName =
-      unsupportedStore === memoryStore
-        ? (this.storage.name ?? unsupportedStore.constructor.name)
-        : unsupportedStore.constructor.name;
-    throw new MastraError({
-      id: 'MASTRA_MEMORY_OBSERVATIONAL_MEMORY_UNSUPPORTED_STORE',
-      domain: ErrorDomain.MASTRA_MEMORY,
-      category: 'USER',
-      text:
-        `Observational memory is enabled, but the memory store ${storeName} does not support it. ` +
-        'Use a storage adapter that supports observational memory, or set observationalMemory: false in your Memory options ' +
-        'and remove any observational-memory processor from the agent inputProcessors and outputProcessors.',
-      details: { store: storeName },
-    });
-  }
-
-  /**
    * Get input processors for this memory instance
    * This allows Memory to be used as a ProcessorProvider in Agent's inputProcessors array.
    * @param configuredProcessors - Processors already configured by the user (for deduplication)
@@ -966,12 +867,10 @@ https://mastra.ai/en/docs/memory/overview`,
     // Check if user already manually added MessageHistory
     const hasMessageHistory = configuredProcessors.some(p => !isProcessorWorkflow(p) && p.id === 'message-history');
 
-    // Check if ObservationalMemory handles its own message loading and saving
-    const hasObservationalMemory = this.observationalMemoryHandlesHistory(
-      configuredProcessors,
-      effectiveConfig,
-      memoryStore,
-    );
+    // Check if ObservationalMemory is present (via processor or config) - it handles its own message loading and saving
+    const hasObservationalMemory =
+      configuredProcessors.some(p => !isProcessorWorkflow(p) && p.id === 'observational-memory') ||
+      isObservationalMemoryEnabled(effectiveConfig.observationalMemory);
 
     // MemoryInputFilter trims the request down to the part that stored history does
     // not already cover. That is only correct when a loader is about to pull stored
@@ -1132,7 +1031,12 @@ https://mastra.ai/en/docs/memory/overview`,
       }
     }
 
-    if (lastMessages.enabled && lastMessages.maxTokens !== undefined && !hasObservationalMemory) {
+    if (
+      lastMessages.enabled &&
+      lastMessages.maxTokens !== undefined &&
+      !isObservationalMemoryEnabled(effectiveConfig.observationalMemory) &&
+      !configuredProcessors.some(p => !isProcessorWorkflow(p) && p.id === 'observational-memory')
+    ) {
       const maxTokens = lastMessages.maxTokens;
       const atMaxRemoveTokens = lastMessages.atMaxRemoveTokens!;
       const limiter = new TokenLimiterProcessor({
@@ -1271,13 +1175,6 @@ https://mastra.ai/en/docs/memory/overview`,
       }
     }
 
-    // Checked even when message history is disabled, so an unsupported store fails before the model runs.
-    const hasObservationalMemory = this.observationalMemoryHandlesHistory(
-      configuredProcessors,
-      effectiveConfig,
-      memoryStore,
-    );
-
     const lastMessages = normalizeMessageHistoryConfig(effectiveConfig.lastMessages, effectiveConfig.messageHistory);
     if (lastMessages.enabled) {
       if (!memoryStore)
@@ -1290,6 +1187,11 @@ https://mastra.ai/en/docs/memory/overview`,
 
       // Check if user already manually added MessageHistory
       const hasMessageHistory = configuredProcessors.some(p => !isProcessorWorkflow(p) && p.id === 'message-history');
+
+      // Check if ObservationalMemory is present (via processor or config) - it handles its own message saving
+      const hasObservationalMemory =
+        configuredProcessors.some(p => !isProcessorWorkflow(p) && p.id === 'observational-memory') ||
+        isObservationalMemoryEnabled(effectiveConfig.observationalMemory);
 
       // Skip MessageHistory output processor if ObservationalMemory handles message saving
       if (!hasMessageHistory && !hasObservationalMemory) {

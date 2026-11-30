@@ -590,8 +590,23 @@ export class Memory extends MastraMemory {
     await this.pendingVectorCleanup;
   }
 
-  /** The shared ObservationalMemory engine. Lazily created on first access. */
+  /**
+   * The shared ObservationalMemory engine. Lazily created on first access.
+   * Resolves to `null` when the memory store does not support observational memory, so
+   * callers outside an agent run (routes, recall, cloning) return empty results.
+   */
   get omEngine(): Promise<ObservationalMemory | null> {
+    return this.getOMEngineForProcessor().then(engine =>
+      engine?.getStorage().supportsObservationalMemory ? engine : null,
+    );
+  }
+
+  /**
+   * The engine the observational-memory processor runs on. Not gated on store support:
+   * the store's observational-memory methods throw during the run instead of history
+   * being dropped silently.
+   */
+  private getOMEngineForProcessor(): Promise<ObservationalMemory | null> {
     if (!this._omEngine) {
       this._omEngine = this._initOMEngine().then(engine => {
         this._omEngineInstance = engine;
@@ -2327,7 +2342,7 @@ ${workingMemory}`;
     if (!omConfig) return null;
 
     const memoryStore = await this.storage.getStore('memory');
-    if (!memoryStore || !memoryStore.supportsObservationalMemory) return null;
+    if (!memoryStore) return null;
 
     const coreSupportsOM = coreFeatures.has('observationalMemory');
     if (!coreSupportsOM) {
@@ -4142,7 +4157,7 @@ Notes:
     const effectiveConfig = normalizeObservationalMemoryConfig(threadConfig.observationalMemory);
     if (!effectiveConfig) return null;
 
-    const engine = await this.omEngine;
+    const engine = await this.getOMEngineForProcessor();
     if (!engine) return null;
 
     const { ObservationalMemoryProcessor } = await import('./processors/observational-memory');
