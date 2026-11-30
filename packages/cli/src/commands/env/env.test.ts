@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isActiveDeployStatus, latestDeployByEnvironment } from './env.js';
 import type { EnvironmentDeploy } from './platform-api.js';
-import { restartEnvironment } from './platform-api.js';
+import { deleteEnvironment, restartEnvironment, restoreEnvironment } from './platform-api.js';
 
 function deploy(overrides: Partial<EnvironmentDeploy>): EnvironmentDeploy {
   return {
@@ -110,5 +110,68 @@ describe('restartEnvironment', () => {
     await expect(restartEnvironment('tok', 'org-1', 'proj-1', 'env-1')).rejects.toThrow(
       'Session expired. Run: mastra auth login',
     );
+  });
+});
+
+describe('deleteEnvironment and restoreEnvironment', () => {
+  const mockFetch = vi.fn();
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', mockFetch);
+    vi.stubEnv('MASTRA_PLATFORM_API_URL', 'http://localhost:9999');
+    mockFetch.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('reports until when a deleted environment can be restored', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        deletedAt: '2026-11-30T00:00:00.000Z',
+        undoUntil: '2026-12-02T00:00:00.000Z',
+      }),
+    });
+
+    await expect(deleteEnvironment('tok', 'org-1', 'proj-1', 'env-1')).resolves.toMatchObject({
+      undoUntil: '2026-12-02T00:00:00.000Z',
+    });
+    expect(mockFetch.mock.calls[0]![1].method).toBe('DELETE');
+  });
+
+  it('reports no undo window when the platform returns none', async () => {
+    mockFetch.mockResolvedValue({ ok: true, status: 204, json: async () => Promise.reject(new Error('no body')) });
+
+    await expect(deleteEnvironment('tok', 'org-1', 'proj-1', 'env-1')).resolves.toEqual({ undoUntil: null });
+  });
+
+  it('restores through the undelete endpoint', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ environment: { id: 'env-1', name: 'Staging', slug: 'staging' } }),
+    });
+
+    await expect(restoreEnvironment('tok', 'org-1', 'proj-1', 'env-1')).resolves.toMatchObject({ slug: 'staging' });
+
+    const [url, init] = mockFetch.mock.calls[0]!;
+    expect(url).toBe('http://localhost:9999/v1/projects/proj-1/environments/env-1/undelete');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer tok', 'x-organization-id': 'org-1' });
+  });
+
+  it('surfaces why a restore was refused', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: 'The undo window has passed' }),
+    });
+
+    await expect(restoreEnvironment('tok', 'org-1', 'proj-1', 'env-1')).rejects.toThrow('The undo window has passed');
   });
 });

@@ -10,6 +10,7 @@ import {
   createEnvironment,
   deleteEnvironment,
   restartEnvironment,
+  restoreEnvironment,
 } from './platform-api.js';
 import { resolveProject } from './resolve-project.js';
 import { registerEnvVarsCommands } from './vars.js';
@@ -104,6 +105,14 @@ export function registerEnvCommands(program: Command): Command {
     .option(...PROJECT_OPTION)
     .option('-y, --yes', 'Skip confirmation')
     .action(wrapAction(deleteEnvironmentAction));
+
+  env
+    .command('restore')
+    .description('Restore an environment deleted within its undo window')
+    .argument('<environmentId>', 'ID of the deleted environment (printed by `mastra env delete`)')
+    .option(...PROJECT_OPTION)
+    .option('--json', 'Output as JSON')
+    .action(wrapAction(restoreEnvironmentAction));
 
   env
     .command('restart')
@@ -333,6 +342,21 @@ async function deleteEnvironmentAction(envArg: string, options?: { project?: str
     }
   }
 
-  await deleteEnvironment(token, orgId, project.id, env.id);
+  const { undoUntil } = await deleteEnvironment(token, orgId, project.id, env.id);
   console.info('Environment deleted.');
+  if (undoUntil) {
+    console.info(`Restore it until ${undoUntil} with: mastra env restore ${env.id} --project ${project.id}`);
+  }
+}
+
+async function restoreEnvironmentAction(envId: string, options?: { project?: string; json?: boolean }) {
+  const token = await getToken();
+  const { orgId } = await resolveCurrentOrg(token);
+  const project = await resolveProject(token, orgId, options?.project);
+  const environment = await restoreEnvironment(token, orgId, project.id, envId);
+  if (options?.json) {
+    console.info(JSON.stringify(environment, null, 2));
+    return;
+  }
+  console.info(`Environment ${environment.name} (${environment.slug}) restored.`);
 }
