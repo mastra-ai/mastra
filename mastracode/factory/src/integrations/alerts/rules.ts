@@ -130,7 +130,7 @@ export class PlatformAlertRules {
   /**
    * Resolves that arrived before any card held their incident, by `org:incident`: one replayed
    * ahead of its open, or one that landed while its card was being filed. Applied once the card
-   * holds the incident; dropped when the incident's filing is rejected. Held in memory and bounded,
+   * holds the incident; dropped when the rules turn its filing down or file no card. Held in memory and bounded,
    * a lost entry just means the incident stays open on the card until its next event.
    */
   readonly #earlyResolves = new Map<string, { resolvedAt: string; event: PlatformAlertEvent }>();
@@ -434,9 +434,8 @@ export class PlatformAlertRules {
       return { status: 'replayed' };
     }
     if (outcome.status === 'rejected') {
-      if (plan.kind === 'create' || (plan.kind === 'reject' && event.type === 'alert.opened')) {
-        this.#earlyResolves.delete(earlyKey);
-      }
+      // A rule that turned the filing down; a below-floor fire isn't one, since a later raise can still file it.
+      if (plan.kind === 'create') this.#earlyResolves.delete(earlyKey);
       return { status: 'rejected', code: outcome.code ?? 'rejected' };
     }
     // Forget a remembered resolve only once this commit recorded it: a thread-only update doesn't,
