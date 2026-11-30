@@ -1125,7 +1125,7 @@ List all available scorer templates. Use the ID for the `add` command.
 
 These commands act as the signed-in user (run [`mastra auth login`](#mastra-auth-login) first, or set `MASTRA_API_TOKEN` in CI). The organization comes from `--org`, then `MASTRA_ORG_ID`, then the current organization. The project comes from `--project <id|slug>`, then `MASTRA_PROJECT_ID`, then the `.mastra-project.json` file in the current directory.
 
-Every option is available as a flag and no command prompts, so they run unattended in scripts and CI. Provisioning commands wait until the resource is ready and exit with an error if provisioning fails. Pass `--no-wait` to return as soon as the request is accepted. Every command accepts `--json` to print machine-readable output.
+Every option is available as a flag and no command prompts, so they run unattended in scripts and CI. Commands that provision something wait until it's ready and exit with an error if provisioning fails. `memory create`, `knowledge create`, and `filesystems create` also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text.
 
 Creating and deleting Memory and Knowledge instances requires the `admin` role in the organization.
 
