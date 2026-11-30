@@ -5,7 +5,8 @@
  * the whole text, the start of the text, a whole word, the start of a word, then anywhere inside a
  * word. So `ship` ranks `Shipyard` above `Mothership`. Keywords match like the text, but a row whose
  * own text answers any typed word ranks above every row found only through keywords (an alias, an id),
- * which still show, last, in their given order.
+ * which still show, last: ranked among themselves by how well their keywords match, with equal matches
+ * keeping their given order.
  */
 
 /** Tier scores: each tier stays above the next even after the tie-break penalties below. */
