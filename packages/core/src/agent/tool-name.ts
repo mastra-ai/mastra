@@ -33,11 +33,12 @@ export function formatToolName(name: string): string {
 }
 
 /**
- * The pre-format registration keys behind each formatted execution-tool map,
- * keyed by the map identity. `formatToolName` is many-to-one, so a canonical key
- * can belong to a different raw tool; only the raw keys distinguish them.
+ * Symbol under which a formatted execution-tools map carries the raw registration
+ * keys it was built from. A symbol keeps it out of `Object.keys`/`entries` and out
+ * of JSON, and enumerable so it survives a shallow copy (`{ ...tools }`) — the
+ * provenance must not depend on the map's object identity.
  */
-const rawToolNamesByTools = new WeakMap<Record<string, unknown>, ReadonlySet<string>>();
+const RAW_TOOL_NAMES = Symbol('mastra.rawToolNames');
 
 /**
  * Remember the raw registration keys a formatted tools map was built from.
@@ -46,14 +47,21 @@ const rawToolNamesByTools = new WeakMap<Record<string, unknown>, ReadonlySet<str
  * @internal
  */
 export function recordRawToolNames(tools: Record<string, unknown>, rawNames: Iterable<string>): void {
-  rawToolNamesByTools.set(tools, new Set(rawNames));
+  Object.defineProperty(tools, RAW_TOOL_NAMES, {
+    value: new Set(rawNames),
+    enumerable: true,
+    configurable: true,
+    writable: false,
+  });
 }
 
 /**
  * The raw registration keys behind a formatted tools map, or `undefined` when the
- * map was not produced by `Agent.convertTools`.
+ * map carries no provenance (was not produced by `Agent.convertTools`, or was
+ * rebuilt without its symbol).
  * @internal
  */
 export function rawToolNamesOf(tools: Record<string, unknown>): ReadonlySet<string> | undefined {
-  return rawToolNamesByTools.get(tools);
+  const value = (tools as { [RAW_TOOL_NAMES]?: unknown })[RAW_TOOL_NAMES];
+  return value instanceof Set ? (value as ReadonlySet<string>) : undefined;
 }

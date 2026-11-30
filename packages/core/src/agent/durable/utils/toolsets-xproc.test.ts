@@ -97,6 +97,21 @@ function workerWithOnlySlashTicket() {
   return setup({ echo, 'tickets/lookup-ticket': slashLookupTicket });
 }
 
+/**
+ * Make recovery see a copy of the agent's execution tools map — the same tool
+ * values, a new object — to prove raw-name provenance does not depend on the
+ * map's identity. `entries` additionally drops the symbol-keyed provenance.
+ */
+function withExecutionToolsCopy(mastra: Mastra, copy: 'spread' | 'entries' = 'spread') {
+  const agent = mastra.getAgentById('toolsets-agent');
+  const original = agent.getToolsForExecution.bind(agent);
+  agent.getToolsForExecution = (async (options: Parameters<typeof original>[0]) => {
+    const tools = await original(options);
+    return copy === 'spread' ? { ...tools } : Object.fromEntries(Object.entries(tools));
+  }) as typeof agent.getToolsForExecution;
+  return mastra;
+}
+
 const dottedToolset = { tickets: { 'tickets.lookup-ticket': lookupTicket } };
 
 afterEach(() => {
@@ -176,6 +191,51 @@ describe('cross-process toolsets', () => {
     const promise = resolve(workerWithOnlySlashTicket(), dottedToolset);
     await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
     await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
+  });
+
+  // A shallow copy of the execution tools map (new object, same tools) must keep
+  // raw-name provenance, so the exact registered tool still resolves...
+  it('rebuilds an exact raw name through a copied tools map (rebuildRunToolsFromMastra)', async () => {
+    const rebuilt = await rebuild(withExecutionToolsCopy(workerWithLookupTicket()), dottedToolset);
+    expect(rebuilt?.tools['tickets_lookup-ticket']).toBeDefined();
+    expect(rebuilt?.tools['tickets.lookup-ticket']).toBeUndefined();
+  });
+
+  it('resolves an exact raw name through a copied tools map (resolveRuntimeDependencies)', async () => {
+    const resolved = await resolve(withExecutionToolsCopy(workerWithLookupTicket()), dottedToolset);
+    expect(resolved.tools['tickets_lookup-ticket']).toBeDefined();
+  });
+
+  // ...while a colliding raw name the worker never registered still rejects.
+  it('rejects a colliding raw name through a copied tools map (rebuildRunToolsFromMastra)', async () => {
+    const promise = rebuild(withExecutionToolsCopy(workerWithOnlySlashTicket()), dottedToolset);
+    await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+    await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
+  });
+
+  it('rejects a colliding raw name through a copied tools map (resolveRuntimeDependencies)', async () => {
+    const promise = resolve(withExecutionToolsCopy(workerWithOnlySlashTicket()), dottedToolset);
+    await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+    await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
+  });
+
+  // A rebuild that drops provenance (not a plain shallow copy) cannot prove a
+  // reformatted persisted name, so it fails closed rather than accept a colliding
+  // tool...
+  it('fails closed for a reformatted name with no provenance (rebuildRunToolsFromMastra)', async () => {
+    const promise = rebuild(withExecutionToolsCopy(workerWithLookupTicket(), 'entries'), dottedToolset);
+    await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+    await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
+  });
+
+  // ...while an already-canonical persisted name still matches by key, because
+  // its raw form is its own.
+  it('matches an already-canonical name with no provenance', async () => {
+    const worker = setup({ echo, 'tickets_lookup-ticket': lookupTicket });
+    const rebuilt = await rebuild(withExecutionToolsCopy(worker, 'entries'), {
+      tickets: { 'tickets_lookup-ticket': lookupTicket },
+    });
+    expect(rebuilt?.tools['tickets_lookup-ticket']).toBeDefined();
   });
 
   it('throws from resolveRuntimeDependencies on a fresh worker when toolset tools are missing', async () => {

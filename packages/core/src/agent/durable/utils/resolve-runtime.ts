@@ -283,6 +283,11 @@ function isHydratedRegistryEntry(entry: RunRegistryEntry | undefined): boolean {
  * and `tickets/lookup-ticket` both become `tickets_lookup-ticket`). Match on the
  * raw registration keys the worker actually registered, not on the canonical
  * key alone, so recovery never resumes with the wrong tool (#31272).
+ *
+ * The raw keys ride on the tools map (see `recordRawToolNames`) so they survive a
+ * shallow copy. When a reformatted persisted name has no raw provenance we cannot
+ * prove identity, so we fail closed rather than accept a colliding tool; an
+ * already-canonical name is safe to match by key, since its raw form is its own.
  */
 function assertToolsetToolsAvailable(
   tools: Record<string, unknown>,
@@ -291,9 +296,10 @@ function assertToolsetToolsAvailable(
   runId: string,
 ): void {
   const rawToolNames = rawToolNamesOf(tools);
-  const missingToolsetTools = (toolsetToolNames ?? []).filter(name =>
-    rawToolNames ? !rawToolNames.has(name) : !(formatToolName(name) in tools),
-  );
+  const missingToolsetTools = (toolsetToolNames ?? []).filter(name => {
+    if (rawToolNames) return !rawToolNames.has(name);
+    return formatToolName(name) !== name || !(name in tools);
+  });
   if (missingToolsetTools.length > 0) {
     throw new MastraError({
       id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE',
