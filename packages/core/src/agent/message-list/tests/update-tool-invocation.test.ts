@@ -601,6 +601,65 @@ describe('MessageList.updateToolInvocation', () => {
     expect(parts[2].toolInvocation.args).toEqual({ name: 'comparison', _background: { disposition: 'deferred' } });
   });
 
+  it('should route a background result to the tagged occurrence, not a newer untagged copy with the same args (#31609)', () => {
+    const messageList = new MessageList();
+
+    // Two dispatches reused `call_0` with byte-identical args, so the task id is the
+    // only thing that names the occurrence the outcome belongs to. Task A is tagged;
+    // the copy after it carries no background metadata at all (a plain tool call, or a
+    // dispatch whose task stamp never landed). An untagged copy must not outrank the
+    // copy that names the requested task just because it is newer.
+    const msg = makeAssistantMessage([
+      {
+        type: 'tool-invocation',
+        toolInvocation: {
+          state: 'call',
+          toolCallId: 'call_0',
+          toolName: 'fetchRecord',
+          args: { name: 'comparison', _background: { disposition: 'deferred' } },
+          result: 'Background task started. Task ID: task-A.',
+        },
+        providerMetadata: { mastra: { backgroundTask: { taskId: 'task-A', status: 'running' } } },
+      },
+      { type: 'step-start' },
+      {
+        type: 'tool-invocation',
+        toolInvocation: {
+          state: 'call',
+          toolCallId: 'call_0',
+          toolName: 'fetchRecord',
+          args: { name: 'comparison', _background: { disposition: 'deferred' } },
+        },
+      },
+    ]);
+    messageList.add(msg, 'response');
+
+    const updated = messageList.updateToolInvocation(
+      {
+        type: 'tool-invocation',
+        toolInvocation: {
+          state: 'result',
+          toolCallId: 'call_0',
+          toolName: 'fetchRecord',
+          args: { name: 'comparison' },
+          result: { name: 'comparison', amount: 42 },
+        },
+      },
+      { backgroundTasks: { call_0: { taskId: 'task-A' } } },
+    );
+
+    expect(updated).toBe(true);
+
+    const parts = msg.content.parts as any[];
+    // Task A's occurrence receives its result...
+    expect(parts[0].toolInvocation.state).toBe('result');
+    expect(parts[0].toolInvocation.result).toEqual({ name: 'comparison', amount: 42 });
+    // ...and the newer untagged copy is left untouched: still pending, no task stamped onto it.
+    expect(parts[2].toolInvocation.state).toBe('call');
+    expect(parts[2].providerMetadata?.mastra?.backgroundTask).toBeUndefined();
+    expect(parts[2].toolInvocation.result).toBeUndefined();
+  });
+
   it('should skip user-role messages when searching', () => {
     const messageList = new MessageList();
 

@@ -1996,6 +1996,99 @@ describe('MessageList V5 Support', () => {
       expect(toolResultOutputs[2]).toEqual('mapped-c');
     });
 
+    it('should keep a later mapped output off a suspended call\u2019s pending placeholder (#31609)', async () => {
+      // With suspended calls kept, an unpaired suspended call is emitted as a `{status:'pending'}`
+      // placeholder, which holds a slot of its own. When a later step reuses the id with a mapped
+      // output, that mapping must land on the later occurrence, not slide onto the placeholder.
+      const list = new MessageList({ threadId, resourceId, filterIncompleteToolCalls: false });
+
+      list.add('Do the thing', 'input');
+
+      const suspended: MastraDBMessage = {
+        id: 'msg-suspended',
+        role: 'assistant',
+        createdAt: new Date(Date.now() - 20_000),
+        threadId,
+        resourceId,
+        content: {
+          format: 2,
+          parts: [
+            {
+              type: 'tool-invocation',
+              toolInvocation: { toolCallId: 'call-0', toolName: 'doThing', state: 'call', args: { q: 'a' } },
+            },
+          ],
+        },
+      };
+
+      // An unrelated result so the suspended call-0 is not paired by a following tool message and
+      // therefore receives a placeholder.
+      const unrelated: MastraDBMessage = {
+        id: 'msg-unrelated',
+        role: 'assistant',
+        createdAt: new Date(Date.now() - 15_000),
+        threadId,
+        resourceId,
+        content: {
+          format: 2,
+          parts: [
+            {
+              type: 'tool-invocation',
+              toolInvocation: {
+                toolCallId: 'other-1',
+                toolName: 'other',
+                state: 'result',
+                args: { q: 'x' },
+                result: { raw: 'other-raw' },
+              },
+            },
+          ],
+        },
+      };
+
+      // A later step reuses call-0 with its own mapped output.
+      const later: MastraDBMessage = {
+        id: 'msg-later',
+        role: 'assistant',
+        createdAt: new Date(Date.now() - 10_000),
+        threadId,
+        resourceId,
+        content: {
+          format: 2,
+          parts: [
+            {
+              type: 'tool-invocation',
+              toolInvocation: {
+                toolCallId: 'call-0',
+                toolName: 'doThing',
+                state: 'result',
+                args: { q: 'b' },
+                result: { raw: 'later-raw' },
+              },
+              providerMetadata: { mastra: { modelOutput: { type: 'text', value: 'mapped-later' } } },
+            },
+          ],
+        },
+      };
+
+      list.add(suspended, 'response');
+      list.add(unrelated, 'response');
+      list.add(later, 'response');
+
+      const prompt = await list.get.all.aiV5.llmPrompt();
+      const call0Outputs = prompt
+        .filter(m => m.role === 'tool')
+        .flatMap(m => (m as any).content as any[])
+        .filter(part => part.type === 'tool-result' && part.toolCallId === 'call-0')
+        .map(part => part.output?.value ?? part.output);
+
+      expect(call0Outputs).toHaveLength(2);
+      // The suspended call's placeholder stays a pending placeholder ...
+      expect(call0Outputs[0]).toEqual({ status: 'pending' });
+      // ... and the later occurrence keeps its own mapped output.
+      expect(call0Outputs[1]).toEqual('mapped-later');
+    });
+
     it('should preserve raw result in stored messages when modelOutput is set', async () => {
       const list = new MessageList({ threadId, resourceId });
 

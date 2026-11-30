@@ -1314,23 +1314,85 @@ export class MessageList {
         // mapping onto an earlier one.
         const holdsToolResultSlot = (state: string | undefined) =>
           state === 'result' || state === 'output-error' || state === 'output-denied';
+
+        // Every stored occurrence that reaches the prompt, in the order conversion emits it. A
+        // mapped output is filed per occurrence so a reused toolCallId cannot hand one occurrence's
+        // mapping to another; a hole keeps the raw result for an occurrence that was never mapped.
+        //
+        // A suspended `call` occurrence also holds a slot, but only when the prompt emits it as a
+        // result. Under `prompt-with-suspended` (filterIncompleteToolCalls: false) that happens only
+        // for a call the following tool message does not already pair by id — those get a synthetic
+        // `{status:'pending'}` placeholder, appended after that message's own results. A call that
+        // IS paired by id emits no result of its own and must not hold a slot, or the placeholder's
+        // slot would shift a later mapping onto it.
+        const mappedOutputOf = (part: (typeof this.messages)[number]['content']['parts'][number]) => {
+          const mastra = part.providerMetadata?.mastra as Record<string, unknown> | undefined;
+          // A nullish `modelOutput` means the tool's toModelOutput opted out of mapping, so the raw
+          // result must be kept; either way the occurrence holds a slot.
+          return mastra &&
+            typeof mastra === 'object' &&
+            Object.hasOwn(mastra, 'modelOutput') &&
+            mastra.modelOutput != null
+            ? mastra.modelOutput
+            : undefined;
+        };
+        const isSuspendedCall = (state: string | undefined) => state === 'call';
+        // Only the mode that pairs suspended calls can emit a placeholder for one; in the other
+        // modes an unpaired suspended call is dropped during conversion, so it holds no slot.
+        const keepsSuspendedCalls = this.promptConversionMode === 'prompt-with-suspended';
+
         const outputsByToolCallId = new Map<string, (unknown | undefined)[]>();
-        for (const dbMsg of this.messages) {
+        const pushOutput = (toolCallId: string, mapped: unknown | undefined) => {
+          const outputs = outputsByToolCallId.get(toolCallId) ?? [];
+          outputs.push(mapped);
+          outputsByToolCallId.set(toolCallId, outputs);
+        };
+        // Mirrors pairOrphanedToolCalls: a call is paired (and so emits no placeholder) when a
+        // tool RESULT for its id sits in this message or the tool message after it. Only results
+        // count — the message's own call parts are not a pairing.
+        const resultIdsInMessageOrNext = (messageIndex: number): Set<string> => {
+          const resultIds = new Set<string>();
+          const collectResults = (msg: (typeof this.messages)[number] | undefined) => {
+            if (!Array.isArray(msg?.content?.parts)) return;
+            for (const part of msg.content.parts) {
+              if (
+                part.type === 'tool-invocation' &&
+                part.toolInvocation?.toolCallId &&
+                holdsToolResultSlot(part.toolInvocation.state)
+              ) {
+                resultIds.add(part.toolInvocation.toolCallId);
+              }
+            }
+          };
+          collectResults(this.messages[messageIndex]);
+          collectResults(this.messages[messageIndex + 1]);
+          return resultIds;
+        };
+
+        for (let m = 0; m < this.messages.length; m++) {
+          const dbMsg = this.messages[m]!;
           if (dbMsg.content?.format !== 2 || !dbMsg.content.parts) continue;
 
+          const pendingSuspendedCalls: string[] = [];
           for (const part of dbMsg.content.parts) {
-            if (part.type !== 'tool-invocation' || !holdsToolResultSlot(part.toolInvocation?.state)) continue;
+            if (part.type !== 'tool-invocation') continue;
+            const toolCallId = part.toolInvocation?.toolCallId;
+            if (!toolCallId) continue;
 
-            const mastra = part.providerMetadata?.mastra as Record<string, unknown> | undefined;
-            // A nullish `modelOutput` means the tool's toModelOutput opted out of mapping, so the raw
-            // result must be kept; either way the occurrence holds a slot.
-            const mapped =
-              mastra && typeof mastra === 'object' && Object.hasOwn(mastra, 'modelOutput') && mastra.modelOutput != null
-                ? mastra.modelOutput
-                : undefined;
-            const outputs = outputsByToolCallId.get(part.toolInvocation.toolCallId) ?? [];
-            outputs.push(mapped);
-            outputsByToolCallId.set(part.toolInvocation.toolCallId, outputs);
+            const state = part.toolInvocation.state;
+            if (holdsToolResultSlot(state)) {
+              pushOutput(toolCallId, mappedOutputOf(part));
+            } else if (keepsSuspendedCalls && isSuspendedCall(state)) {
+              // The placeholder pairOrphanedToolCalls appends carries no mapping, so the slot is a hole.
+              pendingSuspendedCalls.push(toolCallId);
+            }
+          }
+
+          if (pendingSuspendedCalls.length > 0) {
+            const pairedIds = resultIdsInMessageOrNext(m);
+            for (const toolCallId of pendingSuspendedCalls) {
+              if (!pairedIds.has(toolCallId)) pushOutput(toolCallId, undefined);
+            }
           }
         }
 
@@ -2070,6 +2132,29 @@ export class MessageList {
       toolCallId
     ]?.taskId;
 
+    // Pass 0: when the write names a background task, that task id is the occurrence's
+    // identity and outranks every same-id copy that does not carry one. Search for the
+    // copy stamped with exactly this task id ACROSS all messages first: an untagged copy
+    // (a plain tool call, or a dispatch whose stamp never landed) may sit newer in the
+    // transcript and would otherwise capture the write in Pass 1, leaving the requested
+    // task unresolved and stamping a task it does not own onto its neighbour.
+    if (requestedBackgroundTaskId !== undefined) {
+      for (let m = this.messages.length - 1; m >= 0; m--) {
+        const msg = this.messages[m]!;
+        if (msg.role !== 'assistant' || !msg.content?.parts) continue;
+
+        for (let i = msg.content.parts.length - 1; i >= 0; i--) {
+          const part = msg.content.parts[i];
+          if (part?.type !== 'tool-invocation' || part.toolInvocation?.toolCallId !== toolCallId) continue;
+          const partBackgroundTask = part.providerMetadata?.mastra?.backgroundTask as { taskId?: string } | undefined;
+          if (partBackgroundTask?.taskId !== requestedBackgroundTaskId) continue;
+
+          this.mergeToolResultIntoPart(msg, i, inputPart, metadata);
+          return true;
+        }
+      }
+    }
+
     // Pass 1: exact toolCallId match. Covers client tools and well-behaved
     // providers where the call and result share an id.
     //
@@ -2090,7 +2175,8 @@ export class MessageList {
         if (part?.type !== 'tool-invocation' || part.toolInvocation?.toolCallId !== toolCallId) continue;
         // Skip a copy that names a DIFFERENT background task. Its identity is its task id,
         // not its args, so an identical-args copy for another dispatch must not receive this
-        // result. A copy without background metadata is not distinguishable and is left in.
+        // result. A copy without background metadata is not distinguishable and is left in
+        // (Pass 0 already claimed the copy that names the requested task, when there is one).
         if (requestedBackgroundTaskId !== undefined) {
           const partBackgroundTask = part.providerMetadata?.mastra?.backgroundTask as { taskId?: string } | undefined;
           if (partBackgroundTask?.taskId !== undefined && partBackgroundTask.taskId !== requestedBackgroundTaskId) {
