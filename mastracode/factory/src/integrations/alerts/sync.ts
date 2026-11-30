@@ -23,15 +23,20 @@ export interface AlertProjectCursor {
   /** Stream id of the last event this project settled; null starts at the oldest retained event. */
   after: string | null;
   /**
-   * Set on the first pass after the project was bound: events up to `until` are only applied for
-   * `incidents`, the incidents still open when it was bound, so old fires do not file cards.
+   * Set on the first pass after the project was bound, so old fires do not file cards: events up to
+   * `until` are only applied for `incidents`, the incidents still open when it was bound. After a
+   * rebind they are applied except for `closed`, the incidents that opened and resolved while the
+   * project was unbound.
    */
-  backfill?: { until: string; incidents: string[] };
+  backfill?: { until: string; incidents?: string[]; closed?: string[] };
   /**
-   * Set while a newly bound project's scan for open incidents is under way, a few pages per sync:
-   * the last event read and the incidents open as of it. Its pages finish before the project is fed.
+   * Set while the scan of a newly bound project is under way, a few pages per sync: the last event
+   * read and the incidents open as of it. A rebind scans from its place and also collects `closed`.
+   * Its pages finish before the project is fed.
    */
-  scan?: { through: string | null; open: string[] };
+  scan?: { through: string | null; open: string[]; closed?: string[] };
+  /** Set while the project is unbound; it keeps its place, and a rebind resumes from it. */
+  unbound?: true;
 }
 
 /** Cursor state for the one Platform org this Factory's credential reads, per bound project. */
@@ -102,26 +107,30 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
   const maxScanPages = deps.maxScanPages ?? DEFAULT_MAX_SCAN_PAGES;
 
   /**
-   * Reads a few more pages of a newly bound project's scan for the incidents still open. Once it
-   * reaches the log's end the project backfills those incidents up to there; true when it has.
+   * Reads a few more pages of a newly bound project's scan. Once it reaches the log's end the
+   * project backfills up to there (see `AlertProjectCursor.backfill`); true when it has.
    */
   const scanStep = async (place: AlertProjectCursor): Promise<boolean> => {
+    const resumed = place.scan?.closed !== undefined;
     let through = place.scan?.through ?? null;
     const open = new Set(place.scan?.open);
+    const closed = new Set(place.scan?.closed);
     for (let read = 0; read < maxScanPages; read++) {
       const page = await deps.listEvents(through ?? undefined);
       for (const event of page.events) {
         if (event.type === 'alert.opened') open.add(event.incident.id);
-        else if (event.type === 'alert.resolved') open.delete(event.incident.id);
+        else if (event.type === 'alert.resolved' && open.delete(event.incident.id)) closed.add(event.incident.id);
       }
       through = page.events.at(-1)?.streamId ?? through;
       if (!page.nextCursor || page.events.length === 0) {
         delete place.scan;
-        if (through) place.backfill = { until: through, incidents: [...open] };
+        if (through && through !== place.after) {
+          place.backfill = resumed ? { until: through, closed: [...closed] } : { until: through, incidents: [...open] };
+        }
         return true;
       }
     }
-    place.scan = { through, open: [...open] };
+    place.scan = { through, open: [...open], ...(resumed ? { closed: [...closed] } : {}) };
     return false;
   };
 
@@ -145,19 +154,27 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
     const cursor = await deps.loadCursor();
     const projects: Record<string, AlertProjectCursor> = {};
     // An unbound project keeps its place, so binding it again resumes there instead of scanning the
-    // log again; only a project that's gone drops it.
+    // whole log again; only a project that's gone drops it.
+    const bound = new Set(bindings.map(binding => binding.factoryProjectId));
     for (const [id, known] of Object.entries(cursor.projects ?? {})) {
-      if (owned.has(id)) projects[id] = known;
+      if (!owned.has(id)) continue;
+      projects[id] = bound.has(id) || known.unbound ? known : { ...known, unbound: true };
     }
     const save = () => deps.saveCursor({ projects });
-    if (Object.keys(cursor.projects ?? {}).some(id => !projects[id])) await save();
+    if (Object.entries(cursor.projects ?? {}).some(([id, known]) => projects[id] !== known)) await save();
     summary.projects = bindings.length;
 
     for (const binding of bindings) {
       const factoryProjectId = binding.factoryProjectId;
       let place = projects[factoryProjectId];
-      if (!place) {
+      if (!place || (place.unbound && place.backfill)) {
+        // New, or unbound before its first backfill finished: scan the log from the start.
         place = { after: null, scan: { through: null, open: [] } };
+        projects[factoryProjectId] = place;
+      } else if (place.unbound) {
+        // Rebound: scan what it missed, so incidents that came and went meanwhile don't file cards.
+        const { unbound: _unbound, ...kept } = place;
+        place = { ...kept, scan: kept.scan ?? { through: kept.after, open: [], closed: [] } };
         projects[factoryProjectId] = place;
       }
       if (place.scan) {
@@ -170,7 +187,8 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
       const ingestFor = (event: AlertEventPage['events'][number]): boolean => {
         const backfill = project.backfill;
         if (backfill && compareStreamIds(event.streamId, backfill.until) <= 0) {
-          if (!backfill.incidents.includes(event.incident.id)) return false;
+          if (backfill.incidents && !backfill.incidents.includes(event.incident.id)) return false;
+          if (backfill.closed?.includes(event.incident.id)) return false;
         }
         if (event.type !== 'alert.opened') return true;
         return takes(event);
