@@ -77,4 +77,25 @@ describe('loadBranchForkMarkers', () => {
 
     expect(markers.size).toBe(0);
   });
+
+  it('strips terminal control sequences from branch and parent titles', async () => {
+    const state = createState({
+      getBranchInfo: vi.fn(async () => ({
+        parentThreadId: 'parent-1',
+        branchPointMessageId: 'msg-fork',
+        branchPointCreatedAt: new Date('2026-09-18T00:00:00Z'),
+        branchCreatedAt: new Date('2026-09-19T12:00:00Z'),
+      })),
+      getParent: vi.fn(async () => ({ id: 'parent-1', title: 'Root\x1b]0;pwned\x07' })),
+      listBranches: vi.fn(async () => ({
+        branches: [{ thread: { id: 'branch-1', title: 'Child\x1b[2J' }, branch: { branchPointMessageId: 'msg-a' } }],
+      })),
+    });
+
+    const markers = await loadBranchForkMarkers(state as never);
+
+    const lines = [...markers.values()].flat();
+    expect(lines).toHaveLength(2);
+    expect(lines.join('\n')).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/);
+  });
 });

@@ -265,3 +265,57 @@ describe('handleBranchesCommand', () => {
     expect(state.session.thread.switch).not.toHaveBeenCalled();
   });
 });
+
+describe('branch command display text', () => {
+  const ESC = '\x1b';
+
+  it('strips terminal control sequences from the fork snippet and branch titles', async () => {
+    const hostile = `hi${ESC}]0;pwned\x07${ESC}[2Jthere`;
+    const state = createState({
+      listActiveMessages: vi.fn(async () => [
+        { id: 'msg-fork', role: 'user', content: { format: 2, parts: [{ type: 'text', text: hostile }] } },
+      ]),
+      branch: vi.fn(async () => ({
+        thread: { id: 'branch-1', title: `Evil${ESC}[2J` },
+        branch: {
+          parentThreadId: 'thread-1',
+          branchPointMessageId: 'msg-fork',
+          branchPointCreatedAt: new Date(),
+          branchCreatedAt: new Date(),
+        },
+      })),
+    });
+    mocks.askModalQuestion.mockResolvedValueOnce('Yes').mockResolvedValueOnce('');
+    const ctx = createCtx(state);
+
+    await handleBranchCommand(ctx as never);
+
+    const question = mocks.askModalQuestion.mock.calls[0]![1].question as string;
+    expect(question).not.toContain(ESC);
+    expect(question).not.toContain('\x07');
+    expect(mocks.resetUIAfterClone.mock.calls[0]![1]).not.toContain(ESC);
+    expect(mocks.resetUIAfterClone.mock.calls[0]![2]).not.toContain(ESC);
+  });
+
+  it('strips terminal control sequences from /branches options and /parent info', async () => {
+    const title = `Evil${ESC}[2J`;
+    const branchesState = createState({
+      listBranches: vi.fn(async () => ({
+        total: 1,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+        branches: [{ thread: { id: 'branch-1', title }, branch: { branchCreatedAt: new Date() } }],
+      })),
+    });
+    mocks.askModalQuestion.mockResolvedValueOnce('Cancel');
+    await handleBranchesCommand(createCtx(branchesState) as never);
+    const options = mocks.askModalQuestion.mock.calls[0]![1].options as Array<{ label: string }>;
+    expect(options.every(option => !option.label.includes(ESC))).toBe(true);
+
+    const parentState = createState({ getParent: vi.fn(async () => ({ id: 'parent-1', title })) });
+    const parentCtx = createCtx(parentState);
+    await handleParentCommand(parentCtx as never);
+    expect(parentCtx.showInfo.mock.calls.flat().join(' ')).not.toContain(ESC);
+  });
+});

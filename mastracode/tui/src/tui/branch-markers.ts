@@ -1,4 +1,15 @@
+import { stripControlChars } from './sanitize-ansi.js';
 import type { TUIState } from './state.js';
+
+// Thread titles and message text are user/model content: strip control
+// characters so they can't drive the terminal from a modal or info line.
+export function threadTitle(thread: { title?: string | null }): string {
+  return thread.title ? stripControlChars(thread.title) : '';
+}
+
+export function threadLabel(thread: { id: string; title?: string | null }): string {
+  return threadTitle(thread) || thread.id;
+}
 
 function addMarker(markers: Map<string, string[]>, messageId: string, line: string): void {
   const lines = markers.get(messageId) ?? [];
@@ -26,7 +37,7 @@ export async function loadBranchForkMarkers(state: TUIState): Promise<Map<string
 
     if (ownBranch) {
       const parent = await state.session.thread.getParent();
-      const parentLabel = parent?.title || ownBranch.parentThreadId;
+      const parentLabel = (parent && threadTitle(parent)) || ownBranch.parentThreadId;
       const forkedAt = new Date(ownBranch.branchCreatedAt).toLocaleString();
       addMarker(
         markers,
@@ -36,7 +47,7 @@ export async function loadBranchForkMarkers(state: TUIState): Promise<Map<string
     }
 
     for (const entry of children) {
-      const label = entry.thread.title || entry.thread.id;
+      const label = threadLabel(entry.thread);
       addMarker(markers, entry.branch.branchPointMessageId, `⎇ Branch "${label}" forked here — /branches to view`);
     }
   } catch {

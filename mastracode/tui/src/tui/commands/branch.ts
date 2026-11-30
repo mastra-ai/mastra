@@ -1,7 +1,9 @@
 import { ThreadLockError } from '@mastra/code-sdk/utils/thread-lock';
 import { disposeAssistantRenderState } from '../assistant-render-registry.js';
+import { threadLabel, threadTitle } from '../branch-markers.js';
 import { getMessageText } from '../db-message-parts.js';
 import { askModalQuestion } from '../modal-question.js';
+import { stripControlChars } from '../sanitize-ansi.js';
 import { resetUIAfterClone } from './clone.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -66,7 +68,7 @@ export async function handleBranchCommand(ctx: SlashCommandContext): Promise<voi
     return;
   }
 
-  const snippet = getMessageText(forkMessage).replace(/\s+/g, ' ').trim();
+  const snippet = stripControlChars(getMessageText(forkMessage)).replace(/\s+/g, ' ').trim();
   const forkLabel = snippet.length > 60 ? `${snippet.slice(0, 60)}…` : snippet;
   const answer = await askModalQuestion(state.ui, {
     question: forkLabel ? `Branch from "${forkLabel}"?` : `Branch from this ${forkMessage.role} message?`,
@@ -86,7 +88,7 @@ export async function handleBranchCommand(ctx: SlashCommandContext): Promise<voi
       ...(customTitle ? { title: customTitle } : {}),
     });
     state.pendingNewThread = false;
-    const label = result.thread.title || result.thread.id;
+    const label = threadLabel(result.thread);
     await resetUIAfterClone(ctx, label, `Branched thread: ${label}`);
   } catch (error) {
     if (isBranchingUnsupported(error)) {
@@ -121,7 +123,7 @@ export async function handleParentCommand(ctx: SlashCommandContext): Promise<voi
     return;
   }
 
-  await switchToThread(ctx, parent.id, `Switched to parent: ${parent.title || parent.id}`);
+  await switchToThread(ctx, parent.id, `Switched to parent: ${threadLabel(parent)}`);
 }
 
 /**
@@ -150,8 +152,10 @@ export async function handleBranchesCommand(ctx: SlashCommandContext): Promise<v
   }
 
   const cancelLabel = 'Cancel';
-  const labelFor = (entry: (typeof branches)[number]) =>
-    entry.thread.title ? `${entry.thread.title} · ${entry.thread.id.slice(0, 8)}` : entry.thread.id;
+  const labelFor = (entry: (typeof branches)[number]) => {
+    const title = threadTitle(entry.thread);
+    return title ? `${title} · ${entry.thread.id.slice(0, 8)}` : entry.thread.id;
+  };
   const answer = await askModalQuestion(state.ui, {
     question: `Branches of this thread (${branches.length}):`,
     options: [
@@ -167,5 +171,5 @@ export async function handleBranchesCommand(ctx: SlashCommandContext): Promise<v
   const selected = branches.find(entry => labelFor(entry) === answer);
   if (!selected) return;
 
-  await switchToThread(ctx, selected.thread.id, `Switched to branch: ${selected.thread.title || selected.thread.id}`);
+  await switchToThread(ctx, selected.thread.id, `Switched to branch: ${threadLabel(selected.thread)}`);
 }
