@@ -3,6 +3,10 @@ import useDocusaurusContext from '@docusaurus/useDocusaurusContext'
 import { CookieConsent } from '@site/src/components/cookie/cookie-consent'
 import { mountWebMcp } from '@site/src/theme/webmcp'
 import type { AlgoliaPluginData } from '@mastra/docusaurus-plugin-algolia'
+import {
+  DocsAgentChatProvider,
+  DocsChatProvider as DocsAgentPanelProvider,
+} from '@mastra/docusaurus-plugin-docs-agent/client'
 import { DocsChatProvider, KapaChatProvider } from '@mastra/docusaurus-plugin-kapa/client'
 import { PostHogProvider } from 'posthog-js/react'
 import React, { useEffect } from 'react'
@@ -33,7 +37,12 @@ export default function Root({ children }: { children: React.ReactNode }) {
     >
       <CookieConsent />
       <DocsChatProvider>
-        <KapaChatProvider>{children}</KapaChatProvider>
+        {/* Each chat provider renders its children unchanged when its plugin is not registered. */}
+        <KapaChatProvider>
+          <DocsAgentPanelProvider>
+            <DocsAgentChatProvider>{children}</DocsAgentChatProvider>
+          </DocsAgentPanelProvider>
+        </KapaChatProvider>
       </DocsChatProvider>
     </PostHogProvider>
   )

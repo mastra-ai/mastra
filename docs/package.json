@@ -58,6 +58,7 @@
     "@hookform/resolvers": "^5.9.2",
     "@kapaai/react-sdk": "^0.9.10",
     "@mastra/docusaurus-plugin-algolia": "^1.1.3",
+    "@mastra/docusaurus-plugin-docs-agent": "0.1.0",
     "@mastra/docusaurus-plugin-kapa": "^1.2.1",
     "@mdx-js/react": "^3.1.1",
     "@mermaid-js/layout-elk": "^0.1.9",

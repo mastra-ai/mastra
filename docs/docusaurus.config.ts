@@ -5,6 +5,7 @@ import remarkModelTokens from './src/plugins/remark-model-tokens'
 import type { Config } from '@docusaurus/types'
 import type { Options as PresetOptions, ThemeConfig } from '@docusaurus/preset-classic'
 import type { AlgoliaPluginOptions } from '@mastra/docusaurus-plugin-algolia'
+import type { DocsAgentPluginOptions } from '@mastra/docusaurus-plugin-docs-agent'
 import type { KapaPluginOptions } from '@mastra/docusaurus-plugin-kapa'
 import type * as OpenApiPlugin from 'docusaurus-plugin-openapi-docs'
 import * as GATEWAY_API from './scripts/gateway-api/constants'
@@ -24,7 +25,15 @@ const ADMONITIONS_CONFIG = {
 // build time, and the build still succeeds. Fail production deploys instead so
 // a dropped env var (e.g. filtered out by turbo) can't ship unnoticed.
 // CI, preview and local builds may legitimately run without these secrets.
-const REQUIRED_PRODUCTION_ENV = ['ALGOLIA_APP_ID', 'ALGOLIA_SEARCH_API_KEY', 'KAPA_INTEGRATION_ID', 'KAPA_GROUP_ID']
+// Setting DOCS_AGENT_URL swaps the Kapa "Ask AI" chat for the Mastra docs agent.
+// Unset, the site uses Kapa exactly as before; unsetting it is the rollback.
+const DOCS_AGENT_URL = process.env.DOCS_AGENT_URL?.trim()
+
+const REQUIRED_PRODUCTION_ENV = [
+  'ALGOLIA_APP_ID',
+  'ALGOLIA_SEARCH_API_KEY',
+  ...(DOCS_AGENT_URL ? [] : ['KAPA_INTEGRATION_ID', 'KAPA_GROUP_ID']),
+]
 if (process.env.VERCEL_ENV === 'production') {
   const missing = REQUIRED_PRODUCTION_ENV.filter(name => !process.env[name])
   if (missing.length > 0) {
@@ -54,6 +63,12 @@ const kapaThemes: Config['themes'] =
         ],
       ]
     : []
+
+// Register exactly one chat theme: both replace `DocRoot/Layout/Main`, so only
+// the last one registered would work.
+const chatThemes: Config['themes'] = DOCS_AGENT_URL
+  ? [['@mastra/docusaurus-plugin-docs-agent', { baseUrl: DOCS_AGENT_URL } satisfies DocsAgentPluginOptions]]
+  : kapaThemes
 
 const config: Config = {
   title: 'Mastra Docs',
@@ -208,7 +223,7 @@ const config: Config = {
       } satisfies AlgoliaPluginOptions,
     ],
   ],
-  themes: ['@docusaurus/theme-mermaid', 'docusaurus-theme-openapi-docs', ...kapaThemes],
+  themes: ['@docusaurus/theme-mermaid', 'docusaurus-theme-openapi-docs', ...chatThemes],
   presets: [
     [
       'classic',
@@ -225,7 +240,7 @@ const config: Config = {
         },
         blog: false,
         theme: {
-          customCss: './custom.css',
+          customCss: DOCS_AGENT_URL ? ['./custom.css', './src/css/docs-agent.css'] : './custom.css',
         },
         sitemap: {
           lastmod: 'date',

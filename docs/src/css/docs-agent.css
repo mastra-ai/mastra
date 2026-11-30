@@ -1,0 +1,13 @@
+/*
+ * Docs agent chat styles. docusaurus.config.ts loads this file only when
+ * DOCS_AGENT_URL is set: the plugin reuses the Kapa plugin's class names, so
+ * loading it next to Kapa would change the Kapa panel.
+ *
+ * Utilities for the plugin's markup go in the `components` layer, below the
+ * site's own utilities from custom.css. A second copy in the `utilities` layer
+ * would come later in the cascade and override responsive variants such as
+ * `hidden lg:block`.
+ */
+@import 'tailwindcss/theme' theme(reference);
+@import 'tailwindcss/utilities' layer(components) source(none);
+@import '@mastra/docusaurus-plugin-docs-agent';
