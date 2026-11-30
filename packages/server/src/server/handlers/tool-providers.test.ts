@@ -655,7 +655,7 @@ describe('LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE', () => {
     ]);
   });
 
-  it('does not look up connection owners for non-admins, who never see them', async () => {
+  it("resolves only the caller's own profile for non-admins, never other owners", async () => {
     const listConnections = vi.fn().mockResolvedValue({
       items: [{ connectionId: 'ca_mine', status: 'active', authorId: 'user_42' }],
     });
@@ -674,8 +674,8 @@ describe('LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE', () => {
       requestContext,
     } as any);
 
-    expect(getUsers).not.toHaveBeenCalled();
-    expect(result.items[0]).not.toHaveProperty('author');
+    expect(getUsers).toHaveBeenCalledWith(['user_42']);
+    expect(result.items[0]?.author).toEqual({ id: 'user_42', name: 'Someone' });
   });
 
   it('admin + authorId=X: scopes to only that author', async () => {

@@ -523,15 +523,12 @@ export const LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE = createRoute({
         return scope === queryScope;
       });
 
-      // Only admins see who owns a connection, so only they pay for the lookup.
-      const authors = isAdmin
-        ? await prepareAuthorEnrichment(
-            mastra,
-            requestContext,
-            visibleItems.map(item => item.authorId),
-            isStudioClientTypeHeader(request?.headers.get(MASTRA_CLIENT_TYPE_HEADER) ?? undefined),
-          )
-        : null;
+      const authors = await prepareAuthorEnrichment(
+        mastra,
+        requestContext,
+        visibleItems.map(item => item.authorId),
+        isStudioClientTypeHeader(request?.headers.get(MASTRA_CLIENT_TYPE_HEADER) ?? undefined),
+      );
 
       return {
         items: visibleItems.map(item => {

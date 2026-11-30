@@ -283,7 +283,7 @@ export const listConnectionsResponseSchema = z.object({
       authorId: z.string().optional().describe('Owner of the connection (when known)'),
       author: resolvedAuthorSchema
         .optional()
-        .describe('Resolved owner identity, returned to admins when the auth provider can look users up'),
+        .describe('Resolved owner identity, present when the auth provider can look the owner up'),
       scope: connectionScopeSchema
         .optional()
         .describe('Persisted scope from tool_provider_connections. Missing for rows that predate the scope field.'),
