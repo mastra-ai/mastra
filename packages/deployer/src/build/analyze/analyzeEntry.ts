@@ -6,7 +6,7 @@ import json from '@rollup/plugin-json';
 import virtual from '@rollup/plugin-virtual';
 import { resolveModule } from 'local-pkg';
 import { rollup } from 'rollup';
-import type { OutputChunk, Plugin, SourceMap } from 'rollup';
+import type { OutputChunk, Plugin, RollupCache, SourceMap } from 'rollup';
 import type { WorkspacePackageInfo } from '../../bundler/workspaceDependencies';
 import { mastraInternalAliasPlugin, mastraToolsAliasPlugin } from '../bundler';
 import { getPackageMetadata, getPackageRootPath, isOptionalPeerOfImporter } from '../package-info';
@@ -377,6 +377,14 @@ export type AnalyzeEntryResult = {
   };
 };
 
+/**
+ * Rollup transform caches carried through a single analysis run, keyed by the run's shared
+ * `analyzeCache` and then by sourcemap mode (sourcemap and non-sourcemap builds produce different
+ * module transforms, so they cannot share a cache). The `WeakMap` key scopes reuse to one run:
+ * nothing outlives the run's analyzer, and separate concurrent runs never share a cache.
+ */
+const rollupCachesByAnalyzeCache = new WeakMap<Map<string, AnalyzeEntryResult>, Map<boolean, RollupCache>>();
+
 export async function analyzeEntry(
   {
     entry,
@@ -433,6 +441,12 @@ export async function analyzeEntry(
     return effectiveAnalyzeCache.get(cacheKey)!;
   }
 
+  // A run shares one `analyzeCache`; every entry in it reuses Rollup's transform output per
+  // sourcemap mode instead of re-transforming the same workspace sources.
+  const rollupCaches = rollupCachesByAnalyzeCache.get(effectiveAnalyzeCache) ?? new Map<boolean, RollupCache>();
+  rollupCachesByAnalyzeCache.set(effectiveAnalyzeCache, rollupCaches);
+  const previousRollupCache = rollupCaches.get(sourcemapEnabled);
+
   const activeEntries = providedActiveEntries ?? new Set<string>();
   const shouldTrackEntry = Boolean(resolvedEntry && !activeEntries.has(resolvedEntry));
   if (resolvedEntry && shouldTrackEntry) {
@@ -457,7 +471,13 @@ export async function analyzeEntry(
         configEntryFile,
       }).concat(collectDynamicImporters(dynamicImporters)),
       external: id => DEPS_TO_IGNORE.some(dep => isDependencyPartOfPackage(id, dep)),
+      cache: previousRollupCache,
     });
+
+    // Carry this pass's transform cache into the next entry of the same run.
+    if (optimizerBundler.cache) {
+      rollupCaches.set(sourcemapEnabled, optimizerBundler.cache);
+    }
 
     const { output } = await (async () => {
       try {
