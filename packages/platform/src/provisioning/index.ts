@@ -571,24 +571,23 @@ export class PlatformSandboxes {
   constructor(
     private readonly api: PlatformApi,
     private readonly projectId: string,
-    private readonly proxy: (provider: PlatformSandboxRecord['provider']) => PlatformClient,
+    private readonly proxy: PlatformClient,
   ) {}
 
   /**
-   * Runs a shell command in a sandbox through the Platform, whichever provider runs the sandbox,
-   * and resolves with its output once it exits. Pass untrusted values quoted, or through `env`.
+   * Runs a shell command in a sandbox through the Platform and resolves with its output once it
+   * exits. Pass untrusted values quoted, or through `env`.
    */
   async exec(
     sandboxId: string,
     command: string,
     options: PlatformSandboxExecOptions = {},
   ): Promise<PlatformSandboxExecResult> {
-    const { provider } = await this.get(sandboxId);
     const { timeoutSeconds } = options;
     const timeoutSec = timeoutSeconds ? Math.ceil(timeoutSeconds) : undefined;
     // The Platform answers a missing cwd with a 500, so change directory in the shell instead.
     const script = options.cwd ? `cd -- ${quote(options.cwd)} || exit 1\n${command}` : command;
-    const response = await this.proxy(provider).request(`/sandbox/${id(sandboxId)}/exec`, {
+    const response = await this.proxy.request(`/sandbox/${id(sandboxId)}/exec`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ command: script, env: options.env, timeoutSec }),

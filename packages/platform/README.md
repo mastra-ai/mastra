@@ -88,7 +88,7 @@ const workspace = new Workspace({ filesystem: await platform.getFilesystem('buck
 const mastra = new Mastra({ storage: await platform.getStorage('db_123') });
 ```
 
-Each of these is the framework type it stands in for: `getMemory` returns a `MastraMemory`, `getKnowledge` a `Knowledge`, `getFilesystem` a `MastraFilesystem`, `createSandbox` and `getSandbox` a `MastraSandbox`, and `getStorage` a `MastraStorage`. `connect` is the `ConnectClient` from `@mastra/connect`; an end user's connections are visible to, and removable by, only that end user. `getStorage` loads the store for the database's kind, so install it alongside: `@mastra/libsql` for Turso, `@mastra/pg` for Neon and Postgres, `@mastra/redis` for Redis. `getSandbox` and `sandboxes.exec` reach the sandbox through the provider that runs it; `createSandbox` with a `sandboxId` reattaches if it can and otherwise starts a new one.
+Each of these is the framework type it stands in for: `getMemory` returns a `MastraMemory`, `getKnowledge` a `Knowledge`, `getFilesystem` a `MastraFilesystem`, `createSandbox` and `getSandbox` a `MastraSandbox`, and `getStorage` a `MastraStorage`. `connect` is the `ConnectClient` from `@mastra/connect`; an end user's connections are visible to, and removable by, only that end user. `getStorage` loads the store for the database's kind, so install it alongside: `@mastra/libsql` for Turso, `@mastra/pg` for Neon and Postgres, `@mastra/redis` for Redis. Sandboxes run on E2B, whatever `SANDBOX_PROVIDER` is set to. `createSandbox` with a `sandboxId` reattaches if it can and otherwise starts a new one.
 
 ### Provisioning projects
 
