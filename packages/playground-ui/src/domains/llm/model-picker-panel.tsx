@@ -282,6 +282,7 @@ export function ModelPickerPanel({
         <CommandList
           scrollArea
           className={modelPickerStyles.list}
+          scrollAreaClassName={modelPickerStyles.listScrollArea}
           scrollAreaViewportClassName={cn(modelPickerStyles.listViewport, sheet && 'max-h-[45dvh]')}
         >
           <CommandEmpty className={modelPickerStyles.empty}>No matching model.</CommandEmpty>
@@ -347,7 +348,7 @@ export function ModelPickerPanel({
           ) : null}
         </CommandList>
       </Command>
-      {settings ? <div className={cn('border-t border-border p-3', sheet && 'px-4')}>{settings}</div> : null}
+      {settings ? <div className={cn('shrink-0 border-t border-border p-3', sheet && 'px-4')}>{settings}</div> : null}
     </>
   );
 }

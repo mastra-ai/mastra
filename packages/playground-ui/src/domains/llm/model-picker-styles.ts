@@ -6,20 +6,25 @@ import { cn } from '@/utils/cn';
  * one divider under the filters, and rows on the menu item rhythm in a list that scrolls under them.
  */
 export const modelPickerStyles = {
-  popup: cn(menuPopupClass, 'max-h-none w-80 overflow-hidden p-0'),
+  /**
+   * Never taller than the space beside the trigger: the header and settings keep their height, and the list shrinks and
+   * scrolls. Taller than a plain menu (`--spacing-dropdown`), since the list has its own cap.
+   */
+  popup: cn(menuPopupClass, 'flex max-h-(--available-height) w-80 flex-col overflow-hidden p-0'),
   /** Groups lose their own inset (the list has it) and read as sentence-case labels, like a Combobox's. */
   command: cn(
-    'rounded-none bg-transparent',
+    'min-h-0 rounded-none bg-transparent',
     '**:[[cmdk-group-heading]]:px-[calc(var(--spacing)*2+1px)] **:[[cmdk-group]]:p-0',
     '**:[[cmdk-item]]:min-h-control-md **:[[cmdk-item]]:gap-2 **:[[cmdk-item]]:py-1 **:[[cmdk-item]]:text-menu',
   ),
-  header: 'border-b border-border',
+  header: 'shrink-0 border-b border-border',
   /** Its own divider sets the search apart from the filters and notice under it. */
   searchWrapper: cn(menuSearchClasses.container, 'gap-0'),
   searchInput: cn(menuSearchClasses.input, 'rounded-none py-0'),
   /** The list scrolls in a ScrollArea, like a Combobox's: its edges fade as rows pass under them. */
   list: 'p-1',
-  listViewport: 'max-h-dropdown overscroll-contain scroll-py-8',
+  listScrollArea: 'flex min-h-0 flex-col',
+  listViewport: 'max-h-dropdown min-h-0 overscroll-contain scroll-py-8',
   empty: cn(menuEmptyClass, 'm-1'),
   note: 'px-[calc(var(--spacing)*2+1px)] py-1.5',
   /** The phone sheet: touch-sized search and rows, with body-size text to match. */
