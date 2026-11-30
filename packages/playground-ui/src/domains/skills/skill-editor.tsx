@@ -1,28 +1,55 @@
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { SkillEditorFields } from './skill-editor-fields';
 import { SkillSaveBar } from './skill-save-bar';
-import type { SkillEditsState, SavedSkill } from './use-skill-edits';
+import { SkillUpload } from './skill-upload';
+import type { SavedSkill, SkillDraft, SkillEditsState } from './use-skill-edits';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
+import { SegmentedControl, SegmentedControlItem } from '@/ds/components/SegmentedControl';
 
-export interface SkillEditorProps {
+const SKILL_FOLDER_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_SKILL_NAME_LENGTH = 64;
+
+function nameProblem(name: string): string | undefined {
+  if (name === '' || (SKILL_FOLDER_NAME_RE.test(name) && name.length <= MAX_SKILL_NAME_LENGTH)) return undefined;
+  return `Use up to ${MAX_SKILL_NAME_LENGTH} lowercase letters, digits, and single hyphens, such as release-notes.`;
+}
+
+function createProblem(name: string, description: string): string | undefined {
+  if (name === '') return 'Name the skill to create it.';
+  if (nameProblem(name)) return 'Fix the name to create it.';
+  if (description.trim() === '') return 'Add a description to create it.';
+  return undefined;
+}
+
+type SkillSource = 'write' | 'upload';
+
+interface SkillEditorBaseProps {
+  /** From `useSkillEdits(saved)`, or `useSkillEdits(NEW_SKILL)` with `onCreate`. */
   edits: SkillEditsState;
   readOnly?: boolean;
-  /** Save bar text while there are unsaved changes. */
+  /** Save bar text while there are unsaved changes, e.g. who gets the skill. */
   status: string;
   saving: boolean;
   /** Disables Save and Discard, e.g. while the host deletes the skill. */
   busy?: boolean;
   error?: string;
-  onSave: (sent: SavedSkill) => void;
   /** Called after the edits are dropped, so the host can reset its mutation. */
   onDiscard?: () => void;
   /** Badges, actions and notices drawn between the description and the instructions. */
   notices?: ReactNode;
 }
 
-/** Factory's skill editor: inline description and instructions, and a save bar once they change. */
+export type SkillEditorProps = SkillEditorBaseProps &
+  (
+    | { onSave: (sent: SavedSkill) => void; onCreate?: never }
+    /** Creates a new skill: the name is editable, a SKILL.md can fill the fields, and the save bar says Create. */
+    | { onCreate: (draft: SkillDraft) => void; onSave?: never }
+  );
+
+/** Factory's skill editor for saved and new skills: inline fields, and a save bar once they change. */
 export function SkillEditor({
   edits,
   readOnly = false,
@@ -31,25 +58,65 @@ export function SkillEditor({
   busy = false,
   error,
   onSave,
+  onCreate,
   onDiscard,
   notices,
 }: SkillEditorProps) {
+  const [source, setSource] = useState<SkillSource>('write');
+  const creating = onCreate !== undefined && !readOnly;
   const disabled = saving || busy;
+  const problem = creating ? createProblem(edits.name, edits.description) : undefined;
+
+  const fields = (
+    <SkillEditorFields
+      name={
+        creating
+          ? {
+              value: edits.name,
+              onChange: value => edits.setName(value.trim()),
+              problem: nameProblem(edits.name),
+              autoFocus: true,
+            }
+          : undefined
+      }
+      readOnly={readOnly}
+      description={edits.description}
+      descriptionRequired={!creating}
+      onDescriptionChange={edits.setDescription}
+      instructions={edits.instructions}
+      onInstructionsChange={edits.setInstructions}
+      notices={notices}
+    />
+  );
+
   return (
     <div className="flex flex-col gap-8">
-      <SkillEditorFields
-        readOnly={readOnly}
-        description={edits.description}
-        descriptionRequired
-        onDescriptionChange={edits.setDescription}
-        instructions={edits.instructions}
-        onInstructionsChange={edits.setInstructions}
-        notices={notices}
-      />
+      {creating ? (
+        <div className="flex flex-col gap-6">
+          <SegmentedControl aria-label="Start from" className="self-start" value={source} onValueChange={setSource}>
+            <SegmentedControlItem value="write">Write</SegmentedControlItem>
+            <SegmentedControlItem value="upload">Upload</SegmentedControlItem>
+          </SegmentedControl>
+          {source === 'upload' ? (
+            <SkillUpload
+              onLoad={skill => {
+                edits.setName(skill.name.trim());
+                edits.setDescription(skill.description);
+                edits.setInstructions(skill.instructions);
+                setSource('write');
+              }}
+            />
+          ) : (
+            <div inert={saving}>{fields}</div>
+          )}
+        </div>
+      ) : (
+        fields
+      )}
 
       {!readOnly && edits.changed && (
         <SkillSaveBar
-          status={status}
+          status={problem ?? status}
           notices={
             error && (
               <Notice variant="destructive" role="alert">
@@ -69,15 +136,29 @@ export function SkillEditor({
           >
             Discard
           </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => onSave({ description: edits.description, instructions: edits.instructions })}
-            disabled={disabled}
-            loading={saving}
-          >
-            Save
-          </Button>
+          {creating ? (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() =>
+                onCreate?.({ name: edits.name, description: edits.description, instructions: edits.instructions })
+              }
+              disabled={problem !== undefined || source === 'upload'}
+              loading={saving}
+            >
+              Create
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => onSave?.({ description: edits.description, instructions: edits.instructions })}
+              disabled={disabled}
+              loading={saving}
+            >
+              Save
+            </Button>
+          )}
         </SkillSaveBar>
       )}
     </div>
