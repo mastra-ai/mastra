@@ -81,7 +81,11 @@ export async function runScheduleTick({
   dispatch: (fire: DueScheduleFire) => Promise<void>;
   onError: (error: unknown, schedule: Schedule) => void;
 }): Promise<DueScheduleFire[]> {
-  const due = await store.listDueSchedules(now, limit, { tenants: true });
+  // Stores without tenant views ignore `tenants`, so rows without a tenant are dropped here too:
+  // those belong to the in-process Scheduler.
+  const due = (await store.listDueSchedules(now, limit, { tenants: true })).filter(
+    schedule => schedule.tenantId !== undefined,
+  );
   const fired: DueScheduleFire[] = [];
   for (const schedule of due) {
     try {

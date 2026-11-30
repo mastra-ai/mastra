@@ -82,6 +82,17 @@ describe('runScheduleTick', () => {
     expect(new Set(fires.map(f => f.runId)).size).toBe(1);
   });
 
+  it('never fires a schedule without a tenant, even from a store that ignores the tenants option', async () => {
+    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(store, { id: 'workflow-schedule', nextFireAt: NOW - 5000 });
+    const listDue = store.listDueSchedules.bind(store);
+    store.listDueSchedules = (now, limit) => listDue(now, limit);
+    const { fires, dispatch } = recorder();
+    expect(await runScheduleTick({ store, now: NOW, dispatch, onError: failOnError })).toEqual([]);
+    expect(fires).toEqual([]);
+    expect((await store.getSchedule('workflow-schedule'))?.nextFireAt).toBe(NOW - 5000);
+  });
+
   it('leaves schedules without a tenant to the in-process Scheduler, even when they are due first', async () => {
     const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
     await add(root, { id: 'workflow-schedule', nextFireAt: NOW - 5000 });
