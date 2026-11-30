@@ -11,7 +11,8 @@ export interface DocumentEditorHeaderProps {
 
 export function DocumentEditorHeader({ title, description, badge }: DocumentEditorHeaderProps) {
   return (
-    <div>
+    // The gap keeps the outlines of an editable title and description from overlapping.
+    <div className="flex flex-col gap-1.5">
       <span className="flex min-w-0 items-center gap-2">
         <Txt as="h2" variant="heading" tone="ink" className="min-w-0 flex-1">
           {title}

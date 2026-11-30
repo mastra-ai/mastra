@@ -6,6 +6,6 @@ import { cn } from '@/lib/utils';
  */
 export const headerFieldClassName = cn(
   'block w-full rounded-sm bg-transparent zoom-safe-text text-inherit placeholder:text-placeholder',
-  'outline-1 outline-offset-4 outline-transparent outline-dashed hover:outline-border-strong focus:outline-border-focus',
+  'outline-1 outline-offset-2 outline-transparent outline-dashed hover:outline-border-strong focus:outline-border-focus',
   'aria-invalid:outline-destructive-foreground aria-invalid:focus:outline-destructive-foreground',
 );
