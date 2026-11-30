@@ -7,11 +7,13 @@
  * for each project, so a sandbox can carry that project's credentials.
  */
 
+import type { FactorySandboxBuild } from '@mastra/core/workspace';
+import { listEnvironmentBuilds } from './build-history.js';
+import type { ScheduleService } from './build-schedule.js';
 import { checkEnvironmentBuild } from './build-workflow.js';
 import type { EnvironmentBuildWorkflowResult } from './build-workflow.js';
 import { MAX_BUILD_WAIT_MS, errorReason, runEnvironmentBuild } from './build.js';
 import type { EnvironmentBuildDeps, EnvironmentBuildOutcome, EnvironmentBuildTrigger } from './build.js';
-import type { ScheduleService } from './build-schedule.js';
 import type { EnvironmentHeads } from './heads.js';
 
 export const DEFAULT_BUILD_CHECK_SECONDS = 15;
@@ -95,6 +97,10 @@ export class QueuedEnvironmentBuilds {
     }
     return outcome;
   };
+
+  /** Past builds, newest first; `undefined` when the project's sandbox keeps no history. */
+  history = async (projectId: string): Promise<FactorySandboxBuild[] | undefined> =>
+    listEnvironmentBuilds(await this.#options.deps(projectId), projectId);
 
   /** The worker entry: runs one queued task. */
   handle = async (task: EnvironmentBuildTask): Promise<void> => {
