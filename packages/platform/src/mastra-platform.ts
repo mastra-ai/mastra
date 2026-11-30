@@ -1,10 +1,15 @@
 import { MastraClient } from '@mastra/client-js';
 import { ConnectClient } from '@mastra/connect';
 import type { MastraStorage } from '@mastra/core/storage';
-import { PlatformFilesystem, PlatformSandbox } from '@mastra/platform-workspace';
+import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/platform-workspace';
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { PlatformAgent, toAgentBody } from './agents/platform-agent';
 import type { CreatePlatformAgentInput, PlatformAgentRecord } from './agents/platform-agent';
+import { PlatformBrowsers } from './browser/browsers';
+import { PlatformBrowser } from './browser/index';
+import type { PlatformBrowserOptions } from './browser/index';
+import { PlatformDatasets } from './datasets/platform-datasets';
+import { PlatformGateway } from './gateway/index';
 import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
@@ -31,7 +36,7 @@ export interface PlatformStorageOptions {
 
 type ProjectScoped<T> = Omit<T, 'accessToken' | 'projectId' | 'fetch'>;
 
-export interface MastraPlatformOptions {
+export interface MastraProjectOptions {
   /**
    * Platform access token, organization API key, or `mastra auth login` session token. Falls back to
    * `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`.
@@ -39,7 +44,7 @@ export interface MastraPlatformOptions {
   accessToken?: string;
   /**
    * Mastra Platform project ID. Falls back to `MASTRA_PROJECT_ID`, then to the project a project
-   * access token was issued for. Only project methods need it.
+   * access token was issued for.
    */
   projectId?: string;
   /**
@@ -51,6 +56,12 @@ export interface MastraPlatformOptions {
   apiUrl?: string;
   fetch?: typeof fetch;
 }
+
+/**
+ * Options for `MastraPlatform`. The same as `MastraProjectOptions`, except that `projectId` is only
+ * needed by the methods that work in a project.
+ */
+export type MastraPlatformOptions = MastraProjectOptions;
 
 export type ManagedAgentsSetupStatus = 'none' | 'provisioning' | 'ready' | 'failed';
 
@@ -78,72 +89,74 @@ interface ProjectServices {
   client: MastraClient;
   connect: ConnectClient;
   environments: PlatformEnvironments;
+  gateway: PlatformGateway;
   memoryInstances: PlatformMemoryInstances;
   knowledgeInstances: PlatformKnowledgeInstances;
   databases: PlatformDatabases;
   filesystems: PlatformFilesystems;
   sandboxes: PlatformSandboxes;
+  browsers: PlatformBrowsers;
+}
+
+/** Credentials and endpoints from options, falling back to the environment. */
+function resolveOptions(options: MastraProjectOptions, client: string) {
+  const accessToken = options.accessToken ?? env('MASTRA_PLATFORM_ACCESS_TOKEN') ?? env('MASTRA_PLATFORM_SECRET_KEY');
+  if (!accessToken) {
+    throw new Error(`${client}: accessToken is required. Pass it or set MASTRA_PLATFORM_ACCESS_TOKEN`);
+  }
+  const apiUrl = options.apiUrl ?? env('MASTRA_PLATFORM_API_URL') ?? DEFAULT_API_URL;
+  const organizationId = options.organizationId ?? env('MASTRA_ORG_ID');
+  const api = new PlatformApi({ apiUrl, accessToken, organizationId, fetch: options.fetch });
+  return { accessToken, apiUrl, organizationId, api };
 }
 
 /**
- * Client for the Mastra Platform API.
+ * One Mastra Platform project: its managed agents, services, and provisioning, without passing the
+ * project ID to each call. Get one from `MastraPlatform.getProject(projectId)`.
  *
  * @example
  * ```ts
- * const platform = new MastraPlatform({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
- * const agent = await platform.createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
- * const response = await agent.stream('Where is my invoice?', { memory: { thread: 'thread-1', resource: 'user-1' } });
+ * const project = platform.getProject('proj_123');
+ * const agents = await project.listAgents();
+ * const agent = await project.createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
  * ```
  */
-export class MastraPlatform {
-  /** The organization's projects. */
-  readonly projects: PlatformProjects;
-  readonly #options: MastraPlatformOptions;
+export class MastraProject {
+  readonly #options: MastraProjectOptions;
   readonly #accessToken: string;
   readonly #apiUrl: string;
+  readonly #organizationId: string | undefined;
   readonly #api: PlatformApi;
   readonly #projectId: string | undefined;
   #project: ProjectServices | undefined;
+  #datasets: PlatformDatasets | undefined;
 
-  constructor(options: MastraPlatformOptions = {}) {
-    const accessToken = options.accessToken ?? env('MASTRA_PLATFORM_ACCESS_TOKEN') ?? env('MASTRA_PLATFORM_SECRET_KEY');
-    if (!accessToken) throw new Error('MastraPlatform: accessToken is required');
+  constructor(options: MastraProjectOptions = {}) {
+    const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, new.target.name);
     this.#options = options;
     this.#accessToken = accessToken;
-    this.#apiUrl = options.apiUrl ?? env('MASTRA_PLATFORM_API_URL') ?? DEFAULT_API_URL;
+    this.#apiUrl = apiUrl;
+    this.#organizationId = organizationId;
+    this.#api = api;
     this.#projectId = options.projectId ?? env('MASTRA_PROJECT_ID') ?? tokenProjectId(accessToken);
-    this.#api = new PlatformApi({
-      apiUrl: this.#apiUrl,
-      accessToken,
-      organizationId: options.organizationId ?? env('MASTRA_ORG_ID'),
-      fetch: options.fetch,
-    });
-    this.projects = new PlatformProjects(this.#api);
   }
 
   /** The project this client works in. Throws when none was given or found. */
   get projectId(): string {
     if (!this.#projectId) {
       throw new Error(
-        'MastraPlatform: projectId is required. Pass it, set MASTRA_PROJECT_ID, or use platform.getProject(id)',
+        this instanceof MastraPlatform
+          ? 'MastraPlatform: projectId is required. Pass it, set MASTRA_PROJECT_ID, or use platform.getProject(id)'
+          : 'MastraProject: projectId is required. Pass it or set MASTRA_PROJECT_ID',
       );
     }
     return this.#projectId;
   }
 
-  /**
-   * A client for another project in the organization, with the same credentials. It has everything
-   * this client has (`listAgents()`, `createAgent()`, `getMemory()`, ...), scoped to that project.
-   * Makes no request: a project that doesn't exist fails on first use.
-   */
-  getProject(projectId: string): MastraPlatform {
-    return new MastraPlatform({ ...this.#options, accessToken: this.#accessToken, projectId });
-  }
-
   get #services(): ProjectServices {
     if (this.#project) return this.#project;
     const projectId = this.projectId;
-    const organizationId = this.#options.organizationId ?? env('MASTRA_ORG_ID');
+    const organizationId = this.#organizationId;
     this.#project = {
       client: new MastraClient({
         baseUrl: this.#apiUrl,
@@ -161,11 +174,15 @@ export class MastraPlatform {
         fetch: this.#options.fetch,
       }),
       environments: new PlatformEnvironments(this.#api, projectId),
+      gateway: new PlatformGateway(this.#api, projectId),
       memoryInstances: new PlatformMemoryInstances(this.#api, projectId),
       knowledgeInstances: new PlatformKnowledgeInstances(this.#api, projectId),
       databases: new PlatformDatabases(this.#api, projectId),
       filesystems: new PlatformFilesystems(this.#api, projectId),
       sandboxes: new PlatformSandboxes(this.#api, projectId),
+      browsers: new PlatformBrowsers(
+        new PlatformClient({ accessToken: this.#accessToken, projectId, fetch: this.#options.fetch }),
+      ),
     };
     return this.#project;
   }
@@ -181,6 +198,11 @@ export class MastraPlatform {
   /** The project's environments. */
   get environments(): PlatformEnvironments {
     return this.#services.environments;
+  }
+
+  /** The project's Mastra Gateway: API keys, their spend, the models they can call, and usage. */
+  get gateway(): PlatformGateway {
+    return this.#services.gateway;
   }
 
   /** Provision and manage the project's hosted Memory instances. Use `getMemory()` to read and write one. */
@@ -206,6 +228,21 @@ export class MastraPlatform {
   /** The Platform's records of the project's sandboxes. Use `createSandbox` or `getSandbox` to run commands. */
   get sandboxes(): PlatformSandboxes {
     return this.#services.sandboxes;
+  }
+
+  /** The project's hosted browser sessions. Use `createBrowser` to give an agent a hosted browser. */
+  get browsers(): PlatformBrowsers {
+    return this.#services.browsers;
+  }
+
+  /**
+   * The project's datasets and experiments, with the same methods as core's `mastra.datasets`.
+   * Run experiments from your own code and save them with `createExperiment`, `submitExperimentResult` and
+   * `finalizeExperiment`; `startExperiment` isn't supported. Needs managed agents set up.
+   */
+  get datasets(): PlatformDatasets {
+    this.#datasets ??= new PlatformDatasets(this.#services.client);
+    return this.#datasets;
   }
 
   /** Whether the project is set up to run managed agents. */
@@ -391,10 +428,58 @@ export class MastraPlatform {
     const sandboxProvider = options.sandboxProvider ?? (await this.sandboxes.get(sandboxId)).provider;
     return this.createSandbox({ ...options, sandboxId, sandboxProvider, reattach: 'required' });
   }
+
+  /**
+   * Hosted browsers for an agent's `browser`, in this project. Each thread gets its own browser by
+   * default, ended when the thread's browser closes; with `scope: 'shared'`, every thread drives one
+   * browser, ended when this one closes. Pass `environmentId` or set `MASTRA_ENVIRONMENT_ID`. Makes
+   * no request: browsers start when an agent first uses them.
+   */
+  createBrowser(options: ProjectScoped<PlatformBrowserOptions> = {}): PlatformBrowser {
+    return new PlatformBrowser({
+      ...options,
+      accessToken: this.#accessToken,
+      projectId: this.projectId,
+      fetch: this.#options.fetch,
+    });
+  }
 }
 
 /** An agent's model as `provider/model`, however the Platform splits it into provider and ID. */
 function gatewayModel(provider: string | undefined, modelId: string | undefined) {
   if (!modelId) return undefined;
   return modelId.includes('/') || !provider || provider === 'mastra' ? modelId : `${provider}/${modelId}`;
+}
+
+/**
+ * Client for the Mastra Platform API: the organization's projects, plus everything a
+ * `MastraProject` has for the project the credentials name (`projectId`, `MASTRA_PROJECT_ID`, or a
+ * project access token's project).
+ *
+ * @example
+ * ```ts
+ * const platform = new MastraPlatform({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
+ * const agent = await platform.createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+ * const response = await agent.stream('Where is my invoice?', { memory: { thread: 'thread-1', resource: 'user-1' } });
+ * ```
+ */
+export class MastraPlatform extends MastraProject {
+  /** The organization's projects. */
+  readonly projects: PlatformProjects;
+  readonly #options: MastraPlatformOptions;
+
+  constructor(options: MastraPlatformOptions = {}) {
+    super(options);
+    const { accessToken, api } = resolveOptions(options, 'MastraPlatform');
+    this.#options = { ...options, accessToken };
+    this.projects = new PlatformProjects(api);
+  }
+
+  /**
+   * One project in the organization, with the same credentials. Makes no request: a project that
+   * doesn't exist fails on first use.
+   */
+  getProject(projectId: string): MastraProject {
+    return new MastraProject({ ...this.#options, projectId });
+  }
 }

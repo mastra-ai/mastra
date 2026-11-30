@@ -16,7 +16,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { MastraPlatform, PlatformAgent, PlatformMemory } from './index';
+import { MastraPlatform, MastraProject, PlatformAgent, PlatformMemory } from './index';
 
 const PROJECT_ID = 'proj_123';
 // A project access token is a JWT naming its project; the Platform verifies the signature.
@@ -571,6 +571,14 @@ describe('MastraPlatform credentials', () => {
     await agent.delete();
   });
 
+  it('works in one project on its own, without the organization client', async () => {
+    const project = new MastraProject({ accessToken: ACCESS_TOKEN, projectId: PROJECT_ID, apiUrl: platformApi.apiUrl });
+    const agent = await project.createAgent({ name: 'Standalone', instructions: 'Help with billing.' });
+    expect(Object.keys(await project.listAgents())).toContain(agent.id);
+    expect((await project.getAgent(agent.id)).name).toBe('Standalone');
+    await agent.delete();
+  });
+
   it('rejects a request made with a token the Platform does not accept', async () => {
     const client = new MastraPlatform({ accessToken: 'sk_wrong', projectId: PROJECT_ID, apiUrl: platformApi.apiUrl });
 
@@ -589,5 +597,14 @@ describe('MastraPlatform credentials', () => {
     delete process.env.MASTRA_PLATFORM_ACCESS_TOKEN;
     delete process.env.MASTRA_PLATFORM_SECRET_KEY;
     expect(() => new MastraPlatform()).toThrow('MastraPlatform: accessToken is required');
+    expect(() => new MastraProject()).toThrow('MastraProject: accessToken is required');
+  });
+
+  it('names MastraProject, not a method it lacks, when it has no project', async () => {
+    delete process.env.MASTRA_PROJECT_ID;
+    const project = new MastraProject({ accessToken: 'sk_org_key' });
+    await expect(async () => project.listAgents()).rejects.toThrow(
+      /^MastraProject: projectId is required. Pass it or set MASTRA_PROJECT_ID$/,
+    );
   });
 });
