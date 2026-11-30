@@ -1,3 +1,4 @@
+import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import type { OAuthStartResponse, ProviderInfo } from '@mastra/client-js';
 import {
   useRemoveProviderAccount,
@@ -127,7 +128,11 @@ export function ConnectedProviderRow({
       credential={credential}
       disabled={disabled || pending !== undefined}
       onSignInAgain={onSignInStarted && signInExpired && !several ? () => startSignIn(onSignInStarted) : undefined}
-      onAddAccount={onSignInStarted ? () => startSignIn(onSignInStarted, { addAccount: true }) : undefined}
+      onAddAccount={
+        onSignInStarted && accounts.length < MAX_OAUTH_ACCOUNTS_PER_PROVIDER
+          ? () => startSignIn(onSignInStarted, { addAccount: true })
+          : undefined
+      }
       signOutLabel={several ? 'Sign out of all accounts' : 'Sign out'}
       onSignOut={signOut}
       onUpdateKey={provider.connectWithMastraAccount ? undefined : onUpdateKey}

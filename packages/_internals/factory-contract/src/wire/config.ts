@@ -40,6 +40,9 @@ export type ProviderCredentialSource =
   | 'stored-user'
   | 'stored-org';
 
+/** How many subscriptions a provider can hold at one scope: a user's own, or the org's. */
+export const MAX_OAUTH_ACCOUNTS_PER_PROVIDER = 10;
+
 /** One subscription signed in for a provider. Never carries its tokens. */
 export interface ProviderAccountInfo {
   id: string;

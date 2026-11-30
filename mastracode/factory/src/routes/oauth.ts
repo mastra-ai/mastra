@@ -18,6 +18,7 @@
  * user codes, poll delays).
  */
 
+import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import { nextPollDelayMs } from '@mastra/code-sdk/auth/device-code';
 import { completeAnthropicLogin, startAnthropicLogin } from '@mastra/code-sdk/auth/providers/anthropic';
 import {
@@ -37,8 +38,9 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 
-import { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
+import { ModelCredentialsStorage, OAuthAccountLimitError } from '../storage/domains/credentials/base.js';
 import type {
+  AddAccountOptions,
   LoginAccountTarget,
   LoginCredentialScope,
   LoginSessionKind,
@@ -219,9 +221,15 @@ async function accountLabel(authProviderId: string, credentials: OAuthCredential
     .catch(() => undefined);
 }
 
+const ACCOUNT_LIMIT_REACHED = {
+  error: 'account_limit_reached',
+  message: `A provider holds at most ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`,
+};
+
 /**
  * Persist completed OAuth credentials — user-scoped unless the flow was
  * started org-wide — onto the subscription the flow was started for.
+ * Stores nothing and says so when it would be one subscription too many.
  */
 async function persistOAuthCredential({
   ctx,
@@ -237,38 +245,39 @@ async function persistOAuthCredential({
   credentials: OAuthCredentials;
   authStorage: AuthStorage | undefined;
   onCredentialsChanged: (tenant: { orgId: string; userId?: string }) => void;
-}): Promise<void> {
+}): Promise<'stored' | 'account_limit_reached'> {
   const authProviderId = getAuthProviderId(provider);
   const target = session.accountTarget;
   if (ctx.mode === 'tenant') {
     const scope = session.credentialScope ?? 'user';
     const tenant = { orgId: ctx.orgId, ...(scope === 'org' ? {} : { userId: ctx.userId }) };
-    const replaceAccountId = !target
-      ? (await ctx.storage.listAccounts(ctx.orgId, ctx.userId)).find(
-          account => account.provider === authProviderId && account.scope === scope,
-        )?.id
-      : 'accountId' in target
-        ? target.accountId
-        : undefined;
+    // A start that names no subscription comes from a client that knows one per provider.
+    const replace: AddAccountOptions['replace'] = !target ? 'first' : 'accountId' in target ? target : undefined;
     const label = await accountLabel(authProviderId, credentials);
-    await ctx.storage.addAccount(
-      tenant,
-      authProviderId,
-      { type: 'oauth', ...credentials },
-      { ...(label ? { label } : {}), ...(replaceAccountId ? { replaceAccountId } : {}) },
-    );
+    try {
+      await ctx.storage.addAccount(
+        tenant,
+        authProviderId,
+        { type: 'oauth', ...credentials },
+        { ...(label ? { label } : {}), ...(replace ? { replace } : {}) },
+      );
+    } catch (error) {
+      if (error instanceof OAuthAccountLimitError) return 'account_limit_reached';
+      throw error;
+    }
     onCredentialsChanged(tenant);
-    return;
+    return 'stored';
   }
   if (!authStorage) throw new Error('Credential storage is not available');
   if (!target) {
     await authStorage.addAccount(authProviderId, credentials);
-    return;
+    return 'stored';
   }
   const replaceAccountId = 'accountId' in target ? target.accountId : undefined;
   const stillHeld = authStorage.listAccounts(authProviderId).some(account => account.id === replaceAccountId);
   // A subscription removed while the flow ran becomes a new one, as in tenant mode.
   await authStorage.addAccount(authProviderId, credentials, stillHeld ? { replaceAccountId } : { activate: false });
+  return 'stored';
 }
 
 async function readJsonBody(c: Context): Promise<Record<string, unknown>> {
@@ -414,7 +423,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
           }
 
-          await persistOAuthCredential({
+          const outcome = await persistOAuthCredential({
             ctx,
             provider,
             session: claimed,
@@ -423,6 +432,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             onCredentialsChanged,
           });
           await (await sessionStore(ctx)).deleteLoginSession(sessionId);
+          if (outcome === 'account_limit_reached') return c.json(ACCOUNT_LIMIT_REACHED, 409);
           return c.json({ status: 'complete', ok: true });
         },
       }),
@@ -486,7 +496,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
           }
 
           if (result.status === 'complete') {
-            await persistOAuthCredential({
+            const outcome = await persistOAuthCredential({
               ctx,
               provider,
               session: claimed,
@@ -495,6 +505,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
               onCredentialsChanged,
             });
             await (await sessionStore(ctx)).deleteLoginSession(sessionId);
+            if (outcome === 'account_limit_reached') return c.json(ACCOUNT_LIMIT_REACHED, 409);
             return c.json({ status: 'complete', ok: true });
           }
 

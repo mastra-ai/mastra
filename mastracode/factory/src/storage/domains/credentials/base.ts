@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto';
  * any replica can complete or poll a flow started on another.
  */
 
+import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import type { CredentialScope, LoginSessionKind } from '@internal/factory-contract';
 
 import { getOAuthProvider } from '@mastra/code-sdk/auth/storage';
@@ -66,8 +67,20 @@ export interface CredentialAccount {
 
 export interface AddAccountOptions {
   label?: string;
-  /** Sign in again to this account: its tokens are replaced and its place in the order kept. */
-  replaceAccountId?: string;
+  /**
+   * The held account this sign-in takes the place of, keeping its id and its
+   * place in the order: the one signed in again to, or `'first'` for a sign-in
+   * that names none, as when a provider held a single credential. Absent, the
+   * sign-in is one more account beside the others.
+   */
+  replace?: 'first' | { accountId: string };
+}
+
+/** The provider already holds as many subscriptions at that scope as it can. */
+export class OAuthAccountLimitError extends Error {
+  constructor(provider: string) {
+    super(`${provider} already holds ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts at this scope`);
+  }
 }
 
 /** Result of per-caller resolution: the winning credential and its scope. */
@@ -384,8 +397,16 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
 
   /**
    * Store an OAuth sign-in as one of the provider's subscriptions at that
-   * scope. A sign-in to a subscription already held updates it in place; a
-   * new one is added after the others; the first replaces any API key.
+   * scope. A sign-in to a subscription already held updates that account in
+   * place, whichever account it was aimed at; otherwise it takes the place of
+   * the account `replace` names, or is added after the others. The first
+   * replaces any API key.
+   *
+   * A provider that reports no account identity (Anthropic, GitHub Copilot)
+   * cannot tell that a new sign-in is a subscription it already holds, so
+   * there the same subscription signed in twice is held as two accounts.
+   *
+   * @throws OAuthAccountLimitError when the sign-in would be one account too many.
    */
   async addAccount(
     tenant: CredentialTenant,
@@ -395,6 +416,9 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
   ): Promise<void> {
     const encrypted = await this.encryption.encrypt(credential);
     const now = new Date();
+    const label = options.label !== undefined ? { label: options.label } : {};
+    const { replace } = options;
+    let full = false;
     const updated = await this.#db.updateAtomic<CredentialDbRow>(
       'model_provider_credentials',
       tenantWhere(tenant, provider),
@@ -404,28 +428,29 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         if (first.type !== 'oauth') {
           return { ...fresh, type: 'oauth', label: options.label ?? null, account_id: null, extra_accounts: null };
         }
-        const isTarget = (id: string, held: OAuthCredential) =>
-          options.replaceAccountId ? options.replaceAccountId === id : sameSubscription(provider, held, credential);
-        if (isTarget(firstAccountId(row), first)) {
-          return { ...fresh, ...(options.label !== undefined ? { label: options.label } : {}) };
-        }
-
         const extras = await this.#extras(row);
-        const index = extras.findIndex(account => isTarget(account.id, account.credential));
-        if (index >= 0) {
-          const { refreshFailedAt: _cleared, ...held } = extras[index]!;
-          extras[index] = { ...held, credential, ...(options.label !== undefined ? { label: options.label } : {}) };
+        const held = [{ id: firstAccountId(row), credential: first }, ...extras];
+        const same = held.findIndex(account => sameSubscription(provider, account.credential, credential));
+        const aimed =
+          replace === 'first' ? 0 : replace ? held.findIndex(account => account.id === replace.accountId) : -1;
+        // The account that already is this subscription wins over the one aimed at:
+        // replacing the aimed one would hold the subscription twice and drop the other.
+        const index = same >= 0 ? same : aimed;
+        if (index === 0) return { ...fresh, ...label };
+
+        if (index > 0) {
+          const { refreshFailedAt: _cleared, ...kept } = extras[index - 1]!;
+          extras[index - 1] = { ...kept, credential, ...label };
+        } else if (held.length >= MAX_OAUTH_ACCOUNTS_PER_PROVIDER) {
+          full = true;
+          return null;
         } else {
-          extras.push({
-            id: randomUUID(),
-            ...(options.label !== undefined ? { label: options.label } : {}),
-            credential,
-            addedAt: now.toISOString(),
-          });
+          extras.push({ id: randomUUID(), ...label, credential, addedAt: now.toISOString() });
         }
         return { extra_accounts: await this.#encryptExtras(extras), updated_at: now };
       },
     );
+    if (full) throw new OAuthAccountLimitError(provider);
     if (!updated) await this.#upsertFirst(tenant, provider, credential, options.label ?? null);
   }
 

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -541,8 +542,26 @@ describe('several subscriptions of one provider', () => {
   const claudeAccounts = async (tenant: { orgId: string; userId: string } = TENANT_A) =>
     (await seed.credentials.listAccounts(tenant.orgId, tenant.userId)).filter(a => a.provider === 'anthropic');
 
+  async function signInChatGPT(app: Hono, creds: typeof CODEX_CREDS, body?: Record<string, unknown>) {
+    const { sessionId } = await (await post(app, '/web/config/providers/openai/oauth/start', body)).json();
+    pollCodexDeviceLogin.mockResolvedValueOnce({ status: 'complete', credentials: creds });
+    await makePollable(sessionId);
+    return post(app, '/web/config/providers/openai/oauth/poll', { sessionId });
+  }
+
+  const chatGPTAccounts = async () =>
+    (await seed.credentials.listAccounts('org1', 'user-a')).filter(a => a.provider === 'openai-codex');
+
   const WORK = { refresh: 'r-work', access: 'a-work', expires: Date.now() + 3_600_000 };
   const HOME = { refresh: 'r-home', access: 'a-home', expires: Date.now() + 3_600_000 };
+  const CODEX_WORK = { ...CODEX_CREDS, accountId: 'acct-work', email: 'work@example.com' };
+  const CODEX_HOME = {
+    ...CODEX_CREDS,
+    refresh: 'r-3',
+    access: 'a-3',
+    accountId: 'acct-home',
+    email: 'home@example.com',
+  };
 
   it('adds a second Claude subscription after the first', async () => {
     const app = buildApp(userA);
@@ -573,20 +592,79 @@ describe('several subscriptions of one provider', () => {
 
   it('adds a second ChatGPT subscription through the device flow, labelled with its email', async () => {
     const app = buildApp(userA);
-    for (const [creds, body] of [
-      [{ ...CODEX_CREDS, accountId: 'acct-work', email: 'work@example.com' }, undefined],
-      [{ ...CODEX_CREDS, refresh: 'r-3', accountId: 'acct-home', email: 'home@example.com' }, { addAccount: true }],
-    ] as const) {
-      const { sessionId } = await (await post(app, '/web/config/providers/openai/oauth/start', body)).json();
-      pollCodexDeviceLogin.mockResolvedValueOnce({ status: 'complete', credentials: creds });
-      await makePollable(sessionId);
-      expect(await (await post(app, '/web/config/providers/openai/oauth/poll', { sessionId })).json()).toMatchObject({
-        status: 'complete',
-      });
-    }
+    expect(await (await signInChatGPT(app, CODEX_WORK)).json()).toMatchObject({ status: 'complete' });
+    expect(await (await signInChatGPT(app, CODEX_HOME, { addAccount: true })).json()).toMatchObject({
+      status: 'complete',
+    });
 
-    const accounts = await seed.credentials.listAccounts('org1', 'user-a');
-    expect(accounts.map(a => a.label)).toEqual(['work@example.com', 'home@example.com']);
+    expect((await chatGPTAccounts()).map(a => a.label)).toEqual(['work@example.com', 'home@example.com']);
+  });
+
+  it('renews the subscription the browser is signed in to, whichever one the sign-in was started for', async () => {
+    const app = buildApp(userA);
+    await signInChatGPT(app, CODEX_WORK);
+    await signInChatGPT(app, CODEX_HOME, { addAccount: true });
+    const [work] = await chatGPTAccounts();
+
+    await signInChatGPT(app, { ...CODEX_HOME, access: 'a-home-2' });
+    await signInChatGPT(app, { ...CODEX_HOME, access: 'a-home-3' }, { accountId: work!.id });
+
+    expect((await chatGPTAccounts()).map(a => [a.label, a.credential.access])).toEqual([
+      ['work@example.com', 'a-2'],
+      ['home@example.com', 'a-home-3'],
+    ]);
+  });
+
+  describe('when a provider holds as many subscriptions as it can', () => {
+    beforeEach(async () => {
+      for (let n = 1; n <= MAX_OAUTH_ACCOUNTS_PER_PROVIDER; n++) {
+        const held = { refresh: `r-${n}`, access: `a-${n}`, expires: Date.now() + 3_600_000 };
+        await seed.credentials.addAccount(TENANT_A, 'anthropic', { type: 'oauth', ...held });
+        await seed.credentials.addAccount(TENANT_A, 'openai-codex', { type: 'oauth', ...held, accountId: `acct-${n}` });
+      }
+    });
+
+    it('refuses one more through the paste-code flow and says why', async () => {
+      const refused = await signInClaude(buildApp(userA), HOME, { addAccount: true });
+
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({
+        error: 'account_limit_reached',
+        message: `A provider holds at most ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`,
+      });
+      expect((await claudeAccounts()).map(a => a.credential.access)).not.toContain('a-home');
+      expect(await claudeAccounts()).toHaveLength(MAX_OAUTH_ACCOUNTS_PER_PROVIDER);
+    });
+
+    it('refuses one more through the device flow and ends the sign-in', async () => {
+      const app = buildApp(userA);
+      const { sessionId } = await (
+        await post(app, '/web/config/providers/openai/oauth/start', { addAccount: true })
+      ).json();
+      pollCodexDeviceLogin.mockResolvedValueOnce({ status: 'complete', credentials: CODEX_HOME });
+      await makePollable(sessionId);
+
+      const refused = await post(app, '/web/config/providers/openai/oauth/poll', { sessionId });
+
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ error: 'account_limit_reached' });
+      expect(await chatGPTAccounts()).toHaveLength(MAX_OAUTH_ACCOUNTS_PER_PROVIDER);
+      expect((await post(app, '/web/config/providers/openai/oauth/poll', { sessionId })).status).toBe(404);
+    });
+
+    it('still signs in again to a subscription it holds', async () => {
+      const app = buildApp(userA);
+      const last = (await claudeAccounts()).at(-1)!;
+
+      expect((await signInClaude(app, HOME, { accountId: last.id })).status).toBe(200);
+      expect((await signInChatGPT(app, { ...CODEX_HOME, accountId: 'acct-1' }, { addAccount: true })).status).toBe(200);
+
+      expect((await claudeAccounts()).at(-1)!.credential.access).toBe('a-home');
+      expect((await chatGPTAccounts()).map(a => a.credential.access)).toEqual([
+        'a-3',
+        ...Array.from({ length: MAX_OAUTH_ACCOUNTS_PER_PROVIDER - 1 }, (_, n) => `a-${n + 2}`),
+      ]);
+    });
   });
 
   it('removes one subscription and keeps the provider connected on the other', async () => {

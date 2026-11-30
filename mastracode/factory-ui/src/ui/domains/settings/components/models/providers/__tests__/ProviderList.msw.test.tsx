@@ -1,3 +1,4 @@
+import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
@@ -753,6 +754,22 @@ describe('ProviderList with several subscriptions of one provider', () => {
     expect(await accountRow('Account 2')).toBeInTheDocument();
     expect(within(await accountRow('work@example.com')).queryByText('Signed in')).not.toBeInTheDocument();
     expect(within(rowFor('anthropic')).getByText('Signed in')).toBeInTheDocument();
+  });
+
+  it('offers no further account once the provider holds as many as it can', async () => {
+    const held = Array.from({ length: MAX_OAUTH_ACCOUNTS_PER_PROVIDER }, (_, n) => ({
+      id: `acc-${n}`,
+      scope: 'user' as const,
+    }));
+    stubProviders([claude(held)]);
+    const user = userEvent.setup();
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    await screen.findByText(`Account ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER}`);
+    await user.click(within(rowFor('anthropic')).getByRole('button', { name: 'Anthropic actions' }));
+
+    expect(await screen.findByRole('menuitem', { name: 'Sign out of all accounts' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Add another account' })).not.toBeInTheDocument();
   });
 
   it('removes one account and keeps the provider on the other', async () => {

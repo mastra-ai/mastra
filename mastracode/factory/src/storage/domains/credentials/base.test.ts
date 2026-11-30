@@ -10,13 +10,14 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage } from '@mastra/pg';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createFactorySecretEncryption } from '../../../secret-encryption.js';
 import type { FactorySecretEncryption } from '../../../secret-encryption.js';
-import { ModelCredentialsStorage } from './base.js';
+import { ModelCredentialsStorage, OAuthAccountLimitError } from './base.js';
 
 const oauth = (tag: string, expires: number) => ({
   type: 'oauth' as const,
@@ -244,13 +245,102 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       await store.addAccount(alice, 'anthropic', oauth('second', Date.now() - 1000));
       const [first, second] = await store.listAccounts(org, 'alice');
 
-      await store.addAccount(alice, 'anthropic', oauth('second-renewed', fresh()), { replaceAccountId: second!.id });
+      await store.addAccount(alice, 'anthropic', oauth('second-renewed', fresh()), {
+        replace: { accountId: second!.id },
+      });
 
       const accounts = await store.listAccounts(org, 'alice');
       expect(accounts.map(a => [a.id, a.credential.access])).toEqual([
         [first!.id, 'at-first'],
         [second!.id, 'at-second-renewed'],
       ]);
+    });
+
+    it('keeps both accounts when one is signed in again from a browser signed in to the other', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'openai-codex', codex('work', 'acct-work'));
+      await store.addAccount(alice, 'openai-codex', codex('home', 'acct-home'));
+      const [work, home] = await store.listAccounts(org, 'alice');
+
+      await store.addAccount(alice, 'openai-codex', codex('home-again', 'acct-home'), {
+        replace: { accountId: work!.id },
+      });
+
+      const accounts = await store.listAccounts(org, 'alice');
+      expect(accounts.map(a => [a.id, a.credential.access])).toEqual([
+        [work!.id, 'at-work'],
+        [home!.id, 'at-home-again'],
+      ]);
+    });
+
+    it('a sign-in that names no account takes the place of the first one', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', oauth('old', fresh()));
+      const [old] = await store.listAccounts(org, 'alice');
+
+      await store.addAccount(alice, 'anthropic', oauth('new', fresh()), { replace: 'first' });
+
+      const accounts = await store.listAccounts(org, 'alice');
+      expect(accounts.map(a => [a.id, a.credential.access])).toEqual([[old!.id, 'at-new']]);
+    });
+
+    it('a sign-in that names no account lands on the account it belongs to, not on the first', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'openai-codex', codex('work', 'acct-work'));
+      await store.addAccount(alice, 'openai-codex', codex('home', 'acct-home'));
+
+      await store.addAccount(alice, 'openai-codex', codex('home-again', 'acct-home'), { replace: 'first' });
+
+      const accounts = await store.listAccounts(org, 'alice');
+      expect(accounts.map(a => a.credential.access)).toEqual(['at-work', 'at-home-again']);
+    });
+
+    it('a sign-in that names no account is the first one when the provider had none or only an API key', async () => {
+      const store = await makeStore();
+      await store.setCredential(alice, 'anthropic', { type: 'api_key', key: 'sk-alice' });
+
+      await store.addAccount(alice, 'anthropic', oauth('plan', fresh()), { replace: 'first' });
+      await store.addAccount(alice, 'openai-codex', codex('work', 'acct-work'), { replace: 'first' });
+
+      const accounts = await store.listAccounts(org, 'alice');
+      expect(accounts.map(a => [a.provider, a.credential.access]).sort()).toEqual([
+        ['anthropic', 'at-plan'],
+        ['openai-codex', 'at-work'],
+      ]);
+    });
+
+    it('refuses one more account than a provider can hold at a scope', async () => {
+      const store = await makeStore();
+      for (let n = 1; n <= MAX_OAUTH_ACCOUNTS_PER_PROVIDER; n++) {
+        await store.addAccount(alice, 'anthropic', oauth(`plan-${n}`, fresh()));
+      }
+
+      await expect(store.addAccount(alice, 'anthropic', oauth('one-too-many', fresh()))).rejects.toThrow(
+        OAuthAccountLimitError,
+      );
+
+      expect(await store.listAccounts(org, 'alice')).toHaveLength(MAX_OAUTH_ACCOUNTS_PER_PROVIDER);
+      // The limit is per scope: the org's own accounts of that provider are counted apart.
+      await store.addAccount({ orgId: org }, 'anthropic', oauth('org-plan', fresh()));
+      expect(await store.listAccounts(org, 'alice')).toHaveLength(MAX_OAUTH_ACCOUNTS_PER_PROVIDER + 1);
+    });
+
+    it('still renews an account it holds when the provider is full', async () => {
+      const store = await makeStore();
+      for (let n = 1; n <= MAX_OAUTH_ACCOUNTS_PER_PROVIDER; n++) {
+        await store.addAccount(alice, 'openai-codex', codex(`plan-${n}`, `acct-${n}`));
+      }
+      const last = (await store.listAccounts(org, 'alice')).at(-1)!;
+
+      await store.addAccount(alice, 'openai-codex', codex('first-renewed', 'acct-1'));
+      await store.addAccount(alice, 'openai-codex', codex('last-renewed', 'acct-other'), {
+        replace: { accountId: last.id },
+      });
+
+      const accounts = await store.listAccounts(org, 'alice');
+      expect(accounts).toHaveLength(MAX_OAUTH_ACCOUNTS_PER_PROVIDER);
+      expect(accounts[0]!.credential.access).toBe('at-first-renewed');
+      expect(accounts.at(-1)!.credential.access).toBe('at-last-renewed');
     });
 
     it('removing the first account keeps the provider connected on the next one', async () => {
