@@ -4,6 +4,7 @@ import { createBoardRegistry } from '../../boards/index.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
+import { defaultPlatformAlertRules } from './default-rules.js';
 import { ALERT_STATE_KEY, ALERT_TIMELINE_KEY, findAlertCardForThread, PlatformAlertRules } from './rules.js';
 import type { PlatformAlertRulesOptions } from './rules.js';
 import type { AlertCardState, AlertTimelineEntry } from './state.js';
@@ -266,13 +267,29 @@ describe('PlatformAlertRules', () => {
     expect(state(card!).incidents.i1?.resolvedAt).toBeTruthy();
   });
 
-  it('discards a held resolve when its card is not filed', async () => {
+  it('keeps a held resolve through a below-floor opened, for the raise that files the incident', async () => {
     const { ingest, drain, cards, timeline } = await setup();
     await expect(ingest(alert('alert.resolved', 'i1'))).resolves.toEqual({ status: 'remembered' });
     await expect(ingest(alert('alert.opened', 'i1', 'warning'), T0 + MIN)).resolves.toMatchObject({
       status: 'rejected',
+      code: 'below_severity_floor',
     });
-    // The same incident filed later (above the floor) opens fresh: the resolve went with the rejected filing.
+    await ingest(alert('alert.severity_raised', 'i1', 'critical'), T0 + 2 * MIN);
+    await drain();
+    expect(timeline((await cards())[0]!)).toEqual(['fired', 'recovered']);
+  });
+
+  it('discards a held resolve when the rules file no card for its incident', async () => {
+    let file = false;
+    const { ingest, drain, cards, timeline } = await setup({
+      rules: { alertOpened: context => (file ? defaultPlatformAlertRules.alertOpened!(context) : undefined) },
+    });
+    await expect(ingest(alert('alert.resolved', 'i1'))).resolves.toEqual({ status: 'remembered' });
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + MIN)).resolves.toEqual({
+      status: 'rejected',
+      code: 'not_filed',
+    });
+    file = true;
     const refiled = { ...alert('alert.opened', 'i1'), eventId: 'i1:opened:again' };
     await expect(ingest(refiled, T0 + 2 * MIN)).resolves.toEqual({ status: 'pending' });
     await drain();
