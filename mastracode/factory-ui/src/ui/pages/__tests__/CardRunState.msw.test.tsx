@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { CardRunState } from '@internal/factory-contract';
@@ -94,6 +94,27 @@ describe("a card's board run state in its details", () => {
     expect(within(automation).getByText(phase)).toBeInTheDocument();
     expect(within(automation).getByText(detail)).toBeInTheDocument();
     for (const fact of facts) expect(within(automation).getByText(fact)).toBeInTheDocument();
+  });
+
+  it("says when the card's run state can't be read, and reads it again on Retry", async () => {
+    let failing = true;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${CARD_ID}/run-state`, () =>
+        failing
+          ? HttpResponse.json({ error: 'Storage is away.' }, { status: 500 })
+          : HttpResponse.json({ runState: { state: 'running', phase: 'build', probes: 0 } }),
+      ),
+    );
+    const { panel } = await openCard();
+    const automation = await within(panel).findByRole('region', { name: 'Automation' }, { timeout: 10_000 });
+    expect(await within(automation).findByText("Couldn't read what the card's automation is doing.")).toBeVisible();
+
+    failing = false;
+    fireEvent.click(within(automation).getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(within(panel).queryByText("Couldn't read what the card's automation is doing.")).not.toBeInTheDocument(),
+    );
+    expect(within(panel).getByRole('region', { name: 'Automation' })).toBeInTheDocument();
   });
 
   it('shows no automation for a card its board engine recorded nothing about', async () => {

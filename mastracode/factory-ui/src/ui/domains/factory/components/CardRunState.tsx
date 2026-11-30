@@ -1,4 +1,5 @@
 import type { WorkItem } from '@internal/factory-contract';
+import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { boardOf, phaseLabel } from '@mastra/playground-ui/domains/factory';
 import { useWorkItemRunStateQuery } from '@mastra/react/hooks/factory';
@@ -16,7 +17,16 @@ export function CardRunState({
   factoryId: string;
   boards: readonly InstalledBoardInfo[] | undefined;
 }) {
-  const { data: runState } = useWorkItemRunStateQuery(factoryId, item.id);
+  const { data: runState, isError, refetch } = useWorkItemRunStateQuery(factoryId, item.id);
+  if (!runState && isError) {
+    return (
+      <section aria-label="Automation" className="px-2">
+        <Notice variant="destructive" action={<Notice.Button onClick={() => void refetch()}>Retry</Notice.Button>}>
+          Couldn't read what the card's automation is doing.
+        </Notice>
+      </section>
+    );
+  }
   if (!runState) return null;
   const shown = cardRunStatePresentation(runState);
   const phase = runState.phase ? phaseLabel(boardOf(boards, item), runState.phase) : undefined;
