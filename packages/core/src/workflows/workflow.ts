@@ -5968,7 +5968,8 @@ export class Run<
   }
 
   /**
-   * Restarts the workflow execution that was previously active
+   * Restarts the workflow execution that was previously active.
+   * Deprecated for evented workflows, where it logs a warning.
    * @returns A promise that resolves to the workflow output
    */
   async restart(
@@ -5983,6 +5984,13 @@ export class Run<
       actor?: ActorSignal;
     } & Partial<ObservabilityContext> = {},
   ): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
+    if (this.workflowEngineType === 'evented') {
+      this.#mastra
+        ?.getLogger()
+        ?.warn(
+          'restart() is deprecated for evented workflows. The pubsub redelivers the events of an interrupted run; restarting a live run can run its steps twice.',
+        );
+    }
     return this._restart(args);
   }
 
