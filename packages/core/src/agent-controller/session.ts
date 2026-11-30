@@ -1368,8 +1368,8 @@ export class SessionThread {
     const isDeletingCurrentThread = this.#threadId === threadId;
 
     if (isDeletingCurrentThread) {
-      // The run ends with its thread. Stop it the way Stop does and let that finish while the row still exists, so
-      // nothing of the run is saved after the delete.
+      // The run ends with its thread: stop it and let that finish while the row exists, so nothing of it is saved after
+      // the delete.
       session.abort();
       await session.abortSettled({ untilIdle: true });
     }
@@ -4337,11 +4337,10 @@ export class Session<TState = unknown> {
   #localOnlyAbort = false;
   /** Settles once the previous `sendMessage` carrying scopes is admitted, so scoped messages start in send order. */
   #scopedSendTail: Promise<void> = Promise.resolve();
-  #deferredAbortOrigin: { bindingGeneration: number; localOnly: boolean } | undefined;
+  /** `settle` travels with the origin, so a late completion of an older abort cannot end the wait for a newer one. */
+  #deferredAbortOrigin: { bindingGeneration: number; localOnly: boolean; settle?: () => void } | undefined;
   /** The part of the last abort that runs after `abortRun` returns: denying what the run waited on, then its teardown. */
   #abortSettlement: Promise<unknown> = Promise.resolve();
-  /** Resolves the settlement of an abort whose teardown the run engine fires once the gated call is declined. */
-  #deferredAbortCompleted: (() => void) | undefined;
   /** Thread-settings persistence handle, injected by the AgentController via {@link setStore}. */
   #store: ThreadSettingsStore | undefined;
   /** Resolves a tool name to its category, injected by the AgentController via {@link setCategoryResolver} (the category map is AgentController config). */
@@ -4815,9 +4814,13 @@ export class Session<TState = unknown> {
       this.run.requestAbort({ deferSignal: true });
       // The engine completes this teardown after its decline await; a rebind can
       // start a successor run in that window, so bind it to this binding too.
-      this.#deferredAbortOrigin = { bindingGeneration: this.run.bindingGeneration(), localOnly: this.#localOnlyAbort };
-      // A later abort may replace this resolver; the earlier wait is then bounded by its timeout.
-      const completed = new Promise<void>(resolve => (this.#deferredAbortCompleted = resolve));
+      let settle!: () => void;
+      const completed = new Promise<void>(resolve => (settle = resolve));
+      this.#deferredAbortOrigin = {
+        bindingGeneration: this.run.bindingGeneration(),
+        localOnly: this.#localOnlyAbort,
+        settle,
+      };
       if (suspendedToolCalls.length === 0) {
         this.#abortSettlement = completed;
         this.#releaseApprovalGates({ threadId: abortThreadId });
@@ -4830,7 +4833,7 @@ export class Session<TState = unknown> {
           this.#releaseApprovalGates({ threadId: abortThreadId });
           return this.#releaseSuspendedRuns(suspendedToolCalls, gatedRunId);
         });
-      this.#abortSettlement = Promise.all([settling, completed]).catch(() => {});
+      this.#abortSettlement = Promise.allSettled([settling, completed]);
       return;
     }
 
@@ -4894,7 +4897,7 @@ export class Session<TState = unknown> {
    * claims it as soon as the gate releases, so a later abort of another run
    * cannot overwrite the origin this run's teardown is checked against.
    */
-  takeDeferredAbortOrigin(): { bindingGeneration: number; localOnly: boolean } | undefined {
+  takeDeferredAbortOrigin(): { bindingGeneration: number; localOnly: boolean; settle?: () => void } | undefined {
     const origin = this.#deferredAbortOrigin;
     this.#deferredAbortOrigin = undefined;
     return origin;
@@ -4910,9 +4913,9 @@ export class Session<TState = unknown> {
    * run state. (The abort-requested flag is not a usable guard: the denial's
    * own resumed run resets it before settlement resolves.)
    */
-  completeDeferredAbort(origin?: { bindingGeneration: number; localOnly: boolean }): void {
-    this.#deferredAbortCompleted?.();
-    this.#deferredAbortCompleted = undefined;
+  completeDeferredAbort(origin?: { bindingGeneration: number; localOnly: boolean; settle?: () => void }): void {
+    // Settle even when the teardown is skipped below: the abort has done all it will.
+    origin?.settle?.();
     if (origin && this.run.bindingGeneration() !== origin.bindingGeneration) return;
     this.stream.abort({ localOnly: origin?.localOnly ?? this.#localOnlyAbort });
     this.run.requestAbort();

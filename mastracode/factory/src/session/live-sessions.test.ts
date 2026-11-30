@@ -272,14 +272,18 @@ describe('LiveSessions on a real controller', () => {
     },
   );
 
-  // Deleting the thread stops its run and waits for it to end before leaving, so the run's `agent_end` adds a frame.
+  // Deleting the thread stops its run before leaving, so the run's end may add a frame. The running marker is
+  // dropped and does not come back.
   it('announces a session that deletes its thread mid-run, so boards drop its running marker', async () => {
     const { registry, session, frames, runThread } = await sessionMidRun();
 
     await session.thread.delete({ threadId: runThread.id });
 
     expect(registry.isRunning('session-1')).toBe(false);
-    await vi.waitFor(() => expect(frames).toEqual([1, 0, 0]));
+    await vi.waitFor(() => expect(frames.at(-1)).toBe(0));
+    expect(frames[0]).toBe(1);
+    expect(frames.slice(1).every(count => count === 0)).toBe(true);
+    expect(frames.length).toBeGreaterThanOrEqual(2);
   });
 });
 
