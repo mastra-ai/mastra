@@ -43,6 +43,10 @@ const runStateSchema = z.object({
   runKey: z.string().optional(),
   /** The failure code that left the card needing attention, never its error text. */
   failure: z.string().optional(),
+  /** When a `running` or `probing` card is looked at again if nothing else happened (epoch ms). */
+  deadlineAt: z.number().int().nonnegative().optional(),
+  /** A live probe past its deadline was given a running window once; past that one too, it is overdue. */
+  probeExtended: z.boolean().optional(),
   /** The latest failed attempts heard (decision id and attempt), so telling of one again counts nothing. */
   countedFailures: z.array(z.string()).max(COUNTED_FAILURES).optional(),
   /** The latest run ends heard, so telling of one again counts nothing. */
@@ -57,7 +61,7 @@ const runStateSchema = z.object({
  */
 export type FactoryCardRunState = Omit<
   FactoryCardRunRecord,
-  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey'
+  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey' | 'probeExtended'
 >;
 
 /** Everything the run carries from one input to the next. */

@@ -23,7 +23,7 @@ import { Hono } from 'hono';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-engine/engine.js';
-import { createWorkflowBoardEngine } from '../board-engine/workflow-engine.js';
+import { createWorkflowBoardEngine, WorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { defineBoard } from '../boards/index.js';
 import { MastraFactory } from '../factory.js';
 import { GithubIntegration } from '../integrations/github/integration.js';
@@ -697,6 +697,40 @@ function builder(): (text: string) => ToolCall | undefined {
   };
 }
 
+it('shuts Factory down while a board run sweep is stuck, after waiting a while for it', async () => {
+  // Catch the sweep's minute timer so the test fires it without waiting a minute.
+  const realSetInterval = globalThis.setInterval;
+  let fireSweep: (() => void) | undefined;
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(((handler: () => void, ms?: number) => {
+    if (ms === 60_000) fireSweep = handler;
+    return realSetInterval(handler, ms);
+  }) as typeof setInterval);
+  let swept = 0;
+  const runtime = await startFactory(release, 'build', [publishSkill], {
+    boardEngine: context => {
+      const engine = createWorkflowBoardEngine(context);
+      // A sweep whose storage call never answers.
+      engine.sweep = () => {
+        swept++;
+        return new Promise<void>(() => {});
+      };
+      return engine;
+    },
+  });
+  fireSweep!();
+  expect(swept).toBe(1);
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let closed = false;
+  const closing = runtime.close().then(() => (closed = true));
+  await vi.advanceTimersByTimeAsync(9_000);
+  expect(closed).toBe(false);
+  await vi.advanceTimersByTimeAsync(1_000);
+  vi.useRealTimers();
+  await closing;
+  expect(closed).toBe(true);
+});
+
 it("flags a card on the workflow engine when its phase's agent ends two runs without reporting an outcome", async () => {
   const requests: string[] = [];
   // The agent answers in words and never reports how the phase ended.
@@ -830,6 +864,61 @@ it('flags a card on the workflow engine on its first attempt when a board rule r
     expect((await decisionsFor(feature)).map(record => [record.decision.type, record.status, record.attempts])).toEqual(
       [['invokeSkill', 'failed', 1]],
     );
+  } finally {
+    await runtime.close();
+  }
+}, 90_000);
+
+/** The engine Factory holds, deaf to run ends: as if the process that watched each run died with it. */
+function deafToRunEnds(engine: WorkflowBoardEngine): FactoryBoardEngine {
+  return {
+    workflows: engine.workflows,
+    requestMove: request => engine.requestMove(request),
+    requestPlacement: placement => engine.requestPlacement(placement),
+    runEnded: async () => false,
+    runPaused: binding => engine.runPaused(binding),
+    runFailed: (seat, failure) => engine.runFailed(seat, failure),
+    runStopped: seat => engine.runStopped(seat),
+    describe: card => engine.describe(card),
+    submitMove: request => engine.submitMove(request),
+    cardDeleted: card => engine.cardDeleted(card),
+    sweep: (now, held) => engine.sweep(now, held),
+  };
+}
+
+it("moves a card on the workflow engine by its agent's reported outcome once a sweep finds its run ended unseen", async () => {
+  const requests: string[] = [];
+  fakeModel(requests, builder());
+  let held: FactoryBoardEngine | undefined;
+  const runtime = await startFactory(delivery, 'planning', deliverySkills, {
+    boardEngine: context => (held = deafToRunEnds(new WorkflowBoardEngine(context))),
+  });
+  try {
+    const { card, read, decisionsFor } = runtime;
+    const feature = await card('a feature', []);
+
+    // The agent reported Building and its run ended, but no one told the card's run.
+    await vi.waitFor(
+      async () =>
+        expect((await decisionsFor(feature)).map(record => [record.decision.type, record.status])).toEqual([
+          ['invokeSkill', expect.stringMatching(/^(succeeded|failed)$/)],
+        ]),
+      { timeout: 45_000, interval: 250 },
+    );
+    expect((await read(feature)).stages).toEqual(['planning']);
+    expect(await held!.describe!({ workItemId: feature.id })).toMatchObject({ state: 'running', phase: 'planning' });
+
+    // Not due yet, the sweep leaves it be; past the running deadline, it hears the run's end.
+    await held!.sweep!(Date.now(), held!);
+    expect((await read(feature)).stages).toEqual(['planning']);
+    await held!.sweep!(Date.now() + 7 * 3_600_000, held!);
+
+    expect((await read(feature)).stages).toEqual(['building']);
+    expect(await held!.describe!({ workItemId: feature.id })).toMatchObject({
+      state: 'running',
+      phase: 'building',
+      lastOutcome: 'building',
+    });
   } finally {
     await runtime.close();
   }

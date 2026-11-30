@@ -7,10 +7,12 @@ import { startsInAutoPhase } from '../boards/phase-automation.js';
 import { pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
+import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { failureLabel } from '../rules/public-failure-reason.js';
 import { markRunInterrupted } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
+import type { FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
 import {
   boardRunId,
   APPLIED_MOVES,
@@ -47,6 +49,13 @@ const RUN_TAKEN_ERROR_IDS = new Set(['WORKFLOW_RUN_NOT_SUSPENDED', 'WORKFLOW_RES
 
 /** How long a person's move waits for the run it stopped to end, before it goes ahead regardless. */
 const INTERRUPT_WAIT_MS = 120_000;
+/** How long a card may be `running` or `probing` before the sweeper looks at it. */
+const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
+const PROBING_DEADLINE_MS = 30 * 60_000;
+/** A phase run the dispatcher still has to start, start again, or see end. */
+const UNSETTLED_DECISIONS = ['pending', 'leased', 'retry'] as const;
+/** How many board runs a sweep reads at a time. */
+const SWEEP_PAGE = 100;
 /** What a card that needs attention tells the person looking at it. */
 const NO_OUTCOME_REASON = "The agent's run ended twice without reporting how the phase ended.";
 const STOPPED_REASON = 'Stopped by a person.';
@@ -81,9 +90,35 @@ type PendingInput =
   | {
       runStopped: FactoryCardStop;
       answer?: { heard: true } | { error: unknown };
+    }
+  | {
+      /** A sweep found the card's record past `deadlineAt`; the card's active seats, newest first. */
+      deadline: CardAddress;
+      deadlineAt: number;
+      bindings: FactoryRunBindingRecord[];
+      /** The run end it told the card's run of, when the card holds an outcome to move it by. */
+      answer?: DeadlineAnswer | { error: unknown };
     };
 
+type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;
+
 type CardRef = Pick<FactoryTransitionRequest, 'workItemId'>;
+
+/** The record a board run's stored snapshot holds for its card. */
+function recordOf(snapshot: unknown): FactoryCardRunRecord | undefined {
+  let state = snapshot;
+  try {
+    if (typeof snapshot === 'string') state = JSON.parse(snapshot) as unknown;
+  } catch {
+    // A snapshot that doesn't parse holds no record; the sweep goes on with the other cards.
+    return undefined;
+  }
+  const phase = (state as { context?: { phase?: { payload?: FactoryCardRunRecord } } } | undefined)?.context?.phase;
+  return phase?.payload;
+}
+
+/** A sweep's answer: a run end to move the card by, and the run the card named when it ended. */
+type DeadlineAnswer = { outcome?: FactoryRunEndedBinding; runKey?: string; attempts?: number };
 
 /** Whether the record was made in this phase of this board. */
 function sameVisit(previous: FactoryCardRunRecord, board: string, phase: string): boolean {
@@ -127,70 +162,121 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   readonly #context: FactoryBoardEngineContext;
 
   readonly #interruptWaitMs: number;
+  readonly #deadlines: { running: number; probing: number };
 
-  constructor(context: FactoryBoardEngineContext, options: { interruptWaitMs?: number } = {}) {
+  constructor(
+    context: FactoryBoardEngineContext,
+    options: WorkflowBoardEngineOptions & { interruptWaitMs?: number } = {},
+  ) {
     this.#context = context;
     this.#interruptWaitMs = options.interruptWaitMs ?? INTERRUPT_WAIT_MS;
+    this.#deadlines = {
+      running: options.deadlines?.runningMs ?? RUNNING_DEADLINE_MS,
+      probing: options.deadlines?.probingMs ?? PROBING_DEADLINE_MS,
+    };
     this.workflow = createFactoryBoardWorkflow({
       apply: async (inputId, workItemId, state) => {
-        const pending = this.#pending.get(inputId);
-        if (!pending || pending.answer) return undefined;
-        if ('runEnded' in pending) {
-          if (pending.runEnded.workItemId !== workItemId) return undefined;
-          try {
-            const next = await this.#stateAfterRunEnd(pending.runEnded, state);
-            pending.answer = { outcome: next?.state === 'running' && next.lastOutcome !== undefined };
-            return next;
-          } catch (error) {
-            pending.answer = { error };
-            return undefined;
-          }
-        }
-        if ('runFailed' in pending) {
-          if (pending.runFailed.workItemId !== workItemId) return undefined;
-          try {
-            const next = await this.#stateAfterRunFailure(pending.runFailed, pending.failure, state);
-            pending.answer = { heard: true };
-            return next;
-          } catch (error) {
-            pending.answer = { error };
-            return undefined;
-          }
-        }
-        if ('runStopped' in pending) {
-          if (pending.runStopped.workItemId !== workItemId) return undefined;
-          try {
-            const next = await this.#stateAfterRunStop(pending.runStopped, state);
-            pending.answer = { heard: true };
-            return next;
-          } catch (error) {
-            pending.answer = { error };
-            return undefined;
-          }
-        }
-        if ('runPaused' in pending) {
-          if (pending.runPaused.workItemId !== workItemId) return undefined;
-          try {
-            const next = await this.#stateAfterRunPause(pending.runPaused, pending, state);
-            pending.answer = { paused: true };
-            return next;
-          } catch (error) {
-            pending.answer = { error };
-            return undefined;
-          }
-        }
-        if (pending.request.workItemId !== workItemId) return undefined;
-        try {
-          const result = await context.transitionService.transition(pending.request);
-          pending.answer = { result };
-          return await this.#stateAfterMove(pending.request, result, state);
-        } catch (error) {
-          // A failed move is the caller's to report; the card's run keeps waiting for the next one.
-          pending.answer ??= { error };
-          return undefined;
-        }
+        const next = await this.#apply(inputId, workItemId, state);
+        return next && this.#withDeadline(state, next);
       },
     });
+  }
+
+  /**
+   * The record with its deadline: entering `running` or `probing` (a new state, or the same one in
+   * a new visit of a phase) starts one, staying keeps it, and any other state has none.
+   */
+  #withDeadline(previous: FactoryCardRunRecord, next: FactoryCardRunRecord): FactoryCardRunRecord {
+    const { deadlineAt: set, probeExtended, ...rest } = next;
+    if (next.state !== 'running' && next.state !== 'probing') return rest;
+    // An input that sets a deadline of its own (a sweep giving a live run more time) keeps it.
+    if (set !== undefined && set !== previous.deadlineAt) return next;
+    // The same state of the same run keeps its deadline; a run started again in the phase gets its own.
+    const stays =
+      previous.state === next.state &&
+      previous.deadlineAt !== undefined &&
+      previous.runKey === next.runKey &&
+      next.board !== undefined &&
+      next.phase !== undefined &&
+      sameVisit(previous, next.board, next.phase);
+    if (stays) return { ...rest, deadlineAt: previous.deadlineAt, ...(probeExtended ? { probeExtended } : {}) };
+    return { ...rest, deadlineAt: Date.now() + this.#deadlines[next.state] };
+  }
+
+  async #apply(
+    inputId: string,
+    workItemId: string,
+    state: FactoryCardRunRecord,
+  ): Promise<FactoryCardRunRecord | undefined> {
+    const context = this.#context;
+    const pending = this.#pending.get(inputId);
+    if (!pending || pending.answer) return undefined;
+    if ('runEnded' in pending) {
+      if (pending.runEnded.workItemId !== workItemId) return undefined;
+      try {
+        const next = await this.#stateAfterRunEnd(pending.runEnded, state);
+        pending.answer = { outcome: next?.state === 'running' && next.lastOutcome !== undefined };
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if ('runFailed' in pending) {
+      if (pending.runFailed.workItemId !== workItemId) return undefined;
+      try {
+        const next = await this.#stateAfterRunFailure(pending.runFailed, pending.failure, state);
+        pending.answer = { heard: true };
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if ('deadline' in pending) {
+      if (pending.deadline.workItemId !== workItemId) return undefined;
+      try {
+        const answer: DeadlineAnswer = {};
+        const next = await this.#stateAfterDeadline(pending, answer, state);
+        pending.answer = answer;
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if ('runStopped' in pending) {
+      if (pending.runStopped.workItemId !== workItemId) return undefined;
+      try {
+        const next = await this.#stateAfterRunStop(pending.runStopped, state);
+        pending.answer = { heard: true };
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if ('runPaused' in pending) {
+      if (pending.runPaused.workItemId !== workItemId) return undefined;
+      try {
+        const next = await this.#stateAfterRunPause(pending.runPaused, pending, state);
+        pending.answer = { paused: true };
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if (pending.request.workItemId !== workItemId) return undefined;
+    try {
+      const result = await context.transitionService.transition(pending.request);
+      pending.answer = { result };
+      return await this.#stateAfterMove(pending.request, result, state);
+    } catch (error) {
+      // A failed move is the caller's to report; the card's run keeps waiting for the next one.
+      pending.answer ??= { error };
+      return undefined;
+    }
   }
 
   /** The workflows the host registers with Mastra. */
@@ -594,6 +680,160 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   }
 
   /**
+   * Looks at every card whose run is past its deadline, as told by `now`: a card still `running`
+   * or `probing` whose run's end nobody heard (its process died with the run's watch) is told of
+   * that end, so it moves by the outcome its agent reported or, with none, is flagged; a run still
+   * going past it with no decision left for the dispatcher is stopped, which flags the card. Each card's run checks the deadline it was
+   * asked about is still its own, so a sweep in every process acts on one expiry once.
+   *
+   * Moves go through `engine`, the engine Factory holds, as a run end's move does.
+   */
+  async sweep(now: number, engine: Pick<FactoryBoardEngine, 'requestMove'> = this): Promise<void> {
+    const listBindings = this.#context.workItems.listActiveRunBindings?.bind(this.#context.workItems);
+    if (!this.workflow.mastra || !this.#context.runs || !listBindings) return;
+    const due = new Map<string, number>();
+    for (let page = 0; ; page++) {
+      const { runs } = await this.workflow.listWorkflowRuns({ status: 'suspended', perPage: SWEEP_PAGE, page });
+      for (const run of runs) {
+        const record = recordOf(run.snapshot);
+        const pastDue =
+          (record?.state === 'running' || record?.state === 'probing') &&
+          record.deadlineAt !== undefined &&
+          record.deadlineAt <= now;
+        if (pastDue && run.runId.startsWith(`${FACTORY_BOARD_WORKFLOW_ID}:`)) {
+          due.set(run.runId.slice(FACTORY_BOARD_WORKFLOW_ID.length + 1), record.deadlineAt!);
+        }
+      }
+      if (runs.length < SWEEP_PAGE) break;
+    }
+    if (due.size === 0) return;
+    const seats = (await listBindings())
+      .filter(binding => due.has(binding.workItemId))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id));
+    for (const [workItemId, deadlineAt] of due) {
+      const bindings = seats.filter(binding => binding.workItemId === workItemId);
+      // A card no session is bound to has no run to look for, and its record names no organization.
+      if (!bindings[0]) continue;
+      const { orgId, factoryProjectId } = bindings[0];
+      const pending: Extract<PendingInput, { deadline: unknown }> = {
+        deadline: { orgId, factoryProjectId, workItemId },
+        deadlineAt,
+        bindings,
+      };
+      try {
+        await this.#ask(pending.deadline, pending);
+        const { answer } = pending;
+        if (answer && 'error' in answer) throw answer.error;
+        if (answer?.outcome) await this.#moveByOutcome(answer.outcome, answer, engine);
+      } catch (error) {
+        // One card's trouble doesn't keep the sweep from the others; the next sweep asks again.
+        console.warn(`[factory] sweeping card ${workItemId} past its deadline failed`, error);
+      }
+    }
+  }
+
+  /**
+   * Moves a card a sweep found past its deadline by the outcome its agent reported. Nothing asks
+   * that run's outcome again, and a sweep starts no run, so a board rule's refusal is the card's
+   * last failure: it is flagged with it, and no later sweep finds the card past its deadline.
+   */
+  async #moveByOutcome(
+    ended: FactoryRunEndedBinding,
+    run: Omit<DeadlineAnswer, 'outcome'>,
+    engine: Pick<FactoryBoardEngine, 'requestMove'>,
+  ): Promise<void> {
+    try {
+      await applyPhaseOutcome(
+        { storage: this.#context.workItems, boards: this.#context.boards, boardEngine: engine },
+        ended,
+      );
+    } catch (error) {
+      // A card that kept changing under the move is tried again by a later sweep: its deadline stays.
+      if (!(error instanceof FactoryRuleRejectedError) || !error.settled) throw error;
+      const { orgId, factoryProjectId, workItemId, role } = ended;
+      await this.runFailed(
+        { orgId, factoryProjectId, workItemId, role },
+        // The refusal is the last failure of the run the card names, after the attempts it counted.
+        {
+          code: error.code,
+          attempt: Math.max(run.attempts ?? 0, 1),
+          terminal: true,
+          decisionId: ended.runEnd!,
+          runKey: run.runKey ?? ended.runEnd!,
+        },
+      );
+    }
+  }
+
+  /**
+   * What a card past its deadline is doing: nothing changes unless the deadline is still the one
+   * the card's record holds. A run the dispatcher still has a decision for is left to it and looked
+   * at again later. Otherwise a run still going is stopped and the card flagged as overdue, or, when
+   * the run is another process's to stop, looked at again later; a run that ended unseen is told as
+   * a run end that won't run again, so the card moves by its reported outcome or is flagged.
+   */
+  async #stateAfterDeadline(
+    pending: Extract<PendingInput, { deadline: unknown }>,
+    answer: DeadlineAnswer,
+    previous: FactoryCardRunRecord,
+  ): Promise<FactoryCardRunRecord | undefined> {
+    const card = pending.deadline;
+    const runs = this.#context.runs;
+    if (previous.deadlineAt !== pending.deadlineAt || !RUN_STATES.has(previous.state) || !runs) return undefined;
+    // A card the sweep can't settle now is looked at again later, not on every sweep.
+    const later = { ...previous, deadlineAt: Date.now() + this.#deadlines.probing };
+    if (!previous.phase || !previous.board) return later;
+    const board = (await toBoardSource(this.#context.boards).load(card)).get(previous.board);
+    const role = board?.roleForPhase(previous.phase);
+    const binding = pending.bindings.find(seat => seat.role === role);
+    if (!binding) return later;
+    // A card placed elsewhere since its record was written is no longer where its run worked.
+    const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
+    if (item?.stages.length !== 1 || item.stages[0] !== previous.phase || boardForWorkItem(item) !== previous.board) {
+      return later;
+    }
+    const inFlight = await runs.inFlight(card);
+    // A probe is the phase run once more, and gets as long as any run of the phase, once.
+    if (inFlight && previous.state === 'probing' && !previous.probeExtended)
+      return { ...previous, probeExtended: true, deadlineAt: Date.now() + this.#deadlines.running };
+    // A run the dispatcher still holds a decision for is its to start, watch, retry or give up: one
+    // that started late is still within its own watch, and one whose watch died is taken over.
+    const decisions = await this.#context.workItems.listDeferredDecisions?.(card.orgId, card.factoryProjectId, {
+      workItemId: card.workItemId,
+      statuses: UNSETTLED_DECISIONS,
+    });
+    if (decisions?.some(record => record.decision.type === 'invokeSkill')) return later;
+    if (inFlight) {
+      const { deadlineAt: _expired, ...kept } = previous;
+      if (await runs.stop(card)) {
+        return { ...kept, state: 'needs_attention', failure: 'run_overdue', reason: failureLabel('run_overdue') };
+      }
+      // Its process's own watch gives the run up; look again once that had time to land.
+      return later;
+    }
+    const ended: FactoryRunEndedBinding = {
+      id: binding.id,
+      role: binding.role,
+      orgId: binding.orgId,
+      factoryProjectId: binding.factoryProjectId,
+      workItemId: binding.workItemId,
+      // One name per expiry, so a run end told for it again counts nothing.
+      runEnd: `deadline:${pending.deadlineAt}`,
+      // Nothing is queued to run the phase again, and a sweep starts no run.
+      runsAgain: false,
+    };
+    const next = await this.#stateAfterRunEnd(ended, previous);
+    if (next?.state === 'running' && next.lastOutcome !== undefined) {
+      answer.outcome = ended;
+      if (previous.runKey !== undefined) answer.runKey = previous.runKey;
+      if (previous.attempts !== undefined) answer.attempts = previous.attempts;
+      // Still past due until the move commits: one that keeps racing edits is tried by the next sweep.
+      return { ...next, deadlineAt: pending.deadlineAt + 1 };
+    }
+    return next ?? later;
+  }
+
+  /**
    * Answers an input for a card that no longer exists, so no run is started to wait on it forever:
    * the card's session can end a run after the card was deleted.
    */
@@ -607,11 +847,14 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
             ? pending.runFailed
             : 'runStopped' in pending
               ? pending.runStopped
-              : pending.request;
+              : 'deadline' in pending
+                ? pending.deadline
+                : pending.request;
     if (await this.#context.workItems.get({ orgId: asked.orgId, id: asked.workItemId })) return false;
     if ('runEnded' in pending) pending.answer = { outcome: false };
     else if ('runPaused' in pending) pending.answer = { paused: true };
     else if ('runFailed' in pending || 'runStopped' in pending) pending.answer = { heard: true };
+    else if ('deadline' in pending) pending.answer = {};
     else pending.answer = { result: await this.#context.transitionService.transition(pending.request) };
     return true;
   }
@@ -673,4 +916,20 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   }
 }
 
-export const createWorkflowBoardEngine: FactoryBoardEngineFactory = context => new WorkflowBoardEngine(context);
+export interface WorkflowBoardEngineOptions {
+  /** How long a card may stay `running` (default 6 h) or `probing` (default 30 min) before a sweep looks at it. */
+  deadlines?: { runningMs?: number; probingMs?: number };
+}
+
+/**
+ * The workflow engine. `createWorkflowBoardEngine` is a factory itself; call it with options
+ * (`createWorkflowBoardEngine({ deadlines })`) to get one that uses them.
+ */
+export function createWorkflowBoardEngine(context: FactoryBoardEngineContext): WorkflowBoardEngine;
+export function createWorkflowBoardEngine(options: WorkflowBoardEngineOptions): FactoryBoardEngineFactory;
+export function createWorkflowBoardEngine(
+  arg: FactoryBoardEngineContext | WorkflowBoardEngineOptions,
+): WorkflowBoardEngine | FactoryBoardEngineFactory {
+  if ('transitionService' in arg) return new WorkflowBoardEngine(arg);
+  return context => new WorkflowBoardEngine(context, arg);
+}
