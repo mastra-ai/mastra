@@ -874,7 +874,10 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       children.push(...out.pages);
       cursor = out.nextCursor;
     } while (cursor);
-    if (page.parentId === stub.id) {
+    let inside = page.parentId;
+    while (inside && inside !== stub.id)
+      inside = (await storage.getPage({ id: inside, read: 'all' }))?.parentId ?? null;
+    if (inside) {
       await storage.lockSubtree(page.id);
       page = await storage.movePage({
         id: page.id,
