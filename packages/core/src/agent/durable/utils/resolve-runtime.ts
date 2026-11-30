@@ -1,4 +1,6 @@
 import type { ToolSet } from '@internal/ai-sdk-v5';
+import type { AgentControllerRequestContext } from '../../../agent-controller/types';
+import { isRestoredWorkerControllerContext } from '../../../agent-controller/worker-run-binding';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
 import { resolveModelConfig } from '../../../llm/model/resolve-model';
 import type { MastraLanguageModel } from '../../../llm/model/shared.types';
@@ -21,7 +23,7 @@ import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
 import { SaveQueueManager } from '../../save-queue';
-import type { ToolsInput } from '../../types';
+import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
 import { recordRunSavedMessages } from '../run-message-refs';
 import { getRunRegistryEntry, globalRunRegistry, setRunRegistryEntry } from '../run-registry';
@@ -36,6 +38,22 @@ import type {
   RegistryModelListEntry,
 } from '../types';
 import { createRunMessageList } from './run-message-list';
+
+async function restoreWorkerToolsets(
+  mastra: Mastra,
+  context: RequestContext,
+  names?: string[],
+): Promise<ToolsetsInput | undefined> {
+  const controller = context.get('controller') as AgentControllerRequestContext | undefined;
+  if (!isRestoredWorkerControllerContext(controller) || !names?.length) return;
+  const toolsets = await mastra.getAgentControllerById(controller.controllerId)?.__restoreWorkerToolsets(context);
+  if (!toolsets) return;
+  const allowed = new Set(names);
+  for (const [key, tools] of Object.entries(toolsets)) {
+    if (tools) toolsets[key] = Object.fromEntries(Object.entries(tools).filter(([name]) => allowed.has(name)));
+  }
+  return toolsets;
+}
 
 /**
  * Runtime dependencies that need to be resolved at step execution time.
@@ -101,11 +119,46 @@ export interface ResolveRuntimeOptions {
    * `requestContextEntries` snapshot. See `restoreRequestContext`.
    */
   requestContext?: RequestContext;
+  /**
+   * The run segment this step belongs to (see `getStepSegment`). When it differs from the segment
+   * the cached tools were built for, they are rebuilt for this segment's caller.
+   */
+  stepSegment?: string;
   /** Logger for debugging */
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
 }
 
 export { restoreRequestContext };
+
+/** Rebuild a hydrated entry's starting tools for the caller of the segment now running. */
+async function rebuildToolsForSegment(
+  mastra: Mastra,
+  entry: RunRegistryEntry,
+  {
+    runId,
+    agentId,
+    input,
+    requestContext,
+  }: { runId: string; agentId: string; input: DurableAgenticWorkflowInput; requestContext: RequestContext },
+): Promise<Record<string, CoreTool>> {
+  const resolved = await resolveRunAgent(mastra, agentId, runId, input.agentVersionId);
+  const agent = isDurableAgentLike(resolved) && resolved.agent !== resolved ? resolved.agent : resolved;
+  entry.baseTools = await agent.getToolsForExecution({
+    runId,
+    threadId: input.state.threadId,
+    resourceId: input.state.resourceId,
+    requestContext,
+    memoryConfig: input.state.memoryConfig,
+    autoResumeSuspendedTools: input.options?.autoResumeSuspendedTools,
+    clientTools: input.options?.clientTools as ToolsInput | undefined,
+    delegation: entry.delegation,
+    methodType: entry.methodType ?? 'stream',
+    backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
+    backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
+    model: entry.model,
+  });
+  return entry.baseTools;
+}
 
 /**
  * The run's `requestContextEntries` as handed to scorers (`customContext`), with
@@ -332,6 +385,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   let errorProcessors: ErrorProcessorOrWorkflow[] | undefined = globalEntry?.errorProcessors;
   let processorStates: Map<string, ProcessorState> | undefined = globalEntry?.processorStates;
   let rehydratedFromMastra = false;
+  let toolsSegment: string | undefined;
   let rebuiltAgent: Agent<any, any, any, any> | undefined;
   let backgroundTasks: ReturnType<typeof resolveBackgroundTasks> | undefined;
 
@@ -340,6 +394,22 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // through and rebuild from the Mastra instance.
   if (hasHydratedEntry) {
     logger?.debug?.(`[DurableAgent:${agentId}] Using model and tools from global registry for run ${runId}`);
+    const { stepSegment } = options;
+    if (!globalEntry || stepSegment === undefined) {
+      // No segment to compare against.
+    } else if (globalEntry.toolsSegment === undefined) {
+      globalEntry.toolsSegment = stepSegment;
+    } else if (globalEntry.toolsSegment !== stepSegment && mastra) {
+      // The cached tools were built for the caller of an earlier segment, for example when another
+      // host resumed the run. Later steps start from this segment's caller's build instead.
+      tools = await rebuildToolsForSegment(mastra, globalEntry, {
+        runId,
+        agentId,
+        input,
+        requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext),
+      });
+      globalEntry.toolsSegment = stepSegment;
+    }
   } else if (mastra) {
     try {
       const agent = await resolveRunAgent(mastra, agentId, runId, input.agentVersionId);
@@ -354,6 +424,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
 
       tools = await agent.getToolsForExecution({
         runId,
+        toolsets: await restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
         threadId: input.state.threadId,
         resourceId: input.state.resourceId,
         requestContext: resolveRequestContext,
@@ -403,6 +474,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       processorStates = rebuiltProcessors.processorStates;
 
       rehydratedFromMastra = true;
+      toolsSegment = options.stepSegment;
     } catch (error) {
       if (error instanceof DurableProcessorRebuildError || error instanceof DurableAgentNotFoundError) throw error;
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
@@ -433,6 +505,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // so sibling steps in this process trust it instead of rebuilding.
       isPlaceholder: false,
       tools,
+      toolsSegment,
       model,
       modelList,
       workspace,
@@ -564,6 +637,7 @@ export async function rebuildRunToolsFromMastra(options: {
 
     const tools = await agent.getToolsForExecution({
       runId,
+      toolsets: await restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
       threadId: state.threadId,
       resourceId: state.resourceId,
       requestContext: resolveRequestContext,

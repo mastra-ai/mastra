@@ -1,10 +1,12 @@
-import { useParams } from 'react-router';
+import {
+  useRouteSessionId,
+  useSessionHost,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
-import { useRouteSessionId } from '../../../../hooks/useRouteSessionId';
 import { workspacePanelKey } from '../context/WorkspacePanelContext';
 import { useWorkspacePanel } from '../context/useWorkspacePanel';
-import { overviewClass } from '../layout';
-import type { WorkspacePanelSize } from '../layout';
+import { overviewClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
+import type { WorkspacePanelSize } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import { PanelFrame } from './PanelFrame';
 import { WorkspaceViewerPanel } from './WorkspaceViewerPanel';
 
@@ -17,7 +19,7 @@ export function WorkspaceFilesContent({
 }) {
   const panel = useWorkspacePanel();
   const { workspacePath, threadId, readsChanges, page } = panel;
-  const { factoryId } = useParams<{ factoryId: string }>();
+  const { factoryProjectId: factoryId } = useSessionHost();
   const sessionId = useRouteSessionId();
 
   if (workspacePath && threadId) {

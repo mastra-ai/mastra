@@ -30,17 +30,7 @@
   ],
   "structuredOutput": ["glm-5.1", "glm-5.2", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
   "reasoning": {
-    "glm-5.1": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-4.5-air": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5.3-flash": [
+    "glm-5.3-flashx-legal": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -56,12 +46,12 @@
         "type": "toggle"
       }
     ],
-    "glm-4.6v-flash": [
+    "glm-4.7-flashx": [
       {
         "type": "toggle"
       }
     ],
-    "glm-4.7": [
+    "glm-5": [
       {
         "type": "toggle"
       }
@@ -72,14 +62,41 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "glm-4.6": [
+      {
+        "type": "toggle"
+      }
+    ],
     "glm-5v-turbo": [
       {
         "type": "toggle"
       }
     ],
-    "glm-4.7-flashx": [
+    "glm-4.6v-flash": [
       {
         "type": "toggle"
+      }
+    ],
+    "glm-4.6v": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-4.5-air": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "glm-5.2": [
@@ -91,31 +108,9 @@
         "values": ["high", "max"]
       }
     ],
-    "glm-5.3-flashx-legal": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-4.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5": [
-      {
-        "type": "toggle"
-      }
-    ],
     "glm-4.5v": [
       {
         "type": "toggle"
-      }
-    ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "glm-4.5-flash": [
@@ -123,7 +118,12 @@
         "type": "toggle"
       }
     ],
-    "glm-4.6v": [
+    "glm-5.1": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-4.7": [
       {
         "type": "toggle"
       }

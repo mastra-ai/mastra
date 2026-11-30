@@ -4,10 +4,9 @@ import { Logo } from '@mastra/playground-ui/components/Logo';
 import { focusRing } from '@mastra/playground-ui/primitives/transitions';
 import { textStyle } from '@mastra/playground-ui/primitives/text';
 import { cn } from '@mastra/playground-ui/utils/cn';
-import { useParams } from 'react-router';
-import { useFactoryQuery } from '../../../../hooks/useFactories';
-import { useChatCommands } from '../context/ChatCommandsProvider';
-import { useChatSessionContext } from '../context/useChatSessionContext';
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { useChatCommands } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatCommandsContext';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 
 export const emptyThreadClass =
@@ -23,8 +22,8 @@ function FactoryMetadata({ label, value, font = 'mono' }: { label: string; value
 }
 
 export function EmptyThreadState() {
-  const { factoryId } = useParams<{ factoryId: string }>();
-  const { data: activeFactory } = useFactoryQuery(factoryId);
+  const { factoryProjectId: factoryId } = useSessionHost();
+  const { data: activeFactory } = useSessionHost().data.useProject(factoryId);
   const { sessionId, resourceId, factorySessionState } = useChatSessionContext();
   const { prefillComposer } = useChatCommands();
   if (!activeFactory) return null;
@@ -67,7 +66,7 @@ export function EmptyThreadState() {
         </Button>
       </div>
 
-      <details className="text-muted-foreground group mt-8 w-full max-w-lg min-w-0">
+      <details className="text-muted-foreground mt-8 w-full max-w-lg min-w-0">
         <summary
           className={`hover:text-foreground flex cursor-pointer list-none items-center justify-center gap-1.5 rounded-full px-3 py-2 transition-colors [&::-webkit-details-marker]:hidden ${focusRing}`}
         >
@@ -77,7 +76,7 @@ export function EmptyThreadState() {
               {activeFactory.name}
             </Txt>
           </Txt>
-          <DisclosureChevron className="size-3.5 group-open:rotate-180" />
+          <DisclosureChevron className="size-3.5" />
         </summary>
         <dl className="mx-auto mt-3 grid w-full min-w-0 gap-1 text-left">
           <FactoryMetadata label="Factory" value={activeFactory.name} font="body" />

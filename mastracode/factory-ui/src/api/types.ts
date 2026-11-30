@@ -1,3 +1,12 @@
+export type {
+  BoardCatalogResponse,
+  InstalledBoardInfo,
+  InstalledPhaseInfo,
+  IntakeRouteInfo,
+  IntakeRouteListResponse,
+  ReplaceBoardBody,
+  StoredBoardResponse,
+} from '@internal/factory-contract';
 /**
  * Wire contracts for the web/RN settings API surface.
  *
@@ -12,15 +21,9 @@
 import type { z } from 'zod';
 import type { FACTORY_ROUTE_CONTRACTS } from '@mastra/factory/routes/contracts';
 
-export type BoardCatalogResponse = z.infer<typeof FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema>;
-export type InstalledBoardInfo = BoardCatalogResponse['boards'][number];
-export type InstalledPhaseInfo = InstalledBoardInfo['phases'][number];
-export type StoredBoardResponse = z.infer<typeof FACTORY_ROUTE_CONTRACTS.boardGet.responseSchema>;
-export type StoredBoardInfo = StoredBoardResponse['board'];
-export type StoredPhaseInfo = StoredBoardInfo['phases'][number];
-export type ReplaceBoardBody = z.input<typeof FACTORY_ROUTE_CONTRACTS.boardReplace.bodySchema>;
-export type IntakeRouteListResponse = z.infer<typeof FACTORY_ROUTE_CONTRACTS.intakeRouteList.responseSchema>;
-export type IntakeRouteInfo = IntakeRouteListResponse['intakeRoutes'][number];
+import type { StoredBoardResponse } from '@internal/factory-contract';
+
+export type { StoredBoardInfo, StoredPhaseInfo } from '@mastra/playground-ui/domains/factory';
 export type IntakeOrderResponse = z.infer<typeof FACTORY_ROUTE_CONTRACTS.intakeOrderGet.responseSchema>;
 export type IntakeNotRoutedResponse = z.infer<typeof FACTORY_ROUTE_CONTRACTS.intakeNotRoutedList.responseSchema>;
 export type IntakeDecisionInfo = IntakeNotRoutedResponse['notRouted'][number];
@@ -41,26 +44,7 @@ export type WorkItemActivity = z.infer<typeof FACTORY_ROUTE_CONTRACTS.workItemAc
 export type WorkItemListResponse = z.infer<typeof FACTORY_ROUTE_CONTRACTS.workItemList.responseSchema>;
 export type BoardPhasesResponse = z.infer<typeof FACTORY_ROUTE_CONTRACTS.boardPhases.responseSchema>;
 export type WorkItemFilterOptions = z.infer<typeof FACTORY_ROUTE_CONTRACTS.workItemFilterOptions.responseSchema>;
-type BoardPhasesQuery = z.output<typeof FACTORY_ROUTE_CONTRACTS.boardPhases.querySchema>;
-export type BoardPhasesSort = BoardPhasesQuery['sort'];
-/** The filters of a board view: each is sent once per picked value. */
-export type BoardPhasesFilter = {
-  [Field in keyof BoardPhasesQuery]-?: BoardPhasesQuery[Field] extends Set<string> ? Field : never;
-}[keyof BoardPhasesQuery];
-
-/** What the board read is asked: one view of a board, and how deep each of its phases is listed. */
-export interface BoardPhasesRequest {
-  board: string;
-  sort: BoardPhasesSort;
-  /** Empty searches nothing. */
-  q: string;
-  /** The picked values of each filter, sorted. A filter that picks nothing is left out. */
-  filters: Partial<Record<BoardPhasesFilter, readonly string[]>>;
-  /** How many cards a phase lists, for the phases listed deeper than the server's first page. */
-  windows: Readonly<Record<string, number>>;
-  /** A card to answer for apart from the listing: its body, and where each phase holding it places it. */
-  item?: string;
-}
+export type { BoardPhasesFilter, BoardPhasesRequest, BoardPhasesSort } from '@internal/factory-contract';
 
 type SessionRowsQuery = z.output<typeof FACTORY_ROUTE_CONTRACTS.sessionRows.querySchema>;
 export type SessionRowsResponse = z.infer<typeof FACTORY_ROUTE_CONTRACTS.sessionRows.responseSchema>;
@@ -116,6 +100,12 @@ import type { LiveSessionResponse, TranscribeResponse, VoiceSettingsResponse } f
 
 export type { ProviderInfo, CustomProviderInfo, OMConfigInfo, ProviderOMDefaultsResponse, MastraGatewayCredits };
 export type {
+  OAuthPollResponse,
+  OAuthStartResponse,
+  ProvidersResponse,
+  SaveProviderKeyResponse,
+} from '@internal/factory-contract';
+export type {
   CustomProviderCheckFailedResponse,
   CustomProviderCheckFailure,
   CustomProviderCheckResponse,
@@ -145,12 +135,6 @@ export type {
 export type { LiveSessionResponse, TranscribeResponse, VoiceSettingsResponse };
 
 // ── GET response envelopes ─────────────────────────────────────────────────
-
-export interface ProvidersResponse {
-  providers: ProviderInfo[];
-  /** Tenant mode: whether the caller may write org-wide keys. Absent locally. */
-  orgKeyAdmin?: boolean;
-}
 
 export interface CustomProvidersResponse {
   providers: CustomProviderInfo[];
@@ -274,26 +258,6 @@ export interface UpdateOMObserveAttachmentsBody {
 export interface OkResponse {
   ok: true;
 }
-
-export interface SaveProviderKeyResponse {
-  ok: true;
-  provider?: ProviderInfo;
-}
-
-export interface OAuthStartResponse {
-  sessionId: string;
-  kind: 'paste-code' | 'device-code';
-  url: string;
-  userCode?: string;
-  instructions: string;
-  expiresAt: number;
-  nextPollMs?: number;
-}
-
-export type OAuthPollResponse =
-  | { status: 'pending'; nextPollMs: number }
-  | { status: 'complete' }
-  | { status: 'failed'; error: string };
 
 export interface UpdateOMResponse {
   ok: true;
