@@ -18,13 +18,13 @@ export function GoalPanel() {
 
   return (
     <div className={goalBar}>
-      <span className="text-badge-pink-indicator inline-flex">
+      <span className="inline-flex text-badge-pink-indicator">
         <IconTarget className="size-icon-md" />
       </span>
       <Txt as="span" variant="column" className="flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
         {goal.objective}
       </Txt>
-      <Txt as="span" variant="caption" tone="muted" className="bg-fill rounded-full px-2 py-px tabular-nums">
+      <Txt as="span" variant="caption" tone="muted" className="rounded-full bg-fill px-2 py-px tabular-nums">
         {progress}
       </Txt>
       {goal.reason && (

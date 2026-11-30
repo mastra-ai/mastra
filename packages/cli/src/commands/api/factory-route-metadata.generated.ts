@@ -5742,9 +5742,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "type": "string"
             },
             "probes": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
+              "$ref": "#/$defs/__schema0"
             },
             "lastOutcome": {
               "type": "string"
@@ -5753,22 +5751,25 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "type": "string"
             },
             "attempts": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
+              "$ref": "#/$defs/__schema0"
             },
             "failure": {
               "type": "string"
             },
             "deadlineAt": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
+              "$ref": "#/$defs/__schema0"
             }
           },
           "required": [
             "state"
           ]
+        }
+      },
+      "$defs": {
+        "__schema0": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     }

@@ -67,7 +67,7 @@ function RepositoryName({ slug, provider }: { slug: string; provider?: Repositor
   const owner = slug.includes('/') ? slug.slice(0, slug.lastIndexOf('/') + 1) : '';
   return (
     <div className={cn(rowClass, 'h-6')} title={slug}>
-      <span aria-hidden className="text-muted-foreground [&>svg]:size-icon-xs flex shrink-0">
+      <span aria-hidden className="flex shrink-0 text-muted-foreground [&>svg]:size-icon-xs">
         {ProviderIcon ? <ProviderIcon /> : <IconBranch />}
       </span>
       <Txt as="span" variant="caption" tone="muted" className="min-w-0 truncate">
@@ -107,7 +107,7 @@ function BranchEdge({ baseBranch, changeRequest }: { baseBranch: string; changeR
     <div className={cn(rowClass, 'h-6')}>
       <Elbow status={changeRequest ? (changeRequest.status ?? 'draft') : 'none'} />
       {changeRequest?.badge}
-      <IconArrowRight aria-hidden className="size-icon-xs text-muted-foreground shrink-0" />
+      <IconArrowRight aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
       <Txt as="span" variant="caption" tone="muted" className="flex min-w-0" title={baseBranch}>
         <span className="sr-only">into </span>
         <MiddleTruncate text={baseBranch} tail={10} />
@@ -120,12 +120,12 @@ function BranchRowsSkeleton() {
   return (
     <>
       <div className={cn(rowClass, 'h-7')}>
-        <IconBranch aria-hidden className="size-icon-xs text-muted-foreground shrink-0" />
+        <IconBranch aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
         <Skeleton className="h-3.5 w-1/2 motion-reduce:before:animate-none" />
       </div>
       <div className={cn(rowClass, 'h-6')}>
         <Elbow status="none" />
-        <IconArrowRight aria-hidden className="size-icon-xs text-muted-foreground shrink-0" />
+        <IconArrowRight aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
         <Skeleton className="h-3 w-1/5 motion-reduce:before:animate-none" />
       </div>
     </>
@@ -142,7 +142,7 @@ function BranchUnavailable({ loading }: { loading: boolean }) {
   }
   return (
     <div className={cn(rowClass, 'h-7')}>
-      <IconBranch aria-hidden className="size-icon-sm text-muted-foreground shrink-0" />
+      <IconBranch aria-hidden className="size-icon-sm shrink-0 text-muted-foreground" />
       <Txt as="span" variant="caption" tone="muted" className="min-w-0 truncate">
         Branch details unavailable
       </Txt>
@@ -190,7 +190,7 @@ export function WorkspaceSection({
           {workspace && !loading ? (
             <>
               <div className={cn(rowClass, 'h-7')}>
-                <IconBranch aria-hidden className="size-icon-xs text-muted-foreground shrink-0" />
+                <IconBranch aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
                 <BranchCopyButton branch={workspace.branch} />
               </div>
               <BranchEdge baseBranch={workspace.baseBranch} changeRequest={changeRequest} />

@@ -33,7 +33,7 @@ export function DescriptionMarkdown({
 }) {
   return (
     <MarkdownRenderer
-      className="text-caption text-foreground max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+      className="max-w-none text-caption text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
       components={HEADINGS_BELOW[titleLevel]}
     >
       {children}

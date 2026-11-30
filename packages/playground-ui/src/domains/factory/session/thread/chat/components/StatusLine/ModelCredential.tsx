@@ -28,7 +28,7 @@ export function HolderBadge({ holder }: { holder: CredentialHolder }) {
   if (holder.kind === 'deployment') return <GlyphBadge icon={IconServer} />;
   if (!holder.name) return <GlyphBadge icon={IconUser} />;
   return (
-    <span className="[&>[data-slot=avatar]]:size-icon-sm flex">
+    <span className="flex [&>[data-slot=avatar]]:size-icon-sm">
       <Avatar name={holder.name} src={holder.avatarUrl} size="xs" />
     </span>
   );
@@ -61,7 +61,7 @@ export function ModelCredential() {
       </TooltipTrigger>
       <TooltipContent className="grid gap-1">
         <span className="font-medium">{credential}</span>
-        <span className="text-muted-foreground flex items-center gap-1.5">
+        <span className="flex items-center gap-1.5 text-muted-foreground">
           <HolderBadge holder={holder} />
           {holderDescription}
         </span>

@@ -70,11 +70,11 @@ function changesName(changes: WorkspaceChangesSummary): string {
     .join(', ');
 }
 
-const chevron = <IconChevronRightMedium aria-hidden className="size-icon-sm text-muted-foreground ml-auto shrink-0" />;
+const chevron = <IconChevronRightMedium aria-hidden className="ml-auto size-icon-sm shrink-0 text-muted-foreground" />;
 
 function StateRow({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
-    <span className="text-muted-foreground [&>svg]:size-icon-sm flex h-7 items-center gap-1.5 [&>svg]:shrink-0">
+    <span className="flex h-7 items-center gap-1.5 text-muted-foreground [&>svg]:size-icon-sm [&>svg]:shrink-0">
       {icon}
       <Txt as="span" variant="caption" tone="muted" className="min-w-0 truncate">
         {children}
@@ -87,11 +87,11 @@ function StateRow({ icon, children }: { icon: ReactNode; children: ReactNode }) 
 function RatioBar({ change }: { change: WorkspaceChange }) {
   const share = additionShare(change);
   return (
-    <span aria-hidden className="bg-fill flex h-1.5 w-4.5 shrink-0 overflow-hidden rounded-[3px]">
+    <span aria-hidden className="flex h-1.5 w-4.5 shrink-0 overflow-hidden rounded-[3px] bg-fill">
       {share === undefined ? null : (
         <>
           <span className="bg-success-indicator" style={{ width: `${share * 100}%` }} />
-          <span className="bg-destructive-foreground grow" />
+          <span className="grow bg-destructive-foreground" />
         </>
       )}
     </span>
@@ -99,7 +99,7 @@ function RatioBar({ change }: { change: WorkspaceChange }) {
 }
 
 const conflictIcon = (
-  <IconExclamationTriangle aria-hidden className="size-icon-xs text-destructive-foreground shrink-0" />
+  <IconExclamationTriangle aria-hidden className="size-icon-xs shrink-0 text-destructive-foreground" />
 );
 
 function FileRow({ change }: { change: WorkspaceChange }) {
@@ -234,7 +234,7 @@ function RepositoriesRow({ repositories }: { repositories: WorkspaceRepositoryCo
         {repositories.changed} of {repositories.total} repos
       </span>
       {repositories.unreadable > 0 ? (
-        <span className="text-warning-foreground flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 items-center gap-1 text-warning-foreground">
           <IconExclamationTriangle aria-hidden className="size-icon-xs shrink-0" />
           <span className="truncate">{repositories.unreadable} unreadable</span>
         </span>
@@ -282,7 +282,7 @@ function ReadChanges({ stats, linesId }: { stats: WorkspaceChangeStats; linesId:
           </Txt>
         ) : null}
         {conflicts > 0 ? (
-          <Txt as="span" variant="caption" className="text-destructive-foreground flex shrink-0 items-center gap-1">
+          <Txt as="span" variant="caption" className="flex shrink-0 items-center gap-1 text-destructive-foreground">
             {conflictIcon}
             {pluralize(conflicts, 'conflict')}
           </Txt>
@@ -330,7 +330,7 @@ export function WorkspaceChangesCard({
       )}
     >
       {changes.state === 'loading' ? (
-        <span className="text-muted-foreground [&>svg]:size-icon-sm flex h-7 items-center gap-1.5 [&>svg]:shrink-0">
+        <span className="flex h-7 items-center gap-1.5 text-muted-foreground [&>svg]:size-icon-sm [&>svg]:shrink-0">
           <IconChanges aria-hidden />
           <Txt as="span" variant="caption" tone="muted" className="shrink-0">
             Reading changes

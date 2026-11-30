@@ -52,7 +52,7 @@ export function ModelPackSection({
                 aria-label={pack.name}
                 disabled={disabled}
                 onClick={() => onPick(pack)}
-                className="text-body-sm flex w-full items-center gap-2.5 text-left outline-none after:absolute after:inset-0 after:rounded-lg"
+                className="flex w-full items-center gap-2.5 text-left text-body-sm outline-none after:absolute after:inset-0 after:rounded-lg"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate">{pack.name}</span>

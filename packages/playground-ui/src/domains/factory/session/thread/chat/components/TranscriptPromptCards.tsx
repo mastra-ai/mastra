@@ -169,7 +169,7 @@ function AskUserCard({
 
 export function SubagentCard({ entry }: { entry: SubagentEntry }) {
   return (
-    <div className="border-border border-l-info-indicator bg-fill my-2 rounded-lg border border-l-4 px-3 py-2">
+    <div className="my-2 rounded-lg border border-l-4 border-border border-l-info-indicator bg-fill px-3 py-2">
       <div className="flex items-center gap-2">
         <Badge variant={entry.done ? 'success' : 'info'}>subagent: {entry.agentType}</Badge>
         <Txt tone="muted" variant="meta">
