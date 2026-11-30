@@ -253,6 +253,12 @@ function hostError(error: unknown): unknown {
   return failure;
 }
 
+/** A committed receipt as replayed; receipts written before the `merged` count existed read it as 0. */
+const storedReceipt = (receipt: unknown): KnowledgeImporterFlushReceipt => {
+  const stored = receipt as KnowledgeImporterFlushReceipt;
+  return { ...stored, merged: stored.merged ?? 0 };
+};
+
 const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts => ({
   created: counts.created ?? 0,
   updated: counts.updated ?? 0,
@@ -260,6 +266,7 @@ const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts =>
   moved: counts.moved ?? 0,
   removed: counts.removed ?? 0,
   stubbed: counts.stubbed ?? 0,
+  merged: counts.merged ?? 0,
   refused: counts.refused ?? 0,
 });
 
@@ -569,7 +576,7 @@ export function createLocalKnowledgeImporterHost(
         });
       if (replayed) {
         if (replayed.digest !== digest) throw conflict('digest_mismatch', 'This seq was committed with other content.');
-        return replayed.receipt as KnowledgeImporterFlushReceipt;
+        return storedReceipt(replayed.receipt);
       }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),
@@ -604,10 +611,13 @@ export function createLocalKnowledgeImporterHost(
       let embeds: KnowledgeImportEmbedJob[] = [];
       // Only a timeout after the settle slice started counts against settling (O3 §C″).
       let settling = false;
+      // Logged once the flush commits: a rollback after the op-by-op save applies nothing.
+      let fallbackWarning: string | undefined;
       try {
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
+              fallbackWarning = undefined;
               const importers = tx.importers!;
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
@@ -617,7 +627,7 @@ export function createLocalKnowledgeImporterHost(
                 if (stored.digest !== digest) {
                   throw conflict('digest_mismatch', 'This seq was committed with other content.');
                 }
-                return stored.receipt as KnowledgeImporterFlushReceipt;
+                return storedReceipt(stored.receipt);
               }
               if (!run || run.status !== 'running') throw conflict('run_not_active', 'The run is not running.');
               if (run.generation !== flush.generation || guard.generation !== flush.generation) {
@@ -669,6 +679,9 @@ export function createLocalKnowledgeImporterHost(
                     }
                   : {}),
               });
+              if (applied.fallback) {
+                fallbackWarning = `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`;
+              }
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
               if (settled && (settled.cursor ?? '') !== (hostState[SETTLE_CURSOR_KEY] ?? '')) {
@@ -680,12 +693,15 @@ export function createLocalKnowledgeImporterHost(
               if (restarting && settled?.fromStart) hostUpdates[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] = restart;
               const state = { ...body.state, ...hostUpdates };
               if (Object.keys(state).length) await importers.setState(binding.id, state);
-              for (const change of applied.changes) await importers.recordRunChange({ runId: run.id, ...change });
+              const changes = applied.changes.map(change => ({ runId: run.id, ...change }));
+              if (importers.recordRunChanges) await importers.recordRunChanges(changes);
+              else for (const change of changes) await importers.recordRunChange(change);
               const receipt: KnowledgeImporterFlushReceipt = {
                 seq: flush.seq,
                 ...applied.counts,
                 refused: applied.refused,
                 pending: settled?.pending ?? false,
+                ...(applied.fallback ? { fallback: applied.fallback } : {}),
               };
               await importers.recordFlush({
                 runId: run.id,
@@ -693,7 +709,12 @@ export function createLocalKnowledgeImporterHost(
                 seq: flush.seq,
                 digest,
                 receipt,
-                counts: { ...applied.counts, refused: applied.refused.length, settled: settled?.settled ?? 0 },
+                counts: {
+                  ...applied.counts,
+                  refused: applied.refused.length,
+                  settled: settled?.settled ?? 0,
+                  ...(applied.fallback ? { fallbacks: 1 } : {}),
+                },
               });
               if (applied.applied && !guard.firstWriteAt) await importers.markFirstWrite();
               embeds = applied.embeds;
@@ -713,6 +734,7 @@ export function createLocalKnowledgeImporterHost(
             deadlineAt = Math.min(budgetAt, error.cutoff - LEASE_CUTOFF_MARGIN_MS);
           }
         }
+        if (fallbackWarning) writer.warn(fallbackWarning);
         await runEmbeds(storage, embeds);
         return receipt;
       } catch (error) {

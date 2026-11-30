@@ -7,7 +7,7 @@ description: "Browse Oathbreaker AI model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/oathbreaker.svg" alt="Oathbreaker AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Oathbreaker AI
 
-Access 2 Oathbreaker AI models through Mastra's model router. Authentication is handled automatically using the `OATHBREAKER_API_KEY` environment variable.
+Access 5 Oathbreaker AI models through Mastra's model router. Authentication is handled automatically using the `OATHBREAKER_API_KEY` environment variable.
 
 Learn more in the [Oathbreaker AI documentation](https://oathbreaker.ai/docs).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "oathbreaker/oathbreaker-glm-5.3"
+  model: "oathbreaker/oathbreaker-deepseek-v4.1-flash"
 });
 
 // Generate a response
@@ -46,6 +46,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
+    "model": "oathbreaker/oathbreaker-deepseek-v4.1-flash",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 0.4,
+    "outputCost": 1.2
+  },
+  {
+    "model": "oathbreaker/oathbreaker-deepseek-v4.1-flash-fast",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 0.5,
+    "outputCost": 1.5
+  },
+  {
     "model": "oathbreaker/oathbreaker-glm-5.3",
     "imageInput": false,
     "audioInput": false,
@@ -55,7 +79,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 131072,
     "maxOutput": 32768,
     "inputCost": 3,
-    "outputCost": 5
+    "outputCost": 4
   },
   {
     "model": "oathbreaker/oathbreaker-glm-5.3-flash",
@@ -66,8 +90,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 32768,
-    "inputCost": 0.5,
-    "outputCost": 1.5
+    "inputCost": 0.4,
+    "outputCost": 1.2
+  },
+  {
+    "model": "oathbreaker/oathbreaker-kimi-k3.1-pro",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 24576,
+    "inputCost": 4.5,
+    "outputCost": 9
   }
 ]}
 />
@@ -86,7 +122,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://oathbreaker.ai/v1",
-    id: "oathbreaker/oathbreaker-glm-5.3",
+    id: "oathbreaker/oathbreaker-deepseek-v4.1-flash",
     apiKey: process.env.OATHBREAKER_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -106,8 +142,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "oathbreaker/oathbreaker-glm-5.3-flash"
-      : "oathbreaker/oathbreaker-glm-5.3";
+      ? "oathbreaker/oathbreaker-kimi-k3.1-pro"
+      : "oathbreaker/oathbreaker-deepseek-v4.1-flash";
   }
 });
 ```

@@ -368,6 +368,27 @@ describe('PlatformMemory', () => {
     expect((await memory.recall({ threadId: 'missing' })).messages).toEqual([]);
   });
 
+  it('recalls a stored signal as a signal, with its type and metadata', async () => {
+    const { agent, memory } = agentWith([]);
+    await agent.generate('hello', { memory: { thread: 'thread_sig', resource: 'user_1' } });
+    const signal = { id: 'sig_1', type: 'notification', tagName: 'notification' };
+    api.messages.get('thread_sig')!.push({
+      id: 'sig_1',
+      role: 'signal',
+      content: 'Plan complete',
+      parts: [{ type: 'text', text: 'Plan complete' }],
+      type: 'notification',
+      metadata: { signal },
+      createdAt: new Date().toISOString(),
+    } as StoredMessage);
+
+    const recalled = await memory.recall({ threadId: 'thread_sig' });
+    const stored = recalled.messages.find(m => m.id === 'sig_1')!;
+    expect(stored.role).toBe('signal');
+    expect(stored.type).toBe('notification');
+    expect(stored.content.metadata).toEqual({ signal });
+  });
+
   it("keeps a read-only run read-only but still gives it the thread's stored context", async () => {
     const prompts: any[] = [];
     const { agent } = agentWith(prompts);

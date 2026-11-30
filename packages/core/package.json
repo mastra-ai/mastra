@@ -1,6 +1,6 @@
 {
   "name": "@mastra/core",
-  "version": "1.87.0-alpha.3",
+  "version": "1.87.0-alpha.12",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
@@ -329,6 +329,26 @@
       "require": {
         "types": "./dist/llm/index.d.ts",
         "default": "./dist/llm/index.cjs"
+      }
+    },
+    "./llm/reasoning": {
+      "import": {
+        "types": "./dist/llm/reasoning/index.d.ts",
+        "default": "./dist/llm/reasoning/index.js"
+      },
+      "require": {
+        "types": "./dist/llm/reasoning/index.d.ts",
+        "default": "./dist/llm/reasoning/index.cjs"
+      }
+    },
+    "./memory/om-events": {
+      "import": {
+        "types": "./dist/memory/om-events/index.d.ts",
+        "default": "./dist/memory/om-events/index.js"
+      },
+      "require": {
+        "types": "./dist/memory/om-events/index.d.ts",
+        "default": "./dist/memory/om-events/index.cjs"
       }
     },
     "./knowledge": {

@@ -1,10 +1,11 @@
-import type { ModelPack, ModelSelectionRequest, ResolvedModelSelection } from '@mastra/factory/model-packs';
+import type { ModelPack, ModelSelectionRequest, ResolvedModelSelection } from '@internal/factory-contract';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
+import { RouterSessionHost } from '../../../context/RouterSessionHost';
 import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../../e2e/ui/msw-server';
@@ -12,13 +13,13 @@ import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../
 import type { AvailableModelOption } from '../../../../../../hooks/useAvailableModels';
 import type { SessionModelCatalog } from '../../../../../../hooks/useSessionModelCatalog';
 import type { SessionModelResponse, SessionModelTarget } from '../../../../../../hooks/useSessionModel';
-import { ChatConnectionContext } from '../../../context/ChatConnectionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatModelsProvider } from '../../../context/ChatModelsProvider';
-import { ChatSessionContext } from '../../../context/ChatSessionContext';
-import type { ChatSessionContextApi } from '../../../context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { ChatThinkingProvider } from '../../../context/ChatThinkingProvider';
 import { AGENT_CONTROLLER_ID } from '../../../services/constants';
-import { ModelPicker } from '../ModelPicker';
+import { ModelPicker } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ModelPicker';
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
@@ -112,27 +113,29 @@ function renderPicker({ modelId, modelSelection }: { modelId: string; modelSelec
   );
   const rendered = renderWithProviders(
     <MemoryRouter>
-      <ChatSessionContext.Provider value={session}>
-        <ChatConnectionContext.Provider
-          value={{
-            status: 'ready',
-            state: {
-              controllerId: AGENT_CONTROLLER_ID,
-              sessionId: 'session-1',
-              resourceId: 'user-1',
-              modeId: 'build',
-              modelId,
-            },
-          }}
-        >
-          <ChatModelsProvider>
-            <ChatThinkingProvider>
-              <ModelPicker />
-              <Toaster position="bottom-right" />
-            </ChatThinkingProvider>
-          </ChatModelsProvider>
-        </ChatConnectionContext.Provider>
-      </ChatSessionContext.Provider>
+      <RouterSessionHost>
+        <ChatSessionContext.Provider value={session}>
+          <ChatConnectionContext.Provider
+            value={{
+              status: 'ready',
+              state: {
+                controllerId: AGENT_CONTROLLER_ID,
+                sessionId: 'session-1',
+                resourceId: 'user-1',
+                modeId: 'build',
+                modelId,
+              },
+            }}
+          >
+            <ChatModelsProvider>
+              <ChatThinkingProvider>
+                <ModelPicker />
+                <Toaster position="bottom-right" />
+              </ChatThinkingProvider>
+            </ChatModelsProvider>
+          </ChatConnectionContext.Provider>
+        </ChatSessionContext.Provider>
+      </RouterSessionHost>
     </MemoryRouter>,
   );
   return { ...rendered, requests, catalogReads: () => catalogReads };

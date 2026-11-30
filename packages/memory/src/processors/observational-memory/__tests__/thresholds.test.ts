@@ -94,6 +94,17 @@ describe('thresholds', () => {
       expect(resolveBufferTokens(5000, 30000)).toBe(5000);
     });
 
+    it('never resolves a fraction to 0 for tiny thresholds', () => {
+      expect(resolveBufferTokens(0.2, 1)).toBe(1);
+      expect(resolveBufferTokens(0.2, 2)).toBe(1);
+      expect(resolveBufferTokens(0.2, 3)).toBe(1);
+    });
+
+    it('keeps a fraction below the threshold for tiny thresholds', () => {
+      // round(0.9 * 2) = 2 would equal messageTokens
+      expect(resolveBufferTokens(0.9, 2)).toBe(1);
+    });
+
     it('returns 1 as-is (not fractional — boundary)', () => {
       // 1 is not in (0, 1) so it's treated as absolute
       expect(resolveBufferTokens(1, 30000)).toBe(1);
