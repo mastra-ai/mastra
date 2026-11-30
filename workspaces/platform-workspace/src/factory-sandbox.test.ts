@@ -71,7 +71,7 @@ describe('PlatformFactorySandbox', () => {
       'idleTimeoutMinutes',
       'publicPorts',
     ]);
-    expect(description.capabilities).toEqual({ template: true, builds: { available: true, history: true } });
+    expect(description.capabilities).toEqual({ template: true, builds: { available: true, history: false } });
   });
 
   it('offers memory as labelled sizes up to 8 GB and rejects anything else', async () => {
@@ -408,28 +408,8 @@ describe('PlatformFactorySandbox', () => {
       expect(bodies[1]).toBe(bodies[0]);
     });
 
-    it("lists the environment's template builds as history, newest first", async () => {
-      const fetchMock = vi.fn(
-        async () =>
-          new Response(
-            JSON.stringify({
-              builds: [
-                { templateId: 'tpl_2', status: 'building', updatedAt: '2026-11-30T02:00:00.000Z' },
-                { templateId: 'tpl_1', status: 'failed', updatedAt: '2026-11-29T02:00:00.000Z' },
-              ],
-            }),
-            { status: 200 },
-          ),
-      );
-      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
-
-      expect(await sandbox.builds!.list!(listContext(), {})).toEqual([
-        { buildId: 'tpl_2', templateId: 'tpl_2', status: 'building', startedAt: '2026-11-30T02:00:00.000Z' },
-        { buildId: 'tpl_1', templateId: 'tpl_1', status: 'failed', finishedAt: '2026-11-29T02:00:00.000Z' },
-      ]);
-      expect(String(fetchMock.mock.calls[0]![0])).toContain(
-        '/projects/proj_1/sandbox/templates/builds?environmentId=env_1',
-      );
+    it('keeps no build history, since template builds are shared by the whole environment', () => {
+      expect(new PlatformFactorySandbox().builds.list).toBeUndefined();
     });
 
     it('reads a build another process started', async () => {

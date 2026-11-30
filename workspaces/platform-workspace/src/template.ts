@@ -272,30 +272,6 @@ export function getSandboxTemplateBuildEnvs(template: SandboxTemplateBuilder): R
   return template[GET_TEMPLATE_BUILD_ENVS]();
 }
 
-export interface SandboxTemplateBuildListEntry {
-  templateId: string;
-  status: 'pending' | 'building' | 'ready' | 'failed';
-  updatedAt: string;
-}
-
-/**
- * The environment's template build history, newest first: one entry per
- * template it has built, carrying that template's latest attempt.
- */
-export async function listSandboxTemplateBuilds(
-  options: SandboxTemplateBuildOptions & { limit?: number } = {},
-): Promise<SandboxTemplateBuildListEntry[]> {
-  const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
-  if (!environmentId) {
-    throw new Error('environmentId is required. Pass it or set MASTRA_ENVIRONMENT_ID.');
-  }
-  const { limit, ...clientOptions } = options;
-  const query = new URLSearchParams({ environmentId, ...(limit !== undefined ? { limit: String(limit) } : {}) });
-  const response = await new PlatformClient(clientOptions).requestProvider(`/sandbox/templates/builds?${query}`);
-  const body = (await response.json()) as { builds: SandboxTemplateBuildListEntry[] };
-  return body.builds;
-}
-
 async function buildSandboxTemplate(
   template: SandboxTemplateBuilder,
   options: SandboxTemplateBuildOptions,
