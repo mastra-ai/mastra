@@ -3,6 +3,7 @@ import type {
   KnowledgeReadScope,
   KnowledgeSequenceItemsPage,
   KnowledgeSequenceItemRecord,
+  KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequenceOrderBy,
@@ -120,6 +121,52 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   pageId: row.pageId ?? null,
 });
 
+/** Columns a light item binds per row; `pageId` is NULL for them. */
+const PG_SEQUENCE_ITEM_COLUMNS = [
+  'id',
+  'sequenceId',
+  'externalId',
+  'occurredAt',
+  'position',
+  'writtenAt',
+  'editedAt',
+  'deletedAt',
+  'authorSourceId',
+  'authorName',
+  'externalParentId',
+  'type',
+  'title',
+  'body',
+  'links',
+  'properties',
+  'searchText',
+  'version',
+  'writtenBy',
+] as const;
+
+/** PostgreSQL binds up to 65,535 parameters a statement; chunks stay at 100 rows, far under it. */
+export const PG_SEQUENCE_ITEM_CHUNK = Math.min(100, Math.floor(65_535 / PG_SEQUENCE_ITEM_COLUMNS.length));
+
+/**
+ * The results with each item's last written state replaced by its row as stored (jsonb orders
+ * object keys), so a result matches what a later read returns.
+ */
+function storedResults<R extends { status: string; item?: KnowledgeSequenceItemRecord }>(
+  results: R[],
+  stored: Map<string, KnowledgeSequenceItemRecord>,
+): R[] {
+  const last = new Map<string, number>();
+  results.forEach((result, i) => {
+    if (result.item && (result.status === 'created' || result.status === 'updated' || result.status === 'removed')) {
+      last.set(result.item.externalId, i);
+    }
+  });
+  return results.map((result, i) => {
+    const row = result.item && last.get(result.item.externalId) === i ? stored.get(result.item.externalId) : undefined;
+    return row ? { ...result, item: row } : result;
+  });
+}
+
 /** The `types`/`untyped` filter as a predicate on `type`; `arg` binds a value and returns its placeholder. */
 function typeSql(alias: string, filter: { types: string[]; untyped: boolean }, arg: (value: unknown) => string) {
   const terms: string[] = [];
@@ -179,40 +226,6 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return toSequence(row);
   }
 
-  /** The key `input` places its item at; reads its neighbours under the sequence row lock. */
-  async #position(tx: Queryable, input: UpsertKnowledgeSequenceItemInput, stored?: KnowledgeSequenceItemRecord) {
-    const { knowledgeSequenceItemPosition } = await loadCore();
-    const others = `"sequenceId" = $1 AND "externalId" <> $2 AND "position" IS NOT NULL`;
-    return knowledgeSequenceItemPosition(input, stored, {
-      neighbour: async (externalId, side) => {
-        const anchor = await tx.oneOrNone(
-          `SELECT "position", "id" FROM ${this.#t.items} WHERE ${others} AND "externalId" = $3`,
-          [input.sequenceId, input.externalId, externalId],
-        );
-        if (!anchor) return null;
-        const [op, dir] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
-        const next = await tx.oneOrNone(
-          `SELECT "position" FROM ${this.#t.items} WHERE ${others} AND ("position", "id") ${op} ($3, $4) ORDER BY "position" ${dir}, "id" ${dir} LIMIT 1`,
-          [input.sequenceId, input.externalId, anchor.position, anchor.id],
-        );
-        return { position: anchor.position, next: next?.position ?? null };
-      },
-      last: async () =>
-        (
-          await tx.oneOrNone(`SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE ${others}`, [
-            input.sequenceId,
-            input.externalId,
-          ])
-        )?.position ?? null,
-      taken: async position =>
-        !!(await tx.oneOrNone(`SELECT 1 FROM ${this.#t.items} WHERE ${others} AND "position" = $3 LIMIT 1`, [
-          input.sequenceId,
-          input.externalId,
-          position,
-        ])),
-    });
-  }
-
   async #item(tx: Queryable, sequenceId: string, externalId: string): Promise<KnowledgeSequenceItemRecord | undefined> {
     const row = await tx.oneOrNone(`SELECT * FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalId" = $2`, [
       sequenceId,
@@ -221,17 +234,69 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toItem(row) : undefined;
   }
 
-  /** Refuses a parent that isn't an item of this sequence, is itself under one, or an item with items under it. */
-  async #checkParent(tx: Queryable, sequenceId: string, externalId: string, externalParentId: string | null) {
-    if (!externalParentId) return;
-    const { KnowledgeSequenceParentNestedError, KnowledgeSequenceParentNotFoundError } = await loadCore();
-    const parent = await this.#item(tx, sequenceId, externalParentId);
-    if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    const under = await tx.oneOrNone(
-      `SELECT 1 FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalParentId" = $2 LIMIT 1`,
-      [sequenceId, externalId],
-    );
-    if (parent.externalParentId || under) throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
+  /** Rows of the sequence among `externalIds`, read in chunks. */
+  async #items(tx: Queryable, sequenceId: string, externalIds: string[]): Promise<KnowledgeSequenceItemRecord[]> {
+    const { chunkKnowledgeSequenceValues } = await loadCore();
+    const rows: KnowledgeSequenceItemRecord[] = [];
+    for (const chunk of chunkKnowledgeSequenceValues([...new Set(externalIds)], PG_SEQUENCE_ITEM_CHUNK)) {
+      const found = await tx.any(
+        `SELECT * FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalId" = ANY($2::text[])`,
+        [sequenceId, chunk],
+      );
+      rows.push(...found.map(toItem));
+    }
+    return rows;
+  }
+
+  /**
+   * Writes the final row of each item, one multi-row insert per chunk: new items insert, stored ones
+   * take the new fields and keep their id and `writtenAt`. Returns the rows as stored.
+   */
+  async #write(tx: Queryable, items: KnowledgeSequenceItemRecord[]): Promise<Map<string, KnowledgeSequenceItemRecord>> {
+    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText } = await loadCore();
+    const written = new Map<string, KnowledgeSequenceItemRecord>();
+    for (const chunk of chunkKnowledgeSequenceValues(items, PG_SEQUENCE_ITEM_CHUNK)) {
+      const values: unknown[] = [];
+      const rows = chunk.map(item => {
+        const row = [
+          item.id,
+          item.sequenceId,
+          item.externalId,
+          item.occurredAt ? item.occurredAt.getTime() : null,
+          item.position,
+          item.writtenAt,
+          item.editedAt,
+          item.deletedAt,
+          item.author?.sourceId ?? null,
+          item.author?.name ?? null,
+          item.externalParentId,
+          item.type,
+          item.title,
+          item.body,
+          item.links.length > 0 ? JSON.stringify(item.links) : null,
+          item.properties ? JSON.stringify(item.properties) : null,
+          knowledgeSequenceItemSearchText(item),
+          item.version,
+          item.writtenBy,
+        ];
+        const at = values.length;
+        values.push(...row);
+        return `(${row.map((_, i) => `$${at + i + 1}${i === 14 || i === 15 ? '::jsonb' : ''}`).join(', ')}, NULL)`;
+      });
+      const stored = await tx.any(
+        `INSERT INTO ${this.#t.items} (${PG_SEQUENCE_ITEM_COLUMNS.map(column => `"${column}"`).join(', ')}, "pageId")
+          VALUES ${rows.join(', ')}
+          ON CONFLICT ("sequenceId", "externalId") DO UPDATE SET ${PG_SEQUENCE_ITEM_COLUMNS.filter(
+            column => !['id', 'sequenceId', 'externalId', 'writtenAt'].includes(column),
+          )
+            .map(column => `"${column}" = EXCLUDED."${column}"`)
+            .join(', ')}
+          RETURNING *`,
+        values,
+      );
+      for (const row of stored) written.set(row.externalId, toItem(row));
+    }
+    return written;
   }
 
   async markSequence({
@@ -418,62 +483,59 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    const {
-      checkKnowledgeSequenceItemInput,
-      checkKnowledgeSequenceLightItem,
-      createKnowledgeUlid,
-      isStaleKnowledgeSequenceEdit,
-      knowledgeSequenceItemContent,
-      knowledgeSequenceItemSearchText,
-      sameKnowledgeSequenceItem,
-    } = await loadCore();
+    const { sequenceId, ...item } = input;
+    return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
+  }
+
+  async upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+  }): Promise<KnowledgeSequenceItemUpsertResult[]> {
+    if (input.items.length === 0) return [];
+    const { planKnowledgeSequenceItemUpserts } = await loadCore();
+    const { sequenceId } = input;
     return this.#client.tx(async tx => {
-      const sequence = await this.#lockLive(tx, input.sequenceId);
-      checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-      checkKnowledgeSequenceItemInput(input, sequence);
-      const { orderBy } = sequence;
-      const stored = await this.#item(tx, input.sequenceId, input.externalId);
-      const position = orderBy === 'position' ? await this.#position(tx, input, stored) : null;
-      const content = knowledgeSequenceItemContent(input);
-      const fields = [
-        input.occurredAt ? input.occurredAt.getTime() : null,
-        input.editedAt ?? null,
-        input.author?.sourceId ?? null,
-        input.author?.name ?? null,
-        content.externalParentId,
-        content.type,
-        content.title,
-        content.body,
-        content.links.length > 0 ? JSON.stringify(content.links) : null,
-        content.properties ? JSON.stringify(content.properties) : null,
-        knowledgeSequenceItemSearchText(content),
-        input.writtenBy,
-        position,
-      ];
-      if (!stored) {
-        await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
-        await tx.none(
-          `INSERT INTO ${this.#t.items} ("occurredAt", "editedAt", "authorSourceId", "authorName", "externalParentId", "type", "title", "body", "links", "properties", "searchText", "writtenBy", "position", "id", "sequenceId", "externalId", "writtenAt", "version")
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, now(), 1)`,
-          [...fields, createKnowledgeUlid(), input.sequenceId, input.externalId],
-        );
-        return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
-      }
-      if (stored.deletedAt && !input.restore) {
-        return { status: 'ignored' as const, reason: 'deleted' as const, item: stored };
-      }
-      if (!stored.deletedAt) {
-        if (sameKnowledgeSequenceItem(stored, input, position)) return { status: 'unchanged' as const, item: stored };
-        if (isStaleKnowledgeSequenceEdit(stored, input)) {
-          return { status: 'ignored' as const, reason: 'stale' as const, item: stored };
-        }
-      }
-      await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
-      await tx.none(
-        `UPDATE ${this.#t.items} SET "occurredAt" = $1, "editedAt" = $2, "authorSourceId" = $3, "authorName" = $4, "externalParentId" = $5, "type" = $6, "title" = $7, "body" = $8, "links" = $9::jsonb, "properties" = $10::jsonb, "searchText" = $11, "writtenBy" = $12, "position" = $13, "deletedAt" = NULL, "version" = "version" + 1 WHERE "id" = $14`,
-        [...fields, stored.id],
+      const sequence = await this.#lockLive(tx, sequenceId);
+      const { results, writes } = await planKnowledgeSequenceItemUpserts(sequence, input.items, {
+        items: externalIds => this.#items(tx, sequenceId, externalIds),
+        children: async externalIds =>
+          (
+            await tx.any(
+              `SELECT "externalId", "externalParentId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalParentId" = ANY($2::text[])`,
+              [sequenceId, externalIds],
+            )
+          ).map(row => ({ externalId: row.externalId, externalParentId: row.externalParentId })),
+        holders: async positions =>
+          (
+            await tx.any(
+              `SELECT "position", "externalId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" = ANY($2::text[])`,
+              [sequenceId, positions],
+            )
+          ).map(row => ({ position: row.position, externalId: row.externalId })),
+        last: async () =>
+          (
+            await tx.oneOrNone(
+              `SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" IS NOT NULL`,
+              [sequenceId],
+            )
+          )?.position ?? null,
+        next: async (position, side, skip) => {
+          const [op, agg] = side === 'after' ? ['>', 'MIN'] : ['<', 'MAX'];
+          return (
+            (
+              await tx.oneOrNone(
+                `SELECT ${agg}("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalId" <> $2 AND "position" ${op} $3`,
+                [sequenceId, skip, position],
+              )
+            )?.position ?? null
+          );
+        },
+      });
+      const stored = await this.#write(
+        tx,
+        writes.map(write => write.item),
       );
-      return { status: 'updated' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
+      return storedResults(results, stored);
     });
   }
 
@@ -483,19 +545,36 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     writtenBy: string;
     deletedAt?: Date;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    const { checkKnowledgeSequenceLightItem } = await loadCore();
+    const { sequenceId, ...item } = input;
+    return (await this.removeItems({ sequenceId, items: [item] }))[0]!;
+  }
+
+  async removeItems(input: {
+    sequenceId: string;
+    items: KnowledgeSequenceItemRemoveInput[];
+  }): Promise<KnowledgeSequenceItemRemoveResult[]> {
+    if (input.items.length === 0) return [];
+    const { planKnowledgeSequenceItemRemoves } = await loadCore();
+    const { sequenceId } = input;
     return this.#client.tx(async tx => {
-      await this.#lockLive(tx, input.sequenceId);
-      checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-      const stored = await this.#item(tx, input.sequenceId, input.externalId);
-      if (!stored) return { status: 'missing' as const };
-      if (stored.deletedAt) return { status: 'unchanged' as const, item: stored };
-      await tx.none(
-        `UPDATE ${this.#t.items} SET "title" = NULL, "body" = NULL, "links" = NULL, "properties" = NULL, "searchText" = '', "deletedAt" = $1, "writtenBy" = $2, "version" = "version" + 1 WHERE "id" = $3`,
-        [input.deletedAt ?? new Date(), input.writtenBy, stored.id],
+      await this.#lockLive(tx, sequenceId);
+      const before = await this.#items(
+        tx,
+        sequenceId,
+        input.items.map(item => item.externalId),
       );
-      return { status: 'removed' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
+      const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
+      return storedResults(results, await this.#write(tx, writes));
     });
+  }
+
+  async getItemsByExternalId(input: {
+    sequenceId: string;
+    externalIds: string[];
+  }): Promise<Map<string, KnowledgeSequenceItemRecord>> {
+    if (input.externalIds.length === 0) return new Map();
+    const items = await this.#items(this.#client, input.sequenceId, input.externalIds);
+    return new Map(items.map(item => [item.externalId, item]));
   }
 
   async getItem(input: {
