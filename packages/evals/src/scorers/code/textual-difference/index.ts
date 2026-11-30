@@ -26,6 +26,20 @@ function calculateRatio(input: string, output: string): number {
  * Only the previous row of the DP table is needed, so memory stays linear
  */
 function longestCommonSubsequence(first: string[], second: string[]): number {
+  // Equal items at the start and end are always part of an LCS, so only the middle needs the table
+  let start = 0;
+  while (start < first.length && start < second.length && first[start] === second[start]) {
+    start++;
+  }
+  let end = 0;
+  while (
+    end < first.length - start &&
+    end < second.length - start &&
+    first[first.length - 1 - end] === second[second.length - 1 - end]
+  ) {
+    end++;
+  }
+
   // Each distinct item gets a number, because numbers compare faster than strings
   const codes = new Map<string, number>();
   const encode = (items: string[]) =>
@@ -36,8 +50,8 @@ function longestCommonSubsequence(first: string[], second: string[]): number {
         return code;
       }),
     );
-  const firstCodes = encode(first);
-  const secondCodes = encode(second);
+  const firstCodes = encode(first.slice(start, first.length - end));
+  const secondCodes = encode(second.slice(start, second.length - end));
 
   let previous = new Uint32Array(secondCodes.length + 1);
   let current = new Uint32Array(secondCodes.length + 1);
@@ -50,7 +64,7 @@ function longestCommonSubsequence(first: string[], second: string[]): number {
     [previous, current] = [current, previous];
   }
 
-  return previous[secondCodes.length]!;
+  return start + end + previous[secondCodes.length]!;
 }
 
 /**
