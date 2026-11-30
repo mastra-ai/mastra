@@ -38,6 +38,7 @@ const schema: JsonSchema = {
     },
     tags: { type: 'array', title: 'Tags', items: { type: 'string' } },
     aliases: { type: 'array', title: 'Aliases' },
+    attachments: { type: 'array', title: 'Attachments', items: { type: 'object' } },
   },
 };
 
@@ -395,6 +396,21 @@ describe('RuleBuilder', () => {
       field: 'aliases',
       operator: 'some',
       value: { operator: 'AND', conditions: [{ field: '', operator: 'contains', value: 'acme' }] },
+    });
+  });
+
+  it('compares object items with no declared properties as strings, instead of an empty field picker', async () => {
+    const result = renderBuilder({ operator: 'AND', conditions: [{ field: 'plan', operator: 'equals', value: '' }] });
+
+    await choose(screen.getByRole('combobox', { name: 'Field' }), /^Attachments$/);
+    const items = screen.getByRole('group', { name: 'Item conditions' });
+    expect(within(items).getByText('item')).toBeTruthy();
+    fireEvent.change(within(items).getByRole('textbox', { name: 'Value' }), { target: { value: 'a.pdf' } });
+
+    expect(result.current?.conditions[0]).toEqual({
+      field: 'attachments',
+      operator: 'some',
+      value: { operator: 'AND', conditions: [{ field: '', operator: 'equals', value: 'a.pdf' }] },
     });
   });
 });

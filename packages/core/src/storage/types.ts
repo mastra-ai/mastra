@@ -762,7 +762,14 @@ export type ArrayConditionOperator = 'some' | 'every';
  */
 export interface ElementRuleGroup {
   operator: 'AND' | 'OR';
-  conditions: Rule[];
+  conditions: ElementRule[];
+}
+
+/** A condition on one array element: any operator but `some` and `every`. */
+export interface ElementRule {
+  field: string;
+  operator: Exclude<ConditionOperator, ArrayConditionOperator>;
+  value?: unknown;
 }
 
 /**

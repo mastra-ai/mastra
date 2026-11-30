@@ -39,11 +39,33 @@ describe('ruleGroupSchema', () => {
     expect(ruleGroupSchema.safeParse(group(nested)).success).toBe(false);
   });
 
-  it('refuses group keys on an element condition, which the evaluator would read as a group', () => {
+  it('accepts an OR element group', () => {
+    const rules = group({
+      field: 'labels',
+      operator: 'some',
+      value: {
+        operator: 'OR',
+        conditions: [
+          { field: 'name', operator: 'equals', value: 'docs' },
+          { field: 'name', operator: 'equals', value: 'wontfix' },
+        ],
+      },
+    });
+    expect(ruleGroupSchema.parse(rules)).toEqual(rules);
+  });
+
+  it.each([
+    ['an empty conditions key', []],
+    [
+      'a some hidden in the conditions key',
+      [{ field: 'x', operator: 'some', value: group({ field: '', operator: 'exists' }) }],
+    ],
+    ['conditions: null', null],
+  ])('refuses group keys on an element condition: %s', (_, conditions) => {
     const smuggled = {
       field: 'labels',
       operator: 'some',
-      value: group({ field: 'name', operator: 'equals', value: 'bug', conditions: [] }),
+      value: group({ field: 'name', operator: 'equals', value: 'bug', conditions }),
     };
     expect(ruleGroupSchema.safeParse(group(smuggled)).success).toBe(false);
   });

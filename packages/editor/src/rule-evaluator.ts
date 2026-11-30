@@ -10,7 +10,7 @@
  *   - Recursive AND / OR grouping via RuleGroup
  */
 
-import type { ElementRuleGroup, Rule, RuleGroup } from '@mastra/core/storage';
+import type { ElementRule, ElementRuleGroup, Rule, RuleGroup } from '@mastra/core/storage';
 
 /**
  * Resolves a dot-notation path against a context object. An empty path is the context itself,
@@ -93,7 +93,7 @@ function evaluateRule(rule: Rule, context: unknown): boolean {
     case 'every': {
       const elementGroup = rule.value;
       if (!Array.isArray(fieldValue) || !isElementRuleGroup(elementGroup)) return false;
-      const matches = (element: unknown) => evaluateGroup(elementGroup, element);
+      const matches = (element: unknown) => evaluateElementGroup(elementGroup, element);
       return rule.operator === 'some' ? fieldValue.some(matches) : fieldValue.every(matches);
     }
 
@@ -103,15 +103,29 @@ function evaluateRule(rule: Rule, context: unknown): boolean {
 }
 
 function isElementRuleGroup(value: unknown): value is ElementRuleGroup {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'conditions' in value &&
-    Array.isArray((value as ElementRuleGroup).conditions)
-  );
+  if (typeof value !== 'object' || value === null) return false;
+  const { operator, conditions } = value as Partial<ElementRuleGroup>;
+  return (operator === 'AND' || operator === 'OR') && Array.isArray(conditions);
 }
 
-function evaluateGroup(group: RuleGroup | ElementRuleGroup, context: unknown): boolean {
+/**
+ * Stored rules don't always pass the server schema, so an element condition that is not a plain
+ * leaf (a nested group, `some` or `every`, or not an object at all) fails instead of throwing.
+ */
+function isElementRule(condition: unknown): condition is ElementRule {
+  if (typeof condition !== 'object' || condition === null || 'conditions' in condition) return false;
+  const { field, operator } = condition as Partial<Rule>;
+  return typeof field === 'string' && typeof operator === 'string' && operator !== 'some' && operator !== 'every';
+}
+
+function evaluateElementGroup(group: ElementRuleGroup, element: unknown): boolean {
+  // Empty conditions = always true (no constraints)
+  if (group.conditions.length === 0) return true;
+  const matches = (condition: unknown) => isElementRule(condition) && evaluateRule(condition, element);
+  return group.operator === 'AND' ? group.conditions.every(matches) : group.conditions.some(matches);
+}
+
+function evaluateGroup(group: RuleGroup, context: unknown): boolean {
   if (group.conditions.length === 0) {
     // Empty conditions = always true (no constraints)
     return true;

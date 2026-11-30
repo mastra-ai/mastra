@@ -1,4 +1,4 @@
-import type { ElementRuleGroup, Rule } from '../types';
+import type { ElementRule, ElementRuleGroup, Rule } from '../types';
 
 import { RuleConnector } from './rule-connector';
 import { RuleFieldSelect } from './rule-field-select';
@@ -29,11 +29,17 @@ export function RuleElementGroup({
   group: ElementRuleGroup;
   onChange: (group: ElementRuleGroup) => void;
 }) {
-  const itemSchema: JsonSchema | undefined =
-    items && getPropertyType(items) === 'object' ? { type: 'object', properties: items.properties } : undefined;
+  const itemType = items ? getPropertyType(items) : undefined;
+  // Items with no declared properties get the editable "item" row; an empty field picker would leave nothing to pick.
+  const hasProperties = itemType === 'object' && Object.keys(items?.properties ?? {}).length > 0;
+  const itemSchema: JsonSchema | undefined = hasProperties
+    ? { type: 'object', properties: items?.properties }
+    : undefined;
 
-  const replace = (index: number, rule: Rule) =>
-    onChange({ ...group, conditions: group.conditions.map((condition, i) => (i === index ? rule : condition)) });
+  const replace = (index: number, rule: Rule) => {
+    const next = toElementRule(rule);
+    onChange({ ...group, conditions: group.conditions.map((condition, i) => (i === index ? next : condition)) });
+  };
 
   return (
     <SettingsContainer role="group" aria-label="Item conditions" className="flex-1">
@@ -46,8 +52,8 @@ export function RuleElementGroup({
           />
           <ElementRuleRow
             itemSchema={itemSchema}
-            // Items of unknown type are compared as strings, so the condition can still be edited.
-            itemType={items ? getPropertyType(items) : 'string'}
+            // Items of unknown type, or objects without properties, are compared as strings so the condition can be edited.
+            itemType={itemType === undefined || itemType === 'object' ? 'string' : itemType}
             rule={condition}
             onChange={rule => replace(index, rule)}
             onRemove={() => onChange({ ...group, conditions: group.conditions.filter((_, i) => i !== index) })}
@@ -148,4 +154,11 @@ function ElementRuleRow({
       </Button>
     </div>
   );
+}
+
+/** Item conditions are leaves: the row never offers `some` or `every`, and if one arrives it falls back to `equals`. */
+function toElementRule(rule: Rule): ElementRule {
+  const { operator } = rule;
+  if (operator === 'some' || operator === 'every') return { field: rule.field, operator: 'equals', value: '' };
+  return { ...rule, operator };
 }

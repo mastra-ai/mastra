@@ -1,5 +1,6 @@
 export type {
   ConditionOperator,
+  ElementRule,
   ElementRuleGroup,
   Rule,
   RuleGroup,

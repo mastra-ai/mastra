@@ -320,6 +320,76 @@ describe('evaluateRuleGroup', () => {
       }
     });
 
+    it('passes an OR element group when any of its conditions matches the element', () => {
+      const docsOrWontfix = (operator: 'some' | 'every'): RuleGroup => ({
+        operator: 'AND',
+        conditions: [
+          {
+            field: 'labels',
+            operator,
+            value: {
+              operator: 'OR',
+              conditions: [
+                { field: 'name', operator: 'equals', value: 'docs' },
+                { field: 'name', operator: 'equals', value: 'wontfix' },
+              ],
+            },
+          },
+        ],
+      });
+      expect(evaluateRuleGroup(docsOrWontfix('some'), pullRequest)).toBe(true);
+      expect(evaluateRuleGroup(docsOrWontfix('every'), pullRequest)).toBe(false);
+      expect(evaluateRuleGroup(docsOrWontfix('every'), { labels: [{ name: 'docs' }, { name: 'wontfix' }] })).toBe(true);
+    });
+
+    // Stored rules don't always pass the server schema: element conditions are leaves, and anything else fails.
+    describe('malformed element conditions fail without throwing', () => {
+      const withElement = (...conditions: unknown[]): RuleGroup => ({
+        operator: 'AND',
+        conditions: [{ field: 'labels', operator: 'some', value: { operator: 'AND', conditions } }],
+      });
+      const featureOnly = { labels: [{ name: 'feature' }] };
+
+      it('a leaf with a stray empty conditions key', () => {
+        const stray = withElement({ field: 'name', operator: 'equals', value: 'bug', conditions: [] });
+        expect(evaluateRuleGroup(stray, featureOnly)).toBe(false);
+      });
+
+      it('a some nested inside an element condition', () => {
+        const nested = withElement({
+          field: 'aliases',
+          operator: 'some',
+          value: { operator: 'AND', conditions: [{ field: '', operator: 'exists' }] },
+        });
+        expect(evaluateRuleGroup(nested, { labels: [{ aliases: ['x'] }] })).toBe(false);
+      });
+
+      it('a group nested inside an element condition, conditions null, or a non-object', () => {
+        expect(() =>
+          evaluateRuleGroup(withElement({ field: 'name', operator: 'exists', conditions: null }), featureOnly),
+        ).not.toThrow();
+        expect(
+          evaluateRuleGroup(withElement({ field: 'name', operator: 'exists', conditions: null }), featureOnly),
+        ).toBe(false);
+        expect(evaluateRuleGroup(withElement({ operator: 'AND', conditions: [] }), featureOnly)).toBe(false);
+        expect(evaluateRuleGroup(withElement(null), featureOnly)).toBe(false);
+      });
+
+      it('an element group without an AND or OR operator', () => {
+        const group: RuleGroup = {
+          operator: 'AND',
+          conditions: [
+            {
+              field: 'labels',
+              operator: 'some',
+              value: { operator: 'XOR', conditions: [{ field: 'name', operator: 'exists' }] },
+            },
+          ],
+        };
+        expect(evaluateRuleGroup(group, featureOnly)).toBe(false);
+      });
+    });
+
     it('fails without element conditions', () => {
       const group: RuleGroup = { operator: 'AND', conditions: [{ field: 'labels', operator: 'some', value: 'bug' }] };
       expect(evaluateRuleGroup(group, pullRequest)).toBe(false);
