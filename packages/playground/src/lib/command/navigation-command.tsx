@@ -123,6 +123,13 @@ const CommandResults = ({
   );
 };
 
+/** Words that find a route besides its name; observability pages are searched by what they show. */
+const ROUTE_KEYWORDS: Record<string, string[]> = {
+  '/traces': ['observability', 'telemetry', 'signals'],
+  '/metrics': ['usage', 'latency', 'performance', 'tokens'],
+  '/logs': ['events', 'runtime'],
+};
+
 const PathSectionResults = ({
   sections,
   handleSelect,
@@ -139,7 +146,7 @@ const PathSectionResults = ({
             <ResultItem
               key={item.url}
               value={`${item.name} ${item.url}`}
-              keywords={[section.title, 'path', 'route', 'navigate']}
+              keywords={[section.title, 'path', 'route', 'navigate', ...(ROUTE_KEYWORDS[item.url] ?? [])]}
               onSelect={() => handleSelect(item.url)}
               icon={<Icon />}
               title={item.name}
@@ -308,33 +315,6 @@ const ObservabilityResults = ({
   handleSelect: HandleSelect;
 }) => (
   <>
-    <CommandGroup heading="Observability">
-      <ResultItem
-        value="Traces /traces"
-        keywords={['observability', 'telemetry', 'signals']}
-        onSelect={() => handleSelect('/traces')}
-        icon={<IconEyeOpen />}
-        title="Traces"
-        description="Runtime traces"
-      />
-      <ResultItem
-        value="Metrics /metrics"
-        keywords={['usage', 'latency', 'performance', 'tokens']}
-        onSelect={() => handleSelect('/metrics')}
-        icon={<IconGauge />}
-        title="Metrics"
-        description="Runtime metrics"
-      />
-      <ResultItem
-        value="Logs /logs"
-        keywords={['events', 'runtime']}
-        onSelect={() => handleSelect('/logs')}
-        icon={<IconEyeOpen />}
-        title="Logs"
-        description="Runtime logs"
-      />
-    </CommandGroup>
-
     {agentEntries.length > 0 && (
       <CommandGroup heading="Agent Traces">
         {agentEntries.map(([id, agent]) => (

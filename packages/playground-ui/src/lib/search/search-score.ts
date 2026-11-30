@@ -45,8 +45,9 @@ function isWordStart({ cased }: PreparedText, index: number): boolean {
   return isDigit(current) !== isDigit(previous);
 }
 
+/** Whether a word ends at `end`: at the end of the text, before a separator, or where a new word starts. */
 function isWordEnd(text: PreparedText, end: number): boolean {
-  return end >= text.cased.length || isWordStart(text, end);
+  return end >= text.cased.length || !isAlphanumeric(text.cased[end]) || isWordStart(text, end);
 }
 
 type TermMatch = { score: number; index: number };

@@ -26,53 +26,75 @@ const shownRows = (state: CommandState) => {
   return `${state.search}\n${shown.join(',')}`;
 };
 
+/** Whether cmdk filters and ranks this list, rather than its host. */
+const CommandRankedContext = React.createContext(true);
+
+/** The rows a user can select, in the order the list shows them. */
+const SELECTABLE_ROWS = '[cmdk-list] [cmdk-item]:not([aria-disabled="true"]):not([aria-hidden="true"])';
+
 /**
  * cmdk ranks rows by moving the ones on the page, in the same pass that decides which rows show. A row
  * coming back into view (typing `shipy`, then deleting the `y`) mounts after that pass, at its source
  * position, so it can sit above a better match. This hidden row remounts whenever the shown rows
  * change; registering a row makes cmdk rank again, now with every shown row on the page.
  */
-/** Whether cmdk filters and ranks this list, rather than its host. */
-const CommandRankedContext = React.createContext(true);
-
-const CommandRankSync = ({ onRanked }: { onRanked: () => void }) => {
+const CommandRankSync = ({ onRanked }: { onRanked: (search: string | null) => void }) => {
+  const search = useCommandState(state => state.search);
   const shown = useCommandState(shownRows);
+  React.useLayoutEffect(() => {
+    if (!shown) onRanked(null);
+  }, [shown, onRanked]);
   if (!shown) return null;
-  return <CommandRankSyncItem key={shown} onRanked={onRanked} />;
+  return <CommandRankSyncItem key={shown} search={search} onRanked={onRanked} />;
 };
 
-/** The hidden row itself. Once cmdk has ranked again, the best match should be the selected row. */
-const CommandRankSyncItem = ({ onRanked }: { onRanked: () => void }) => {
+/** The hidden row itself. Once cmdk has ranked again, it reports the search it ranked for. */
+const CommandRankSyncItem = ({ search, onRanked }: { search: string; onRanked: (search: string | null) => void }) => {
   React.useLayoutEffect(() => {
-    // cmdk ranks in a layout pass scheduled by this row's registration; the next frame sees its order.
-    const frame = requestAnimationFrame(onRanked);
-    return () => cancelAnimationFrame(frame);
-  }, [onRanked]);
+    // cmdk ranks in a layout pass this row's registration schedules, which React runs before it returns
+    // to the browser. A microtask reads that order before any key press can move the selection.
+    let active = true;
+    queueMicrotask(() => {
+      if (active) onRanked(search);
+    });
+    return () => {
+      active = false;
+    };
+  }, [search, onRanked]);
   return <CommandPrimitive.Item value="" disabled aria-hidden className="hidden" />;
 };
 
 const Command = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive>
->(({ className, children, value, onValueChange, ...props }, ref) => {
+>(({ className, children, value, defaultValue, onValueChange, ...props }, ref) => {
   // A list its host filters (`shouldFilter={false}`) keeps the host's order; cmdk moves nothing.
   const ranked = props.shouldFilter !== false;
   const rootRef = React.useRef<HTMLDivElement>(null);
   // The selected row, held here unless the host holds it, so a re-rank can select the best match.
-  const [ownValue, setOwnValue] = React.useState('');
+  const [ownValue, setOwnValue] = React.useState(defaultValue ?? '');
   const selected = value ?? ownValue;
   const select = (next: string) => {
     setOwnValue(next);
     onValueChange?.(next);
   };
+  const selectedRef = React.useRef(selected);
+  selectedRef.current = selected;
   const onValueChangeRef = React.useRef(onValueChange);
   onValueChangeRef.current = onValueChange;
-  const selectBestMatch = React.useCallback(() => {
-    const first = rootRef.current?.querySelector<HTMLElement>(
-      '[cmdk-list] [cmdk-item]:not([aria-disabled="true"]):not([aria-hidden="true"])',
-    );
-    const next = first?.getAttribute('data-value');
-    if (next == null) return;
+  // The search the best match was last selected for: rows arriving later under it keep the user's row.
+  const rankedSearch = React.useRef<string | null>(null);
+  const selectBestMatch = React.useCallback((search: string | null) => {
+    const previous = rankedSearch.current;
+    rankedSearch.current = search;
+    if (search === null) return;
+
+    const rows = Array.from(rootRef.current?.querySelectorAll<HTMLElement>(SELECTABLE_ROWS) ?? []);
+    const values = rows.map(row => row.getAttribute('data-value'));
+    if (search === previous && values.includes(selectedRef.current)) return;
+
+    const next = values[0];
+    if (next == null || next === selectedRef.current) return;
     setOwnValue(next);
     onValueChangeRef.current?.(next);
   }, []);
@@ -84,6 +106,7 @@ const Command = React.forwardRef<
         'flex size-full flex-col overflow-hidden rounded-xl bg-card text-muted-foreground in-data-[slot=dialog-content]:bg-transparent',
         className,
       )}
+      filter={scoreSearch}
       value={selected}
       onValueChange={select}
       {...props}
@@ -198,7 +221,6 @@ const CommandDialog = ({
         <Command
           label={commandLabel}
           loop
-          filter={scoreSearch}
           onKeyDown={handleKeyDown}
           data-heading-case={commandDialogHeadingCase[variant]}
           className={cn(

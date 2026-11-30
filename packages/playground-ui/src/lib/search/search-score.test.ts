@@ -21,6 +21,11 @@ describe('scoreSearch', () => {
     expect(rank(names, 'ship')).toEqual(['ship', 'shipping', 'big ship', 'big shipyard', 'relationship']);
   });
 
+  it('reads a word followed by a space or punctuation as a whole word', () => {
+    expect(rank(['big shipyard', 'big ship deck'], 'ship')).toEqual(['big ship deck', 'big shipyard']);
+    expect(rank(['big shipyard', 'big ship/deck'], 'ship')).toEqual(['big ship/deck', 'big shipyard']);
+  });
+
   it('reads camelCase humps and letter/digit changes as word starts', () => {
     expect(rank(['payloadwork', 'agentWork'], 'work')).toEqual(['agentWork', 'payloadwork']);
     expect(rank(['x312', 'build12'], '12')).toEqual(['build12', 'x312']);

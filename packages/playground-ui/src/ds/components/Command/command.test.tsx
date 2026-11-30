@@ -306,4 +306,48 @@ describe('Command', () => {
       expect(screen.getByRole('option', { selected: true }).textContent).toBe('shipyard');
     });
   });
+
+  it('keeps the row a user moved to when more rows arrive under the same search', async () => {
+    function LateRows({ late }: { late: boolean }) {
+      return (
+        <CommandDialog open onOpenChange={() => {}}>
+          <CommandInput placeholder="Search commands" />
+          <CommandList>
+            <CommandGroup heading="Projects">
+              {late && <CommandItem value="ship">ship</CommandItem>}
+              <CommandItem value="shipyard">shipyard</CommandItem>
+              <CommandItem value="mothership">mothership</CommandItem>
+            </CommandGroup>
+          </CommandList>
+        </CommandDialog>
+      );
+    }
+    const { rerender } = render(<LateRows late={false} />);
+    const input = screen.getByPlaceholderText('Search commands');
+    const selectedRow = () => screen.getByRole('option', { selected: true }).textContent;
+
+    fireEvent.change(input, { target: { value: 'ship' } });
+    await waitFor(() => expect(selectedRow()).toBe('shipyard'));
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    await waitFor(() => expect(selectedRow()).toBe('mothership'));
+
+    // A better match arrives late, as debounced server results do: it ranks first but takes no selection.
+    rerender(<LateRows late />);
+    await waitFor(() => expect(screen.getAllByRole('option').map(option => option.textContent)[0]).toBe('ship'));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(selectedRow()).toBe('mothership');
+  });
+
+  it('starts on the row named by defaultValue', () => {
+    render(
+      <Command defaultValue="second">
+        <CommandList>
+          <CommandItem value="first">first</CommandItem>
+          <CommandItem value="second">second</CommandItem>
+        </CommandList>
+      </Command>,
+    );
+
+    expect(screen.getByRole('option', { selected: true }).textContent).toBe('second');
+  });
 });
