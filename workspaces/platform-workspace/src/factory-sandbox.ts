@@ -150,17 +150,6 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   readonly #options: PlatformFactorySandboxOptions;
 
-  /**
-   * Builders by template id from this process's `builds.start` calls. Platform
-   * has no build status endpoint; re-calling the same builder's idempotent
-   * `build()` is the status poll. After a restart earlier builds read as
-   * `unknown`.
-   *
-   * TODO: once the platform API exposes build status and build history, read
-   * `get` from the API instead of this in-memory cache and add `builds.list`.
-   */
-  readonly #builders = new Map<string, SandboxTemplateBuilder>();
-
   readonly builds: FactorySandboxBuilds<PlatformFactorySandboxSettings> = {
     start: (ctx, settings) => this.#startBuild(ctx, settings),
     get: (ctx, settings, buildId) => this.#getBuild(ctx, settings, buildId),
@@ -221,27 +210,26 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
   ): Promise<FactorySandboxBuildStart> {
     const builder = await this.#resolveBuilder(ctx, settings);
     const result = await builder.build(this.#buildOptions());
-    this.#builders.set(result.templateId, builder);
     return { buildId: result.templateId, templateId: result.templateId, status: mapStatus(result.status) };
   }
 
+  /**
+   * Platform's template build call is idempotent: re-submitting the same
+   * definition returns that build's current status. So any process (e.g. a
+   * queued build check) can read a build from the context that started it.
+   * A context that now yields a different template means the build is stale.
+   */
   async #getBuild(
-    _ctx: FactorySandboxContext,
-    _settings: PlatformFactorySandboxSettings,
+    ctx: FactorySandboxContext,
+    settings: PlatformFactorySandboxSettings,
     buildId: string,
   ): Promise<FactorySandboxBuild> {
-    const builder = this.#builders.get(buildId);
-    if (!builder) {
-      // Polling means submitting a build, so a build this process did not
-      // start (e.g. one from before a restart) cannot be read without
-      // starting a new one.
-      return {
-        buildId,
-        status: 'unknown',
-        error: `Build ${buildId} was not started by this process; its status cannot be read.`,
-      };
+    const builder = await this.#resolveBuilder(ctx, settings);
+    const result = await builder.build(this.#buildOptions());
+    if (result.templateId !== buildId) {
+      return { buildId, status: 'unknown', error: `Build ${buildId} no longer matches the environment's template.` };
     }
-    return toBuild(await builder.build(this.#buildOptions()));
+    return toBuild(result);
   }
 
   async #resolveBuilder(
