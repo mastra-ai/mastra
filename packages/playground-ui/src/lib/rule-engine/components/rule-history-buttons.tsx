@@ -3,7 +3,10 @@ import { Kbd } from '@/ds/components/Kbd/kbd';
 import { IconArrowUndoUp } from '@/ds/icons/central/IconArrowUndoUp';
 import { isMacPlatform } from '@/lib/platform';
 
-/** Undo and Redo, with their shortcuts in the tooltips. */
+/**
+ * Undo and Redo, with their shortcuts in the tooltips. Out of steps they are `aria-disabled`, not `disabled`, so the
+ * one holding focus after the last step keeps it, and keyboard users aren't dropped to the page.
+ */
 export function HistoryButtons({
   canUndo,
   canRedo,
@@ -30,7 +33,7 @@ export function HistoryButtons({
             Undo <Kbd>{mac ? '⌘Z' : 'Ctrl+Z'}</Kbd>
           </span>
         }
-        disabled={!canUndo}
+        aria-disabled={!canUndo || undefined}
         onClick={onUndo}
       >
         <IconArrowUndoUp />
@@ -47,7 +50,7 @@ export function HistoryButtons({
             Redo <Kbd>{mac ? '⇧⌘Z' : 'Ctrl+Shift+Z'}</Kbd>
           </span>
         }
-        disabled={!canRedo}
+        aria-disabled={!canRedo || undefined}
         onClick={onRedo}
       >
         <IconArrowUndoUp className="-scale-x-100" />
