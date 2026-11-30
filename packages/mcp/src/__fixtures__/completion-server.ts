@@ -53,8 +53,10 @@ export function createCompletionServer({ completeDelayMs = 0 }: { completeDelayM
       listResources: async () => [{ uri: 'repo://readme', name: 'readme' }],
       getResourceContent: async () => ({ text: 'readme' }),
       resourceTemplates: async () => [{ uriTemplate: 'repo://{owner}/{repo}', name: 'repository' }],
-      complete: async ({ argument, context }) => {
+      complete: async ({ uri, argument, context }) => {
         if (completeDelayMs) await new Promise(resolve => setTimeout(resolve, completeDelayMs));
+        // Callbacks are keyed by template, even when the client sent a concrete URI.
+        if (uri !== 'repo://{owner}/{repo}') throw new Error(`unexpected uri ${uri}`);
         if (argument.name === 'owner') return { values: startingWith(Object.keys(REPOS), argument.value) };
         const repos = REPOS[context?.arguments?.owner ?? ''] ?? [];
         const values = startingWith(repos, argument.value);

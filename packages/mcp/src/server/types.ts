@@ -118,7 +118,10 @@ export type MCPServerPromptCompleteCallback = (
   params: { name: string } & MCPServerCompletionRequest,
 ) => Promise<MCPServerCompletion>;
 
-/** Completes a variable of a listed resource template (`ref/resource`). `uri` is the template's `uriTemplate`. */
+/**
+ * Completes a variable of a listed resource template (`ref/resource`). `uri` is the template's `uriTemplate`,
+ * even when the client referenced the template by a concrete URI that matches it.
+ */
 export type MCPServerResourceCompleteCallback = (
   params: { uri: string } & MCPServerCompletionRequest,
 ) => Promise<MCPServerCompletion>;

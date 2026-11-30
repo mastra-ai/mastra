@@ -2434,17 +2434,20 @@ export class MCPServer extends MCPServerBase {
       const templates = resources?.resourceTemplates
         ? await resources.resourceTemplates({ extra, requestContext })
         : [];
-      const template = templates.find(t => t.uriTemplate === ref.uri);
+      // The spec allows a template or a concrete URI; callbacks always receive the template.
+      const template =
+        templates.find(t => t.uriTemplate === ref.uri) ??
+        templates.find(t => matchesUriTemplate(t.uriTemplate, ref.uri));
       if (!template)
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource template not found: ${ref.uri}`);
       if (!uriTemplateVariables(template.uriTemplate).includes(argument.name)) {
         throw new ProtocolError(
           ProtocolErrorCode.InvalidParams,
-          `Resource template ${ref.uri} has no variable "${argument.name}"`,
+          `Resource template ${template.uriTemplate} has no variable "${argument.name}"`,
         );
       }
       if (!resources!.complete) return EMPTY_COMPLETION;
-      return completionResult(await resources!.complete({ uri: ref.uri, ...completionRequest }));
+      return completionResult(await resources!.complete({ uri: template.uriTemplate, ...completionRequest }));
     });
   }
 

@@ -915,7 +915,7 @@ console.log('Current weather:', content.contents[0].text)
 
 #### `resources.complete({ serverName, uri, argument, context? })`
 
-Asks a server to suggest values for one variable of a resource template (`completion/complete`). Pass the template's `uriTemplate` as `uri`.
+Asks a server to suggest values for one variable of a resource template (`completion/complete`). Pass the template's `uriTemplate` as `uri`, or a concrete URI that matches it (for example `weather://paris`).
 
 ```typescript oxfmt:false
 async complete({

@@ -132,7 +132,7 @@ export class ResourceClientActions {
   /**
    * Asks the server to suggest values for one variable of a resource template (`completion/complete`).
    *
-   * @param params.uri - The template's `uriTemplate`, e.g. `file:///{path}`
+   * @param params.uri - The template's `uriTemplate` (e.g. `file:///{path}`) or a concrete URI matching it
    * @param params.argument - The variable being completed and what has been typed so far
    * @param params.context - Values of the template's other, already-chosen variables
    * @returns At most 100 suggestions, with `total` and `hasMore` when the server sets them

@@ -6,7 +6,7 @@ Added argument completion for MCP prompts and resource templates. Clients can no
 
 **Serve completions**
 
-Add a `complete` callback to `prompts` or `resources`. It receives what the user has typed so far and the arguments they already chose. The server only accepts requests for prompts and templates the caller can list, and sends at most 100 values.
+Add a `complete` callback to `prompts` or `resources`. It receives what the user has typed so far and the arguments they already chose. The server only accepts requests for prompts and templates the caller can list, and sends at most 100 values. Clients can reference a template by its `uriTemplate` or by a concrete URI that matches it; the callback always receives the `uriTemplate`.
 
 ```ts
 const server = new MCPServer({

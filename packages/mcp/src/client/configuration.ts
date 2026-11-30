@@ -542,7 +542,7 @@ To fix this you have three different options:
        * Asks a server to suggest values for a variable of one of its resource templates.
        *
        * @param params.serverName - Name of the server
-       * @param params.uri - The template's `uriTemplate`
+       * @param params.uri - The template's `uriTemplate` or a concrete URI matching it
        * @param params.argument - The variable being completed and what has been typed so far
        * @param params.context - Values of the template's other, already-chosen variables
        * @throws {MastraError} If the server doesn't support completions or the request fails

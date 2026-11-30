@@ -103,6 +103,22 @@ describe.each(connections)('argument completion, %s', (_label, connect) => {
     expect(repo.completion).toEqual({ values: ['mastra', 'mastra-docs'], total: 2, hasMore: false });
   });
 
+  it('resolves a concrete resource URI to the template it matches', async () => {
+    const { completion } = await client.complete({
+      ref: { type: 'ref/resource', uri: 'repo://mastra-ai/mastra' },
+      argument: { name: 'repo', value: 'mastra-' },
+      context: { arguments: { owner: 'mastra-ai' } },
+    });
+    expect(completion).toEqual({ values: ['mastra-docs'], total: 1, hasMore: false });
+
+    await expect(
+      client.complete({
+        ref: { type: 'ref/resource', uri: 'issues://mastra-ai/mastra' },
+        argument: { name: 'repo', value: '' },
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+  });
+
   it('sends at most 100 values and reports the rest with hasMore and total', async () => {
     const { completion } = await client.complete({
       ref: { type: 'ref/prompt', name: 'catalog' },

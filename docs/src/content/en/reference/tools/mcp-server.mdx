@@ -1066,7 +1066,7 @@ export interface MCPServerCompletion {
 The server checks each request before it calls your callback:
 
 - The prompt must be in the caller's `listPrompts`, and `argument.name` must be one of its `arguments`.
-- The template must be in the caller's `resourceTemplates` with the exact `uriTemplate`, and `argument.name` must be one of its variables.
+- `ref.uri` must be one of the caller's `resourceTemplates`, either its `uriTemplate` or a concrete URI that matches it, and `argument.name` must be one of its variables. The callback always receives the template's `uriTemplate` as `uri`.
 - Otherwise the request fails with `Invalid params` (`-32602`). If the callback throws or returns something other than `{ values: string[] }`, the request fails with `Internal error` (`-32603`).
 
 When only one of `prompts.complete` and `resources.complete` is set, a valid request for the other kind returns no values.
