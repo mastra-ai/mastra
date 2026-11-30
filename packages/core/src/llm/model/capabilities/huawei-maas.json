@@ -11,10 +11,9 @@
     "openpangu-2.0-pro"
   ],
   "reasoning": {
-    "glm-5.3": [
+    "glm-5.1": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       }
     ],
     "glm-5.2": [
@@ -26,7 +25,7 @@
         "values": ["high", "max"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "deepseek-v4-flash": [
       {
         "type": "toggle"
       },
@@ -35,7 +34,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash": [
+    "deepseek-v4.1-flash": [
       {
         "type": "toggle"
       },
@@ -71,9 +70,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.1": [
+    "glm-5.3": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

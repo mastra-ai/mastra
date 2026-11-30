@@ -1,5 +1,44 @@
 # @mastra/client-js
 
+## 1.63.0-alpha.12
+
+### Minor Changes
+
+- Added Factory activity reads. In `@mastra/client-js`, `Factory.auditEvents()` pages a project's audit events and refuses a page with a malformed shape, and `Factory.sessionActivity()` reads which sessions are running or parked. In `@mastra/react`, `useRecentAuditEvents`, `useSessionActivityQuery` and `useCardSessions` wrap them. ([#31814](https://github.com/mastra-ai/mastra/pull/31814))
+
+  `@mastra/factory/model-packs` and `@mastra/factory/session/session-row-query` resolve again, and `@mastra/factory/rules/validation` exports `IDENTIFIER_RE`, `BOARD_IDENTIFIER_RE` and `MAX_BOARD_IDENTIFIER_LENGTH` again.
+
+- Factory's client and React hooks now cover card sessions, audit events, board definitions and intake routes. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+  - `factory.sessionActivity()`, `factory.auditEvents()`, `factory.boardCatalog()`, `factory.board(key)`, `factory.replaceBoard(key, body)` and `factory.intakeRoutes()`
+  - Refused requests throw `FactoryRequestError`, which carries the server's refusal `code` (for example `revision_mismatch`) and its `reasons`
+  - Hooks: `useCardSessions`, `useRecentAuditEvents`, `useBoardCatalog`, `useBoardQuery`, `useSaveBoardMutation`, `useIntakeRoutesQuery`, `useCanEditBoards`
+
+- Factory boards can be created, reset and deleted, and their intake rules, intake order, Not routed items, dry runs and tests read and written through `client.getFactory(id)` and new `@mastra/react` hooks (`useCreateBoardMutation`, `useIntakeRouteWrites`, `useIntakeOrderQuery`, `useNotRoutedQuery`, `useIntakeDryRunQuery`, `useIntakeTestQuery`, and others). ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Exported the Factory card and audit types that `@mastra/playground-ui`'s Factory components take: `AuditAction`, `AuditActorType`, `AuditTarget`, `BoardPhaseKind`, `CardChangeRequest`, `ProviderPerson`, `PullRequestFacts`, `PullRequestStatus`, `SessionRowStatus`, `SourceFilters`, `WireAuditActor` and `WireAuditEvent`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Add `client.getFactoryWeb()` for the routes a Factory session reads outside Factory's own prefix: model config, provider credentials, voice and the session workspace. Hosts serve them under their own `webBasePath` (default `/web`). Request bodies that are a `Blob` are now sent as-is instead of JSON-encoded. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Added thread goal routes (`GET/PUT/PATCH/DELETE /agents/:agentId/threads/:threadId/objective`), matching client methods (`agent.getObjective`, `setObjective`, `updateObjective`, `clearObjective`) and the `useAgentObjective` / `useAgentObjectiveActions` hooks. Managed-agent sessions in the Factory session view can now set, pause, resume and clear a goal, and show each goal evaluation. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+### Patch Changes
+
+- Add Factory skills reads and writes to the Factory client and `@mastra/react/hooks/factory`, so any host serving Factory's routes can list, create, edit and revert a project's skills. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Add Factory session hooks for model config, provider credentials, voice settings and workspace files (`useFactoryWeb`, `FactoryWebBasePathProvider`, `factoryWebKeys`). Export the `FactoryWeb` resource types from `@mastra/client-js`. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Factory's phase setup now lives in `@mastra/playground-ui`: `BoardPhaseSetup`, `BoardPhaseSetupHoverCard`, `BoardPhaseSetupCard`, `AutoStartSwitch`, `RuleRow` and `usePhaseArrivals`, plus the rule helpers they read (board drafts, board flow, rule lanes, rule targets and condition fields). `@mastra/client-js` exports the rule types `RuleCondition`, `RuleGroup`, `RuleOperator` and `RuleValue`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Factory's custom OpenAI-compatible endpoint form, dialog and row moved into `@mastra/playground-ui/domains/factory`, with `ProviderListWithCustomEndpoints` pairing them with the provider list, so any Factory host can add, test and edit custom endpoints. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory custom OpenAI-compatible endpoints are on the shared Factory client (`customProviders`, `saveCustomProvider`, `checkCustomProvider`, `removeCustomProvider`) with matching hooks in `@mastra/react/hooks/factory`, so hosts other than Factory can list and edit them. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel Workspace section (repository, branch, pull request edge and changes card) now lives in playground-ui so other hosts can draw it. `@mastra/client-js` exports the `WorkspaceChange`, `PullRequestSubscription` and `LinkedRepositoryPayload` types it uses. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+
 ## 1.63.0-alpha.11
 
 ### Minor Changes

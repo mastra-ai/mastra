@@ -48,18 +48,6 @@
     "qwen3.8-max"
   ],
   "reasoning": {
-    "muse-spark-open": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
-      }
-    ],
-    "qwen3.8-2.4t-a95b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
     "kimi-k3-fast": [
       {
         "type": "toggle"
@@ -75,7 +63,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3.8-max": [
+    "kimi-k3": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "qwen3.8-2.4t-a95b": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
@@ -87,13 +84,13 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "glm-5.3": [
+    "qwen3.8-max": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "kimi-k3": [
+    "kimi-k3.1-pro": [
       {
         "type": "toggle"
       },
@@ -102,7 +99,13 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "glm-5.3-flash-abliterated": [
+    "glm-5.3-cyber-abliterated": [
+      {
+        "type": "effort",
+        "values": ["low", "high"]
+      }
+    ],
+    "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -117,22 +120,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-1017-ultrafast": [
+    "deepseek-v4.1-flash-1017": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k3.1-pro": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "max"]
       }
     ],
     "ember-1": [
@@ -144,13 +138,19 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "glm-5.3-flash": [
+    "muse-spark-open": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
+      }
+    ],
+    "glm-5.3-flash-abliterated": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-1017": [
+    "deepseek-v4.1-flash-1017-ultrafast": [
       {
         "type": "toggle"
       },
@@ -159,10 +159,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3-cyber-abliterated": [
+    "glm-5.3": [
       {
         "type": "effort",
-        "values": ["low", "high"]
+        "values": ["low", "high", "max"]
       }
     ]
   }

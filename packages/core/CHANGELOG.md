@@ -1,5 +1,45 @@
 # @mastra/core
 
+## 1.87.0-alpha.12
+
+### Minor Changes
+
+- Add the browser-safe `@mastra/core/llm/reasoning` entry: thinking levels per model, provider thinking request mapping and the model-fallback message part. `@mastra/code-sdk` re-exports them unchanged. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Added `@mastra/core/memory/om-events`, a browser-safe `omEventFromChunk` that turns Observational Memory `data-om-*` stream parts into the events the Agent Controller emits. The controller now uses it, and managed-agent sessions in the session view show memory budgets and the observing/reflecting phase from the thread stream. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added `thinkingProviderOptions` to `@mastra/core/llm/reasoning`, turning a model id and thinking level into provider options. Managed-agent sessions now store the picked model and thinking level on the thread and send them with every message, so the model picker, `/model` and `/think` work there. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+### Patch Changes
+
+- Fixed `execute_command` masking upstream failures in supported final `... | tail` pipelines on legacy dash. Non-isolated Unix `LocalSandbox` can opt in with `shell: { path, nativePipefail }`. Use an absolute executable path and specify the capability only when it is known for that exact executable and startup configuration. Native-capable shells run the original source once with `pipefail` enabled. A configured legacy shell needs only one copy of an eligible pipeline, so larger pipelines can be emulated without evaluating their source again. ([#29461](https://github.com/mastra-ai/mastra/pull/29461))
+
+  Emulation is limited to simple final pipelines with literal command names and static redirections, including pipelines split after `|`. Unknown launchers use inline dispatch only when both branches fit the byte budget. Oversized or unsupported pipelines run unchanged after the native guard; without native `pipefail`, they report the final stage's status. Use the tool's `tail` output option instead of appending `| tail` to retain the command's exit status without a shell pipeline.
+
+- Fixed agent replies being saved as two messages (reasoning in one, text in the other) when output processors run on a serialized `MessageList`, such as a remote memory service. `serialize()` now keeps the record of split response messages, so `cloneForPersistence()` merges them back into one message before saving. ([#31879](https://github.com/mastra-ai/mastra/pull/31879))
+
+- Fixed durable agents offering the wrong tools after a resume by a different caller. When a run paused for approval is resumed with a different request context, the steps after the approval now get the tools built for the resuming caller, on the same server, on another server or worker, and after crash recovery. Previously they could keep tools built for the caller who started the run. ([#31588](https://github.com/mastra-ai/mastra/pull/31588))
+
+  Call-time `toolsets` from the starting call are no longer carried into later steps, matching a regular `Agent` resume. To keep them, pass them again on the resume.
+
+  Before: a resume kept the starting call's `toolsets`.
+
+  ```ts
+  const stream = await agent.stream('Clean up the records', { toolsets: { admin: adminTools } });
+  // ...
+  await agent.approveToolCall({ runId: stream.runId, toolCallId });
+  ```
+
+  After: pass them again on the resume.
+
+  ```ts
+  await agent.approveToolCall({ runId: stream.runId, toolCallId, toolsets: { admin: adminTools } });
+  ```
+
+- Fixed evented runs from locally started agent controllers using Redis Streams so plan and tool approvals can pause and resume. ([#31894](https://github.com/mastra-ai/mastra/pull/31894))
+
+- Fixed output processors that saw only part of the agent's reply. Replies with reasoning, tool calls or several steps reached `processOutputResult` cut into two messages, and one of them had an id that was never saved. As a result, checks like `ModerationProcessor` and `PIIDetector` with `lastMessageOnly: true` only looked at the last step, so text from earlier steps could skip result-phase moderation or redaction. Processors now get the whole reply as one message under its saved id, as documented. The reply is still separated by iteration after a feedback continuation (`onIterationComplete` returning `{ continue: true }`), matching durable agents. ([#31886](https://github.com/mastra-ai/mastra/pull/31886))
+
 ## 1.87.0-alpha.11
 
 ### Minor Changes

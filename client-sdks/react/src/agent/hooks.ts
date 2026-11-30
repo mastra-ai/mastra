@@ -58,6 +58,23 @@ const extractPendingToolApprovalIdsFromMessages = (messages: MastraDBMessage[], 
   return pendingToolApprovalIds;
 };
 
+const LATE_MODEL_OUTPUT = new Set<string>([
+  'step-start',
+  'step-finish',
+  'text-start',
+  'text-delta',
+  'text-end',
+  'reasoning-start',
+  'reasoning-delta',
+  'reasoning-end',
+  'redacted-reasoning',
+  'tool-call-input-streaming-start',
+  'tool-call-delta',
+  'tool-call-input-streaming-end',
+  'source',
+  'file',
+]);
+
 const toolCallHasOutput = (parts: MastraDBMessage['content']['parts'], toolCallId: string): boolean =>
   parts.some(part => {
     if (part.type !== 'tool-invocation') return false;
@@ -393,6 +410,7 @@ export const useChat = ({
   const pendingToolApprovalIdsRef = useRef(new Set<string>());
   const liveApprovalIds = useRef(new Set<string>());
   const liveRunId = useRef<string | undefined>(undefined);
+  const abortedRunIds = useRef(new Set<string>());
   const liveRunFinished = useRef(false);
   const pendingRunStatuses = useRef<Map<string, ThreadRunStatusChunk> | undefined>(undefined);
   const [isAwaitingToolApproval, setIsAwaitingToolApproval] = useState(false);
@@ -407,20 +425,26 @@ export const useChat = ({
   const [subscriptionPagination, setSubscriptionPagination] = useState<
     { key: string; pagination: { hasMore: boolean } } | undefined
   >(undefined);
+  // The open thread's subscription request failure, keyed the same way so it never describes another thread.
+  const [subscriptionFailure, setSubscriptionFailure] = useState<{ key: string; error: unknown } | undefined>(
+    undefined,
+  );
   const historyKey = `${agentId}:${resourceId ?? ''}:${threadId ?? ''}`;
   const historyConfigKey = !withInitialHistory
     ? ''
     : withInitialHistory === true
       ? 'history'
       : `history:${withInitialHistory.perPage ?? ''}`;
+  const openSubscriptionKey =
+    !threadSignalsDisabled && threadId
+      ? `${agentId}:${resourceId || agentId}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`
+      : undefined;
   const initialHistoryPagination: { hasMore: boolean } | undefined =
-    withInitialHistory &&
-    !threadSignalsDisabled &&
-    threadId &&
-    subscriptionPagination?.key ===
-      `${agentId}:${resourceId || agentId}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`
+    withInitialHistory && openSubscriptionKey && subscriptionPagination?.key === openSubscriptionKey
       ? subscriptionPagination.pagination
       : undefined;
+  const threadSubscriptionError =
+    openSubscriptionKey && subscriptionFailure?.key === openSubscriptionKey ? subscriptionFailure.error : undefined;
   const hydratedMessages =
     withInitialHistory && subscriptionHistory?.key === historyKey ? subscriptionHistory.messages : initialMessages;
 
@@ -590,6 +614,11 @@ export const useChat = ({
       // A delayed terminal event must not finish another run's message, clear
       // its approvals, or trigger its completion callback.
       if (isTerminal && liveRunId.current && chunk.runId !== liveRunId.current) return;
+      // Model output that arrives after its run aborted would reopen the closed
+      // reply. Only abort counts: a run that finishes suspended resumes under the
+      // same run id. Tool updates addressed by tool-call id still apply.
+      if (runId && abortedRunIds.current.has(runId) && LATE_MODEL_OUTPUT.has(chunk.type)) return;
+      if (runId && chunk.type === 'abort') abortedRunIds.current.add(runId);
       setMessages(prev => {
         // A failure already shown is replayed when the stream reopens: once is enough.
         if (chunk.type === 'error' && runId && showsFailure(prev, runId, chunk.payload.error)) return prev;
@@ -746,6 +775,7 @@ export const useChat = ({
           _threadOpenedKeyRef.current = subscriptionKey;
 
           _threadSubscriptionRef.current = subscription;
+          setSubscriptionFailure(undefined);
           void subscription
             .processDataStream({
               idleTimeoutMs: THREAD_STREAM_IDLE_TIMEOUT_MS,
@@ -870,6 +900,13 @@ export const useChat = ({
           if (!isAbortError(error)) {
             console.error('[useChat] Thread subscription failed', error);
             // Reopening failed (still offline): the run stays as it was until a stream opens and says.
+            // Keep the first failure for this key: a new object would re-render, and a caller passing new
+            // callbacks every render would re-run the subscribe effect and retry without end.
+            if (ownsSubscription) {
+              setSubscriptionFailure(current =>
+                current?.key === subscriptionKey ? current : { key: subscriptionKey, error },
+              );
+            }
             scheduleReconnect(ownsSubscription);
           }
           throw error;
@@ -1754,6 +1791,13 @@ export const useChat = ({
      * the subscription for the current agent/resource/thread/config has ended.
      */
     initialHistoryPagination,
+    /**
+     * Why the subscription request for the current agent/resource/thread/config failed, so a caller can stop
+     * waiting on `initialHistoryPagination` and show the failure. Kept while a retry, such as the one a send
+     * makes, is in flight, and cleared once an attempt opens the subscription. `undefined` while the
+     * subscription is pending, open, or disabled.
+     */
+    threadSubscriptionError,
     tasks,
     approveToolCall,
     declineToolCall,

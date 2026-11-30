@@ -364,6 +364,7 @@ import type { AgentStreamStepFinishPayload } from './streams/wire';
 import type { SubAgent, SubAgentToolCall, SubAgentToolResult } from './subagent';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
+import { formatToolName, recordRawToolNames } from './tool-name';
 import { TripWire } from './trip-wire';
 import { isDurableAgentLike } from './types';
 import type {
@@ -1557,6 +1558,12 @@ export class Agent<
     const hasGoalProvider = configuredSignals.some(p => p.id === 'goal-signals');
     const effectiveSignals: SignalProvider[] =
       config.goal && !hasGoalProvider ? [...configuredSignals, new GoalSignalProvider()] : configuredSignals;
+
+    // Every TimeSignalProvider writes the one `current-time` lane, so a second would overwrite the
+    // first. Checked here, not in connect(), because already-connected providers skip connect().
+    if (effectiveSignals.filter(p => p.id === 'time-signals').length > 1) {
+      throw new Error(`Agent "${this.id}" has two TimeSignalProviders; use one with timeZones to report several zones`);
+    }
 
     if (effectiveSignals.length > 0) {
       this.#signals = effectiveSignals;
@@ -8317,8 +8324,14 @@ export class Agent<
       throw error;
     }
 
+    // Capture the raw registration keys before `formatTools` renames them.
+    // Durable recovery must prove the exact registered tool is present, and the
+    // canonical keys it sees are many-to-one (#31272).
+    const rawToolNames = Object.keys(allTools);
     const formattedTools = this.formatTools(allTools);
-    return this.wrapToolsWithHooks(formattedTools, this.resolveToolHooks(hooks));
+    const executionTools = this.wrapToolsWithHooks(formattedTools, this.resolveToolHooks(hooks));
+    recordRawToolNames(executionTools, rawToolNames);
+    return executionTools;
   }
 
   /**
@@ -8391,35 +8404,29 @@ export class Agent<
    * @internal
    */
   private formatTools(tools: Record<string, CoreTool>): Record<string, CoreTool> {
-    const INVALID_CHAR_REGEX = /[^a-zA-Z0-9_\-]/g;
-    const STARTING_CHAR_REGEX = /[a-zA-Z_]/;
-
     for (const key of Object.keys(tools)) {
-      if (tools[key] && (key.length > 63 || key.match(INVALID_CHAR_REGEX) || !key[0]!.match(STARTING_CHAR_REGEX))) {
-        let newKey = key.replace(INVALID_CHAR_REGEX, '_');
-        if (!newKey[0]!.match(STARTING_CHAR_REGEX)) {
-          newKey = '_' + newKey;
-        }
-        newKey = newKey.slice(0, 63);
+      if (!tools[key]) continue;
 
-        if (tools[newKey]) {
-          const mastraError = new MastraError({
-            id: 'AGENT_TOOL_NAME_COLLISION',
-            domain: ErrorDomain.AGENT,
-            category: ErrorCategory.USER,
-            details: {
-              agentName: this.name,
-              toolName: newKey,
-            },
-            text: `Two or more tools resolve to the same name "${newKey}". Please rename one of the tools to avoid this collision.`,
-          });
-          this.logger.trackException(mastraError);
-          throw mastraError;
-        }
+      const canonicalName = formatToolName(key);
+      if (canonicalName === key) continue;
 
-        tools[newKey] = tools[key];
-        delete tools[key];
+      if (tools[canonicalName]) {
+        const mastraError = new MastraError({
+          id: 'AGENT_TOOL_NAME_COLLISION',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.USER,
+          details: {
+            agentName: this.name,
+            toolName: canonicalName,
+          },
+          text: `Two or more tools resolve to the same name "${canonicalName}". Please rename one of the tools to avoid this collision.`,
+        });
+        this.logger.trackException(mastraError);
+        throw mastraError;
       }
+
+      tools[canonicalName] = tools[key];
+      delete tools[key];
     }
 
     return tools;
@@ -15777,13 +15784,12 @@ export class Agent<
       await executionFence.settle(async () => {});
       throw error;
     }
-    // A warm resume reuses the tools built for the first request, which close
-    // over its request context, delegation hooks, and tool hooks (#25960). Rebuild them for
-    // this call and swap in only entries still holding a request-built tool, so
-    // tools a processor added or replaced are kept. Processor-added tools are
-    // rebuilt for this call's request context instead (#27544). Cold resumes already
-    // rebuilt everything in prepare() above.
-    if (!coldSnapshot && (options?.requestContext || options?.delegation || options?.hooks || droppedStartingUser)) {
+    // A warm resume holds tools built for an earlier request, which close over its request
+    // context, delegation hooks, and tool hooks (#25960). Rebuild them for this call every time,
+    // and fail the resume if that fails, so later steps never start from an earlier caller's
+    // build. Processor-added tools are rebuilt for this call's request context (#27544). Cold
+    // resumes already rebuilt everything in prepare() above.
+    if (!coldSnapshot) {
       try {
         const requestTools = await this.agentForExecution.getToolsForExecution({
           toolsets: resolvedOptions.toolsets,
@@ -15819,15 +15825,18 @@ export class Agent<
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
           if (!reg) continue;
           reg.tools = rebindProcessorTools(refresh(reg.tools ?? {}, reg.requestTools), resumeRequestContext);
-          if (reg.baseTools)
-            reg.baseTools = rebindProcessorTools(refresh(reg.baseTools, reg.requestTools), resumeRequestContext);
+          // Later steps start from this caller's build alone. Processors add or withhold tools
+          // again on every step, so nothing from the earlier build needs carrying over.
+          reg.baseTools = requestTools;
           // Tools this rebuild did not produce still hold their earlier build, so
           // keep that as their baseline; otherwise a later resume can never refresh them.
           reg.requestTools = { ...reg.requestTools, ...requestTools };
           if (options?.delegation) reg.delegation = resolvedOptions.delegation;
         }
       } catch (error) {
-        this.#mastra?.getLogger?.()?.warn?.(`[DurableAgent] resume(${runId}) tool resolution failed: ${error}`);
+        this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] resume(${runId}) tool resolution failed: ${error}`);
+        await executionFence.settle(async () => {});
+        throw error;
       }
     }
     setExecutionClaim(resumeRequestContext, runId, executionFence.claim);
@@ -15835,6 +15844,9 @@ export class Agent<
       if (!reg) continue;
       reg.executionFence = executionFence;
       reg.resumeToolCallId = resolvedOptions.toolCallId;
+      // This process holds the resume's live request, so its steps adopt the tools built here
+      // instead of rebuilding them from the snapshot.
+      if (!coldSnapshot) reg.toolsSegment = undefined;
     }
 
     // Install a fresh abort controller for the resumed segment. The original

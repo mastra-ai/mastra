@@ -491,6 +491,12 @@ describe('MDocument', () => {
       }
     };
 
+    // Exact offsets for chunks whose whitespace was normalized, so the chunk text is
+    // intentionally not a literal substring of the source at `startIndex`.
+    const expectStartIndexes = (chunks: { text: string; metadata: Record<string, any> }[], expected: number[]) => {
+      expect(chunks.map(chunk => chunk.metadata.startIndex)).toEqual(expected);
+    };
+
     it('reports the real start of every chunk with the token strategy and overlap', async () => {
       const doc = MDocument.fromText(text);
       const chunks = await doc.chunk({ strategy: 'token', maxSize: 50, overlap: 10, addStartIndex: true });
@@ -566,6 +572,140 @@ describe('MDocument', () => {
 
       expectCorrectStartIndexes(chunks, unicodeText);
       expect(chunks.filter(chunk => chunk.text.includes('\uFFFD'))).toEqual([]);
+    });
+
+    it('reports source offsets for sentence chunks whose whitespace was normalized', async () => {
+      const source = 'First sentence here.\nSecond sentence here.\nThird one is a bit longer than that.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'sentence',
+        maxSize: 60,
+        minSize: 1,
+        overlap: 0,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual([
+        'First sentence here. Second sentence here.',
+        'Third one is a bit longer than that.',
+      ]);
+      expectStartIndexes(chunks, [0, 43]);
+    });
+
+    it('reports source offsets for recursive chunks whose blank-line runs were collapsed', async () => {
+      const source = 'First paragraph here.\n\n\n\nSecond paragraph here.\n\nThird paragraph here.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'recursive',
+        maxSize: 50,
+        overlap: 0,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual([
+        'First paragraph here.\n\nSecond paragraph here.',
+        'Third paragraph here.',
+      ]);
+      expectStartIndexes(chunks, [0, 49]);
+    });
+
+    it('anchors an overlap chunk at the retained repeated sentence, not an earlier duplicate', async () => {
+      const source = 'Alpha.\nBeta.\nAlpha.\nBeta.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'sentence',
+        maxSize: 20,
+        minSize: 1,
+        targetSize: 16,
+        overlap: 6,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual(['Alpha. Beta. Alpha.', 'Alpha. Beta.']);
+      expectStartIndexes(chunks, [0, 13]);
+    });
+
+    it('offsets oversized-sentence word fallback chunks relative to their sentence', async () => {
+      const source = 'aaa\n\nbbb ccc';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'sentence',
+        maxSize: 7,
+        minSize: 1,
+        overlap: 0,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual(['aaa bbb', 'ccc']);
+      expectStartIndexes(chunks, [0, 9]);
+    });
+
+    it('rebases nested recursive chunk offsets against the original source', async () => {
+      const source = 'Intro.\n\naaaa  bbbb cccc\n\nTail.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'recursive',
+        maxSize: 11,
+        overlap: 0,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual(['Intro.', 'aaaa bbbb', 'cccc', 'Tail.']);
+      expectStartIndexes(chunks, [0, 8, 19, 25]);
+    });
+
+    it('keeps the recursive reproduction offsets with explicit separator positions', async () => {
+      const source = 'First paragraph here.\n\n\n\nSecond paragraph here.\n\nThird paragraph here.';
+      for (const separatorPosition of ['start', 'end'] as const) {
+        const chunks = await MDocument.fromText(source).chunk({
+          strategy: 'recursive',
+          maxSize: 50,
+          overlap: 0,
+          addStartIndex: true,
+          separatorPosition,
+        });
+
+        expectStartIndexes(chunks, [0, 49]);
+      }
+    });
+
+    it('keeps regex-separator offsets aligned with the retained source pieces', async () => {
+      const source = '# Title\n\nFirst paragraph.\n\nSecond paragraph.\n\nThird paragraph.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'recursive',
+        maxSize: 22,
+        overlap: 0,
+        addStartIndex: true,
+        isSeparatorRegex: true,
+        separators: ['\n#{1,6} ', '\n\n', '\n', ' ', ''],
+      });
+
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const chunk of chunks) {
+        expect(chunk.metadata.startIndex).toBe(source.indexOf(chunk.text));
+      }
+    });
+
+    it('reports the real source start when trimmed whitespace spans collapsed separators', async () => {
+      const cases = [
+        { source: 'Hello', startIndex: 0 },
+        { source: ' Hello', startIndex: 1 },
+        { source: '  \n\nHello', startIndex: 4 },
+        { source: '   \n\nHello', startIndex: 5 },
+        { source: '\n\n\n\nHello', startIndex: 4 },
+        // Reviewed reproduction: a run of blank lines collapses to one '\n\n' separator in the
+        // merged chunk, so the trimmed length (4) is not the source offset of `Hello` (6).
+        { source: '  \n\n\n\nHello', startIndex: 6 },
+        { source: '\t \n\n  \n\nHello', startIndex: 8 },
+      ];
+
+      for (const { source, startIndex } of cases) {
+        const chunks = await MDocument.fromText(source).chunk({
+          strategy: 'recursive',
+          maxSize: 50,
+          overlap: 0,
+          addStartIndex: true,
+        });
+
+        expect(chunks.map(chunk => chunk.text)).toEqual(['Hello']);
+        expectStartIndexes(chunks, [startIndex]);
+        expect(source.slice(startIndex)).toBe('Hello');
+      }
     });
   });
 
