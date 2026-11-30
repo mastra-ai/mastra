@@ -17,6 +17,7 @@ import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 import { focusRing } from '@/ds/primitives/transitions';
 import { quietTextHover } from '@/ds/primitives/typography';
 import { useLinkComponent } from '@/lib/framework';
+import { filterBySearch } from '@/lib/search/search-score';
 import { cn } from '@/utils/cn';
 import { truncateString } from '@/utils/truncate-string';
 
@@ -235,12 +236,16 @@ export function WorkflowsList({
     [workflows],
   );
 
-  const filteredData = useMemo(() => {
-    const term = search.toLowerCase();
-    return workflowData.filter(
-      wf => wf.name?.toLowerCase().includes(term) || wf.description?.toLowerCase().includes(term),
-    );
-  }, [workflowData, search]);
+  const filteredData = useMemo(
+    () =>
+      filterBySearch(
+        workflowData,
+        search,
+        wf => wf.name ?? wf.id,
+        wf => (wf.description ? [wf.description] : []),
+      ),
+    [workflowData, search],
+  );
 
   // Sort applies to root workflows only; nested rows keep their tree order.
   const sortedData = useMemo(() => sortWorkflows(filteredData, sort, runCounts), [filteredData, sort, runCounts]);
