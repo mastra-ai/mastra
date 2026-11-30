@@ -92,7 +92,7 @@ describe('resumeThreadOnStartup', () => {
     expect(clearAndReleaseLock).toHaveBeenCalled();
     expect(switchThread).not.toHaveBeenCalled();
     expect(state.pendingNewThread).toBe(true);
-    expect(state.pendingThreadIsolatedMemory).toBe(false);
+    expect(state.pendingThreadRequest?.isolatedMemory).toBe(false);
   });
 
   it('leaves an isolated thread pending for --new --isolated', async () => {
@@ -106,7 +106,7 @@ describe('resumeThreadOnStartup', () => {
     await startNewThreadOnStartup(state);
 
     expect(state.pendingNewThread).toBe(true);
-    expect(state.pendingThreadIsolatedMemory).toBe(true);
+    expect(state.pendingThreadRequest?.isolatedMemory).toBe(true);
   });
 
   it('reports an unknown requested thread and unbinds the auto-selected thread', async () => {

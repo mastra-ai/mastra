@@ -102,11 +102,11 @@ describe('handleNewCommand', () => {
 
     await handleNewCommand(ctx, ['--isolated']);
     expect(state.pendingNewThread).toBe(true);
-    expect(state.pendingThreadIsolatedMemory).toBe(true);
+    expect(state.pendingThreadRequest?.isolatedMemory).toBe(true);
 
     await createPendingThread(state);
     expect(state.session.thread.create).toHaveBeenLastCalledWith({ isolatedMemory: true });
-    expect(state.pendingThreadIsolatedMemory).toBe(false);
+    expect(state.pendingThreadRequest).toBeUndefined();
 
     await handleNewCommand(ctx);
     await createPendingThread(state);
@@ -126,7 +126,7 @@ describe('handleNewCommand', () => {
     finishFirst();
     await first;
 
-    expect(state.pendingThreadIsolatedMemory).toBe(true);
+    expect(state.pendingThreadRequest?.isolatedMemory).toBe(true);
     await createPendingThread(state);
     expect(state.session.thread.create).toHaveBeenLastCalledWith({ isolatedMemory: true });
   });
@@ -140,7 +140,7 @@ describe('handleNewCommand', () => {
     await handleNewCommand(ctx, ['--isolated']);
     await expect(createPendingThread(state)).rejects.toThrow('storage down');
 
-    expect(state.pendingThreadIsolatedMemory).toBe(true);
+    expect(state.pendingThreadRequest?.isolatedMemory).toBe(true);
   });
 
   it('does not put the isolated flag back over a newer plain /new when the isolated creation fails', async () => {
@@ -156,7 +156,7 @@ describe('handleNewCommand', () => {
     failIsolated(new Error('storage down'));
     await expect(isolated).rejects.toThrow('storage down');
 
-    expect(state.pendingThreadIsolatedMemory).toBe(false);
+    expect(state.pendingThreadRequest?.isolatedMemory).toBe(false);
     await createPendingThread(state);
     expect(state.session.thread.create).toHaveBeenLastCalledWith({});
   });
@@ -169,7 +169,7 @@ describe('handleNewCommand', () => {
     await handleNewCommand(ctx, ['--isolated']);
     await handleNewCommand(ctx);
 
-    expect(state.pendingThreadIsolatedMemory).toBe(false);
+    expect(state.pendingThreadRequest?.isolatedMemory).toBe(false);
   });
 
   it('rejects /new --isolated in a Factory session and unknown arguments', async () => {

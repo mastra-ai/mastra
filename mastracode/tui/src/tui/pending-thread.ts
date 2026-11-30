@@ -1,43 +1,59 @@
-import type { TUIState } from './state.js';
+import type { PendingThreadRequest, TUIState } from './state.js';
 
-/** Leave the session waiting for a new thread, replacing any earlier pending request and its isolation. */
+const creations = new WeakMap<PendingThreadRequest, Promise<void>>();
+
+/** Leave the session waiting for a new thread, replacing any earlier pending request. */
 export function requestPendingThread(state: TUIState, isolatedMemory: boolean): void {
   state.pendingNewThread = true;
-  state.pendingThreadIsolatedMemory = isolatedMemory;
-  state.pendingThreadRequest = (state.pendingThreadRequest ?? 0) + 1;
+  state.pendingThreadRequest = Object.freeze({ isolatedMemory });
 }
 
-export interface PendingThreadRequest {
-  isolatedMemory: boolean;
-  id: number | undefined;
-}
-
-/** Take the pending request's isolation, so a later `/new` can't change a thread already asked for. */
-export function takePendingThreadRequest(state: TUIState): PendingThreadRequest {
-  const request = { isolatedMemory: state.pendingThreadIsolatedMemory === true, id: state.pendingThreadRequest };
-  state.pendingThreadIsolatedMemory = false;
-  return request;
+/** The request the pending new thread will be created for. */
+export function pendingThreadRequest(state: TUIState): PendingThreadRequest {
+  state.pendingThreadRequest ??= Object.freeze({ isolatedMemory: false });
+  return state.pendingThreadRequest;
 }
 
 /**
- * Create the thread for a taken request. An isolated thread gets `isolatedMemory` in its first
- * insert, so a sibling thread's observer never lists it as an ordinary thread. A failed creation
- * puts the flag back for the retry unless a newer request replaced it.
+ * Create the thread for a request captured when a prompt was submitted. Submissions captured under
+ * the same request share one creation, and a creation waits for any earlier one, so a `/new` issued
+ * meanwhile never changes the thread a submitted prompt goes to. An isolated thread gets
+ * `isolatedMemory` in its first insert, so a sibling thread's observer never lists it as ordinary.
+ * A failed creation leaves its request pending for the retry unless a newer request replaced it.
  */
-export function createRequestedThread(
-  state: TUIState,
-  { isolatedMemory, id }: PendingThreadRequest,
-): ReturnType<TUIState['session']['thread']['create']> {
-  const creation = state.session.thread.create(isolatedMemory ? { isolatedMemory: true } : {});
-  if (isolatedMemory) {
-    creation.catch(() => {
-      if (state.pendingThreadRequest === id) state.pendingThreadIsolatedMemory = true;
-    });
+export function createThreadForRequest(state: TUIState, request: PendingThreadRequest): Promise<void> | undefined {
+  const existing = creations.get(request);
+  if (existing) return existing;
+  const inFlight = state.pendingNewThreadCreation;
+  if (!state.pendingNewThread) return inFlight;
+  if (state.pendingThreadRequest === request) {
+    state.pendingNewThread = false;
+    state.pendingThreadRequest = undefined;
   }
+  const start = () =>
+    Promise.resolve(state.session.thread.create(request.isolatedMemory ? { isolatedMemory: true } : {}));
+  const creation: Promise<void> = (inFlight ? inFlight.then(start, start) : start()).then(
+    () => undefined,
+    (error: unknown) => {
+      creations.delete(request);
+      if (state.pendingNewThreadCreation === creation && !state.pendingNewThread) {
+        state.pendingNewThread = true;
+        state.pendingThreadRequest = request;
+      }
+      throw error;
+    },
+  );
+  creations.set(request, creation);
+  state.pendingNewThreadCreation = creation;
+  const clear = () => {
+    if (state.pendingNewThreadCreation === creation) state.pendingNewThreadCreation = undefined;
+  };
+  creation.then(clear, clear);
   return creation;
 }
 
-/** Create the thread a `/new` left pending. */
-export function createPendingThread(state: TUIState): ReturnType<TUIState['session']['thread']['create']> {
-  return createRequestedThread(state, takePendingThreadRequest(state));
+/** Create the thread a `/new` left pending, or a new ordinary thread when none is pending. */
+export async function createPendingThread(state: TUIState): Promise<void> {
+  state.pendingNewThread = true;
+  await createThreadForRequest(state, pendingThreadRequest(state));
 }

@@ -57,6 +57,11 @@ import type { FactoryRuntimeInfo, LocalRuntime, TuiController, TuiSession } from
 import { getEditorTheme, getTermWidth, mastra } from './theme.js';
 import { VoiceController } from './voice/voice-controller.js';
 
+/** One `/new` request. Prompts capture it on submit, so a later `/new` can't change their thread. */
+export interface PendingThreadRequest {
+  readonly isolatedMemory: boolean;
+}
+
 export interface PendingSignalMessage {
   component: Component;
   text: string;
@@ -302,10 +307,8 @@ export interface TUIState {
   // ── Thread / conversation ─────────────────────────────────────────────
   /** True when we want a new thread but haven't created it yet */
   pendingNewThread: boolean;
-  /** `/new --isolated` or `--new --isolated`: the pending new thread starts with no memory of earlier threads. */
-  pendingThreadIsolatedMemory?: boolean;
-  /** Counts pending-thread requests, so a failed creation can tell whether a newer one replaced it. */
-  pendingThreadRequest?: number;
+  /** What the pending new thread was asked for. Each `/new` replaces it with a new object. */
+  pendingThreadRequest?: PendingThreadRequest;
   /** In-flight creation of the pending new thread, shared by concurrent submissions. */
   pendingNewThreadCreation?: Promise<void>;
   /** Current thread title (for display in status line) */
