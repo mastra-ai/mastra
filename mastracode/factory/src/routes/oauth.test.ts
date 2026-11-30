@@ -630,7 +630,7 @@ describe('several subscriptions of one provider', () => {
       expect(refused.status).toBe(409);
       expect(await refused.json()).toEqual({
         error: 'account_limit_reached',
-        message: `A provider holds at most ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`,
+        message: `Anthropic already holds ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`,
       });
       expect((await claudeAccounts()).map(a => a.credential.access)).not.toContain('a-home');
       expect(await claudeAccounts()).toHaveLength(MAX_OAUTH_ACCOUNTS_PER_PROVIDER);
@@ -647,7 +647,10 @@ describe('several subscriptions of one provider', () => {
       const refused = await post(app, '/web/config/providers/openai/oauth/poll', { sessionId });
 
       expect(refused.status).toBe(409);
-      expect(await refused.json()).toMatchObject({ error: 'account_limit_reached' });
+      expect(await refused.json()).toEqual({
+        error: 'account_limit_reached',
+        message: `OpenAI already holds ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`,
+      });
       expect(await chatGPTAccounts()).toHaveLength(MAX_OAUTH_ACCOUNTS_PER_PROVIDER);
       expect((await post(app, '/web/config/providers/openai/oauth/poll', { sessionId })).status).toBe(404);
     });

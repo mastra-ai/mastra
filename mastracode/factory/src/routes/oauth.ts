@@ -38,6 +38,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 
+import { providerDisplayName } from '../provider-display-name.js';
 import { ModelCredentialsStorage, OAuthAccountLimitError } from '../storage/domains/credentials/base.js';
 import type {
   AddAccountOptions,
@@ -221,10 +222,13 @@ async function accountLabel(authProviderId: string, credentials: OAuthCredential
     .catch(() => undefined);
 }
 
-const ACCOUNT_LIMIT_REACHED = {
-  error: 'account_limit_reached',
-  message: `A provider holds at most ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`,
-};
+/** The sign-in dialogs show this message as it is. */
+function accountLimitReached(provider: string) {
+  return {
+    error: 'account_limit_reached',
+    message: `${providerDisplayName(provider)} already holds ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`,
+  };
+}
 
 /**
  * Persist completed OAuth credentials — user-scoped unless the flow was
@@ -432,7 +436,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             onCredentialsChanged,
           });
           await (await sessionStore(ctx)).deleteLoginSession(sessionId);
-          if (outcome === 'account_limit_reached') return c.json(ACCOUNT_LIMIT_REACHED, 409);
+          if (outcome === 'account_limit_reached') return c.json(accountLimitReached(provider), 409);
           return c.json({ status: 'complete', ok: true });
         },
       }),
@@ -505,7 +509,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
               onCredentialsChanged,
             });
             await (await sessionStore(ctx)).deleteLoginSession(sessionId);
-            if (outcome === 'account_limit_reached') return c.json(ACCOUNT_LIMIT_REACHED, 409);
+            if (outcome === 'account_limit_reached') return c.json(accountLimitReached(provider), 409);
             return c.json({ status: 'complete', ok: true });
           }
 
