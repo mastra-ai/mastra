@@ -219,7 +219,7 @@ async function restartFromCapture(build: () => Built, runId: string, capture: Ca
   expect(stored?.status).toBe('running');
 
   const restarted = await (await next.workflow.createRun({ runId })).restart();
-  return { restarted: restarted as any, stored, fns: next.fns, built: next };
+  return { restarted: restarted as any, stored, store, fns: next.fns, built: next };
 }
 
 afterEach(() => {
@@ -585,7 +585,7 @@ describe.each([1, 2] as const)(
         expect(startCapture!.snapshot!.context.gate.suspendPayload).toEqual(originalSuspendData);
 
         // Crash right there: restore the running start record into fresh storage and restart.
-        const { restarted, built } = await restartFromCapture(build, run.runId, startCapture!);
+        const { restarted, built, store } = await restartFromCapture(build, run.runId, startCapture!);
         expect(restarted.status).toBe('success');
         expect(restarted.result).toEqual(resumed.result);
 
@@ -594,8 +594,11 @@ describe.each([1, 2] as const)(
         const gateCalls = built.seen!.gate!;
         expect(gateCalls).toHaveLength(1);
         expect(gateCalls[0]).toEqual({ suspendData: originalSuspendData, resumeData: expectResumeData });
-        // The completed run does not leave the suspend payload on the finished step result.
-        expect(restarted.result).not.toHaveProperty('suspendPayload');
+        // The completed run does not leave the suspend payload on the finished gate result.
+        // `restarted.result` is the trailing `after` step's output, so check the stored gate record.
+        const finished = await store.loadWorkflowSnapshot({ workflowName: first.workflow.id, runId: run.runId });
+        expect(finished?.context.gate?.status).toBe('success');
+        expect(finished?.context.gate).not.toHaveProperty('suspendPayload');
       });
     });
 
