@@ -90,9 +90,13 @@ export class QueuedEnvironmentBuilds {
   start = async (projectId: string, trigger: EnvironmentBuildTrigger): Promise<EnvironmentBuildOutcome> => {
     const deps = await this.#options.deps(projectId);
     const outcome = await runEnvironmentBuild(deps, { projectId, trigger });
-    // A recorded build still running is polled again: a replay after its first
-    // check failed to enqueue must not leave it unwatched.
-    const polls = outcome.outcome === 'started' || (outcome.outcome === 'skipped' && outcome.reason === 'in_progress');
+    // A recorded build is polled again when a replay finds it (still running,
+    // or behind an unchanged settings save): a replay after its first check
+    // failed to enqueue must not leave it unwatched. Checking a finished build
+    // only reads its status.
+    const polls =
+      outcome.outcome === 'started' ||
+      (outcome.outcome === 'skipped' && (outcome.reason === 'in_progress' || outcome.reason === 'unchanged'));
     if (polls && outcome.buildId && outcome.heads) {
       await this.#enqueueCheck({
         kind: 'check',

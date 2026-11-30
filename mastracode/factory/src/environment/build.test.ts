@@ -787,10 +787,11 @@ describe('runEnvironmentBuild', () => {
     expect(sandbox.starts.map(start => start.ctx.repos?.[0]?.setupCommand)).toEqual(['pnpm i']);
 
     // The same save again, while that build runs or once it is ready, builds nothing more.
+    const recorded = { outcome: 'skipped', reason: 'unchanged', buildId: 'build-1', heads: { 'acme/api': SHA_B } };
     sandbox.statusOf = () => 'building';
-    expect(await settings()).toEqual({ outcome: 'skipped', reason: 'unchanged' });
+    expect(await settings()).toEqual(recorded);
     sandbox.statusOf = () => 'ready';
-    expect(await settings()).toEqual({ outcome: 'skipped', reason: 'unchanged' });
+    expect(await settings()).toEqual(recorded);
 
     // A second change that lands while the build runs waits for it, then builds.
     sandbox.statusOf = () => 'building';

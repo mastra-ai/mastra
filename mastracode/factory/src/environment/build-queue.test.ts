@@ -95,6 +95,20 @@ describe('QueuedEnvironmentBuilds', () => {
     expect(enqueued.every(e => e.task.kind === 'start')).toBe(true);
   });
 
+  it('polls the recorded build when a replayed settings save finds nothing changed', async () => {
+    const { builds, enqueued } = setup();
+    runEnvironmentBuild.mockResolvedValueOnce({
+      outcome: 'skipped',
+      reason: 'unchanged',
+      buildId: 'b1',
+      heads: { r: 'sha' },
+    });
+    await builds.handle({ kind: 'start', projectId: 'p1', trigger: 'settings' });
+    expect(enqueued.map(e => e.task)).toEqual([
+      expect.objectContaining({ kind: 'check', buildId: 'b1', heads: { r: 'sha' } }),
+    ]);
+  });
+
   it('polls a recorded running build again when a replayed start finds it', async () => {
     const { builds, enqueued } = setup();
     runEnvironmentBuild.mockResolvedValueOnce({

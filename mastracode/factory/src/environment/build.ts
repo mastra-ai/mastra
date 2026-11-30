@@ -294,6 +294,11 @@ export async function runEnvironmentBuild(
     // Also checked before the lease, so a save that changes nothing never
     // holds it against a Build now right behind it.
     const reason = settingsSkip(initial, await readInputs(initial));
+    // An unchanged save names the recorded build, so a replay whose first
+    // check never enqueued still gets that build polled.
+    if (reason === 'unchanged' && initial.lastBuildId && initial.lastBuildHeads) {
+      return { outcome: 'skipped', reason, buildId: initial.lastBuildId, heads: initial.lastBuildHeads };
+    }
     if (reason) return { outcome: 'skipped', reason };
   }
 
