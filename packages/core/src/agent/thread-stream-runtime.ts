@@ -673,7 +673,16 @@ type ThreadAdmissionOutcome = {
   runId: string;
 };
 
-type PendingThreadAdmission = {
+/**
+ * A thread reservation on its way to starting a run. One object lives through both points of that
+ * life: the *starting* admission a start site registers before its first await, and the *pending*
+ * admission shutdown waits on once the run's lease has been decided. The object moves between the
+ * two maps rather than being rebuilt, so `abandoned` — which shutdown sets when its grace ran out
+ * while the run was still starting — is the same flag the start's own continuation reads after it
+ * resumes. Such a continuation must not stream, register a run, take or transfer a lease, or renew
+ * one: shutdown already gave up on the run it would have started.
+ */
+type ThreadAdmission = {
   runId: string;
   /** The agent whose run holds the reservation. */
   agentId: string;
@@ -682,7 +691,8 @@ type PendingThreadAdmission = {
    * admission time. Shutdown uses it to wait only for its own admissions before handing runs back.
    */
   owner: unknown;
-  outcome: Promise<ThreadAdmissionOutcome>;
+  /** Set by shutdown when it stopped waiting for this reservation's run to start. */
+  abandoned: boolean;
   /**
    * Resolves once this reservation is no longer a run on its way in — its record exists, or no local
    * run will ever be started for it. Shutdown waits on this rather than `outcome`, because a local
@@ -692,6 +702,14 @@ type PendingThreadAdmission = {
   settled: Promise<void>;
   /** Ends this admission. Idempotent, and safe to call after the entry has been replaced. */
   complete: () => void;
+};
+
+/** A reservation that has claimed a run's identity but has not reached its `#trackPendingThreadAdmission` site. */
+type StartingThreadAdmission = ThreadAdmission;
+
+type PendingThreadAdmission = ThreadAdmission & {
+  /** Settles at the lease decision; a `local` outcome still precedes the run's registration. */
+  outcome: Promise<ThreadAdmissionOutcome>;
 };
 
 /** A claimed-owner message queued for a run in flight, tracked so cancelling it ends the logical message. */
@@ -768,6 +786,13 @@ type AgentThreadRuntimeState = {
   claimedThreadOwnerDiscoveries: Map<string, Promise<string | undefined>>;
   /** Idle-start reservations whose execution lease has not resolved yet. */
   pendingThreadAdmissions: Map<string, PendingThreadAdmission>;
+  /**
+   * Reservations that have claimed a run's identity but have not reached their
+   * `#trackPendingThreadAdmission` site yet. Registered synchronously at the start of every
+   * admission path that has an await before it tracks, because shutdown snapshots admissions
+   * before handing runs back and a start suspended in that await would otherwise be invisible.
+   */
+  startingThreadAdmissions: Map<string, StartingThreadAdmission>;
   /** Call scopes of runs this process reserved through an idle start, until their record registers. */
   reservedRunScopes: Map<string, string[] | undefined>;
   /**
@@ -1056,6 +1081,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     pendingContinuationsByThread: new Map(),
     claimedThreadOwnerDiscoveries: new Map(),
     pendingThreadAdmissions: new Map(),
+    startingThreadAdmissions: new Map(),
     reservedRunScopes: new Map(),
     handledIdleSignals: createRecentRequests<HandledIdleSignal>(),
     acceptedIdleMessagesByIdentity: createRecentRequests<AcceptedIdleMessage>(),
@@ -1554,24 +1580,68 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Wait until every thread admission `owner` is still carrying settles, up to `ms`.
+   * Wait until every thread admission `owner` is still carrying settles, up to `ms`, then give up on
+   * whatever is left.
    *
    * `sendSignal` reserves a thread and tracks the admission before the run it admits exists as a
    * record, so a shutdown that reads records first can miss a run already on its way in, leaving its
    * lease and renewal behind. Only admissions of exactly this owner are awaited: another Mastra
    * instance's reservation on the same thread is that instance's to hand back.
+   *
+   * One snapshot is not enough. A start registers its reservation before its first await and only
+   * reaches its pending admission later, so a single pass can miss a start that has not got there
+   * yet, and an admission that settles during the wait can be followed by another for the same
+   * owner. Rescan until nothing this owner is carrying is left, bounded by the one shared grace.
+   * Whatever is still unsettled when the grace runs out is abandoned — see
+   * `#abandonOwnedThreadAdmissions` — so it cannot start a run after shutdown has handed the thread
+   * back.
    */
   async #awaitOwnedThreadAdmissions(state: AgentThreadRuntimeState, owner: unknown, ms: number): Promise<void> {
-    const owned: Promise<void>[] = [];
-    for (const admission of state.pendingThreadAdmissions.values()) {
-      if (admission.owner === owner) owned.push(admission.settled);
+    const deadline = Date.now() + ms;
+    for (;;) {
+      const owned = this.#ownedThreadAdmissions(state, owner);
+      if (owned.length === 0) return;
+      if (Date.now() >= deadline) break;
+      await this.#withinGrace(
+        Promise.allSettled(owned.map(admission => admission.settled)).then(() => undefined),
+        deadline - Date.now(),
+        undefined,
+      );
+      // A settled admission can be replaced on the same thread (a retry arriving behind it), and a
+      // start can turn into a pending admission while we waited. Rescan rather than returning here;
+      // the grace bound above ends the loop.
+      if (Date.now() >= deadline) break;
     }
-    if (owned.length === 0) return;
-    await this.#withinGrace(
-      Promise.allSettled(owned).then(() => undefined),
-      ms,
-      undefined,
-    );
+    this.#abandonOwnedThreadAdmissions(state, owner);
+  }
+
+  #ownedThreadAdmissions(state: AgentThreadRuntimeState, owner: unknown): ThreadAdmission[] {
+    const owned: ThreadAdmission[] = [];
+    for (const admission of state.startingThreadAdmissions.values()) {
+      if (admission.owner === owner) owned.push(admission);
+    }
+    for (const admission of state.pendingThreadAdmissions.values()) {
+      if (admission.owner === owner) owned.push(admission);
+    }
+    return owned;
+  }
+
+  /**
+   * Mark every admission this owner is still carrying as abandoned and drop it.
+   *
+   * A start that was suspended past the grace resumes holding this token; without the flag it would
+   * go on to win a lease, register a run and renew it, exactly the run shutdown gave up waiting for.
+   * Only this owner's reservations are touched: another instance's admission on the same thread is
+   * that instance's to hand back, and an ownerless one belongs to nobody here.
+   */
+  #abandonOwnedThreadAdmissions(state: AgentThreadRuntimeState, owner: unknown): void {
+    // Nothing here owns an ownerless admission. `Mastra.shutdown()` always passes its own instance,
+    // so an ownerless admission is a run started outside any Mastra — not this shutdown's to refuse.
+    if (owner === undefined || owner === null) return;
+    for (const admission of this.#ownedThreadAdmissions(state, owner)) {
+      admission.abandoned = true;
+      admission.complete();
+    }
   }
 
   /**
@@ -1584,8 +1654,10 @@ export class AgentThreadStreamRuntime {
    * back a run its own process is still starting.
    */
   #completePendingThreadAdmission(state: AgentThreadRuntimeState, key: string, runId: string): void {
-    const pendingAdmission = state.pendingThreadAdmissions.get(key);
-    if (pendingAdmission?.runId === runId) pendingAdmission.complete();
+    // A start that never reached its pending admission is still in the starting map; both hold the
+    // same reservation, so end whichever one this site's run is in.
+    const pending = state.pendingThreadAdmissions.get(key) ?? state.startingThreadAdmissions.get(key);
+    if (pending?.runId === runId) pending.complete();
   }
 
   /** `promise`'s value, or `fallback` once `ms` pass first. */
@@ -2214,12 +2286,73 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
+   * Register a reservation that has claimed a run's identity but not yet reached the point where its
+   * run is on its way in. Called synchronously, before the start site's first await: shutdown
+   * snapshots admissions before handing runs back, so a start suspended before its pending admission
+   * would otherwise be invisible to it, start its run after the snapshot and escape with a live lease
+   * and renewal.
+   *
+   * Only the claimed-owner start needs this. The other paths reserve the thread and track the pending
+   * admission in the same synchronous step, so they have no window in between to cover.
+   */
+  #trackStartingThreadAdmission(
+    state: AgentThreadRuntimeState,
+    key: string,
+    runId: string,
+    agent: Agent<any, any, any, any>,
+  ): StartingThreadAdmission {
+    const previous = state.startingThreadAdmissions.get(key);
+    const admission: StartingThreadAdmission = this.#createThreadAdmission(state, key, runId, agent);
+    state.startingThreadAdmissions.set(key, admission);
+    // A reservation already starting on this thread is superseded: end its waiter rather than strand it.
+    previous?.complete();
+    return admission;
+  }
+
+  /** The lifecycle of a reservation: one token shared by its starting and pending forms. */
+  #createThreadAdmission(
+    state: AgentThreadRuntimeState,
+    key: string,
+    runId: string,
+    agent: Agent<any, any, any, any>,
+  ): ThreadAdmission {
+    let markSettled!: () => void;
+    const settled = new Promise<void>(resolve => {
+      markSettled = resolve;
+    });
+    let completed = false;
+    let admission!: ThreadAdmission;
+    const complete = () => {
+      if (completed) return;
+      completed = true;
+      // Only drop the entry we own: a newer reservation may already have replaced it. Both maps are
+      // checked because the reservation moves from the starting map to the pending one.
+      if (state.startingThreadAdmissions.get(key) === admission) state.startingThreadAdmissions.delete(key);
+      if (state.pendingThreadAdmissions.get(key) === admission) state.pendingThreadAdmissions.delete(key);
+      markSettled();
+    };
+    admission = {
+      runId,
+      agentId: agent.id,
+      owner: agent.getMastraInstance?.(),
+      abandoned: false,
+      settled,
+      complete,
+    };
+    return admission;
+  }
+
+  /**
    * Track a thread reservation that is admitting a run, so shutdown can wait for the run it creates.
    *
    * `awaitRegistration` says the outcome settles before the run's record exists (the drain and
    * claimed-owner paths win the lease and only then call `agent.stream`), so the caller must end the
    * admission with `#completePendingThreadAdmission` once that record is there. Without it — the idle
    * wake, where `accepted` settles after `agent.stream` registered the run — the outcome is enough.
+   *
+   * Pass `token` to promote the starting admission a site registered before its first await: the same
+   * object then lives in the pending map, so `abandoned` is the flag whichever map holds it. The
+   * returned token is what a site checks after an await before it starts the run.
    */
   #trackPendingThreadAdmission(
     state: AgentThreadRuntimeState,
@@ -2227,42 +2360,29 @@ export class AgentThreadStreamRuntime {
     runId: string,
     agent: Agent<any, any, any, any>,
     outcome: Promise<ThreadAdmissionOutcome>,
-    { awaitRegistration = false }: { awaitRegistration?: boolean } = {},
-  ): void {
-    let markSettled!: () => void;
-    const settled = new Promise<void>(resolve => {
-      markSettled = resolve;
-    });
-    let completed = false;
-    const complete = () => {
-      if (completed) return;
-      completed = true;
-      // Only drop the entry we own: a newer reservation may already have replaced it.
-      if (state.pendingThreadAdmissions.get(key) === pendingAdmission) {
-        state.pendingThreadAdmissions.delete(key);
-      }
-      markSettled();
-    };
-    const pendingAdmission: PendingThreadAdmission = {
-      runId,
-      agentId: agent.id,
-      owner: agent.getMastraInstance?.(),
-      outcome,
-      settled,
-      complete,
-    };
+    { awaitRegistration = false, token }: { awaitRegistration?: boolean; token?: StartingThreadAdmission } = {},
+  ): PendingThreadAdmission {
+    const base = token ?? this.#createThreadAdmission(state, key, runId, agent);
+    const pendingAdmission: PendingThreadAdmission = Object.assign(base, { outcome });
+    // The starting entry and this pending one are the same reservation: drop the starting entry in
+    // the same synchronous step, so shutdown never finds the reservation in both maps or in neither.
+    if (state.startingThreadAdmissions.get(key) === pendingAdmission) {
+      state.startingThreadAdmissions.delete(key);
+    }
     // Replacing an admission on the same thread strands the previous waiter, so end it first.
-    state.pendingThreadAdmissions.get(key)?.complete();
+    const previous = state.pendingThreadAdmissions.get(key);
+    if (previous && previous !== pendingAdmission) previous.complete();
     state.pendingThreadAdmissions.set(key, pendingAdmission);
     void outcome.then(
       result => {
         // A local outcome can still be a run that has not registered yet. Only a site that reported
         // the run's record exists (or never will) may end the admission then.
-        if (result.action !== 'local' || !awaitRegistration) complete();
+        if (result.action !== 'local' || !awaitRegistration) pendingAdmission.complete();
       },
       // No outcome at all means no run started here, so nothing is on its way in.
-      complete,
+      () => pendingAdmission.complete(),
     );
+    return pendingAdmission;
   }
 
   #threadAdmissionOutcome(runId: string, lease: { acquired: boolean; owner?: string }): ThreadAdmissionOutcome {
@@ -3359,6 +3479,11 @@ export class AgentThreadStreamRuntime {
       releaseMessageIdentity(`Claimed thread owner acceptance expired for ${describeThreadKey(key)}`);
       return { runId, error: `Claimed thread owner acceptance expired for ${describeThreadKey(key)}` };
     }
+    // This attempt suspends below — the owner's stream options, the control subscription, the
+    // execution lease — before any run it starts is on its way in. Register the reservation now,
+    // before the first await, so a shutdown taking its admission snapshot cannot miss it and hand the
+    // thread back while this attempt goes on to start a run that escapes hand-back.
+    const startingAdmission = this.#trackStartingThreadAdmission(state, key, runId, owner.agent);
     // Only a wake or a queued run uses the owner's stream options, so they are resolved after the joins below,
     // which never read them: a slow or failing options factory must not hold up input joining a run.
     // Resolving them can reject. A later retry of the same logical message must be free to route instead of
@@ -3490,6 +3615,16 @@ export class AgentThreadStreamRuntime {
           releaseMessageIdentity(`Claimed thread owner acceptance expired for ${describeThreadKey(key)}`);
           return { runId, error: `Claimed thread owner acceptance expired for ${describeThreadKey(key)}` };
         }
+        if (startingAdmission.abandoned) {
+          // Shutdown ran out of grace while this start was suspended, so it must not begin a run.
+          releaseMessageIdentity(
+            `Claimed thread owner admission for ${describeThreadKey(key)} was abandoned by shutdown`,
+          );
+          return {
+            runId,
+            error: `Claimed thread owner admission for ${describeThreadKey(key)} was abandoned by shutdown`,
+          };
+        }
       }
       if (activeRunId && (!activeRecord || this.#isThreadBlockingRun(state, activeRecord))) {
         const idleQueue = state.pendingIdleSignalsByThread.get(key) ?? [];
@@ -3535,6 +3670,9 @@ export class AgentThreadStreamRuntime {
         // The outcome settles as soon as the lease is won, which is before `agent.stream` registers
         // the run, so this site ends the admission once the run exists.
         awaitRegistration: true,
+        // Promote the reservation registered before the first await; same object, so `abandoned`
+        // set by shutdown is seen here whichever map held it.
+        token: startingAdmission,
       });
       let lease: { acquired: boolean; owner?: string };
       try {
@@ -3556,7 +3694,10 @@ export class AgentThreadStreamRuntime {
       }
       const ownerActive = isOwnerActive();
       const expired = Date.now() >= expiresAt;
-      if (!lease.acquired || !ownerActive || expired) {
+      // Shutdown may have abandoned this reservation while the lease was being decided: then no run
+      // of this attempt may start, whichever way the lease went.
+      const abandoned = startingAdmission.abandoned;
+      if (!lease.acquired || !ownerActive || expired || abandoned) {
         // This attempt admitted no run of its own — the owner went away, the
         // deadline passed, or the wake was handed to another live lease owner — so
         // a later retry of the same logical message must be free to route. Give up
@@ -3569,11 +3710,13 @@ export class AgentThreadStreamRuntime {
           state.preRunSignalsByThread.delete(key);
         }
         state.threadKeysByRunId.delete(runId);
-        if (!ownerActive || expired) {
+        if (!ownerActive || expired || abandoned) {
           settleThreadAdmission({ action: 'blocked', runId });
-          const error = !ownerActive
-            ? `Claimed thread owner was released for ${describeThreadKey(key)}`
-            : `Claimed thread owner acceptance expired for ${describeThreadKey(key)}`;
+          const error = abandoned
+            ? `Claimed thread owner admission for ${describeThreadKey(key)} was abandoned by shutdown`
+            : !ownerActive
+              ? `Claimed thread owner was released for ${describeThreadKey(key)}`
+              : `Claimed thread owner acceptance expired for ${describeThreadKey(key)}`;
           releaseMessageIdentity(error);
           const drained = await this.#drainPendingIdleSignals(state, pubsub, key, lease.acquired ? runId : undefined);
           if (lease.acquired && !drained) this.#releaseThreadLease(pubsub, key, runId);
@@ -3658,6 +3801,9 @@ export class AgentThreadStreamRuntime {
         this.#completePendingThreadAdmission(state, key, runId);
       }
     } finally {
+      // Queued, joined, failed or started: this attempt no longer has a run on its way in, so its
+      // reservation stops holding shutdown (a no-op once the run's registration ended it).
+      this.#completePendingThreadAdmission(state, key, runId);
       // An unexpected failure before admission settled (a control subscription that
       // never became ready, for example) must not leave a duplicate waiting on an
       // outcome that will never arrive.
@@ -4828,6 +4974,8 @@ export class AgentThreadStreamRuntime {
     // whole grace by a reset.
     for (const admission of state.pendingThreadAdmissions.values()) admission.complete();
     state.pendingThreadAdmissions.clear();
+    for (const admission of state.startingThreadAdmissions.values()) admission.complete();
+    state.startingThreadAdmissions.clear();
     state.handledIdleSignals.clear();
     state.acceptedIdleMessagesByIdentity.clear();
     state.claimedQueuedMessages.clear();
@@ -5881,7 +6029,7 @@ export class AgentThreadStreamRuntime {
         draining = { signal, cancelled: false, handedOff: false };
         state.drainingPendingSignalsByThread.set(key, draining);
         const ownership = this.#acquireOrTransferThreadLease(pubsub, key, reservedRunId, previousRun.runId);
-        this.#trackPendingThreadAdmission(
+        const admission = this.#trackPendingThreadAdmission(
           state,
           key,
           reservedRunId,
@@ -5928,6 +6076,20 @@ export class AgentThreadStreamRuntime {
             const restored = state.pendingSignalsByThread.get(key) ?? [];
             state.pendingSignalsByThread.set(key, [signal, ...restored]);
           }
+          return;
+        }
+
+        if (admission.abandoned) {
+          // Shutdown stopped waiting for this drained run while its lease was being decided, so the
+          // run must not start: give the reservation back and leave the signal for the next drain.
+          if (state.activeThreadRunIds.get(key) === nextRunId) {
+            state.activeThreadRunIds.delete(key);
+            state.preRunSignalsByThread.delete(key);
+          }
+          state.threadKeysByRunId.delete(nextRunId);
+          const restored = state.pendingSignalsByThread.get(key) ?? [];
+          state.pendingSignalsByThread.set(key, [signal, ...restored]);
+          this.#releaseThreadLease(pubsub, key, nextRunId);
           return;
         }
 
@@ -6072,7 +6234,7 @@ export class AgentThreadStreamRuntime {
       state.activeThreadRunIds.set(key, pending.runId);
       state.threadKeysByRunId.set(pending.runId, key);
       const ownership = this.#acquireOrTransferThreadLease(pubsub, key, pending.runId, fromRunId);
-      this.#trackPendingThreadAdmission(
+      const admission = this.#trackPendingThreadAdmission(
         state,
         key,
         pending.runId,
@@ -6090,6 +6252,19 @@ export class AgentThreadStreamRuntime {
         state.preRunSignalsByThread.delete(key);
         const restored = state.pendingContinuationsByThread.get(key) ?? [];
         state.pendingContinuationsByThread.set(key, [pending, ...restored]);
+        return false;
+      }
+      if (admission.abandoned) {
+        // Shutdown stopped waiting for this continuation while its lease was being decided, so it
+        // must not start: requeue it and give the thread back for another replica to take over.
+        if (state.activeThreadRunIds.get(key) === pending.runId) {
+          state.activeThreadRunIds.delete(key);
+        }
+        state.threadKeysByRunId.delete(pending.runId);
+        state.preRunSignalsByThread.delete(key);
+        const restored = state.pendingContinuationsByThread.get(key) ?? [];
+        state.pendingContinuationsByThread.set(key, [pending, ...restored]);
+        this.#releaseThreadLease(pubsub, key, pending.runId);
         return false;
       }
     }
@@ -6225,9 +6400,10 @@ export class AgentThreadStreamRuntime {
     // way the run must only start if this process owns the cross-process lease,
     // otherwise two processes could each start a competing idle run.
     let owns: { acquired: boolean; owner?: string };
+    let admission: PendingThreadAdmission | undefined;
     try {
       const ownership = this.#acquireOrTransferThreadLease(pubsub, key, pendingIdle.runId, fromRunId);
-      this.#trackPendingThreadAdmission(
+      admission = this.#trackPendingThreadAdmission(
         state,
         key,
         pendingIdle.runId,
@@ -6347,6 +6523,21 @@ export class AgentThreadStreamRuntime {
       });
       // The cancelled reservation never starts a run of its own, so nothing is on its way in for shutdown.
       this.#completePendingThreadAdmission(state, key, pendingIdle.runId);
+      return true;
+    }
+
+    if (admission?.abandoned) {
+      // Shutdown stopped waiting for this queued wake while its lease was being decided, so the run
+      // must not start: put the wake back at the head of the queue and give the thread back.
+      state.drainingIdleSignalsByThread.delete(key);
+      state.threadKeysByRunId.delete(pendingIdle.runId);
+      if (state.activeThreadRunIds.get(key) === pendingIdle.runId) {
+        state.activeThreadRunIds.delete(key);
+      }
+      this.#notifyThreadEvents(state);
+      const queue = state.pendingIdleSignalsByThread.get(key) ?? [];
+      state.pendingIdleSignalsByThread.set(key, [pendingIdle, ...queue]);
+      this.#releaseThreadLease(pubsub, key, pendingIdle.runId);
       return true;
     }
 
@@ -8650,6 +8841,11 @@ export class AgentThreadStreamRuntime {
     // (the signal was queued onto the winning run, not run locally).
     const localClaimedOwner = state.claimedThreadOwners.get(reservedKey);
     const sharePendingAdmission = !localClaimedOwner && !target.ifIdle?.requireClaimedOwner;
+    // This wake takes its lease below before it tracks the admission, so register the reservation now
+    // — before the lease await — or a shutdown in that window would miss the run entirely.
+    const startingAdmission = sharePendingAdmission
+      ? this.#trackStartingThreadAdmission(state, reservedKey, reservedRunId, agent)
+      : undefined;
     const accepted: Promise<SendAgentSignalAccepted<OUTPUT>> = (async () => {
       if (localClaimedOwner) {
         if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
@@ -8732,6 +8928,13 @@ export class AgentThreadStreamRuntime {
         throw error;
       }
 
+      // Shutdown gave up waiting for this wake while its reservation was still starting, so it must
+      // not take a lease or begin a run.
+      if (startingAdmission?.abandoned) {
+        this.releaseThreadRunReservation(reservedRunId, resolvedPubSub);
+        return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: reservedRunId };
+      }
+
       // Fail-open on pubsub errors: if the lease backend is unreachable we treat the
       // call as "acquired" so the caller still gets a response. The tradeoff is that
       // if multiple processes hit the same pubsub failure simultaneously they can each
@@ -8795,6 +8998,12 @@ export class AgentThreadStreamRuntime {
 
       // We own the lease. Start the renewal timer so it survives runs
       // that outlive the TTL, then kick off the stream.
+      if (startingAdmission?.abandoned) {
+        // Abandoned while the lease was being won: give the thread back rather than begin a run.
+        this.#releaseThreadLease(resolvedPubSub, reservedKey, reservedRunId);
+        this.releaseThreadRunReservation(reservedRunId, resolvedPubSub);
+        return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: reservedRunId };
+      }
       this.#startLeaseRenewal(resolvedPubSub, reservedKey, reservedRunId, threadLeaseOwner(reservedRunId));
       try {
         const output = toModelOutput<OUTPUT>(
@@ -8844,6 +9053,9 @@ export class AgentThreadStreamRuntime {
           if (admission.action === 'blocked') return { action: 'blocked' as const, runId: admission.runId };
           throw new Error(`Unexpected ${admission.action} result while reserving ${describeThreadKey(reservedKey)}`);
         }),
+        // Promote the reservation registered before the lease await; same object, so `abandoned`
+        // set by shutdown is seen here and at the guards above.
+        { token: startingAdmission },
       );
     }
     void accepted.then(
