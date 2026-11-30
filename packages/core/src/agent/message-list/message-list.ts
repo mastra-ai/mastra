@@ -1321,7 +1321,7 @@ export class MessageList {
         //
         // A suspended `call` occurrence also holds a slot, but only when the prompt emits it as a
         // result. Under `prompt-with-suspended` (filterIncompleteToolCalls: false) that happens only
-        // for a call the following tool message does not already pair by id — those get a synthetic
+        // for a call no result in its own message pairs by id — those get a synthetic
         // `{status:'pending'}` placeholder, appended after that message's own results. A call that
         // IS paired by id emits no result of its own and must not hold a slot, or the placeholder's
         // slot would shift a later mapping onto it.
@@ -1347,13 +1347,16 @@ export class MessageList {
           outputs.push(mapped);
           outputsByToolCallId.set(toolCallId, outputs);
         };
-        // Mirrors pairOrphanedToolCalls: a call is paired (and so emits no placeholder) when a
-        // tool RESULT for its id sits in this message or the tool message after it. Only results
-        // count — the message's own call parts are not a pairing.
-        const resultIdsInMessageOrNext = (messageIndex: number): Set<string> => {
+        // Mirrors pairOrphanedToolCalls: a call is paired (and so emits no placeholder) by a tool
+        // RESULT for its id in the SAME message — the converter pairs a call with the results that
+        // share its assistant message, which become the tool message right after it. A result for
+        // the id in a later message is a different occurrence's outcome, not this call's pair, so it
+        // must not suppress the placeholder. Only results count — the message's own call parts are
+        // not a pairing.
+        const resultIdsInMessage = (messageIndex: number): Set<string> => {
           const resultIds = new Set<string>();
-          const collectResults = (msg: (typeof this.messages)[number] | undefined) => {
-            if (!Array.isArray(msg?.content?.parts)) return;
+          const msg = this.messages[messageIndex];
+          if (Array.isArray(msg?.content?.parts)) {
             for (const part of msg.content.parts) {
               if (
                 part.type === 'tool-invocation' &&
@@ -1363,9 +1366,7 @@ export class MessageList {
                 resultIds.add(part.toolInvocation.toolCallId);
               }
             }
-          };
-          collectResults(this.messages[messageIndex]);
-          collectResults(this.messages[messageIndex + 1]);
+          }
           return resultIds;
         };
 
@@ -1389,7 +1390,7 @@ export class MessageList {
           }
 
           if (pendingSuspendedCalls.length > 0) {
-            const pairedIds = resultIdsInMessageOrNext(m);
+            const pairedIds = resultIdsInMessage(m);
             for (const toolCallId of pendingSuspendedCalls) {
               if (!pairedIds.has(toolCallId)) pushOutput(toolCallId, undefined);
             }

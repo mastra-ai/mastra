@@ -180,6 +180,11 @@ export class MessageMerger {
     // incoming part whose id matches that occurrence belongs to the new step rather than re-describing
     // the earlier one (#31609).
     let lastStoredStepStartIndex = -1;
+    // A stored copy an incoming part anchors or updates is spent: another part repeating the id must
+    // not match it again. Only folding stored history needs this — there the incoming parts are a live
+    // copy's, paired one-to-one with the stored row (#31609).
+    const claimedStored = new Set<Extract<MessagePart, { type: 'tool-invocation' }>>();
+    const trackClaims = !openNewOccurrences;
     for (const [storedIndex, storedPart] of latestMessage.content.parts.entries()) {
       if (storedPart.type === 'step-start') {
         lastStoredStepStartIndex = storedIndex;
@@ -204,22 +209,39 @@ export class MessageMerger {
         const storedInvocations = storedInvocationsByToolCallId.get(toolCallId) ?? [];
         // Copies of the id that describe this very call, and copies still waiting for their outcome.
         // A part that starts its own invocation (a newer response whose stored copy a step-start
-        // already follows) is a new event for the call, not a copy of it.
+        // already follows) is a new event for the call, not a copy of it. So is a provider-executed
+        // combined result arriving on a newer response for an id whose stored copy has already
+        // finished: the provider reports it under the reused id without a call part, so matching by id
+        // and arguments alone would overwrite the finished occurrence instead of keeping both
+        // (#31609). A copy an earlier part in this same merge already anchored is spent, so a later
+        // part repeating the id opens its own occurrence rather than matching the copy again.
+        const opensOwnOccurrence = (
+          storedPart: Extract<MessagePart, { type: 'tool-invocation' }>,
+          storedIndex: number,
+        ) =>
+          incomingIsNewerResponse &&
+          (storedIndex < lastStoredStepStartIndex ||
+            (isTerminalToolInvocationState(storedPart.toolInvocation.state) && part.providerExecuted === true));
         const sameCall = storedInvocations
-          .filter(({ part: storedPart, index: storedIndex }) =>
-            isStoredCopyOfInvocation(
-              storedPart,
-              part,
-              incomingIsNewerResponse && storedIndex < lastStoredStepStartIndex,
-            ),
+          .filter(
+            ({ part: storedPart, index: storedIndex }) =>
+              !claimedStored.has(storedPart) &&
+              isStoredCopyOfInvocation(storedPart, part, opensOwnOccurrence(storedPart, storedIndex)),
           )
           .map(({ part: storedPart }) => storedPart);
         const pending = storedInvocations
-          .filter(({ part: storedPart }) => !isTerminalToolInvocationState(storedPart.toolInvocation.state))
+          .filter(
+            ({ part: storedPart }) =>
+              !claimedStored.has(storedPart) && !isTerminalToolInvocationState(storedPart.toolInvocation.state),
+          )
           .map(({ part: storedPart }) => storedPart);
         const existingCallPart =
           openedPart ?? MessageMerger.matchStoredInvocation({ isCallState, openNewOccurrences, sameCall, pending });
         const existingCallToolInvocation = !!existingCallPart;
+        // A stored copy anchors or is updated by at most one incoming part. Folding stored history
+        // runs a live copy's parts over the stored row; a later live part repeating the id must stay
+        // its own occurrence rather than match the copy an earlier part already claimed (#31609).
+        if (trackClaims && existingCallPart && !openedPart) claimedStored.add(existingCallPart);
 
         if (isCallState) {
           if (openedPart) continue; // same invocation this response already opened

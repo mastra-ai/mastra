@@ -241,6 +241,54 @@ describe('live tool state only moves a stored call forward', () => {
     expect(parts[0]).toMatchObject({ state: 'result', args: { color: 'green' }, result: { applied: true } });
     expect(parts[1]).toMatchObject({ state: 'call', args: { color: 'red' } });
   });
+
+  it('keeps a later pending live occurrence whose id and arguments repeat a stored one (#31609)', () => {
+    // The reused call carries the same id *and* arguments as the stored result, so the only thing the
+    // fold can go on is that the stored copy is already spoken for: once the live echo has anchored
+    // it, the later pending call is a new occurrence and must survive.
+    const args = { color: 'green' };
+    const stored = withToolState('assistant', 1, { state: 'result', result: { applied: true } });
+    const live: MastraDBMessage = {
+      ...withToolState('assistant', 2, { state: 'result', result: { applied: true } }),
+      content: {
+        format: 2,
+        parts: [
+          // An echo of the stored call, with identical arguments...
+          {
+            type: 'tool-invocation',
+            toolInvocation: {
+              toolCallId: 'color',
+              toolName: 'changeColor',
+              args,
+              state: 'result',
+              result: { applied: true },
+            },
+          },
+          { type: 'step-start' },
+          // ...then a later call the provider numbered with the same id and the same arguments.
+          {
+            type: 'tool-invocation',
+            toolInvocation: {
+              toolCallId: 'color',
+              toolName: 'changeColor',
+              args,
+              state: 'call',
+            },
+          },
+        ],
+      },
+    };
+
+    const list = new MessageList({ threadId: 'thread', resourceId: 'resource' });
+    list.add(live, 'response');
+    list.add(stored, 'memory');
+
+    const states = list.get.all
+      .db()[0]!
+      .content.parts.filter(part => part.type === 'tool-invocation')
+      .map(part => part.toolInvocation.state);
+    expect(states).toEqual(['result', 'call']);
+  });
 });
 
 function withText(message: MastraDBMessage, text: string, extra: Partial<MastraDBMessage['content']> = {}) {

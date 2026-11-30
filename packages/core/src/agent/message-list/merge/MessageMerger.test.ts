@@ -392,6 +392,26 @@ describe('MessageMerger tool call id reuse across steps', () => {
     expectParts(list, [step, answer('call_0', 'a'), step, partial]);
   });
 
+  // A provider can report a completed call and its result together in a newer response, under an id
+  // an earlier response already finished with the same arguments. Matching by id and arguments alone
+  // folds the newer outcome onto the finished occurrence and loses it; a provider-executed combined
+  // result is its own occurrence, so both outcomes survive.
+  it('keeps a newer combined provider result beside the earlier finished occurrence', () => {
+    const providerResult = (q: string, output: string): Part => ({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: {
+        state: 'result',
+        toolCallId: 'call_0',
+        toolName: 'lookup',
+        args: { q },
+        result: { answer: output },
+      },
+    });
+    const list = mergeSequence([step, answer('call_0', 'same')], [step, providerResult('same', 'new')]);
+    expectParts(list, [step, answer('call_0', 'same'), step, providerResult('same', 'new')]);
+  });
+
   // Folding already-stored history runs the live copy's parts over the stored row after
   // `withoutStaleToolStates` dressed every stale tool part as a pending call. Those parts are
   // anchors only: they must never add an invocation.
