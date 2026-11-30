@@ -98,8 +98,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function createAuth(options: { platformAccessToken?: string } = { platformAccessToken: TOKEN }) {
-  return new MastraAuthStudio({ sharedApiUrl, organizationId: 'org_1', ...options });
+/** `orgKey` is set as `MASTRA_PLATFORM_SECRET_KEY`; pass `null` when the test stubs the env itself. */
+function createAuth(orgKey: string | null = TOKEN) {
+  if (orgKey) vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', orgKey);
+  return new MastraAuthStudio({ sharedApiUrl, organizationId: 'org_1' });
 }
 
 /** Advance only `Date`, so the real HTTP round trips still run. */
@@ -192,7 +194,7 @@ describe('MastraAuthStudio member lookup', () => {
 
   it('uses the deployment platform token from the environment', async () => {
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', TOKEN);
-    const auth = createAuth({});
+    const auth = createAuth(null);
 
     expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
   });
@@ -200,7 +202,7 @@ describe('MastraAuthStudio member lookup', () => {
   it('falls back to the org secret key when the shared API refuses the deployment token', async () => {
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'project_jwt');
     vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', TOKEN);
-    const auth = createAuth({});
+    const auth = createAuth(null);
     const warn = vi.spyOn(auth.logger, 'warn');
 
     expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
@@ -238,7 +240,7 @@ describe('MastraAuthStudio member lookup', () => {
   });
 
   it('resolves nothing and never calls the shared API without a platform credential', async () => {
-    const auth = createAuth({});
+    const auth = createAuth(null);
 
     expect(await auth.getUsers(['user_alice'])).toEqual([null]);
     expect(memberListRequests).toEqual([]);

@@ -77,14 +77,6 @@ export interface MastraAuthStudioOptions extends MastraAuthProviderOptions<Studi
    * Defaults to 14 days.
    */
   sessionMaxAgeSeconds?: number;
-  /**
-   * Platform credential used to list the organization's members, so user IDs
-   * (e.g. a resource's author or owner) resolve to names and avatars.
-   * Falls back to `MASTRA_PLATFORM_ACCESS_TOKEN`, then `MASTRA_PLATFORM_SECRET_KEY`;
-   * a credential the shared API refuses is skipped in favor of the next one.
-   * Without one, `getUser` and `getUsers` resolve nothing.
-   */
-  platformAccessToken?: string;
 }
 
 const DEFAULT_SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
@@ -283,9 +275,11 @@ export class MastraAuthStudio
     // env var typically isn't exported but the project is linked to an org.
     this.organizationId =
       options?.organizationId || process.env.MASTRA_ORGANIZATION_ID || readOrganizationIdFromProjectConfig();
+    // getUser/getUsers get no request to forward, so listing members uses the
+    // deployment's own platform credentials. A refused one is skipped for the next.
     this.platformCredentials = [
       ...new Set(
-        [options?.platformAccessToken, process.env.MASTRA_PLATFORM_ACCESS_TOKEN, process.env.MASTRA_PLATFORM_SECRET_KEY]
+        [process.env.MASTRA_PLATFORM_ACCESS_TOKEN, process.env.MASTRA_PLATFORM_SECRET_KEY]
           .map(credential => credential?.trim())
           .filter((credential): credential is string => !!credential),
       ),
