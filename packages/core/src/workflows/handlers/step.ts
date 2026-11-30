@@ -171,6 +171,7 @@ export async function executeStep(
 
   const priorStatus = stepResults[step.id]?.status;
   const hasResumeData = resumeDataToUse !== undefined;
+  const isForeachIteration = executionContext.foreachIndex !== undefined;
 
   // A resume with no `resumeData` (e.g. `run.resume({ step })`) still records its start so a
   // crash/restart resumes from it instead of replaying the suspension (issue #31873). During a
@@ -181,14 +182,16 @@ export async function executeStep(
   // that re-entry would flip the parent's persisted status to `running` before the hand-back.
   const isPayloadFreeResumeTarget =
     step.component !== 'WORKFLOW' &&
-    executionContext.foreachIndex === undefined &&
+    !isForeachIteration &&
     (isResumeTarget ||
       (restart?.activeStepsPath?.[step.id] !== undefined &&
         priorStatus === 'running' &&
         stepResults[step.id]?.suspendPayload !== undefined));
 
   // Whether this start write may overwrite the stored `suspended` snapshot with `running`.
-  const recordResumedStepStartException = hasResumeData || isPayloadFreeResumeTarget;
+  // A foreach iteration keeps the existing per-iteration handling, so the exception never applies
+  // there (a resume carrying data still must not overwrite the suspended step record early).
+  const recordResumedStepStartException = (hasResumeData || isPayloadFreeResumeTarget) && !isForeachIteration;
 
   // Extract suspend data if this step was previously suspended. A payload-free resume of a
   // step stored as `running` must keep reading its `suspendPayload`, exactly as a resume with
