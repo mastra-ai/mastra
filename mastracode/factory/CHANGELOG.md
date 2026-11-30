@@ -1,5 +1,70 @@
 # @mastra/factory
 
+## 0.32.0-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+  - @mastra/code-sdk@1.22.0-alpha.11
+  - @mastra/mcp@2.11.1-alpha.1
+
+## 0.32.0-alpha.10
+
+### Patch Changes
+
+- Fixed `submit_plan` rejecting a readable plan with "this session has no workspace root" when a Factory session's remote sandbox was still cold when its workspace was resolved. The session's workspace root is now set as soon as the first file operation resolves the remote checkout. ([#31536](https://github.com/mastra-ai/mastra/pull/31536))
+
+- Updated dependencies [[`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1)]:
+  - @mastra/core@1.87.0-alpha.10
+  - @mastra/code-sdk@1.22.0-alpha.10
+
+## 0.32.0-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42), [`b96acde`](https://github.com/mastra-ai/mastra/commit/b96acde59d865c3931331c890fab98e8e0b43227)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/platform-workspace@1.15.0-alpha.1
+  - @mastra/code-sdk@1.22.0-alpha.9
+
+## 0.32.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89)]:
+  - @mastra/core@1.87.0-alpha.8
+  - @mastra/code-sdk@1.22.0-alpha.8
+
+## 0.32.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`c515708`](https://github.com/mastra-ai/mastra/commit/c515708726842a39883633b6ddac1d454c068f62), [`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051)]:
+  - @mastra/mcp@2.11.1-alpha.1
+  - @mastra/core@1.87.0-alpha.7
+  - @mastra/code-sdk@1.22.0-alpha.7
+
+## 0.32.0-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f)]:
+  - @mastra/core@1.87.0-alpha.6
+  - @mastra/code-sdk@1.22.0-alpha.6
+
+## 0.32.0-alpha.5
+
+### Patch Changes
+
+- Factory's browser-safe types and board helpers (default board, busy-card rule, intake order, card labels, people, change requests, source filters, rules, audit actors) now come from an internal package that Factory bundles. No change to Factory's behavior. This lets Factory's client and UI packages share the same code without installing Factory's server dependencies. ([#31784](https://github.com/mastra-ai/mastra/pull/31784))
+
+- Updated dependencies [[`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`20d88c3`](https://github.com/mastra-ai/mastra/commit/20d88c33385b4cc8b1830eac96bb4c9504efb11e), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481)]:
+  - @mastra/core@1.87.0-alpha.5
+  - @mastra/mcp@2.11.1-alpha.0
+  - @mastra/code-sdk@1.22.0-alpha.5
+  - @mastra/connect@1.6.0-alpha.2
+
 ## 0.32.0-alpha.4
 
 ### Minor Changes

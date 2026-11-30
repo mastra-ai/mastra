@@ -27,14 +27,10 @@
     "zai-org/GLM-5.2-FP8"
   ],
   "reasoning": {
-    "google/gemma-4-26b-a4b-it": [
+    "ambient/large": [
       {
-        "type": "toggle"
-      }
-    ],
-    "minimax/minimax-m3": [
-      {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ],
     "deepseek/deepseek-v4.1-flash-1017": [
@@ -46,10 +42,9 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "ambient/large": [
+    "google/gemma-4-26b-a4b-it": [
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "toggle"
       }
     ],
     "zai-org/GLM-5.2-FP8": [
@@ -62,6 +57,11 @@
       {
         "type": "effort",
         "values": ["high", "max"]
+      }
+    ],
+    "minimax/minimax-m3": [
+      {
+        "type": "toggle"
       }
     ],
     "qwen/qwen3.8-27b": [

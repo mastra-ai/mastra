@@ -1,21 +1,42 @@
-import { THINKING_LEVEL_VALUES } from '@mastra/code-sdk/thinking';
-import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
-import { validateSkillContent } from '@mastra/core/skills';
-import { z } from 'zod';
-
+export {
+  BOARD_PHASES_SORTS,
+  boardPhasesResponseSchema,
+  intakeDryRunBodySchema,
+  intakeOrderBodySchema,
+  intakeRouteInputSchema,
+  intakeRoutePatchSchema,
+  intakeRouteReorderBodySchema,
+  intakeTestBodySchema,
+  replaceBoardBodySchema,
+  runQueueResponseSchema,
+  workItemActivityResponseSchema,
+  workItemFilterOptionsResponseSchema,
+  workItemSessionRepositoryResponseSchema,
+  workItemStartersResponseSchema,
+};
+export type { BoardPhasesResponse, RunQueueResponse, WorkItemFilterOptionsResponse };
 import {
+  sessionActivityResponseSchema,
+  BOARD_IDENTIFIER_RE,
+  BOARD_PHASES_SORTS,
+  boardPhasesResponseSchema,
+  cardRuleGroupSchema,
+  cardSchema,
+  cardStampSchema,
   CLOSE_REASONS,
+  decisionListResponseSchema,
+  entitySchema,
   INTAKE_ROUTE_RULE_FIELDS,
-  routeEventsProblem,
+  MAX_BOARD_IDENTIFIER_LENGTH,
+  MODEL_PACK_MODELS_MAX,
+  MODEL_PACK_NAME_MAX,
+  MODEL_PACKS_MAX,
+  modelIdSchema,
+  PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
-  STATUS_EVENTS,
-} from '../boards/board-events.js';
-import { storedBoardDefinitionSchema, storedBoardInputSchema, storedPhaseInputSchema } from '../boards/stored-board.js';
-import { MODEL_PACK_MODELS_MAX, MODEL_PACK_NAME_MAX, MODEL_PACKS_MAX, modelIdSchema } from '../model-packs.js';
-import type { ModelPackSet } from '../model-packs.js';
-import { cardRuleGroupSchema, ruleGroupSchema } from '../rules/rule-group.js';
-import { BOARD_IDENTIFIER_RE, MAX_BOARD_IDENTIFIER_LENGTH } from '../rules/validation.js';
-import {
+  routeEventsProblem,
+  ruleGroupSchema,
+  runQueueResponseSchema,
   SESSION_ROW_ALL_OWNERS,
   SESSION_ROW_GROUP_BYS,
   SESSION_ROW_PINS_MAX,
@@ -26,11 +47,69 @@ import {
   SESSION_ROW_WINDOWS_MAX,
   sessionRowOwnerSchema,
   sessionRowSourceSchema,
-} from '../session/session-row-query.js';
-import { MAX_INTAKE_ROUTES_PER_BOARD } from '../storage/domains/boards/base.js';
+  STATUS_EVENTS,
+  workItemActivityResponseSchema,
+  workItemFilterOptionsResponseSchema,
+  workItemListResponseSchema,
+  workItemSessionRepositoryResponseSchema,
+  workItemStartersResponseSchema,
+  boardCatalogResponseSchema,
+  intakeRouteListResponseSchema,
+  intakeRouteResponseSchema,
+  intakeRouteSchema,
+  replaceBoardBodySchema,
+  storedBoardResponseSchema,
+  storedPhaseInputSchema,
+  intakeRoutePathSchema,
+  boardIdentifierSchema,
+  intakeRouteTargetSchema,
+  intakeRouteWhenSchema,
+  intakeRouteFields,
+  intakeRouteInputSchema,
+  intakeRoutePatchSchema,
+  MAX_PROJECT_INTAKE_ROUTES,
+  intakeRouteReorderBodySchema,
+  intakeRerouteResponseSchema,
+  intakeRerouteApplyResponseSchema,
+  intakeRouteListQuerySchema,
+  intakeOrderResponseSchema,
+  intakeOrderBodySchema,
+  intakeDecisionSchema,
+  intakeNotRoutedQuerySchema,
+  intakeNotRoutedResponseSchema,
+  intakeSkippedResponseSchema,
+  intakeDecisionPathSchema,
+  intakeRouteAgainResponseSchema,
+  intakeDraftBoardSchema,
+  intakeDraftFields,
+  intakeDryRunBodySchema,
+  intakePlacementSchema,
+  intakeKeysByBoardSchema,
+  intakeDryRunResponseSchema,
+  MAX_TEST_EVENT_NAMES,
+  itemChangeSchema,
+  intakeTestEventSchema,
+  intakeTestBodySchema,
+  failedConditionSchema,
+  intakeTestResponseSchema,
+  MAX_INTAKE_ROUTES_PER_BOARD,
+} from '@internal/factory-contract';
+import type {
+  SessionActivityResponse,
+  BoardPhasesFilter,
+  BoardPhasesResponse,
+  CardChangeRequest,
+  ModelPackSet,
+  RunQueueResponse,
+  WorkItemFilterOptionsResponse,
+} from '@internal/factory-contract';
+import { THINKING_LEVEL_VALUES } from '@mastra/code-sdk/thinking';
+import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
+
+import { validateSkillContent } from '@mastra/core/skills';
+import { z } from 'zod';
+import { storedBoardInputSchema } from '../boards/stored-board.js';
 import { FACTORY_MODEL_SCOPES } from '../storage/domains/projects/base.js';
-import { PULL_REQUEST_STATUSES } from '../work-items/change-requests.js';
-import type { CardChangeRequest } from '../work-items/change-requests.js';
 import {
   UUID_PATTERN,
   uuidSchema,
@@ -81,7 +160,6 @@ export type FactoryRouteContract = {
   responseSchema: z.ZodType;
 };
 
-const entitySchema = z.record(z.string(), z.unknown());
 const nonEmptyTrimmed = (max: number) => z.string().trim().min(1).max(max);
 const rawBoundedTrimmed = (max: number) =>
   z
@@ -103,485 +181,8 @@ const boardRevisionSchema = z.number().int().min(1);
 /** Send the `revision` you read so a concurrent edit is not overwritten. */
 export const boardResetBodySchema = z.object({ expectedRevision: boardRevisionSchema });
 /** A board's definition; send the `revision` you read so a concurrent edit is not overwritten. */
-export const replaceBoardBodySchema = storedBoardDefinitionSchema.extend({ expectedRevision: boardRevisionSchema });
 export const boardDeleteQuerySchema = z.object({ expectedRevision: z.coerce.number().int().min(1) });
-const storedBoardResponseSchema = z.object({
-  board: z.object({
-    key: z.string(),
-    name: z.string(),
-    description: z.string().nullable(),
-    /** In order; the first phase is where cards start. */
-    phases: z.array(storedPhaseInputSchema),
-    /**
-     * Send it back as `expectedRevision` when editing or resetting. Null for the legacy Review
-     * board, which is read-only and not stored.
-     */
-    revision: z.number().int().nullable(),
-    source: z.enum(['builtin', 'app', 'stored']),
-    /**
-     * True for every board: the boards the project created, the built-in Work board and app boards,
-     * whose code behaviour stays attached. Only the retired Review board was read-only.
-     */
-    editable: z.boolean(),
-    /**
-     * For a built-in or app board, what its code behaviour holds fixed on each code phase: the
-     * phase stays with its kind and the moves code makes from it stay in nextPhases. Null for
-     * stored boards.
-     */
-    codeBehaviour: z
-      .record(z.string(), z.object({ requiredNextPhases: z.array(z.string()) }))
-      .nullable()
-      .optional(),
-    /** Problems that do not stop the board from loading, such as a review skill outside the review context. */
-    problems: z.array(z.string()),
-  }),
-  /** Whether the caller may edit or reset this board: organization admins, or anyone with auth disabled. */
-  canEdit: z.boolean().optional(),
-});
-const intakeRoutePathSchema = z.object({ id: uuidSchema, routeId: uuidSchema });
-const boardIdentifierSchema = z.string().max(MAX_BOARD_IDENTIFIER_LENGTH).regex(BOARD_IDENTIFIER_RE);
-const intakeRouteTargetSchema = z
-  .object({
-    boardKey: boardIdentifierSchema,
-    /** Unset lands the card in the board's first phase. */
-    phaseKey: boardIdentifierSchema.nullable().optional(),
-    /**
-     * File a pull request on the card of the issue it closes (on `boardKey`) instead of a new card;
-     * that card moves to `phaseKey` when its board allows it. Matches no other arrival.
-     */
-    joinClosedIssue: z.boolean().optional(),
-    /**
-     * On a route moving existing cards on later events, the board the card moves to, at `phaseKey`;
-     * `boardKey` stays the board whose cards the route moves. Unset keeps the card on `boardKey`.
-     */
-    moveToBoardKey: boardIdentifierSchema.nullable().optional(),
-  })
-  .strict();
-const intakeRouteWhenSchema = ruleGroupSchema(INTAKE_ROUTE_RULE_FIELDS);
-const intakeRouteFields = {
-  name: nonEmptyTrimmed(120),
-  enabled: z.boolean(),
-  /** Which cards the route applies to; null matches every card. Event routes can test `event.type` and `event.reason`. */
-  when: intakeRouteWhenSchema.nullable(),
-  /** Where matching cards land. */
-  target: intakeRouteTargetSchema,
-  /**
-   * The events the route handles. `work_item.opened` files new issues and `pull_request.opened` new
-   * pull requests with no card (and moves the card of an issue whose pull request opens); the others
-   * move existing cards. `work_item.created`, the legacy event, files both and is kept as written.
-   */
-  on: z
-    .array(z.enum(ROUTE_EVENTS, { error: issue => routeEventsProblem([String(issue.input)], null) ?? undefined }))
-    .superRefine((on, ctx) => {
-      const problem = routeEventsProblem(on, null);
-      if (problem) ctx.addIssue({ code: 'custom', message: problem });
-    }),
-};
-export const intakeRouteInputSchema = z
-  .object({
-    name: intakeRouteFields.name,
-    enabled: intakeRouteFields.enabled.default(true),
-    when: intakeRouteFields.when.default(null),
-    target: intakeRouteFields.target,
-    on: intakeRouteFields.on.optional(),
-    /** Restores a route read with `pullRequestOpenedMovesOnly` as it was: moving cards on `pull_request.opened`, filing none. */
-    pullRequestOpenedMovesOnly: z.literal(true).optional(),
-    /** Restores a route read with `outsiderPullRequestsGated` as it was: its card moves skipping outside authors' pull requests. */
-    outsiderPullRequestsGated: z.literal(true).optional(),
-  })
-  .strict();
-/** Changes the named fields; send the `revision` you read so a concurrent edit is not overwritten. */
-export const intakeRoutePatchSchema = z
-  .object({
-    name: intakeRouteFields.name.optional(),
-    enabled: intakeRouteFields.enabled.optional(),
-    when: intakeRouteFields.when.optional(),
-    target: intakeRouteFields.target.optional(),
-    on: intakeRouteFields.on.optional(),
-    /**
-     * `false` lets outside authors' pull requests match an older rule's card moves, like every rule
-     * written since rules decided them. No other edit changes it, so an edit and its Undo can't
-     * quietly widen the rule.
-     */
-    outsiderPullRequestsGated: z.literal(false).optional(),
-    expectedRevision: boardRevisionSchema,
-  })
-  .strict()
-  .refine(({ expectedRevision: _revision, ...fields }) => Object.values(fields).some(value => value !== undefined), {
-    message: 'Change at least one field.',
-  });
-/** Bounds a whole-project reorder, which names every rule of every board. */
-const MAX_PROJECT_INTAKE_ROUTES = 10_000;
-export const intakeRouteReorderBodySchema = z
-  .object({
-    /** Reorders only this board's rules, within the places they hold; omitted, the whole project's. */
-    boardKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH).optional(),
-    /** Every rule of the board (or of the project), once each, in the new order. */
-    ids: z
-      .array(uuidSchema)
-      .min(1)
-      .max(MAX_PROJECT_INTAKE_ROUTES)
-      .refine(ids => new Set(ids).size === ids.length, { message: 'Each route may appear only once.' }),
-  })
-  .strict()
-  .refine(({ boardKey, ids }) => boardKey === undefined || ids.length <= MAX_INTAKE_ROUTES_PER_BOARD, {
-    message: `A board has at most ${MAX_INTAKE_ROUTES_PER_BOARD} intake rules.`,
-    path: ['ids'],
-  });
-const intakeRouteSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  enabled: z.boolean(),
-  /** 0 is evaluated first. */
-  position: z.number().int(),
-  when: intakeRouteWhenSchema.nullable(),
-  target: z.object({
-    boardKey: z.string(),
-    phaseKey: z.string().nullable(),
-    joinClosedIssue: z.boolean(),
-    moveToBoardKey: z.string().nullable(),
-  }),
-  on: z.array(z.enum(ROUTE_EVENTS)),
-  /**
-   * True on a route stored by 0.28 naming `pull_request.opened`: there it only moves a card, and
-   * files no pull request, through every edit. Add a route to file pull requests.
-   */
-  pullRequestOpenedMovesOnly: z.literal(true).optional(),
-  /**
-   * True on a route stored before card-move rules decided outsiders' pull requests: its card moves
-   * skip an outside author's pull request unless its conditions test `pullRequest.trusted`. Edits
-   * keep it; only an explicit `outsiderPullRequestsGated: false` patch clears it.
-   */
-  outsiderPullRequestsGated: z.literal(true).optional(),
-  /** Send it back as `expectedRevision` when editing or deleting. */
-  revision: z.number().int(),
-  createdBy: z.string(),
-  createdAt: z.string(),
-  updatedBy: z.string(),
-  updatedAt: z.string(),
-  /** Why the route's target can't take cards right now, such as a deleted board; such a route is skipped. */
-  problems: z.array(z.string()),
-});
-const intakeRouteResponseSchema = z.object({ intakeRoute: intakeRouteSchema });
-const intakeRouteListResponseSchema = z.object({
-  intakeRoutes: z.array(intakeRouteSchema),
-  /** Whether the caller may add, edit, reorder, or delete routes. */
-  canEdit: z.boolean(),
-});
-const intakeRerouteResponseSchema = z.object({
-  total: z.number().int(),
-  moves: z.array(z.object({ fromBoard: z.string(), toBoard: z.string(), count: z.number().int() })),
-});
-const intakeRerouteApplyResponseSchema = z.object({ moved: z.number().int(), skipped: z.number().int() });
-const intakeRouteListQuerySchema = z
-  .object({
-    /** Lists only this board's rules, in their order. */
-    boardKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH).optional(),
-  })
-  .strict();
-const intakeOrderResponseSchema = z.object({
-  /** Every board of the project, in the order intake asks them. */
-  boards: z.array(z.object({ boardKey: z.string(), name: z.string() })),
-  /**
-   * `derived` follows the rule list until an admin sets the order; then it is `explicit`. A project
-   * created with intake order has its own order from the start, so it is `explicit` from the start.
-   */
-  origin: z.enum(['derived', 'explicit']),
-  /** Which evaluator places the project's new items now: `route-list` (the old one) or `intake-order`. */
-  evaluator: z.enum(['route-list', 'intake-order']),
-  /**
-   * What decided `evaluator`: `FACTORY_INTAKE_EVALUATOR` (forced on every project), the project's
-   * own setting, or none (a project from before the setting, on `route-list`).
-   */
-  evaluatorSource: z.enum(['env', 'project', 'legacy']),
-  /** The project's own setting, used unless one is forced; null for a project from before the setting. */
-  projectEvaluator: z.enum(['route-list', 'intake-order']).nullable(),
-  /** Both evaluators run over the project's newest 200 items against this order, worked out on each read. */
-  comparison: z.object({
-    compared: z.number().int(),
-    differing: z.number().int(),
-    notRouted: z.number().int(),
-  }),
-  /** Whether the caller may change the order. */
-  canEdit: z.boolean(),
-});
-export const intakeOrderBodySchema = z
-  .object({
-    /** Every board of the project, once each, in the new order. */
-    boardKeys: z
-      .array(z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH))
-      .min(1)
-      .max(MAX_PROJECT_INTAKE_ROUTES)
-      .refine(keys => new Set(keys).size === keys.length, { message: 'Each board may appear only once.' })
-      .optional(),
-    /** Switches the project's evaluator; a forced one still wins until it is unset. */
-    evaluator: z.enum(['route-list', 'intake-order']).optional(),
-  })
-  .strict()
-  .refine(body => body.boardKeys !== undefined || body.evaluator !== undefined, {
-    message: 'Name the boardKeys, the evaluator, or both.',
-  });
-const intakeDecisionSchema = z.object({
-  id: z.string(),
-  outcome: z.enum(['placed', 'not_routed', 'rule_skipped', 'rule_retired']),
-  evaluator: z.enum(['route-list', 'intake-order']),
-  boardKey: z.string().nullable(),
-  routeId: z.string().nullable(),
-  /** Why no board took it. */
-  reason: z.string().nullable(),
-  sourceKey: z.string().nullable(),
-  title: z.string(),
-  url: z.string().nullable(),
-  decidedAt: z.string(),
-});
-const intakeNotRoutedQuerySchema = z
-  .object({
-    limit: z.coerce.number().int().min(1).max(100).optional(),
-    /** The `nextCursor` of the page before. */
-    cursor: z.string().min(1).max(200).optional(),
-  })
-  .strict();
-const intakeNotRoutedResponseSchema = z.object({
-  /** Oldest first. */
-  notRouted: z.array(intakeDecisionSchema),
-  /** Pass as `cursor` for the next page; null on the last. */
-  nextCursor: z.string().nullable(),
-  /** Whether the caller may route an item again. */
-  canEdit: z.boolean(),
-});
-const intakeSkippedResponseSchema = z.object({
-  /** Card-move rules that matched but whose target couldn't take the card, in the last 30 days. */
-  skipped: z.array(z.object({ routeId: z.string(), count: z.number().int(), latest: intakeDecisionSchema })),
-});
-const intakeDecisionPathSchema = z.object({ id: uuidSchema, decisionId: uuidSchema });
-const intakeRouteAgainResponseSchema = z.object({
-  /** The item is queued to be filed here; the card appears once the dispatcher files it. */
-  status: z.literal('queued'),
-  boardKey: z.string(),
-  phaseKey: z.string(),
-  routeId: z.string(),
-});
-/** A board's rules as edited, not saved yet: they stand in for all of that board's rules. */
-const intakeDraftBoardSchema = z
-  .object({
-    boardKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH),
-    routes: z
-      .array(
-        z
-          .object({
-            /** The saved rule this edits, so its counts line up; omitted for a new rule. */
-            id: uuidSchema.optional(),
-            name: intakeRouteFields.name,
-            enabled: intakeRouteFields.enabled.default(true),
-            when: intakeRouteFields.when.default(null),
-            target: z
-              .object({
-                phaseKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH).nullable().optional(),
-                /** On a card-move rule: the board the card moves to; unset keeps it on this board. */
-                moveToBoardKey: intakeRouteTargetSchema.shape.moveToBoardKey,
-                /** On a pull request rule: join the card of the issue it closes, as the saved rule does. */
-                joinClosedIssue: z.boolean().optional(),
-              })
-              .strict(),
-            on: intakeRouteFields.on.optional(),
-          })
-          .strict(),
-      )
-      .max(MAX_INTAKE_ROUTES_PER_BOARD),
-  })
-  .strict();
-const intakeDraftFields = {
-  /** Unsaved rules, board by board; boards not named run their saved rules. */
-  boards: z
-    .array(intakeDraftBoardSchema)
-    .max(MAX_PROJECT_INTAKE_ROUTES)
-    .refine(boards => new Set(boards.map(board => board.boardKey)).size === boards.length, {
-      message: 'Each board may appear only once.',
-    })
-    .optional(),
-  /** An unsaved intake order; omitted, the saved one. */
-  order: intakeOrderBodySchema.shape.boardKeys.optional(),
-};
-export const intakeDryRunBodySchema = z.object(intakeDraftFields).strict();
-const intakePlacementSchema = z.object({ boardKey: z.string(), routeId: z.string(), phase: z.string() });
-const intakeKeysByBoardSchema = z.array(z.object({ boardKey: z.string(), keys: z.array(z.string()) }));
-const intakeDryRunResponseSchema = z.object({
-  /**
-   * The evaluator that files this project's items. Both endpoints always answer as `intake-order`;
-   * under `route-list` filing can land items elsewhere, such as on the default board.
-   */
-  evaluator: z.enum(['route-list', 'intake-order']),
-  /** How many of the project's newest items (at most 200) were decided, from their stored facts. */
-  sampled: z.number().int(),
-  /** Every board in intake order, with what it and each of its rules would take. */
-  boards: z.array(
-    z.object({
-      boardKey: z.string(),
-      name: z.string(),
-      /** Keys of the items the board would take. */
-      takes: z.array(z.string()),
-      /** Items its rules matched that another board took first, by that board. */
-      lostTo: intakeKeysByBoardSchema,
-      rules: z.array(
-        z.object({
-          /** A rule not saved yet reads `draft:<boardKey>:<index>`. */
-          routeId: z.string(),
-          name: z.string().nullable(),
-          enabled: z.boolean(),
-          takes: z.array(z.string()),
-          /** Items it matched but an earlier rule took, by the board that took them. */
-          lost: intakeKeysByBoardSchema,
-          /** Cards it actually filed in the last 30 days. */
-          filed: z.number().int(),
-        }),
-      ),
-    }),
-  ),
-  /** Keys of the items no board would take. */
-  notRouted: z.array(z.string()),
-  /** With unsaved rules or order: how many items land somewhere other than the saved ones put them. */
-  changed: z.number().int().optional(),
-  items: z.array(
-    z.object({
-      key: z.string(),
-      /** The card's id, or the Not routed decision's. */
-      id: z.string(),
-      kind: z.enum(['card', 'not_routed']),
-      title: z.string(),
-      url: z.string().nullable(),
-      placement: intakePlacementSchema.nullable(),
-      /** Every rule that matched and could take it, in the order intake asked them; the first won. */
-      matched: z.array(z.object({ boardKey: z.string(), routeId: z.string() })),
-      /** With unsaved rules or order: where the saved ones put it. */
-      before: intakePlacementSchema.nullable().optional(),
-    }),
-  ),
-  /** Whether the caller may run unsaved rules or order. */
-  canEdit: z.boolean(),
-});
-/** The most labels or assignees one test event may name on each side. */
-const MAX_TEST_EVENT_NAMES = 100;
-const itemChangeSchema = z
-  .object({
-    added: z.array(z.string().min(1).max(500)).max(MAX_TEST_EVENT_NAMES).default([]),
-    removed: z.array(z.string().min(1).max(500)).max(MAX_TEST_EVENT_NAMES).default([]),
-  })
-  .strict();
-/** A status event as card-move rules read it. */
-const intakeTestEventSchema = z
-  .object({
-    type: z.enum(STATUS_EVENTS),
-    /** On `work_item.closed`. */
-    reason: z.enum(CLOSE_REASONS).optional(),
-    /** On an update: the labels and assignees it changed. */
-    labels: itemChangeSchema.optional(),
-    assignees: itemChangeSchema.optional(),
-    /** On a pull request event: whether that pull request's author is trusted. */
-    pullRequestTrusted: z.boolean().optional(),
-  })
-  .strict();
-export const intakeTestBodySchema = z
-  .object({
-    ...intakeDraftFields,
-    /** An issue or pull request URL; one the Factory has never seen is fetched once, read-only, from a linked source. */
-    url: z.string().trim().url().max(2000).optional(),
-    /** A recent item: a card's id, or a Not routed decision's. */
-    itemId: uuidSchema.optional(),
-    /** A status event to try on the item's card, as if it had just happened; its recent events are replayed either way. */
-    event: intakeTestEventSchema.optional(),
-  })
-  .strict()
-  .refine(body => (body.url === undefined) !== (body.itemId === undefined), {
-    message: 'Send either a url or an itemId.',
-  });
-const failedConditionSchema = z.object({
-  field: z.string(),
-  operator: z.string(),
-  value: z.unknown().optional(),
-  /** The item's value for the field; null when it has none. */
-  actual: z.unknown(),
-});
-const intakeTestResponseSchema = z.object({
-  item: z.object({
-    title: z.string(),
-    url: z.string().nullable(),
-    /** `card` and `not_routed` are items the Factory has; `fetched` was read from its provider for this test. */
-    kind: z.enum(['card', 'not_routed', 'fetched']),
-    id: z.string().nullable(),
-  }),
-  placement: intakePlacementSchema.nullable(),
-  /** Why no board takes it. */
-  reason: z.string().nullable(),
-  /** What this answer leaves out, such as a fetched pull request joining an existing card instead. */
-  note: z.string().nullable(),
-  /**
-   * The evaluator that files this project's items. Both endpoints always answer as `intake-order`;
-   * under `route-list` filing can land items elsewhere, such as on the default board.
-   */
-  evaluator: z.enum(['route-list', 'intake-order']),
-  /** Every board in intake order and every placing rule on it, with what it answered. */
-  boards: z.array(
-    z.object({
-      boardKey: z.string(),
-      name: z.string(),
-      rules: z.array(
-        z.object({
-          routeId: z.string(),
-          name: z.string().nullable(),
-          phase: z.string(),
-          /** `took` decides; `lost` matched after the rule that took it; `phase_refuses` matched but its phase can't hold the item. */
-          outcome: z.enum(['took', 'lost', 'no_match', 'phase_refuses', 'disabled']),
-          /** With `no_match`: the conditions it failed on. */
-          failed: z.array(failedConditionSchema).optional(),
-          /** With `lost`: the rule that took it. */
-          to: z.object({ boardKey: z.string(), routeId: z.string() }).optional(),
-        }),
-      ),
-    }),
-  ),
-  /** On a card: where it is now, and the intake rule that filed it, if one did. */
-  current: z.object({ boardKey: z.string(), phase: z.string().nullable(), routeId: z.string().nullable() }).nullable(),
-  /**
-   * On a card: the event sent in the request, then its recent status events newest first, each
-   * replayed against today's rules (or the draft) and the card as it is now.
-   */
-  moves: z.array(
-    z.object({
-      /** The stored event's decision; null for the event sent in the request. */
-      decisionId: z.string().nullable(),
-      at: z.string().nullable(),
-      event: z.object({
-        type: z.enum(STATUS_EVENTS),
-        reason: z.enum(CLOSE_REASONS).optional(),
-        labels: z.object({ added: z.array(z.string()), removed: z.array(z.string()) }).optional(),
-        assignees: z.object({ added: z.array(z.string()), removed: z.array(z.string()) }).optional(),
-        pullRequestTrusted: z.boolean().optional(),
-      }),
-      /**
-       * `moves` to `to`; `stays` where it is; `rule_default` leaves it to the integration's own move
-       * (to `phase`, when there is one) because no rule takes it; `ignored` when the event can't move
-       * a card in its state, with `reason`; `unknown` when an update burst reaches back past the
-       * history read, with `reason`.
-       */
-      outcome: z.enum(['moves', 'stays', 'rule_default', 'ignored', 'unknown']),
-      to: z.object({ boardKey: z.string(), phase: z.string(), routeId: z.string() }).nullable(),
-      phase: z.string().nullable(),
-      reason: z.string().nullable(),
-      /** Every rule on the card's board that handles the event, top to bottom. */
-      rules: z.array(
-        z.object({
-          routeId: z.string(),
-          name: z.string().nullable(),
-          /** `skipped` matched but its target board or phase can't take the card, with `reason`. */
-          outcome: z.enum(['took', 'lost', 'no_match', 'skipped', 'disabled']),
-          failed: z.array(failedConditionSchema).optional(),
-          to: z.object({ boardKey: z.string(), routeId: z.string() }).optional(),
-          reason: z.string().optional(),
-        }),
-      ),
-    }),
-  ),
-});
+
 const workItemPathSchema = z.object({ id: uuidSchema });
 const transitionPathSchema = z.object({ id: uuidSchema, workItemId: uuidSchema });
 
@@ -650,78 +251,8 @@ export const projectListRepositorySchema = z.object({
 export type ProjectListRepository = z.infer<typeof projectListRepositorySchema>;
 
 const projectListItemSchema = projectSchema.and(z.object({ repositories: z.array(projectListRepositorySchema) }));
-const cardSchema = z
-  .object({
-    workItem: z
-      .object({
-        provider: z.string(),
-        key: z.string().nullable(),
-        url: z.string().nullable(),
-        title: z.string(),
-        state: z.string().nullable(),
-        labels: z.array(z.string()),
-        author: z.string().nullable(),
-      })
-      .passthrough()
-      .optional(),
-  })
-  .passthrough();
 const workItemResponseSchema = z.object({ workItem: cardSchema });
 const decisionResponseSchema = z.object({ decision: entitySchema });
-
-const runQueueEntrySchema = z.object({
-  decisionId: z.string(),
-  /** `waiting`: no slot yet. `claimed`: a server holds a slot for it, starting or running the run. */
-  state: z.enum(['waiting', 'claimed']),
-  type: z.enum(['invokeSkill', 'sendMessage', 'signalActivity']),
-  /**
-   * `interactive`: a reply a person sent on the card's pull request or issue,
-   * claimed ahead of automated runs into its own reserve of slots.
-   * `automated`: everything else.
-   */
-  lane: z.enum(['automated', 'interactive']),
-  role: z.string().nullable(),
-  /** The skill an `invokeSkill` run starts; `null` for a prompt run and for messages and activity. */
-  skillName: z.string().nullable(),
-  /** When it became claimable for `waiting`, when it was claimed for `claimed`. */
-  queuedSince: z.string(),
-  workItem: z
-    .object({
-      id: z.string(),
-      key: z.string().nullable(),
-      title: z.string(),
-      board: z.string().nullable(),
-      phase: z.string().nullable(),
-    })
-    .nullable(),
-});
-
-export const runQueueResponseSchema = z.object({
-  /** This server process's run slots; `null` when it runs no dispatcher. Other servers keep their own. */
-  slots: z
-    .object({
-      scope: z.literal('server'),
-      /** Automated run slots, including any a person's reply borrowed once its reserve was full. */
-      inUse: z.number().int(),
-      cap: z.number().int(),
-      /** Slots kept for people's replies, on top of `cap`. */
-      interactive: z.object({ inUse: z.number().int(), cap: z.number().int() }),
-    })
-    .nullable(),
-  /** The project's runs holding a slot on any server. */
-  running: z.number().int(),
-  claimed: z.array(runQueueEntrySchema),
-  /** Every waiting run, though `queued` lists at most 50. */
-  queuedCount: z.number().int(),
-  /** `queuedCount` split by lane. */
-  queuedByLane: z.object({ automated: z.number().int(), interactive: z.number().int() }),
-  /**
-   * Waiting replies, then automated runs, each oldest first: interactive runs are claimed before
-   * automated ones. `position` counts within the run's lane.
-   */
-  queued: z.array(runQueueEntrySchema.extend({ position: z.number().int().positive() })),
-});
-export type RunQueueResponse = z.infer<typeof runQueueResponseSchema>;
 
 export const createProjectBodySchema = z.object({
   name: nonEmptyTrimmed(200),
@@ -878,37 +409,11 @@ const workItemListQuerySchema = z
       : query,
   );
 
-const countSchema = z.number().int().nonnegative();
-
-export const workItemSessionRepositoryResponseSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('resolved'), projectRepositoryId: z.string(), slug: z.string() }),
-  z.object({ status: z.literal('unlinked'), hint: z.string() }),
-]);
-
-/** What the draft page's starter buttons count on the project's default board. */
-export const workItemStartersResponseSchema = z.object({
-  failed: countSchema,
-  changesRequested: countSchema,
-  review: z.object({ count: countSchema, oldestOpenedAt: z.string().optional() }),
-  undecided: countSchema,
-  untriaged: countSchema,
-  unplannedBugs: countSchema,
-  sweep: z.object({ area: z.string(), count: countSchema }).optional(),
-  stale: countSchema,
-});
-
 export const workItemActivityQuerySchema = z.object({
   since: z.iso.datetime({ offset: true }).transform(since => Date.parse(since)),
 });
 
-/** When the project's cards were created and completed since an instant, and how many cards it has in all. */
-export const workItemActivityResponseSchema = z.object({
-  total: countSchema,
-  createdAt: z.array(z.string()),
-  doneAt: z.array(z.string()),
-});
-
-export const BOARD_PHASES_SORTS = ['recent', 'recent-mine', 'created-newest', 'created-oldest'] as const;
+const countSchema = z.number().int().nonnegative();
 
 /** Repeatable. The values picked for one filter: a card matches on any of them, and none picks every card. */
 const pickedValuesSchema = z
@@ -993,67 +498,22 @@ export const boardPhasesQuerySchema = z.object({
   cards: z.enum(['true']).optional(),
 });
 
-/**
- * Names a card and the body the answer was read from. `version` is another value whenever any of
- * the body is, so a reader that holds the card at this version holds this body.
- */
-const cardStampSchema = z.object({ id: z.string(), version: z.string() });
-
-export const boardPhasesResponseSchema = z.object({
-  /** The board's phases in declaration order. */
-  phases: z.array(
-    z.object({
-      phase: z.string(),
-      /** Cards of this phase that match the view. */
-      total: countSchema,
-      /** The first of them in the view's order: what the reader shows. */
-      cards: z.array(cardStampSchema),
-    }),
-  ),
-  /** With `item`: the asked card, when the board holds it. */
-  item: cardStampSchema
-    .extend({
-      /**
-       * Each phase the view lists the card under, and how many cards it lists before it there.
-       * Empty when the search or filters leave the card out.
-       */
-      places: z.array(z.object({ phase: z.string(), position: countSchema })),
-    })
-    .optional(),
-  /**
-   * Cards related to a listed card or to the asked one that no phase lists: the first `limit` of
-   * each card's, in the board's order.
-   */
-  related: z.array(cardStampSchema),
-  /** How many such cards there are, named in `related` or not. */
-  relatedTotal: countSchema,
-  /** Cards of the board, whatever the search and filters. */
-  boardTotal: countSchema,
-  /** Cards of the board that match the view, each counted once: a card in two phases is one. */
-  matchingTotal: countSchema,
-  /** With `cards=true`: the body of every card named in `phases`, `item` and `related`, each with its `version`. */
-  workItems: z.array(cardSchema.extend({ version: z.string() })).optional(),
-});
-
-/** What the board's filter menus offer, read over every card of the project. */
-export const workItemFilterOptionsResponseSchema = z.object({
-  /** Every label on a card, sorted. */
-  labels: z.array(z.string()),
-  /** The people the cards' sources name, sorted by name. `id` is what a people filter sends. */
-  people: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string(),
-      source: z.enum(['github', 'gitlab', 'linear', 'jira', 'incidentio']),
-    }),
-  ),
-  /** The Factory users who created a card, moved one or started a session on one, sorted. */
-  actorIds: z.array(z.string()),
-});
+type BoardPhasesQueryFilter = {
+  [Field in keyof z.output<typeof boardPhasesQuerySchema>]-?: z.output<
+    typeof boardPhasesQuerySchema
+  >[Field] extends Set<string>
+    ? Field
+    : never;
+}[keyof z.output<typeof boardPhasesQuerySchema>];
+// The board's clients send BOARD_PHASES_FILTERS; this fails to compile when the query schema's filters drift from it.
+const boardPhasesFiltersMatch: [BoardPhasesQueryFilter] extends [BoardPhasesFilter]
+  ? [BoardPhasesFilter] extends [BoardPhasesQueryFilter]
+    ? true
+    : false
+  : false = true;
+void boardPhasesFiltersMatch;
 
 export type BoardPhasesQuery = z.output<typeof boardPhasesQuerySchema>;
-export type BoardPhasesResponse = z.infer<typeof boardPhasesResponseSchema>;
-export type WorkItemFilterOptionsResponse = z.infer<typeof workItemFilterOptionsResponseSchema>;
 
 /** `<group key>:<count>`: how many rows of one group to list. Group keys hold colons, so the count follows the last. */
 const sessionRowWindowSchema = z
@@ -1190,22 +650,9 @@ export const sessionRowsResponseSchema = z.object({
   owners: z.array(z.object({ userId: z.string(), name: z.string().optional(), avatarUrl: z.string().optional() })),
 });
 
-export const sessionActivityResponseSchema = z.object({
-  runningSessionIds: z.array(z.string()),
-  /** Sessions of a card, or of the reader, whose run waits on a person's answer. */
-  parkedSessionIds: z.array(z.string()),
-  /** The status of each card's sidebar row, by card id, for the cards neither idle nor done. */
-  cardStatuses: z.record(z.string(), sessionRowStatusSchema),
-  /** Cards one of whose sessions is running or parked on a person: no rival run may start on them. */
-  sessionHeldCardIds: z.array(z.string()),
-  /** Cards in `cardStatuses` working, and waiting on a person. */
-  cards: z.object({ working: countSchema, waiting: countSchema }),
-});
-
 export type SessionRowsQuery = z.output<typeof sessionRowsQuerySchema>;
 export type SessionRow = z.infer<typeof sessionRowSchema>;
 export type SessionRowsResponse = z.infer<typeof sessionRowsResponseSchema>;
-export type SessionActivityResponse = z.infer<typeof sessionActivityResponseSchema>;
 
 const sessionsSchema = z.record(z.string().min(1).max(64), sessionSchema);
 const metadataSchema = z
@@ -1589,76 +1036,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     path: '/web/factory/projects/:id/boards',
     description: 'List installed Factory boards',
     pathSchema: projectPathSchema,
-    responseSchema: z.object({
-      boards: z.array(
-        z.object({
-          id: z.string(),
-          /** Absent from servers older than the phase fields. */
-          name: z.string().optional(),
-          /** @deprecated Use `name`. */
-          title: z.string(),
-          description: z.string().optional(),
-          /** Where the board came from: Factory's built-ins, the app's code, or created through the API. */
-          source: z.enum(['builtin', 'app', 'stored']).optional(),
-          /** True for every board; only the retired Review board was read-only. */
-          editable: z.boolean().optional(),
-          /** Problems with the board, such as a runner skill that does not exist. */
-          problems: z.array(z.string()).optional(),
-          initialPhase: z.string(),
-          /**
-           * Which phase plays each part of the pull request loop, read from what the phases declare.
-           * A part the board has no phase for is absent. Absent from servers older than the loop.
-           */
-          flow: z
-            .object({
-              triage: z.string().optional(),
-              build: z.string().optional(),
-              selfReview: z.string().optional(),
-              pullRequestReview: z.string().optional(),
-              completed: z.string().optional(),
-              canceled: z.string().optional(),
-            })
-            .optional(),
-          phases: z.array(
-            z.object({
-              id: z.string(),
-              name: z.string().optional(),
-              /** @deprecated Use `name`. */
-              title: z.string(),
-              description: z.string().optional(),
-              kind: z.enum(['resting', 'working', 'terminal']),
-              nextPhases: z.array(z.string()).optional(),
-              /** The session context a working phase runs in. */
-              context: z.string().optional(),
-              /** @deprecated Use `context`. */
-              role: z.string().optional(),
-              /** The skill the phase's runner starts when a card enters it (`runner.skill`). */
-              skill: z.string().optional(),
-              /** The objective the phase's runs pursue as a goal (`runner.goal`). */
-              goal: z.object({ objective: z.string(), maxRuns: z.number().optional() }).optional(),
-              autoStart: z.boolean().optional(),
-              /** Cards the phase starts on its own for; absent means every card. */
-              autoStartWhen: cardRuleGroupSchema.optional(),
-              exitTool: z
-                .object({
-                  id: z.string(),
-                  autoApprove: z.boolean(),
-                  /** Cards the exit tool is approved for; absent means every card. */
-                  autoApproveWhen: cardRuleGroupSchema.optional(),
-                })
-                .optional(),
-              /** Factory tools the phase grants the session working the card there. */
-              tools: z.array(z.string()).optional(),
-              /** The outcomes the phase's session may report; one per next phase when the board lists none. */
-              outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() })).optional(),
-              transitions: z.array(z.object({ outcome: z.string().nullable(), to: z.string() })),
-            }),
-          ),
-        }),
-      ),
-      /** Stored boards that could not be loaded or that a code board serves in their place, and why. */
-      problems: z.array(z.string()).optional(),
-    }),
+    responseSchema: boardCatalogResponseSchema,
   },
   boardGet: {
     method: 'GET',
@@ -1829,18 +1207,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     description: 'List Factory work items',
     pathSchema: projectPathSchema,
     querySchema: workItemListQuerySchema,
-    responseSchema: z.object({
-      /** Every listed card, or with `removedIds` only the cards changed since the `since` sent. */
-      workItems: z.array(cardSchema),
-      /** With `started=false`: how many cards matched, of which `workItems` holds the first `limit`. */
-      total: z.number().int().nonnegative().optional(),
-      /** Names this read of the whole board. Absent when the next read must list it whole again. */
-      cursor: z.string().optional(),
-      /** Cards gone since the `since` sent. Its presence marks an answer that holds only what moved. */
-      removedIds: z.array(z.string()).optional(),
-      /** With `removedIds`: `boardCheck` of the whole board, for a reader to check its merged copy against. */
-      check: z.string().optional(),
-    }),
+    responseSchema: workItemListResponseSchema,
   },
   workItemStarters: {
     method: 'GET',
@@ -1952,7 +1319,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     description: 'List Factory decisions',
     pathSchema: projectPathSchema,
     querySchema: decisionQuerySchema,
-    responseSchema: z.object({ decisions: z.array(entitySchema), nextCursor: z.string().optional() }),
+    responseSchema: decisionListResponseSchema,
   },
   runQueue: {
     method: 'GET',
@@ -2066,3 +1433,6 @@ export const FACTORY_ROUTE_CONTRACTS = {
 } as const satisfies Record<string, FactoryRouteContract>;
 
 export type FactoryRouteContractKey = keyof typeof FACTORY_ROUTE_CONTRACTS;
+
+export { sessionActivityResponseSchema };
+export type { SessionActivityResponse };

@@ -25,20 +25,15 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "gemma-4-31b-it": [
+    "deepseek-v4-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "gemma-4-26b-a4b-it": [
       {
         "type": "toggle"
-      }
-    ],
-    "deepseek-v4-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ],
     "glm-5.3-flash": [
@@ -54,6 +49,11 @@
       }
     ],
     "qwen3.5-397b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "gemma-4-31b-it": [
       {
         "type": "toggle"
       }

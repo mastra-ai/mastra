@@ -8,7 +8,7 @@ import { pluralize } from '@mastra/playground-ui/utils/string';
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import type { WorkspaceChange } from '../../../../api/types';
+import type { WorkspaceChange } from '@internal/factory-contract';
 import {
   FILE_ROWS_LIMIT,
   additionShare,
