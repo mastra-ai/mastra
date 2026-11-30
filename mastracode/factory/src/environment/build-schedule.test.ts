@@ -276,7 +276,7 @@ describe('factory-environment-build workflow', () => {
 
       const next = await runner.awaitEnvironmentBuild(project, { sessionId: 's-2', threadId: 't-2' });
       expect(next.refuse).toMatch(
-        /^The environment build failed: boom\. The user can fix it on the environment settings page/,
+        /^The sandbox can't start because the environment build failed: boom\. It starts once a build succeeds/,
       );
       expect(starts).toHaveBeenCalledTimes(1);
     });

@@ -69,10 +69,10 @@ export const BUILD_MESSAGES = {
     "The sandbox can't start yet: the environment is being rebuilt with its latest saved change. You'll be told when it finishes.",
   /** No finished build and the last one failed: the command is refused, and the session waits on the next build. */
   failedRefusal: (reason: string) =>
-    `The environment build failed: ${reason}. The user can fix it on the environment settings page or start another build there. You'll be told when a build finishes.`,
+    `The sandbox can't start because the environment build failed: ${reason}. It starts once a build succeeds, so tell the user what failed. You'll be told when a build finishes.`,
   /** Sent to a session that waited on a first build that failed. */
   failed: (reason: string) =>
-    `The environment build failed: ${reason}. The user can fix it on the environment settings page or start another build there.`,
+    `The environment build failed: ${reason}. The sandbox starts once a build succeeds, so tell the user what failed.`,
   /** A saved change failed to build: the sandbox boots the previous build with this note, and waiting sessions are sent it. */
   previousBuild: (reason: string) =>
     `The environment's latest saved change failed to build, so this sandbox runs the previous build: ${reason}`,
