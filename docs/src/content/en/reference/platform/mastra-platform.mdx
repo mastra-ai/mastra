@@ -263,7 +263,7 @@ The store depends on the database's kind, and its package must be installed:
 | `list()` | Lists the resources. `filesystems.list()` takes an `environmentId`. |
 | `create(input)` | Starts provisioning and returns the resource with status `provisioning`. See the inputs below. |
 | `get(id)` | Returns the resource. |
-| `waitUntilReady(id, options?)` | Polls until the resource is ready and returns it, throwing if provisioning fails or doesn't finish in time. |
+| `waitUntilReady(id, options?)` | Polls until the resource is ready and returns it, throwing `MastraPlatformError` if provisioning fails or doesn't finish in time. |
 | `delete(id)` | Deletes the resource. `filesystems.delete()` takes the file system record, or `{ id, environmentId }`. |
 
 | Collection | `create()` input |
@@ -279,7 +279,7 @@ Memory instance and file system names use lowercase letters, numbers, and dashes
 
 ## Errors
 
-Requests to project and provisioning APIs throw `MastraPlatformError` when the platform answers with an error status. It has the HTTP `status` and the response `body`.
+Requests to project and provisioning APIs throw `MastraPlatformError` when the platform answers with an error status. It has the HTTP `status` and the response `body`. `waitUntilReady()` also throws `MastraPlatformError` when provisioning fails or times out, with `status` undefined and the resource as last read in `body`.
 
 ## Related
 
