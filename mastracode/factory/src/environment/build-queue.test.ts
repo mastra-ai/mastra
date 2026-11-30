@@ -102,6 +102,11 @@ describe('QueuedEnvironmentBuilds', () => {
     expect(enqueued).toEqual([{ task: { kind: 'start', projectId: 'p1', trigger: 'settings' }, delaySeconds: 30 }]);
   });
 
+  it('has no history when the sandbox keeps none', async () => {
+    const { builds } = setup();
+    expect(await builds.history('p1')).toBeUndefined();
+  });
+
   it('offers schedules only when the host gives it somewhere to keep them', () => {
     expect(setup().builds.scheduleAvailable).toBe(false);
     const schedules: ScheduleService = {

@@ -12,6 +12,7 @@ import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
 import type { PlatformSandboxOptions } from './sandbox.js';
+import { listSandboxTemplateBuilds } from './template.js';
 import type { SandboxTemplateBuilder, SandboxTemplateBuildResult } from './template.js';
 
 /** User-tunable settings of a platform factory sandbox. Every field is optional; absent means the provider default. */
@@ -153,6 +154,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
   readonly builds: FactorySandboxBuilds<PlatformFactorySandboxSettings> = {
     start: (ctx, settings) => this.#startBuild(ctx, settings),
     get: (ctx, settings, buildId) => this.#getBuild(ctx, settings, buildId),
+    list: () => this.#listBuilds(),
   };
 
   constructor(options: PlatformFactorySandboxOptions = {}) {
@@ -230,6 +232,20 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       return { buildId, status: 'unknown', error: `Build ${buildId} no longer matches the environment's template.` };
     }
     return toBuild(result);
+  }
+
+  /** Build ids are template ids, so each template's latest attempt is one entry. */
+  async #listBuilds(): Promise<FactorySandboxBuild[]> {
+    const entries = await listSandboxTemplateBuilds(this.#buildOptions());
+    return entries.map(entry => {
+      const settled = entry.status === 'ready' || entry.status === 'failed';
+      return {
+        buildId: entry.templateId,
+        templateId: entry.templateId,
+        status: entry.status,
+        ...(settled ? { finishedAt: entry.updatedAt } : { startedAt: entry.updatedAt }),
+      };
+    });
   }
 
   async #resolveBuilder(
