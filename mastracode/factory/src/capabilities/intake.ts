@@ -149,6 +149,11 @@ export interface Intake {
    */
   readonly bindingLabelFilters?: boolean;
   /**
+   * Binding a Factory project to this source changes the project's boards (e.g. adds a phase and an
+   * intake route), so only organization admins may bind one.
+   */
+  readonly bindingRequiresAdmin?: boolean;
+  /**
    * Resolve the connection and provider-specific identifiers needed to call
    * this capability from a background dispatch context.
    */

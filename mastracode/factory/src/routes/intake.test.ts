@@ -59,6 +59,7 @@ function buildApp(
   user: { workosId: string; organizationId?: string } | null,
   intakeIntegrations = integrations,
   onSourcesSelected?: IntakeRoutesDeps['onSourcesSelected'],
+  auth = fakeRouteAuth(),
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -68,7 +69,7 @@ function buildApp(
   mountApiRoutes(
     app as any,
     new IntakeRoutes({
-      auth: fakeRouteAuth(),
+      auth,
       audit,
       intake: seed.intake,
       projects: seed.projects,
@@ -281,6 +282,48 @@ describe('intake configuration', () => {
 
       expect(response.status).toBe(404);
       expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
+    });
+  });
+
+  describe("bindings that change the project's boards", () => {
+    const alerts: Pick<Intake, 'listSources' | 'listItems' | 'bindingRequiresAdmin'> = {
+      bindingRequiresAdmin: true,
+      listSources: vi.fn(async () => [{ id: 'org1', name: 'Mastra Alerts', type: 'organization' }]),
+      listItems: vi.fn(async () => ({ items: [], nextCursor: null })),
+    };
+    const withAlerts = [...integrations, { id: 'mastra-alerts', intake: alerts }];
+    const admin = { workosId: 'admin', organizationId: 'org1' };
+    const put = (user: typeof orgUser, body: unknown) =>
+      buildApp(
+        user,
+        withAlerts,
+        undefined,
+        fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === admin.workosId }),
+      ).request('/web/intake/bindings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    it('lets only an organization admin bind a project', async () => {
+      const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+      const binding = { integrationId: 'mastra-alerts', sourceId: 'org1', factoryProjectId: project.id };
+
+      const refused = await put(orgUser, binding);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: 'organization_admin_required' });
+      expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
+      expect(auditEvents).toEqual([]);
+      // A member still binds sources that leave the boards alone.
+      expect(
+        (await put(orgUser, { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id })).status,
+      ).toBe(200);
+
+      expect((await put(admin, binding)).status).toBe(200);
+      expect((await seed.intake.listBindings({ orgId: 'org1' })).map(b => b.integrationId).sort()).toEqual([
+        'linear',
+        'mastra-alerts',
+      ]);
     });
   });
 

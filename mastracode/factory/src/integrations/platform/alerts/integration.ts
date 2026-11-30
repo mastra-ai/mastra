@@ -70,6 +70,8 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
   #status: AlertSlackStatus | undefined;
 
   readonly intake: Intake = {
+    // Binding sets the project's Work board up for alert triage.
+    bindingRequiresAdmin: true,
     listSources: () => this.#listSources(),
     listItems: async () => ({ items: [], nextCursor: null }),
     listIssues: async () => ({ issues: [], nextCursor: null }),
