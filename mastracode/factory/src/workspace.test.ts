@@ -5374,6 +5374,19 @@ describe('factory environment sandbox context', () => {
           { orgId: 'org-1', id: 'link-2', status: 'failed', error: message },
         ]);
       });
+
+      it("never shows a credential from git's clone error to the agent", async () => {
+        const { resolver } = buildOnly();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+        const gitError = "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/octocat/docs.git/'";
+
+        await boot(resolver, { repos: { hello: true, docs: true }, workspace: true, cloneFailed: { docs: gitError } });
+
+        const docs = peekSessionEnvironment('session-a')?.repositories.find(repo => repo.slug === 'octocat/docs');
+        expect(docs?.buildError).toContain('https://***@github.com/octocat/docs.git/');
+        expect(docs?.buildError).not.toContain('ghs_secret123');
+      });
     });
 
     it('keeps the recorded setup failure when a later start skips the command that failed', async () => {
