@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { TraceNavigation } from '../trace-navigation';
@@ -24,10 +24,12 @@ export interface TracePanelRootProps {
    */
   entityType?: string | null;
   /**
-   * The span the host asks to open (e.g. from the URL). Kept until the spans load, then dropped through
-   * `onSpanSelect(undefined)` when the trace has no such span.
+   * Controlled open span, as the host holds it (e.g. in the URL), `null` for none; the root keeps its own
+   * when omitted. The panel never drops it on its own: a span the spans do not hold (yet) stays open, and
+   * the span detail says whether it exists.
    */
   selectedSpanId?: string | null;
+  /** Reports the span to open, or `undefined` to close it; a host that controls `selectedSpanId` passes it back. */
   onSpanSelect?: (spanId: string | undefined) => void;
   /** Controlled span search query; the root keeps its own when omitted. */
   searchQuery?: string;
@@ -49,6 +51,13 @@ export interface TracePanelRootProps {
   children?: ReactNode;
 }
 
+/** A host that passes `selectedSpanId` (`null` for none) holds the open span; otherwise the root's own one is open. */
+function resolveSelectedSpanId(controlled: string | null | undefined, own: string | undefined): string | undefined {
+  if (controlled === undefined) return own;
+  if (controlled === null) return undefined;
+  return controlled;
+}
+
 /**
  * The state the parts of a trace panel share: the trace and its spans, the open span, the search, the
  * span layout, the side view and the scoring dialog. It renders no markup of its own (`TracePanel.Frame`
@@ -61,7 +70,7 @@ export function TracePanelRoot({
   isLoading = false,
   anchorSpanId,
   entityType,
-  selectedSpanId: requestedSpanId,
+  selectedSpanId,
   onSpanSelect,
   searchQuery,
   onSearchQueryChange,
@@ -73,25 +82,7 @@ export function TracePanelRoot({
   navigation,
   children,
 }: TracePanelRootProps) {
-  const [selectedSpanId, setSelectedSpanId] = useState<string | undefined>(requestedSpanId ?? undefined);
-  // Sync the open span when the host asks for another one or the trace data changes.
-  useEffect(() => {
-    // No span requested: clear immediately.
-    if (!requestedSpanId) {
-      setSelectedSpanId(undefined);
-      onSpanSelect?.(undefined);
-      return;
-    }
-    // Span requested: wait for trace data before deciding so an in-flight fetch doesn't wipe a
-    // URL-provided selection. Hosts that default their spans to `[]` while loading only say so through `isLoading`.
-    if (isLoading || !spans) return;
-
-    const found = spans.find(span => span.spanId === requestedSpanId);
-    setSelectedSpanId(found ? requestedSpanId : undefined);
-    onSpanSelect?.(found ? requestedSpanId : undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedSpanId, spans, isLoading]);
-
+  const [ownSelectedSpanId, setOwnSelectedSpanId] = useState<string>();
   const [ownQuery, setOwnQuery] = useState('');
   const [ownSpanView, setOwnSpanView] = useState<TraceSpanView>('tree');
   const [ownSideView, setOwnSideView] = useState<string>();
@@ -107,9 +98,9 @@ export function TracePanelRoot({
     anchorSpanId,
     rootSpan,
     layoutKey,
-    selectedSpanId,
+    selectedSpanId: resolveSelectedSpanId(selectedSpanId, ownSelectedSpanId),
     selectSpan: spanId => {
-      setSelectedSpanId(spanId);
+      setOwnSelectedSpanId(spanId);
       onSpanSelect?.(spanId);
     },
     query: searchQuery ?? ownQuery,

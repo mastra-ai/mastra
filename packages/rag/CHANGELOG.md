@@ -1,5 +1,43 @@
 # @mastra/rag
 
+## 2.8.3-alpha.3
+
+### Patch Changes
+
+- Report correct start indexes for sentence and recursive chunks when whitespace normalization prevents the chunk from being found as a literal substring of the source. ([#31882](https://github.com/mastra-ai/mastra/pull/31882))
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+
+## 2.8.3-alpha.2
+
+### Patch Changes
+
+- Preserve the final section in `semantic-markdown` chunking when a Markdown document ends with a heading and no body content. ([#31854](https://github.com/mastra-ai/mastra/pull/31854))
+
+- Updated dependencies [[`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1)]:
+  - @mastra/core@1.87.0-alpha.10
+
+## 2.8.3-alpha.1
+
+### Patch Changes
+
+- Respect `false` for title, summary, questions, and keywords metadata extraction so disabled extractors do not invoke language models or add generated metadata. ([#31841](https://github.com/mastra-ai/mastra/pull/31841))
+
+- Fixed token chunking so chunk and overlap boundaries keep complete characters. Multi-byte text (Chinese, Japanese, Hindi, emoji and mixed scripts) no longer comes back corrupted when it is split on token windows, literal replacement characters in the source are kept, and a chunk size too small to hold one character now reports an error instead of returning broken text. Chunk start indexes also point at the chunk's real position when the same text appears again later in the source. ([#31842](https://github.com/mastra-ai/mastra/pull/31842))
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89)]:
+  - @mastra/core@1.87.0-alpha.8
+
+## 2.8.3-alpha.0
+
+### Patch Changes
+
+- Fix sentence chunking boundaries after numbers and question/exclamation punctuation, and for Unicode or configured no-whitespace sentence enders. Keep Unicode initials (e.g. `И.`) and tight colon-introduced numbered lists intact, while preserving abbreviations and numbered-list markers without depending on the number's value. ([#31651](https://github.com/mastra-ai/mastra/pull/31651))
+
+- Updated dependencies [[`6af07e7`](https://github.com/mastra-ai/mastra/commit/6af07e76acda2c15c9b85675a428baab774d8606), [`116f675`](https://github.com/mastra-ai/mastra/commit/116f6755907feea0c97d78c0b9d22fe0df436823), [`5af764a`](https://github.com/mastra-ai/mastra/commit/5af764a61c49ccb7587ab45afc82e8c65830f419), [`a414673`](https://github.com/mastra-ai/mastra/commit/a414673fc9f725e40ec24cfc83eb84554ed514a2), [`237add3`](https://github.com/mastra-ai/mastra/commit/237add377a4006b02336800155140ccfb9cd86d3), [`cfa1aea`](https://github.com/mastra-ai/mastra/commit/cfa1aea7e917c810c21705fa197af7c832d0b951), [`afdf069`](https://github.com/mastra-ai/mastra/commit/afdf069f29d34a2d51b7e458b071c42d23e6b2c4), [`d890f2d`](https://github.com/mastra-ai/mastra/commit/d890f2dacbb5f62fe809ed165e42278810eb66bd), [`5793d03`](https://github.com/mastra-ai/mastra/commit/5793d03b44a6e59a8a63873ed2a0ddc1b9a20a4d), [`b5755a5`](https://github.com/mastra-ai/mastra/commit/b5755a5e10386f424c3ec76663ea6a57543c648a)]:
+  - @mastra/core@1.87.0-alpha.4
+
 ## 2.8.2
 
 ### Patch Changes
