@@ -135,10 +135,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           changed_files=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
-          # The package instructions and the generated changelog are exempt.
+          # The package instructions, the generated changelog and the Vitest config are exempt:
+          # none of them reach generated applications.
           deployer_file=$(printf '%s\n' "$changed_files" \
             | grep '^packages/deployer/' \
-            | grep -vxE 'packages/deployer/(AGENTS|CHANGELOG)\.md' \
+            | grep -vxE 'packages/deployer/((AGENTS|CHANGELOG)\.md|vitest\.config\.ts)' \
             | head -n 1 || true)
           if [ -z "$deployer_file" ]; then
             echo "No deployer changes."

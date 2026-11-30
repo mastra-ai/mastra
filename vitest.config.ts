@@ -122,6 +122,8 @@ async function discoverProjects(): Promise<TestProjectConfiguration[]> {
           name: test?.name,
           root: resolve(projectDir),
           exclude: [...(test?.exclude ?? configDefaults.exclude), ...distExcludes],
+          // Type tests have their own include list, which `exclude` doesn't filter.
+          typecheck: { exclude: [...(test?.typecheck?.exclude ?? configDefaults.exclude), ...distExcludes] },
         },
       });
       continue;
@@ -158,6 +160,10 @@ async function discoverProjects(): Promise<TestProjectConfiguration[]> {
               root: `./${projectDir}`,
               ...(distExcludes.length > 0 && {
                 exclude: [...(projectConfig.test?.exclude ?? configDefaults.exclude), ...distExcludes],
+                typecheck: {
+                  ...projectConfig.test?.typecheck,
+                  exclude: [...(projectConfig.test?.typecheck?.exclude ?? configDefaults.exclude), ...distExcludes],
+                },
               }),
             },
           });
