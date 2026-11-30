@@ -507,6 +507,12 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     // Told late, a failure of a run before the card's current one (an earlier phase's, or the one
     // before a restart) is not this run's.
     if (previous.runKey !== undefined && failure.runKey !== previous.runKey) return undefined;
+    if (sameVisit(previous, board.id, phase)) {
+      // A move into this phase that queued no run named none: with no run going, there is none to fail.
+      if (previous.runKey === undefined && !RUN_STATES.has(previous.state)) return undefined;
+      // An earlier attempt told after a later one: the later one already said where the run stands.
+      if (failure.attempt < (previous.attempts ?? 0)) return undefined;
+    }
     const key = `${failure.decisionId}:${failure.attempt}`;
     const heard = previous.countedFailures ?? [];
     if (heard.includes(key)) return undefined;
