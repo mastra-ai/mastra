@@ -30,8 +30,8 @@ function platformControlPlane() {
   const projects = new Map<string, { id: string; name: string; slug: string; organizationId: string }>();
   const environments = new Map<string, { id: string; projectId: string; name: string; type: string }>();
   const resources = new Map<string, Row & { projectId: string; type: string }>();
-  let agentsSetup: 'none' | 'provisioning' | 'ready' = 'none';
-  let agentsSetupReads = 0;
+  // Each project's managed-agent setup, and how many times its status was read.
+  const agentsSetup = new Map<string, { status: 'none' | 'provisioning' | 'ready'; reads: number }>();
   let nextId = 1;
 
   /** A provisioning row becomes ready on its second read, or failed when it carries `fail`. */
@@ -197,13 +197,15 @@ function platformControlPlane() {
     }
 
     if (rest === '/agents/setup') {
+      const setup = agentsSetup.get(projectId!) ?? { status: 'none', reads: 0 };
+      agentsSetup.set(projectId!, setup);
       if (method === 'POST') {
-        if (agentsSetup === 'none') agentsSetup = 'provisioning';
-        return send(agentsSetup === 'ready' ? 200 : 202, { ready: agentsSetup === 'ready' });
+        if (setup.status === 'none') setup.status = 'provisioning';
+        return send(setup.status === 'ready' ? 200 : 202, { ready: setup.status === 'ready' });
       }
-      agentsSetupReads += 1;
-      if (agentsSetup === 'provisioning' && agentsSetupReads >= 2) agentsSetup = 'ready';
-      return send(200, { status: agentsSetup });
+      setup.reads += 1;
+      if (setup.status === 'provisioning' && setup.reads >= 2) setup.status = 'ready';
+      return send(200, { status: setup.status });
     }
 
     return send(404, { error: 'Not found' });
@@ -353,9 +355,12 @@ describe('MastraPlatform project provisioning', () => {
   it('sets a project up for managed agents and waits until it is ready', async () => {
     const platform = signedIn();
     const project = platform.getProject((await platform.projects.create({ name: 'Agents' })).id);
+    const other = platform.getProject((await platform.projects.create({ name: 'Other agents' })).id);
     expect(await project.agentsSetupStatus()).toBe('none');
     await project.setupAgents(wait);
     expect(await project.agentsSetupStatus()).toBe('ready');
+    // Setting one project up leaves the others as they were.
+    expect(await other.agentsSetupStatus()).toBe('none');
   });
 
   it('reports why provisioning failed instead of waiting forever', async () => {
