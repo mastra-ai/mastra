@@ -23,6 +23,7 @@ import { loginAction, logoutAction } from './commands/auth/login';
 import { listOrgsAction, switchOrgAction } from './commands/auth/orgs';
 import { createTokenAction, listTokensAction, revokeTokenAction } from './commands/auth/tokens';
 import { whoamiAction } from './commands/auth/whoami';
+import { registerBrowsersCommand } from './commands/browsers/browsers.js';
 import { connectProviderAction, listProvidersAction, removeConnectionAction } from './commands/connect/connect.js';
 import { configureCreateCommand } from './commands/create/create';
 import { registerEnvDbCommands } from './commands/db/index.js';
@@ -120,6 +121,7 @@ registerMemoryCommand(program);
 registerKnowledgeCommand(program);
 registerFilesystemsCommand(program);
 registerSandboxesCommand(program);
+registerBrowsersCommand(program);
 registerGatewayCommand(program);
 
 const tracesCommand = program.command('traces').description('Manage observability traces');
