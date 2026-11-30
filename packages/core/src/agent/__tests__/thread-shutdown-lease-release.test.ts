@@ -18,6 +18,10 @@
  * - an in-flight idle wake: a signal admitted the thread and is still starting its
  *   run, with no run record yet. Shutdown waits for that admission, so the run it
  *   starts is ended and its thread handed back like any other.
+ * - case 5d: a claimed-owner wake still resolving the options it was claimed
+ *   with, before it reserves anything. Shutdown waits for that start too.
+ * - case 5e: the same hold, held until shutdown's grace runs out. The abandoned
+ *   start must not take the thread or run at all once it is released.
  *
  * Either way, the replica stops renewing the lease once it has shut down.
  */
@@ -39,13 +43,17 @@ import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { createTool } from '../../tools';
 import type { ToolAction } from '../../tools';
+import { waitMs } from '../../utils/test-waits';
 import { Agent } from '../agent';
 import { createDurableAgent, createEventedAgent } from '../durable';
 import { assembleAgentFromFsEntry } from '../fs-routing';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { waitForCondition } from './signals-test-utils';
 
 const RESOURCE = 'shutdown-user';
 const LEASE_LOST = 'lost its lease before publishing a terminal event';
+/** Shutdown's execution wait in this file; short so the grace expiry a test drives is cheap to reach. */
+const DRAIN_TIMEOUT_MS = waitMs(200, 25);
 
 /** One lease table shared by every replica, with real expiry, like Redis. */
 class SharedLeases {
@@ -237,7 +245,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
     expect(shared.owner(key)).toBeDefined();
 
-    await running.mastra.shutdown({ drainTimeout: 200 });
+    await running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
     // The thread is free as soon as shutdown returns, not one lease TTL later.
     expect(shared.owner(key)).toBeUndefined();
     // The run is stopped, so no tool of it runs once another replica can take the thread,
@@ -257,7 +265,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     expect(follower.types).not.toContain('error');
 
     follower.unsubscribe();
-    await observer.mastra.shutdown({ drainTimeout: 200 });
+    await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
     void output;
   }, 20_000);
 
@@ -281,7 +289,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     await startStream(running.agent, 'keep running without leases', threadId, {});
     await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
 
-    await running.mastra.shutdown({ drainTimeout: 200 });
+    await running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
     const ticksAtShutdown = counter.ticks;
     await new Promise(resolve => setTimeout(resolve, 300));
     expect(counter.ticks).toBe(ticksAtShutdown);
@@ -291,7 +299,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     expect(follower.types).not.toContain('error');
 
     follower.unsubscribe();
-    await observer.mastra.shutdown({ drainTimeout: 200 });
+    await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
   }, 20_000);
 
   // #30480: recovery can continue a handed-back durable run under the same runId, so the hand-back isn't its final
@@ -327,7 +335,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     await startStream(running.agent, 'keep running for status', threadId, {});
     await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
 
-    await running.mastra.shutdown({ drainTimeout: 200 });
+    await running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
     running.pubsub.dead = true;
 
     await vi.waitFor(() => expect(statuses).toEqual([handBackStatus]), { timeout: 5_000 });
@@ -336,7 +344,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     expect(statuses).toEqual([handBackStatus]);
 
     subscription.unsubscribe();
-    await observer.mastra.shutdown({ drainTimeout: 200 });
+    await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
   }, 20_000);
 
   // Only non-durable runs resume in the process that holds their thread run; durable resumes go through recovery.
@@ -389,7 +397,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
       void resumed.consumeStream().catch(() => undefined);
       await vi.waitFor(() => expect(loop.ticks).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
 
-      await running.mastra.shutdown({ drainTimeout: 200 });
+      await running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
       expect(loop.aborted).toBe(true);
       const ticksAtShutdown = loop.ticks;
       await new Promise(resolve => setTimeout(resolve, 300));
@@ -401,7 +409,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
       expect(follower.errors.filter(error => error.includes(LEASE_LOST))).toEqual([]);
 
       follower.unsubscribe();
-      await observer.mastra.shutdown({ drainTimeout: 200 });
+      await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
     },
     20_000,
   );
@@ -461,7 +469,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
       expect(owner).toBeDefined();
 
       const shutdownStarted = Date.now();
-      await running.mastra.shutdown({ drainTimeout: 200 });
+      await running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
       // The step was still executing, so shutdown aborted it rather than treating the run as parked.
       expect(slow.abortedAt).toBeGreaterThanOrEqual(shutdownStarted);
       // The slow tool ignores the abort and still runs, so the thread isn't handed over: no release, no renewal.
@@ -476,7 +484,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
 
       follower.unsubscribe();
       running.pubsub.dead = true;
-      await observer.mastra.shutdown({ drainTimeout: 200 });
+      await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
     },
     20_000,
   );
@@ -519,7 +527,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
 
     follower.unsubscribe();
     running.pubsub.dead = true;
-    await observer.mastra.shutdown({ drainTimeout: 200 });
+    await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
   }, 20_000);
 
   it('keeps the thread until the lease expires while an aborted tool keeps executing', async () => {
@@ -551,7 +559,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     const owner = shared.owner(key);
     expect(owner).toBeDefined();
 
-    await running.mastra.shutdown({ drainTimeout: 200 });
+    await running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
     // The tool is still executing, so the thread isn't handed over: its lease lapses at the TTL instead.
     expect(stubborn.finished).toBe(false);
     expect(shared.owner(key)).toBe(owner);
@@ -562,7 +570,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
 
     follower.unsubscribe();
     running.pubsub.dead = true;
-    await observer.mastra.shutdown({ drainTimeout: 200 });
+    await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
   }, 20_000);
 
   it('ends a run whose idle wake was still being admitted and frees its thread (5c)', async () => {
@@ -631,7 +639,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
       await vi.waitFor(() => expect(held).toBe(true), { timeout: 5_000 });
       expect(shared.owner(key)).toBeDefined();
 
-      shutdown = running.mastra.shutdown({ drainTimeout: 200 }).then(() => {
+      shutdown = running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS }).then(() => {
         shutdownDone = true;
       });
       // Shutdown waits for the admission instead of reading its records and missing the run.
@@ -664,6 +672,200 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     }
   }, 20_000);
 
+  it('waits for a claimed-owner wake still resolving its stream options, then hands its run back (5d)', async () => {
+    const threadId = `shutdown-claim-starting-${engine}`;
+    const key = [RESOURCE, threadId].join('\u0000');
+    for (let i = 0; i < 60; i++) {
+      llm.on(
+        { userMessage: 'wake the claimed owner', sequenceIndex: i },
+        { toolCalls: [{ id: `call_claimed_${i}`, name: 'tick', arguments: {} }] },
+      );
+    }
+    const shared = new SharedLeases();
+    const events = new EventEmitter();
+    events.setMaxListeners(0);
+    const memory = new MockMemory();
+    const running = replica(shared, events, memory, { tick: tickTool({ ticks: 0 }) });
+    const observer = replica(shared, events, memory, {});
+    const follower = await follow(observer.agent, threadId);
+
+    // The thread lease's own renewals, counted by key: the claim lease renews its own key on a timer
+    // and shutdown does not touch claims, so the pubsub's total renewal count keeps climbing either way.
+    let threadRenewals = 0;
+    const originalRenew = running.pubsub.renewLease.bind(running.pubsub);
+    const renewSpy = vi.spyOn(running.pubsub, 'renewLease').mockImplementation(async (k, owner, ttl) => {
+      if (k === key) threadRenewals++;
+      return originalRenew(k, owner, ttl);
+    });
+
+    // The claimed owner's options are a function, so the wake suspends inside `#startClaimedIdleRun`
+    // before it reserves the thread: `resolveStreamOptions` runs on the first pass, while the pending
+    // admission is only registered after it. That is the window a single shutdown snapshot can miss
+    // entirely, because the wake has taken neither the thread lease nor a run record yet. The test
+    // releases the gate itself, so a shutdown that reads its admissions once without rescanning
+    // returns here and leaves the wake to start a run and renew a lease after the process said it
+    // was done.
+    let optionsRequested = false;
+    let releaseOptions!: () => void;
+    const optionsHeld = new Promise<void>(resolve => {
+      releaseOptions = resolve;
+    });
+    const claim = await running.agent.claimThreadOwnership({
+      resourceId: RESOURCE,
+      threadId,
+      streamOptions: async () => {
+        optionsRequested = true;
+        await optionsHeld;
+        return { memory: { resource: RESOURCE, thread: threadId } };
+      },
+    });
+    expect(claim.claimed).toBe(true);
+
+    let shutdownDone = false;
+    let shutdown: Promise<unknown> | undefined;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      releaseOptions();
+    };
+    try {
+      const sent = running.agent.sendSignal(
+        { type: 'user-message', contents: 'wake the claimed owner' },
+        { resourceId: RESOURCE, threadId, ifIdle: { behavior: 'wake' } },
+      );
+      // A woken run advances only while someone consumes its stream; leave it running like an app would.
+      void sent.accepted
+        .then(admission => {
+          const output = (admission as { output?: { consumeStream?: () => Promise<unknown> } }).output;
+          void output?.consumeStream?.().catch(() => undefined);
+        })
+        .catch(() => undefined);
+      await waitForCondition(() => optionsRequested, 5_000);
+      // Nothing is reserved yet: no thread lease, and the wake has not reached its admission.
+      expect(shared.owner(key)).toBeUndefined();
+
+      shutdown = running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS }).then(() => {
+        shutdownDone = true;
+      });
+      // Shutdown waits for the start instead of reading its admissions once and missing it. Give a
+      // shutdown that ignores it real time to return; without the wait it resolves here.
+      const negativeDeadline = Date.now() + 250;
+      while (Date.now() < negativeDeadline) await new Promise(resolve => setImmediate(resolve));
+      expect(shutdownDone).toBe(false);
+
+      release();
+      await shutdown;
+      expect(shutdownDone).toBe(true);
+
+      // The thread is free as soon as shutdown returns, not one lease TTL later.
+      expect(shared.owner(key)).toBeUndefined();
+      // The run shutdown waited for is ended for everyone else, and nothing renews its lease any more.
+      await vi.waitFor(() => expect(follower.ended()).toBe(true), { timeout: 5_000 });
+      const renewalsAtShutdown = threadRenewals;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(threadRenewals).toBe(renewalsAtShutdown);
+      expect(shared.owner(key)).toBeUndefined();
+    } finally {
+      release();
+      renewSpy.mockRestore();
+      claim.unsubscribe();
+      follower.unsubscribe();
+      await Promise.allSettled([shutdown]);
+      running.pubsub.dead = true;
+      await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
+    }
+  }, 20_000);
+
+  it('does not start a claimed-owner wake that outlived the shutdown grace (5e)', async () => {
+    const threadId = `shutdown-claim-abandoned-${engine}`;
+    const key = [RESOURCE, threadId].join('\u0000');
+    for (let i = 0; i < 60; i++) {
+      llm.on(
+        { userMessage: 'wake the claimed owner', sequenceIndex: i },
+        { toolCalls: [{ id: `call_claimed_${i}`, name: 'tick', arguments: {} }] },
+      );
+    }
+    const shared = new SharedLeases();
+    const events = new EventEmitter();
+    events.setMaxListeners(0);
+    const memory = new MockMemory();
+    const running = replica(shared, events, memory, { tick: tickTool({ ticks: 0 }) });
+
+    // A wake released after shutdown's grace must never take the thread, start a run, or renew a
+    // lease: shutdown invalidated the start it stopped waiting for, and the start has to notice.
+    let threadRenewals = 0;
+    const originalRenew = running.pubsub.renewLease.bind(running.pubsub);
+    const renewSpy = vi.spyOn(running.pubsub, 'renewLease').mockImplementation(async (k, owner, ttl) => {
+      if (k === key) threadRenewals++;
+      return originalRenew(k, owner, ttl);
+    });
+    let registrations = 0;
+    const originalRegisterRun = agentThreadStreamRuntime.registerRun.bind(agentThreadStreamRuntime);
+    const registerSpy = vi.spyOn(agentThreadStreamRuntime as never, 'registerRun' as never) as unknown as {
+      mockImplementation: (impl: (...args: unknown[]) => unknown) => unknown;
+      mockRestore: () => void;
+    };
+    registerSpy.mockImplementation((...args: unknown[]) => {
+      const streamOptions = args[2] as { memory?: { thread?: string | { id?: string } } } | undefined;
+      const thread = streamOptions?.memory?.thread;
+      const targetThreadId = typeof thread === 'string' ? thread : thread?.id;
+      if (targetThreadId === threadId) registrations++;
+      return (originalRegisterRun as (...a: unknown[]) => unknown)(...args);
+    });
+
+    let optionsRequested = false;
+    let releaseOptions!: () => void;
+    const optionsHeld = new Promise<void>(resolve => {
+      releaseOptions = resolve;
+    });
+    const claim = await running.agent.claimThreadOwnership({
+      resourceId: RESOURCE,
+      threadId,
+      streamOptions: async () => {
+        optionsRequested = true;
+        await optionsHeld;
+        return { memory: { resource: RESOURCE, thread: threadId } };
+      },
+    });
+    expect(claim.claimed).toBe(true);
+
+    let shutdown: Promise<unknown> | undefined;
+    try {
+      const sent = running.agent.sendSignal(
+        { type: 'user-message', contents: 'wake the claimed owner' },
+        { resourceId: RESOURCE, threadId, ifIdle: { behavior: 'wake' } },
+      );
+      // The wake is refused once its start is abandoned, so the caller sees a rejection.
+      const acceptance = sent.accepted.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await waitForCondition(() => optionsRequested, 5_000);
+
+      // The grace floors at 500ms, so a 1ms drain timeout still waits out a full grace and invalidates
+      // the start before this returns.
+      shutdown = running.mastra.shutdown({ drainTimeout: 1 });
+      await shutdown;
+
+      releaseOptions();
+      // Real time for a start that was not invalidated to take the lease, register its run and renew.
+      await new Promise(resolve => setTimeout(resolve, 500));
+
+      expect(shared.owner(key)).toBeUndefined();
+      expect(registrations).toBe(0);
+      expect(threadRenewals).toBe(0);
+      expect(await acceptance).toBeInstanceOf(Error);
+    } finally {
+      releaseOptions();
+      renewSpy.mockRestore();
+      registerSpy.mockRestore();
+      claim.unsubscribe();
+      await Promise.allSettled([shutdown]);
+      running.pubsub.dead = true;
+    }
+  }, 20_000);
+
   it('announces a run parked on an approval as suspended and frees its thread (5)', async () => {
     const threadId = `shutdown-parked-${engine}`;
     const key = [RESOURCE, threadId].join('\u0000');
@@ -681,7 +883,7 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     await vi.waitFor(() => expect(follower.types).toContain('tool-call-approval'), { timeout: 5_000 });
     expect(shared.owner(key)).toBeDefined();
 
-    await running.mastra.shutdown({ drainTimeout: 200 });
+    await running.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
     expect(shared.owner(key)).toBeUndefined();
     // Nothing renews the parked run's lease after shutdown.
     const renewalsAtShutdown = running.pubsub.renewals;
@@ -696,6 +898,6 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
     expect(counter.ticks).toBe(0);
 
     follower.unsubscribe();
-    await observer.mastra.shutdown({ drainTimeout: 200 });
+    await observer.mastra.shutdown({ drainTimeout: DRAIN_TIMEOUT_MS });
   }, 20_000);
 });
