@@ -114,7 +114,8 @@ describe("a card's board run state in its details", () => {
     await waitFor(() =>
       expect(within(panel).queryByText("Couldn't read what the card's automation is doing.")).not.toBeInTheDocument(),
     );
-    expect(within(panel).getByRole('region', { name: 'Automation' })).toBeInTheDocument();
+    const read = await within(panel).findByRole('region', { name: 'Automation' });
+    expect(await within(read).findByText('Running')).toBeVisible();
   });
 
   it('shows no automation for a card its board engine recorded nothing about', async () => {
