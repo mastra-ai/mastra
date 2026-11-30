@@ -720,6 +720,10 @@ export class MastraAuthStudio
       const result = await this.fetchMemberDirectory(token);
       if (result !== 'refused') return result;
     }
+    // Only now: refusals are expected while a later credential (e.g. the org key) can still succeed.
+    this.reportMemberDirectoryFailure('shared API refused every platform credential', {
+      credentials: this.platformCredentials.length,
+    });
     return null;
   }
 
@@ -736,9 +740,10 @@ export class MastraAuthStudio
           headers,
           signal: AbortSignal.timeout(VERIFY_FETCH_TIMEOUT_MS),
         });
+        if (res.status === 401 || res.status === 403) return 'refused';
         if (!res.ok) {
           this.reportMemberDirectoryFailure('shared API refused the member list', { status: res.status });
-          return res.status === 401 || res.status === 403 ? 'refused' : null;
+          return null;
         }
         const data = (await res.json()) as MemberListPage;
         for (const member of data.members) {

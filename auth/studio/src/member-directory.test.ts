@@ -201,8 +201,10 @@ describe('MastraAuthStudio member lookup', () => {
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'project_jwt');
     vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', TOKEN);
     const auth = createAuth({});
+    const warn = vi.spyOn(auth.logger, 'warn');
 
     expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
+    expect(warn).not.toHaveBeenCalled();
     expect(memberListRequests.map(request => request.authorization)).toEqual([
       'Bearer project_jwt',
       `Bearer ${TOKEN}`,
@@ -220,6 +222,19 @@ describe('MastraAuthStudio member lookup', () => {
     advanceClock(DAY_MS);
 
     expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
+  });
+
+  it('warns once when every credential is refused', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    failMemberList = true;
+    const auth = createAuth();
+    const warn = vi.spyOn(auth.logger, 'warn');
+
+    expect(await auth.getUser('user_alice')).toBeNull();
+    advanceClock(60_000);
+    expect(await auth.getUser('user_alice')).toBeNull();
+
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('resolves nothing and never calls the shared API without a platform credential', async () => {
