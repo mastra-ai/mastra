@@ -43,10 +43,11 @@ export interface KnowledgeStorageCapabilities {
    */
   supportsPageRekey?: boolean;
   /**
-   * A write transaction excludes every other writer from its start (one at a time in process, or the
-   * database's write lock held from BEGIN, as SQLite's write transactions do) and `lockPages` holds
-   * nothing, so reading pages again after locking them returns what the first read did. Importer
-   * flushes then read their rows once.
+   * A write transaction excludes every other write transaction from its start (one at a time in
+   * process, or the database's write lock held from BEGIN, as SQLite's write transactions do), and
+   * `lockPages` holds nothing. Importer flushes then read their rows once instead of again after
+   * locking. Where a write made outside any transaction can land at once (the in-memory store), the
+   * flag still applies: `lockPages` holds nothing there, so a second read adds reads and no isolation.
    */
   serializedWriteTransactions?: boolean;
 }
