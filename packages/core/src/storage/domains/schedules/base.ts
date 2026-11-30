@@ -141,6 +141,12 @@ export type Schedule = {
   ownerType?: ScheduleOwnerType;
   /** Optional owner identifier paired with `ownerType`. */
   ownerId?: string;
+  /**
+   * Partition key for hosts that keep many tenants' schedules in one store.
+   * Opaque to core. Set by a store from {@link SchedulesStorage.forTenant};
+   * single-tenant installs leave it unset.
+   */
+  tenantId?: string;
 };
 
 /**
@@ -221,6 +227,8 @@ export type ScheduleTrigger = {
   parentTriggerId?: string;
   /** Outcome-specific context (alert text, append message id, queue age, etc.). */
   metadata?: Record<string, unknown>;
+  /** Tenant of the schedule this trigger belongs to; see {@link Schedule.tenantId}. */
+  tenantId?: string;
 };
 
 /** Filter options for listing schedules. */
@@ -270,6 +278,21 @@ export abstract class SchedulesStorage extends StorageDomain {
     // Default no-op — subclasses override
   }
 
+  /**
+   * A view of this store holding one tenant's schedules. Ids are unique per
+   * tenant, every read and write is limited to the tenant's rows, and created
+   * rows carry its `tenantId`.
+   *
+   * The store this is called on keeps seeing only rows without a tenant,
+   * except `listDueSchedules`, which spans every tenant so one tick can claim
+   * what's due everywhere; claim a tenant's row through its `forTenant` view.
+   *
+   * Adapters that don't support tenants throw rather than ignore the tenant.
+   */
+  forTenant(_tenantId: string): SchedulesStorage {
+    throw new Error(`${this.constructor.name} does not support tenant-scoped schedules`);
+  }
+
   /** Insert a new schedule row. Throws if a row with the same id already exists. Returns the stored row. */
   abstract createSchedule(schedule: Schedule): Promise<Schedule>;
 
@@ -284,7 +307,8 @@ export abstract class SchedulesStorage extends StorageDomain {
    * ordered by `nextFireAt` ascending. Adapters must apply that ordering
    * before `limit`: the scheduler relies on `listDueSchedules(Number.MAX_SAFE_INTEGER, 1)`
    * to find the earliest active fire without loading every schedule.
-   * Used by the scheduler tick loop.
+   * Used by the scheduler tick loop. Called on a store without a tenant, it
+   * returns due rows of every tenant (see {@link SchedulesStorage.forTenant}).
    */
   abstract listDueSchedules(now: number, limit?: number): Promise<Schedule[]>;
 

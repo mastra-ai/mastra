@@ -22,10 +22,25 @@ function cloneRow(row: Schedule): Schedule {
 
 export class InMemorySchedulesStorage extends SchedulesStorage {
   private db: InMemoryDB;
+  readonly #tenantId?: string;
 
-  constructor({ db }: { db: InMemoryDB }) {
+  constructor({ db, tenantId }: { db: InMemoryDB; tenantId?: string }) {
     super();
     this.db = db;
+    this.#tenantId = tenantId;
+  }
+
+  forTenant(tenantId: string): SchedulesStorage {
+    return new InMemorySchedulesStorage({ db: this.db, tenantId });
+  }
+
+  /** Map key: ids are unique per tenant. */
+  #key(id: string): string {
+    return this.#tenantId === undefined ? id : `${this.#tenantId}\u0000${id}`;
+  }
+
+  #mine(row: { tenantId?: string }): boolean {
+    return row.tenantId === this.#tenantId;
   }
 
   async dangerouslyClearAll(): Promise<void> {
@@ -34,21 +49,23 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
   }
 
   async createSchedule(schedule: Schedule): Promise<Schedule> {
-    if (this.db.schedules.has(schedule.id)) {
+    const key = this.#key(schedule.id);
+    if (this.db.schedules.has(key)) {
       throw new Error(`Schedule ${schedule.id} already exists`);
     }
-    const stored = clone(schedule);
-    this.db.schedules.set(stored.id, stored);
+    const { tenantId: _ignored, ...rest } = schedule;
+    const stored = clone<Schedule>(this.#tenantId === undefined ? rest : { ...rest, tenantId: this.#tenantId });
+    this.db.schedules.set(key, stored);
     return clone(stored);
   }
 
   async getSchedule(id: string): Promise<Schedule | null> {
-    const found = this.db.schedules.get(id);
+    const found = this.db.schedules.get(this.#key(id));
     return found ? cloneRow(found) : null;
   }
 
   async listSchedules(filter?: ScheduleFilter): Promise<Schedule[]> {
-    let rows = Array.from(this.db.schedules.values());
+    let rows = Array.from(this.db.schedules.values()).filter(r => this.#mine(r));
     if (filter?.status) {
       rows = rows.filter(r => r.status === filter.status);
     }
@@ -68,6 +85,8 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
   async listDueSchedules(now: number, limit?: number): Promise<Schedule[]> {
     const due: Schedule[] = [];
     for (const row of this.db.schedules.values()) {
+      // A store without a tenant claims for every tenant; a tenant's view sees its own.
+      if (this.#tenantId !== undefined && !this.#mine(row)) continue;
       if (row.status === 'active' && row.nextFireAt <= now) {
         due.push(row);
       }
@@ -78,7 +97,7 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
   }
 
   async updateSchedule(id: string, patch: ScheduleUpdate): Promise<Schedule> {
-    const existing = this.db.schedules.get(id);
+    const existing = this.db.schedules.get(this.#key(id));
     if (!existing) {
       throw new Error(`Schedule ${id} not found`);
     }
@@ -90,7 +109,7 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
       updatedAt: Date.now(),
     };
     const stored = clone(updated);
-    this.db.schedules.set(id, stored);
+    this.db.schedules.set(this.#key(id), stored);
     return cloneRow(stored);
   }
 
@@ -102,7 +121,7 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
     lastRunId: string,
     newStatus?: ScheduleStatus,
   ): Promise<boolean> {
-    const existing = this.db.schedules.get(id);
+    const existing = this.db.schedules.get(this.#key(id));
     if (!existing) return false;
     if (existing.nextFireAt !== expectedNextFireAt) return false;
     if (existing.status !== 'active') return false;
@@ -114,22 +133,25 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
       ...(newStatus ? { status: newStatus } : {}),
       updatedAt: Date.now(),
     };
-    this.db.schedules.set(id, stored);
+    this.db.schedules.set(this.#key(id), stored);
     return true;
   }
 
   async deleteSchedule(id: string): Promise<void> {
-    this.db.schedules.delete(id);
+    this.db.schedules.delete(this.#key(id));
     for (let i = this.db.scheduleTriggers.length - 1; i >= 0; i--) {
-      if (this.db.scheduleTriggers[i]!.scheduleId === id) {
+      const trigger = this.db.scheduleTriggers[i]!;
+      if (trigger.scheduleId === id && this.#mine(trigger)) {
         this.db.scheduleTriggers.splice(i, 1);
       }
     }
   }
 
   async recordTrigger(trigger: ScheduleTrigger): Promise<void> {
+    const { tenantId: _ignored, ...rest } = trigger;
     const stored: ScheduleTrigger = {
-      ...trigger,
+      ...rest,
+      ...(this.#tenantId === undefined ? {} : { tenantId: this.#tenantId }),
       id: trigger.id ?? globalThis.crypto.randomUUID(),
       triggerKind: trigger.triggerKind ?? 'schedule-fire',
     };
@@ -137,7 +159,7 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
   }
 
   async listTriggers(scheduleId: string, opts?: ScheduleTriggerListOptions): Promise<ScheduleTrigger[]> {
-    let rows = this.db.scheduleTriggers.filter(f => f.scheduleId === scheduleId);
+    let rows = this.db.scheduleTriggers.filter(f => f.scheduleId === scheduleId && this.#mine(f));
     if (opts?.fromActualFireAt != null) {
       rows = rows.filter(f => f.actualFireAt >= opts.fromActualFireAt!);
     }

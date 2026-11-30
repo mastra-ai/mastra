@@ -53,13 +53,24 @@ function toNumber(val: unknown): number {
   return Number(val);
 }
 
+/** A tenant's rows are keyed `<tenantId>/<id>` so ids only need to be unique per tenant. */
+function storedId(tenantId: string | undefined, id: string): string {
+  return tenantId === undefined ? id : `${tenantId}/${id}`;
+}
+
+function localId(row: Record<string, any>, column: string): string {
+  const id = String(row[column]);
+  const tenantId = row.tenant_id;
+  return tenantId != null && id.startsWith(`${tenantId}/`) ? id.slice(String(tenantId).length + 1) : id;
+}
+
 function rowToSchedule(row: Record<string, any>): Schedule {
   const target = parseJson<ScheduleTarget>(row.target);
   if (!target) {
     throw new Error(`Schedule row ${row.id} has invalid target`);
   }
   const schedule: Schedule = {
-    id: String(row.id),
+    id: localId(row, 'id'),
     target: normalizeScheduleTarget(target),
     cron: String(row.cron),
     status: String(row.status) as ScheduleStatus,
@@ -76,13 +87,14 @@ function rowToSchedule(row: Record<string, any>): Schedule {
   if (row.owner_id != null) schedule.ownerId = String(row.owner_id);
   if (row.run_at != null) schedule.runAt = Number(row.run_at);
   if (row.end_at != null) schedule.endAt = Number(row.end_at);
+  if (row.tenant_id != null) schedule.tenantId = String(row.tenant_id);
   return schedule;
 }
 
 function rowToTrigger(row: Record<string, any>): ScheduleTrigger {
   const trigger: ScheduleTrigger = {
     id: row.id != null ? String(row.id) : undefined,
-    scheduleId: String(row.schedule_id),
+    scheduleId: localId(row, 'schedule_id'),
     runId: row.run_id != null ? String(row.run_id) : null,
     scheduledFireAt: toNumber(row.scheduled_fire_at),
     actualFireAt: toNumber(row.actual_fire_at),
@@ -94,6 +106,7 @@ function rowToTrigger(row: Record<string, any>): ScheduleTrigger {
   if (row.parent_trigger_id != null) trigger.parentTriggerId = String(row.parent_trigger_id);
   const metadata = parseJson<Record<string, unknown>>(row.metadata);
   if (metadata !== undefined) trigger.metadata = metadata;
+  if (row.tenant_id != null) trigger.tenantId = String(row.tenant_id);
   return trigger;
 }
 
@@ -104,6 +117,7 @@ export class SchedulesPG extends SchedulesStorage {
   #schema: string;
   #skipDefaultIndexes?: boolean;
   #indexes?: CreateIndexOptions[];
+  #tenantId?: string;
 
   /** Tables managed by this domain */
   static readonly MANAGED_TABLES = [TABLE_SCHEDULES, TABLE_SCHEDULE_TRIGGERS] as const;
@@ -129,6 +143,29 @@ export class SchedulesPG extends SchedulesStorage {
     this.#indexes = indexes?.filter(idx => (SchedulesPG.MANAGED_TABLES as readonly string[]).includes(idx.table));
   }
 
+  forTenant(tenantId: string): SchedulesStorage {
+    const view = new SchedulesPG({
+      client: this.#client,
+      readClient: this.#readClient,
+      schemaName: this.#schema,
+      skipDefaultIndexes: this.#skipDefaultIndexes,
+      indexes: this.#indexes,
+    });
+    view.#tenantId = tenantId;
+    return view;
+  }
+
+  #id(id: string): string {
+    return storedId(this.#tenantId, id);
+  }
+
+  /** `tenant_id` match for this view; `$n` is pushed onto `params`. */
+  #tenantCondition(params: unknown[]): string {
+    if (this.#tenantId === undefined) return 'tenant_id IS NULL';
+    params.push(this.#tenantId);
+    return `tenant_id = $${params.length}`;
+  }
+
   async init(): Promise<void> {
     await this.#db.createTable({
       tableName: TABLE_SCHEDULES,
@@ -137,11 +174,16 @@ export class SchedulesPG extends SchedulesStorage {
     await this.#db.alterTable({
       tableName: TABLE_SCHEDULES,
       schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
-      ifNotExists: ['run_at', 'end_at'],
+      ifNotExists: ['run_at', 'end_at', 'tenant_id'],
     });
     await this.#db.createTable({
       tableName: TABLE_SCHEDULE_TRIGGERS,
       schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
+    });
+    await this.#db.alterTable({
+      tableName: TABLE_SCHEDULE_TRIGGERS,
+      schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
+      ifNotExists: ['tenant_id'],
     });
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
@@ -196,6 +238,11 @@ export class SchedulesPG extends SchedulesStorage {
         name: `${schemaPrefix}idx_mastra_schedules_status_next_fire`,
         table: TABLE_SCHEDULES,
         columns: ['status', 'next_fire_at'],
+      },
+      {
+        name: `${schemaPrefix}idx_mastra_schedules_tenant_created`,
+        table: TABLE_SCHEDULES,
+        columns: ['tenant_id', 'created_at'],
       },
       {
         name: `${schemaPrefix}idx_mastra_schedule_triggers_schedule_fire`,
@@ -283,7 +330,7 @@ export class SchedulesPG extends SchedulesStorage {
     await this.#db.insert({
       tableName: TABLE_SCHEDULES,
       record: {
-        id: schedule.id,
+        id: this.#id(schedule.id),
         target: schedule.target,
         cron: schedule.cron,
         timezone: schedule.timezone ?? null,
@@ -298,9 +345,11 @@ export class SchedulesPG extends SchedulesStorage {
         owner_id: schedule.ownerId ?? null,
         run_at: schedule.runAt ?? null,
         end_at: schedule.endAt ?? null,
+        tenant_id: this.#tenantId ?? null,
       },
     });
-    return schedule;
+    const { tenantId: _ignored, ...rest } = schedule;
+    return this.#tenantId === undefined ? rest : { ...rest, tenantId: this.#tenantId };
   }
 
   async getSchedule(id: string): Promise<Schedule | null> {
@@ -314,14 +363,14 @@ export class SchedulesPG extends SchedulesStorage {
   async #getSchedule(client: DbClient, id: string): Promise<Schedule | null> {
     const row = await client.oneOrNone<Record<string, any>>(
       `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1`,
-      [id],
+      [this.#id(id)],
     );
     return row ? rowToSchedule(row) : null;
   }
 
   async listSchedules(filter?: ScheduleFilter): Promise<Schedule[]> {
-    const conditions: string[] = [];
     const params: unknown[] = [];
+    const conditions: string[] = [this.#tenantCondition(params)];
 
     if (filter?.status) {
       params.push(filter.status);
@@ -349,9 +398,8 @@ export class SchedulesPG extends SchedulesStorage {
       }
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const rows = await this.#readClient.manyOrNone<Record<string, any>>(
-      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} ${where} ORDER BY created_at ASC`,
+      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE ${conditions.join(' AND ')} ORDER BY created_at ASC`,
       params,
     );
     return rows.map(rowToSchedule);
@@ -359,12 +407,15 @@ export class SchedulesPG extends SchedulesStorage {
 
   async listDueSchedules(now: number, limit?: number): Promise<Schedule[]> {
     const cap = limit ?? 100;
+    // Without a tenant this spans every tenant, so one tick claims for all of them.
+    const params: unknown[] = ['active', now, cap];
+    const tenant = this.#tenantId === undefined ? '' : `AND ${this.#tenantCondition(params)}`;
     const rows = await this.#client.manyOrNone<Record<string, any>>(
       `SELECT * FROM ${this.#table(TABLE_SCHEDULES)}
-       WHERE status = $1 AND next_fire_at <= $2
+       WHERE status = $1 AND next_fire_at <= $2 ${tenant}
        ORDER BY next_fire_at ASC
        LIMIT $3`,
-      ['active', now, cap],
+      params,
     );
     return rows.map(rowToSchedule);
   }
@@ -402,7 +453,7 @@ export class SchedulesPG extends SchedulesStorage {
       return existing;
     }
 
-    params.push(id);
+    params.push(this.#id(id));
     await this.#client.none(
       `UPDATE ${this.#table(TABLE_SCHEDULES)} SET ${setClauses.join(', ')} WHERE id = $${params.length}`,
       params,
@@ -425,14 +476,15 @@ export class SchedulesPG extends SchedulesStorage {
       `UPDATE ${this.#table(TABLE_SCHEDULES)}
        SET next_fire_at = $1, last_fire_at = $2, last_run_id = $3, updated_at = $4, status = COALESCE($8, status)
        WHERE id = $5 AND next_fire_at = $6 AND status = $7`,
-      [newNextFireAt, lastFireAt, lastRunId, Date.now(), id, expectedNextFireAt, 'active', newStatus ?? null],
+      [newNextFireAt, lastFireAt, lastRunId, Date.now(), this.#id(id), expectedNextFireAt, 'active', newStatus ?? null],
     );
     return (result.rowCount ?? 0) > 0;
   }
 
   async deleteSchedule(id: string): Promise<void> {
-    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULE_TRIGGERS)} WHERE schedule_id = $1`, [id]);
-    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1`, [id]);
+    const stored = this.#id(id);
+    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULE_TRIGGERS)} WHERE schedule_id = $1`, [stored]);
+    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1`, [stored]);
   }
 
   async recordTrigger(trigger: ScheduleTrigger): Promise<void> {
@@ -441,7 +493,7 @@ export class SchedulesPG extends SchedulesStorage {
       tableName: TABLE_SCHEDULE_TRIGGERS,
       record: {
         id,
-        schedule_id: trigger.scheduleId,
+        schedule_id: this.#id(trigger.scheduleId),
         run_id: trigger.runId,
         scheduled_fire_at: trigger.scheduledFireAt,
         actual_fire_at: trigger.actualFireAt,
@@ -450,6 +502,7 @@ export class SchedulesPG extends SchedulesStorage {
         trigger_kind: trigger.triggerKind ?? 'schedule-fire',
         parent_trigger_id: trigger.parentTriggerId ?? null,
         metadata: trigger.metadata ?? null,
+        tenant_id: this.#tenantId ?? null,
       },
     });
   }
@@ -458,7 +511,7 @@ export class SchedulesPG extends SchedulesStorage {
     const conditions: string[] = [];
     const params: unknown[] = [];
 
-    params.push(scheduleId);
+    params.push(this.#id(scheduleId));
     conditions.push(`schedule_id = $${params.length}`);
 
     if (opts?.fromActualFireAt != null) {
