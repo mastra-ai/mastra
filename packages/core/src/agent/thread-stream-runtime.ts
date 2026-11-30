@@ -174,6 +174,8 @@ const AGENT_THREAD_OWNER_ACCEPTANCE_TIMEOUT_MS = 5_000;
 // Long enough for live subscribers (including cross-process readers polling the
 // topic) to read an unsaved run's output before its entries are deleted.
 const UNSAVED_RUN_TRIM_DELAY_MS = 30_000;
+/** Waits before a parked storage-backed run tries again to let go of its thread for queued input (#30190). */
+const PARKED_STORED_RUN_RELEASE_RETRY_DELAYS_MS = [100, 200, 400, 800, 1_600, 3_200];
 const AGENT_THREAD_PEER_DISCOVERY_TOPIC = 'agent.thread-peer-discovery';
 const AGENT_THREAD_PEER_DISCOVERY_TIMEOUT_MS = 100;
 const THREAD_LEASE_OWNER_PREFIX = 'mastra:thread-lease:';
@@ -1196,6 +1198,8 @@ export class AgentThreadStreamRuntime {
   #stalledLeaseReads = new WeakMap<LeaseProvider, Map<string, number>>();
   /** Per run, the resolution of its signals store in flight (see `#signalsStoreOf`). */
   #storeResolutions = new WeakMap<object, Promise<ThreadSignalsStore | undefined>>();
+  /** Parked storage-backed runs letting go of their thread for queued input; one release at a time per run. */
+  #releasingParkedStoredRuns = new WeakSet<AgentThreadRunRecord<any>>();
   // Some runtimes, such as Cloudflare Workers with a compatibility date before 2025-05-05, do not provide
   // FinalizationRegistry. There, an abandoned output that is never consumed keeps its prepared run until the
   // run finishes, is aborted, or the runtime state is reset; every other cleanup path is unchanged.
@@ -4586,7 +4590,7 @@ export class AgentThreadStreamRuntime {
     options: {
       fenceResume?: boolean;
       /** Closes the stored signals of a parked run this call releases; only called for a storage-backed run. */
-      closeStoredRun?: (runId: string) => Promise<void> | undefined;
+      closeStoredRun?: (runId: string) => Promise<unknown> | undefined;
     } = {},
   ): boolean {
     const fenceResume = options.fenceResume ?? true;
@@ -4655,7 +4659,7 @@ export class AgentThreadStreamRuntime {
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
     runId: string,
-    closeStoredRun?: (runId: string) => Promise<void> | undefined,
+    closeStoredRun?: (runId: string) => Promise<unknown> | undefined,
   ): boolean {
     const record = state.threadRunsById.get(runId);
     if (!this.#isParkedRun(state, runId) || !record) return false;
@@ -4799,7 +4803,6 @@ export class AgentThreadStreamRuntime {
       // A storage-backed run's input is a pending row of its thread, read below.
       (storageBacked || this.#hasPendingRunInput(state, key));
     if (!canStart()) return;
-    if (storageBacked && !(await this.#hasStoredRunInput(state, key, record))) return;
     // A call's own option wins over the agent's default, as when the run was started.
     const autoResume =
       options.autoResumeSuspendedTools ??
@@ -4813,7 +4816,7 @@ export class AgentThreadStreamRuntime {
       owners = this.#runStepOwners(state, record);
     }
     if (!canStart()) return;
-    if (storageBacked) this.#releaseParkedStoredRunForInput(state, pubsub, key, record);
+    if (storageBacked) await this.#releaseParkedStoredRunForInput(state, pubsub, key, record, canStart);
     else this.#releaseSupersededParkedRun(state, this.#getPubSub(pubsub), key, record.runId);
   }
 
@@ -4826,12 +4829,7 @@ export class AgentThreadStreamRuntime {
     if (this.#hasPendingRunInput(state, key)) return true;
     const store = await this.#signalsStoreOf(record);
     if (!store) return false;
-    try {
-      return (await store.store.listPendingSignals({ threadId: store.threadId })).length > 0;
-    } catch (error) {
-      this.#logParkedRunReleaseFailure(record, error);
-      return false;
-    }
+    return (await store.store.listPendingSignals({ threadId: store.threadId })).length > 0;
   }
 
   /**
@@ -4840,25 +4838,53 @@ export class AgentThreadStreamRuntime {
    * as when a parked run is aborted, so rows it took and never consumed are pending again for that turn. The run keeps
    * its record and stays resumable; a resume keeps the thread's signal run as it finds it. (#30190)
    */
-  #releaseParkedStoredRunForInput(
+  async #releaseParkedStoredRunForInput(
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
     key: string,
     record: AgentThreadRunRecord<any>,
-  ): void {
+    canStart: () => boolean,
+  ): Promise<void> {
+    if (this.#releasingParkedStoredRuns.has(record)) return;
+    this.#releasingParkedStoredRuns.add(record);
     const { runId } = record;
-    if (state.activeThreadRunIds.get(key) !== runId || !this.#isParkedRun(state, runId)) return;
-    const closing = record.agent.__closeParkedRunSignals?.(runId);
-    state.activeThreadRunIds.delete(key);
-    if (state.activeThreadStreamIds.get(key) === record.streamId) state.activeThreadStreamIds.delete(key);
-    this.#stopReadingDisplacedRun(state, runId);
+    const holds = () => canStart() && state.activeThreadRunIds.get(key) === runId && this.#isParkedRun(state, runId);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        // One link of the thread's writes, so a cancel either deletes the input before this reads it or runs after
+        // the run let go of the thread. The run keeps the thread and its lease until its close committed: until then
+        // its taken rows, consumed ones included, would come back to another process's next run.
+        const outcome = await state.storedSignals
+          .runWrite(key, async (): Promise<'released' | 'kept' | 'retry'> => {
+            if (!holds() || !(await this.#hasStoredRunInput(state, key, record))) return 'kept';
+            // `false`: the run's committed state isn't readable yet, so it was left open.
+            if ((await record.agent.__closeParkedRunSignals?.(runId)) === false) return 'retry';
+            if (!holds()) return 'kept';
+            state.activeThreadRunIds.delete(key);
+            if (state.activeThreadStreamIds.get(key) === record.streamId) state.activeThreadStreamIds.delete(key);
+            this.#stopReadingDisplacedRun(state, runId);
+            return 'released';
+          })
+          .catch(error => {
+            this.#logParkedRunReleaseFailure(record, error);
+            return 'retry' as const;
+          });
+        if (outcome === 'kept') return;
+        if (outcome === 'released') break;
+        if (attempt >= PARKED_STORED_RUN_RELEASE_RETRY_DELAYS_MS.length) {
+          this.#logParkedRunReleaseFailure(record, new Error('The parked run kept the thread after every retry'));
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, PARKED_STORED_RUN_RELEASE_RETRY_DELAYS_MS[attempt]));
+      }
+    } finally {
+      this.#releasingParkedStoredRuns.delete(record);
+    }
     // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
     // check of the store acquires it fresh.
     const queued = this.#hasPendingThreadWork(state, key);
     if (!queued) this.#releaseEndedStoredRun(state, pubsub, key, record);
-    const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: !queued });
-    if (closing) void closing.then(check, check);
-    else check();
+    void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: !queued });
   }
 
   /**
@@ -4885,6 +4911,17 @@ export class AgentThreadStreamRuntime {
         this.#logParkedRunReleaseFailure(record, error),
       );
     };
+  }
+
+  #startQueuedTurnAfterParkedRunLater(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    record: AgentThreadRunRecord<any>,
+  ): void {
+    void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record).catch(error =>
+      this.#logParkedRunReleaseFailure(record, error),
+    );
   }
 
   /**
@@ -5075,7 +5112,7 @@ export class AgentThreadStreamRuntime {
   abortThread(
     options: AgentAbortThreadOptions,
     pubsub?: PubSub,
-    closeStoredRun?: (runId: string) => Promise<void> | undefined,
+    closeStoredRun?: (runId: string) => Promise<unknown> | undefined,
   ): boolean {
     const resolvedPubSub = this.#getPubSub(pubsub);
     const state = this.#getState(resolvedPubSub);
@@ -5303,9 +5340,7 @@ export class AgentThreadStreamRuntime {
       sourceId: this.#getSourceId(),
     });
     this.#watchThreadRunCompletion(state, pubsub, key, record);
-    void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record).catch(error =>
-      this.#logParkedRunReleaseFailure(record, error),
-    );
+    this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record);
   }
 
   /**
@@ -5332,6 +5367,9 @@ export class AgentThreadStreamRuntime {
     }
     if (written === 'run-closed') {
       await this.#storeLeftoverSignal(state, pubsub, key, record, signal, store);
+      // A run resumed after it let go of the thread parks again without being the thread's signal run, and the
+      // check the leftover triggered finds it holding the thread.
+      this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record);
       return;
     }
     this.#publishSignalAvailable(record.agent, record.runId, signal.id);
@@ -5345,9 +5383,7 @@ export class AgentThreadStreamRuntime {
       stored: true,
     });
     this.#watchThreadRunCompletion(state, pubsub, key, record);
-    void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record).catch(error =>
-      this.#logParkedRunReleaseFailure(record, error),
-    );
+    this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record);
   }
 
   /**
@@ -5372,6 +5408,8 @@ export class AgentThreadStreamRuntime {
       try {
         if ((await this.#enqueueStoredSignal(state, key, store, signal, run)) === 'run-closed') {
           await this.#storeLeftoverSignal(state, pubsub, key, run, signal, store);
+          const parked = state.threadRunsById.get(runId);
+          if (parked) this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, parked);
           return;
         }
       } catch (error) {
@@ -5392,11 +5430,7 @@ export class AgentThreadStreamRuntime {
     this.#notifyPendingSignals(state, key, signal, runId);
     // Input from another process can be the answer a run parked here is waiting for.
     const record = state.threadRunsById.get(runId);
-    if (record) {
-      void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record).catch(error =>
-        this.#logParkedRunReleaseFailure(record, error),
-      );
-    }
+    if (record) this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record);
   }
 
   /**

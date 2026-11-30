@@ -11223,7 +11223,7 @@ export class Agent<
     // Aborting releases the lease, so resolve its run first.
     const runId = agentThreadStreamRuntime.getActiveThreadRunId(options, this.getPubSub());
     const parked = !!runId && agentThreadStreamRuntime.isRunParked(runId, this.getPubSub());
-    let closing: Promise<void> | undefined;
+    let closing: Promise<unknown> | undefined;
     const aborted = agentThreadStreamRuntime.abortThread(
       options,
       this.getPubSub(),
@@ -11281,7 +11281,7 @@ export class Agent<
     wrapperClose?.();
     if (wrapperClose !== undefined) return true;
     const parked = agentThreadStreamRuntime.isRunParked(runId, this.getPubSub());
-    let closing: Promise<void> | undefined;
+    let closing: Promise<unknown> | undefined;
     const aborted = agentThreadStreamRuntime.abortRun(runId, this.getPubSub(), {
       closeStoredRun: parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
     });
@@ -11365,13 +11365,13 @@ export class Agent<
    * Runs of an agent that never stores signals read nothing. Whether a run of an evented agent stored them is in
    * its snapshot: one without memory of its own stores them when a delegating agent hands it memory.
    */
-  #closeParkedRunSignals(runId: string): Promise<void> | undefined {
+  #closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
     if (!this.__usesSharedRunLog()) return undefined;
     return this.#resolveExecutionEngine()?.closeParkedRunSignals(runId);
   }
 
   /** @internal Close the stored signals of a parked run that an abort requested by another process releases here. */
-  __closeParkedRunSignals(runId: string): Promise<void> | undefined {
+  __closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
     return this.#closeParkedRunSignals(runId);
   }
 
@@ -11388,7 +11388,7 @@ export class Agent<
    * `closing` is the close of its stored signals, which reads those rows and
    * so settles before they are deleted.
    */
-  async #deleteAbortedSuspendedRun(runId: string, closing?: Promise<void>): Promise<boolean> {
+  async #deleteAbortedSuspendedRun(runId: string, closing?: Promise<unknown>): Promise<boolean> {
     const mastra = this.#mastra ?? this.#ephemeralMastra;
     if (!mastra) return true;
     const runtimeLoopWorkflowName = (
