@@ -21,6 +21,7 @@ import {
   cardRuleGroupSchema,
   CLOSE_REASONS,
   INTAKE_ROUTE_RULE_FIELDS,
+  intakeRouteTargetSchema,
   PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
   routeEventsProblem,
@@ -169,23 +170,6 @@ const storedBoardResponseSchema = z.object({
 });
 const intakeRoutePathSchema = z.object({ id: uuidSchema, routeId: uuidSchema });
 const boardIdentifierSchema = z.string().max(MAX_BOARD_IDENTIFIER_LENGTH).regex(BOARD_IDENTIFIER_RE);
-const intakeRouteTargetSchema = z
-  .object({
-    boardKey: boardIdentifierSchema,
-    /** Unset lands the card in the board's first phase. */
-    phaseKey: boardIdentifierSchema.nullable().optional(),
-    /**
-     * File a pull request on the card of the issue it closes (on `boardKey`) instead of a new card;
-     * that card moves to `phaseKey` when its board allows it. Matches no other arrival.
-     */
-    joinClosedIssue: z.boolean().optional(),
-    /**
-     * On a route moving existing cards on later events, the board the card moves to, at `phaseKey`;
-     * `boardKey` stays the board whose cards the route moves. Unset keeps the card on `boardKey`.
-     */
-    moveToBoardKey: boardIdentifierSchema.nullable().optional(),
-  })
-  .strict();
 const intakeRouteWhenSchema = ruleGroupSchema(INTAKE_ROUTE_RULE_FIELDS);
 const intakeRouteFields = {
   name: nonEmptyTrimmed(120),
@@ -1137,7 +1121,11 @@ export const updateWorkItemBodySchema = z
     sessions: sessionsSchema.optional(),
     metadata: metadataSchema.optional(),
   })
-  .refine(input => Object.keys(input).length > 0, { message: 'At least one work-item field is required' });
+  .refine(input => Object.keys(input).length > 0, { message: 'At least one work-item field is required' })
+  .refine(input => input.board === undefined || input.stages?.length === 1, {
+    message: 'Assigning a board takes exactly one stage',
+    path: ['stages'],
+  });
 
 export const transitionBodySchema = z
   .object({

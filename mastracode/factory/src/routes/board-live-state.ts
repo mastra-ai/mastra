@@ -72,6 +72,8 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
         });
         if (!parsedPath.success) return c.json({ error: 'invalid_decision_id' }, 422);
         await workItems.ensureReady();
+        // Load the registry first: a failed load must leave the proposal open for a retry, not settled.
+        const registry = await boards.load(resolved);
         const settled = await resolveFactoryProposal({
           workItems,
           audit: input => audit.emit({ context, input }),
@@ -82,7 +84,7 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
           action: verb,
         });
         if (!settled.ok) return c.json({ error: settled.code }, 409);
-        return c.json({ decision: decisionSummary(await boards.load(resolved), settled.decision) });
+        return c.json({ decision: decisionSummary(registry, settled.decision) });
       },
     });
   }
