@@ -28,6 +28,7 @@ import type {
   FactoryCardPlacementResult,
   FactoryRunEndedBinding,
   FactoryCardSeat,
+  FactoryCardStop,
   FactoryRunFailure,
   FactorySubmittedMove,
 } from './engine.js';
@@ -78,7 +79,7 @@ type PendingInput =
       answer?: { heard: true } | { error: unknown };
     }
   | {
-      runStopped: FactoryCardSeat;
+      runStopped: FactoryCardStop;
       answer?: { heard: true } | { error: unknown };
     };
 
@@ -96,6 +97,7 @@ function carried(previous: FactoryCardRunRecord): Partial<FactoryCardRunRecord> 
     ...(previous.countedRunEnds ? { countedRunEnds: previous.countedRunEnds } : {}),
     ...(previous.appliedMoves ? { appliedMoves: previous.appliedMoves } : {}),
     ...(previous.countedFailures ? { countedFailures: previous.countedFailures } : {}),
+    ...(previous.runStartedAt !== undefined ? { runStartedAt: previous.runStartedAt } : {}),
   };
 }
 
@@ -332,9 +334,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * Tells the card's run that a person stopped its phase's run: the card stays where it is and
    * needs attention until someone starts the phase again. Who stopped it isn't the run's to keep.
    */
-  async runStopped(seat: FactoryCardSeat): Promise<void> {
-    const pending = { runStopped: seat } satisfies PendingInput as Extract<PendingInput, { runStopped: unknown }>;
-    await this.#ask(seat, pending);
+  async runStopped(stop: FactoryCardStop): Promise<void> {
+    const pending = { runStopped: stop } satisfies PendingInput as Extract<PendingInput, { runStopped: unknown }>;
+    await this.#ask(stop, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
   }
 
@@ -348,6 +350,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       countedRunEnds: _counted,
       appliedMoves: _applied,
       countedFailures: _failures,
+      runStartedAt: _started,
       board: _board,
       ...state
     } = recorded;
@@ -396,7 +399,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         request.actor.type === 'agent' ||
         item.autonomyArmedAt != null ||
         startsInAutoPhase(boards, item, run));
-    return { state: goAhead ? 'running' : 'awaiting_start', phase, board, probes: 0, ...kept };
+    if (!goAhead) return { state: 'awaiting_start', phase, board, probes: 0, ...kept };
+    return { state: 'running', phase, board, probes: 0, ...kept, runStartedAt: Date.now() };
   }
 
   /**
@@ -518,9 +522,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * nothing.
    */
   async #stateAfterRunStop(
-    seat: FactoryCardSeat,
+    seat: FactoryCardStop,
     previous: FactoryCardRunRecord,
   ): Promise<FactoryCardRunRecord | undefined> {
+    // Told late, a Stop of the run before a person started the card again is not this run's.
+    if (previous.runStartedAt !== undefined && seat.stoppedAt < previous.runStartedAt) return undefined;
     const item = await this.#context.workItems.get({ orgId: seat.orgId, id: seat.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase || !RUN_STATES.has(previous.state)) return undefined;

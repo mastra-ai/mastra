@@ -40,16 +40,24 @@ export function createRunStopMarker({
     if (!match || !storage) return next();
     const sessionId = decodeURIComponent(match[1]!);
     const engine = boardEngine();
+    // Before the abort: a run a person starts after it is another run, which this Stop leaves alone.
+    const stoppedAt = Date.now();
     let stopped: Parameters<NonNullable<FactoryBoardEngine['runStopped']>>[0][] = [];
     try {
       const orgId = await callerOrgId(c);
       if (orgId) {
-        await storage.requestRunBindingStop({ orgId, sessionId, at: new Date() });
+        await storage.requestRunBindingStop({ orgId, sessionId, at: new Date(stoppedAt) });
         // The seats the stop is for, read before the abort can end them.
         if (engine?.runStopped && (await runInFlight(sessionId))) {
           stopped = (await storage.listRunBindingsForSession({ orgId, sessionId }))
             .filter(binding => binding.status === 'active')
-            .map(({ orgId, factoryProjectId, workItemId, role }) => ({ orgId, factoryProjectId, workItemId, role }));
+            .map(({ orgId, factoryProjectId, workItemId, role }) => ({
+              orgId,
+              factoryProjectId,
+              workItemId,
+              role,
+              stoppedAt,
+            }));
         }
       }
     } catch (error) {

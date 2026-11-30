@@ -140,7 +140,13 @@ describe('createRunStopMarker', () => {
     await app.request('/api/agent-controller/code/sessions/session-1/abort', { method: 'POST' });
     await vi.waitFor(() =>
       expect(heard).toEqual([
-        { orgId: ORG_ID, factoryProjectId: 'project-1', workItemId: binding.workItemId, role: 'work' },
+        {
+          orgId: ORG_ID,
+          factoryProjectId: 'project-1',
+          workItemId: binding.workItemId,
+          role: 'work',
+          stoppedAt: expect.any(Number),
+        },
       ]),
     );
 

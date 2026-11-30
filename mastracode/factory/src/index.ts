@@ -57,6 +57,7 @@ export type {
   FactoryBoardEngineContext,
   FactoryBoardEngineFactory,
   FactoryCardSeat,
+  FactoryCardStop,
   FactoryRunFailure,
   FactorySubmittedMove,
 } from './board-engine/engine.js';
