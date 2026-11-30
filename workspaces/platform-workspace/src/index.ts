@@ -9,8 +9,6 @@ export {
 export { PlatformFilesystem, type PlatformFilesystemOptions } from './filesystem.js';
 export {
   Template,
-  getSandboxTemplateBuild,
-  getSandboxTemplateBuildLogs,
   type AptInstallOptions,
   type JsonPrimitive,
   type JsonValue,
@@ -20,7 +18,7 @@ export {
   type SandboxTemplateBuildResult,
   type SandboxTemplateBuildStatus,
   type SandboxTemplateBuildLogEntry,
-  type SandboxTemplateBuildLogs,
+  type GetSandboxTemplateBuildStatusOptions,
   type SandboxTemplateStartBuildOptions,
   type SandboxTemplateBuilder,
   type SandboxTemplateMethod,

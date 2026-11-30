@@ -265,6 +265,7 @@ function assertSerializedSize(operations: readonly SandboxTemplateOperation[], f
 export function Template(): SandboxTemplateBuilder {
   return new SerializableSandboxTemplateBuilder();
 }
+Template.getBuildStatus = getBuildStatus;
 
 function isSandboxTemplateBuilder(value: unknown): value is SerializableSandboxTemplateBuilder {
   return value instanceof SerializableSandboxTemplateBuilder;
@@ -304,21 +305,38 @@ async function buildSandboxTemplate(
   return (await response.json()) as SandboxTemplateBuildResult;
 }
 
+export interface SandboxTemplateBuildLogEntry {
+  timestamp: string;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  message: string;
+}
+
 export interface SandboxTemplateBuildStatus {
   templateId: string;
   status: 'pending' | 'building' | 'ready' | 'failed';
   updatedAt: string;
   error?: string;
+  /** Log lines from `logsOffset` on, masked. Present only when `logsOffset` was passed. */
+  logEntries?: SandboxTemplateBuildLogEntry[];
+}
+
+export interface GetSandboxTemplateBuildStatusOptions extends SandboxTemplateBuildOptions {
+  /**
+   * Also return the build's log from this entry on. Add the number of entries
+   * returned to read only newer lines next time.
+   */
+  logsOffset?: number;
 }
 
 /**
  * Reads one template build's status by id, in the environment it was started
- * in. Takes no definition, so a status check never starts or retries a build.
- * `undefined` when the environment has no such build.
+ * in, like E2B's `Template.getBuildStatus`. Takes no definition, so a status
+ * check never starts or retries a build. `undefined` when the environment has
+ * no such build.
  */
-export async function getSandboxTemplateBuild(
-  templateId: string,
-  options: SandboxTemplateBuildOptions = {},
+async function getBuildStatus(
+  build: { templateId: string },
+  options: GetSandboxTemplateBuildStatusOptions = {},
 ): Promise<SandboxTemplateBuildStatus | undefined> {
   const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
   if (!environmentId) {
@@ -326,49 +344,10 @@ export async function getSandboxTemplateBuild(
   }
   const client = new PlatformClient(options);
   try {
-    const response = await client.requestProvider(`/sandbox/templates/builds/${encodeURIComponent(templateId)}`, {
-      query: { environmentId },
+    const response = await client.requestProvider(`/sandbox/templates/builds/${encodeURIComponent(build.templateId)}`, {
+      query: { environmentId, logsOffset: options.logsOffset },
     });
     return (await response.json()) as SandboxTemplateBuildStatus;
-  } catch (error) {
-    if (error instanceof PlatformApiError && error.status === 404) return undefined;
-    throw error;
-  }
-}
-
-export interface SandboxTemplateBuildLogEntry {
-  timestamp: string;
-  level: 'debug' | 'info' | 'warn' | 'error';
-  message: string;
-}
-
-export interface SandboxTemplateBuildLogs {
-  entries: SandboxTemplateBuildLogEntry[];
-  /** Pass as `offset` on the next read to get only newer lines. */
-  nextOffset: number;
-  /** The build has finished, so no more lines will arrive. */
-  done: boolean;
-}
-
-/**
- * Reads one template build's log lines from `offset`, in the environment it
- * was started in. Secrets are masked by the platform. `undefined` when the
- * environment has no such build.
- */
-export async function getSandboxTemplateBuildLogs(
-  templateId: string,
-  options: SandboxTemplateBuildOptions & { offset?: number } = {},
-): Promise<SandboxTemplateBuildLogs | undefined> {
-  const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
-  if (!environmentId) {
-    throw new Error('environmentId is required. Pass it or set MASTRA_ENVIRONMENT_ID.');
-  }
-  const client = new PlatformClient(options);
-  try {
-    const response = await client.requestProvider(`/sandbox/templates/builds/${encodeURIComponent(templateId)}/logs`, {
-      query: { environmentId, offset: options.offset ?? 0 },
-    });
-    return (await response.json()) as SandboxTemplateBuildLogs;
   } catch (error) {
     if (error instanceof PlatformApiError && error.status === 404) return undefined;
     throw error;

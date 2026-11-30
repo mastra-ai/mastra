@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { serializeSandboxTemplate } from './template.js';
 import * as platformWorkspace from './index.js';
-import { Template, getSandboxTemplateBuildLogs } from './index.js';
+import { Template } from './index.js';
 import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './index.js';
 
 describe('Template', () => {
@@ -209,24 +209,22 @@ describe('Template', () => {
     expect(JSON.parse(fetchMock.mock.calls[1]![1].body as string)).not.toHaveProperty('rebuild');
   });
 
-  it('reads a build log from an offset, and reads a missing build as undefined', async () => {
+  it('reads a build status with its log from an offset, like E2B getBuildStatus', async () => {
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-    const page = {
-      entries: [{ timestamp: '2026-11-30T20:00:00.000Z', level: 'info', message: 'Step 3/9 pnpm install' }],
-      nextOffset: 4,
-      done: false,
+    const status = {
+      templateId: 'tpl 1',
+      status: 'failed',
+      updatedAt: '2026-11-30T20:00:00.000Z',
+      error: 'Template build failed',
+      logEntries: [{ timestamp: '2026-11-30T20:00:00.000Z', level: 'error', message: 'Step 3/9 pnpm install' }],
     };
+    const json = (body: unknown, code = 200) =>
+      new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json' } });
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(page), { status: 200, headers: { 'content-type': 'application/json' } }),
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ error: 'Template build not found' }), {
-          status: 404,
-          headers: { 'content-type': 'application/json' },
-        }),
-      );
+      .mockResolvedValueOnce(json(status))
+      .mockResolvedValueOnce(json({ templateId: 'tpl 1', status: 'ready', updatedAt: '2026-11-30T20:00:00.000Z' }))
+      .mockResolvedValueOnce(json({ error: 'Template build not found' }, 404));
     const options = {
       accessToken: 'sk_test',
       projectId: 'proj_123',
@@ -235,13 +233,17 @@ describe('Template', () => {
       fetch: fetchMock,
     };
 
-    await expect(getSandboxTemplateBuildLogs('tpl 1', { ...options, offset: 3 })).resolves.toEqual(page);
+    await expect(Template.getBuildStatus({ templateId: 'tpl 1' }, { ...options, logsOffset: 3 })).resolves.toEqual(
+      status,
+    );
     const url = new URL(String(fetchMock.mock.calls[0]![0]));
-    expect(url.pathname).toBe('/v1/e2b/projects/proj_123/sandbox/templates/builds/tpl%201/logs');
-    expect(Object.fromEntries(url.searchParams)).toEqual({ environmentId: 'env_123', offset: '3' });
+    expect(url.pathname).toBe('/v1/e2b/projects/proj_123/sandbox/templates/builds/tpl%201');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ environmentId: 'env_123', logsOffset: '3' });
 
-    await expect(getSandboxTemplateBuildLogs('tpl_gone', options)).resolves.toBeUndefined();
-    expect(new URL(String(fetchMock.mock.calls[1]![0])).searchParams.get('offset')).toBe('0');
+    await Template.getBuildStatus({ templateId: 'tpl 1' }, options);
+    expect(new URL(String(fetchMock.mock.calls[1]![0])).searchParams.has('logsOffset')).toBe(false);
+
+    await expect(Template.getBuildStatus({ templateId: 'tpl_gone' }, options)).resolves.toBeUndefined();
   });
 
   it('exposes only fluent template methods on the public builder type', () => {

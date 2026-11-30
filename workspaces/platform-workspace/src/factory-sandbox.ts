@@ -12,7 +12,7 @@ import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
 import type { PlatformSandboxOptions } from './sandbox.js';
-import { getSandboxTemplateBuild } from './template.js';
+import { Template } from './template.js';
 import type { SandboxTemplateBuilder, SandboxTemplateBuildResult } from './template.js';
 
 /** User-tunable settings of a platform factory sandbox. Every field is optional; absent means the provider default. */
@@ -216,7 +216,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   /** Reads the build by id; never submits a definition, so a read cannot start a build. */
   async #getBuild(buildId: string): Promise<FactorySandboxBuild> {
-    const found = await getSandboxTemplateBuild(buildId, this.#buildOptions());
+    const found = await Template.getBuildStatus({ templateId: buildId }, this.#buildOptions());
     if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
     return {
       buildId,
