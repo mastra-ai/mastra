@@ -266,10 +266,23 @@ function order(ops: KnowledgeImporterOp[]): KnowledgeImporterOp[] {
   for (const op of ops) {
     const id = op.op === 'remove' ? op.sourceId : op.item.sourceId;
     const before = last.get(id);
-    // A declare after an upsert in the same flush keeps the upsert's body.
+    // A declare after an upsert in the same flush keeps the upsert's body. A declare that sends a
+    // placement of the other kind (a path after a parent, or a parent after a path) replaces the
+    // upsert's placement; one that sends neither keeps it.
     if (op.op === 'declare' && before?.op === 'upsert') {
+      const { parent, fallbackParent, path, ...rest } = before.item;
+      const kept =
+        op.item.path !== undefined
+          ? rest
+          : op.item.parent !== undefined || op.item.fallbackParent !== undefined
+            ? {
+                ...rest,
+                ...(parent !== undefined ? { parent } : {}),
+                ...(fallbackParent !== undefined ? { fallbackParent } : {}),
+              }
+            : before.item;
       last.delete(id);
-      last.set(id, { op: 'upsert', item: { ...before.item, ...op.item } });
+      last.set(id, { op: 'upsert', item: { ...kept, ...op.item } });
       continue;
     }
     last.delete(id);

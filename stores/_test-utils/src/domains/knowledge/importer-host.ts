@@ -2839,6 +2839,21 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(await page('notion/guide/x')).toBeNull();
     });
 
+    it("takes the placement a declare switches to over the upsert's, keeping the upsert's body", async () => {
+      const { run, page } = await pathSetup();
+      expect(
+        await run([
+          upsert({ sourceId: 'p' }),
+          upsert({ sourceId: 'x', parent: 'p', body: 'x body' }),
+          { op: 'declare', item: { sourceId: 'x', title: 'X', path: ['guide', 'x'] } },
+          at('y', ['y'], { body: 'y body' }),
+          { op: 'declare', item: { sourceId: 'y', title: 'Y', parent: 'p' } },
+        ]),
+      ).toMatchObject({ counts: { refused: 0 } });
+      expect((await page('notion/guide/x'))!).toMatchObject({ body: expect.stringContaining('x body') });
+      expect((await page('notion/p/y'))!).toMatchObject({ body: expect.stringContaining('y body') });
+    });
+
     it('refuses a path with a blank segment and still saves the rest of the flush', async () => {
       const { run, page } = await pathSetup();
       expect(await run([at('x', [' ', 'x']), at('y', ['docs', '\t']), at('z', ['z'])])).toMatchObject({
