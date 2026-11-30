@@ -187,7 +187,7 @@ export const supportAgent = new Agent({
       ? `You are helping ${user.name ?? user.id}. Be personable.`
       : 'You are a helpful assistant.',
   model: ({ user }) =>
-    user?.role === 'admin' ? '__GATEWAY_OPENAI_MODEL__' : '__GATEWAY_OPENAI_MODEL_MINI__',
+    user?.role === 'admin' ? '__GATEWAY_OPENAI_MODEL__' : '__GATEWAY_OPENAI_MODEL_LUNA__',
   tools: ({ user }) => (user ? { accountTool } : {}),
 })
 ```
