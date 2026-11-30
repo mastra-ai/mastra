@@ -95,8 +95,13 @@ describeForAllEngines('run and generation span fields', engine => {
       },
     });
 
-    const exported = events.filter(e => e.type === TracingEventType.SPAN_ENDED).map(e => e.exportedSpan.type);
-    expect(exported.filter(type => type.startsWith('model_'))).toEqual([]);
+    // The hidden model call is exported only as its 2 usage-only spans, without the prompt or the answer.
+    const exported = events.filter(e => e.type === TracingEventType.SPAN_ENDED).map(e => e.exportedSpan);
+    const modelSpans = exported.filter(span => span.type.startsWith('model_'));
+    expect(modelSpans.map(span => span.type).sort()).toEqual([SpanType.MODEL_GENERATION, SpanType.MODEL_INFERENCE]);
+    for (const span of modelSpans) {
+      expect(span).toMatchObject({ attributes: { usageOnly: true }, input: undefined, output: undefined });
+    }
   });
 
   it('keeps the answer when the observability config selector throws at the end of the run', async () => {
@@ -245,7 +250,9 @@ describe('run and generation span fields on a worker in another process', () => 
     await expect.poll(() => worker.ended().length).toBe(1);
 
     expect(worker.ended()[0].attributes.internalUsage).toMatchObject({ inputTokens: expect.any(Number) });
-    expect(worker.ended(SpanType.MODEL_GENERATION)).toEqual([]);
+    expect(worker.ended(SpanType.MODEL_GENERATION)).toMatchObject([
+      { attributes: { usageOnly: true }, input: undefined, output: undefined },
+    ]);
   }, 15_000);
 
   it.each([true, false])(

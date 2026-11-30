@@ -427,6 +427,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
 
     // Wire up lifecycle events (but skip SPAN_STARTED since it was already emitted)
     this.wireSpanLifecycle(span);
+    // The process that created the span exported its start, unless it was hidden
+    // or excluded. That process also ran `spanFilter`, which is not run again here.
+    if (!this.isFilteredFromExport(span)) this.#startExported.add(span);
 
     return span;
   }
