@@ -2,38 +2,28 @@
 '@mastra/factory': minor
 ---
 
-A board phase can now run on one of your app's agents. Declare the agents your app runs in `MastraFactory({ agents })`, then name one in a phase's `runner.agentId`. Before, `defineBoard()` threw for any agent other than `code-agent`.
+A board phase can now name the agent that works it, for hosts that serve boards from Factory storage and run the cards themselves. `defineBoard()` and stored boards accept any agent ID in `runner.agentId`. Before, `defineBoard()` threw for every agent but `code-agent`, and a stored board could not name one.
+
+Factory stores the agent on the phase and on the run queued when a card enters it, and lists it in the board catalog: `GET /web/factory/projects/:id/boards` now answers `agents`, the agents a phase of the project may name, and the `agentId` of each working phase. A phase on another agent needs no skill. Without one, its run is a plain prompt built from the card and the runner's `instructions`, and it keeps the phase's `goal`.
+
+A host lists each project's agents with the new `projectAgents` option of `ProjectBoardCache`. A board that names an agent its project does not have is refused with `422 unknown_agent`.
 
 ```ts
-const factory = new MastraFactory({
-  ...config,
-  agents: [{ id: 'support-agent', name: 'Support' }],
-});
+import type { BoardAgent } from '@mastra/factory';
+import { ProjectBoardCache } from '@mastra/factory/boards/project-boards';
 
-await factory.upsertBoard(
-  {
-    key: 'support',
-    name: 'Support',
-    phases: [
-      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['answering'] },
-      {
-        key: 'answering',
-        name: 'Answering',
-        kind: 'working',
-        runner: { agentId: 'support-agent', goal: { objective: 'Answer the customer.' } },
-        nextPhases: ['answered'],
-      },
-      { key: 'answered', name: 'Answered', kind: 'terminal' },
-    ],
-  },
-  { projects: 'all' },
-);
+const supportAgents: BoardAgent[] = [{ id: 'support-agent', name: 'Support' }];
+
+const boards = new ProjectBoardCache({
+  ...options,
+  projectAgents: { list: async ({ orgId, factoryProjectId }) => supportAgents },
+});
 ```
 
-Factory queues that phase's run as an `invokeSkill` decision that carries the `agentId`, and leaves it for your app. Its own dispatcher only runs `code-agent` phases, so it never starts the run on its code agent, and it never fails or drops it either. Your app claims the run with `WorkItemsStorage.claimDeferredDecisions()` and a `decisionFilter` on its agent id, then settles it with `completeDeferredDecision()` or `failDeferredDecision()`.
+Factory itself still runs only `code-agent`, and has no API yet for a host to take over a run. In a `MastraFactory`:
 
-A phase on one of your agents needs no skill. Without one, the run is a plain prompt built from the card and the runner's `instructions`, and it keeps the phase's `goal`.
-
-A stored board that names an agent missing from `agents` is refused with `422 unknown_agent`. A code board that names one still loads, with the problem listed in the catalog. `GET /web/factory/projects/:id/boards` now answers `agents`, the agents a phase may name, and the `agentId` of each working phase.
+- `new MastraFactory()` throws for a code board that names another agent.
+- Storing one, through the boards API or `upsertBoard()`, is refused with `unknown_agent`.
+- A queued run for another agent fails with `unsupported_agent` and never starts on `code-agent`.
 
 Boards that name no agent, or `code-agent`, work as before.
