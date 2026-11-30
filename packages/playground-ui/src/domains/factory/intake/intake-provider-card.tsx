@@ -70,7 +70,10 @@ export function IntakeProviderCard({
     <SettingsContainer role="region" aria-label={name}>
       <Collapsible open={open} onOpenChange={next => setOpen(next || attention)}>
         {summary}
-        <CollapsibleContent>{children}</CollapsibleContent>
+        {/* The collapsible is one card row, so its body draws the row divider and spacing itself. */}
+        <CollapsibleContent>
+          <div className="mt-3.25 flex flex-col gap-3 border-t border-separator pt-3.25">{children}</div>
+        </CollapsibleContent>
       </Collapsible>
     </SettingsContainer>
   );
