@@ -1966,13 +1966,16 @@ describe('MastraFactory.prepare', () => {
     async function reviewFactory(
       settings: Record<string, string> | null,
       binding: 'review' | 'builder' | null | Error,
-      { interactive = false }: { interactive?: boolean } = {},
+      { interactive = false, settingsError }: { interactive?: boolean; settingsError?: Error } = {},
     ) {
       const reviewHead = 'cd1e5903851234567890abcdef1234567890abcd';
       const storage = fakeStorage();
       const createReview = vi.fn(async () => ({ id: 'review-1' }));
       const getPullRequest = vi.fn(async () => ({ id: '34', state: 'open' as const, headSha: reviewHead }));
-      const settingsGet = vi.fn(async () => settings);
+      const settingsGet = vi.fn(async () => {
+        if (settingsError) throw settingsError;
+        return settings;
+      });
       const github = fakeIntegration({
         id: 'github',
         versionControl: {
@@ -2112,6 +2115,38 @@ describe('MastraFactory.prepare', () => {
 
       await expect(review()).rejects.toThrow(/work-items storage is unavailable/);
       expect(createReview).not.toHaveBeenCalled();
+    });
+
+    it('publishes no review when the org PAT settings cannot be read', async () => {
+      // A settings failure must not read as "no PAT configured": falling back to
+      // the App here would publish the verdict as the identity this PR exists to
+      // stop using.
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+        { settingsError: new Error('integration settings storage is unavailable') },
+      );
+
+      await expect(review()).rejects.toThrow(/integration settings storage is unavailable/);
+      expect(settingsGet).toHaveBeenCalled();
+      expect(createReview).not.toHaveBeenCalled();
+    });
+
+    it('posts as the App in a builder session even when the org PAT settings cannot be read', async () => {
+      // The strict read is scoped to an active review session: a builder session
+      // never consults the reviewer credential, so a settings failure there
+      // cannot change where its verdict goes.
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'builder',
+        { settingsError: new Error('integration settings storage is unavailable') },
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
     });
 
     it('refuses an approval answer on a woken turn, which a person in the same session could give', async () => {

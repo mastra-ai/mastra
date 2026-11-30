@@ -89,7 +89,7 @@ import {
   linkedGithubProjectRepositoryIds,
   linkedGithubSlugsByOrg,
 } from './integrations/github/issue-intake.js';
-import { getGithubPat } from './integrations/github/pat.js';
+import { getGithubPatStrict } from './integrations/github/pat.js';
 import {
   recordFactoryPullRequestProvenance,
   resolveFactoryPullRequestParentWorkItemId,
@@ -2231,7 +2231,12 @@ export class MastraFactory {
                             return undefined;
                           }
                           if (binding.orgId !== orgId) return undefined;
-                          const token = await getGithubPat(
+                          // Strict read: a settings failure rejects rather than
+                          // reading as "no PAT configured", so a review is never
+                          // published as the App on a credential lookup that
+                          // failed. Only a successful read with neither token
+                          // falls back to the App.
+                          const token = await getGithubPatStrict(
                             () => githubIntegration.integrationStorage,
                             orgId,
                             'reviewer',
