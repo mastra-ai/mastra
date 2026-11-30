@@ -1383,23 +1383,50 @@ function compareUnorderedPresence(
   const actualNames: string[] = actual.steps.map((s: TrajectoryStep) => s.name);
   const expectedNames: string[] = expected.steps.map((s: ExpectedStep) => s.name);
 
-  let matchedSteps = 0;
-  const matchedExpectedIndices = new Set<number>();
-  const usedIndices = new Set<number>();
+  // Give each expected step the first free actual step it matches
+  const expectedByActual = new Array<number>(actual.steps.length).fill(-1);
   for (let i = 0; i < expected.steps.length; i++) {
-    const expectedStep = expected.steps[i]!;
-    for (let j = 0; j < actual.steps.length; j++) {
-      if (!usedIndices.has(j) && expectedStepMatches(actual.steps[j]!, expectedStep)) {
-        matchedSteps++;
-        matchedExpectedIndices.add(i);
-        usedIndices.add(j);
-        break;
-      }
-    }
+    const j = actual.steps.findIndex(
+      (step, j) => expectedByActual[j] === -1 && expectedStepMatches(step, expected.steps[i]!),
+    );
+    if (j !== -1) expectedByActual[j] = i;
   }
 
+  // A loose expected step can take the only actual step a specific one matches. For each expected step
+  // still unmatched, move earlier ones to other actual steps they match when that frees one (augmenting
+  // paths), so the most expected steps match and their order does not change the score.
+  const matchesByExpected = new Map<number, number[]>();
+  const matchesOf = (i: number): number[] => {
+    let matches = matchesByExpected.get(i);
+    if (!matches) {
+      matches = actual.steps.flatMap((step, j) => (expectedStepMatches(step, expected.steps[i]!) ? [j] : []));
+      matchesByExpected.set(i, matches);
+    }
+    return matches;
+  };
+  const reassign = (i: number, tried: Set<number>): boolean => {
+    const free = matchesOf(i).find(j => expectedByActual[j] === -1);
+    if (free !== undefined) {
+      expectedByActual[free] = i;
+      return true;
+    }
+    for (const j of matchesOf(i)) {
+      if (tried.has(j)) continue;
+      tried.add(j);
+      if (reassign(expectedByActual[j]!, tried)) {
+        expectedByActual[j] = i;
+        return true;
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < expected.steps.length; i++) {
+    if (!expectedByActual.includes(i)) reassign(i, new Set());
+  }
+  const matchedSteps = expectedByActual.filter(i => i !== -1).length;
+
   // Missing steps = expected steps that were not matched (accounts for stepType/data mismatches)
-  const missingSteps = expectedNames.filter((_, i) => !matchedExpectedIndices.has(i));
+  const missingSteps = expectedNames.filter((_, i) => !expectedByActual.includes(i));
   const expectedSet = new Set(expectedNames);
   const extraSteps = actualNames.filter(name => !expectedSet.has(name));
 
