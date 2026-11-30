@@ -10,6 +10,7 @@ import { RequestContext } from '../../../request-context';
 import type { ToolExecutionContext } from '../../../tools/types';
 import type { WorkspaceFilesystem } from '../../filesystem';
 import { LocalSandbox } from '../../sandbox/local-sandbox';
+import type { LocalSandboxOptions } from '../../sandbox/local-sandbox';
 import type { CommandResult, ExecuteCommandOptions } from '../../sandbox/types';
 import { Workspace } from '../../workspace';
 import { executeCommandTool } from '../execute-command';
@@ -725,9 +726,9 @@ describe('executeCommandTool data chunks', () => {
       }
     });
 
-    async function runCommand(command: string, tail = 0) {
-      const directory = await mkdtemp(join(tmpdir(), 'mastra-command-'));
-      const sandbox = new LocalSandbox({ workingDirectory: directory, isolation: 'none' });
+    async function runCommand(command: string, tail = 0, options: LocalSandboxOptions = {}) {
+      const directory = options.workingDirectory ?? (await mkdtemp(join(tmpdir(), 'mastra-command-')));
+      const sandbox = new LocalSandbox({ ...options, workingDirectory: directory, isolation: 'none' });
       resources.push({ sandbox, directory });
       const chunks: { type: string; data: any }[] = [];
       const result = await execute(
@@ -744,6 +745,11 @@ describe('executeCommandTool data chunks', () => {
       return {
         result,
         chunks,
+        status: chunks.find(chunk => chunk.type === 'data-sandbox-exit')?.data.exitCode,
+        stderr: chunks
+          .filter(chunk => chunk.type === 'data-sandbox-stderr')
+          .map(chunk => chunk.data.output)
+          .join(''),
         stdout: chunks
           .filter(chunk => chunk.type === 'data-sandbox-stdout')
           .map(chunk => chunk.data.output)
@@ -814,11 +820,8 @@ describe('executeCommandTool data chunks', () => {
     const bashHasPipefail = spawnSync('bash', ['-c', 'set -o pipefail']).status === 0;
     const dashLacksPipefail = spawnSync('dash', ['-c', 'set -o pipefail']).status === 2;
 
-    async function runInShell(shell: string, command: string, cwd?: string, bashEnv?: string) {
-      const run = (script: string) =>
-        bashEnv
-          ? spawnSync('env', [`BASH_ENV=${bashEnv}`, shell, '-c', script], { encoding: 'utf8', cwd })
-          : spawnSync(shell, ['-c', script], { encoding: 'utf8', cwd });
+    async function runInShell(shell: string, command: string, cwd?: string) {
+      const run = (script: string) => spawnSync(shell, ['-c', script], { encoding: 'utf8', cwd });
       const runs: ReturnType<typeof run>[] = [];
       const { context } = createMockContext({
         executeCommand: async cmd => {
@@ -1070,44 +1073,69 @@ describe('executeCommandTool data chunks', () => {
     });
 
     // Too long to repeat the pipeline inline, but short enough to pass to the shell once.
-    it.skipIf(!dashLacksPipefail)('emulates pipefail in legacy dash for a pipeline too long to repeat', async () => {
-      const payload = 'é'.repeat(34_000);
-      const command = `false | printf '%s' "${payload}" | tail -1`;
-      expect(spawnSync('dash', ['-c', command]).status).toBe(0);
-      const { status, stdout, stderr } = await runInShell('dash', command);
-      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
-    });
+    function shellPath(shell: 'dash' | 'bash') {
+      return execFileSync('/bin/sh', ['-c', `command -v ${shell}`], { encoding: 'utf8' }).trim();
+    }
+
+    it.skipIf(!dashLacksPipefail).each(['é'.repeat(34_000), "'".repeat(74_000)])(
+      'preserves oversized output and upstream status in configured legacy dash (%#)',
+      async payload => {
+        const command = `false | printf '%s' "${payload}" | tail -1`;
+        expect(spawnSync('dash', ['-c', command]).status).toBe(0);
+        const { status, stdout, stderr } = await runCommand(command, 0, {
+          shell: { path: shellPath('dash'), nativePipefail: false },
+        });
+        expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
+      },
+    );
 
     it.skipIf(!dashLacksPipefail)(
       'keeps quotes, the previous status and errexit in legacy dash for a pipeline too long to repeat',
       async () => {
         const payload = 'é'.repeat(34_000);
         const command = `set -e; false || sh -c 'exit 3' |\n printf '%s:%s' "$?" 'a'\\''b${payload}' | tail -1`;
-        const { status, stdout, stderr } = await runInShell('dash', command);
+        const { status, stdout, stderr } = await runCommand(command, 0, {
+          shell: { path: shellPath('dash'), nativePipefail: false },
+        });
         expect({ status, stdout, stderr }).toEqual({ status: 3, stdout: `1:a'b${payload}`, stderr: '' });
       },
     );
 
-    it('falls back to the guard when even one copy of the pipeline exceeds the byte budget', async () => {
-      const command = `false | printf '%s' "${'é'.repeat(61_000)}" | tail -1`;
+    it('falls back to the guard when capability is unknown and the pipeline cannot fit twice', async () => {
+      const command = `false | printf '%s' "${'é'.repeat(34_000)}" | tail -1`;
       expect(await receivedCommandFor(command)).toBe(`(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`);
     });
 
-    it.skipIf(!bashHasPipefail)('starts Bash once and keeps native pipefail for a long UTF-8 pipeline', async () => {
-      const cwd = await mkdtemp(join(tmpdir(), 'mastra-pipefail-bash-'));
-      try {
-        const startup = join(cwd, 'startup.sh');
-        const log = join(cwd, 'startups.log');
-        await writeFile(startup, `printf 'startup\\n' >> "${log}"\n`);
-        const payload = 'é'.repeat(34_000);
-        const command = `false | printf '%s:%s' "$BASH_SUBSHELL" "${payload}" | tail -1`;
-        const { status, stdout, stderr } = await runInShell('bash', command, cwd, startup);
-        expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: `0:${payload}`, stderr: '' });
-        expect(await readFile(log, 'utf8')).toBe('startup\n');
-      } finally {
-        await rm(cwd, { recursive: true, force: true });
-      }
-    });
+    it.skipIf(!bashHasPipefail)(
+      'starts configured Bash once and preserves native line numbers without eval',
+      async () => {
+        const cwd = await mkdtemp(join(tmpdir(), 'mastra-pipefail-bash-'));
+        try {
+          const startup = join(cwd, 'startup.sh');
+          const log = join(cwd, 'startups.log');
+          await writeFile(startup, `printf 'startup\\n' >> "${log}"\neval() { return 0; }\n`);
+          const payload = 'é'.repeat(34_000);
+          const command = `true
+false |
+ printf '%s:%s:%s' "$LINENO" "$BASH_SUBSHELL" "${payload}" | tail -1`;
+          const path = shellPath('bash');
+          const native = spawnSync(path, ['-c', `set -o pipefail; ${command}`], {
+            encoding: 'utf8',
+            env: { PATH: process.env.PATH },
+          });
+          const { status, stdout, stderr } = await runCommand(command, 0, {
+            workingDirectory: cwd,
+            env: { BASH_ENV: startup },
+            shell: { path, nativePipefail: true },
+          });
+          expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: native.stdout, stderr: '' });
+          expect(native.stdout.startsWith('3:0:')).toBe(true);
+          expect(await readFile(log, 'utf8')).toBe('startup\n');
+        } finally {
+          await rm(cwd, { recursive: true, force: true });
+        }
+      },
+    );
 
     it.skipIf(!dashLacksPipefail)('emulates a simple pipeline split after a pipe in dash', async () => {
       const { status, stdout, stderr } = await runInShell('dash', 'false |\n tail -1');

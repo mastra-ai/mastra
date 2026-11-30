@@ -8,6 +8,7 @@ import {
   DEFAULT_MAX_RETAINED_PROCESS_OUTPUT_BYTES,
   RetainedOutputBuffer,
 } from '../sandbox/process-manager/process-handle';
+import type { WorkspaceSandbox } from '../sandbox/sandbox';
 import type { Workspace } from '../workspace';
 import { coerceNumericString, emitWorkspaceMetadata, requireSandbox } from './helpers';
 import { DEFAULT_TAIL_LINES, noteDroppedOutput, truncateOutput, sandboxToModelOutput } from './output-helpers';
@@ -221,46 +222,41 @@ function scanSimpleWord(src: string, from: number): number | undefined {
  * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
  * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
  * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after the
- * guard. A pipeline too long to write twice is written once and evaluated, which keeps the status but
- * shifts diagnostic line numbers by the newlines in it. One whose single copy still exceeds the byte
- * budget runs unchanged after the guard. Without native `pipefail`, unchanged pipelines report only the
- * last stage's status. Windows LocalSandbox
- * uses cmd.exe, so neither path applies.
+ * guard. Unknown launchers use an inline in-shell dispatch only when both branches fit.
+ * Launchers known to lack pipefail need only one copy. If the generated script exceeds the
+ * byte budget, leave the command unchanged after the native guard. Windows cmd.exe is unaffected.
  */
-function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
-  if (sandboxProvider === 'local' && process.platform === 'win32') return command;
+function reportUpstreamPipelineFailure(command: string, sandbox: WorkspaceSandbox): string {
+  if (sandbox.provider === 'local' && process.platform === 'win32') return command;
   const trimmed = command.trimEnd();
   if (!TRAILING_TAIL_PIPE.test(trimmed.trim())) return command;
   const guard = '(set -o pipefail) 2>/dev/null && set -o pipefail; ';
+  if (sandbox.nativePipefail === true) return 'command set -o pipefail; ' + command;
   const stages = findTailPipelineStages(trimmed);
   if (!stages) return guard + command;
 
   const before = trimmed.slice(0, stages[0]!.start);
   const after = command.slice(trimmed.length);
-  const texts = stages.map(({ start, end }) => trimmed.slice(start, end));
-  const fits = (script: string) => Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES;
-  // The pipeline appears twice, native and emulated, so Bash keeps its own line numbers.
-  const inline = pipefailDispatch(before, trimmed.slice(before.length), texts, after);
-  if (fits(inline)) return inline;
-  // Too long to repeat: each stage is written once, into a variable that either path evaluates.
-  // Stages are separated by single `|` characters, so joining them rebuilds the pipeline exactly.
-  const names = texts.map((_, index) => `__mastra_pf_s${index + 1}`);
-  const compact =
-    texts.map((text, index) => `${names[index]}='${text.replace(/'/g, `'\\''`)}'; `).join('') +
-    pipefailDispatch(
-      before,
-      `eval "${names.map(name => `$${name}`).join('|')}"`,
-      names.map(name => `eval "$${name}"`),
-      after,
-    );
-  return fits(compact) ? compact : guard + command;
+  const emulated = emulatePipefail(stages.map(({ start, end }) => trimmed.slice(start, end)));
+  const separator = /^$|\s$/.test(before) ? '' : ' ';
+  // Share the prefix so list operators, the previous status and source lines stay intact.
+  const script =
+    sandbox.nativePipefail === false
+      ? guard + before + separator + emulated + after
+      : 'if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ' +
+        'else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ' +
+        before +
+        separator +
+        'case "$__mastra_pf_probe" in 0) ' +
+        trimmed.slice(before.length) +
+        ' ;; *) ' +
+        emulated +
+        ' ;; esac' +
+        after;
+  return Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES ? script : guard + command;
 }
 
-/**
- * Choose native `pipefail` or the emulation at run time, in the configured shell. `pipeline` runs on
- * the native path; `stages` are the emulated path's stage commands.
- */
-function pipefailDispatch(before: string, pipeline: string, stages: string[], after: string): string {
+function emulatePipefail(stages: string[]): string {
   // Restore both the previous `$?` and `errexit` before expanding each stage's words. Protect the
   // restoration itself from `errexit`; the stage that follows still runs with the caller's setting.
   const wrappedStages = stages.map((stage, index) => {
@@ -273,7 +269,7 @@ function pipefailDispatch(before: string, pipeline: string, stages: string[], af
     .join(' ');
   // Remove exactly one record per stage, without evaluating status data as shell code. Missing,
   // malformed or extra records report a wrapper failure instead of a successful pipeline.
-  const emulated =
+  return (
     `{ __mastra_pf_init="(exit $?)"; ` +
     `case $- in *e*) __mastra_pf_init="set -e; $__mastra_pf_init";; esac; ` +
     `if { command exec 8>&1; } 2>/dev/null; then __mastra_pf_stdout=8; else __mastra_pf_stdout=-; fi; ` +
@@ -286,16 +282,7 @@ function pipefailDispatch(before: string, pipeline: string, stages: string[], af
     `case $__mastra_pf_code in [0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;; *) exit 125;; esac; ` +
     `__mastra_pf_status=\${__mastra_pf_status%%"$__mastra_pf_key"*}\${__mastra_pf_value#"$__mastra_pf_code"}; ` +
     `[ "$__mastra_pf_exit" -ne 0 ] || __mastra_pf_exit=$__mastra_pf_code; done; ` +
-    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&-`;
-
-  // Save the probe status without changing the status seen by the first user command. A case
-  // at the pipeline site preserves list operators and $? without a subshell on the native path.
-  // Share the prefix so it runs once and retains its original line numbers.
-  return (
-    `if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ` +
-    `else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ` +
-    `${before}${/^$|\s$/.test(before) ? '' : ' '}case "$__mastra_pf_probe" in ` +
-    `0) ${pipeline} ;; *) ${emulated} ;; esac${after}`
+    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&-`
   );
 }
 
@@ -532,7 +519,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
   // (while the result is being reported) did not stop the command.
   let abortedWhenSettled = false;
   try {
-    const script = reportUpstreamPipelineFailure(command, sandbox.provider);
+    const script = reportUpstreamPipelineFailure(command, sandbox);
     const result = await sandbox
       .executeCommand(script, [], {
         timeout: timeout ?? undefined,
