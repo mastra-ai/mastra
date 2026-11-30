@@ -51,6 +51,23 @@ function approvalStep(id: string) {
   };
 }
 
+/** A step that suspends on its first invocation and succeeds on any later one. */
+function suspendOnceStep(id: string) {
+  let calls = 0;
+  const fn = vi.fn(async ({ suspend }: any) => {
+    calls += 1;
+    if (calls === 1) {
+      await suspend({});
+      return { done: false };
+    }
+    return { done: true };
+  });
+  return {
+    fn,
+    step: createStep({ id, inputSchema: anySchema, outputSchema: anySchema, resumeSchema: anySchema, execute: fn }),
+  };
+}
+
 const RUN_TABLES = ['workflows', 'workflowRunHeaders', 'workflowRunEntries'] as const;
 const WRITE_METHODS = [
   'persistWorkflowSnapshot',
@@ -193,6 +210,28 @@ describe.each([1, 2] as const)(
       return { first, run, resumed, captures, store: base };
     }
 
+    /**
+     * Starts the block and resumes the suspended arm with no resume data at all,
+     * i.e. `run.resume({ step })`. The resumed step still has to record its start.
+     */
+    async function resumeBlockWithoutData(build: () => Built, suspendedStep: string) {
+      const first = build();
+      const storage = new MockStore();
+      new Mastra({ logger: false, storage, workflows: { wf: first.workflow } });
+
+      const run = await first.workflow.createRun();
+      const started = await run.start({ inputData: {} });
+      expect(started.status).toBe('suspended');
+
+      const base = (await storage.getStore('workflows'))!;
+      let resumed: any;
+      const captures = await captureWrites(storage, first.workflow.id, run.runId, async () => {
+        resumed = await run.resume({ step: suspendedStep });
+      });
+
+      return { first, run, resumed, captures, store: base };
+    }
+
     it('does not re-run a resumed branch once the conditional entry completed', async () => {
       const build = (): Built => {
         const start = step('start', async () => ({}));
@@ -267,6 +306,86 @@ describe.each([1, 2] as const)(
 
       const boundary = completedBlockCapture(captures, 1, ['gate', 'other'], 'after');
       expect(boundary, 'the resumed parallel entry never persisted its own completion').toBeDefined();
+
+      const { restarted, fns } = await restartFromCapture(build, run.runId, boundary!);
+      expect(fns.gate).not.toHaveBeenCalled();
+      expect(fns.other).not.toHaveBeenCalled();
+      expect(fns.after).toHaveBeenCalledTimes(1);
+      expect(restarted.status).toBe('success');
+      expect(restarted.result).toEqual(resumed.result);
+    });
+
+    it('does not re-run a resumed conditional entry that completed without resume data', async () => {
+      const build = (): Built => {
+        const start = step('start', async () => ({}));
+        const gate = suspendOnceStep('gate');
+        const skipped = step('skipped', async () => ({ skipped: true }));
+        const after = step('after', async () => ({ after: true }));
+        const takeBranch = vi.fn(async () => true);
+        const skipBranch = vi.fn(async () => false);
+        const workflow = workflowOf('resume-conditional-no-data')
+          .then(start.step)
+          .branch([
+            [takeBranch, gate.step],
+            [skipBranch, skipped.step],
+          ])
+          .then(after.step)
+          .commit();
+        return {
+          workflow,
+          fns: {
+            start: start.fn,
+            gate: gate.fn,
+            skipped: skipped.fn,
+            after: after.fn,
+            takeBranch,
+            skipBranch,
+          },
+        };
+      };
+
+      const { first, run, resumed, captures } = await resumeBlockWithoutData(build, 'gate');
+      expect(resumed.status).toBe('success');
+      expect(first.fns.gate).toHaveBeenCalledTimes(2);
+      expect(first.fns.takeBranch).toHaveBeenCalledTimes(1);
+      expect(first.fns.skipBranch).toHaveBeenCalledTimes(1);
+      expect(first.fns.skipped).not.toHaveBeenCalled();
+
+      const boundary = completedBlockCapture(captures, 1, ['gate'], 'after');
+      expect(boundary, 'a resume with no resume data never persisted the conditional entry completion').toBeDefined();
+
+      const { restarted, fns } = await restartFromCapture(build, run.runId, boundary!);
+      expect(fns.gate).not.toHaveBeenCalled();
+      expect(fns.takeBranch).not.toHaveBeenCalled();
+      expect(fns.skipBranch).not.toHaveBeenCalled();
+      expect(fns.after).toHaveBeenCalledTimes(1);
+      expect(restarted.status).toBe('success');
+      expect(restarted.result).toEqual(resumed.result);
+    });
+
+    it('does not re-run a parallel entry that completed without resume data', async () => {
+      const build = (): Built => {
+        const start = step('start', async () => ({}));
+        const gate = suspendOnceStep('gate');
+        const other = step('other', async () => ({ other: true }));
+        const after = step('after', async ({ inputData }) => ({
+          after: inputData.gate.done && inputData.other.other,
+        }));
+        const workflow = workflowOf('resume-parallel-no-data')
+          .then(start.step)
+          .parallel([gate.step, other.step])
+          .then(after.step)
+          .commit();
+        return { workflow, fns: { start: start.fn, gate: gate.fn, other: other.fn, after: after.fn } };
+      };
+
+      const { first, run, resumed, captures } = await resumeBlockWithoutData(build, 'gate');
+      expect(resumed.status).toBe('success');
+      expect(first.fns.gate).toHaveBeenCalledTimes(2);
+      expect(first.fns.other).toHaveBeenCalledTimes(1);
+
+      const boundary = completedBlockCapture(captures, 1, ['gate', 'other'], 'after');
+      expect(boundary, 'a resume with no resume data never persisted the parallel entry completion').toBeDefined();
 
       const { restarted, fns } = await restartFromCapture(build, run.runId, boundary!);
       expect(fns.gate).not.toHaveBeenCalled();
