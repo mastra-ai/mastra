@@ -1367,6 +1367,13 @@ export class SessionThread {
 
     const isDeletingCurrentThread = this.#threadId === threadId;
 
+    if (isDeletingCurrentThread) {
+      // The run ends with its thread. Stop it the way Stop does and let that finish while the row still exists, so
+      // nothing of the run is saved after the delete.
+      session.abort();
+      await session.abortSettled({ untilIdle: true });
+    }
+
     await store.deleteThread({ threadId, requestContext });
     session.suspensions.deleteForThread({ threadId });
 
@@ -4331,6 +4338,10 @@ export class Session<TState = unknown> {
   /** Settles once the previous `sendMessage` carrying scopes is admitted, so scoped messages start in send order. */
   #scopedSendTail: Promise<void> = Promise.resolve();
   #deferredAbortOrigin: { bindingGeneration: number; localOnly: boolean } | undefined;
+  /** The part of the last abort that runs after `abortRun` returns: denying what the run waited on, then its teardown. */
+  #abortSettlement: Promise<unknown> = Promise.resolve();
+  /** Resolves the settlement of an abort whose teardown the run engine fires once the gated call is declined. */
+  #deferredAbortCompleted: (() => void) | undefined;
   /** Thread-settings persistence handle, injected by the AgentController via {@link setStore}. */
   #store: ThreadSettingsStore | undefined;
   /** Resolves a tool name to its category, injected by the AgentController via {@link setCategoryResolver} (the category map is AgentController config). */
@@ -4805,17 +4816,21 @@ export class Session<TState = unknown> {
       // The engine completes this teardown after its decline await; a rebind can
       // start a successor run in that window, so bind it to this binding too.
       this.#deferredAbortOrigin = { bindingGeneration: this.run.bindingGeneration(), localOnly: this.#localOnlyAbort };
+      // A later abort may replace this resolver; the earlier wait is then bounded by its timeout.
+      const completed = new Promise<void>(resolve => (this.#deferredAbortCompleted = resolve));
       if (suspendedToolCalls.length === 0) {
+        this.#abortSettlement = completed;
         this.#releaseApprovalGates({ threadId: abortThreadId });
         return;
       }
-      void this.runEngine
+      const settling = this.runEngine
         .settleSuspendedToolCallsAsDenied(suspendedToolCalls)
         .catch(error => this.emit({ type: 'error', error: getErrorFromUnknown(error) }))
         .finally(() => {
           this.#releaseApprovalGates({ threadId: abortThreadId });
-          void this.#releaseSuspendedRuns(suspendedToolCalls, gatedRunId);
+          return this.#releaseSuspendedRuns(suspendedToolCalls, gatedRunId);
         });
+      this.#abortSettlement = Promise.all([settling, completed]).catch(() => {});
       return;
     }
 
@@ -4827,20 +4842,38 @@ export class Session<TState = unknown> {
       // and start a successor run before it lands. Bind the teardown to this
       // binding and abort mode so it cannot abort that successor.
       const origin = { bindingGeneration: this.run.bindingGeneration(), localOnly: this.#localOnlyAbort };
-      void this.runEngine
+      this.#abortSettlement = this.runEngine
         .settleSuspendedToolCallsAsDenied(suspendedToolCalls)
         .catch(error => this.emit({ type: 'error', error: getErrorFromUnknown(error) }))
         .finally(() => {
           this.completeDeferredAbort(origin);
           // Release only after the teardown: a parked run's snapshot is kept so a
           // later resume can find it, and this abort makes the run terminal.
-          void this.#releaseSuspendedRuns(suspendedToolCalls);
-        });
+          return this.#releaseSuspendedRuns(suspendedToolCalls);
+        })
+        .catch(() => {});
       return;
     }
 
+    this.#abortSettlement = Promise.resolve();
     this.stream.abort({ localOnly: this.#localOnlyAbort });
     this.run.requestAbort();
+  }
+
+  /**
+   * @internal Resolves once the last abort has denied what its run waited on and fired its deferred teardown, and
+   * with `untilIdle` also once the stream is idle. Gives up after `timeoutMs`, which is about as long as the run
+   * engine's abort grace.
+   */
+  async abortSettled({
+    untilIdle = false,
+    timeoutMs = 5_000,
+  }: { untilIdle?: boolean; timeoutMs?: number } = {}): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.#abortSettlement, new Promise<void>(resolve => (timer = setTimeout(resolve, timeoutMs)))]);
+    clearTimeout(timer);
+    if (untilIdle) await this.waitForStreamIdle(Math.max(0, deadline - Date.now()));
   }
 
   async #releaseSuspendedRuns(suspendedToolCalls: Array<{ runId: string }>, liveRunId?: string | null): Promise<void> {
@@ -4878,6 +4911,8 @@ export class Session<TState = unknown> {
    * own resumed run resets it before settlement resolves.)
    */
   completeDeferredAbort(origin?: { bindingGeneration: number; localOnly: boolean }): void {
+    this.#deferredAbortCompleted?.();
+    this.#deferredAbortCompleted = undefined;
     if (origin && this.run.bindingGeneration() !== origin.bindingGeneration) return;
     this.stream.abort({ localOnly: origin?.localOnly ?? this.#localOnlyAbort });
     this.run.requestAbort();

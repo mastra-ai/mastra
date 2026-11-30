@@ -952,6 +952,8 @@ export class AgentController<TState = {}> {
       // tolerantPromise is set synchronously below before this microtask runs.
       this.#sessionDeletionPromises.set(session, deletion.tolerantPromise!);
       session.abort({ localOnly: true });
+      // Unbinding supersedes the abort's deferred teardown, so let it finish first.
+      await session.abortSettled();
       try {
         await session.thread.clearAndReleaseLock();
       } finally {

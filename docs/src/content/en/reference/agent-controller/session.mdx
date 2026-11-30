@@ -471,7 +471,7 @@ await session.thread.switch({ threadId: 'thread-8' })
 
 ### `session.thread.delete({ threadId, requestContext? })`
 
-Delete an owned thread. Deleting the active thread also clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
+Delete an owned thread. Deleting the active thread first stops the thread's active run and waits for it to stop, then clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
 
 ```typescript
 await session.thread.delete({ threadId: 'thread-8' })
