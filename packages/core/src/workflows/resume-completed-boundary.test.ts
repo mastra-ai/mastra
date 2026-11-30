@@ -652,6 +652,68 @@ describe.each([1, 2] as const)(
         expect(restarted.result).toEqual(resumed.result);
       });
 
+      it('persists the parent block completion after resuming a nested run inside a conditional entry', async () => {
+        const build = (): Built => {
+          const start = step('start', async () => ({}));
+          const gate = suspendOnceStep('gate');
+          const skipped = step('skipped', async () => ({ skipped: true }));
+          const after = step('after', async () => ({ after: true }));
+
+          const child = workflowOf('nested-child-conditional').then(gate.step).commit();
+          const workflow = workflowOf('nested-parent-conditional')
+            .then(start.step)
+            .branch([
+              [async () => true, child],
+              [async () => false, skipped.step],
+            ])
+            .then(after.step)
+            .commit();
+
+          return {
+            workflow,
+            workflows: { child },
+            fns: { start: start.fn, gate: gate.fn, skipped: skipped.fn, after: after.fn },
+          };
+        };
+
+        const { first, run, resumed, captures } = await resumeBlockWithoutData(build, [
+          'nested-child-conditional',
+          'gate',
+        ]);
+        expect(resumed.status).toBe('success');
+        expect(first.fns.after).toHaveBeenCalledTimes(1);
+        expect(first.fns.skipped).not.toHaveBeenCalled();
+
+        const parentBoundary = completedBlockCapture(
+          captures,
+          1,
+          ['nested-child-conditional'],
+          'after',
+          first.workflow.id,
+        );
+        expect(
+          parentBoundary,
+          'a payload-free nested resume never persisted the conditional parent block completion',
+        ).toBeDefined();
+
+        const childSuccessIndex = captures.findIndex(
+          capture =>
+            capture.workflowName === 'nested-child-conditional' &&
+            capture.snapshot?.status === 'success' &&
+            capture.snapshot?.context?.gate?.status === 'success',
+        );
+        const parentBoundaryIndex = captures.indexOf(parentBoundary!);
+        expect(childSuccessIndex).toBeGreaterThanOrEqual(0);
+        expect(childSuccessIndex).toBeLessThan(parentBoundaryIndex);
+
+        const { restarted, fns } = await restartFromCapture(build, run.runId, parentBoundary!);
+        expect(restarted.status).toBe('success');
+        expect(fns.gate).not.toHaveBeenCalled();
+        expect(fns.skipped).not.toHaveBeenCalled();
+        expect(fns.after).toHaveBeenCalledTimes(1);
+        expect(restarted.result).toEqual(resumed.result);
+      });
+
       it('leaves the parent suspended when an independent arm has not resumed', async () => {
         // The nested arm completes without data while the sibling arm stays suspended, so the
         // parent must not publish a running completed-block checkpoint yet.
