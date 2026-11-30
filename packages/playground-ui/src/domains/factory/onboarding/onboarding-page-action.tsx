@@ -1,6 +1,6 @@
-import { cn } from '@mastra/playground-ui/utils/cn';
 import type { ReactNode } from 'react';
-import { ONBOARDING_PINNED_PRIMARY } from './onboardingLayout';
+import { ONBOARDING_PINNED_PRIMARY } from './onboarding-layout';
+import { cn } from '@/lib/utils';
 
 /**
  * The action that finishes the whole setup, under the cards rather than in one: it commits every section,
