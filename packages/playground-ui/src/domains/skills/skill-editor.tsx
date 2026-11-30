@@ -41,6 +41,8 @@ interface SkillEditorBaseProps {
   onDiscard?: () => void;
   /** Badges, actions and notices drawn between the description and the instructions. */
   notices?: ReactNode;
+  /** The skill's own file paths, such as `examples/table.md`: typing `@` in the instructions suggests them. */
+  files?: readonly string[];
 }
 
 export type SkillEditorProps = SkillEditorBaseProps &
@@ -62,6 +64,7 @@ export function SkillEditor({
   onCreate,
   onDiscard,
   notices,
+  files,
 }: SkillEditorProps) {
   const [source, setSource] = useState<SkillSource>('write');
   const creating = onCreate !== undefined && !readOnly;
@@ -87,6 +90,7 @@ export function SkillEditor({
       instructions={edits.instructions}
       onInstructionsChange={edits.setInstructions}
       notices={notices}
+      files={files}
     />
   );
 
