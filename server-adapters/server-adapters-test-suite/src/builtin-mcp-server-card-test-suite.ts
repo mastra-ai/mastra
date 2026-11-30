@@ -1,0 +1,133 @@
+import { Mastra } from '@mastra/core/mastra';
+import { SimpleAuth } from '@mastra/core/server';
+import type { ServerConfig } from '@mastra/core/server';
+import { createTool } from '@mastra/core/tools';
+import { Ajv2020 } from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
+import { afterAll, describe, expect, it } from 'vitest';
+import { z } from 'zod/v4';
+import serverCardSchema from './server-card.schema.json' with { type: 'json' };
+
+export interface BuiltinMCPServerCardTestSuiteConfig {
+  suiteName?: string;
+  /** Serve the Mastra instance over real HTTP and return its base URL. */
+  startServer: (mastra: Mastra) => Promise<{ url: string; close: () => Promise<void> }>;
+}
+
+const MEDIA_TYPE = 'application/mcp-server-card+json';
+
+// Vendored from modelcontextprotocol/experimental-ext-server-card@28db12c9b4a379489d46e49bf1bd4a991f05c9b7.
+const ajv = new Ajv2020({ allErrors: true, strict: false });
+addFormats(ajv);
+ajv.addSchema(serverCardSchema, 'server-card.schema.json');
+const validateCard = ajv.getSchema('server-card.schema.json#/$defs/ServerCard')!;
+
+const echo = createTool({
+  id: 'echo',
+  description: 'Echoes its input',
+  inputSchema: z.object({ text: z.string() }),
+  execute: async ({ text }) => ({ echoed: text }),
+});
+
+/**
+ * The MCP Server Card (SEP-2127) the built-in MCP endpoint serves at `<endpoint>/server-card`: public, schema-valid,
+ * following `server.mcp.path`, and carrying the discovery doc's CORS and caching headers.
+ */
+export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCardTestSuiteConfig) {
+  const { suiteName = 'Built-in MCP Server Card', startServer } = config;
+
+  describe(suiteName, () => {
+    const running: { close: () => Promise<void> }[] = [];
+
+    afterAll(async () => {
+      await Promise.all(running.map(server => server.close()));
+    });
+
+    const serve = async (server: ServerConfig) => {
+      const started = await startServer(new Mastra({ logger: false, tools: { echo }, server }));
+      running.push(started);
+      return started.url;
+    };
+
+    const auth = () => new SimpleAuth({ tokens: { secret: { id: 'user-1' } } });
+
+    it('serves a schema-valid card without auth while the MCP endpoint itself requires auth', async () => {
+      const url = await serve({ auth: auth() });
+
+      const response = await fetch(`${url}/api/mcp/server-card`, { headers: { accept: MEDIA_TYPE } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe(MEDIA_TYPE);
+      expect(response.headers.get('access-control-allow-origin')).toBe('*');
+      expect(response.headers.get('access-control-expose-headers')).toBe('ETag');
+      // Derived from the request's Host, so shared caches revalidate it.
+      expect(response.headers.get('cache-control')).toBe('no-cache');
+      const card = (await response.json()) as { remotes: { supportedProtocolVersions: string[] }[] };
+      expect(validateCard(card), JSON.stringify(validateCard.errors)).toBe(true);
+      expect(card).toMatchObject({
+        name: 'localhost/mastra',
+        title: 'Mastra',
+        version: '1.0.0',
+        remotes: [{ type: 'streamable-http', url: `${url}/api/mcp` }],
+      });
+      expect(card.remotes[0]!.supportedProtocolVersions).toContain('2026-07-28');
+      expect(card.remotes[0]!.supportedProtocolVersions).toContain('2025-11-25');
+      // Public metadata only: no tools, even though the server has one.
+      expect(JSON.stringify(card)).not.toContain('echo');
+
+      const mcp = await fetch(`${url}/api/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      expect(mcp.status).toBe(401);
+    });
+
+    it('answers a matching If-None-Match with 304', async () => {
+      const url = await serve({ auth: auth() });
+      const first = await fetch(`${url}/api/mcp/server-card`);
+      const etag = first.headers.get('etag');
+      expect(etag).toMatch(/^"[0-9a-f]+"$/);
+      const second = await fetch(`${url}/api/mcp/server-card`, { headers: { 'if-none-match': etag! } });
+      expect(second.status).toBe(304);
+    });
+
+    it('follows server.mcp.path and applies card overrides, pinning the URL to oauth.resource', async () => {
+      const url = await serve({
+        auth: auth(),
+        mcp: {
+          path: '/assistant/mcp',
+          serverInfo: { name: 'Assistant', version: '2.0.0' },
+          oauth: { resource: 'https://api.example.com/api/assistant/mcp' },
+          card: { name: 'com.example/assistant', description: 'Answers questions about Example' },
+        },
+      });
+
+      expect((await fetch(`${url}/api/mcp/server-card`)).status).toBe(404);
+      const response = await fetch(`${url}/api/assistant/mcp/server-card`);
+      expect(response.status).toBe(200);
+      // Pinned to a public URL, so the card no longer depends on the request.
+      expect(response.headers.get('cache-control')).toBe('public, max-age=3600');
+      const card = (await response.json()) as { remotes: { supportedProtocolVersions: string[] }[] };
+      expect(validateCard(card), JSON.stringify(validateCard.errors)).toBe(true);
+      expect(card).toMatchObject({
+        name: 'com.example/assistant',
+        title: 'Assistant',
+        version: '2.0.0',
+        description: 'Answers questions about Example',
+        remotes: [{ type: 'streamable-http', url: 'https://api.example.com/api/assistant/mcp' }],
+      });
+    });
+
+    it('serves no card while the endpoint is off or the card is turned off', async () => {
+      // Outside dev, the built-in endpoint (and so its card) needs server.auth.
+      for (const server of [
+        {},
+        { auth: auth(), mcp: { card: false as const } },
+        { auth: auth(), mcp: { enabled: false } },
+      ]) {
+        const url = await serve(server);
+        expect((await fetch(`${url}/api/mcp/server-card`)).status, JSON.stringify(server.mcp)).toBe(404);
+      }
+    });
+  });
+}

@@ -15487,6 +15487,24 @@ export interface PostWorkflowsWorkflowIdObserveStreamLegacy_RouteContract {
 }
 
 // ============================================================================
+// Route: GET /mcp/server-card
+// ============================================================================
+export type GetMcpServerCard_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetMcpServerCard_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: never;
+  request: GetMcpServerCard_Request;
+  response: unknown;
+  responseType: 'datastream-response';
+}
+
+// ============================================================================
 // Route: ALL /mcp
 // ============================================================================
 export type AllMcp_Request = Simplify<
@@ -25991,6 +26009,7 @@ export interface RouteTypes {
   'POST /agents/:agentId/stream-legacy': PostAgentsAgentIdStreamLegacy_RouteContract;
   'POST /workflows/:workflowId/stream-legacy': PostWorkflowsWorkflowIdStreamLegacy_RouteContract;
   'POST /workflows/:workflowId/observe-stream-legacy': PostWorkflowsWorkflowIdObserveStreamLegacy_RouteContract;
+  'GET /mcp/server-card': GetMcpServerCard_RouteContract;
   'ALL /mcp': AllMcp_RouteContract;
   'GET /mcp/builtin': GetMcpBuiltin_RouteContract;
   'GET /mcp/v0/servers': GetMcpV0Servers_RouteContract;
@@ -26791,6 +26810,9 @@ export interface Client {
   };
   '/mcp/builtin': {
     GET: GetMcpBuiltin_RouteContract;
+  };
+  '/mcp/server-card': {
+    GET: GetMcpServerCard_RouteContract;
   };
   '/mcp/v0/servers': {
     GET: GetMcpV0Servers_RouteContract;

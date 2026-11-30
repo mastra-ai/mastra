@@ -54,6 +54,13 @@ export function isMissingMCPPackage(error: unknown): boolean {
  * The catalogue is loaded here as well: it imports the server adapter, which imports this route.
  */
 async function loadBuiltinMCP(mastra: Mastra) {
+  const mcp = await importMCP(mastra);
+  const { buildBuiltinMCPTools, modelSummaryOf } = await import('./catalogue');
+  return { MCPServer: mcp.MCPServer, buildBuiltinMCPTools, modelSummaryOf };
+}
+
+/** Imports `@mastra/mcp`, answering 501 when it isn't installed. */
+async function importMCP(mastra: Mastra): Promise<typeof import('@mastra/mcp')> {
   let mcp: typeof import('@mastra/mcp');
   try {
     // Keep this import directly inside `try`: bundlers such as wrangler's esbuild only accept an unresolvable
@@ -70,8 +77,7 @@ async function loadBuiltinMCP(mastra: Mastra) {
       res: Response.json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: MISSING_MCP_MESSAGE } }),
     });
   }
-  const { buildBuiltinMCPTools, modelSummaryOf } = await import('./catalogue');
-  return { MCPServer: mcp.MCPServer, buildBuiltinMCPTools, modelSummaryOf };
+  return mcp;
 }
 
 const TRACE_VIEWER_URI = 'ui://mastra/trace-viewer';
@@ -250,6 +256,52 @@ export const BUILTIN_MCP_HTTP_ROUTE: ServerRoute = createRoute({
   },
 });
 
+const BUILTIN_MCP_CARD_DESCRIPTION = 'Mastra server exposing agents, workflows, and tools over MCP';
+
+/**
+ * MCP Server Card (SEP-2127) of the built-in MCP server, at `<mounted path>/server-card`. Public: it carries only
+ * the server's identity, endpoint URL, and protocol versions, never tools, capabilities, or anything per user.
+ */
+export const BUILTIN_MCP_SERVER_CARD_ROUTE: ServerRoute = createRoute({
+  method: 'GET',
+  path: `${DEFAULT_BUILTIN_MCP_PATH}/server-card`,
+  // A Response so the card can carry its own media type, CORS, caching, and ETag headers.
+  responseType: 'datastream-response',
+  summary: 'Mastra MCP server card',
+  description: 'MCP Server Card describing the built-in MCP endpoint, for discovery before connecting',
+  tags: ['MCP'],
+  requiresAuth: false,
+  handler: async ({ mastra, routePrefix, request }) => {
+    const mcpConfig = mastra.getServer()?.mcp;
+    if (mcpConfig?.card === false || !isBuiltinMCPEnabled(mastra)) {
+      throw new HTTPException(404, { message: 'Not Found' });
+    }
+    const mcp = await importMCP(mastra);
+    // `@mastra/mcp` versions before Server Card support.
+    if (typeof mcp.serverCardResponse !== 'function') throw new HTTPException(404, { message: 'Not Found' });
+    const { url: cardUrl, ...overrides } = mcpConfig?.card ?? {};
+    const serverInfo = mcpConfig?.serverInfo ?? {};
+    const requestUrl = request?.url ?? `http://localhost${routePrefix ?? ''}${BUILTIN_MCP_SERVER_CARD_ROUTE.path}`;
+    const pinnedUrl = cardUrl ?? mcpConfig?.oauth?.resource;
+    const url = pinnedUrl ?? `${new URL(requestUrl).origin}${routePrefix ?? ''}${getBuiltinMCPMountedPath(mastra)}`;
+    const server = new mcp.MCPServer({
+      id: BUILTIN_MCP_SERVER_ID,
+      name: serverInfo.name ?? 'Mastra',
+      version: serverInfo.version ?? '1.0.0',
+      title: serverInfo.title,
+      tools: {},
+      legacy: 'stateless',
+      requestState: { key: getRequestStateKey() },
+      serverCard: { description: BUILTIN_MCP_CARD_DESCRIPTION, ...overrides, url },
+    });
+    server.__setLogger(mastra.getLogger());
+    // A card derived from the request's Host may differ per Host: shared caches revalidate it with the ETag.
+    return mcp.serverCardResponse(server.getServerCard({ url }), request ?? new Request(requestUrl), {
+      cacheControl: pinnedUrl ? undefined : 'no-cache',
+    });
+  },
+});
+
 let officialSkillFiles: Promise<Readonly<Record<string, string>>> | undefined;
 
 /** The vendored skill contents (~150 KB), loaded on the first skills request rather than at startup. */
@@ -312,19 +364,25 @@ function routeMatches(route: ServerRoute, path: string): boolean {
 
 /**
  * Returns the route as it is mounted for this Mastra instance: the built-in MCP route moves to
- * `server.mcp.path`; every other route is returned unchanged. Adapters call this while registering
- * `routes`, so the reserved-id warning and path collisions are reported at startup. A `server.mcp.path`
- * that any of `routes` would also serve falls back to `/mcp`.
+ * `server.mcp.path` and its Server Card route follows it; every other route is returned unchanged.
+ * Adapters call this while registering `routes`, so the reserved-id warning and path collisions are reported at
+ * startup. A `server.mcp.path` that any of `routes` would also serve falls back to `/mcp`.
  */
 export function resolveServerRoute(
   route: ServerRoute,
   mastra: Mastra,
   routes: readonly ServerRoute[] = [],
 ): ServerRoute {
+  if (route === BUILTIN_MCP_SERVER_CARD_ROUTE) {
+    const path = `${resolveServerRoute(BUILTIN_MCP_HTTP_ROUTE, mastra, routes).path}/server-card`;
+    return path === route.path ? route : { ...route, path };
+  }
   if (route !== BUILTIN_MCP_HTTP_ROUTE) return route;
   warnOnReservedMCPServerId(mastra);
   let path = resolveBuiltinMCPPath(mastra);
-  const taken = routes.find(other => other !== BUILTIN_MCP_HTTP_ROUTE && routeMatches(other, path));
+  const taken = routes.find(
+    other => other !== BUILTIN_MCP_HTTP_ROUTE && other !== BUILTIN_MCP_SERVER_CARD_ROUTE && routeMatches(other, path),
+  );
   if (taken && path !== DEFAULT_BUILTIN_MCP_PATH) {
     if (!warnedCollision.has(mastra)) {
       warnedCollision.add(mastra);
