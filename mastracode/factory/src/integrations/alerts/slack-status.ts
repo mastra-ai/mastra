@@ -6,8 +6,9 @@ import { factoryWorkItemUrl } from '../../links.js';
 import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import type { FactoryRunOutcome } from '../../tools/reports.js';
 import { updateCardMetadata } from './card-metadata.js';
-import { ALERT_TIMELINE_KEY } from './rules.js';
+import { ALERT_STATE_KEY, ALERT_TIMELINE_KEY } from './rules.js';
 import { alertSlackThreadOf } from './run-thread.js';
+import type { AlertCardState } from './state.js';
 
 /** Card metadata key holding the Factory's messages in the alert's Slack thread. */
 export const ALERT_SLACK_STATUS_KEY = 'alertSlackStatus';
@@ -167,10 +168,14 @@ function recoveredAtText(at: Date): string {
 function recordedRecovery(card: Card): Pick<AlertSlackStatusRecord, 'recoveredAt'> {
   const timeline = card.metadata?.[ALERT_TIMELINE_KEY];
   if (!Array.isArray(timeline)) return {};
-  const last = (timeline as Array<{ kind?: string; at?: string }>)
+  const last = (timeline as Array<{ kind?: string; at?: string; incidentId?: string }>)
     .filter(entry => entry.kind !== 'mention' && entry.kind !== 'severity_raised')
     .at(-1);
-  return last?.kind === 'recovered' && last.at ? { recoveredAt: recoveredAtText(new Date(last.at)) } : {};
+  if (last?.kind === 'recovered' && last.at) return { recoveredAt: recoveredAtText(new Date(last.at)) };
+  // A recovery during flapping folds into the episode's flap entry; the card state records when.
+  const incidents = (card.metadata?.[ALERT_STATE_KEY] as AlertCardState | undefined)?.incidents;
+  const resolvedAt = last?.kind === 'flapping' && last.incidentId ? incidents?.[last.incidentId]?.resolvedAt : null;
+  return resolvedAt ? { recoveredAt: recoveredAtText(new Date(resolvedAt)) } : {};
 }
 
 function threadOf(card: Card): AlertThreadRef | null {
