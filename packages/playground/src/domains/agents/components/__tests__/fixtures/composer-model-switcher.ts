@@ -23,3 +23,30 @@ export const gatewayProviders = {
     },
   ],
 } satisfies ListAgentsModelProvidersResponse;
+
+/** No key for Anthropic, which the agent runs on, nor for the Mastra Gateway; OpenAI has one. */
+export const missingKeyProviders = {
+  providers: [
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      envVar: 'OPENAI_API_KEY',
+      connected: true,
+      models: ['gpt-5'],
+    },
+    {
+      id: 'anthropic',
+      name: 'Anthropic',
+      envVar: 'ANTHROPIC_API_KEY',
+      connected: false,
+      models: ['claude-sonnet-4-5'],
+    },
+    {
+      id: 'mastra',
+      name: 'Gateway',
+      envVar: 'MASTRA_GATEWAY_API_KEY',
+      connected: false,
+      models: ['openai/gpt-5-mini'],
+    },
+  ],
+} satisfies ListAgentsModelProvidersResponse;
