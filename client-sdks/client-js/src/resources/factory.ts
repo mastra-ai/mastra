@@ -45,6 +45,7 @@ import type {
   WorkItemActivityResponse,
   WorkItemFilterOptionsResponse,
   WorkItemListResponse,
+  WorkItemRunStateResponse,
   WorkItemSessionRepositoryResponse,
   WorkItemStartersResponse,
 } from '@internal/factory-contract';
@@ -129,6 +130,7 @@ export type {
   WorkItemActivityResponse,
   WorkItemBoardSource,
   WorkItemFilterOptionsResponse,
+  WorkItemRunStateResponse,
   WorkItemSessionRef,
   WorkItemSessionRepositoryResponse,
   WorkItemStageEntry,
@@ -319,6 +321,11 @@ export class Factory extends BaseResource {
 
   sessionRepository(workItemId: string, { signal }: Read = {}): Promise<WorkItemSessionRepositoryResponse> {
     return this.request(`${this.project}/work-items/${encodeURIComponent(workItemId)}/session-repository`, { signal });
+  }
+
+  /** What the card's board engine recorded it doing; empty on an engine that records nothing. */
+  runState(workItemId: string, { signal }: Read = {}): Promise<WorkItemRunStateResponse> {
+    return this.request(`${this.project}/work-items/${encodeURIComponent(workItemId)}/run-state`, { signal });
   }
 
   /** When the project's cards were created and completed since `since`, and how many cards it has in all. */

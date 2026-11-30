@@ -33,6 +33,7 @@ import { QueueHealthStorage } from './domains/queue-health/base.js';
 import { SandboxEnvsStorage } from './domains/sandbox-envs/base.js';
 import { SkillOverridesStorage } from './domains/skill-overrides/base.js';
 import { SourceControlStorage } from './domains/source-control/base.js';
+import { UserPreferencesStorage } from './domains/user-preferences/base.js';
 import { VoiceSettingsStorage } from './domains/voice-settings/base.js';
 import { WorkItemsStorage } from './domains/work-items/base.js';
 import { bumpBoardVersions } from './domains/work-items/board-version.js';
@@ -190,6 +191,7 @@ export interface FactoryStorageTestSeed<T extends FactoryStorage = FactoryStorag
   projects: FactoryProjectsStorage;
   sourceControl: SourceControlStorage;
   modelDefaults: ModelDefaultsStorage;
+  preferences: UserPreferencesStorage;
   memorySettings: MemorySettingsStorage;
   customProviders: CustomProvidersStorage;
   sandboxEnvs: SandboxEnvsStorage;
@@ -227,6 +229,7 @@ export async function createFactoryStorageForTests(
   const projects = storage.registerDomain(new FactoryProjectsStorage());
   const sourceControl = storage.registerDomain(new SourceControlStorage());
   const modelDefaults = storage.registerDomain(new ModelDefaultsStorage());
+  const preferences = storage.registerDomain(new UserPreferencesStorage());
   const memorySettings = storage.registerDomain(new MemorySettingsStorage());
   const customProviders = storage.registerDomain(new CustomProvidersStorage());
   const sandboxEnvs = storage.registerDomain(new SandboxEnvsStorage());
@@ -248,6 +251,7 @@ export async function createFactoryStorageForTests(
     projects,
     sourceControl,
     modelDefaults,
+    preferences,
     memorySettings,
     customProviders,
     sandboxEnvs,

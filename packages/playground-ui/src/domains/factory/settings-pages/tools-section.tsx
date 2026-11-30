@@ -12,6 +12,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/compon
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Metadata } from '@/ds/components/Metadata';
 import { Notice } from '@/ds/components/Notice';
+import { Switch } from '@/ds/components/Switch';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
@@ -82,6 +83,15 @@ export interface SettingsToolList {
   onRetry: () => void;
 }
 
+/** Which connections sessions get, when the host lets the user choose them. */
+export interface SettingsToolSelection {
+  enabledIds: string[];
+  onToggle: (connectionId: string, enabled: boolean) => void;
+  disabled?: boolean;
+  /** Why the last save failed, such as a viewer without permission. */
+  errorMessage?: string;
+}
+
 /** What the Tools section shows: the project's connections and the tools sessions get from them. */
 export interface FactorySettingsTools {
   title: string;
@@ -96,6 +106,8 @@ export interface FactorySettingsTools {
   manageLabel?: string;
   /** Who the tools apply to. Defaults to the whole deployment. */
   scope?: SettingsScope;
+  /** Lets the user turn each connection on or off; without it every listed connection is in use. */
+  selection?: SettingsToolSelection;
 }
 
 const SECTION_LABEL = 'Mastra Connect';
@@ -138,6 +150,7 @@ export function ToolsSection() {
           toolList={tools.toolList}
           manageHref={tools.manageHref}
           manageLabel={tools.manageLabel}
+          selection={tools.selection}
         />
       )}
     </SettingsSubsection>
@@ -149,11 +162,13 @@ function ConnectionList({
   toolList,
   manageHref,
   manageLabel,
+  selection,
 }: {
   connections: SettingsToolConnection[];
   toolList: SettingsToolList;
   manageHref: string;
   manageLabel?: string;
+  selection?: SettingsToolSelection;
 }) {
   const groups = toolList.tools
     ? groupConnectTools(
@@ -176,8 +191,19 @@ function ConnectionList({
           description={<ConnectionDescription connection={connection} />}
           tools={groups?.byIntegration.get(connection.integrationId) ?? []}
           status={status}
+          toggle={
+            selection && (
+              <Switch
+                aria-label={`Select ${switchName(connection, connections)}`}
+                checked={selection.enabledIds.includes(connection.id)}
+                disabled={selection.disabled}
+                onCheckedChange={enabled => selection.onToggle(connection.id, enabled)}
+              />
+            )
+          }
         />
       ))}
+      {selection?.errorMessage && <SettingsRow label="Tools" errorMsg={selection.errorMessage} />}
       {groups && groups.other.length > 0 && (
         <ToolsDisclosure
           name={toolList.otherLabel}
@@ -231,12 +257,14 @@ function ToolsDisclosure({
   description,
   tools,
   status,
+  toggle,
 }: {
   name: string;
   media: ReactNode;
   description: ReactNode;
   tools: SettingsToolInfo[];
   status: 'pending' | 'error' | 'success';
+  toggle?: ReactNode;
 }) {
   const offered = tools.filter(tool => !tool.excluded).length;
   return (
@@ -264,6 +292,7 @@ function ToolsDisclosure({
             }
           />
         )}
+        {toggle}
       </SettingsItem>
       <CollapsibleContent className="flex gap-3 pt-3">
         <span aria-hidden className="w-avatar-md shrink-0" />
@@ -333,4 +362,13 @@ function ProviderLogo({ connection }: { connection: SettingsToolConnection }) {
       )}
     </SettingsItemIcon>
   );
+}
+
+type NamedConnection = { id: string; providerName: string; accountLabel: string | null };
+
+/** A connection's switch name: provider and account, plus the connection id when that still repeats. */
+function switchName(connection: NamedConnection, all: NamedConnection[]): string {
+  const base = (c: NamedConnection) => (c.accountLabel ? `${c.providerName} (${c.accountLabel})` : c.providerName);
+  const name = base(connection);
+  return all.filter(other => base(other) === name).length > 1 ? `${name} – ${connection.id}` : name;
 }
