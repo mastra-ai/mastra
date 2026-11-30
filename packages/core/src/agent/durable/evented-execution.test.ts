@@ -2237,6 +2237,50 @@ it('does not delay input for a running evented run with a live claim', async () 
   expect(prompts).toHaveLength(0);
 });
 
+// A takeover claims the run in storage under a newer generation before it claims the thread
+// lease. The old generation still holding the lease is not a finished run, so COR-1676's
+// stale-owner release must not evict it and start a second run on the thread.
+it('delivers input to a run being taken over instead of starting a second run', async () => {
+  vi.useFakeTimers();
+  const { workflowsStore, pubsub, mastra, event, coordinator } = await createExecution();
+  const key = 'resource\u0000thread';
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', coordinator.generation);
+  event.data.requestContext[MASTRA_DURABLE_EXECUTIONS_KEY].run = {
+    ...coordinator.claim,
+    threadId: 'thread',
+    resourceId: 'resource',
+  };
+  await participateInDurableExecution(mastra, event, async () => {});
+  const previousOwner = (await pubsub.getLeaseOwner(key))!;
+  const successor = await ExecutionFence.claim({
+    workflowsStore,
+    leaseProvider: pubsub,
+    agentId: 'agent',
+    runId: 'run',
+    mode: 'takeover',
+  });
+  successor.stopHeartbeat();
+
+  const { model, prompts } = deliveryModel('unused');
+  const agent = new Agent({ id: 'agent', name: 'agent', instructions: 'Test', model, pubsub });
+  agent.__registerMastra(mastra);
+  const followUp = agentThreadStreamRuntime.sendSignal(
+    agent,
+    { type: 'user-message', contents: 'input during takeover' },
+    { resourceId: 'resource', threadId: 'thread', ifIdle: { behavior: 'wake' } },
+    pubsub,
+  );
+  await vi.advanceTimersByTimeAsync(5_500);
+
+  expect(await followUp.accepted).toMatchObject({ action: 'deliver', runId: 'run' });
+  expect(prompts).toHaveLength(0);
+  expect(await pubsub.getLeaseOwner(key)).toBe(previousOwner);
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', successor.generation!);
+  expect(await pubsub.getLeaseOwner(key)).toBe(
+    `mastra:thread-lease:${JSON.stringify(['run', 'generation', successor.generation])}`,
+  );
+});
+
 // A suspension releases the execution claim but keeps the thread lease, so the COR-1676
 // wait must not hold up input for a parked run.
 it('does not delay input for a suspended run that keeps its thread lease', async () => {

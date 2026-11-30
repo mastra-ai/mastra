@@ -2224,7 +2224,7 @@ export class AgentThreadStreamRuntime {
   /**
    * A durable execution's heartbeat can re-take the thread lease just after its run settled and released it,
    * until the heartbeat sees the run is over and releases the lease again. Don't treat that finished run as the
-   * thread's owner: while storage shows its claim released or superseded, wait for the lease instead. If the
+   * thread's owner: while storage shows no execution owns the run, wait for the lease instead. If the
    * heartbeat never cleans up (its process died after the re-take), release that exact owner token ourselves
    * rather than delivering into the finished run. (COR-1676)
    */
@@ -2244,7 +2244,11 @@ export class AgentThreadStreamRuntime {
       await new Promise(resolve => setTimeout(resolve, Math.min(remaining, DURABLE_THREAD_CLAIM_POLL_MS)));
       lease = await provider.acquireLease(key, owner, AGENT_THREAD_LEASE_TTL_MS).catch(() => lease);
     }
-    if (!lease.acquired && lease.owner === blockingOwner && (await this.#isFinishedDurableOwner(agent, blockingOwner))) {
+    if (
+      !lease.acquired &&
+      lease.owner === blockingOwner &&
+      (await this.#isFinishedDurableOwner(agent, blockingOwner))
+    ) {
       // Release is owner-conditional, so this only clears the finished run's own token.
       await provider.releaseLease(key, blockingOwner!).catch(() => {});
       lease = await provider.acquireLease(key, owner, AGENT_THREAD_LEASE_TTL_MS).catch(() => lease);
@@ -2252,7 +2256,7 @@ export class AgentThreadStreamRuntime {
     return lease;
   }
 
-  /** Whether a thread lease owner is a durable execution whose run storage shows as released or superseded. */
+  /** Whether a thread lease owner is a durable execution whose run no execution owns any more and that is not parked. */
   async #isFinishedDurableOwner(agent: Agent<any, any, any, any>, leaseOwner: string | undefined): Promise<boolean> {
     const identity = parseThreadLeaseOwner(leaseOwner);
     if (identity?.[1] !== 'generation') return false;
@@ -2260,7 +2264,9 @@ export class AgentThreadStreamRuntime {
       const store = await agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
       if (typeof store?.supportsRunFencing !== 'function' || !(await store.supportsRunFencing())) return false;
       const record = await store.getRunOwnership({ runId: identity[0] });
-      if (record && record.leaseExpiresAt !== null && record.generation === identity[2]) return false;
+      // Any live claim — this execution's, or a successor's taking the run over before it claims the
+      // thread lease — means the run is not finished.
+      if (record && record.leaseExpiresAt !== null) return false;
       // A suspension releases the execution claim but keeps its thread lease.
       const status = await this.#readStoredRunStatus(agent, identity[0]);
       return status !== 'suspended' && status !== 'waiting';
