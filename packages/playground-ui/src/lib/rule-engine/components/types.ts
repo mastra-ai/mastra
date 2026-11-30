@@ -133,10 +133,12 @@ export const OPERATOR_LABELS: Record<ConditionOperator, string> = {
   not_in: 'not in',
   exists: 'exists',
   not_exists: 'not exists',
+  some: 'any item where',
+  every: 'every item where',
 };
 
 /**
- * All available operators
+ * Operators that test a single value. `some` and `every` test array items instead; see {@link ARRAY_FIELD_OPERATORS}.
  */
 export const OPERATORS: ConditionOperator[] = [
   'equals',
@@ -152,3 +154,8 @@ export const OPERATORS: ConditionOperator[] = [
   'exists',
   'not_exists',
 ];
+
+/**
+ * Operators offered on an array field: `some` and `every` test each item against conditions of their own.
+ */
+export const ARRAY_FIELD_OPERATORS: ConditionOperator[] = ['some', 'every', 'in', 'not_in'];

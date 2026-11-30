@@ -24,6 +24,12 @@ const schema: JsonSchema = {
   properties: {
     plan: { type: 'string', title: 'Plan' },
     seats: { type: 'number', title: 'Seats' },
+    labels: {
+      type: 'array',
+      title: 'Labels',
+      items: { type: 'object', properties: { name: { type: 'string', title: 'Name' } } },
+    },
+    tags: { type: 'array', title: 'Tags', items: { type: 'string' } },
   },
 };
 
@@ -230,5 +236,85 @@ describe('RuleBuilder', () => {
 
     fireEvent.keyDown(screen.getAllByRole('button', { name: 'Rule actions' })[0], { key: 'z', metaKey: true });
     expect(result.current?.conditions).toHaveLength(1);
+  });
+  it('tests the items of an array field: any item whose property matches', async () => {
+    const result = renderBuilder({ operator: 'AND', conditions: [{ field: 'plan', operator: 'equals', value: '' }] });
+
+    await choose(screen.getByRole('combobox', { name: 'Field' }), /^Labels$/);
+    // An array's items are reached through their own conditions, not a dotted path into the array.
+    expect(screen.queryByRole('combobox', { name: 'Property' })).toBeNull();
+    const items = screen.getByRole('group', { name: 'Item conditions' });
+    await choose(within(items).getByRole('combobox', { name: 'Field' }), /^Name$/);
+    fireEvent.change(within(items).getByRole('textbox', { name: 'Value' }), { target: { value: 'bug' } });
+
+    expect(result.current).toEqual({
+      operator: 'AND',
+      conditions: [
+        {
+          field: 'labels',
+          operator: 'some',
+          value: { operator: 'AND', conditions: [{ field: 'name', operator: 'equals', value: 'bug' }] },
+        },
+      ],
+    });
+  });
+
+  it('compares plain items themselves and keeps the item conditions when switching to every item', async () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [
+        {
+          field: 'tags',
+          operator: 'some',
+          value: { operator: 'AND', conditions: [{ field: '', operator: 'equals', value: 'urgent' }] },
+        },
+      ],
+    });
+    const items = screen.getByRole('group', { name: 'Item conditions' });
+    expect(within(items).getByText('item')).toBeTruthy();
+    expect(within(items).queryByRole('combobox', { name: 'Field' })).toBeNull();
+
+    const [operator] = screen.getAllByRole('combobox', { name: 'Operator' });
+    await choose(operator, /^every item where$/);
+    fireEvent.click(within(items).getByRole('button', { name: 'Add item condition' }));
+
+    expect(result.current?.conditions[0]).toEqual({
+      field: 'tags',
+      operator: 'every',
+      value: {
+        operator: 'AND',
+        conditions: [
+          { field: '', operator: 'equals', value: 'urgent' },
+          { field: '', operator: 'equals', value: '' },
+        ],
+      },
+    });
+
+    const [field] = screen.getAllByRole('combobox', { name: 'Field' });
+    await choose(field, /^Plan$/);
+    expect(result.current?.conditions[0]).toEqual({ field: 'plan', operator: 'equals', value: undefined });
+    expect(screen.queryByRole('group', { name: 'Item conditions' })).toBeNull();
+  });
+
+  it('undoes an added item condition apart from the value typed into it', () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [
+        {
+          field: 'tags',
+          operator: 'some',
+          value: { operator: 'AND', conditions: [{ field: '', operator: 'equals', value: '' }] },
+        },
+      ],
+    });
+    const items = screen.getByRole('group', { name: 'Item conditions' });
+    fireEvent.change(within(items).getByRole('textbox', { name: 'Value' }), { target: { value: 'urgent' } });
+    fireEvent.click(within(items).getByRole('button', { name: 'Add item condition' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(result.current?.conditions[0]?.value).toEqual({
+      operator: 'AND',
+      conditions: [{ field: '', operator: 'equals', value: 'urgent' }],
+    });
   });
 });

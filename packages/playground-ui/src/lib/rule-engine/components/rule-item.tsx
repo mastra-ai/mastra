@@ -6,6 +6,7 @@ import { DropZone } from './rule-drop-zone';
 import { RuleGrip } from './rule-grip';
 import { RuleGroupView } from './rule-group-view';
 import { InsertHere } from './rule-insert-here';
+import { isElementRuleGroup } from './rule-operator-change';
 import { RuleRow } from './rule-row';
 import {
   getNode,
@@ -47,8 +48,11 @@ export function RuleItem({
   };
 
   const changeRule = (previous: Rule, next: Rule) => {
-    // Typing a value is one change to undo, not one per keystroke.
-    const onlyValue = previous.field === next.field && previous.operator === next.operator;
+    // Typing a value is one change to undo, not one per keystroke. Adding or picking item conditions is a step each.
+    const onlyValue =
+      previous.field === next.field &&
+      previous.operator === next.operator &&
+      sameItemConditions(previous.value, next.value);
     commit(replaceNode(root, path, next), { coalesce: onlyValue ? `value:${id}` : undefined });
   };
 
@@ -88,5 +92,17 @@ export function RuleItem({
         <RuleGroupView group={node} path={path} onRemove={remove} />
       )}
     </div>
+  );
+}
+
+/** Whether two values hold the same item conditions apart from what is typed into them. */
+function sameItemConditions(previous: unknown, next: unknown): boolean {
+  if (!isElementRuleGroup(previous) || !isElementRuleGroup(next)) return true;
+  return (
+    previous.operator === next.operator &&
+    previous.conditions.length === next.conditions.length &&
+    previous.conditions.every(
+      (rule, i) => rule.field === next.conditions[i]?.field && rule.operator === next.conditions[i]?.operator,
+    )
   );
 }

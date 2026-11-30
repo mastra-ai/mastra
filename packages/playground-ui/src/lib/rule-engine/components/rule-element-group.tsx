@@ -1,0 +1,139 @@
+import type { ElementRuleGroup, Rule } from '../types';
+
+import { RuleConnector } from './rule-connector';
+import { RuleFieldSelect } from './rule-field-select';
+import { withOperator } from './rule-operator-change';
+import { RuleOperatorSelect } from './rule-operator-select';
+import { RuleValueInput } from './rule-value-input';
+import { getFieldOptionAtPath, getPropertyType } from './schema-utils';
+import type { JsonSchema, JsonSchemaProperty } from './types';
+import { OPERATORS } from './types';
+import { Button } from '@/ds/components/Button';
+import { Txt } from '@/ds/components/Txt';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
+import { TrashIcon } from '@/ds/icons/TrashIcon';
+import { SettingsContainer } from '@/ds/new/settings/settings-container';
+
+const PRIMITIVE_TYPES = new Set(['string', 'number', 'boolean', 'integer']);
+
+/**
+ * The conditions `some` and `every` test each item of an array against. Items with properties get a field picker;
+ * plain items (strings, numbers) are compared themselves, under the empty field.
+ */
+export function RuleElementGroup({
+  items,
+  group,
+  onChange,
+}: {
+  items: JsonSchemaProperty | undefined;
+  group: ElementRuleGroup;
+  onChange: (group: ElementRuleGroup) => void;
+}) {
+  const itemSchema: JsonSchema | undefined =
+    items && getPropertyType(items) === 'object' ? { type: 'object', properties: items.properties } : undefined;
+
+  const replace = (index: number, rule: Rule) =>
+    onChange({ ...group, conditions: group.conditions.map((condition, i) => (i === index ? rule : condition)) });
+
+  return (
+    <SettingsContainer role="group" aria-label="Item conditions" className="flex-1">
+      {group.conditions.map((condition, index) => (
+        <div key={index} className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start">
+          <RuleConnector
+            index={index}
+            operator={group.operator}
+            onChange={operator => onChange({ ...group, operator })}
+          />
+          <ElementRuleRow
+            itemSchema={itemSchema}
+            itemType={items ? getPropertyType(items) : undefined}
+            rule={condition}
+            onChange={rule => replace(index, rule)}
+            onRemove={() => onChange({ ...group, conditions: group.conditions.filter((_, i) => i !== index) })}
+          />
+        </div>
+      ))}
+
+      <div className="flex flex-wrap items-center gap-1">
+        <Button
+          type="button"
+          onClick={() =>
+            onChange({ ...group, conditions: [...group.conditions, { field: '', operator: 'equals', value: '' }] })
+          }
+          variant="ghost"
+          size="sm"
+          icon={<IconPlusMedium />}
+        >
+          Add item condition
+        </Button>
+      </div>
+    </SettingsContainer>
+  );
+}
+
+function ElementRuleRow({
+  itemSchema,
+  itemType,
+  rule,
+  onChange,
+  onRemove,
+}: {
+  itemSchema: JsonSchema | undefined;
+  itemType: string | undefined;
+  rule: Rule;
+  onChange: (rule: Rule) => void;
+  onRemove: () => void;
+}) {
+  const fieldType = itemSchema ? getFieldOptionAtPath(itemSchema, rule.field)?.type : itemType;
+  const isPrimitive = fieldType !== undefined && PRIMITIVE_TYPES.has(fieldType);
+  const isArray = fieldType === 'array';
+  const showValueInput =
+    rule.operator !== 'exists' &&
+    rule.operator !== 'not_exists' &&
+    (isPrimitive || (isArray && (rule.operator === 'in' || rule.operator === 'not_in')));
+
+  return (
+    <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {itemSchema ? (
+          <RuleFieldSelect schema={itemSchema} value={rule.field} onChange={field => onChange({ ...rule, field })} />
+        ) : (
+          <span className="flex h-control-sm items-center">
+            <Txt as="span" variant="body-sm" tone="muted">
+              item
+            </Txt>
+          </span>
+        )}
+
+        {(isPrimitive || isArray) && (
+          <>
+            <RuleOperatorSelect
+              value={rule.operator}
+              onChange={operator => onChange(withOperator(rule, operator))}
+              operators={isArray ? (['in', 'not_in'] as const) : OPERATORS}
+            />
+            {showValueInput && (
+              <RuleValueInput
+                value={rule.value}
+                onChange={value => onChange({ ...rule, value })}
+                operator={rule.operator}
+                fieldType={fieldType}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+      <Button
+        type="button"
+        onClick={onRemove}
+        tooltip="Remove item condition"
+        size="icon-sm"
+        variant="ghost"
+        className="shrink-0"
+      >
+        <TrashIcon />
+      </Button>
+    </div>
+  );
+}

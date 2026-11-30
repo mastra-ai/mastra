@@ -248,6 +248,104 @@ describe('evaluateRuleGroup', () => {
     });
   });
 
+  describe('some / every', () => {
+    const pullRequest = {
+      labels: [{ name: 'bug' }, { name: 'docs' }],
+      reviews: [
+        { state: 'commented', user: { login: 'alice' } },
+        { state: 'approved', user: { login: 'bob' } },
+      ],
+      sizes: [3, 5],
+    };
+    const on = (field: string, operator: 'some' | 'every', ...conditions: Rule[]): RuleGroup => ({
+      operator: 'AND',
+      conditions: [{ field, operator, value: { operator: 'AND', conditions } }],
+    });
+
+    it('passes some when one element matches', () => {
+      expect(
+        evaluateRuleGroup(on('labels', 'some', { field: 'name', operator: 'equals', value: 'bug' }), pullRequest),
+      ).toBe(true);
+      expect(
+        evaluateRuleGroup(on('labels', 'some', { field: 'name', operator: 'equals', value: 'wontfix' }), pullRequest),
+      ).toBe(false);
+    });
+
+    it('tests every element condition against the same element', () => {
+      const approvedBy = (login: string) =>
+        on(
+          'reviews',
+          'some',
+          { field: 'state', operator: 'equals', value: 'approved' },
+          { field: 'user.login', operator: 'equals', value: login },
+        );
+      expect(evaluateRuleGroup(approvedBy('bob'), pullRequest)).toBe(true);
+      // alice reviewed and someone approved, but alice didn't approve.
+      expect(evaluateRuleGroup(approvedBy('alice'), pullRequest)).toBe(false);
+    });
+
+    it('passes every only when all elements match', () => {
+      expect(evaluateRuleGroup(on('labels', 'every', { field: 'name', operator: 'exists' }), pullRequest)).toBe(true);
+      expect(
+        evaluateRuleGroup(on('labels', 'every', { field: 'name', operator: 'equals', value: 'bug' }), pullRequest),
+      ).toBe(false);
+    });
+
+    it('negates every with a negative element condition, so no element matches', () => {
+      const noWontfix = on('labels', 'every', { field: 'name', operator: 'not_equals', value: 'wontfix' });
+      expect(evaluateRuleGroup(noWontfix, pullRequest)).toBe(true);
+      expect(evaluateRuleGroup(noWontfix, { labels: [{ name: 'wontfix' }] })).toBe(false);
+    });
+
+    it('tests plain values with an empty field', () => {
+      expect(
+        evaluateRuleGroup(on('sizes', 'every', { field: '', operator: 'greater_than', value: 2 }), pullRequest),
+      ).toBe(true);
+      expect(
+        evaluateRuleGroup(on('sizes', 'some', { field: '', operator: 'greater_than', value: 5 }), pullRequest),
+      ).toBe(false);
+    });
+
+    it('fails some and passes every on an empty array', () => {
+      const name = { field: 'name', operator: 'equals', value: 'bug' } as const;
+      expect(evaluateRuleGroup(on('labels', 'some', name), { labels: [] })).toBe(false);
+      expect(evaluateRuleGroup(on('labels', 'every', name), { labels: [] })).toBe(true);
+    });
+
+    it('fails both on a field that is missing or not an array', () => {
+      const name = { field: 'name', operator: 'exists' } as const;
+      for (const context of [{}, { labels: null }, { labels: 'bug' }, { labels: { name: 'bug' } }]) {
+        expect(evaluateRuleGroup(on('labels', 'some', name), context)).toBe(false);
+        expect(evaluateRuleGroup(on('labels', 'every', name), context)).toBe(false);
+      }
+    });
+
+    it('fails without element conditions', () => {
+      const group: RuleGroup = { operator: 'AND', conditions: [{ field: 'labels', operator: 'some', value: 'bug' }] };
+      expect(evaluateRuleGroup(group, pullRequest)).toBe(false);
+    });
+
+    it('works inside nested groups', () => {
+      const group: RuleGroup = {
+        operator: 'OR',
+        conditions: [
+          { field: 'draft', operator: 'equals', value: true },
+          {
+            operator: 'AND',
+            conditions: [
+              {
+                field: 'labels',
+                operator: 'some',
+                value: { operator: 'AND', conditions: [{ field: 'name', operator: 'equals', value: 'docs' }] },
+              },
+            ],
+          },
+        ],
+      };
+      expect(evaluateRuleGroup(group, pullRequest)).toBe(true);
+    });
+  });
+
   describe('unknown operator', () => {
     it('should return false for an unknown operator', () => {
       const group: RuleGroup = {
