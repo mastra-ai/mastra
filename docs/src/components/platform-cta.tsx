@@ -1,28 +1,15 @@
-import { useLocation } from '@docusaurus/router'
 import { ArrowUpRight, Cloud } from 'lucide-react'
 
 import { Button } from './ui/button'
 import { Card } from './ui/card'
-import { SITE_SECTION_ROOTS } from '@site/src/utils/canonical-url'
 
 const signupUrl = 'https://projects.mastra.ai/sign-up'
 
-const sectionPattern = new RegExp(`^(?:/ja)?(?:${Object.values(SITE_SECTION_ROOTS).join('|')})(?:/|$)`)
-
-/** Whether the platform CTA renders on this path: every docs, integrations, models and reference page. */
-export function showsPlatformCta(pathname: string): boolean {
-  return sectionPattern.test(pathname)
-}
-
 // Inverted fill: the one high-contrast action on the page, in both themes.
 const primaryAction =
-  'bg-(--mastra-text-primary) text-(--ifm-background-color)! no-underline! transition-[opacity,transform] duration-150 ease-out hover:opacity-85 active:scale-[0.97]'
+  'bg-(--mastra-text-primary) text-(--ifm-background-color)! no-underline! transition-[background-color,transform] duration-150 ease-out hover:bg-[color-mix(in_oklab,var(--mastra-text-primary)_85%,var(--ifm-background-color))] active:scale-[0.97]'
 
 export default function PlatformCta({ placement }: { placement: 'header' | 'card' }) {
-  const { pathname } = useLocation()
-
-  if (!showsPlatformCta(pathname)) return null
-
   if (placement === 'header') {
     return (
       <Button
