@@ -241,6 +241,7 @@ import type { ExecutionFence, UntrackedRunLiveness } from './durable/execution-f
 import {
   assertExecutionOwned,
   EXECUTION_ABANDONED_ERROR_ID,
+  EXECUTION_CONFLICT_ERROR_ID,
   DurableExecutionFenceError,
   EXECUTION_UNVERIFIED_ERROR_ID,
   fencePubSub,
@@ -11370,9 +11371,33 @@ export class Agent<
     return this.#resolveExecutionEngine()?.closeParkedRunSignals(runId);
   }
 
-  /** @internal Close the stored signals of a parked run that an abort requested by another process releases here. */
-  __closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
-    return this.#closeParkedRunSignals(runId);
+  /**
+   * @internal Close the stored signals of a parked run that an abort requested by another process releases here.
+   * With `exclusiveOfResume`, the close holds the run's execution claim from its snapshot read through its commit, as
+   * a resume segment does. A resume that starts meanwhile waits for it, instead of consuming a signal that the close,
+   * working from the snapshot it read before, would then return to pending. Resolves `false` while another
+   * execution holds the run.
+   */
+  __closeParkedRunSignals(runId: string, options?: { exclusiveOfResume?: boolean }): Promise<boolean> | undefined {
+    if (!options?.exclusiveOfResume || !this.__usesSharedRunLog() || !this.#resolveExecutionEngine()) {
+      return this.#closeParkedRunSignals(runId);
+    }
+    return this.#closeParkedRunSignalsExclusively(runId);
+  }
+
+  async #closeParkedRunSignalsExclusively(runId: string): Promise<boolean> {
+    let executionFence: ExecutionFence;
+    try {
+      executionFence = await this.#claimExecution(runId, 'acquire');
+    } catch (error) {
+      if (error instanceof MastraError && error.id === EXECUTION_CONFLICT_ERROR_ID) return false;
+      throw error;
+    }
+    let closed = false;
+    await executionFence.settle(async () => {
+      closed = (await this.#closeParkedRunSignals(runId)) ?? false;
+    });
+    return closed;
   }
 
   async #cancelAndCloseParkedRun(runId: string): Promise<boolean> {

@@ -1,9 +1,11 @@
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
+import { Agent } from '../../../../agent/agent';
 import { getRunRegistryEntry } from '../../../../agent/durable/run-registry';
 import { AgentThreadStreamRuntime } from '../../../../agent/thread-stream-runtime';
 import type { PubSub } from '../../../../events/pubsub';
 import { MockMemory } from '../../../../memory';
+import { InMemoryMemory } from '../../../../storage/domains/memory/inmemory';
 import type { MastraModelOutput } from '../../../../stream/base/output';
 import type { ChunkType } from '../../../../stream/types';
 import { createTool } from '../../../../tools';
@@ -1126,6 +1128,219 @@ describeForAllEngines(
           .getRequests()
           .findIndex(request => JSON.stringify(request.body.messages).includes(ANSWER_FOLLOW_UP));
         expect(firstFollowUpRequest).toBeGreaterThanOrEqual(seen.requestsWhenResumed);
+      },
+    );
+
+    // Technical: a follow-up queued on a parked storage-backed run releases the run, closing its stored signals with
+    // what its snapshot says it consumed. An explicit resume that started after the close read that snapshot took the
+    // follow-up for its own model request; the close then committed with the older snapshot and put the follow-up back
+    // to pending while the resumed run was answering it, so another run could take it again. (#30190)
+    (engine === 'evented' || engine === 'native-evented' ? it : it.skip)(
+      'keeps a follow-up an explicit resume took while the parked run was being released out of the pending queue (#30190)',
+      async () => {
+        const ANSWER_FOLLOW_UP = 'Here is a note for the parked run';
+        const seen = { answers: [] as string[], followUpRequests: 0 };
+        let letModelAnswer!: () => void;
+        const modelMayAnswer = new Promise<void>(resolve => (letModelAnswer = resolve));
+        onTestFinished(() => letModelAnswer());
+        const llm = getMock();
+        const askTool = createTool({
+          id: 'ask',
+          description: 'Asks the user a question',
+          inputSchema: z.object({ question: z.string() }),
+          suspendSchema: z.object({ message: z.string() }),
+          resumeSchema: z.object({ answer: z.string() }),
+          execute: async ({ question }, context) => {
+            if (!context?.agent?.resumeData) return context?.agent?.suspend({ message: question });
+            seen.answers.push(context.agent.resumeData.answer);
+            return { answer: context.agent.resumeData.answer };
+          },
+        });
+        const memory = new MockMemory();
+        const shared = await createSharedAgent(llm, {
+          tools: { askTool },
+          memory,
+          defaultOptions: { autoResumeSuspendedTools: true },
+          engine,
+        });
+        const threadId = globalThis.crypto.randomUUID();
+        const resourceId = globalThis.crypto.randomUUID();
+        // The first request that carries the follow-up is answered once the test lets it, so the run that took the
+        // follow-up holds it, not yet stored in the thread, until then.
+        llm.onMessage(new RegExp(ANSWER_FOLLOW_UP), async () => {
+          if (seen.followUpRequests++ === 0) await modelMayAnswer;
+          return { content: 'FOLLOW_UP_SEEN' };
+        });
+        llm.on({ endpoint: 'chat', toolCallId: 'call-q1', hasToolResult: true }, { content: 'RESUMED_REPLY' });
+
+        const first = await runLoopScenario({
+          engine,
+          llm,
+          sharedAgent: shared,
+          prompt: 'Ask me a question',
+          memory,
+          threadId,
+          resourceId,
+          fixtures: mock => {
+            mock.onMessage(/Ask me a question/, {
+              toolCalls: [{ id: 'call-q1', name: 'ask', arguments: { question: 'first?' } }],
+            });
+          },
+          collectChunks: true,
+        });
+        expect(first.chunks!.some(c => c.type === 'tool-call-suspended')).toBe(true);
+        const runId = first.output.runId;
+
+        // The ids of the stored signals each run took.
+        const claimPendingSignals = InMemoryMemory.prototype.claimPendingSignals;
+        const taken = new Map<string, Set<string>>();
+        const claim = vi
+          .spyOn(InMemoryMemory.prototype, 'claimPendingSignals')
+          .mockImplementation(async function (this: InMemoryMemory, args) {
+            const claimed = await claimPendingSignals.call(this, args);
+            for (const message of claimed) {
+              taken.set(args.runId, (taken.get(args.runId) ?? new Set()).add(message.id));
+            }
+            return claimed;
+          });
+        onTestFinished(() => claim.mockRestore());
+        // The release's close of the parked run's signals waits once it has read the run's snapshot.
+        const closeSignalRun = InMemoryMemory.prototype.closeSignalRun;
+        const closing: string[] = [];
+        let signalStore: InMemoryMemory | undefined;
+        let letCloseCommit!: () => void;
+        const closeMayCommit = new Promise<void>(resolve => (letCloseCommit = resolve));
+        onTestFinished(() => letCloseCommit());
+        let closeCommitted!: () => void;
+        const closeCommit = new Promise<void>(resolve => (closeCommitted = resolve));
+        const close = vi
+          .spyOn(InMemoryMemory.prototype, 'closeSignalRun')
+          .mockImplementationOnce(async function (this: InMemoryMemory, args) {
+            closing.push(args.runId);
+            signalStore = this;
+            await closeMayCommit;
+            try {
+              return await closeSignalRun.call(this, args);
+            } finally {
+              closeCommitted();
+            }
+          });
+        onTestFinished(() => close.mockRestore());
+
+        await shared.agent.sendMessage(ANSWER_FOLLOW_UP, { resourceId, threadId }).accepted;
+        await vi.waitFor(() => expect(closing).toEqual([runId]));
+
+        // The user answers the parked tool while that close is in flight.
+        const resumed = shared.agent.resumeStream({ answer: 'first answer' }, { runId, toolCallId: 'call-q1' });
+        // Long enough for a resume that doesn't wait for the close to take the follow-up.
+        await new Promise(resolve => setTimeout(resolve, 500));
+        letCloseCommit();
+        await closeCommit;
+        // The close gave back no signal that the resumed run holds.
+        const pendingAfterClose = (await signalStore!.listPendingSignals({ threadId })).map(message => message.id);
+        expect(pendingAfterClose.filter(id => taken.get(runId)?.has(id))).toEqual([]);
+
+        await vi.waitFor(() => expect(seen.followUpRequests).toBe(1), { timeout: 7_000 });
+        letModelAnswer();
+        for await (const _chunk of (await resumed).fullStream) {
+          // drain
+        }
+        const view = await shared.agent.subscribeToThread({ resourceId, threadId });
+        onTestFinished(() => view.unsubscribe());
+        await vi.waitFor(() => expect(view.activeRunId()).toBeNull(), { timeout: 7_000 });
+        // Long enough for another turn that took the follow-up to reach the model.
+        await new Promise(resolve => setTimeout(resolve, 500));
+
+        expect(seen.answers).toEqual(['first answer']);
+        expect(seen.followUpRequests).toBe(1);
+        expect(await signalStore!.listPendingSignals({ threadId })).toEqual([]);
+      },
+    );
+
+    // A close that didn't commit (its run's committed state wasn't readable yet, or a resume held the run) leaves the
+    // parked run holding the thread, and the release tries again a few times before it gives up. (#30190)
+    (engine === 'evented' || engine === 'native-evented' ? describe : describe.skip)(
+      'when the close of a parked run that a follow-up releases does not commit (#30190)',
+      () => {
+        async function parkWithFollowUp(closeResults: (attempt: number) => boolean) {
+          const FOLLOW_UP_NOTE = 'Here is a note for the parked run';
+          const seen = { followUpRequests: 0, closeAttempts: 0 };
+          const llm = getMock();
+          const askTool = createTool({
+            id: 'ask',
+            description: 'Asks the user a question',
+            inputSchema: z.object({ question: z.string() }),
+            suspendSchema: z.object({ message: z.string() }),
+            resumeSchema: z.object({ answer: z.string() }),
+            execute: async ({ question }, context) => context?.agent?.suspend({ message: question }),
+          });
+          const memory = new MockMemory();
+          const shared = await createSharedAgent(llm, {
+            tools: { askTool },
+            memory,
+            defaultOptions: { autoResumeSuspendedTools: true },
+            engine,
+          });
+          const threadId = globalThis.crypto.randomUUID();
+          const resourceId = globalThis.crypto.randomUUID();
+          llm.onMessage(new RegExp(FOLLOW_UP_NOTE), () => {
+            seen.followUpRequests++;
+            return { content: 'FOLLOW_UP_SEEN' };
+          });
+          const first = await runLoopScenario({
+            engine,
+            llm,
+            sharedAgent: shared,
+            prompt: 'Ask me a question',
+            memory,
+            threadId,
+            resourceId,
+            fixtures: mock => {
+              mock.onMessage(/Ask me a question/, {
+                toolCalls: [{ id: 'call-q1', name: 'ask', arguments: { question: 'first?' } }],
+              });
+            },
+            collectChunks: true,
+          });
+          expect(first.chunks!.some(c => c.type === 'tool-call-suspended')).toBe(true);
+          const closeParkedRunSignals = Agent.prototype.__closeParkedRunSignals;
+          const close = vi.spyOn(Agent.prototype, '__closeParkedRunSignals').mockImplementation(function (
+            this: Agent,
+            ...args: Parameters<Agent['__closeParkedRunSignals']>
+          ) {
+            return closeResults(seen.closeAttempts++)
+              ? closeParkedRunSignals.apply(this, args)
+              : Promise.resolve(false);
+          });
+          onTestFinished(() => close.mockRestore());
+          await shared.agent.sendMessage(FOLLOW_UP_NOTE, { resourceId, threadId }).accepted;
+          const view = await shared.agent.subscribeToThread({ resourceId, threadId });
+          onTestFinished(() => view.unsubscribe());
+          return { seen, view, runId: first.output.runId };
+        }
+
+        it('starts the follow-up turn once a later close commits', async () => {
+          const { seen, view } = await parkWithFollowUp(attempt => attempt > 0);
+          await vi.waitFor(() => expect(seen.followUpRequests).toBe(1), { timeout: 7_000 });
+          await vi.waitFor(() => expect(view.activeRunId()).toBeNull(), { timeout: 7_000 });
+          expect(seen.closeAttempts).toBe(2);
+        });
+
+        it('keeps the parked run on the thread after every retry failed', async () => {
+          const { seen, view, runId } = await parkWithFollowUp(() => false);
+          // Each release makes a first attempt and six retries, 6.3 s apart in all; a request to release the run that
+          // arrives meanwhile gets one more release once that one gives up. Wait until no attempt starts for longer
+          // than the longest retry delay.
+          let attempts = -1;
+          while (attempts !== seen.closeAttempts) {
+            attempts = seen.closeAttempts;
+            await new Promise(resolve => setTimeout(resolve, 4_000));
+          }
+          expect(attempts).toBeGreaterThanOrEqual(7);
+          expect(attempts % 7).toBe(0);
+          expect(seen.followUpRequests).toBe(0);
+          expect(view.activeRunId()).toBe(runId);
+        }, 40_000);
       },
     );
 

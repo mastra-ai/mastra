@@ -4868,8 +4868,10 @@ export class AgentThreadStreamRuntime {
             if (!holds() || !(await this.#hasStoredRunInput(state, key, record))) return 'kept';
             // A resume that took its hold during the read keeps the run's signals for its next model request.
             if (!holds()) return 'kept';
-            // `false`: the run was left open, as when its committed state isn't readable yet.
-            if ((await record.agent.__closeParkedRunSignals?.(runId)) === false) return 'retry';
+            // `false`: the run was left open, as when its committed state isn't readable yet or a resume holds it.
+            if ((await record.agent.__closeParkedRunSignals?.(runId, { exclusiveOfResume: true })) === false) {
+              return 'retry';
+            }
             if (!holds()) return 'kept';
             state.activeThreadRunIds.delete(key);
             if (state.activeThreadStreamIds.get(key) === record.streamId) state.activeThreadStreamIds.delete(key);
