@@ -16,6 +16,7 @@ import {
   workItemActivityResponseSchema,
   workItemFilterOptionsResponseSchema,
   workItemListResponseSchema,
+  workItemRunStateResponseSchema,
   workItemSessionRepositoryResponseSchema,
   workItemStartersResponseSchema,
   cardRuleGroupSchema,
@@ -1520,6 +1521,8 @@ export const FACTORY_ROUTE_CONTRACTS = {
               context: z.string().optional(),
               /** @deprecated Use `context`. */
               role: z.string().optional(),
+              /** The agent that runs the phase (`runner.agentId`); `code-agent` unless a host names its own. */
+              agentId: z.string().optional(),
               /** The skill the phase's runner starts when a card enters it (`runner.skill`). */
               skill: z.string().optional(),
               /** The objective the phase's runs pursue as a goal (`runner.goal`). */
@@ -1725,6 +1728,14 @@ export const FACTORY_ROUTE_CONTRACTS = {
     description: 'Count the cards behind each new-session starter on the default board',
     pathSchema: projectPathSchema,
     responseSchema: workItemStartersResponseSchema,
+  },
+  workItemRunState: {
+    method: 'GET',
+    path: '/web/factory/projects/:id/work-items/:workItemId/run-state',
+    description:
+      "Show what a card is doing as its board's engine recorded it: phase, step state, probes, attempts, last outcome and why it needs attention",
+    pathSchema: transitionPathSchema,
+    responseSchema: workItemRunStateResponseSchema,
   },
   workItemActivity: {
     method: 'GET',

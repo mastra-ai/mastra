@@ -646,6 +646,9 @@ export class MessageList {
       ...(lastStepBoundary ? { lastStepBoundary } : {}),
       ...(prunedResponseMessageIds.length > 0 ? { prunedResponseMessageIds } : {}),
       ...(this.#embeddedMessages.size > 0 ? { embeddedMessages: Object.fromEntries(this.#embeddedMessages) } : {}),
+      ...(this.responseMessageSplits.size > 0
+        ? { responseMessageSplits: Object.fromEntries(this.responseMessageSplits) }
+        : {}),
     };
   }
 
@@ -697,7 +700,7 @@ export class MessageList {
     this.taggedSystemMessages = data.taggedSystemMessages;
     this.memoryInfo = data.memoryInfo;
     this._agentNetworkAppend = data.agentNetworkAppend;
-    this.responseMessageSplits.clear();
+    this.responseMessageSplits = new Map(Object.entries(state.responseMessageSplits ?? {}));
     for (const message of this.messages) {
       this.updateLastCreatedAt(message);
     }
