@@ -129,7 +129,7 @@ Knowledge creates any folder on the path that doesn't exist yet as an empty page
 A path item is refused as `invalid` when:
 
 - It also sets `fallbackParent`, or sets `parent` to anything other than `null`.
-- Its path is empty, or a segment is empty.
+- Its path is empty, or a segment is empty or only whitespace.
 - The target's path and the item's path together are more than ten keys deep, or a segment is too long for a page key.
 - Its `sourceId` starts with `~path:`. Knowledge keeps that prefix for the folders it creates.
 

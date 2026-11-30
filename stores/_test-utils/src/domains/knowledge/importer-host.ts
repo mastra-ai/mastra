@@ -2839,6 +2839,15 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(await page('notion/guide/x')).toBeNull();
     });
 
+    it('refuses a path with a blank segment and still saves the rest of the flush', async () => {
+      const { run, page } = await pathSetup();
+      expect(await run([at('x', [' ', 'x']), at('y', ['docs', '\t']), at('z', ['z'])])).toMatchObject({
+        counts: { created: 1, refused: 2 },
+        refused: [expect.objectContaining({ sourceId: 'x' }), expect.objectContaining({ sourceId: 'y' })],
+      });
+      expect(await page('notion/z')).not.toBeNull();
+    });
+
     it('promotes an item onto its own folder: it keeps its id, takes the folder siblings, and the folder goes', async () => {
       const { run, page, node, storage } = await pathSetup();
       await run([at('x', ['docs', 'x']), at('y', ['docs', 'y'])]);

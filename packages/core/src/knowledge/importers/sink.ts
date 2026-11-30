@@ -201,7 +201,7 @@ export const KNOWLEDGE_IMPORT_PATH_STUB_PREFIX = '~path:';
 
 /**
  * Why an item can never land, whatever the store holds: a reserved `sourceId`, or a `path` the host
- * can't place (with `parent` or `fallbackParent`, empty, an empty segment, a page key too long to
+ * can't place (with `parent` or `fallbackParent`, empty, an empty or blank segment, a page key too long to
  * link to, or deeper than a page can sit under a target `targetDepth` keys deep). Null when it can.
  */
 export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, targetDepth: number): string | null {
@@ -213,7 +213,7 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
   if (item.parent != null || item.fallbackParent !== undefined)
     return 'path is not allowed with parent or fallbackParent';
   if (path.length === 0) return 'path must have at least one segment';
-  if (path.some(segment => !segment)) return 'path segments must not be empty';
+  if (path.some(segment => !segment.trim())) return 'path segments must not be empty or blank';
   // The encoded key, which can be three times the segment.
   if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
     return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;

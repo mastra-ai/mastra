@@ -84,6 +84,7 @@ describe('importer item paths', () => {
     ['path with fallbackParent', { path: ['a'], fallbackParent: 'p' }, /parent/],
     ['an empty path', { path: [] }, /at least one segment/],
     ['an empty segment', { path: ['a', ''] }, /must not be empty/],
+    ['a blank segment', { path: [' ', 'a'] }, /must not be empty or blank/],
     ['a reserved sourceId', { sourceId: '~path:a' }, /must not start with "~path:"/],
     ['a reserved sourceId with a path', { sourceId: '~path:a', path: ['a'] }, /must not start/],
     ['a path deeper than ten levels', { path: Array.from({ length: 10 }, (_, i) => `s${i}`) }, /10 levels/],
