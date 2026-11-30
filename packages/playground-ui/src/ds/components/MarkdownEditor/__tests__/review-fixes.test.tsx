@@ -69,6 +69,18 @@ describe('MarkdownEditor — keeping the line when the caret goes to its start',
   });
 });
 
+describe('MarkdownEditor — closing heading marks', () => {
+  it('shows the closing # while the caret is on the heading, so typing at the end lands in view', () => {
+    const { view } = open('# Title #');
+    const shown = () => [...document.querySelectorAll('.cm-line')].map(line => line.textContent);
+
+    expect(shown()).toEqual(['Title']);
+    placeCaret(view, view.state.doc.length);
+
+    expect(shown()).toEqual(['Title #']);
+  });
+});
+
 describe('MarkdownEditor — Turn into keeps text that only looks like markup', () => {
   it('keeps a number at the start of a heading', async () => {
     const { view, saved } = open('# 1. Install');

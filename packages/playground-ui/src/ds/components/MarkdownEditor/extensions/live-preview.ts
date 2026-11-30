@@ -122,7 +122,10 @@ function previewDecorations(view: EditorView): DecorationSet {
         const parent = node.parent;
         if (!parent) return;
         if (name === 'HeaderMark' && parent.name.startsWith('ATXHeading')) {
-          hideBlockMark(headerMarkSpan(state, node, parent), line);
+          // A closing `#` shows with the caret on the line, so typing at the end never lands behind hidden text.
+          const span = headerMarkSpan(state, node, parent);
+          if (node.from === parent.from) hideBlockMark(span, line);
+          else hideUnlessTouched(span, line);
         } else if (name === 'QuoteMark') {
           const blank = Math.min(1, leadingBlanks(state.sliceDoc(ref.to, line.to)));
           hideBlockMark({ from: ref.from, to: ref.to + blank }, line);
