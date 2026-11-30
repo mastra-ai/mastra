@@ -1467,19 +1467,16 @@ describe('the workflow board engine', () => {
     // Told again, or told of another failure or a Stop while it already needs attention: nothing more.
     await engine.runFailed(seat, { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'decision-1' });
     await engine.runFailed(seat, { code: 'run_overdue', attempt: 1, terminal: true, decisionId: 'decision-2' });
-    await engine.runStopped({ ...seat, stoppedAt: Date.now() }, { userId: 'user-1' });
+    await engine.runStopped(seat, { userId: 'user-1' });
     expect(audited).toHaveLength(1);
 
     // Started again and stopped by a person: a second entry, under that person.
     await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
-    await engine.runStopped(
-      { ...seat, stoppedAt: Date.now() },
-      {
-        userId: 'user-1',
-        actorProfile: { name: 'Ada Lovelace' },
-        context: { userAgent: 'test-browser' },
-      },
-    );
+    await engine.runStopped(seat, {
+      userId: 'user-1',
+      actorProfile: { name: 'Ada Lovelace' },
+      context: { userAgent: 'test-browser' },
+    });
     expect(audited).toHaveLength(2);
     expect(audited[1]).toMatchObject({
       actorId: 'user-1',
