@@ -666,10 +666,22 @@ describe('the workflow board engine', () => {
     };
 
     const running = await within(60_000, () =>
-      engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' }),
+      engine.runFailed(card, {
+        code: 'run_failed',
+        attempt: 1,
+        terminal: false,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
+      }),
     );
     // A retry of the same phase run is the same stretch of running.
-    await engine.runFailed(card, { code: 'run_failed', attempt: 2, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 2,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     await expect(deadline()).resolves.toBe(running);
 
     await within(5_000, () => engine.runEnded({ ...binding, runEnd: 'run-1' }, engine));
@@ -682,9 +694,24 @@ describe('the workflow board engine', () => {
     await expect(deadline()).resolves.toBeUndefined();
 
     // Start runs the phase again: a new stretch of running with a deadline of its own.
-    await within(60_000, async () =>
+    const started = await within(60_000, async () =>
       engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true }),
     );
+    // Its run done, started once more: the new run gets its own deadline, not the one before's.
+    const now = new Date();
+    for (const claimed of await storage.claimDeferredDecisions({
+      ownerId: 'worker',
+      now,
+      leaseExpiresAt: new Date(now.getTime() + 30_000),
+      limit: 10,
+    })) {
+      await storage.completeDeferredDecision({ ...claimed, ownerId: 'worker' }, now);
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const restarted = await within(60_000, async () =>
+      engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-2')()), reenter: true }),
+    );
+    expect(restarted).toBeGreaterThan(started!);
     await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-1')());
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'resting' });
     await expect(deadline()).resolves.toBeUndefined();
@@ -699,7 +726,7 @@ describe('the workflow board engine', () => {
 
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
     expect((await engine.describe({ workItemId: item.id }))?.deadlineAt).toBeGreaterThanOrEqual(from + 6 * 3_600_000);
   });
@@ -722,7 +749,13 @@ describe('the workflow board engine', () => {
     const { runs } = sweptRuns({ inFlight: false });
     const { storage, engine, item, binding } = await setup({ runs });
     const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
 
     // Not due yet: nothing changes.
     await engine.sweep(Date.now() + HOUR, engine);
@@ -745,7 +778,7 @@ describe('the workflow board engine', () => {
     const { engine, item, binding } = await setup({ runs });
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
     await engine.runEnded({ ...binding, runEnd: 'end-1' }, engine);
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
@@ -765,7 +798,7 @@ describe('the workflow board engine', () => {
     const { storage, engine, item, binding } = await setup({ runs });
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
     const before = (await engine.describe({ workItemId: item.id }))!.deadlineAt!;
     // The card left its phase without its run hearing of it: a run end says nothing there.
@@ -783,7 +816,7 @@ describe('the workflow board engine', () => {
     const { storage, engine, item, binding } = await setup({ runs });
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
     // The agent reported the phase's end, but nobody heard its run end.
     await storage.update({
@@ -820,7 +853,7 @@ describe('the workflow board engine', () => {
     const { storage, engine, item, binding } = await setup({ runs });
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
     await storage.update({
       orgId: ORG,
@@ -863,7 +896,7 @@ describe('the workflow board engine', () => {
     const { storage, engine, item, binding } = await setup({ runs });
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
     await storage.update({
       orgId: ORG,
@@ -916,7 +949,7 @@ describe('the workflow board engine', () => {
     const { engine, mastra, item, binding } = await setup({ runs });
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
     const first = (await engine.describe({ workItemId: item.id }))!.deadlineAt!;
 
@@ -978,12 +1011,33 @@ describe('the workflow board engine', () => {
     expect(waiting!.deadlineAt).toBeLessThan(probing!.deadlineAt!);
   });
 
+  it('gives a live probe one running window, and stops it as overdue past that one too', async () => {
+    const { runs, stopped } = sweptRuns({ inFlight: true, stops: true });
+    const { engine, item, binding } = await setup({ runs });
+    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+
+    await engine.sweep(Date.now() + HOUR, engine);
+    const extended = await engine.describe({ workItemId: item.id });
+    expect(extended).toMatchObject({ state: 'probing', probes: 1 });
+    expect(stopped).toEqual([]);
+
+    await engine.sweep(extended!.deadlineAt! + HOUR, engine);
+    expect(stopped).toHaveLength(1);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'needs_attention',
+      phase: 'planning',
+      probes: 1,
+      failure: 'run_overdue',
+      reason: 'Agent run is overdue',
+    });
+  });
+
   it("leaves a run going past its deadline to the dispatcher while it still holds the run's decision", async () => {
     const { runs, stopped } = sweptRuns({ inFlight: true, stops: true });
     const { storage, engine, item, binding } = await setup({ runs });
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
     const first = (await engine.describe({ workItemId: item.id }))!.deadlineAt!;
     // The retry started late, and the dispatcher's own watch of it has time to run.
@@ -1015,7 +1069,13 @@ describe('the workflow board engine', () => {
     await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
     // What a sweep read while the card was probing, before the next attempt ran.
     const read = await engine.workflow.listWorkflowRuns({ status: 'suspended' });
-    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    await engine.runFailed(card, {
+      code: 'run_failed',
+      attempt: 1,
+      terminal: false,
+      decisionId: 'decision-1',
+      runKey: 'decision-1-key',
+    });
     const running = await engine.describe({ workItemId: item.id });
     expect(running).toMatchObject({ state: 'running', probes: 1 });
 
@@ -1032,7 +1092,7 @@ describe('the workflow board engine', () => {
     const other = replica(storage, runsUrl, undefined, runs).engine;
     await engine.runFailed(
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
 
     const now = Date.now() + 7 * HOUR;
@@ -1278,6 +1338,7 @@ describe('the workflow board engine', () => {
     });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'running',
+      deadlineAt: expect.any(Number),
       phase: 'planning',
       probes: 0,
     });

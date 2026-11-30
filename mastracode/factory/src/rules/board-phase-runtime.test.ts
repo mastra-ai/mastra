@@ -842,7 +842,7 @@ function deafToRunEnds(engine: WorkflowBoardEngine): FactoryBoardEngine {
     requestMove: request => engine.requestMove(request),
     requestPlacement: placement => engine.requestPlacement(placement),
     runEnded: async () => false,
-    runPaused: (binding, reason) => engine.runPaused(binding, reason),
+    runPaused: binding => engine.runPaused(binding),
     runFailed: (seat, failure) => engine.runFailed(seat, failure),
     runStopped: seat => engine.runStopped(seat),
     describe: card => engine.describe(card),

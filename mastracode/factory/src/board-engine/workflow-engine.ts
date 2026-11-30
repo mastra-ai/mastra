@@ -97,7 +97,7 @@ type PendingInput =
       deadlineAt: number;
       bindings: FactoryRunBindingRecord[];
       /** The run end it told the card's run of, when the card holds an outcome to move it by. */
-      answer?: { outcome?: FactoryRunEndedBinding } | { error: unknown };
+      answer?: DeadlineAnswer | { error: unknown };
     };
 
 type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;
@@ -116,6 +116,9 @@ function recordOf(snapshot: unknown): FactoryCardRunRecord | undefined {
   const phase = (state as { context?: { phase?: { payload?: FactoryCardRunRecord } } } | undefined)?.context?.phase;
   return phase?.payload;
 }
+
+/** A sweep's answer: a run end to move the card by, and the run the card named when it ended. */
+type DeadlineAnswer = { outcome?: FactoryRunEndedBinding; runKey?: string };
 
 /** Whether the record was made in this phase of this board. */
 function sameVisit(previous: FactoryCardRunRecord, board: string, phase: string): boolean {
@@ -184,20 +187,20 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * a new visit of a phase) starts one, staying keeps it, and any other state has none.
    */
   #withDeadline(previous: FactoryCardRunRecord, next: FactoryCardRunRecord): FactoryCardRunRecord {
-    const { deadlineAt: set, ...rest } = next;
+    const { deadlineAt: set, probeExtended, ...rest } = next;
     if (next.state !== 'running' && next.state !== 'probing') return rest;
     // An input that sets a deadline of its own (a sweep giving a live run more time) keeps it.
     if (set !== undefined && set !== previous.deadlineAt) return next;
+    // The same state of the same run keeps its deadline; a run started again in the phase gets its own.
     const stays =
       previous.state === next.state &&
       previous.deadlineAt !== undefined &&
+      previous.runKey === next.runKey &&
       next.board !== undefined &&
       next.phase !== undefined &&
       sameVisit(previous, next.board, next.phase);
-    return {
-      ...rest,
-      deadlineAt: stays ? previous.deadlineAt : Date.now() + this.#deadlines[next.state],
-    };
+    if (stays) return { ...rest, deadlineAt: previous.deadlineAt, ...(probeExtended ? { probeExtended } : {}) };
+    return { ...rest, deadlineAt: Date.now() + this.#deadlines[next.state] };
   }
 
   async #apply(
@@ -233,7 +236,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if ('deadline' in pending) {
       if (pending.deadline.workItemId !== workItemId) return undefined;
       try {
-        const answer: { outcome?: FactoryRunEndedBinding } = {};
+        const answer: DeadlineAnswer = {};
         const next = await this.#stateAfterDeadline(pending, answer, state);
         pending.answer = answer;
         return next;
@@ -721,7 +724,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         await this.#ask(pending.deadline, pending);
         const { answer } = pending;
         if (answer && 'error' in answer) throw answer.error;
-        if (answer?.outcome) await this.#moveByOutcome(answer.outcome, engine);
+        if (answer?.outcome) await this.#moveByOutcome(answer.outcome, answer.runKey, engine);
       } catch (error) {
         // One card's trouble doesn't keep the sweep from the others; the next sweep asks again.
         console.warn(`[factory] sweeping card ${workItemId} past its deadline failed`, error);
@@ -734,7 +737,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * that run's outcome again, and a sweep starts no run, so a board rule's refusal is the card's
    * last failure: it is flagged with it, and no later sweep finds the card past its deadline.
    */
-  async #moveByOutcome(ended: FactoryRunEndedBinding, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<void> {
+  async #moveByOutcome(
+    ended: FactoryRunEndedBinding,
+    runKey: string | undefined,
+    engine: Pick<FactoryBoardEngine, 'requestMove'>,
+  ): Promise<void> {
     try {
       await applyPhaseOutcome(
         { storage: this.#context.workItems, boards: this.#context.boards, boardEngine: engine },
@@ -746,7 +753,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       const { orgId, factoryProjectId, workItemId, role } = ended;
       await this.runFailed(
         { orgId, factoryProjectId, workItemId, role },
-        { code: error.code, attempt: 1, terminal: true, decisionId: ended.runEnd! },
+        // The refusal is the failure of the run the card names.
+        { code: error.code, attempt: 1, terminal: true, decisionId: ended.runEnd!, runKey: runKey ?? ended.runEnd! },
       );
     }
   }
@@ -760,7 +768,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    */
   async #stateAfterDeadline(
     pending: Extract<PendingInput, { deadline: unknown }>,
-    answer: { outcome?: FactoryRunEndedBinding },
+    answer: DeadlineAnswer,
     previous: FactoryCardRunRecord,
   ): Promise<FactoryCardRunRecord | undefined> {
     const card = pending.deadline;
@@ -774,9 +782,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const binding = pending.bindings.find(seat => seat.role === role);
     if (!binding) return later;
     const inFlight = await runs.inFlight(card);
-    // A probe is the phase run once more, and gets as long as any run of the phase.
-    if (inFlight && previous.state === 'probing')
-      return { ...previous, deadlineAt: Date.now() + this.#deadlines.running };
+    // A probe is the phase run once more, and gets as long as any run of the phase, once.
+    if (inFlight && previous.state === 'probing' && !previous.probeExtended)
+      return { ...previous, probeExtended: true, deadlineAt: Date.now() + this.#deadlines.running };
     // A run the dispatcher still holds a decision for is its to start, watch, retry or give up: one
     // that started late is still within its own watch, and one whose watch died is taken over.
     const decisions = await this.#context.workItems.listDeferredDecisions?.(card.orgId, card.factoryProjectId, {
@@ -804,7 +812,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       runsAgain: false,
     };
     const next = await this.#stateAfterRunEnd(ended, previous);
-    if (next?.state === 'running' && next.lastOutcome !== undefined) answer.outcome = ended;
+    if (next?.state === 'running' && next.lastOutcome !== undefined) {
+      answer.outcome = ended;
+      if (previous.runKey !== undefined) answer.runKey = previous.runKey;
+    }
     return next ?? later;
   }
 

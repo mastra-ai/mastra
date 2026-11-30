@@ -726,7 +726,7 @@ export class MastraFactory {
   /** The board engine's own workflows, registered with Mastra next to Factory's. */
   #boardEngineWorkflows: Readonly<Record<string, AnyWorkflow>> | undefined;
   #boardEngine: FactoryBoardEngine | undefined;
-  #stopSweeps: (() => void) | undefined;
+  #stopSweeps: (() => Promise<void>) | undefined;
   /** The background session resource migration; resolves `true` when it moved run bindings. */
   #sessionResourceMigration: Promise<boolean> | undefined;
   #workItemSplitBackfill: { controller: AbortController; promise: Promise<void> } | undefined;
@@ -2952,19 +2952,22 @@ export class MastraFactory {
   #startSweeps(): void {
     const engine = this.#boardEngine;
     if (this.#stopSweeps || !engine?.sweep) return;
-    let sweeping = false;
+    let sweeping: Promise<void> | undefined;
     const timer = setInterval(() => {
       // A sweep slower than a minute isn't stacked up behind by the next.
       if (sweeping) return;
-      sweeping = true;
-      engine.sweep!(Date.now(), engine)
+      sweeping = engine.sweep!(Date.now(), engine)
         .catch(error =>
           console.warn(`[factory] sweeping board runs failed: ${error instanceof Error ? error.message : error}`),
         )
-        .finally(() => (sweeping = false));
+        .finally(() => (sweeping = undefined));
     }, SWEEP_INTERVAL_MS);
     timer.unref();
-    this.#stopSweeps = () => clearInterval(timer);
+    // Stopped, no sweep starts; one going finishes before what it stops runs or moves cards with shuts down.
+    this.#stopSweeps = async () => {
+      clearInterval(timer);
+      await sweeping;
+    };
   }
 
   #startMetrics(): void {
@@ -3010,8 +3013,9 @@ export class MastraFactory {
             `[factory] unsubscribing from dispatcher wakes failed: ${error instanceof Error ? error.message : error}`,
           ),
         );
-      this.#stopSweeps?.();
+      const stopSweeps = this.#stopSweeps;
       this.#stopSweeps = undefined;
+      await stopSweeps?.();
       const stopMetrics = this.#stopMetrics;
       this.#stopMetrics = undefined;
       await stopMetrics?.().catch(() => undefined);
