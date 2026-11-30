@@ -710,6 +710,11 @@ type ThreadAdmissionOutcome = {
  */
 type ThreadAdmission = {
   runId: string;
+  /**
+   * The thread this reservation is for. Abandonment gives back the exact lease a start already took,
+   * and a start stopped inside `agent.stream` never reaches its own release site.
+   */
+  threadKey: string;
   /** The agent whose run holds the reservation. */
   agentId: string;
   /**
@@ -1567,7 +1572,7 @@ export class AgentThreadStreamRuntime {
     // its lease and renewal running, and free the thread for nobody. Wait for this owner's
     // admissions to settle first, capped so a stuck admission can't outlast shutdown. Another
     // process's admission on the same thread is its own to hand back, so it is left alone.
-    await this.#awaitOwnedThreadAdmissions(state, owner, remainingGrace());
+    await this.#awaitOwnedThreadAdmissions(state, owner, remainingGrace(), resolved);
     const { provider, isFallback } = this.#resolveLeaseProvider(resolved);
     const records = [...state.threadRunsById.values()].filter(
       record => record.agent.getMastraInstance?.() === owner && !state.shutdownStreams.has(record.streamId),
@@ -1654,6 +1659,11 @@ export class AgentThreadStreamRuntime {
     };
 
     await Promise.all(records.map(handBack));
+    // A hand-back publishes the run's terminal event, and this process's own subscriber answers it by
+    // draining the thread's queued work — which can start a run and admit it after the wait above.
+    // Wait for those admissions too, on the same budget: by now the grace is usually spent, so
+    // anything still unsettled is abandoned and its continuation refuses the thread.
+    await this.#awaitOwnedThreadAdmissions(state, owner, remainingGrace(), resolved);
   }
 
   /**
@@ -1670,10 +1680,15 @@ export class AgentThreadStreamRuntime {
    * yet, and an admission that settles during the wait can be followed by another for the same
    * owner. Rescan until nothing this owner is carrying is left, bounded by the one shared grace.
    * Whatever is still unsettled when the grace runs out is abandoned — see
-   * `#abandonOwnedThreadAdmissions` — so it cannot start a run after shutdown has handed the thread
-   * back.
+   * `#abandonOwnedThreadAdmissions` — so it cannot start a run, keep an armed renewal or hold the
+   * thread after shutdown has handed it back.
    */
-  async #awaitOwnedThreadAdmissions(state: AgentThreadRuntimeState, owner: unknown, ms: number): Promise<void> {
+  async #awaitOwnedThreadAdmissions(
+    state: AgentThreadRuntimeState,
+    owner: unknown,
+    ms: number,
+    pubsub: PubSub | undefined,
+  ): Promise<void> {
     const deadline = Date.now() + ms;
     for (;;) {
       const owned = this.#ownedThreadAdmissions(state, owner);
@@ -1689,7 +1704,7 @@ export class AgentThreadStreamRuntime {
       // the grace bound above ends the loop.
       if (Date.now() >= deadline) break;
     }
-    this.#abandonOwnedThreadAdmissions(state, owner);
+    this.#abandonOwnedThreadAdmissions(state, owner, pubsub);
   }
 
   #ownedThreadAdmissions(state: AgentThreadRuntimeState, owner: unknown): ThreadAdmission[] {
@@ -1711,17 +1726,55 @@ export class AgentThreadStreamRuntime {
    * Only this owner's reservations are touched: another instance's admission on the same thread is
    * that instance's to hand back, and an ownerless one belongs to nobody here.
    */
-  #abandonOwnedThreadAdmissions(state: AgentThreadRuntimeState, owner: unknown): void {
+  #abandonOwnedThreadAdmissions(state: AgentThreadRuntimeState, owner: unknown, pubsub: PubSub | undefined): void {
     // Nothing here owns an ownerless admission. `Mastra.shutdown()` always passes its own instance,
     // so an ownerless admission is a run started outside any Mastra — not this shutdown's to refuse.
     if (owner === undefined || owner === null) return;
     for (const admission of this.#ownedThreadAdmissions(state, owner)) {
-      admission.abandoned = true;
-      // Kept past `complete()`, which drops the admission: the start may already be inside
-      // `agent.stream`, where only its own registration can still refuse it the thread.
-      state.abandonedThreadRunIds.add(admission.runId);
-      admission.complete();
+      this.#abandonThreadAdmission(state, admission);
+      // Refusing the thread as well: by the time the grace runs out the start can already be inside
+      // `agent.stream`, where it took the lease and armed its renewal before streaming, so its own
+      // continuation guards are behind it and only this reaches the timer and the lease.
+      this.#refuseAbandonedThreadRun(state, pubsub, admission.runId, admission.threadKey);
     }
+  }
+
+  /** Mark an admission abandoned for good, so nothing that resumes past it can start its run. */
+  #abandonThreadAdmission(state: AgentThreadRuntimeState, admission: ThreadAdmission): void {
+    admission.abandoned = true;
+    // Kept past `complete()`, which drops the admission: the start may already be inside
+    // `agent.stream`, where only its own registration can still refuse it the thread.
+    state.abandonedThreadRunIds.add(admission.runId);
+    admission.complete();
+  }
+
+  /**
+   * Turn an abandoned start away from the thread, stopping what it already holds.
+   *
+   * The attempt's own output exists before it registers, so aborting its stream here is what keeps a
+   * refused start from calling the model or its tools once the caller reads that output. Its renewal
+   * may already be armed and its lease already taken — a wake does both before it streams — so both
+   * are given up here rather than at a registration the start may never reach. A start that never
+   * registered also keeps the thread reserved in this process's maps until the reservation is
+   * released, and releasing it recovers the input that was waiting behind it for the next owner.
+   */
+  #refuseAbandonedThreadRun(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    runId: string,
+    key: string,
+  ): void {
+    const resolved = this.#getPubSub(pubsub);
+    // A start whose record already exists has no prepared run left to abort — registration hands its
+    // controller to the record — so the record's own controller ends it, the same one shutdown's
+    // hand-back uses.
+    const preparedRun = state.preparedRunsById.get(runId);
+    const controller = preparedRun?.abortController ?? state.threadRunsById.get(runId)?.segmentAbortController;
+    controller?.abort();
+    state.abortedRunIds.add(runId);
+    this.#stopLeaseRenewal(resolved, runId);
+    this.#releaseThreadLease(resolved, key, runId);
+    this.releaseThreadRunReservation(runId, resolved);
   }
 
   /**
@@ -1745,10 +1798,12 @@ export class AgentThreadStreamRuntime {
    * back a run its own process is still starting.
    */
   #completePendingThreadAdmission(state: AgentThreadRuntimeState, key: string, runId: string): void {
-    // A start that never reached its pending admission is still in the starting map; both hold the
-    // same reservation, so end whichever one this site's run is in.
-    const pending = state.pendingThreadAdmissions.get(key) ?? state.startingThreadAdmissions.get(runId);
+    // A start that never reached its pending admission is still in the starting map, and the pending
+    // slot can already belong to a later run on this thread. End this run's own reservation: its
+    // pending entry only while it still owns the slot, otherwise its starting one.
+    const pending = state.pendingThreadAdmissions.get(key);
     if (pending?.runId === runId) pending.complete();
+    else state.startingThreadAdmissions.get(runId)?.complete();
     // This attempt is over, so an abandonment note for it has nothing left to refuse.
     state.abandonedThreadRunIds.delete(runId);
   }
@@ -2435,6 +2490,7 @@ export class AgentThreadStreamRuntime {
     };
     admission = {
       runId,
+      threadKey: key,
       agentId: agent.id,
       owner: agent.getMastraInstance?.(),
       abandoned: false,
@@ -2471,9 +2527,11 @@ export class AgentThreadStreamRuntime {
     if (state.startingThreadAdmissions.get(runId) === pendingAdmission) {
       state.startingThreadAdmissions.delete(runId);
     }
-    // Replacing an admission on the same thread strands the previous waiter, so end it first.
+    // A pending admission is unsettled precisely because its run can still register, so replacing it
+    // must not simply end its waiter: the reservation is abandoned, and its continuation then refuses
+    // the thread instead of starting a run nothing is waiting for any more.
     const previous = state.pendingThreadAdmissions.get(key);
-    if (previous && previous !== pendingAdmission) previous.complete();
+    if (previous && previous !== pendingAdmission) this.#abandonThreadAdmission(state, previous);
     state.pendingThreadAdmissions.set(key, pendingAdmission);
     void outcome.then(
       result => {
@@ -6160,6 +6218,13 @@ export class AgentThreadStreamRuntime {
     const state = this.#getState(pubsub);
     this.#sweepStaleSuspendedRecords(state, pubsub);
     const key = this.#threadKey(resourceId, threadId);
+    // Shutdown stopped waiting for this run's start and gave its thread back, so this attempt must not
+    // take the thread at all: no run record, no queued input claimed, no broadcast. Refusing here
+    // rather than after those side effects is what keeps the abandoned run from executing.
+    if (this.#isAbandonedThreadRun(state, output.runId)) {
+      this.#refuseAbandonedThreadRun(state, pubsub, output.runId, key);
+      return;
+    }
     const { record, streamId, streamSeq, startBroadcast, setSuspensionBoundaryHandler } = this.#attachInvocationOutput(
       state,
       agent,
@@ -6196,14 +6261,10 @@ export class AgentThreadStreamRuntime {
     const registered = (async () => {
       await this.#ensureThreadControlSubscription(state, resolvedPubSub, key).ready;
       if (this.#isAbandonedThreadRun(state, output.runId)) {
-        // Shutdown gave up waiting for this run's start and handed its thread back before the run
-        // registered here. The run may already hold the lease (a wake takes it before it streams), so
-        // stop renewing and give that exact lease back rather than holding the thread for a process
-        // that has shut down; a later lease this run never took is not acquired either. Its stream
-        // still finishes, exactly as a registered run's must.
+        // Abandoned after the check above, while this registration was still starting: the same
+        // refusal, now with the run's maps written, so its own (aborted) end cleans them up.
         record.leaseNotAcquired = true;
-        this.#stopLeaseRenewal(resolvedPubSub, output.runId);
-        this.#releaseThreadLease(resolvedPubSub, key, output.runId);
+        this.#refuseAbandonedThreadRun(state, resolvedPubSub, output.runId, key);
         return;
       }
       // Every thread-bound run must hold the cross-process lease while it is
@@ -7400,6 +7461,26 @@ export class AgentThreadStreamRuntime {
       return drained || owns.acquired;
     }
 
+    if (admission?.abandoned) {
+      // Shutdown stopped waiting for this queued wake while its lease was being decided, so the run
+      // must not start: keep the wake and whatever joined it for the thread's next owner, and give the
+      // thread back. This is checked before the cancellation below, because a cancelled reservation
+      // that was also abandoned must not start the successor a plain cancellation would.
+      state.drainingIdleSignalsByThread.delete(key);
+      state.threadKeysByRunId.delete(pendingIdle.runId);
+      if (state.activeThreadRunIds.get(key) === pendingIdle.runId) {
+        state.activeThreadRunIds.delete(key);
+      }
+      const queue = state.pendingIdleSignalsByThread.get(key) ?? [];
+      state.pendingIdleSignalsByThread.set(key, [pendingIdle, ...queue]);
+      // Notified once the wake is back in the queue, so an observer reads the queue it is really in.
+      this.#notifyThreadEvents(state);
+      this.#releaseThreadLease(pubsub, key, pendingIdle.runId);
+      // Nothing will register for this run, so its abandonment note has nothing left to refuse.
+      state.abandonedThreadRunIds.delete(pendingIdle.runId);
+      return true;
+    }
+
     if (pendingIdle.cancelled) {
       state.drainingIdleSignalsByThread.delete(key);
       state.threadKeysByRunId.delete(pendingIdle.runId);
@@ -7419,22 +7500,6 @@ export class AgentThreadStreamRuntime {
       });
       // The cancelled reservation never starts a run of its own, so nothing is on its way in for shutdown.
       this.#completePendingThreadAdmission(state, key, pendingIdle.runId);
-      return true;
-    }
-
-    if (admission?.abandoned) {
-      // Shutdown stopped waiting for this queued wake while its lease was being decided, so the run
-      // must not start: put the wake back at the head of the queue and give the thread back.
-      state.drainingIdleSignalsByThread.delete(key);
-      state.threadKeysByRunId.delete(pendingIdle.runId);
-      if (state.activeThreadRunIds.get(key) === pendingIdle.runId) {
-        state.activeThreadRunIds.delete(key);
-      }
-      const queue = state.pendingIdleSignalsByThread.get(key) ?? [];
-      state.pendingIdleSignalsByThread.set(key, [pendingIdle, ...queue]);
-      // Notified once the wake is back in the queue, so an observer reads the queue it is really in.
-      this.#notifyThreadEvents(state);
-      this.#releaseThreadLease(pubsub, key, pendingIdle.runId);
       return true;
     }
 
@@ -10070,6 +10135,8 @@ export class AgentThreadStreamRuntime {
           state.signalQueues.discardPreRunQueue(reservedKey);
         }
         state.threadKeysByRunId.delete(reservedRunId);
+        // This attempt will never register a run, so an abandonment note for it has nothing left to refuse.
+        state.abandonedThreadRunIds.delete(reservedRunId);
         // Senders that joined this reservation answer from its outcome; no run registers to remove their waiters.
         state.storedSignals.settlePreRunWaiters(reservedRunId);
 
@@ -10136,6 +10203,7 @@ export class AgentThreadStreamRuntime {
         return { action: 'wake' as const, runId: reservedRunId, output };
       } catch (error) {
         state.threadKeysByRunId.delete(reservedRunId);
+        state.abandonedThreadRunIds.delete(reservedRunId);
         this.#cleanupPreparedRun(state, reservedRunId);
         if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
           state.activeThreadRunIds.delete(reservedKey);
