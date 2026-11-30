@@ -67,9 +67,7 @@ export function registerSandboxesCommand(program: Command) {
 
   sandboxes
     .command('exec <sandboxId> <command...>')
-    .description(
-      'Run a command in a sandbox through the Platform, with whichever provider runs it, and print its output. Put the command after --',
-    )
+    .description('Run a command in a sandbox through the Platform and print its output. Put the command after --')
     .option('--cwd <path>', 'Directory to run the command in')
     .option('--var <KEY=VALUE>', 'Environment variable for the command (repeatable)', collect, [])
     .option('--timeout <seconds>', 'Stop the command after this many seconds (default: no limit)', wholeNumber)

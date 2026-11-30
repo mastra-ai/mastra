@@ -16,7 +16,7 @@ type Sandbox = {
   projectId: string;
   environmentId: string;
   status: 'ready' | 'destroyed';
-  provider: 'railway' | 'e2b';
+  provider: 'e2b';
   request?: Record<string, unknown>;
 };
 
@@ -24,8 +24,7 @@ type Sandbox = {
  * A stand-in for Mastra Platform: the control-plane API and the workspace proxy. Like the real
  * services it acts for the signed-in user (the control plane also wants the organization in
  * `x-organization-id`), answers provisioning with a `provisioning` row that turns `ready` when read,
- * refuses an agent run that names no end user, and reaches a sandbox only through the provider
- * that runs it.
+ * refuses an agent run that names no end user, and runs sandboxes only on E2B.
  */
 export async function startPlatformApi() {
   const projects = new Map<string, { id: string; name: string; slug: string; organizationId: string }>();
@@ -78,8 +77,8 @@ export async function startPlatformApi() {
     let m: RegExpMatchArray | null;
 
     // —— Workspace proxy: the user's token reaches any project in their organization ——
-    if ((m = path.match(/^\/v1\/(railway|e2b)\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec)?$/))) {
-      const [, provider, projectId, sandboxId, exec] = m;
+    if ((m = path.match(/^\/v1\/e2b\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec)?$/))) {
+      const [, projectId, sandboxId, exec] = m;
       if (!projects.has(projectId!)) return send(404, { error: { type: 'not_found', message: 'Project not found' } });
       if (!sandboxId && method === 'POST') {
         if (!environments.some(e => e.id === body.environmentId && e.projectId === projectId)) {
@@ -90,20 +89,14 @@ export async function startPlatformApi() {
           projectId: projectId!,
           environmentId: body.environmentId,
           status: 'ready',
-          provider: provider as Sandbox['provider'],
+          provider: 'e2b',
           request: body,
         };
         sandboxes.set(sandbox.id, sandbox);
         return send(201, { id: sandbox.id, createdAt: new Date().toISOString() });
       }
       const sandbox = sandboxId ? sandboxes.get(sandboxId) : undefined;
-      // The proxy only finds a sandbox through the provider that runs it.
-      if (
-        !sandbox ||
-        sandbox.projectId !== projectId ||
-        sandbox.provider !== provider ||
-        sandbox.status === 'destroyed'
-      ) {
+      if (!sandbox || sandbox.projectId !== projectId || sandbox.status === 'destroyed') {
         return send(404, { error: { type: 'not_found', message: 'Sandbox not found' } });
       }
       if (exec && method === 'POST') {
@@ -234,6 +227,7 @@ export async function startPlatformApi() {
       }
       return send(404, { error: 'Not found' });
     }
+    // Railway sandboxes are gone: nothing answers there.
     if (path.startsWith('/v1/railway/')) return send(404, { error: { type: 'not_found', message: 'Not found' } });
 
     // —— Control plane ——
