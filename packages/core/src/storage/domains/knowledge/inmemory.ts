@@ -54,6 +54,18 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return this.#pageStore.getPagesByPaths(input);
   }
 
+  override getPagesAtPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
+    return this.#pageStore.getPagesAtPaths(input);
+  }
+
+  override listPinsByTier(
+    input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
+    return this.#pageStore.listPinsByTier(input);
+  }
+
   override getLastChildPositions(
     input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {

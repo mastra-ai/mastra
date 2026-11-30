@@ -1,5 +1,5 @@
 import { estimateTokenCount, sliceByTokens } from 'tokenx';
-import { knowledgeScopeReadable } from '../storage/domains/knowledge';
+import { MAX_KNOWLEDGE_PAGE_LIST_LIMIT, knowledgeScopeReadable } from '../storage/domains/knowledge';
 import type { KnowledgeListedPin, KnowledgePage } from '../storage/domains/knowledge';
 import { knowledgePinTarget, knowledgeScopeAddress } from './declarations';
 import type { CompiledKnowledgeScopes, KnowledgePinnedList } from './declarations';
@@ -169,18 +169,22 @@ async function configPins(
   }
   if (bound.length === 0) return { pages: [], listings: [] };
   const scopes = await run.storage.getScopesByAddress([...new Set(bound.map(pin => pin.address))]);
+  const scopeOf = new Map(scopes.map(scope => [scope.address, scope]));
+  // Resolved by path every run: a path with no page (not created yet, moved, deleted) delivers nothing.
+  const lookups = bound.flatMap(pin => {
+    const scope = scopeOf.get(pin.address);
+    return scope && pin.path.length > 0 ? [{ scopeId: scope.id, path: pin.path }] : [];
+  });
+  const found = run.storage.getPagesAtPaths
+    ? await run.storage.getPagesAtPaths({ lookups, read: run.read })
+    : await Promise.all(lookups.map(lookup => run.storage.getPageByPath({ ...lookup, read: run.read })));
+  let next = 0;
   const pages = new Map<string, KnowledgePage>();
   const listings = new Map<string, PinnedListing>();
   for (const pin of bound) {
-    const scope = scopes.find(candidate => candidate.address === pin.address);
+    const scope = scopeOf.get(pin.address);
     if (!scope) continue;
-    // Resolved by path every run: a path with no page (not created yet, moved, deleted) delivers nothing.
-    const page =
-      pin.path.length === 0
-        ? knowledgeScopeReadable(scope, run.read)
-          ? scope
-          : null
-        : await run.storage.getPageByPath({ scopeId: scope.id, path: pin.path, read: run.read });
+    const page = pin.path.length === 0 ? (knowledgeScopeReadable(scope, run.read) ? scope : null) : found[next++];
     if (!page || page.deletedAt) continue;
     if (pin.depth === undefined) pages.set(page.id, page);
     else if ((listings.get(page.id)?.depth ?? 0) < pin.depth) {
@@ -202,6 +206,11 @@ async function rankedStoredPins(
 ): Promise<{ pins: KnowledgeListedPin[]; total: number }> {
   const tiers = priorityTiers(run.runtime.compiled, run.principals);
   const base = { read: run.read, withBody: true, excludePageIds } as const;
+  if (tiers.length === 0) return { pins: [], total: 0 };
+  if (run.storage.listPinsByTier && want <= MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
+    const ranked = await run.storage.listPinsByTier({ ...base, tiers, limit: want, count: true });
+    return { pins: ranked.pins, total: ranked.total ?? 0 };
+  }
   const pins: KnowledgeListedPin[] = [];
   const seen = new Set<string>();
   let total: number | undefined;
@@ -226,10 +235,7 @@ async function rankedStoredPins(
     if (pins.length >= want) break;
   }
   if (total === undefined) {
-    total =
-      tiers.length === 0
-        ? 0
-        : ((await run.storage.listPins({ ...base, audience: run.principals, limit: 1, count: true })).total ?? 0);
+    total = (await run.storage.listPins({ ...base, audience: run.principals, limit: 1, count: true })).total ?? 0;
   }
   return { pins, total };
 }

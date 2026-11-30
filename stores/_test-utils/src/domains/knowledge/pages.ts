@@ -628,6 +628,28 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await store.getPagesByPaths!({ scopeId: f.acme.id, paths: [], read: 'all' })).toEqual([]);
       });
 
+      it('getPagesAtPaths answers as getPageByPath for each scope and path, across scopes, in input order', async ctx => {
+        if (!store.getPagesAtPaths) ctx.skip();
+        const f = await fixture();
+        await page(f.a.id, 'Gone', { key: 'gone' });
+        const paths = [['a', 'b', 'c'], ['a'], ['a', 'missing'], ['a', 'gone'], ['missing', 'b'], [], ['a', 'b']];
+        const lookups = [f.acme.id, f.globex.id, 'missing-scope'].flatMap(scopeId =>
+          paths.map(path => ({ scopeId, path })),
+        );
+        lookups.push(lookups[0]!, { scopeId: f.globex.id, path: ['g'] });
+        for (const [, r] of reads) {
+          const found = await store.getPagesAtPaths!({ lookups, read: r });
+          expect(found).toHaveLength(lookups.length);
+          for (const [i, lookup] of lookups.entries()) {
+            expect(found[i]).toEqual(await store.getPageByPath({ ...lookup, read: r }));
+          }
+        }
+        const found = await store.getPagesAtPaths!({ lookups, read: 'all' });
+        expect(found[0]?.id).toBe(f.c.id);
+        expect(found.at(-1)?.id).toBe(f.g.id);
+        expect(await store.getPagesAtPaths!({ lookups: [], read: 'all' })).toEqual([]);
+      });
+
       it('findPagesByNames answers as findPagesByName for each name', async ctx => {
         if (!store.findPagesByNames) ctx.skip();
         const f = await fixture();
@@ -2511,6 +2533,68 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const plain = await store.listPins({ audience: ['org:acme'], read: acmeRead });
         expect(plain.pins).toHaveLength(5);
         expect(plain.total).toBeUndefined();
+      });
+
+      it('listPinsByTier ranks pins as listPins tier by tier, newest first in a tier, each pin once', async ctx => {
+        if (!store.listPinsByTier) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const secret = await scope('org:secret', ORG);
+        const acmeRead = read(['org:acme']);
+        const pinned: Array<{ id: string }> = [];
+        const pin = async (name: string, body: string, audience: string[], kind?: 'list') => {
+          const p = await page(acme.id, name, { body });
+          await store.addPinAudience({ pageId: p.id, audience, createdBy: 'agent:alex', ...(kind ? { kind } : {}) });
+          pinned.push(p);
+          await new Promise(resolve => setTimeout(resolve, 15));
+          return p;
+        };
+        await pin('Low old', 'low', ['team:low']);
+        await pin('High old', 'high', ['agent:sam']);
+        const both = await pin('Both', 'both', ['team:low', 'agent:sam']);
+        await pin('Low empty', ' ', ['team:low']);
+        const excluded = await pin('Low excluded', 'excluded', ['team:low']);
+        await pin('Low listing', '', ['team:low'], 'list');
+        await pin('Untiered', 'none', ['team:other']);
+        await pin('High new', 'high', ['agent:sam', 'agent:kim']);
+        await pin('Low new', 'low', ['team:low']);
+        const hidden = await page(secret.id, 'Hidden', { body: 'Secret.' });
+        await store.addPinAudience({ pageId: hidden.id, audience: ['agent:sam'], createdBy: 'agent:alex' });
+        void both;
+
+        const tiers = [['agent:sam', 'agent:kim'], ['team:low']];
+        const base = { read: acmeRead, withBody: true, excludePageIds: [excluded.id] };
+        // The reference: the tier loop pinned delivery ran before this method.
+        const reference = async (want: number) => {
+          const out: string[] = [];
+          for (const audience of tiers) {
+            for (const listed of (await store.listPins({ ...base, audience, limit: 100 })).pins) {
+              if (!out.includes(listed.id) && out.length < want) out.push(listed.id);
+            }
+          }
+          return out;
+        };
+        const total = (await store.listPins({ ...base, audience: tiers.flat(), count: true })).total;
+        for (const want of [1, 2, 3, 4, 5, 6, 10]) {
+          const ranked = await store.listPinsByTier!({ ...base, tiers, limit: want, count: true });
+          expect(ranked.pins.map(listed => listed.id)).toEqual(await reference(want));
+          expect(ranked.total).toBe(total);
+        }
+        const ranked = await store.listPinsByTier!({ ...base, tiers, limit: 10 });
+        expect(ranked.pins.map(listed => listed.pageName)).toEqual([
+          'High new',
+          'Both',
+          'High old',
+          'Low new',
+          'Low listing',
+          'Low old',
+        ]);
+        expect(ranked.pins.find(listed => listed.pageName === 'Low listing')?.kind).toBe('list');
+        expect(ranked.total).toBeUndefined();
+        expect(await store.listPinsByTier!({ ...base, tiers: [], limit: 10, count: true })).toEqual({
+          pins: [],
+          total: 0,
+        });
+        expect((await store.listPinsByTier!({ ...base, tiers: [['team:nobody']], count: true })).total).toBe(0);
       });
 
       it('gets readable live pages by id in one call', async () => {
