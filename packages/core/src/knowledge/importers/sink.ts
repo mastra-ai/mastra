@@ -357,12 +357,14 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   };
   // Ops that can never land are refused before anything is read, so both save paths skip them.
   const rekey = !!storage.getCapabilities().supportsPageRekey;
-  const ops = order(input.ops).filter(op => {
+  let ops = order(input.ops).filter(op => {
     const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
+    // The anchor sits at least one level below the scope; the depth under where it is now is checked
+    // once it is read.
     const problem =
       op.op === 'remove'
         ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)
-        : !!knowledgeImportItemProblem(op.item, target.path.length);
+        : !!knowledgeImportItemProblem(op.item, 1);
     // Placing by path needs a store that can change a page's key when its path changes.
     const unplaceable = op.op !== 'remove' && op.item.path !== undefined && !rekey;
     if (!problem && !unplaceable) return true;
@@ -511,6 +513,14 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     return result;
   }
   const anchorPath = anchor?.keys ?? [];
+  // A path counts from where the anchor is now: a person may have moved it nearer the scope or
+  // further down.
+  ops = ops.filter(op => {
+    if (op.op === 'remove' || !op.item.path) return true;
+    if (anchorPath.length + op.item.path.length <= MAX_KNOWLEDGE_PAGE_DEPTH) return true;
+    result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid' });
+    return false;
+  });
 
   /**
    * A page this binding owns, checked after locking: live, in the target's scope, mapped back to the
