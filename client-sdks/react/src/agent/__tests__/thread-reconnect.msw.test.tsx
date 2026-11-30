@@ -233,6 +233,101 @@ describe('useChat when the thread stream drops mid-reply', () => {
     }
   });
 
+  // The older reply's failure arrives before the newer reply streams on: placed last, it took the newer reply's text.
+  it('shows why the interrupted reply failed under it, and the newer reply streams on into its own message', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    const stored = (id: string, role: 'user' | 'assistant', text: string) => ({
+      id,
+      role,
+      createdAt: new Date('2026-11-29T10:00:00Z'),
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      content: { format: 2, parts: [{ type: 'text', text }] },
+    });
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.emit(chunk('text-delta', { id: 'text-1', text: 'Here is the first half' }));
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+      await streams[1]!.emit(
+        chunk(
+          'thread-history',
+          {
+            messages: [stored('question-2', 'user', 'And the second?'), stored('msg-2', 'assistant', 'The second')],
+            hasMore: false,
+            activeRunId: 'run-2',
+          },
+          '',
+        ),
+      );
+      await streams[1]!.emit(chunk('error', { error: { name: 'Error', message: 'The model is overloaded' } }));
+      await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }));
+
+      await streams[1]!.emit(chunk('start', { messageId: 'msg-2' }, 'run-2'));
+      await streams[1]!.emit(chunk('text-delta', { id: 'text-2', text: ' answer goes on.' }, 'run-2'));
+
+      const texts = result.current.messages.map(message => ({
+        id: message.id,
+        status: message.content.metadata?.status,
+        text: message.content.parts.map(part => (part.type === 'text' ? part.text : '')).join(''),
+      }));
+      const failure = texts.findIndex(message => message.status === 'error');
+      expect(texts.find(message => message.id === 'msg-2')?.text).toBe('The second answer goes on.');
+      expect(texts[failure]!.text).toContain('The model is overloaded');
+      expect(texts[failure]!.text).not.toContain('answer goes on');
+      expect(texts.map(message => message.id)).toEqual(['msg-1', texts[failure]!.id, 'question-2', 'msg-2']);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('streams the newer reply on into its own message when it opens on why an older reply it never showed failed', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    const stored = (id: string, role: 'user' | 'assistant', text: string) => ({
+      id,
+      role,
+      createdAt: new Date('2026-11-29T10:00:00Z'),
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      content: { format: 2, parts: [{ type: 'text', text }] },
+    });
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(
+        chunk(
+          'thread-history',
+          {
+            messages: [
+              stored('question-1', 'user', 'The first?'),
+              stored('question-2', 'user', 'And the second?'),
+              stored('msg-2', 'assistant', 'The second'),
+            ],
+            hasMore: false,
+            activeRunId: 'run-2',
+          },
+          '',
+        ),
+      );
+      await streams[0]!.emit(chunk('error', { error: { name: 'Error', message: 'The model is overloaded' } }));
+      await streams[0]!.emit(chunk('thread-run-status', { status: 'failed' }));
+
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-2' }, 'run-2'));
+      await streams[0]!.emit(chunk('text-delta', { id: 'text-2', text: ' answer goes on.' }, 'run-2'));
+
+      const texts = result.current.messages.map(message =>
+        message.content.parts.map(part => (part.type === 'text' ? part.text : '')).join(''),
+      );
+      // The page can't tell which of its messages the older reply wrote: it shows nothing it can't place.
+      expect(result.current.messages.map(message => message.id)).toEqual(['question-1', 'question-2', 'msg-2']);
+      expect(texts.at(-1)).toBe('The second answer goes on.');
+    } finally {
+      unmount();
+    }
+  });
+
   it('drops the approval the interrupted reply waited on once a newer reply took over', async () => {
     const { streams } = givenThreadStreams();
     const { result, unmount } = renderChat();

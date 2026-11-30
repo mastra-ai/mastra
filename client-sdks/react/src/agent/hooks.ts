@@ -289,6 +289,13 @@ const showsFailure = (conversation: MastraDBMessage[], runId: string, error: unk
       message.content.parts.some(part => part.type === 'text' && part.text === failureText(error)),
   );
 
+// The conversation showing why an older run failed, under that run's own messages: a newer run's chunks go on into the
+// last message. A conversation holding none of the run's messages can't place it, and stays as it is.
+const withFailureOf = (conversation: MastraDBMessage[], runId: string, failure: MastraDBMessage[]) => {
+  const end = conversation.findLastIndex(message => message.content.metadata?.runId === runId) + 1;
+  return end === 0 ? conversation : [...conversation.slice(0, end), ...failure, ...conversation.slice(end)];
+};
+
 const isThreadSignalUnsupportedError = (error: unknown) => {
   if (!isObject(error)) return false;
 
@@ -570,7 +577,11 @@ export const useChat = ({
         setMessages(prev =>
           showsFailure(prev, runId, chunk.payload.error)
             ? prev
-            : accumulateChunk({ chunk, conversation: prev, metadata: { mode: 'stream' as const, runId } }),
+            : withFailureOf(
+                prev,
+                runId,
+                accumulateChunk({ chunk, conversation: [], metadata: { mode: 'stream' as const, runId } }),
+              ),
         );
         return;
       }
