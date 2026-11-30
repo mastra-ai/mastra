@@ -2839,6 +2839,22 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(await page('notion/guide/x')).toBeNull();
     });
 
+    it('promotes an item onto its own folder: it keeps its id, takes the folder siblings, and the folder goes', async () => {
+      const { run, page, node, storage } = await pathSetup();
+      await run([at('x', ['docs', 'x']), at('y', ['docs', 'y'])]);
+      const x = (await page('notion/docs/x'))!;
+      const folder = (await page('notion/docs'))!;
+      expect(await run([at('x', ['docs']), at('z', ['z'])])).toMatchObject({
+        counts: { created: 1, moved: 1, refused: 0 },
+      });
+      expect((await page('notion/docs'))!.id).toBe(x.id);
+      expect((await page('notion/docs/y'))!.parentId).toBe(x.id);
+      expect(await page('notion/z')).not.toBeNull();
+      expect(await node('y')).toMatchObject({ parentSourceId: 'x' });
+      expect(await node('~path:docs')).toBeNull();
+      expect(await storage.getPage({ id: folder.id, read: 'all' })).toMatchObject({ deletedAt: expect.anything() });
+    });
+
     describe('a page a person moved out of the target', () => {
       async function movedOut() {
         const ctx = await pathSetup();
