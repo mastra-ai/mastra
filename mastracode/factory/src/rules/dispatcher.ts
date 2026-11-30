@@ -1,14 +1,27 @@
+import {
+  authorTrusted,
+  externalSourceForWorkItem,
+  isHumanActorId,
+  isUpdateEvent,
+  workItemSource,
+} from '@internal/factory-contract';
+import type {
+  BoardEventFacts,
+  FactoryCommitDecision,
+  FactoryRuleActor,
+  FactoryRuleCausalEntry,
+  FactoryRuleRejectionCode,
+  FactoryDispatchFailureCode,
+} from '@internal/factory-contract';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import type { AgentController, AgentControllerEventListener, Session } from '@mastra/core/agent-controller';
 import { classifyProviderError } from '@mastra/core/error';
+
 import { RequestContext } from '@mastra/core/request-context';
 import type { GoalObjectiveRecord } from '@mastra/core/storage';
 import type { SubmitPlanResumeData } from '@mastra/core/tools';
-
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
-import { isUpdateEvent } from '../boards/board-events.js';
-import type { BoardEventFacts } from '../boards/board-events.js';
 import { cardRuleFacts } from '../boards/card-facts.js';
 import {
   boardFlow,
@@ -58,7 +71,6 @@ import type { FactoryOpenRun, OpenRunLedger } from '../session/run-audit.js';
 import { sessionHoldsWork } from '../session/session-unloader.js';
 import { resolvePromptInvocation, resolveSkillInvocation, resolveSkillResumeInvocation } from '../skills/service.js';
 import type { SkillSession } from '../skills/service.js';
-import { isHumanActorId } from '../storage/domains/audit/actors.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { IntakeEvaluator } from '../storage/domains/boards/base.js';
 import {
@@ -71,7 +83,6 @@ import {
 import type {
   FactoryDecisionProvenance,
   FactoryDeferredDecisionRecord,
-  FactoryDispatchFailureCode,
   FactoryPendingStartRecord,
   FactoryRunBindingRecord,
   Card,
@@ -94,13 +105,6 @@ import { latestRunEnd } from './phase-outcome-move.js';
 import { causeOf, isProviderCallError, publicFailureReason } from './public-failure-reason.js';
 import { isRunBearingDecision } from './run-bearing.js';
 import type { FactoryTransitionService } from './transition-service.js';
-import type {
-  FactoryCommitDecision,
-  FactoryRuleActor,
-  FactoryRuleCausalEntry,
-  FactoryRuleRejectionCode,
-} from './types.js';
-import { authorTrusted, externalSourceForWorkItem, workItemSource } from './types.js';
 import { eventRouteIngress, foldUpdate, updateGroup } from './update-fold.js';
 import {
   assertFactoryDecisionTarget,
@@ -228,6 +232,13 @@ function runErrorFailure(label: string, error: unknown): RunEndedInError {
   const cause = (error instanceof Error ? error.message : String(error ?? '')).trim();
   if (!cause) return new RunEndedInError('run_failed', `${label} ended in error.`, { cause: error });
   return new RunEndedInError(runErrorCode(error, cause), `${label} ended in error: ${cause}`, { cause: error });
+}
+
+/** The phase run a decision starts, with the role that runs it. */
+function invokedSkill(decision: unknown): { role: string } | undefined {
+  if (!decision || typeof decision !== 'object') return undefined;
+  const value = decision as { type?: unknown; role?: unknown };
+  return value.type === 'invokeSkill' && typeof value.role === 'string' ? { role: value.role } : undefined;
 }
 
 /** A run in the review seat: a pull request review, unless it is the card's board's self-review. */
@@ -1330,6 +1341,8 @@ export class FactoryDecisionDispatcher {
         advanceDeliveryGeneration: !executionCompleted,
       });
       if (terminal && failed) await this.#supersedeFailureOnSettledCard(failed);
+      // An attempt whose lease another worker took over failed nothing on record; that worker tells.
+      if (failed) await this.#reportRunFailed(record, error, failureCode, terminal);
       // A re-claim that failed before proving its kickoff never landed may be racing
       // an earlier attempt's live run; only a terminal failure may speak over it.
       if (terminal || this.#reviewQueued.has(record)) {
@@ -1340,6 +1353,45 @@ export class FactoryDecisionDispatcher {
           session: this.#reviewSessions.get(record),
         });
       }
+    }
+  }
+
+  /**
+   * Tells the board engine that an attempt at running a card's phase failed. A run that ended
+   * without completing its phase isn't told again: the engine heard that end as a probe.
+   */
+  async #reportRunFailed(
+    record: FactoryDeferredDecisionRecord,
+    error: unknown,
+    failureCode: FactoryDispatchFailureCode,
+    terminal: boolean,
+  ): Promise<void> {
+    const run = invokedSkill(record.decision);
+    if (!this.#boardEngine.runFailed || !run || !record.workItemId || failureCode === 'run_incomplete') return;
+    try {
+      // The card moved on while the attempt failed: the failure is the old phase's, and a phase the same
+      // role works must not be charged with it.
+      if (await this.#decisionOvertaken(record, run.role)) return;
+      await this.#boardEngine.runFailed(
+        {
+          orgId: record.orgId,
+          factoryProjectId: record.factoryProjectId,
+          workItemId: record.workItemId,
+          role: run.role,
+        },
+        {
+          code: error instanceof FactoryRuleRejectedError ? error.code : failureCode,
+          attempt: record.attempts,
+          terminal,
+          decisionId: record.id,
+          runKey: String(record.decision.idempotencyKey),
+        },
+      );
+    } catch (reportError) {
+      console.error(
+        `Factory could not tell the board engine that decision ${record.id} failed`,
+        sanitizeDispatchError(reportError),
+      );
     }
   }
 
