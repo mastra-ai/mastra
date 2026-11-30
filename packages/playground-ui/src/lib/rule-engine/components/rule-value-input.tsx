@@ -2,11 +2,8 @@ import * as React from 'react';
 
 import type { RuleValueInputProps } from './types';
 import { Input } from '@/ds/components/Input/input';
+import { InputNumber, InputNumberGroup, InputNumberInput } from '@/ds/components/InputNumber/input-number';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select/select';
-import { Icon } from '@/ds/icons';
-import { IconFontStyle } from '@/ds/icons/central/IconFontStyle';
-import { IconHashtag } from '@/ds/icons/central/IconHashtag';
-import { IconToggle } from '@/ds/icons/central/IconToggle';
 import { cn } from '@/lib/utils';
 
 /**
@@ -74,102 +71,68 @@ type BaseInputProps = {
   className?: string;
 };
 
-/**
- * Boolean value input using a Select dropdown with icon inside
- */
 const BooleanValueInput: React.FC<BaseInputProps> = ({ value, onChange, className }) => {
-  const stringValue = booleanToString(value);
-
-  const handleChange = React.useCallback(
-    (newValue: string) => {
-      onChange(newValue === 'true');
-    },
-    [onChange],
-  );
+  const handleChange = (newValue: string | null) => {
+    onChange(newValue === 'true');
+  };
 
   return (
-    <div className={cn('relative', className)}>
-      <Icon
-        size="xs"
-        className="pointer-events-none absolute top-1/2 left-2 z-10 -translate-y-1/2 text-muted-foreground"
-      >
-        <IconToggle />
-      </Icon>
-      <Select value={stringValue} onValueChange={handleChange}>
-        <SelectTrigger className="bg-muted pl-7" size="sm">
-          <SelectValue placeholder="Select value" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="true">true</SelectItem>
-          <SelectItem value="false">false</SelectItem>
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={booleanToString(value)} onValueChange={handleChange}>
+      <SelectTrigger size="sm" aria-label="Value" className={cn('w-fit', className)}>
+        <SelectValue placeholder="Select value" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="true">true</SelectItem>
+        <SelectItem value="false">false</SelectItem>
+      </SelectContent>
+    </Select>
   );
 };
 
-/**
- * Number value input with icon inside
- */
+// Every fraction digit is kept, so the field shows the number the rule compares against. Grouping stays on, so a
+// pasted "1,000" reads as a thousand instead of stopping at the comma.
+const NUMBER_FORMAT: Intl.NumberFormatOptions = { maximumFractionDigits: 20 };
+
+/** The number a value's text reads as, so a number saved as a string (the field's type changed later) still shows. */
+const toNumber = (text: string): number | null => {
+  if (text.trim() === '') return null;
+  const num = Number(text);
+  return Number.isFinite(num) ? num : null;
+};
+
 const NumberValueInput: React.FC<BaseInputProps> = ({ value, onChange, placeholder, className }) => {
-  const displayValue = value === undefined || value === '' ? '' : String(value);
-
-  const handleChange = React.useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const inputValue = e.target.value;
-      if (inputValue === '') {
-        onChange('');
-      } else {
-        const num = Number(inputValue);
-        onChange(Number.isNaN(num) ? inputValue : num);
-      }
-    },
-    [onChange],
-  );
+  const handleChange = (next: number | null) => {
+    onChange(next ?? '');
+  };
 
   return (
-    <div className={cn('relative', className)}>
-      <Icon size="xs" className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground">
-        <IconHashtag />
-      </Icon>
-      <Input
-        type="number"
-        value={displayValue}
-        onChange={handleChange}
-        placeholder={placeholder || 'Enter number'}
-        className="min-w-35 bg-muted pl-7"
-        size="sm"
-      />
-    </div>
+    <InputNumber
+      value={toNumber(valueToString(value))}
+      onValueChange={handleChange}
+      format={NUMBER_FORMAT}
+      className={cn('w-40 max-w-full', className)}
+    >
+      <InputNumberGroup size="sm">
+        <InputNumberInput aria-label="Value" placeholder={placeholder || 'Enter number'} />
+      </InputNumberGroup>
+    </InputNumber>
   );
 };
 
-/**
- * Text value input with icon inside
- */
 const TextValueInput: React.FC<BaseInputProps> = ({ value, onChange, placeholder, className }) => {
-  const displayValue = valueToString(value);
-
-  const handleChange = React.useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      onChange(parseValue(e.target.value));
-    },
-    [onChange],
-  );
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    onChange(parseValue(e.target.value));
+  };
 
   return (
-    <div className={cn('relative', className)}>
-      <Icon size="xs" className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground">
-        <IconFontStyle />
-      </Icon>
-      <Input
-        value={displayValue}
-        onChange={handleChange}
-        placeholder={placeholder || 'Enter value'}
-        className="min-w-35 bg-muted pl-7"
-        size="sm"
-      />
-    </div>
+    <Input
+      value={valueToString(value)}
+      onChange={handleChange}
+      placeholder={placeholder || 'Enter value'}
+      aria-label="Value"
+      className={cn('w-40 max-w-full', className)}
+      size="sm"
+    />
   );
 };
 
@@ -177,26 +140,17 @@ const TextValueInput: React.FC<BaseInputProps> = ({ value, onChange, placeholder
  * Array value input (for "in" and "not_in" operators)
  */
 const ArrayValueInput: React.FC<BaseInputProps> = ({ value, onChange, placeholder, className }) => {
-  const displayValue = React.useMemo(() => {
-    if (Array.isArray(value)) {
-      return value.map(valueToString).join(', ');
-    }
-    return valueToString(value);
-  }, [value]);
-
-  const handleChange = React.useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      onChange(parseArrayValue(e.target.value));
-    },
-    [onChange],
-  );
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    onChange(parseArrayValue(e.target.value));
+  };
 
   return (
     <Input
-      value={displayValue}
+      value={valueToString(value)}
       onChange={handleChange}
       placeholder={placeholder || 'Enter values (comma-separated)'}
-      className={cn('min-w-40 bg-muted', className)}
+      aria-label="Values"
+      className={cn('w-56 max-w-full', className)}
       size="sm"
     />
   );
