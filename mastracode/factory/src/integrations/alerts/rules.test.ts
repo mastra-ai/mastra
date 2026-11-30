@@ -254,6 +254,31 @@ describe('PlatformAlertRules', () => {
     expect(timeline(card!)).toEqual(['fired', 'severity_raised']);
   });
 
+  it('applies a resolve that arrives while its card is being filed once the card exists', async () => {
+    const { ingest, drain, cards, timeline, state } = await setup();
+    await expect(ingest(alert('alert.opened', 'i1'))).resolves.toEqual({ status: 'pending' });
+    await expect(ingest(alert('alert.resolved', 'i1'), T0 + MIN)).resolves.toEqual({ status: 'remembered' });
+    await drain();
+    // The opened is delivered again until its card exists; that delivery applies the held resolve.
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 2 * MIN)).resolves.toMatchObject({ status: 'replayed' });
+    const [card] = await cards();
+    expect(timeline(card!)).toEqual(['fired', 'recovered']);
+    expect(state(card!).incidents.i1?.resolvedAt).toBeTruthy();
+  });
+
+  it('discards a held resolve when its card is not filed', async () => {
+    const { ingest, drain, cards, timeline } = await setup();
+    await expect(ingest(alert('alert.resolved', 'i1'))).resolves.toEqual({ status: 'remembered' });
+    await expect(ingest(alert('alert.opened', 'i1', 'warning'), T0 + MIN)).resolves.toMatchObject({
+      status: 'rejected',
+    });
+    // The same incident filed later (above the floor) opens fresh: the resolve went with the rejected filing.
+    const refiled = { ...alert('alert.opened', 'i1'), eventId: 'i1:opened:again' };
+    await expect(ingest(refiled, T0 + 2 * MIN)).resolves.toEqual({ status: 'pending' });
+    await drain();
+    expect(timeline((await cards())[0]!)).toEqual(['fired']);
+  });
+
   it('settles on recovered when the resolve arrives before its opened', async () => {
     const { ingest, drain, cards, timeline, state } = await setup();
     await expect(ingest(alert('alert.resolved', 'i1'))).resolves.toEqual({ status: 'remembered' });

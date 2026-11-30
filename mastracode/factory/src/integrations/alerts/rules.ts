@@ -128,11 +128,12 @@ function eventName(plan: AlertPlan, event: PlatformAlertEvent): FactoryPlatformA
 export class PlatformAlertRules {
   readonly #rules: PlatformAlertEventRules;
   /**
-   * Resolves that arrived before any card held their incident, by `org:incident`. Platform's log
-   * orders an incident's events, so this only covers a resolve replayed ahead of its open; held in
-   * memory and bounded, a lost entry just means the later open counts as a fire.
+   * Resolves that arrived before any card held their incident, by `org:incident`: one replayed
+   * ahead of its open, or one that landed while its card was being filed. Applied once the card
+   * holds the incident; dropped when the incident's filing is rejected. Held in memory and bounded,
+   * a lost entry just means the incident stays open on the card until its next event.
    */
-  readonly #earlyResolves = new Map<string, string>();
+  readonly #earlyResolves = new Map<string, { resolvedAt: string; event: PlatformAlertEvent }>();
 
   constructor(private readonly options: PlatformAlertRulesOptions) {
     this.#rules = options.rules ?? defaultPlatformAlertRules;
@@ -222,6 +223,14 @@ export class PlatformAlertRules {
     if (fresh) await nonFatal('binding runs to the alert thread', card.id, () => this.options.onThreadAttached!(fresh));
   }
 
+  /** Applies a resolve held while this incident's card was being filed, now that the card holds the incident. */
+  async #applyHeldResolve(input: PlatformAlertRulesIngress, card: Card): Promise<void> {
+    const held = this.#earlyResolves.get(`${input.orgId}:${input.event.incident.id}`);
+    if (!held || held.event.eventId === input.event.eventId) return;
+    const known = readState(card)?.incidents[input.event.incident.id];
+    if (known?.openedAt && !known.resolvedAt) await this.ingest({ ...input, event: held.event });
+  }
+
   #view(card: Card, boards: BoardRegistry): AlertCardView | null {
     const state = readState(card);
     if (!state) return null;
@@ -259,7 +268,7 @@ export class PlatformAlertRules {
     const { target: latest, resolvedEarly: rememberedOnCard } = await this.#targetCard(input, workKey);
     const view = latest ? this.#view(latest.card, boards) : null;
     const earlyKey = `${input.orgId}:${event.incident.id}`;
-    const resolvedEarly = this.#earlyResolves.get(earlyKey) ?? rememberedOnCard ?? carriedResolve;
+    const resolvedEarly = this.#earlyResolves.get(earlyKey)?.resolvedAt ?? rememberedOnCard ?? carriedResolve;
     const plan = planAlertEvent({
       event,
       card: view,
@@ -271,12 +280,13 @@ export class PlatformAlertRules {
     if (plan.kind === 'create' && input.createCards === false) return { status: 'missing' };
     if (plan.kind === 'noop') {
       if (plan.reason !== 'replayed' || !latest) return { status: 'missing' };
+      await this.#applyHeldResolve(input, latest.card);
       await this.#attachThread(input, latest.card);
       return { status: 'replayed', card: { workItemId: latest.card.id, board: boardForWorkItem(latest.card) } };
     }
     if (plan.kind === 'remember_resolve') {
       this.#earlyResolves.delete(earlyKey);
-      this.#earlyResolves.set(earlyKey, plan.resolvedAt);
+      this.#earlyResolves.set(earlyKey, { resolvedAt: plan.resolvedAt, event });
       if (this.#earlyResolves.size > MAX_EARLY_RESOLVES) {
         this.#earlyResolves.delete(this.#earlyResolves.keys().next().value!);
       }
@@ -411,7 +421,9 @@ export class PlatformAlertRules {
       if (plan.kind === 'create') {
         // A create that replays has no card yet (else the planner would have seen it): still being
         // filed, unless the rules queued no card at all.
-        return prior.status === 'accepted' && queued ? { status: 'pending' } : NOT_FILED;
+        if (prior.status === 'accepted' && queued) return { status: 'pending' };
+        this.#earlyResolves.delete(earlyKey);
+        return NOT_FILED;
       }
       // This event first planned a create, but its card was filed by another initial fire, without
       // this one's alert state (the planner didn't find the event on it): apply it as a fire.
@@ -421,10 +433,15 @@ export class PlatformAlertRules {
       if (card) await this.#attachThread(input, card);
       return { status: 'replayed' };
     }
-    if (outcome.status === 'rejected') return { status: 'rejected', code: outcome.code ?? 'rejected' };
+    if (outcome.status === 'rejected') {
+      if (plan.kind === 'create' || (plan.kind === 'reject' && event.type === 'alert.opened')) {
+        this.#earlyResolves.delete(earlyKey);
+      }
+      return { status: 'rejected', code: outcome.code ?? 'rejected' };
+    }
     // Forget a remembered resolve only once this commit recorded it: a thread-only update doesn't,
     // and one that arrived while this event was being planned is newer than what it carries.
-    const remembered = this.#earlyResolves.get(earlyKey);
+    const remembered = this.#earlyResolves.get(earlyKey)?.resolvedAt;
     if (
       remembered &&
       (plan.kind === 'create' || plan.kind === 'update') &&
@@ -434,12 +451,16 @@ export class PlatformAlertRules {
     }
 
     if (plan.kind === 'create') {
-      if (decisions.length === 0) return NOT_FILED;
+      if (decisions.length === 0) {
+        this.#earlyResolves.delete(earlyKey);
+        return NOT_FILED;
+      }
       const filed = await this.#latestCard(input, workKey);
       if (!filed || filed.generation !== plan.state.generation) return { status: 'pending' };
       if (!readState(filed.card)?.seenEventIds.includes(event.eventId)) {
         return this.ingest(input, 1, true, plan.state.incidents[event.incident.id]?.resolvedAt ?? undefined);
       }
+      await this.#applyHeldResolve(input, filed.card);
       await this.#attachThread(input, filed.card);
       return {
         status: 'committed',
