@@ -75,7 +75,7 @@ export interface KnowledgeImportChange {
 }
 
 export interface KnowledgeImportSinkResult {
-  counts: Omit<KnowledgeImportCounts, 'refused'>;
+  counts: Omit<KnowledgeImportCounts, 'refused' | 'items'>;
   refused: KnowledgeImportRefusal[];
   changes: KnowledgeImportChange[];
   embeds: KnowledgeImportEmbedJob[];

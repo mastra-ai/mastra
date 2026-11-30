@@ -117,8 +117,20 @@ export type KnowledgeImportRefusalReason =
   | 'invalid';
 
 export interface KnowledgeImportRefusal {
+  /** The item's `sourceId`; for a sequence item, its sequence's. */
   sourceId: string;
+  /** Set for a sequence item: its `externalId`. */
+  externalId?: string;
   reason: KnowledgeImportRefusalReason;
+}
+
+/** What a flush did to sequence items. `unchanged` takes replays, stale edits and items already deleted. */
+export interface KnowledgeImportItemCounts {
+  created: number;
+  updated: number;
+  unchanged: number;
+  removed: number;
+  refused: number;
 }
 
 export interface KnowledgeImportCounts {
@@ -131,6 +143,8 @@ export interface KnowledgeImportCounts {
   /** Upserts skipped because someone merged the item's page into another page. */
   merged: number;
   refused: number;
+  /** Sequence items, present once a flush has sent any. */
+  items?: KnowledgeImportItemCounts;
 }
 
 /** What a host applied for one flush. A replay of the same flush returns the stored receipt. */

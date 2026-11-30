@@ -107,6 +107,31 @@ export function importerHostConformance(
       },
     ],
     [
+      'applies sequence items and counts them in the receipt when it takes sequences',
+      async t => {
+        const run = await t.start();
+        if (!run.capabilities?.sequences) return;
+        const sequence: KnowledgeImporterOp = {
+          op: 'upsert',
+          item: { sourceId: 'a', title: 'A', body: '', sequence: {} },
+        };
+        const ops = [sequence, item('a', '1'), item('a', '2')];
+        const first = await t.flush(run, 1, ops);
+        check(first.created === 1, `the sequence page is one created page, got ${first.created}`);
+        check(first.items?.created === 2, `two new items are two created items, got ${first.items?.created}`);
+        check(same(first, await t.flush(run, 1, ops)), 'a replayed sequence flush returns its stored receipt');
+        const second = await t.flush(run, 2, [item('a', '2'), removeItem('a', '1')]);
+        check(second.items?.unchanged === 1, `a resent item is unchanged, got ${second.items?.unchanged}`);
+        check(second.items?.removed === 1, `a deleted item is removed, got ${second.items?.removed}`);
+        const stray = await t.flush(run, 3, [item('nope', '1')]);
+        check(stray.items?.refused === 1, 'an item for a page that is no sequence is refused alone');
+        check(
+          stray.refused.some(r => r.sourceId === 'nope' && r.externalId === '1'),
+          'its refusal names the item',
+        );
+      },
+    ],
+    [
       'refuses a seq gap',
       async t => {
         const run = await t.start();

@@ -13,6 +13,8 @@ import type {
   KnowledgeImporterFlushReceipt,
   KnowledgeImporterHost,
   KnowledgeImportItem,
+  KnowledgeImportSequenceItem,
+  KnowledgeImporterOp,
   KnowledgeImporterPageOp,
 } from '@mastra/core/knowledge';
 import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
@@ -76,7 +78,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
     runId: string,
     generation: number,
     seq: number,
-    ops: KnowledgeImporterPageOp[],
+    ops: KnowledgeImporterOp[],
   ) {
     const digest = await knowledgeImporterFlushDigest({ ops });
     return host.flush({ runId, generation, seq, digest, ops });
@@ -2517,6 +2519,158 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 0 } });
       expect((await storage.importers!.listNodes('b1', { unsettled: true })).items).toEqual([]);
       expect(await reread(keeper.id)).toMatchObject({ body: keeper.body, version: keeper.version });
+    });
+  });
+
+  describe('sequence pages', () => {
+    type Op = KnowledgeImporterOp;
+    function sequenceSetup() {
+      let ops: Op[] = [];
+      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          for (const op of ops) {
+            if (op.op === 'upsert') await ctx.items.upsert(op.item);
+            else if (op.op === 'declare') await ctx.items.declare(op.item);
+            else if (op.op === 'remove') await ctx.items.remove(op.sourceId);
+            else if (op.op === 'sequenceItem') await ctx.items.sequenceItem(op.sequence, op.sequenceItem);
+            else await ctx.items.removeSequenceItem(op.sequence, op.externalId);
+          }
+        }
+      }
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: fixture.storage,
+        importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+      });
+      const run = async (next: Op[]) => {
+        ops = next;
+        return knowledge.importers!.run('b1');
+      };
+      const sequencePage = async (path: string) => {
+        const storage = await knowledge.getStorage();
+        const [scope] = await storage.getScopesByAddress(['docs:acme']);
+        const page = await storage.getPageByPath({ scopeId: scope!.id, path: path.split('/'), read: 'all' });
+        const sequence = page ? await storage.sequences!.getSequence({ pageId: page.id }) : null;
+        const items = page
+          ? (
+              await storage.sequences!.listItems({
+                sequenceId: page.id,
+                read: 'all',
+                order: 'asc',
+                limit: 100,
+                includeDeleted: true,
+              })
+            ).items
+          : [];
+        return { page, sequence, items };
+      };
+      return { knowledge, run, sequencePage };
+    }
+    const channel = (sequence: KnowledgeImportItem['sequence'] = {}): Op => ({
+      op: 'upsert',
+      item: { sourceId: 'general', title: 'General', body: '', sequence },
+    });
+    const message = (externalId: string, extra: Partial<KnowledgeImportSequenceItem> = {}): Op => ({
+      op: 'sequenceItem',
+      sequence: 'general',
+      sequenceItem: {
+        externalId,
+        occurredAt: `2026-11-29T10:00:0${externalId.length % 10}.000Z`,
+        body: `message ${externalId}`,
+        ...extra,
+      },
+    });
+
+    it('advertises sequences over a store that has sequence storage', async () => {
+      const { knowledge } = sequenceSetup();
+      expect(await knowledge.importers!.host.startRun('b1')).toMatchObject({
+        status: 'started',
+        capabilities: { contract: 2, sequences: true },
+      });
+    });
+
+    it('marks a declared page a sequence and writes its items in the same flush', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      const receipt = await run([
+        message('m1', { occurredAt: '2026-11-29T10:00:01.000Z' }),
+        channel({ orderBy: 'timeline' }),
+        message('m2', { occurredAt: '2026-11-29T10:00:02.000Z', externalParentId: 'm1' }),
+      ]);
+      expect(receipt).toMatchObject({
+        outcome: 'succeeded',
+        counts: { created: 1, refused: 0, items: { created: 2, updated: 0, unchanged: 0, removed: 0, refused: 0 } },
+      });
+      const { sequence, items } = await sequencePage('feed/general');
+      expect(sequence).toMatchObject({ orderBy: 'timeline' });
+      expect(items.map(i => [i.externalId, i.externalParentId ?? null, i.body])).toEqual([
+        ['m1', null, 'message m1'],
+        ['m2', 'm1', 'message m2'],
+      ]);
+    });
+
+    it('counts a resent item unchanged, an edit updated and a deletion removed', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      await run([channel(), message('m1'), message('m2')]);
+      const receipt = await run([
+        channel(),
+        message('m1'),
+        message('m2', { body: 'edited', editedAt: '2026-11-29T11:00:00.000Z' }),
+        { op: 'removeSequenceItem', sequence: 'general', externalId: 'm1' },
+      ]);
+      expect(receipt).toMatchObject({
+        counts: { items: { created: 0, updated: 1, unchanged: 1, removed: 1, refused: 0 } },
+      });
+      const { items } = await sequencePage('feed/general');
+      expect(items.map(i => [i.externalId, i.deletedAt ? 'deleted' : (i.body ?? null)])).toEqual([
+        ['m1', 'deleted'],
+        ['m2', 'edited'],
+      ]);
+    });
+
+    it('refuses bad items one by one and commits the rest of the flush', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      const receipt = await run([
+        channel(),
+        message('m1'),
+        message('agent:mine'),
+        message('page:01ABC'),
+        message('m2', { externalParentId: 'missing' }),
+        {
+          op: 'sequenceItem',
+          sequence: 'nowhere',
+          sequenceItem: { externalId: 'x', occurredAt: '2026-11-29T10:00:00Z', body: 'x' },
+        },
+        { op: 'upsert', item: { sourceId: 'plain', title: 'Plain', body: '' } },
+        {
+          op: 'sequenceItem',
+          sequence: 'plain',
+          sequenceItem: { externalId: 'y', occurredAt: '2026-11-29T10:00:00Z', body: 'y' },
+        },
+      ]);
+      expect(receipt).toMatchObject({ counts: { created: 2, items: { created: 1, refused: 5 } } });
+      const { items } = await sequencePage('feed/general');
+      expect(items.map(i => i.externalId)).toEqual(['m1']);
+      expect((await sequencePage('feed/plain')).sequence).toBeNull();
+    });
+
+    it('refuses a declaration that changes a sequence order, and keeps the sequence as it was', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      await run([channel({ orderBy: 'timeline' })]);
+      const receipt = await run([channel({ orderBy: 'position' }), message('m1')]);
+      expect(receipt).toMatchObject({ counts: { refused: 1, items: { created: 1 } } });
+      expect((await sequencePage('feed/general')).sequence).toMatchObject({ orderBy: 'timeline' });
+    });
+
+    it('replays a committed sequence flush to its stored receipt without writing again', async () => {
+      const { knowledge, sequencePage } = sequenceSetup();
+      const host = knowledge.importers!.host;
+      const started = await host.startRun('b1');
+      if (started.status === 'skipped') throw new Error('skipped');
+      const ops = [channel(), message('m1')];
+      const first = await flushOnce(host, started.runId, started.generation, 1, ops);
+      expect(first.items).toEqual({ created: 1, updated: 0, unchanged: 0, removed: 0, refused: 0 });
+      expect(await flushOnce(host, started.runId, started.generation, 1, ops)).toEqual(first);
+      expect((await sequencePage('feed/general')).items).toHaveLength(1);
     });
   });
 

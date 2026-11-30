@@ -24,6 +24,7 @@ import type {
   KnowledgeImporterStartRunOptions,
   NormalizedKnowledgeImporterFinish,
 } from './host';
+import { applyKnowledgeImportSequenceOps } from './sequence-sink';
 import {
   applyKnowledgeImportFlush,
   KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY,
@@ -38,6 +39,8 @@ import type {
   KnowledgeImporterFlush,
   KnowledgeImporterFlushReceipt,
   KnowledgeImporterPageOp,
+  KnowledgeImporterSequenceOp,
+  KnowledgeImportItemCounts,
   KnowledgeImporterRunReceipt,
 } from './types';
 
@@ -219,7 +222,11 @@ class AdmitRefusal extends Error {
   }
 }
 
-const LOCAL_CAPABILITIES: KnowledgeImporterCapabilities = { contract: 2, sequences: false };
+/** What this host takes: sequence ops only over a store that has sequence storage. */
+const localCapabilities = (storage: KnowledgeStorage): KnowledgeImporterCapabilities => ({
+  contract: 2,
+  sequences: !!storage.sequences,
+});
 
 const conflict = (code: KnowledgeImporterHostConflictError['code'], message: string) =>
   new KnowledgeImporterHostConflictError(code, message);
@@ -264,6 +271,11 @@ const storedReceipt = (receipt: unknown): KnowledgeImporterFlushReceipt => {
   return { ...stored, merged: stored.merged ?? 0 };
 };
 
+/** Sequence item counts are stored flat beside the page counts, as `items.<count>`. */
+const ITEM_COUNTS = ['created', 'updated', 'unchanged', 'removed', 'refused'] as const;
+const flatItemCounts = (items: KnowledgeImportItemCounts) =>
+  Object.fromEntries(ITEM_COUNTS.map(key => [`items.${key}`, items[key]]));
+
 const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts => ({
   created: counts.created ?? 0,
   updated: counts.updated ?? 0,
@@ -273,6 +285,17 @@ const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts =>
   stubbed: counts.stubbed ?? 0,
   merged: counts.merged ?? 0,
   refused: counts.refused ?? 0,
+  ...(ITEM_COUNTS.some(key => `items.${key}` in counts)
+    ? {
+        items: {
+          created: counts['items.created'] ?? 0,
+          updated: counts['items.updated'] ?? 0,
+          unchanged: counts['items.unchanged'] ?? 0,
+          removed: counts['items.removed'] ?? 0,
+          refused: counts['items.refused'] ?? 0,
+        },
+      }
+    : {}),
 });
 
 /**
@@ -538,7 +561,7 @@ export function createLocalKnowledgeImporterHost(
           state: result.state,
           lastSeq: result.run.run.lastSeq,
           binding,
-          capabilities: LOCAL_CAPABILITIES,
+          capabilities: localCapabilities(storage),
         };
       } catch (error) {
         if (error instanceof SkippedClaim) return { status: 'skipped', runId: error.runId };
@@ -584,13 +607,15 @@ export function createLocalKnowledgeImporterHost(
         if (replayed.digest !== digest) throw conflict('digest_mismatch', 'This seq was committed with other content.');
         return storedReceipt(replayed.receipt);
       }
-      // Sequence items have no store here yet, so the whole flush is refused before anything applies.
       const pageOps: KnowledgeImporterPageOp[] = [];
+      const sequenceOps: KnowledgeImporterSequenceOp[] = [];
       for (const op of body.ops) {
-        if (isKnowledgeImporterSequenceOp(op)) {
-          throw conflict('unsupported', 'This host takes no sequence items; nothing in the flush was applied.');
-        }
-        pageOps.push(op);
+        if (isKnowledgeImporterSequenceOp(op)) sequenceOps.push(op);
+        else pageOps.push(op);
+      }
+      // A store without sequence storage takes no sequence items: the whole flush is refused before anything applies.
+      if (sequenceOps.length > 0 && !localCapabilities(storage).sequences) {
+        throw conflict('unsupported', 'This host takes no sequence items; nothing in the flush was applied.');
       }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),
@@ -696,6 +721,19 @@ export function createLocalKnowledgeImporterHost(
               if (applied.fallback) {
                 fallbackWarning = `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`;
               }
+              // Sequence declarations and items land after the pages they name, in the same transaction.
+              const refusedPages = new Set(applied.refused.map(refusal => refusal.sourceId));
+              const sequenced = await applyKnowledgeImportSequenceOps({
+                storage: tx,
+                importers,
+                bindingId: binding.id,
+                declarations: pageOps.flatMap(op =>
+                  op.op !== 'remove' && op.item.sequence && !refusedPages.has(op.item.sourceId) ? [op.item] : [],
+                ),
+                ops: sequenceOps,
+                writtenBy: resolvedAuthor.author,
+              });
+              const refused = [...applied.refused, ...sequenced.refused];
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
               if (settled && (settled.cursor ?? '') !== (hostState[SETTLE_CURSOR_KEY] ?? '')) {
@@ -713,7 +751,8 @@ export function createLocalKnowledgeImporterHost(
               const receipt: KnowledgeImporterFlushReceipt = {
                 seq: flush.seq,
                 ...applied.counts,
-                refused: applied.refused,
+                ...(sequenceOps.length > 0 ? { items: sequenced.items } : {}),
+                refused,
                 pending: settled?.pending ?? false,
                 ...(applied.fallback ? { fallback: applied.fallback } : {}),
               };
@@ -725,12 +764,13 @@ export function createLocalKnowledgeImporterHost(
                 receipt,
                 counts: {
                   ...applied.counts,
-                  refused: applied.refused.length,
+                  ...(sequenceOps.length > 0 ? flatItemCounts(sequenced.items) : {}),
+                  refused: refused.length,
                   settled: settled?.settled ?? 0,
                   ...(applied.fallback ? { fallbacks: 1 } : {}),
                 },
               });
-              if (applied.applied && !guard.firstWriteAt) await importers.markFirstWrite();
+              if ((applied.applied || sequenced.applied) && !guard.firstWriteAt) await importers.markFirstWrite();
               embeds = applied.embeds;
               return receipt;
             },
