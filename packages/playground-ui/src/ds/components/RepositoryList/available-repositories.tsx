@@ -9,12 +9,11 @@ import { SettingsContainer, SettingsItem, SettingsItemIcon, SettingsSkeleton } f
 type AvailableRepositoriesProps = Pick<
   AddRepositoryDialogProps,
   'repositories' | 'loading' | 'unavailableMessage' | 'emptyMessage' | 'addingKey' | 'onAdd'
-> & { showEmpty: boolean };
+>;
 
 export function AvailableRepositories({
   repositories,
   loading,
-  showEmpty,
   unavailableMessage,
   emptyMessage,
   addingKey,
@@ -27,7 +26,7 @@ export function AvailableRepositories({
       </SettingsContainer>
     );
   }
-  const message = unavailableMessage ?? (repositories.length === 0 && showEmpty ? emptyMessage : undefined);
+  const message = unavailableMessage ?? (repositories.length === 0 ? emptyMessage : undefined);
   if (message) {
     return (
       <Txt as="p" variant="caption" tone="muted">

@@ -88,10 +88,13 @@ export function AddRepositoryDialog({
 }: AddRepositoryDialogProps) {
   const searchInput = useRef<HTMLInputElement>(null);
   const adding = addingKey !== undefined;
+  const accountFilter = accounts.length > 1 && onAccountKeyChange && (
+    <RepositoryAccountMenu accounts={accounts} accountKey={accountKey} onAccountKeyChange={onAccountKeyChange} />
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} pending={adding}>
-      <DialogContent initialFocus={searchInput} showCloseButton={!adding} aria-busy={adding || undefined}>
+      <DialogContent initialFocus={searchInput} showCloseButton={!adding}>
         <DialogHeader>
           <DialogTitle>Add repository</DialogTitle>
         </DialogHeader>
@@ -104,15 +107,7 @@ export function AddRepositoryDialog({
             ref={searchInput}
             disabled={adding}
             className="min-w-0 flex-1"
-            action={
-              accounts.length > 1 && onAccountKeyChange ? (
-                <RepositoryAccountMenu
-                  accounts={accounts}
-                  accountKey={accountKey}
-                  onAccountKeyChange={onAccountKeyChange}
-                />
-              ) : undefined
-            }
+            action={accountFilter}
           />
           {onRefresh && (
             <Button variant="ghost" size="icon-md" aria-label={refreshLabel} onClick={onRefresh} loading={refreshing}>
@@ -126,9 +121,8 @@ export function AddRepositoryDialog({
           <AvailableRepositories
             repositories={repositories}
             loading={loading}
-            showEmpty={!error}
             unavailableMessage={unavailableMessage}
-            emptyMessage={emptyMessage}
+            emptyMessage={error ? undefined : emptyMessage}
             addingKey={addingKey}
             onAdd={onAdd}
           />
