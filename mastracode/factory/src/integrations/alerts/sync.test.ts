@@ -234,14 +234,18 @@ describe('createAlertSync', () => {
     await sync();
     bind([]);
     await sync();
-    expect(cursor()).toEqual({ projects: { 'fp-1': { after: '1-0' } } });
+    expect(cursor()).toEqual({ projects: { 'fp-1': { after: '1-0', unbound: true } } });
     append('i1', 'alert.resolved');
     append('i2');
+    // An incident that came and went while the project was unbound files no card.
+    append('i3');
+    append('i3', 'alert.resolved');
     bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
     reads.length = 0;
     await sync();
     expect(reads[0]).toBe('1-0');
     expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.resolved', 'fp-1:i2:alert.opened']);
+    expect(cursor()).toEqual({ projects: { 'fp-1': { after: '5-0' } } });
   });
 
   it('drops the place of a project that no longer exists', async () => {
