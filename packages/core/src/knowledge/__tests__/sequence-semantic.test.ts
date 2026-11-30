@@ -139,6 +139,22 @@ describe('Knowledge semantic search over sequence items', () => {
     ).toEqual([]);
   });
 
+  it('treats `types` with `untyped` as either, the same as keyword item search', async () => {
+    const support = await log('Support log');
+    await append(acme(), support.ref, 'Customer wants money back', { type: 'ticket' });
+    await append(acme(), support.ref, 'Refund approved');
+    const search = (filters: Record<string, unknown>) =>
+      acme()('knowledge_search', { query: 'reimbursement', in: support.ref, ...filters });
+    expect(itemTexts(await search({ types: ['ticket'], untyped: true })).sort()).toEqual([
+      'Customer wants money back',
+      'Refund approved',
+    ]);
+    expect(itemTexts(await search({ types: ['ticket'] }))).toEqual(['Customer wants money back']);
+    expect(itemTexts(await search({ untyped: true }))).toEqual(['Refund approved']);
+    await expect(search({ types: ['Not A Key'] })).rejects.toThrow(/item type keys/);
+    expect(warnings.filter(w => w.includes('semantic search failed'))).toEqual([]);
+  });
+
   it('keeps an item write when the embedder is down, warns, and still finds it by keyword', async () => {
     const support = await log('Support log');
     embedder.fail = true;

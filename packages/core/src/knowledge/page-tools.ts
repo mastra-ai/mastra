@@ -14,6 +14,8 @@ import {
   createKnowledgeUlid,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
+  knowledgeSequenceTypeFilter,
+  knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
@@ -501,14 +503,15 @@ function searchTool(host: KnowledgePageToolHost) {
       let itemList = itemHits;
       if (host.semantic) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
+        // Built here, outside the vector callback, so a malformed type key throws to the caller.
+        const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
         // An item hit passes the same filters keyword item search applies.
         const itemPasses = (item: KnowledgeSequenceItemRecord) =>
           !item.deletedAt &&
           (!sequenceIds || sequenceIds.includes(item.sequenceId)) &&
           (!since || (!!item.occurredAt && item.occurredAt >= since)) &&
           (!until || (!!item.occurredAt && item.occurredAt < until)) &&
-          (!types || (!!item.type && types.includes(item.type))) &&
-          (!untyped || !item.type);
+          knowledgeSequenceTypeMatches(typeFilter, item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
         const semantic = await host.semantic
           .search<SearchHit>(query, max, async candidate => {
