@@ -5,18 +5,18 @@ import { describe, expect, it } from 'vitest';
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
 import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
-const replyWith = (data: unknown): MastraDBMessage => ({
+const replyOf = (parts: MastraDBMessage['content']['parts']): MastraDBMessage => ({
   id: 'reply-1',
   role: 'assistant',
   createdAt: new Date('2026-11-26T10:00:00.000Z'),
-  content: {
-    format: 2,
-    parts: [
-      { type: 'data-mastracode-account-switch', data },
-      { type: 'text', text: 'Answered on the other subscription' },
-    ],
-  },
+  content: { format: 2, parts },
 });
+
+const replyWith = (data: unknown) =>
+  replyOf([
+    { type: 'data-mastracode-account-switch', data },
+    { type: 'text', text: 'Answered on the other subscription' },
+  ]);
 
 const renderReply = (reply: MastraDBMessage) =>
   renderWithProviders(
@@ -59,5 +59,12 @@ describe('a reply that switched to another subscription of the same provider', (
     );
 
     expect(screen.getByRole('group', { name: 'All Anthropic accounts unavailable (rate limit)' })).toBeInTheDocument();
+  });
+
+  it('draws nothing for a switch it cannot read', () => {
+    // No reason, and the subscription it moved to is not one: an older or newer server's part.
+    renderReply(replyOf([{ type: 'data-mastracode-account-switch', data: { provider: 'anthropic', to: 'acc-home' } }]));
+
+    expect(document.querySelector('[data-message-id="reply-1"]')).toBeEmptyDOMElement();
   });
 });
