@@ -945,13 +945,14 @@ describe('DurableAgent observability tracing', () => {
       }
     }, 30000);
 
-    it('still logs and reports a generation failure when the total run budget expires', async () => {
+    it('surfaces a total-budget timeout rather than a clean abort when a stalled stream never settles', async () => {
       const { spy } = await spyOnSpans();
       try {
         const logger = createRecordingLogger();
-        // A stream that never settles + an armed total budget. The deadline
-        // aborts the run, which must stay a failure rather than a suppressed
-        // caller abort.
+        // A stream that never settles + an armed total budget. The deadline race
+        // rejects the model call, so this exits through the outer fatal-timeout
+        // path rather than the iterator catch, yet it must still stay a failure
+        // rather than a suppressed caller abort.
         const model = new MockLanguageModelV2({
           doStream: async () => new Promise<any>(() => {}),
         });
@@ -991,6 +992,13 @@ describe('DurableAgent observability tracing', () => {
           true,
         );
         expect(finishReasonOf(chunks)).not.toBe('abort');
+        // The changed branches classify the run-level deadline ahead of the
+        // AbortError, so the failure is still logged (via either the iterator
+        // catch or the captured-error check) before it routes to the fatal path,
+        // and still reported to observability.
+        expect(
+          messagesFor(logger, 'error').some(m => m === 'Error processing LLM stream' || m === 'Stream captured error'),
+        ).toBe(true);
         expect(reportGenerationErrorCalls.length).toBeGreaterThan(0);
       } finally {
         spy.mockRestore();
