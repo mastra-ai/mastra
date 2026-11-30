@@ -52,7 +52,9 @@ Returns the field paths an event type's payload can be filtered on, such as `pul
 declare function connectEventFieldTypes(provider: string): string[]
 ```
 
-Returns the event types of a provider that `connectEventFields()` knows the fields of, sorted. Returns an empty array for a provider without payload types. Use it to offer an agent the event types it can subscribe to.
+Returns the event types of a provider that have built-in filterable fields, sorted. Returns an empty array for a provider without payload types. Use it to offer an agent the event types it can filter by payload field.
+
+The list doesn't cover every event a provider can deliver. Connect can still deliver event types that aren't on it, such as those of custom providers, but their payloads can't be checked against known fields.
 
 ## unknownConnectEventFields()
 
