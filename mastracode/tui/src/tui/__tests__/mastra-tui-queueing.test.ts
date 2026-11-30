@@ -696,6 +696,39 @@ describe('MastraTUI queueing', () => {
     expect(state.pendingThreadRequest?.isolatedMemory).toBe(false);
   });
 
+  it('still creates the isolated thread for a submitted prompt when the user switches threads during its prompt hook', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'thread-isolated' });
+    const sendSignal = vi
+      .fn()
+      .mockReturnValue({ id: 'signal-1', accepted: Promise.resolve({ accepted: true, runId: 'run-1' }) });
+    const state = createQueueState({
+      session: {
+        stream: { isActive: () => false },
+        displayState: { get: () => ({ isRunning: false }) },
+        model: { hasSelection: () => true },
+        thread: { create },
+        sendSignal,
+      } as any,
+      chatContainer: new Container(),
+    });
+    requestPendingThread(state, true);
+    const tui = Object.create(MastraTUI.prototype) as any;
+    tui.state = state;
+    tui.renderOptimisticUserMessage = () => 'user-optimistic';
+    tui.runUserPromptHook = async () => {
+      state.pendingNewThread = false;
+      state.pendingThreadRequest = undefined;
+      return true;
+    };
+
+    await tui.submitUserInput('isolated prompt');
+    await vi.waitFor(() => expect(sendSignal).toHaveBeenCalled());
+
+    expect(create.mock.calls).toEqual([[{ isolatedMemory: true }]]);
+    expect(create.mock.invocationCallOrder[0]).toBeLessThan(sendSignal.mock.invocationCallOrder[0]!);
+    expect(state.pendingNewThread).toBe(false);
+  });
+
   it('runs held slash commands when the last queued submission fails while idle', async () => {
     const handleSlashCommand = vi.fn().mockResolvedValue(undefined);
     const queueMessage = vi.fn().mockRejectedValue(new Error('queue failed'));

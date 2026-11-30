@@ -16,8 +16,8 @@ export function pendingThreadRequest(state: TUIState): PendingThreadRequest {
 
 /**
  * Create the thread for a request captured when a prompt was submitted. Submissions captured under
- * the same request share one creation, and a creation waits for any earlier one, so a `/new` issued
- * meanwhile never changes the thread a submitted prompt goes to. An isolated thread gets
+ * the same request share one creation, and a creation waits for any earlier one, so a `/new` or a
+ * thread or resource switch made meanwhile never changes the thread a submitted prompt goes to. An isolated thread gets
  * `isolatedMemory` in its first insert, so a sibling thread's observer never lists it as ordinary.
  * A failed creation leaves its request pending for the retry unless a newer request replaced it.
  */
@@ -25,8 +25,8 @@ export function createThreadForRequest(state: TUIState, request: PendingThreadRe
   const existing = creations.get(request);
   if (existing) return existing;
   const inFlight = state.pendingNewThreadCreation;
-  if (!state.pendingNewThread) return inFlight;
-  if (state.pendingThreadRequest === request) {
+  const current = state.pendingThreadRequest === request;
+  if (current) {
     state.pendingNewThread = false;
     state.pendingThreadRequest = undefined;
   }
@@ -36,7 +36,7 @@ export function createThreadForRequest(state: TUIState, request: PendingThreadRe
     () => undefined,
     (error: unknown) => {
       creations.delete(request);
-      if (state.pendingNewThreadCreation === creation && !state.pendingNewThread) {
+      if (current && state.pendingNewThreadCreation === creation && !state.pendingNewThread) {
         state.pendingNewThread = true;
         state.pendingThreadRequest = request;
       }
