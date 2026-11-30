@@ -178,6 +178,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     );
     agents = [{ id: 'support-agent' }, { id: 'support-agent' }];
     await expect(writes.create(scope, bugs, writer)).rejects.toThrow("Project agent 'support-agent' is listed twice.");
+    agents = [{ id: 'Code-Agent' }];
+    await expect(writes.create(scope, bugs, writer)).rejects.toThrow("Project agent 'Code-Agent' is not an agent id.");
   });
 
   it('stores the code agent as the default it is, when a board names it', async () => {

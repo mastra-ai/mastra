@@ -31,6 +31,7 @@ import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import {
   isAgentId,
   isBoardIdentifier,
+  isMiscasedCodeAgentId,
   MAX_ROLE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   MAX_TOOL_NAME_LENGTH,
@@ -386,7 +387,11 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
   // Only the id's shape is checked here: which agents exist is the host's to say, per write.
   const agentId = runner.agentId ?? FACTORY_AGENT_ID;
   if (!isAgentId(agentId)) {
-    throw new BoardDefinitionError(`Phase "${phaseId}" runner.agentId must be an agent id.`);
+    throw new BoardDefinitionError(
+      isMiscasedCodeAgentId(agentId)
+        ? `Phase "${phaseId}" runner.agentId must be "${FACTORY_AGENT_ID}" in lower case.`
+        : `Phase "${phaseId}" runner.agentId must be an agent id.`,
+    );
   }
   const skill = runner.skill;
   if (

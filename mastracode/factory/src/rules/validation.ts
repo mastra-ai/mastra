@@ -18,6 +18,7 @@ import type {
   ItemChange,
   WorkItemSource,
 } from '@internal/factory-contract';
+import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import type { BoardRegistry } from '../boards/registry.js';
 
 // Kept so `@mastra/factory/rules/validation` still exports them after they moved to the shared contract.
@@ -105,8 +106,13 @@ function boundedString(value: unknown, label: string, max: number, pattern?: Reg
   return normalized;
 }
 
+/** Factory's code agent id in another case: no agent's id, or it would pass for a second agent beside it. */
+export function isMiscasedCodeAgentId(value: unknown): boolean {
+  return typeof value === 'string' && value !== CODE_AGENT_ID && value.toLowerCase() === CODE_AGENT_ID;
+}
+
 export function isAgentId(value: unknown): value is string {
-  return typeof value === 'string' && AGENT_ID_RE.test(value);
+  return typeof value === 'string' && AGENT_ID_RE.test(value) && !isMiscasedCodeAgentId(value);
 }
 
 export function isBoardIdentifier(value: unknown): value is string {

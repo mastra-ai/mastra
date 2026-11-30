@@ -406,7 +406,7 @@ describe('Factory rule validation', () => {
       agentId: 'support-agent',
     });
     expect(validateFactoryRuleDecision(base)).toEqual(base);
-    for (const agentId of ['not an id', '', 'x'.repeat(65), 7]) {
+    for (const agentId of ['not an id', '', 'x'.repeat(65), 7, 'Code-Agent']) {
       expect(() => validateFactoryRuleDecision({ ...base, agentId } as never)).toThrow(
         'Factory skill agent is invalid.',
       );

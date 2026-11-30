@@ -179,6 +179,13 @@ describe('defineBoard phase fields', () => {
         }),
       ).toThrow(new BoardDefinitionError('Phase "build" runner.agentId must be an agent id.'));
     }
+    // In another case it would pass for a second agent beside Factory's own.
+    expect(() =>
+      release({
+        backlog: { name: 'Backlog', kind: 'resting' },
+        build: { name: 'Build', kind: 'working', runner: { agentId: 'Code-Agent' } },
+      }),
+    ).toThrow(new BoardDefinitionError('Phase "build" runner.agentId must be "code-agent" in lower case.'));
   });
 
   it('lets a phase name an agent the host runs, by any valid id', () => {
