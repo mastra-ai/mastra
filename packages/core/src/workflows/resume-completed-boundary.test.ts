@@ -309,7 +309,7 @@ describe.each([1, 2] as const)(
         resumed = await run.resume({ step: suspendedStep });
       });
 
-      return { first, run, resumed, captures, store: base };
+      return { first, run, resumed, captures, store: base, storage };
     }
 
     it('does not re-run a resumed branch once the conditional entry completed', async () => {
@@ -547,59 +547,91 @@ describe.each([1, 2] as const)(
       // `false` / `null` are compatibility controls: they are resume *data*, so the suspended
       // step's payload must survive exactly as it does for any other defined value. Only the
       // `OMITTED` row exercises the payload-free call shape this fix targets.
-      const cases: Array<{ name: string; resumeArgs: Record<string, unknown>; expectResumeData: unknown }> = [
-        { name: 'resumeData omitted', resumeArgs: { step: 'gate' }, expectResumeData: undefined },
-        { name: 'resumeData false', resumeArgs: { step: 'gate', resumeData: false }, expectResumeData: false },
-        { name: 'resumeData null', resumeArgs: { step: 'gate', resumeData: null }, expectResumeData: null },
+      const cases: Array<{
+        name: string;
+        resumeArgs: Record<string, unknown>;
+        expectResumeData: unknown;
+        expectStoredResumePayload: unknown;
+        storedAbsent?: boolean;
+      }> = [
+        {
+          name: 'resumeData omitted',
+          resumeArgs: { step: 'gate' },
+          expectResumeData: undefined,
+          expectStoredResumePayload: undefined,
+          storedAbsent: true,
+        },
+        {
+          name: 'resumeData false',
+          resumeArgs: { step: 'gate', resumeData: false },
+          expectResumeData: false,
+          expectStoredResumePayload: false,
+        },
+        {
+          name: 'resumeData null',
+          resumeArgs: { step: 'gate', resumeData: null },
+          expectResumeData: null,
+          expectStoredResumePayload: null,
+        },
       ];
 
-      it.each(cases)('restores the payload after a restart when $name', async ({ resumeArgs, expectResumeData }) => {
-        const build = (): Built => {
-          const start = step('start', async () => ({}));
-          const gate = payloadGateStep('gate', originalSuspendData);
-          const other = step('other', async () => ({ other: true }));
-          const after = step('after', async () => ({ after: true }));
-          const workflow = workflowOf('resume-suspend-data')
-            .then(start.step)
-            .parallel([gate.step, other.step])
-            .then(after.step)
-            .commit();
-          return {
-            workflow,
-            fns: { start: start.fn, gate: gate.fn, other: other.fn, after: after.fn },
-            seen: { gate: gate.seen },
+      it.each(cases)(
+        'restores the payload after a restart when $name',
+        async ({ resumeArgs, expectResumeData, expectStoredResumePayload, storedAbsent }) => {
+          const build = (): Built => {
+            const start = step('start', async () => ({}));
+            const gate = payloadGateStep('gate', originalSuspendData);
+            const other = step('other', async () => ({ other: true }));
+            const after = step('after', async () => ({ after: true }));
+            const workflow = workflowOf('resume-suspend-data')
+              .then(start.step)
+              .parallel([gate.step, other.step])
+              .then(after.step)
+              .commit();
+            return {
+              workflow,
+              fns: { start: start.fn, gate: gate.fn, other: other.fn, after: after.fn },
+              seen: { gate: gate.seen },
+            };
           };
-        };
 
-        const { first, run, resumed, captures } = await resumeWithArgs(build, resumeArgs);
-        expect(resumed.status).toBe('success');
+          const { first, run, resumed, captures } = await resumeWithArgs(build, resumeArgs);
+          expect(resumed.status).toBe('success');
 
-        // The write the resumed step made when it started running, before it completed.
-        const startCapture = captures.findLast(
-          capture =>
-            capture.workflowName === first.workflow.id &&
-            capture.snapshot?.context.gate?.status === 'running' &&
-            capture.snapshot?.context.after === undefined,
-        );
-        expect(startCapture, 'the resumed step never recorded a running start').toBeDefined();
-        expect(startCapture!.snapshot!.context.gate.suspendPayload).toEqual(originalSuspendData);
+          // The write the resumed step made when it started running, before it completed.
+          const startCapture = captures.findLast(
+            capture =>
+              capture.workflowName === first.workflow.id &&
+              capture.snapshot?.context.gate?.status === 'running' &&
+              capture.snapshot?.context.after === undefined,
+          );
+          expect(startCapture, 'the resumed step never recorded a running start').toBeDefined();
+          expect(startCapture!.snapshot!.context.gate.suspendPayload).toEqual(originalSuspendData);
+          // What the start record kept as `resumePayload`: absent for a payload-free resume, the
+          // exact falsy value for the `false`/`null` controls.
+          if (storedAbsent) {
+            expect(startCapture!.snapshot!.context.gate).not.toHaveProperty('resumePayload');
+          } else {
+            expect(startCapture!.snapshot!.context.gate.resumePayload).toBe(expectStoredResumePayload);
+          }
 
-        // Crash right there: restore the running start record into fresh storage and restart.
-        const { restarted, built, store } = await restartFromCapture(build, run.runId, startCapture!);
-        expect(restarted.status).toBe('success');
-        expect(restarted.result).toEqual(resumed.result);
+          // Crash right there: restore the running start record into fresh storage and restart.
+          const { restarted, built, store } = await restartFromCapture(build, run.runId, startCapture!);
+          expect(restarted.status).toBe('success');
+          expect(restarted.result).toEqual(resumed.result);
 
-        // The restarted run re-enters the gate exactly once, still handed the original suspend data
-        // and the resume data verbatim (a payload-free resume passes `undefined`, never a stand-in).
-        const gateCalls = built.seen!.gate!;
-        expect(gateCalls).toHaveLength(1);
-        expect(gateCalls[0]).toEqual({ suspendData: originalSuspendData, resumeData: expectResumeData });
-        // The completed run does not leave the suspend payload on the finished gate result.
-        // `restarted.result` is the trailing `after` step's output, so check the stored gate record.
-        const finished = await store.loadWorkflowSnapshot({ workflowName: first.workflow.id, runId: run.runId });
-        expect(finished?.context.gate?.status).toBe('success');
-        expect(finished?.context.gate).not.toHaveProperty('suspendPayload');
-      });
+          // The restarted run re-enters the gate exactly once, still handed the original suspend data
+          // and the resume data verbatim (a payload-free resume passes `undefined`, never a stand-in).
+          const gateCalls = built.seen!.gate!;
+          expect(gateCalls).toHaveLength(1);
+          expect(gateCalls[0]).toEqual({ suspendData: originalSuspendData, resumeData: expectResumeData });
+          // The completed run does not leave the suspend payload on the finished gate result.
+          // `restarted.result` is the trailing `after` step's output, so check the stored gate record.
+          const finished = await store.loadWorkflowSnapshot({ workflowName: first.workflow.id, runId: run.runId });
+          expect(finished?.context.gate?.status).toBe('success');
+          expect(finished?.context.gate).not.toHaveProperty('suspendPayload');
+        },
+      );
     });
 
     describe('payload-free resume of a nested run publishes the parent boundary (issue #31873)', () => {
@@ -635,6 +667,15 @@ describe.each([1, 2] as const)(
           parentBoundary,
           'a payload-free nested resume never persisted the parent block completion',
         ).toBeDefined();
+
+        // The parent must not persist a `running` re-entry while the nested run is still in flight:
+        // the boundary appears only after the hand-back, never as a parent-claims-re-entry snapshot.
+        const inFlightParent = captures.filter(
+          capture =>
+            capture.workflowName === first.workflow.id &&
+            capture.snapshot?.activeStepsPath?.['nested-child'] !== undefined,
+        );
+        expect(inFlightParent, 'the parent persisted a running re-entry before the nested hand-back').toHaveLength(0);
 
         // The child finished before the parent's boundary was written.
         const childSuccessIndex = captures.findIndex(
@@ -699,6 +740,13 @@ describe.each([1, 2] as const)(
           'a payload-free nested resume never persisted the conditional parent block completion',
         ).toBeDefined();
 
+        const inFlightParent = captures.filter(
+          capture =>
+            capture.workflowName === first.workflow.id &&
+            capture.snapshot?.activeStepsPath?.['nested-child-conditional'] !== undefined,
+        );
+        expect(inFlightParent, 'the parent persisted a running re-entry before the nested hand-back').toHaveLength(0);
+
         const childSuccessIndex = captures.findIndex(
           capture =>
             capture.workflowName === 'nested-child-conditional' &&
@@ -740,7 +788,7 @@ describe.each([1, 2] as const)(
           };
         };
 
-        const { first, run, resumed, captures, store } = await resumeBlockWithoutData(build, [
+        const { first, run, resumed, captures, store, storage } = await resumeBlockWithoutData(build, [
           'nested-child-partial',
           'gate',
         ]);
@@ -762,6 +810,30 @@ describe.each([1, 2] as const)(
         expect(parentBoundary).toBeUndefined();
         // The nested arm is done and keeps its own terminal write with its suspend payload intact.
         expect(stored?.context['nested-child-partial'].status).toBe('success');
+
+        // Resume the remaining arm. The block now completes without replaying the nested arm.
+        const nestedCallsBefore = first.fns.gate.mock.calls.length;
+        const siblingCallsBefore = first.fns.sibling.mock.calls.length;
+        let secondResume: any;
+        const secondCaptures = await captureWrites(storage, workflowIdsOf(first), run.runId, async () => {
+          secondResume = await run.resume({ step: 'sibling', resumeData: true });
+        });
+        expect(secondResume.status).toBe('success');
+        expect(first.fns.gate.mock.calls.length).toBe(nestedCallsBefore);
+        expect(first.fns.sibling.mock.calls.length).toBe(siblingCallsBefore + 1);
+        expect(first.fns.after).toHaveBeenCalledTimes(1);
+
+        const completedBoundary = completedBlockCapture(
+          secondCaptures,
+          1,
+          ['nested-child-partial', 'sibling'],
+          'after',
+          first.workflow.id,
+        );
+        expect(
+          completedBoundary,
+          'resuming the remaining arm never persisted the completed parent block',
+        ).toBeDefined();
       });
     });
 
@@ -776,9 +848,16 @@ describe.each([1, 2] as const)(
 
           const inner = workflowOf('unwind-inner').then(gate.step).commit();
           const middle = workflowOf('unwind-middle').parallel([inner, middlePeer.step]).commit();
+          const takeBranch = vi.fn(async () => true);
+          const skipBranch = vi.fn(async () => false);
           const workflow = workflowOf('unwind-outer')
             .then(start.step)
-            .parallel([middle, outerPeer.step])
+            // The outer parent is a conditional entry (at activePaths index 1) whose selected arm
+            // is the middle nested workflow.
+            .branch([
+              [takeBranch, middle],
+              [skipBranch, outerPeer.step],
+            ])
             .then(after.step)
             .commit();
 
@@ -791,6 +870,8 @@ describe.each([1, 2] as const)(
               middlePeer: middlePeer.fn,
               outerPeer: outerPeer.fn,
               after: after.fn,
+              takeBranch,
+              skipBranch,
             },
           };
         };
@@ -826,8 +907,9 @@ describe.each([1, 2] as const)(
             capture.workflowName === first.workflow.id &&
             capture.snapshot?.status === 'running' &&
             capture.snapshot?.context?.['unwind-middle']?.status === 'success' &&
-            capture.snapshot?.context?.outerPeer?.status === 'success' &&
             capture.snapshot?.context?.after === undefined &&
+            capture.snapshot?.activePaths?.length === 1 &&
+            capture.snapshot?.activePaths?.[0] === 1 &&
             Object.keys(capture.snapshot?.activeStepsPath ?? {}).length === 0,
         );
 
@@ -844,6 +926,8 @@ describe.each([1, 2] as const)(
         expect(fns.gate).not.toHaveBeenCalled();
         expect(fns.middlePeer).not.toHaveBeenCalled();
         expect(fns.outerPeer).not.toHaveBeenCalled();
+        expect(fns.takeBranch).not.toHaveBeenCalled();
+        expect(fns.skipBranch).not.toHaveBeenCalled();
         expect(fns.after).toHaveBeenCalledTimes(1);
         expect(restarted.result).toEqual(resumed.result);
       });
