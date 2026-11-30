@@ -90,6 +90,20 @@ describe('CompletenessMetric', () => {
     });
   });
 
+  describe('workflow step runs', () => {
+    // A step hands the scorer its own input and output objects, not agent messages
+    it('scores the text of a step that answers a question', async () => {
+      const result = await scorer.run({
+        input: { text: 'The quick brown fox jumps over the lazy dog' },
+        output: { text: 'The fox jumps over the dog' },
+      });
+
+      expect(result.score).toBeLessThan(1.0);
+      expect(result.score).toBeGreaterThan(0.5);
+      expect(result.preprocessStepResult?.missingElements).toContain('brown');
+    });
+  });
+
   describe('special cases', () => {
     it('should handle lists and enumerations', async () => {
       const inputMessages = [
