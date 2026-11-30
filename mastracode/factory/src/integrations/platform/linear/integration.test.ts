@@ -249,6 +249,12 @@ describe('PlatformLinearIntegration', () => {
       expect(seen).toContain('ENG-43');
     });
 
+    it('fails the listing with a connect prompt when the project has no Linear connection', async () => {
+      await expect(createIntegration().intake.listSources({ orgId: 'org-1', userId: 'user-1' })).rejects.toThrow(
+        'Connect a Linear account to this project to use Linear intake.',
+      );
+    });
+
     it('lists one kind of source when the other kind fails, and fails only when both do', async () => {
       fake.connect(linearWorkspace());
       fake.override('workspace-1', 'Teams', () => ({ status: 503 }));

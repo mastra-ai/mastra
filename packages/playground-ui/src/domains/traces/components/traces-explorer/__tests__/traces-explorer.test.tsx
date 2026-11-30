@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TRACE_COLUMN_CATALOGS } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
 import type { TraceNavigation } from '../../trace-navigation';
+import { useTracePanel } from '../../trace-panel';
 import { toTracesListViewTraces } from '../../traces-list-view-adapter';
 import { TracesExplorer } from '../index';
 import type {
@@ -156,7 +157,11 @@ function AppTracesPage({
         chart={<TracesExplorer.Histogram data={data.histogram} />}
       >
         <TracesExplorer.List usage={new Map([[TRACE_THREAD_ITEM_ID, { inputTokens: 1200, outputTokens: 34 }]])} />
-        <TracesExplorer.Panel trace={isOpen ? data.openTrace : undefined} {...panel} />
+        <TracesExplorer.Panel
+          trace={isOpen ? data.openTrace : undefined}
+          spans={<TracesExplorer.Spans traceSpans={data.openTrace.fullTrace?.spans} />}
+          {...panel}
+        />
       </TracesExplorer.Body>
     </TracesExplorer>
   );
@@ -492,6 +497,22 @@ describe('The traces page in an app other than Studio', () => {
       expect(renderDatasetDialog).toHaveBeenLastCalledWith(
         expect.objectContaining({ traceId: TRACE_THREAD_ITEM_ID, rootSpanId: 'agent-root', isOpen: true }),
       );
+    });
+  });
+
+  describe("when the app draws the open trace's spans with its own view", () => {
+    /** A span view the app builds itself (e.g. one that pages the spans in), reading the open trace from the panel. */
+    function AppSpansView() {
+      const { rootSpan } = useTracePanel();
+      return <p>{`App span view of ${rootSpan?.name}`}</p>;
+    }
+
+    it("draws the app's view in place of the span tree", async () => {
+      render(<AppTracesPage initialTraceId={TRACE_THREAD_ITEM_ID} panel={{ spans: <AppSpansView /> }} />);
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      expect(within(dialog).getByText('App span view of Travel agent run')).not.toBeNull();
+      expect(within(dialog).queryByLabelText('View details for span Travel agent run')).toBeNull();
     });
   });
 

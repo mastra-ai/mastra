@@ -637,6 +637,7 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
                 ],
                 metadata: {
                   mode: 'stream',
+                  iterationFeedback: true,
                   completionResult: {
                     suppressFeedback: true,
                   },
