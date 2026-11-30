@@ -7,7 +7,7 @@ description: "Browse Alibaba model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/alibaba.svg" alt="Alibaba logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Alibaba
 
-Access 38 Alibaba models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
+Access 45 Alibaba models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
 
 Learn more in the [Alibaba documentation](https://www.alibabacloud.com/help/en/model-studio/models).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "alibaba/deepseek-v4-flash-0731"
+  model: "alibaba/ZHIPU/GLM-5.2"
 });
 
 // Generate a response
@@ -118,6 +118,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 20
   },
   {
+    "model": "alibaba/kimi/kimi-k3",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 3,
+    "outputCost": 15
+  },
+  {
     "model": "alibaba/mindlab/macaron-v1-tall",
     "imageInput": false,
     "audioInput": false,
@@ -178,6 +190,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.4
   },
   {
+    "model": "alibaba/qwen-flash-character",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 32768,
+    "maxOutput": 32768,
+    "inputCost": 0.05,
+    "outputCost": 0.4
+  },
+  {
     "model": "alibaba/qwen-max",
     "imageInput": false,
     "audioInput": false,
@@ -188,6 +212,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 8192,
     "inputCost": 1.6,
     "outputCost": 6.4
+  },
+  {
+    "model": "alibaba/qwen-mt-flash",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 16384,
+    "maxOutput": 8192,
+    "inputCost": 0.16,
+    "outputCost": 0.49
+  },
+  {
+    "model": "alibaba/qwen-mt-lite",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 16384,
+    "maxOutput": 8192,
+    "inputCost": 0.12,
+    "outputCost": 0.36
   },
   {
     "model": "alibaba/qwen-mt-plus",
@@ -212,6 +260,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.4,
     "outputCost": 1.2
+  },
+  {
+    "model": "alibaba/qwen-plus-character",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 131072,
+    "maxOutput": 32768,
+    "inputCost": 0.5,
+    "outputCost": 1.4
   },
   {
     "model": "alibaba/qwen-plus-character-ja",
@@ -464,6 +524,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 1.5,
     "outputCost": 4.5
+  },
+  {
+    "model": "alibaba/ZHIPU/GLM-5.2",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
+  },
+  {
+    "model": "alibaba/ZHIPU/GLM-5.3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   }
 ]}
 />
@@ -482,7 +566,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-    id: "alibaba/deepseek-v4-flash-0731",
+    id: "alibaba/ZHIPU/GLM-5.2",
     apiKey: process.env.DASHSCOPE_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -503,7 +587,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "alibaba/qwen4-max"
-      : "alibaba/deepseek-v4-flash-0731";
+      : "alibaba/ZHIPU/GLM-5.2";
   }
 });
 ```
