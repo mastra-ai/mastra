@@ -38,7 +38,10 @@ export async function startPlatformApi() {
   >();
   const setups = new Map<string, 'none' | 'provisioning' | 'ready'>();
   const sandboxes = new Map<string, Sandbox>();
-  const threads = new Map<string, { resource: string; messages: string[] }>();
+  const threads = new Map<
+    string,
+    { resource: string; agentId: string; messages: string[]; replies: string[]; updatedAt: string }
+  >();
   const commands: { sandboxId: string; command: string; cwd?: string }[] = [];
   let nextId = 1;
   let url = '';
@@ -159,7 +162,18 @@ export async function startPlatformApi() {
       const agent = agents.get(m[1]!);
       if (agent?.projectId !== projectId) return send(404, { error: 'Agent not found' });
       if (method === 'GET') {
-        return send(200, { name: agent.name, instructions: agent.instructions, modelId: 'openai/gpt-5-mini' });
+        return send(200, {
+          name: agent.name,
+          description: agent.description,
+          instructions: agent.instructions,
+          provider: 'mastra',
+          modelId: (agent.model as { name?: string } | undefined)?.name ?? 'openai/gpt-5-mini',
+          tools: { list_agents: { id: 'list_agents', description: 'List agents' } },
+        });
+      }
+      if (method === 'PATCH') {
+        Object.assign(agent, body);
+        return send(200, { id: agent.id, name: agent.name, description: agent.description });
       }
       if (method === 'DELETE') {
         agents.delete(m[1]!);
@@ -173,13 +187,20 @@ export async function startPlatformApi() {
       // Memory: a thread belongs to one end user and remembers what they said in it.
       const thread = body.memory?.thread as string | undefined;
       const history = thread
-        ? (threads.get(thread) ?? { resource: body.resourceId as string, messages: [] as string[] })
+        ? (threads.get(thread) ?? {
+            resource: body.resourceId as string,
+            agentId: agent.id,
+            messages: [] as string[],
+            replies: [] as string[],
+            updatedAt: '',
+          })
         : undefined;
       if (history && history.resource !== body.resourceId)
         return send(403, { error: 'Thread belongs to another user' });
       const earlier = history?.messages.at(-1);
       if (thread && history) {
         history.messages.push(String(body.messages));
+        history.updatedAt = new Date(Date.now() + threads.size).toISOString();
         threads.set(thread, history);
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -194,12 +215,40 @@ export async function startPlatformApi() {
       }
       const reply = [`${agent.name} here. `, `You asked: ${body.messages}`];
       if (earlier) reply.push(` (earlier you said: ${earlier})`);
+      history?.replies.push(reply.join(''));
       for (const text of reply) {
         const chunk = { type: 'text-delta', runId: 'run_1', from: 'AGENT', payload: { id: 't', text } };
         res.write(`data: ${JSON.stringify(chunk)}\n\n`);
       }
       res.end('data: [DONE]\n\n');
       return;
+    }
+
+    // Memory: an end user reads only their own threads with an agent.
+    if (rest === '/memory/threads') {
+      const list = [...threads]
+        .filter(([, t]) => t.resource === searchParams.get('resourceId') && t.agentId === searchParams.get('agentId'))
+        .sort(([, a], [, b]) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(([id, t]) => ({ id, resourceId: t.resource, title: `Thread ${id}`, updatedAt: t.updatedAt }));
+      return send(200, { threads: list, total: list.length, page: 0, perPage: 100, hasMore: false });
+    }
+    if ((m = rest.match(/^\/memory\/threads\/([^/]+)\/messages$/))) {
+      const thread = threads.get(decodeURIComponent(m[1]!));
+      if (!thread || thread.resource !== searchParams.get('resourceId'))
+        return send(404, { error: 'Thread not found' });
+      const text = (role: string, value: string, i: number) => ({
+        id: `msg_${role}_${i}`,
+        role,
+        threadId: m![1],
+        resourceId: thread.resource,
+        createdAt: new Date(i * 1000).toISOString(),
+        content: { format: 2, parts: [{ type: 'text', text: value }] },
+      });
+      const messages = thread.messages.flatMap((message, i) => [
+        text('user', message, 2 * i),
+        ...(thread.replies[i] === undefined ? [] : [text('assistant', thread.replies[i]!, 2 * i + 1)]),
+      ]);
+      return send(200, { messages, total: messages.length, page: 0, perPage: 100, hasMore: false });
     }
 
     if ((m = rest.match(/^\/environments\/([^/]+)\/sandboxes$/))) {

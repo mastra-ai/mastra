@@ -52,16 +52,7 @@ export function registerAgentsCommand(program: Command) {
     .option('--no-code-mode', "Don't expose the agent's tools through code mode")
     .action(
       wrapAction(async (_opts, command: Command) => {
-        const opts = options<{
-          name: string;
-          instructions: string;
-          description?: string;
-          model?: string;
-          connection: string[];
-          skill: string[];
-          builtinTool: string[];
-          codeMode: boolean;
-        }>(command);
+        const opts = options<AgentFlags & { name: string; instructions: string }>(command);
         const platform = await projectClient(opts);
         if ((await platform.agentsSetupStatus()) !== 'ready') {
           if (!opts.json) console.info(pc.dim(`Setting up managed agents for ${platform.projectId}...`));
@@ -70,14 +61,58 @@ export function registerAgentsCommand(program: Command) {
         const agent = await platform.createAgent({
           name: opts.name,
           instructions: opts.instructions,
-          ...(opts.description ? { description: opts.description } : {}),
-          ...(opts.model ? { model: opts.model } : {}),
-          ...(opts.connection.length ? { connectionIds: opts.connection } : {}),
-          ...(opts.skill.length ? { skillIds: opts.skill } : {}),
-          ...(opts.builtinTool.length ? { builtinTools: opts.builtinTool } : {}),
-          ...(opts.codeMode ? {} : { codeMode: false }),
+          // `--no-code-mode` alone makes commander default codeMode to true; only send a change.
+          ...agentInput({ ...opts, codeMode: opts.codeMode === false ? false : undefined }),
         });
         print(opts, { id: agent.id, name: opts.name }, () => `${pc.green('Created agent')} ${opts.name} (${agent.id})`);
+      }),
+    );
+
+  agents
+    .command('show <agentId>')
+    .description("Show a managed agent's configuration: model, instructions and tools")
+    .action(
+      wrapAction(async (agentId: string, _opts, command: Command) => {
+        const opts = options(command);
+        const details = await (await (await projectClient(opts)).getAgent(agentId)).details();
+        print(opts, { ...details, id: agentId }, () => {
+          const model = details.provider ? `${details.provider}/${details.modelId}` : details.modelId;
+          const tools = Object.keys(details.tools ?? {});
+          return [
+            `${pc.bold(details.name)} (${agentId})`,
+            ...(details.description ? [details.description] : []),
+            `${pc.dim('Model:')} ${model ?? '-'}`,
+            `${pc.dim('Tools:')} ${tools.length ? tools.join(', ') : '-'}`,
+            '',
+            typeof details.instructions === 'string' ? details.instructions : JSON.stringify(details.instructions),
+          ].join('\n');
+        });
+      }),
+    );
+
+  agents
+    .command('update <agentId>')
+    .description('Update a managed agent and publish a new version. Only the options you pass change')
+    .option('--name <name>', 'Agent name')
+    .option('--instructions <text>', 'System instructions')
+    .option('--description <text>', 'Agent description')
+    .option('--model <provider/model>', 'Gateway model, e.g. openai/gpt-5-mini')
+    .option('--connection <id>', 'Replace the Connect connections with these (repeatable)', collect, [])
+    .option('--skill <id>', 'Replace the stored skills with these (repeatable)', collect, [])
+    .option('--builtin-tool <id>', 'Replace the built-in Platform tools with these (repeatable)', collect, [])
+    .option('--code-mode', "Expose the agent's tools through code mode")
+    .option('--no-code-mode', "Don't expose the agent's tools through code mode")
+    .action(
+      wrapAction(async (agentId: string, _opts, command: Command) => {
+        const opts = options<AgentFlags & { name?: string; instructions?: string }>(command);
+        const input = {
+          ...(opts.name !== undefined ? { name: opts.name } : {}),
+          ...(opts.instructions !== undefined ? { instructions: opts.instructions } : {}),
+          ...agentInput(opts),
+        };
+        if (Object.keys(input).length === 0) throw new Error('Pass at least one option to change');
+        const record = await (await (await projectClient(opts)).getAgent(agentId)).update(input);
+        print(opts, record, () => `${pc.green('Updated agent')} ${record.name} (${agentId})`);
       }),
     );
 
@@ -89,6 +124,43 @@ export function registerAgentsCommand(program: Command) {
         const opts = options(command);
         await (await (await projectClient(opts)).getAgent(agentId)).delete();
         print(opts, { id: agentId, deleted: true }, () => `${pc.green('Deleted agent')} ${agentId}`);
+      }),
+    );
+
+  agents
+    .command('threads <agentId>')
+    .description("List an end user's conversation threads with a managed agent, most recent first")
+    .requiredOption('--resource <id>', 'End user whose threads to list')
+    .action(
+      wrapAction(async (agentId: string, _opts, command: Command) => {
+        const opts = options<{ resource: string }>(command);
+        const agent = await (await projectClient(opts)).getAgent(agentId);
+        const { threads } = await agent.listThreads({ resourceId: opts.resource });
+        print(opts, threads, () => table(threads, ['id', 'title', 'updatedAt']));
+      }),
+    );
+
+  agents
+    .command('messages <agentId> <threadId>')
+    .description("Show the messages in an end user's thread with a managed agent")
+    .requiredOption('--resource <id>', 'End user the thread belongs to')
+    .action(
+      wrapAction(async (agentId: string, threadId: string, _opts, command: Command) => {
+        const opts = options<{ resource: string }>(command);
+        const agent = await (await projectClient(opts)).getAgent(agentId);
+        const { messages } = await agent.listMessages(threadId, { resourceId: opts.resource });
+        print(opts, messages, () =>
+          messages.length
+            ? messages
+                .map(message => {
+                  const text = (message.content.parts ?? [])
+                    .flatMap(part => (part.type === 'text' ? [part.text] : []))
+                    .join('');
+                  return `${pc.bold(message.role)}: ${text}`;
+                })
+                .join('\n\n')
+            : pc.dim('None.'),
+        );
       }),
     );
 
@@ -154,6 +226,27 @@ export function registerAgentsCommand(program: Command) {
     );
 
   return agents;
+}
+
+interface AgentFlags {
+  description?: string;
+  model?: string;
+  connection: string[];
+  skill: string[];
+  builtinTool: string[];
+  codeMode?: boolean;
+}
+
+/** The agent fields set by flags shared between `create` and `update`. */
+function agentInput(opts: AgentFlags) {
+  return {
+    ...(opts.description !== undefined ? { description: opts.description } : {}),
+    ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.connection.length ? { connectionIds: opts.connection } : {}),
+    ...(opts.skill.length ? { skillIds: opts.skill } : {}),
+    ...(opts.builtinTool.length ? { builtinTools: opts.builtinTool } : {}),
+    ...(opts.codeMode !== undefined ? { codeMode: opts.codeMode } : {}),
+  };
 }
 
 /** Streams one reply, saving the exchange to `thread` when given, and returns its text. */

@@ -1,3 +1,4 @@
+import { stripVTControlCharacters as plain } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mastraCli, startPlatformApi } from '../platform/__fixtures__/platform-api.js';
 
@@ -47,7 +48,7 @@ describe('mastra agents', () => {
     ]);
 
     const [thread, history] = [...platform.threads].at(-1)!;
-    expect(history).toEqual({ resource: 'user-1', messages: ['Where is my invoice?', 'It was for March'] });
+    expect(history).toMatchObject({ resource: 'user-1', messages: ['Where is my invoice?', 'It was for March'] });
 
     // The printed resume command continues the same conversation.
     expect(chat.stderr).toContain(`mastra agents chat ${agent.id} --resource user-1 --thread ${thread}`);
@@ -96,6 +97,68 @@ describe('mastra agents', () => {
       builtinTools: ['list_agents'],
       codeMode: false,
     });
+  }, 120_000);
+
+  it("shows an agent's configuration and updates only the options passed", async () => {
+    const agent = await cli.json<{ id: string }>(['agents', 'create', '--name', 'Support', '--instructions', 'Hi']);
+
+    const shown = await cli.run(['agents', 'show', agent.id]);
+    expect(shown.exitCode, shown.stderr).toBe(0);
+    expect(plain(shown.stdout)).toContain('Model: mastra/openai/gpt-5-mini');
+    expect(plain(shown.stdout)).toContain('Tools: list_agents');
+
+    await cli.json([
+      'agents',
+      'update',
+      agent.id,
+      '--model',
+      'anthropic/claude-sonnet-4-5',
+      '--description',
+      'Billing',
+    ]);
+    expect(platform.agents.get(agent.id)).toMatchObject({
+      name: 'Support',
+      instructions: 'Hi',
+      description: 'Billing',
+      model: { provider: 'mastra', name: 'anthropic/claude-sonnet-4-5' },
+    });
+    expect(platform.agents.get(agent.id)).not.toHaveProperty('codeMode');
+    expect(await cli.json(['agents', 'show', agent.id])).toMatchObject({
+      id: agent.id,
+      description: 'Billing',
+      modelId: 'anthropic/claude-sonnet-4-5',
+    });
+
+    await cli.json(['agents', 'update', agent.id, '--no-code-mode']);
+    expect(platform.agents.get(agent.id)).toMatchObject({ codeMode: false, description: 'Billing' });
+
+    const empty = await cli.run(['agents', 'update', agent.id]);
+    expect(empty.exitCode).toBe(1);
+    expect(empty.stderr).toContain('Pass at least one option to change');
+  }, 120_000);
+
+  it("lists an end user's threads and reads one back", async () => {
+    const agent = await cli.json<{ id: string }>(['agents', 'create', '--name', 'Support', '--instructions', 'Hi']);
+    for (const [thread, resource, message] of [
+      ['t-march', 'user-1', 'Where is my March invoice?'],
+      ['t-april', 'user-1', 'And April?'],
+      ['t-other', 'user-2', 'Not yours'],
+    ]) {
+      await cli.run(['agents', 'run', agent.id, message!, '--resource', resource!, '--thread', thread!]);
+    }
+
+    const threads = await cli.json<{ id: string }[]>(['agents', 'threads', agent.id, '--resource', 'user-1']);
+    expect(threads.map(t => t.id)).toEqual(['t-april', 't-march']);
+
+    const messages = await cli.run(['agents', 'messages', agent.id, 't-march', '--resource', 'user-1']);
+    expect(messages.exitCode, messages.stderr).toBe(0);
+    expect(plain(messages.stdout)).toBe(
+      'user: Where is my March invoice?\n\nassistant: Support here. You asked: Where is my March invoice?',
+    );
+
+    const foreign = await cli.run(['agents', 'messages', agent.id, 't-other', '--resource', 'user-1']);
+    expect(foreign.exitCode).toBe(1);
+    expect(foreign.stderr).toContain('Thread not found');
   }, 120_000);
 
   it('deletes an agent', async () => {
