@@ -24,7 +24,6 @@
   "scripts": {
     "prepare-docs": "tsx ./scripts/prepare-docs.ts",
     "build:cli": "tsdown --silent --config tsdown.config.ts",
-    "pretest": "pnpm turbo build --filter @mastra/mcp-docs-server",
     "test": "vitest run",
     "lint": "oxlint --type-aware .",
     "lint:fix": "oxlint --type-aware --fix ."
