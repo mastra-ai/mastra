@@ -105,6 +105,40 @@ describe('ToolsSection', () => {
     expect(screen.getByText('Connect tools')).toBeTruthy();
     expect(screen.getByText('Linear')).toBeTruthy();
   });
+
+  it('turns a connection on through the host selection and shows a failed save', () => {
+    const onToggle = vi.fn();
+    withHost(
+      {
+        tools: {
+          title: 'Tools',
+          description: 'Tools',
+          connections: {
+            status: 'success',
+            connections: [
+              {
+                id: 'c1',
+                integrationId: 'linear',
+                providerName: 'Linear',
+                logoUrl: null,
+                accountLabel: null,
+                status: 'active',
+              },
+            ],
+          },
+          toolList: { status: 'success', tools: [], otherLabel: 'Other', onRetry: () => {} },
+          manageHref: '/connect',
+          selection: { enabledIds: [], onToggle, errorMessage: 'Only admins can change Factory tools' },
+        },
+      },
+      <ToolsSection />,
+    );
+    const toggle = screen.getByRole('switch', { name: 'Use Linear in sessions' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    expect(onToggle).toHaveBeenCalledWith('c1', true);
+    expect(screen.getByText('Only admins can change Factory tools')).toBeTruthy();
+  });
 });
 
 describe('BehaviorSection', () => {
