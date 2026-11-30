@@ -18,9 +18,10 @@ import type { CredentialStore } from '../auth/types.js';
  * Only with nowhere left to go does it wait out `Retry-After` and retry.
  */
 export class RouteAwareStreamErrorRetryProcessor extends StreamErrorRetryProcessor {
-  readonly #credentialStore: CredentialStore;
+  readonly #credentialStore: CredentialStore | undefined;
 
-  constructor(options: StreamErrorRetryProcessorOptions & { credentialStore: CredentialStore }) {
+  /** Without a `credentialStore` there is no subscription to move to: only the route is asked. */
+  constructor(options: StreamErrorRetryProcessorOptions & { credentialStore?: CredentialStore } = {}) {
     super(options);
     this.#credentialStore = options.credentialStore;
   }
@@ -29,7 +30,7 @@ export class RouteAwareStreamErrorRetryProcessor extends StreamErrorRetryProcess
     const rateLimited = classifyProviderError(args.error) === 'rate_limited';
     if (rateLimited) {
       const store = resolveCredentialStore(args.requestContext) ?? this.#credentialStore;
-      if (requestHasUntriedAccount(args, store) || routeCanHop(args)) return;
+      if ((store && requestHasUntriedAccount(args, store)) || routeCanHop(args)) return;
     }
 
     // Core's retry count also holds rotation's switches, which would leave the

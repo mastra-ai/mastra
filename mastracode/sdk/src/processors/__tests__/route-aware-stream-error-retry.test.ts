@@ -149,6 +149,19 @@ describe('RouteAwareStreamErrorRetryProcessor on a rate limit', () => {
     expect(await retry.processAPIError({ ...args, retryCount: 1 } as never)).toBeUndefined();
   });
 
+  it('waits out the limit once when built without a credential store', async () => {
+    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
+    const retry = new RouteAwareStreamErrorRetryProcessor({ matchers: [{ match: () => true, maxRetries: 1 }] });
+
+    expect(await retry.processAPIError(args as never)).toEqual({ retry: true });
+  });
+
+  it('retries nothing it has no matcher for when built with no options at all', async () => {
+    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
+
+    expect(await new RouteAwareStreamErrorRetryProcessor().processAPIError(args as never)).toBeUndefined();
+  });
+
   it('waits out the limit once when the route pins one subscription', async () => {
     const args = rateLimitedRequest('anthropic/claude-fable-5', {
       modelRoute: {
