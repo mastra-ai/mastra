@@ -92,6 +92,11 @@ describe('createSkill', () => {
     ['an empty segment', { assets: { 'a//b.png': 'x' } }, 'assets: "a//b.png"'],
     ['a trailing slash', { references: { 'dir/': 'x' } }, 'references: "dir/"'],
     ['a backslash parent segment', { scripts: { '..\\escape.sh': 'x' } }, 'scripts: "..\\escape.sh"'],
+    [
+      'a drive-letter absolute path',
+      { assets: { 'C:/logo.png': 'x' } },
+      'assets: "C:/logo.png" must be a relative file path',
+    ],
     ['a backslash separator', { references: { 'guides\\setup.md': 'x' } }, 'must use / to separate directories'],
     [
       'a path that is both a file and a directory',

@@ -92,7 +92,11 @@ function invalidFilePaths(dir: string, files: Record<string, unknown>): string[]
   for (const key of keys) {
     if (key.includes('\\')) {
       errors.push(`${dir}: "${key}" must use / to separate directories`);
-    } else if (key.startsWith('/') || key.split('/').some(segment => ['', '.', '..'].includes(segment))) {
+    } else if (
+      key.startsWith('/') ||
+      /^[a-zA-Z]:/.test(key) ||
+      key.split('/').some(segment => ['', '.', '..'].includes(segment))
+    ) {
       errors.push(`${dir}: "${key}" must be a relative file path inside ${dir}/`);
     } else if (keys.some(other => other.startsWith(`${key}/`))) {
       errors.push(`${dir}: "${key}" is both a file and a directory`);
