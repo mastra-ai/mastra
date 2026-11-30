@@ -8,6 +8,8 @@ import type { Mastra } from '@mastra/core/mastra';
 import type { FactorySandboxContext } from '@mastra/core/workspace';
 import type { RepositoryPushEvent } from '../integrations/base.js';
 import type { FactoryProject } from '../storage/domains/projects/base.js';
+import { readEnvironmentBuildContext } from './build-history.js';
+import type { EnvironmentBuildReadContext } from './build-history.js';
 import { probeSchedulesAvailable } from './build-schedule.js';
 import type { ScheduleService } from './build-schedule.js';
 import { createEnvironmentBuildWorkflow, ENVIRONMENT_BUILD_WORKFLOW_ID } from './build-workflow.js';
@@ -20,7 +22,6 @@ import {
   readEnvironmentBuildInputs,
   resolveEnvironmentHeads,
 } from './build.js';
-import { resolveProjectEnvironment } from './session-environment.js';
 
 /** Longest wait between `settings` runs that find another process holding the build-start lease. */
 const SETTINGS_RETRY_MAX_MS = 30_000;
@@ -36,12 +37,6 @@ export interface EnvironmentBuildRunnerOptions extends Omit<EnvironmentBuildWork
   /** Tells a session that was waiting on a build how it ended; it wakes the session if it is idle. */
   notifySession?: (target: EnvironmentBuildWaiter, message: string) => Promise<unknown>;
   logger?: { info: (msg: string, meta?: Record<string, unknown>) => void };
-}
-
-/** What a read of a build's status or history hands the provider. */
-export interface EnvironmentBuildReadContext {
-  ctx: FactorySandboxContext;
-  settings: Record<string, unknown>;
 }
 
 /** A session whose command was refused until the environment is built. */
@@ -144,34 +139,9 @@ export class EnvironmentBuildRunner {
     return this.#scheduleAvailable;
   }
 
-  /**
-   * The context a status or history read hands the provider. Heads come from
-   * the stored last attempt (the build being read was pinned to them), else
-   * the active template, so a read never calls GitHub; before the first build
-   * they are resolved live once.
-   */
-  async readContext(projectId: string): Promise<EnvironmentBuildReadContext | undefined> {
-    const sourceControl = this.#deps.sourceControl;
-    if (!sourceControl) return undefined;
-    const project = await this.#deps.projects.getById({ id: projectId });
-    if (!project) return undefined;
-    const environment = await resolveProjectEnvironment(sourceControl.storage, project);
-    const heads =
-      project.lastBuildHeads ??
-      project.activeTemplateHeads ??
-      (await resolveEnvironmentHeads(sourceControl, project, environment));
-    return {
-      ctx: (
-        await environmentBuildContextWithEnv(
-          project,
-          environment,
-          heads,
-          sourceControl.versionControl,
-          this.#deps.sandboxEnvs,
-        )
-      ).ctx,
-      settings: environment.settings,
-    };
+  /** The context a status or history read hands the provider; see `readEnvironmentBuildContext`. */
+  readContext(projectId: string): Promise<EnvironmentBuildReadContext | undefined> {
+    return readEnvironmentBuildContext(this.#deps, projectId);
   }
 
   /**
@@ -373,3 +343,5 @@ export class EnvironmentBuildRunner {
     });
   };
 }
+
+export type { EnvironmentBuildReadContext } from './build-history.js';
