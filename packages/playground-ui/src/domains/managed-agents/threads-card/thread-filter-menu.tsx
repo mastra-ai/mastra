@@ -81,6 +81,19 @@ export function ThreadFilterMenu({
         <DropdownMenu.Separator />
         <DropdownMenu.Label>Visibility</DropdownMenu.Label>
         <DropdownMenu.RadioOptions options={VISIBILITY} value={visibility} onValueChange={onVisibilityChange} />
+        {activeCount > 0 ? (
+          <>
+            <DropdownMenu.Separator />
+            <DropdownMenu.Item
+              onClick={() => {
+                onAgentIdsChange([]);
+                onVisibilityChange('all');
+              }}
+            >
+              Clear filters
+            </DropdownMenu.Item>
+          </>
+        ) : null}
       </DropdownMenu.Content>
     </DropdownMenu>
   );
