@@ -534,19 +534,6 @@ type DurableAgentResumeOptions<OUTPUT = undefined> = DurableAgentStreamOptions<O
   toolCallId?: string;
 };
 
-type StartRunOptions = AgentExecutionOptionsBase<any> & {
-  structuredOutput?: PublicStructuredOutputOptions<any>;
-} & { model?: DynamicArgument<MastraModelConfig> };
-
-type ResumeRunOptions = StartRunOptions & { toolCallId?: string };
-
-type ResumeGenerateRequest<TOutput> = {
-  method: 'resumeGenerate';
-  args: [resumeData: unknown, options?: ResumeRunOptions, legacyOptions?: DurableAgentResumeOptions<TOutput>];
-};
-type ResumeStreamRequest = { method: 'resumeStream'; resumeData: unknown; options: ResumeRunOptions | undefined };
-type RecoverResumeRequest = { method: 'recoverResume'; options: ResumeRunOptions & { runId: string } };
-
 export type MastraLLM = MastraLLMV1 | MastraLLMVNext;
 
 /**
@@ -10344,7 +10331,15 @@ export class Agent<
       structuredOutput?: PublicStructuredOutputOptions<any>;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<FullOutput<OUTPUT> | FullOutput<TOutput>> {
-    return this.#dispatchStart<OUTPUT>(messages, options, 'generate');
+    // Extract and forward any client observability data attached to
+    // tool-result messages before they reach the loop/model.
+    this.#extractClientObservability(messages);
+    this.#beginExecutionPolicy();
+    if (this.#resolveExecutionEngine())
+      return this.#generateDurable(messages, options as DurableAgentStreamOptions<TOutput>);
+
+    const { mergedOptions, resolvedScopes } = await this.#resolvePlainRunOptions<OUTPUT>(options);
+    return this.#startPlainRun(messages, mergedOptions, resolvedScopes, 'generate');
   }
 
   subscribeToThread<OUTPUT = TOutput>(
@@ -11326,39 +11321,12 @@ export class Agent<
       structuredOutput?: PublicStructuredOutputOptions<any>;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<MastraModelOutput<OUTPUT> | MastraModelOutput<TOutput> | DurableAgentStreamResult<TOutput>> {
-    return this.#dispatchStart<OUTPUT>(messages, streamOptions, 'stream');
-  }
-
-  /** Starts a `stream()` or `generate()` run on the agent's engine. */
-  async #dispatchStart<OUTPUT>(
-    messages: MessageListInput,
-    options: StartRunOptions | undefined,
-    methodType: 'generate',
-  ): Promise<FullOutput<OUTPUT> | FullOutput<TOutput>>;
-  async #dispatchStart<OUTPUT>(
-    messages: MessageListInput,
-    options: StartRunOptions | undefined,
-    methodType: 'stream',
-  ): Promise<MastraModelOutput<OUTPUT> | MastraModelOutput<TOutput> | DurableAgentStreamResult<TOutput>>;
-  async #dispatchStart<OUTPUT>(
-    messages: MessageListInput,
-    options: StartRunOptions | undefined,
-    methodType: 'generate' | 'stream',
-  ): Promise<
-    | FullOutput<OUTPUT>
-    | FullOutput<TOutput>
-    | MastraModelOutput<OUTPUT>
-    | MastraModelOutput<TOutput>
-    | DurableAgentStreamResult<TOutput>
-  > {
     // Extract and forward any client observability data attached to
     // tool-result messages before they reach the loop/model.
     this.#extractClientObservability(messages);
     this.#beginExecutionPolicy();
     if (this.#resolveExecutionEngine()) {
-      const durableOptions = options as DurableAgentStreamOptions<TOutput>;
-      if (methodType === 'generate') return this.#generateDurable(messages, durableOptions);
-      const result = await this.#streamDurable(messages, durableOptions);
+      const result = await this.#streamDurable(messages, streamOptions as DurableAgentStreamOptions<TOutput>);
       if (this.returnsDurableStreamResult) return result;
       return Object.assign(result.output, {
         abort: result.abort,
@@ -11368,8 +11336,7 @@ export class Agent<
       });
     }
 
-    const { mergedOptions, resolvedScopes } = await this.#resolvePlainRunOptions<OUTPUT>(options);
-    if (methodType === 'generate') return this.#startPlainRun(messages, mergedOptions, resolvedScopes, 'generate');
+    const { mergedOptions, resolvedScopes } = await this.#resolvePlainRunOptions<OUTPUT>(streamOptions);
 
     // Delegate to the idle-loop wrapper when `untilIdle` is set (from
     // per-call options OR defaultOptions). Strip `untilIdle` before passing
@@ -11382,7 +11349,7 @@ export class Agent<
         messages,
         // Continuations re-enter stream() and resolve scopes again, so they get the
         // caller's own request context rather than this call's run-scoped copy.
-        { ...rest, requestContext: options?.requestContext, maxIdleMs },
+        { ...rest, requestContext: streamOptions?.requestContext, maxIdleMs },
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
@@ -11588,42 +11555,9 @@ export class Agent<
       toolCallId?: string;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<MastraModelOutput<OUTPUT> | MastraModelOutput<TOutput>> {
-    return this.#dispatchResume<OUTPUT>({ method: 'resumeStream', resumeData, options: streamOptions });
-  }
-
-  /** Resumes a suspended run on the agent's engine for `resumeStream()`, `resumeGenerate()` or `recoverResume()`. */
-  async #dispatchResume<OUTPUT>(
-    request: ResumeGenerateRequest<TOutput>,
-  ): Promise<FullOutput<OUTPUT> | FullOutput<TOutput>>;
-  async #dispatchResume<OUTPUT>(
-    request: ResumeStreamRequest,
-  ): Promise<MastraModelOutput<OUTPUT> | MastraModelOutput<TOutput>>;
-  async #dispatchResume<OUTPUT>(request: RecoverResumeRequest): Promise<MastraModelOutput<OUTPUT>>;
-  async #dispatchResume<OUTPUT>(
-    request: ResumeGenerateRequest<TOutput> | ResumeStreamRequest | RecoverResumeRequest,
-  ): Promise<FullOutput<OUTPUT> | FullOutput<TOutput> | MastraModelOutput<OUTPUT> | MastraModelOutput<TOutput>> {
-    // The DurableAgent wrapper recovers a claimed resume through the plain path, without
-    // resolving its engine.
-    const durable =
-      !(request.method === 'recoverResume' && this.returnsDurableStreamResult) && !!this.#resolveExecutionEngine();
-    if (durable) {
-      if (request.method === 'resumeStream')
-        return this.#resumeDurableStream(request.resumeData, request.options as DurableAgentResumeOptions<TOutput>);
-      if (request.method === 'resumeGenerate') return this.#resumeDurableGenerate(request.args);
-      // A durable/evented run keeps its resume intent in the engine's snapshot, not the plain
-      // loop's; refuse before the plain lookup reports the suspension as missing.
-      throw new MastraError({
-        id: 'AGENT_RECOVER_RESUME_UNSUPPORTED',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.USER,
-        text: `Agent "${this.name}" recoverResume() is not supported when the agent runs on a durable or evented execution engine. Use recover(runId) to continue an interrupted run.`,
-        details: { agentName: this.name, runId: request.options.runId },
-      });
-    }
-    if (request.method === 'resumeGenerate') return this.#resumePlainGenerate<OUTPUT>(request.args[0], request.args[1]);
-    if (request.method === 'resumeStream')
-      return this.#resumeStream<OUTPUT>(request.resumeData, request.options, false);
-    return this.#resumeStream<OUTPUT>(undefined, request.options, true);
+    if (this.#resolveExecutionEngine())
+      return this.#resumeDurableStream(resumeData, streamOptions as DurableAgentResumeOptions<TOutput>);
+    return this.#resumeStream<OUTPUT>(resumeData, streamOptions, false);
   }
 
   async #resumeDurableStream(
@@ -11934,13 +11868,8 @@ export class Agent<
       legacyOptions?: DurableAgentResumeOptions<TOutput>,
     ]
   ): Promise<FullOutput<OUTPUT> | FullOutput<TOutput>> {
-    return this.#dispatchResume<OUTPUT>({ method: 'resumeGenerate', args });
-  }
-
-  async #resumePlainGenerate<OUTPUT>(
-    resumeData: unknown,
-    options: ResumeRunOptions | undefined,
-  ): Promise<FullOutput<OUTPUT>> {
+    if (this.#resolveExecutionEngine()) return this.#resumeDurableGenerate(args);
+    const [resumeData, options] = args;
     const defaultOptions = await this.getDefaultOptions({
       requestContext: options?.requestContext,
     });
@@ -12118,7 +12047,17 @@ export class Agent<
       structuredOutput?: PublicStructuredOutputOptions<any>;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<MastraModelOutput<OUTPUT>> {
-    return this.#dispatchResume<OUTPUT>({ method: 'recoverResume', options });
+    // A durable/evented run keeps its resume intent in the engine's snapshot, not the plain
+    // loop's; refuse before the plain lookup reports the suspension as missing.
+    if (!this.returnsDurableStreamResult && this.#resolveExecutionEngine())
+      throw new MastraError({
+        id: 'AGENT_RECOVER_RESUME_UNSUPPORTED',
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.USER,
+        text: `Agent "${this.name}" recoverResume() is not supported when the agent runs on a durable or evented execution engine. Use recover(runId) to continue an interrupted run.`,
+        details: { agentName: this.name, runId: options.runId },
+      });
+    return this.#resumeStream<OUTPUT>(undefined, options, true);
   }
 
   /**
