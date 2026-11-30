@@ -2561,6 +2561,25 @@ describe('Memory Handlers', () => {
 
         expect(result.metadata).toEqual({});
       });
+
+      it('keeps the stored isolatedMemory when a create request for an existing thread omits metadata', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({
+          threadId: 'isolated-upsert',
+          resourceId: 'user-1',
+          metadata: { isolatedMemory: true },
+        });
+
+        const result = await CREATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          resourceId: 'user-1',
+          threadId: 'isolated-upsert',
+          title: 'Renamed',
+        });
+
+        expect(result.metadata).toEqual({ isolatedMemory: true });
+      });
     });
 
     describe('UPDATE_THREAD_ROUTE - clearing title/metadata', () => {

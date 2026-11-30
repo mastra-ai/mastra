@@ -1817,18 +1817,20 @@ export const SAVE_MESSAGES_ROUTE = createRoute({
  */
 const SERVER_OWNED_THREAD_METADATA_KEYS = ['permissionRules', 'isolatedMemory'] as const;
 
-/** Drops server-owned keys from client input and carries over their stored values, if any. */
+/**
+ * Drops server-owned keys from client input and carries over their stored values, if any.
+ * Returns `undefined` only when the client sent no metadata and there is nothing stored to keep.
+ */
 function withServerOwnedThreadMetadata(
   metadata: Record<string, unknown> | undefined,
   stored?: Record<string, unknown> | null,
 ): Record<string, unknown> | undefined {
-  if (metadata === undefined) return undefined;
-  const result = { ...metadata };
+  const result: Record<string, unknown> = { ...metadata };
   for (const key of SERVER_OWNED_THREAD_METADATA_KEYS) {
     delete result[key];
     if (stored && key in stored) result[key] = stored[key];
   }
-  return result;
+  return metadata === undefined && Object.keys(result).length === 0 ? undefined : result;
 }
 
 export const CREATE_THREAD_ROUTE = createRoute({
