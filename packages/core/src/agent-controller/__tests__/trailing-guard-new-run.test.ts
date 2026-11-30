@@ -57,7 +57,7 @@ async function processSubscribedChunks(
     unsubscribe: () => {},
   };
 
-  session.stream.attach({ subscription: subscription as any, key: 'test-agent:test-resource:test-thread' });
+  session.stream.attach({ subscription: subscription as any, key: 'test-agent:test-resource:test-thread' } as any);
   await session.processSubscribedThreadStream(subscription as any);
 }
 
@@ -118,7 +118,7 @@ describe('Trailing guard does not swallow new-run null-runId chunks', () => {
       ['run-b', secondContext],
     ]);
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('allow');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('allow');
     const approveToolCall = vi.spyOn(session, 'approveToolCall').mockResolvedValue();
 
     await processSubscribedChunks(

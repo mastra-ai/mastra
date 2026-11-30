@@ -109,7 +109,7 @@ async function processSubscribedChunks(
     unsubscribe: () => {},
   };
 
-  session.stream.attach({ subscription: subscription as any, key: 'test-agent:test-resource:thread-a' });
+  session.stream.attach({ subscription: subscription as any, key: 'test-agent:test-resource:thread-a' } as any);
   await session.processSubscribedThreadStream(subscription as any);
 }
 
@@ -120,7 +120,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
     session.thread.set({ threadId: 'thread-a' });
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('allow');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('allow');
     const sendToolApproval = vi.spyOn(agent, 'sendToolApproval').mockResolvedValue({ accepted: true, runId: 'run-a' });
 
     await processSubscribedChunks(session, [
@@ -146,7 +146,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     const runRequestContext = streamOptions.requestContext as RequestContext;
     expect(runRequestContext.getRaw(THREAD_OWNER_ID_CONTEXT_KEY)).toBe('owner-a');
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('allow');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('allow');
     vi.spyOn(agent, '__getSuspendedRunRequestContextValue').mockResolvedValue(undefined);
     const sendToolApproval = vi.spyOn(agent, 'sendToolApproval').mockResolvedValue({ accepted: true, runId: 'run-a' });
 
@@ -211,7 +211,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
     session.thread.set({ threadId: 'thread-a' });
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('ask');
     const sendToolApproval = vi.spyOn(agent, 'sendToolApproval').mockResolvedValue({ accepted: true, runId: 'run-a' });
 
     let responded = false;
@@ -241,7 +241,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     session.thread.set({ threadId: 'thread-a' });
     const runResourceId = session.identity.getResourceId();
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('ask');
     const sendToolApproval = vi.spyOn(agent, 'sendToolApproval').mockResolvedValue({ accepted: true, runId: 'run-a' });
 
     let responded = false;
@@ -279,7 +279,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
     session.thread.set({ threadId: 'thread-a' });
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('ask');
     const buildApproval = vi
       .spyOn(buildAgent, 'sendToolApproval')
       .mockResolvedValue({ accepted: true, runId: 'run-a' });
@@ -312,7 +312,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
     session.thread.set({ threadId: 'thread-a' });
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('ask');
     const sendToolApproval = vi.spyOn(agent, 'sendToolApproval').mockResolvedValue({ accepted: true, runId: 'run-a' });
 
     let parkedSignal: AbortSignal | undefined;
@@ -358,7 +358,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     expect(mastra).toBeDefined();
     mastra!.__createRunScope('run-a').set(SUSPENDED_RUN_AGENT_KEY, planAgent);
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('ask');
     const buildApproval = vi
       .spyOn(buildAgent, 'sendToolApproval')
       .mockResolvedValue({ accepted: true, runId: 'run-a' });
@@ -388,7 +388,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     const mastra = controller.getMastra();
     expect(mastra).toBeDefined();
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('ask');
     const sendToolApproval = vi.spyOn(agent, 'sendToolApproval').mockResolvedValue({ accepted: true, runId: 'run-a' });
 
     let responded = false;
@@ -421,7 +421,7 @@ describe('tool approvals resolve against the run that raised them', () => {
     const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
     session.thread.set({ threadId: 'thread-a' });
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('ask');
     const sendToolApproval = vi.spyOn(agent, 'sendToolApproval').mockResolvedValue({ accepted: true, runId: 'run-a' });
 
     let parkedSignal: AbortSignal | undefined;
@@ -529,7 +529,7 @@ describe('a user message that interrupts a parked approval', () => {
     session.thread.set({ threadId: 'thread-a' });
     const resourceId = session.identity.getResourceId();
 
-    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('ask');
     vi.spyOn(session.thread, 'getById').mockResolvedValue({ id: 'thread-a', resourceId } as any);
     vi.spyOn(agent, 'sendSignal').mockReturnValue({
       accepted: Promise.resolve({ action: 'deliver', runId: 'run-a' }),

@@ -138,6 +138,7 @@ async function createSetup({
   resolveSession,
   onStaleToolApproval,
   instructions,
+  defaultToolApprovalPolicy,
   storage = new InMemoryStore(),
   platform = 'discord',
 }: {
@@ -154,12 +155,14 @@ async function createSetup({
   onSessionStart?: (ctx: any) => void | Promise<void>;
   resolveSession?: (ctx: any) => any;
   onStaleToolApproval?: (ctx: any) => void | Promise<void>;
+  defaultToolApprovalPolicy?: 'allow' | 'ask' | 'deny';
 } = {}) {
   const adapter = createMockAdapter(platform);
+  const resolvedModel: any = model ?? (createTextStreamModel(responseText) as any);
   const agent = new Agent({
     id: 'mode-agent',
     name: 'mode-agent',
-    model: model ?? createTextStreamModel(responseText),
+    model: resolvedModel,
     instructions: instructions ?? 'You are a test agent.',
     ...(tools ? { tools } : {}),
     ...(agentMemory ? { memory: agentMemory } : {}),
@@ -171,6 +174,7 @@ async function createSetup({
     resourceId: 'ctrl-resource',
     modes: [{ id: 'build', agent, defaultModelId: 'anthropic/claude-opus-4-7' }],
     defaultModeId: 'build',
+    ...(defaultToolApprovalPolicy ? { defaultToolApprovalPolicy } : {}),
     channels: {
       adapters: { [platform]: toolDisplay ? { adapter, toolDisplay } : adapter },
       ...(onSessionStart ? { onSessionStart } : {}),
@@ -1115,6 +1119,39 @@ describe('AgentControllerChannels', () => {
       expect(session.approval.isArmed()).toBe(false);
       // Card edited to its approved state
       expect(adapter.editMessage).toHaveBeenCalled();
+    }, 30_000);
+
+    it('renders approval controls when a tool requires approval under the controller allow default', async () => {
+      const executeSpy = vi.fn(async (input: { action: string }) => ({ deployed: input.action }));
+      const tool = createTool({
+        id: 'deployTool',
+        description: 'Deploys the given target',
+        inputSchema: z.object({ action: z.string() }),
+        requireApproval: true,
+        execute: executeSpy as any,
+      });
+      const { adapter, controller, mastra, channels } = await createSetup({
+        model: createApprovalFlowModel(),
+        tools: { deployTool: tool },
+        defaultToolApprovalPolicy: 'allow',
+      });
+      const chatThread = createChatThread(adapter, 'chan-1:t-required-appr');
+
+      await (channels as any).processChatMessage(
+        chatThread,
+        createMessage('m-1', 'please deploy'),
+        mastra,
+        new RequestContext(),
+      );
+
+      const session = (await controller.getSession('channel:chan-1:t-required-appr'))!;
+      await waitFor(() => session.approval.isArmed(), { what: 'tool-declared approval gate armed' });
+      await waitFor(() => chatThread.post.mock.calls.length >= 1, { what: 'tool-declared approval card posted' });
+      expect(executeSpy).not.toHaveBeenCalled();
+
+      const toolCallId = session.approval.getToolCallIds()[0]!;
+      await simulateAction(channels, adapter, 'chan-1:t-required-appr', `tool_approve:${toolCallId}`);
+      await waitFor(() => executeSpy.mock.calls.length >= 1, { what: 'tool executed after approval' });
     }, 30_000);
 
     it.each([
