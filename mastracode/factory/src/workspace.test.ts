@@ -1,8 +1,11 @@
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { loadSessionInstructions } from '@mastra/code-sdk/agents/prompts/agent-instructions';
+import { createSubmitPlanTool } from '@mastra/code-sdk/tools/submit-plan';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import { FactorySandbox, LocalSandbox, WORKSPACE_TOOLS } from '@mastra/core/workspace';
@@ -2515,6 +2518,59 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.checkoutSessionBranch).toHaveBeenCalledTimes(1);
   });
 
+  it('pins the controller root when a cold remote workspace first resolves its workdir, so submit_plan accepts the plan', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-cold-plan-'));
+    onTestFinished(() => fs.rm(home, { recursive: true, force: true }));
+    await fs.mkdir(path.join(home, 'hello'), { recursive: true });
+    const resolver = createWorkspaceFactory({
+      sandbox: new CallbackFactorySandbox(mocks.createSandbox as any),
+      github: fakeGithubIntegration() as any,
+      workItems: { findActiveRunBindingForSession: mocks.findActiveRunBindingForSession } as any,
+    });
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const controller = requestContext.get('controller') as any;
+
+    const workspace = (await resolver({ requestContext }))!;
+    // Cold remote sandbox: the checkout root is unknown until the VM runs.
+    expect(controller.getState().projectPath).toBeUndefined();
+    const sandbox = mocks.createSandbox.mock.results[0]!.value as any;
+    // Run the VM's commands for real in a local home dir, so `pwd` answers it.
+    sandbox.exec.mockImplementation(async (command: string, args?: string[]) => {
+      await sandbox.ensureRunning();
+      try {
+        const result = await promisify(execFile)(args ? command : 'sh', args ?? ['-c', command], { cwd: home });
+        return { exitCode: 0, ...result };
+      } catch (error: any) {
+        return { exitCode: error.code, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
+      }
+    });
+
+    const relative = '.artifacts/plans/issue-80.md';
+    const absolute = path.join(home, 'hello', relative);
+    const plan = '# First remote plan\n\nBuild and verify the requested change.\n';
+    await workspace.filesystem!.writeFile(relative, plan);
+    expect(await fs.readFile(absolute, 'utf8')).toBe(plan);
+    // The first file operation pinned the root without a second resolution.
+    expect(controller.getState().projectPath).toBe(path.join(home, 'hello'));
+    expect(controller.getState().projectName).toBe('octocat/hello');
+
+    const tool = createSubmitPlanTool({ plansDir: '.artifacts/plans' });
+    for (const submittedPath of [relative, absolute]) {
+      const suspend = vi.fn();
+      const result = await tool.execute!({ path: submittedPath }, {
+        requestContext,
+        workspace,
+        agent: { suspend },
+      } as never);
+      expect(result).not.toMatchObject({ isError: true });
+      expect(suspend).toHaveBeenCalledTimes(1);
+      expect(suspend.mock.calls[0]?.[0]).toMatchObject({ toolId: 'submit_plan', title: 'First remote plan' });
+    }
+    expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+  });
+
   function createRemoteFactory() {
     // No localRoot: the factory takes the remote path (in-VM workdirs).
     return eager(
@@ -4140,6 +4196,8 @@ describe('factory environment sandbox context', () => {
     workspaceRegistry?: FactoryWorkspaceRegistry;
     sandboxEnvs?: CreateWorkspaceFactoryOptions['sandboxEnvs'];
     onSandboxCreated?: CreateWorkspaceFactoryOptions['onSandboxCreated'];
+    /** Models a provider that builds templates, with the host waiting on its builds. */
+    awaitEnvironmentBuild?: CreateWorkspaceFactoryOptions['awaitEnvironmentBuild'];
   }) {
     const github = fakeGithubIntegration();
     const repositories = new Map(
@@ -4171,6 +4229,9 @@ describe('factory environment sandbox context', () => {
     };
     const projects = { get: vi.fn(async ({ id }: { id: string }) => (id === project.id ? project : null)) };
     const sandbox = new RecordingFactorySandbox();
+    if (options.awaitEnvironmentBuild) {
+      Object.defineProperty(sandbox, 'builds', { value: { start: vi.fn(), get: vi.fn() } });
+    }
     const resolver = createWorkspaceFactory({
       sandbox,
       github: github as any,
@@ -4178,8 +4239,9 @@ describe('factory environment sandbox context', () => {
       workspaceRegistry: options.workspaceRegistry,
       ...(options.sandboxEnvs ? { sandboxEnvs: options.sandboxEnvs } : {}),
       ...(options.onSandboxCreated ? { onSandboxCreated: options.onSandboxCreated } : {}),
+      ...(options.awaitEnvironmentBuild ? { awaitEnvironmentBuild: options.awaitEnvironmentBuild } : {}),
     });
-    return { resolver, projects, sandbox, github };
+    return { resolver, projects, sandbox, github, project };
   }
 
   const twoLinks = [
@@ -4425,6 +4487,79 @@ describe('factory environment sandbox context', () => {
     expect(onSandboxCreated).not.toHaveBeenCalled();
   });
 
+  describe('when setup runs only in the environment build', () => {
+    const BUILDING = "The sandbox can't start yet: the environment is being built.";
+
+    it('refuses commands without starting a sandbox until a build finishes, then boots that build', async () => {
+      const awaitEnvironmentBuild = vi
+        .fn<NonNullable<CreateWorkspaceFactoryOptions['awaitEnvironmentBuild']>>()
+        .mockResolvedValueOnce({ refuse: BUILDING })
+        .mockResolvedValue({});
+      const { resolver, project } = environmentFixture({
+        links: twoLinks,
+        project: { activeTemplateHeads: null },
+        awaitEnvironmentBuild,
+      });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+      const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+      const created = mocks.createSandbox.mock.results[0]!.value as { start: ReturnType<typeof vi.fn> };
+
+      await expect(workspace!.sandbox!.executeCommand!('echo ok')).rejects.toThrow(BUILDING);
+      expect(created.start).not.toHaveBeenCalled();
+      expect(awaitEnvironmentBuild).toHaveBeenCalledWith(expect.objectContaining({ id: 'factory-1' }), {
+        sessionId: 'session-a',
+      });
+
+      // The build finished: the next command boots it, pinned to its commits.
+      const built = { 'octocat/hello': 'a'.repeat(40), 'octocat/docs': 'b'.repeat(40) };
+      (project as Record<string, unknown>).activeTemplateHeads = built;
+      await workspace!.sandbox!.executeCommand!('echo ok');
+      await workspace!.sandbox!.executeCommand!('echo again');
+      expect(created.start).toHaveBeenCalledTimes(1);
+      // Settled once the sandbox may boot; later commands do not ask again.
+      expect(awaitEnvironmentBuild).toHaveBeenCalledTimes(2);
+      const ctx = mocks.createSandbox.mock.calls[0]![0] as any;
+      await expect(ctx.resolveHead('https://github.com/octocat/hello.git')).resolves.toBe(built['octocat/hello']);
+    });
+
+    it('tells the agent what the decision says about the build its sandbox boots from', async () => {
+      const note =
+        "The environment's latest saved change failed to build, so this sandbox runs the previous build: boom";
+      const { resolver } = environmentFixture({
+        links: twoLinks,
+        awaitEnvironmentBuild: async () => ({ note }),
+      });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+      const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+      await workspace!.sandbox!.executeCommand!('echo ok');
+
+      const signal = await new FactoryEnvironmentStateProcessor().computeStateSignal({
+        requestContext: createGithubRequestContext('project-1', 'session-a'),
+        contextWindow: { hasSnapshot: false },
+      } as never);
+      expect((signal as { contents: string }).contents).toContain(`\n${note}`);
+    });
+
+    it('fails a start that did not come through a command while nothing is built', async () => {
+      const { resolver } = environmentFixture({
+        links: twoLinks,
+        project: { activeTemplateHeads: null },
+        awaitEnvironmentBuild: async () => ({ refuse: BUILDING }),
+      });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+      const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+
+      await expect(workspace!.sandbox!.getInfo!()).rejects.toThrow(BUILDING);
+      expect(mocks.materializeRepo).not.toHaveBeenCalled();
+    });
+  });
+
   it('passes no working directory or workspace setup when the project leaves them unset', async () => {
     const { resolver, sandbox } = environmentFixture({
       links: twoLinks,
@@ -4499,13 +4634,23 @@ describe('factory environment sandbox context', () => {
      */
     async function boot(
       resolver: (args: any) => Promise<any>,
-      markers: { repos?: Record<string, boolean | 'failed-in-build'>; workspace?: boolean } = {},
+      markers: {
+        repos?: Record<string, boolean | 'failed-in-build'>;
+        workspace?: boolean;
+        cloneFailed?: Record<string, string>;
+      } = {},
     ) {
       const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
       const sandbox = mocks.createSandbox.mock.results[0]!.value as { exec: ReturnType<typeof vi.fn> };
       const original = sandbox.exec.getMockImplementation()!;
       sandbox.exec.mockImplementation(async (command: string, ...rest: unknown[]) => {
         const text = String(command);
+        if (text.includes('.mastra-sandbox/clone-failed"/*')) {
+          const stdout = Object.entries(markers.cloneFailed ?? {})
+            .map(([dir, error]) => `${dir}\t${Buffer.from(error).toString('base64')}\n`)
+            .join('');
+          return { exitCode: 0, stdout, stderr: '' };
+        }
         const repoProbe = /test -d "[^"]*\/([^/"]+)\/\.git" && test -f/.exec(text);
         if (repoProbe) {
           const marker = markers.repos?.[repoProbe[1]!];
@@ -5144,6 +5289,104 @@ describe('factory environment sandbox context', () => {
       // The build's own result stays on the repository: a session start has nothing new to record.
       expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
       warn.mockRestore();
+    });
+
+    describe('when setup runs only in the environment build', () => {
+      const built = { 'octocat/hello': 'a'.repeat(40), 'octocat/docs': 'b'.repeat(40) };
+      const buildOnly = (links = [twoLinks[0]!, { ...twoLinks[1]!, setupCommand: 'pnpm docs' }]) =>
+        environmentFixture({
+          links,
+          project: { activeTemplateHeads: built },
+          awaitEnvironmentBuild: async () => ({}),
+        });
+
+      it('never runs a setup command the build does not have, and says it is not built', async () => {
+        const { resolver, github } = buildOnly();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+        await boot(resolver, { repos: { hello: false, docs: false }, workspace: false });
+
+        expect(mocks.runSetupCommand).not.toHaveBeenCalled();
+        expect(peekSessionEnvironment('session-a')?.repositories).toMatchObject([
+          { slug: 'octocat/hello', setupStatus: 'not built' },
+          { slug: 'octocat/docs', setupStatus: 'not built' },
+        ]);
+        expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
+      });
+
+      it("reports the build's setup results on the repositories, not the session's own sync failures", async () => {
+        const { resolver, github } = buildOnly([
+          twoLinks[0]!,
+          { ...twoLinks[1]!, setupCommand: 'pnpm docs' },
+          { ...twoLinks[2]!, inEnvironment: true, setupCommand: 'make' },
+        ]);
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+        mocks.syncEnvironmentRepository.mockImplementation(async (_sandbox: unknown, dir: string) => {
+          if (dir.endsWith('/legacy')) throw new Error('fetch timed out');
+          return { outcome: 'resumed', branch: 'main' };
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        await boot(resolver, { repos: { hello: true, docs: 'failed-in-build', legacy: true }, workspace: true });
+
+        const writes = (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
+          (call: [unknown]) => call[0],
+        );
+        expect(writes).toEqual([
+          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
+          {
+            orgId: 'org-1',
+            id: 'link-2',
+            status: 'failed',
+            error: 'The setup command failed in the environment build.',
+          },
+          // Its sync failed in this session, but the build set it up.
+          { orgId: 'org-1', id: 'link-3', status: 'configured', error: null },
+        ]);
+        warn.mockRestore();
+      });
+
+      it("skips a repository the build couldn't clone and says why on the repository and to the agent", async () => {
+        const { resolver, github } = buildOnly();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+        const gitError = "fatal: could not read Username for 'https://github.com': No such device or address";
+
+        await boot(resolver, { repos: { hello: true, docs: true }, workspace: true, cloneFailed: { docs: gitError } });
+
+        // No session clone, sync or setup for it: the same access fails the same way.
+        expect(mocks.materializeRepo).toHaveBeenCalledTimes(1);
+        expect(mocks.syncEnvironmentRepository).not.toHaveBeenCalled();
+        expect(mocks.runSetupCommand).not.toHaveBeenCalled();
+        const message = `The environment build couldn't clone this repository, so its setup command didn't run: ${gitError}`;
+        expect(peekSessionEnvironment('session-a')?.repositories).toMatchObject([
+          { slug: 'octocat/hello', setupStatus: 'ok' },
+          { slug: 'octocat/docs', setupStatus: 'failed', buildError: message },
+        ]);
+        expect(
+          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
+            (call: [unknown]) => call[0],
+          ),
+        ).toEqual([
+          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
+          { orgId: 'org-1', id: 'link-2', status: 'failed', error: message },
+        ]);
+      });
+
+      it("never shows a credential from git's clone error to the agent", async () => {
+        const { resolver } = buildOnly();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+        const gitError = "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/octocat/docs.git/'";
+
+        await boot(resolver, { repos: { hello: true, docs: true }, workspace: true, cloneFailed: { docs: gitError } });
+
+        const docs = peekSessionEnvironment('session-a')?.repositories.find(repo => repo.slug === 'octocat/docs');
+        expect(docs?.buildError).toContain('https://***@github.com/octocat/docs.git/');
+        expect(docs?.buildError).not.toContain('ghs_secret123');
+      });
     });
 
     it('keeps the recorded setup failure when a later start skips the command that failed', async () => {

@@ -23,6 +23,11 @@ import { z } from 'zod/v4';
 import { MASTRA_USER_KEY } from '../constants';
 import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
+import {
+  agentObjectiveResponseSchema,
+  setAgentObjectiveBodySchema,
+  updateAgentObjectiveBodySchema,
+} from '../schemas/agents';
 import { filterSchema, includeSchema, messageOrderBySchema } from '../schemas/memory';
 import { createRoute } from '../server-adapter/routes/route-builder';
 import { shareStreamChunk } from '../server-adapter/serialize';
@@ -1963,28 +1968,9 @@ export const GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE = createRoute({
 // Goals
 // ---------------------------------------------------------------------------
 
-const setGoalBodySchema = z.object({
-  objective: z.string(),
-  judgeModelId: z.string().optional(),
-  maxRuns: z.number().optional(),
-});
-const updateGoalBodySchema = z.object({
-  judgeModelId: z.string().optional(),
-  maxRuns: z.number().optional(),
-  status: z.enum(['active', 'paused', 'done']).optional(),
-});
-const goalRecordSchema = z.object({
-  id: z.string().optional(),
-  objective: z.string(),
-  status: z.enum(['active', 'paused', 'done']),
-  runsUsed: z.number(),
-  maxRuns: z.number().optional(),
-  judgeModelId: z.string().optional(),
-  startedAt: z.number(),
-  updatedAt: z.number(),
-  pausedReason: z.string().optional(),
-});
-const goalResponseSchema = z.object({ goal: goalRecordSchema.optional() });
+const setGoalBodySchema = setAgentObjectiveBodySchema;
+const updateGoalBodySchema = updateAgentObjectiveBodySchema;
+const goalResponseSchema = agentObjectiveResponseSchema;
 
 function getAgentForSession(controller: AgentController<any>, session: Session<any>): Agent {
   return controller.getCurrentAgent(session);

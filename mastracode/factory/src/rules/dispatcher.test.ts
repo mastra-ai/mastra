@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import type { FactoryCommitDecision } from '@internal/factory-contract';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
@@ -7,8 +8,8 @@ import { createSignal } from '@mastra/core/signals';
 import { readObjective, resolveGoalStore, writeObjective } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { Hono } from 'hono';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import { boardRegistryOf, createBoardRegistry, defineBoard, workBoard } from '../boards/index.js';
@@ -57,7 +58,6 @@ import { createPhaseGoalEnder, PHASE_GOAL_METADATA_KEY } from './phase-goal.js';
 import type { FactoryStartCoordinator } from './start-coordinator.js';
 import { FactoryTransitionService } from './transition-service.js';
 import type { FactoryTransitionRequest } from './transition-service.js';
-import type { FactoryCommitDecision } from './types.js';
 
 const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
 
@@ -440,6 +440,40 @@ async function runCleanup(dispatcher: FactoryDecisionDispatcher, storage: WorkIt
   await vi.waitFor(() => expect(sweep).toHaveBeenCalledTimes(1));
   await sweep.mock.results[0]!.value;
   sweep.mockRestore();
+}
+
+/** Creates the durable source-control session row a Factory start resolves before binding `session-1`. */
+async function createDurableSession(seed: Awaited<ReturnType<typeof createFactoryStorageForTests>>) {
+  const handle = seed.sourceControl.forIntegration('github');
+  const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Mastra' } });
+  const installation = await handle.installations.upsert({
+    orgId: 'org-1',
+    connectedByUserId: 'user-1',
+    externalId: 'installation-1',
+  });
+  const repository = await handle.repositories.upsert({
+    orgId: 'org-1',
+    input: { installationId: installation.id, externalId: 'repo-1', slug: 'mastra-ai/mastra', defaultBranch: 'main' },
+  });
+  const connection = await handle.connections.create({
+    orgId: 'org-1',
+    factoryProjectId: project.id,
+    installationId: installation.id,
+    createdByUserId: 'user-1',
+  });
+  const link = await handle.projectRepositories.link({
+    orgId: 'org-1',
+    connectionId: connection.id,
+    repositoryId: repository.id,
+  });
+  return handle.sessions.create({
+    sessionId: 'session-1',
+    projectRepositoryId: link.id,
+    orgId: 'org-1',
+    userId: 'user-1',
+    branch: 'factory/issue-1',
+    baseBranch: 'main',
+  });
 }
 
 /**
@@ -882,6 +916,223 @@ describe('FactoryDecisionDispatcher', () => {
     load.mockRestore();
     await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
     expect(await status()).toBe('revoked');
+
+    warn.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('revokes an over-age binding whose durable session is gone, even on a card in its working phase', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const building = (
+      await storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:orphan' },
+          title: 'Abandoned in Building',
+          stages: ['execute'],
+          sessions: {},
+          metadata: { authorTrusted: true },
+        },
+      })
+    ).item;
+    const binding = await bindWorkRun(storage, building.id);
+    const durable = await createDurableSession(seed);
+    // The loaded copy of the session still reports a pending suspension.
+    const { controller, session } = createSession();
+    session.suspensions.hasPending.mockReturnValue(true);
+    const durableSessionExists = vi.fn((input: { orgId: string; sessionId: string }) =>
+      seed.sourceControl.sessionExists(input),
+    );
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists,
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, building.id)).find(row => row.id === binding.id)?.status;
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    // A fresh binding is never asked about.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 11 * 60_000));
+    expect(durableSessionExists).not.toHaveBeenCalled();
+    expect(await status()).toBe('active');
+
+    // Over age, but the session still exists: it is between turns on a card it works.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(durableSessionExists).toHaveBeenCalledWith({ orgId: 'org-1', sessionId: 'session-1' });
+    expect(await status()).toBe('active');
+
+    // Retiring the session deletes its row: nothing can bring this binding back to work.
+    await seed.sourceControl.forIntegration('github').sessions.delete(durable.id);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('revoked');
+    expect(info).toHaveBeenCalledWith(
+      `Factory stale-binding sweep revoked binding card=${building.id} session=session-1 role=work`,
+    );
+
+    info.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('keeps a binding whose durable session is gone while a run is still live on it, here or elsewhere', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:orphan-running');
+    const binding = await bindWorkRun(storage, item.id);
+    const { controller, session } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      ownerId: 'this-worker',
+      durableSessionExists: input => seed.sourceControl.sessionExists(input),
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status;
+    const openRun = (kickoffId: string, bindingId: string, ownerId: string, heartbeatAt: number) => ({
+      kickoffId,
+      bindingId,
+      role: binding.role,
+      startedBy: 'factory-rule-dispatcher',
+      orgId: binding.orgId,
+      factoryProjectId: binding.factoryProjectId,
+      workItemId: binding.workItemId,
+      sessionId: binding.sessionId,
+      threadId: binding.threadId,
+      branch: binding.branch,
+      ownerId,
+      heartbeatAt,
+    });
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    // Running in this process's registry on the binding's thread.
+    controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    controller.listActiveThreadRuns.mockReturnValue([]);
+
+    // Running in the loaded session on the binding's thread.
+    session.run.isRunning.mockReturnValue(true);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    session.run.isRunning.mockReturnValue(false);
+
+    // Heartbeating on another dispatcher under this exact binding.
+    const remoteAt = t0.getTime() + 27 * 60 * 60_000;
+    await seedOpenRuns(seed, [openRun('remote-kickoff', binding.id, 'other-worker', remoteAt - 1_000)]);
+    await runCleanup(dispatcher, storage, new Date(remoteAt));
+    expect(await status()).toBe('active');
+
+    // Its heartbeat has lapsed, and a fresh one under another binding is not this binding's run.
+    const laterAt = t0.getTime() + 28 * 60 * 60_000;
+    await seedOpenRuns(seed, [openRun('other-kickoff', 'other-binding', 'other-worker', laterAt - 1_000)]);
+    await runCleanup(dispatcher, storage, new Date(laterAt));
+    expect(await status()).toBe('revoked');
+
+    await dispatcher.stop();
+  });
+
+  it('keeps an over-age binding while its durable session or runs cannot be read', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:unknown-owner');
+    const binding = await bindWorkRun(storage, item.id);
+    const { controller } = createSession();
+    const durableSessionExists = vi.fn(async () => false);
+    const listByThread = vi.spyOn(seed.openRuns, 'listByThread');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists,
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status;
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    durableSessionExists.mockRejectedValueOnce(new Error('connection lost'));
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    expect(warn).toHaveBeenCalledWith(
+      `Factory stale-binding sweep kept binding card=${item.id} session=session-1: could not read its session`,
+      expect.anything(),
+    );
+
+    listByThread.mockRejectedValueOnce(new Error('connection lost'));
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    expect(warn).toHaveBeenCalledWith(
+      `Factory stale-binding sweep kept binding card=${item.id} session=session-1: could not read its runs`,
+      expect.anything(),
+    );
+
+    // Readable again on the next sweep: the session is gone and nothing runs.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 27 * 60 * 60_000));
+    expect(await status()).toBe('revoked');
+
+    warn.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('still revokes a binding on a closed card while its durable session cannot be read', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:closed-unknown-owner');
+    const binding = await bindWorkRun(storage, item.id);
+    const current = await storage.get({ orgId: 'org-1', id: item.id });
+    await storage.commitTransition({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      expectedRevision: current!.revision,
+      destinationStage: 'done',
+      actorId: 'user-1',
+      ingress: { identity: 'external-close', transitionId: 'external-close' },
+      causalChain: [],
+      evaluation: { outcome: 'accepted', decisions: [] },
+    });
+    const { controller } = createSession();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists: async () => {
+        throw new Error('connection lost');
+      },
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status,
+    ).toBe('revoked');
 
     warn.mockRestore();
     await dispatcher.stop();
@@ -3286,6 +3537,92 @@ describe('FactoryDecisionDispatcher', () => {
     ).toMatchObject({ status: 'failed', lastError: expect.stringContaining('This host keeps cards out of Done.') });
   });
 
+  it("tells the board engine of a phase run's failed attempt only when that attempt's failure was recorded", async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(
+      storage,
+      { type: 'invokeSkill', role: 'work', skillName: 'factory-plan', idempotencyKey: 'failing-run' },
+      { armed: true },
+    );
+    const told: unknown[] = [];
+    const dispatcher = new FactoryDecisionDispatcher({
+      // No session to run in: every attempt fails before a kickoff.
+      controller: { getSession: async () => undefined } as never,
+      transitionService,
+      boardEngine: {
+        runEnded: async () => false,
+        requestMove: input => transitionService.transition(input),
+        requestPlacement: async () => 'skipped',
+        runFailed: async (seat, failure) => void told.push({ seat, failure }),
+      },
+      storage,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+    });
+
+    // Another worker took the decision over before this attempt's failure landed.
+    const lost = vi.spyOn(storage, 'failDeferredDecision').mockResolvedValueOnce(null);
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect(lost).toHaveBeenCalledTimes(1);
+    expect(told).toEqual([]);
+
+    lost.mockRestore();
+    await dispatcher.runOnce(new Date('2030-01-01T01:00:00Z'));
+    expect(told).toEqual([
+      {
+        seat: { orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' },
+        failure: expect.objectContaining({ attempt: 2, terminal: false }),
+      },
+    ]);
+  });
+
+  it("doesn't tell the board engine of a failed attempt once the card moved on to another phase", async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(
+      storage,
+      { type: 'invokeSkill', role: 'work', skillName: 'factory-plan', idempotencyKey: 'overtaken-run' },
+      { armed: true },
+    );
+    const told: unknown[] = [];
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: { getSession: async () => undefined } as never,
+      transitionService,
+      boardEngine: {
+        runEnded: async () => false,
+        requestMove: input => transitionService.transition(input),
+        requestPlacement: async () => 'skipped',
+        runFailed: async (seat, failure) => void told.push({ seat, failure }),
+      },
+      storage,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+    });
+    // A person moves the card on while its attempt fails for want of a session.
+    const fail = storage.failDeferredDecision.bind(storage);
+    vi.spyOn(storage, 'failDeferredDecision').mockImplementationOnce(async (...args) => {
+      const card = await storage.get({ orgId: 'org-1', id: item.id });
+      await storage.commitTransition({
+        orgId: 'org-1',
+        factoryProjectId: PROJECT_ID,
+        workItemId: item.id,
+        expectedRevision: card!.revision,
+        destinationStage: 'review',
+        actorId: 'user-1',
+        ingress: { identity: 'moved-on', transitionId: 'moved-on' },
+        causalChain: [],
+        evaluation: { outcome: 'accepted', decisions: [] },
+      });
+      return fail(...args);
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['review']);
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID)).map(decision => decision.attempts)).toEqual([1]);
+    expect(told).toEqual([]);
+  });
+
   it('waits for an open run on the same binding before sending another kickoff', async () => {
     const seed = await createFactoryStorageForTests();
     const storage = seed.workItems;
@@ -5173,6 +5510,118 @@ describe('FactoryDecisionDispatcher', () => {
       const [decision] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
       expect(decision).toMatchObject({ status: 'succeeded' });
       expect(requestMove).not.toHaveBeenCalled();
+    });
+    it('tells the board engine a run ends unanswered only when the phase is run again', async () => {
+      const tellings = async (boards: ReturnType<typeof autoStartingBoards>, key: string) => {
+        const storage = (await createFactoryStorageForTests()).workItems;
+        const { item, transitionService } = await queueDecision(storage, {
+          type: 'invokeSkill',
+          role: 'work',
+          skillName: 'factory-build',
+          arguments: 'Continue building',
+          idempotencyKey: key,
+        });
+        await bindWorkRun(storage, item.id);
+        const runEnded = vi.fn<FactoryBoardEngine['runEnded']>(async () => false);
+        const { controller } = createSession(undefined, {
+          signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+          emitAgentEndDuringSignal: true,
+          agentEndReason: 'complete',
+        });
+        const dispatcher = new FactoryDecisionDispatcher({
+          controller: controller as never,
+          boards,
+          transitionService,
+          boardEngine: { requestMove: vi.fn(), requestPlacement: vi.fn(), runEnded },
+          storage,
+          ownerId: 'worker-1',
+        });
+        await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+        const [decision] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+        const told = () => runEnded.mock.calls.map(([binding]) => binding.runsAgain ?? 'unmarked');
+        const first = { decision, told: told() };
+        await dispatcher.runOnce(new Date('2030-01-01T00:10:00Z'));
+        const [last] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+        return { ...first, last: { decision: last, told: told().slice(first.told.length) } };
+      };
+
+      // Building names how it ends: an unchanged card is a run to do again, and only then is it marked.
+      const building = await tellings(autoStartingBoards(), 'run-end-marked');
+      expect(building.decision).toMatchObject({ status: 'retry', failureCode: 'run_incomplete' });
+      expect(building.told).toEqual(['unmarked', true]);
+      // Its second run is its last: the engine hears that no third follows.
+      expect(building.last.decision).toMatchObject({ status: 'failed', failureCode: 'run_incomplete' });
+      expect(building.last.told).toEqual(['unmarked', false]);
+
+      // A phase that doesn't name how it ends is never run again.
+      const open = await tellings(
+        autoStartingBoards(
+          createLifecycleTestRegistry({ execute: { runner: { skill: 'factory-build', context: 'work' } } }),
+        ),
+        'run-end-unmarked',
+      );
+      expect(open.decision).toMatchObject({ status: 'succeeded' });
+      expect(open.told).toEqual(['unmarked']);
+      expect(open.last.told).toEqual([]);
+    });
+  });
+
+  describe("stopping the runs on a card for a person's move", () => {
+    async function seated() {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'factory-build',
+        arguments: 'Continue building',
+        idempotencyKey: `stop-${crypto.randomUUID()}`,
+      });
+      const binding = await bindWorkRun(storage, item.id);
+      const { controller, session } = createSession(undefined, { streamActive: true });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        storage,
+        ownerId: 'worker-1',
+      });
+      const card = { orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id };
+      const stopAsked = () => storage.runBindingStopRequested({ orgId: 'org-1', bindingId: binding.id });
+      return { dispatcher, session, card, stopAsked };
+    }
+
+    it('records the stop on the seat and aborts its session, for a person who may drive it', async () => {
+      const { dispatcher, session, card, stopAsked } = await seated();
+      const asked: string[] = [];
+
+      const stopped = await dispatcher.stopRunsOnCard(card, async sessionId => {
+        asked.push(sessionId);
+        return true;
+      });
+
+      expect(stopped).toBe(true);
+      expect(asked).toEqual(['session-1']);
+      expect(session.abort).toHaveBeenCalledTimes(1);
+      await expect(stopAsked()).resolves.toBe(true);
+    });
+
+    it('stops nothing, and records no stop, when the person may not drive the session', async () => {
+      const { dispatcher, session, card, stopAsked } = await seated();
+
+      await expect(dispatcher.stopRunsOnCard(card, async () => false)).resolves.toBe(false);
+
+      expect(session.abort).not.toHaveBeenCalled();
+      await expect(stopAsked()).resolves.toBe(false);
+    });
+
+    it("leaves a session alone that is busy with another thread than the card's seat", async () => {
+      const { dispatcher, session, card, stopAsked } = await seated();
+      await session.thread.switch({ threadId: 'another-thread' });
+
+      await expect(dispatcher.stopRunsOnCard(card)).resolves.toBe(false);
+
+      expect(session.abort).not.toHaveBeenCalled();
+      await expect(stopAsked()).resolves.toBe(false);
     });
   });
 

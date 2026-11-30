@@ -175,3 +175,110 @@ describe('durable operation ids — persistStepUpdate (issue #21639)', () => {
     expect(duplicatesOf(ids)).toEqual([]);
   });
 });
+
+/**
+ * A step resumed inside a parallel or conditional entry now runs the shared entry
+ * tail, which persists the block's own completion with `phase: 'entry-end'`
+ * (issue #31873). That is a new persist on the block's execution path, so it must
+ * not collide with the persists the resumed step already makes on the same path.
+ */
+describe.each([1, 2] as const)(
+  'durable operation ids — resuming a step inside a block (issue #31873, storage v%s)',
+  storageVersion => {
+    const workflowOf = (id: string) =>
+      createWorkflow({ id, inputSchema: ioSchema, outputSchema: ioSchema, options: { storageVersion } });
+
+    const gate = () =>
+      createStep({
+        id: 'gate',
+        inputSchema: z.any(),
+        outputSchema: z.any(),
+        resumeSchema: z.boolean(),
+        execute: async ({ resumeData, suspend }: any) => {
+          if (resumeData === undefined) {
+            await suspend({});
+            return { n: 0 };
+          }
+          return { n: 1 };
+        },
+      });
+
+    // A block hands its downstream entry a payload keyed by the step ids that ran,
+    // so the terminal step accepts anything and produces the workflow's output shape.
+    const lastStep = () =>
+      createStep({
+        id: 'last',
+        inputSchema: z.any(),
+        outputSchema: ioSchema,
+        execute: async () => ({ n: 1 }),
+      });
+
+    it('emits unique stepUpdate ids when a conditional entry resumes', async () => {
+      const recorder = recordOperationIds();
+
+      const skipped = createStep({
+        id: 'skipped',
+        inputSchema: z.any(),
+        outputSchema: z.any(),
+        execute: async () => ({ n: 0 }),
+      });
+
+      const workflow = workflowOf('dup-op-id-conditional-resume')
+        .then(firstStep())
+        .branch([
+          [async () => true, gate()],
+          [async () => false, skipped],
+        ])
+        .then(lastStep())
+        .commit();
+
+      const storage = new MockStore();
+      new Mastra({ logger: false, storage, workflows: { 'dup-op-id-conditional-resume': workflow } });
+
+      const run = await workflow.createRun();
+      expect((await run.start({ inputData: { n: 0 } })).status).toBe('suspended');
+      recorder.take();
+
+      const resumed = await run.resume({ step: 'gate', resumeData: true });
+      expect(resumed.status).toBe('success');
+
+      const ids = recorder.take();
+      expect(ids.length).toBeGreaterThan(0);
+      expect(duplicatesOf(ids)).toEqual([]);
+      // The resumed block persists its own completion at the top-level entry path.
+      expect(ids.filter(id => id.endsWith('.path.[1].stepUpdate.entry-end'))).toHaveLength(1);
+    });
+
+    it('emits unique stepUpdate ids when a parallel entry resumes', async () => {
+      const recorder = recordOperationIds();
+
+      const other = createStep({
+        id: 'other',
+        inputSchema: z.any(),
+        outputSchema: z.any(),
+        execute: async () => ({ n: 0 }),
+      });
+
+      const workflow = workflowOf('dup-op-id-parallel-resume')
+        .then(firstStep())
+        .parallel([gate(), other])
+        .then(lastStep())
+        .commit();
+
+      const storage = new MockStore();
+      new Mastra({ logger: false, storage, workflows: { 'dup-op-id-parallel-resume': workflow } });
+
+      const run = await workflow.createRun();
+      expect((await run.start({ inputData: { n: 0 } })).status).toBe('suspended');
+      recorder.take();
+
+      const resumed = await run.resume({ step: 'gate', resumeData: true });
+      expect(resumed.status).toBe('success');
+
+      const ids = recorder.take();
+      expect(ids.length).toBeGreaterThan(0);
+      expect(duplicatesOf(ids)).toEqual([]);
+      expect(ids.filter(id => id.endsWith('.path.[1].stepUpdate.entry-end'))).toHaveLength(1);
+    });
+  },
+);

@@ -6,6 +6,7 @@ import { ModelPicker } from '../../../domains/llm/model-picker';
 import type { ModelPickerProvider } from '../../../domains/llm/model-picker-types';
 import { ComposerAttachMenu } from './composer-attach-menu';
 import { IconChainLink3 } from '@/ds/icons/central/IconChainLink3';
+import '@/test/inert-resize-observer';
 
 const PHONE_QUERY = '(max-width: 639px)';
 

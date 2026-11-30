@@ -65,7 +65,7 @@ import type { CustomProvidersStorage } from './storage/domains/custom-providers/
 import type { MemorySettingsRecord, MemorySettingsStorage } from './storage/domains/memory-settings/base.js';
 import type { FactoryProjectsStorage } from './storage/domains/projects/base.js';
 import { factoryProjectSettingsUserId } from './storage/domains/projects/base.js';
-import type { SourceControlStorage } from './storage/domains/source-control/base.js';
+import { SourceControlStorage } from './storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from './storage/domains/work-items/base.js';
 import type * as reportsModule from './tools/reports.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
@@ -1034,6 +1034,25 @@ describe('MastraFactory.prepare', () => {
     expect(dispatcherOptions).toHaveLength(1);
     expect(dispatcherOptions[0]?.maxInFlight).toBe(7);
     expect(dispatcherOptions[0]?.maxInteractiveInFlight).toBe(3);
+  });
+
+  it('gives the decision dispatcher the durable source-control session check for the stale-binding sweep', async () => {
+    const ensureReady = vi.spyOn(SourceControlStorage.prototype, 'ensureReady').mockResolvedValue();
+    const sessionExists = vi.spyOn(SourceControlStorage.prototype, 'sessionExists').mockResolvedValue(false);
+    onTestFinished(() => {
+      ensureReady.mockRestore();
+      sessionExists.mockRestore();
+    });
+    const prepared = await prepareFactory({ storage: fakeStorage() });
+    (prepared.buildApiRoutes as (deps: object) => unknown)({ controller: sessionNotifierStub, authStorage: {} });
+    assembleFactoryApiRoutesSpy.mock.calls[0]![0].onFactoryRuntime?.({ transitionService: {} as never });
+
+    const durableSessionExists = dispatcherOptions[0]?.durableSessionExists;
+    expect(durableSessionExists).toBeTypeOf('function');
+    await expect(durableSessionExists!({ orgId: 'org-1', sessionId: 'session-1' })).resolves.toBe(false);
+    expect(ensureReady).toHaveBeenCalled();
+    expect(sessionExists).toHaveBeenCalledExactlyOnceWith({ orgId: 'org-1', sessionId: 'session-1' });
+    expect(sessionExists.mock.contexts[0]).toBeInstanceOf(SourceControlStorage);
   });
 
   it('registers and initializes factory domains through the storage lifecycle', async () => {
@@ -3390,6 +3409,12 @@ describe('MastraFactory.prepare integrations', () => {
     const names = (args.workers ?? []).map(worker => worker.name);
     expect(names.filter(name => name === 'platform-connect-event-poller')).toHaveLength(1);
     expect(names).not.toContain('platform-gitlab-events');
+    // Linear's events come through the shared poller; no Linear poller of its own.
+    expect(names.filter(name => name.startsWith('platform-linear'))).toEqual([]);
+    const poller = args.workers!.find(worker => worker.name === 'platform-connect-event-poller') as unknown as {
+      diagnostics(): { integrations: string[] };
+    };
+    expect(poller.diagnostics().integrations.sort()).toEqual(['gitlab', 'linear']);
   });
 
   it('runs no Platform Connect event poller when no installed integration reads event logs', async () => {

@@ -21,6 +21,8 @@
  */
 import { classifyProviderError } from '@mastra/core/error';
 import type { ProviderFailureKind } from '@mastra/core/error';
+import { ACCOUNT_SWITCH_PART_TYPE, accountSwitchNoticeText } from '@mastra/core/llm/reasoning';
+import type { AccountSwitchPartData } from '@mastra/core/llm/reasoning';
 import type {
   ProcessAPIErrorArgs,
   ProcessAPIErrorResult,
@@ -83,23 +85,14 @@ export function isModelFallbackReason(value: unknown): value is ModelFallbackRea
   return pendingModelFallbackSchema.shape.reason.safeParse(value).success;
 }
 
-export const ACCOUNT_SWITCH_PART_TYPE = 'data-mastracode-account-switch';
-
-/** Labels and instance ids only — never token material (do-not list). */
-export interface AccountSwitchPartData {
-  provider: string;
-  from: { id: string; label: string } | null;
-  to: { id: string; label: string } | null;
-  reason: 'rate-limit' | 'quota-exhausted' | 'auth-failed' | ModelFallbackReason | 'preferred-routing';
-  at: string;
-  /**
-   * Set on a `to: null` part when a route pinned to a single account reported
-   * that account unusable. The provider's other subscriptions were never
-   * consulted (A12), so "all accounts unavailable" would misreport what
-   * happened.
-   */
-  exclusive?: boolean;
-}
+export {
+  ACCOUNT_SWITCH_PART_TYPE,
+  PROVIDER_DISPLAY_NAMES,
+  accountSwitchNoticeText,
+  isAccountSwitchReason,
+  parseAccountSwitchPart,
+} from '@mastra/core/llm/reasoning';
+export type { AccountSwitchPartData } from '@mastra/core/llm/reasoning';
 
 /** The store surface rotation needs; `AuthStorage` satisfies it structurally. */
 export type RotationCredentialStore = CredentialStore & {
@@ -395,84 +388,6 @@ function getForcedRefreshInstances(state: Record<string, unknown>): Set<string> 
   const created = new Set<string>();
   state.forcedAuthRefresh = created;
   return created;
-}
-
-/** Friendly names for the part/notice copy (display only — never auth data). */
-export const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
-  anthropic: 'Anthropic',
-  'kimi-for-coding': 'Kimi',
-  'openai-codex': 'Codex',
-  'github-copilot': 'GitHub Copilot',
-  xai: 'xAI',
-};
-
-const REASON_TEXT: Record<AccountSwitchPartData['reason'], string> = {
-  'rate-limit': 'rate limit',
-  'quota-exhausted': 'quota exhausted',
-  'auth-failed': 'auth failed',
-  'pool-exhausted': 'pool exhausted',
-  'persistent-outage': 'persistent outage',
-  'preferred-routing': 'subscription routing',
-};
-
-/** Validates untrusted `reason` values (e.g. persisted message parts). */
-export function isAccountSwitchReason(value: unknown): value is AccountSwitchPartData['reason'] {
-  // Own-property check: `in` would accept prototype names like 'toString',
-  // which would then interpolate the inherited function into the notice text.
-  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(REASON_TEXT, value);
-}
-
-/** Reads a persisted switch part; `null` when it is not one. */
-export function parseAccountSwitchPart(data: unknown): AccountSwitchPartData | null {
-  if (!data || typeof data !== 'object') return null;
-  const record = data as Record<string, unknown>;
-  if (typeof record.provider !== 'string' || !isAccountSwitchReason(record.reason)) return null;
-  const endpoint = (value: unknown): { id: string; label: string } | null => {
-    if (!value || typeof value !== 'object') return null;
-    const entry = value as Record<string, unknown>;
-    if (typeof entry.id !== 'string' || typeof entry.label !== 'string') return null;
-    return { id: entry.id, label: entry.label };
-  };
-  // `null` is the explicit persisted marker for "no usable account" (pool
-  // exhaustion). Anything else that doesn't parse is schema drift and must not
-  // collapse to `null` either — that renders as "All accounts unavailable",
-  // misreporting a rotation as exhaustion. Unknown endpoint instead.
-  const toEndpoint = (value: unknown): { id: string; label: string } | null => {
-    if (value === null || value === undefined) return null;
-    return endpoint(value) ?? { id: 'unknown', label: 'unknown' };
-  };
-  return {
-    provider: record.provider,
-    from: endpoint(record.from),
-    to: toEndpoint(record.to),
-    reason: record.reason,
-    at: typeof record.at === 'string' ? record.at : '',
-    // A12 exclusivity flag: without it a pinned route's exhaustion would
-    // re-render from history as "all accounts unavailable".
-    ...(record.exclusive === true ? { exclusive: true } : {}),
-  };
-}
-
-/**
- * One-line transcript copy for a switch part. Shared by the live `info`
- * controller event (the TUI shows controller `info` events as transcript
- * lines, and no message event carries data parts mid-run) and by the TUI's
- * history rendering of the persisted part — one formatter, identical text.
- */
-export function accountSwitchNoticeText(data: AccountSwitchPartData): string {
-  const provider = PROVIDER_DISPLAY_NAMES[data.provider] ?? data.provider;
-  const reason = REASON_TEXT[data.reason];
-  if (data.to === null) {
-    // A12: a targeted route reports *its* account, not the pool — the other
-    // subscriptions were never tried, so "all accounts unavailable" would be
-    // wrong and would read as if the pool had been walked.
-    if (data.exclusive) {
-      return `Pinned ${provider} account unavailable (${reason})`;
-    }
-    return `All ${provider} accounts unavailable (${reason})`;
-  }
-  const from = data.from?.label ?? 'unknown';
-  return `Switched ${provider} account: ${from} → ${data.to.label} (${reason})`;
 }
 
 async function emitAccountSwitchPart(
