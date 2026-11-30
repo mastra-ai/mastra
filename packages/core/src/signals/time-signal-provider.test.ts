@@ -478,9 +478,12 @@ describe('TimeSignalProvider zones from user messages', () => {
         messageMetadata: { timeZone: 'America/Chicago' },
       }),
       signalRow({ timeZone: 'Europe/Berlin' }, 'user', { messageMetadata: { timeZone: 'America/Denver' } }),
+      // An unset signal-metadata value (non-string or empty) falls through to message metadata.
+      signalRow({ timeZone: 7 }, 'user', { messageMetadata: { timeZone: 'Africa/Lagos' } }),
+      signalRow({ timeZone: '' }, 'user', { messageMetadata: { timeZone: 'Asia/Dubai' } }),
     ];
-    // Only the highest-precedence value on each message counts: Tokyo, then Berlin.
-    expect(zonesOf(await time.step())).toEqual(['UTC', 'Asia/Tokyo', 'Europe/Berlin']);
+    // Only the highest-precedence value on each message counts: Tokyo, Berlin, Lagos, Dubai.
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Africa/Lagos', 'Asia/Dubai', 'Asia/Tokyo', 'Europe/Berlin']);
   });
 
   it('skips a message whose attribute zone is invalid, without falling back to its metadata', async () => {
