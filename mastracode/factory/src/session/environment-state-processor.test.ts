@@ -108,7 +108,7 @@ describe('FactoryEnvironmentStateProcessor', () => {
       ...environment,
       repositories: [
         { ...environment.repositories[0]!, builtCommit: 'a'.repeat(40), checkoutCommit: 'c'.repeat(40) },
-        { ...environment.repositories[1]!, builtCommit: 'b'.repeat(40) },
+        { ...environment.repositories[1]!, setupStatus: 'ok', builtCommit: 'b'.repeat(40) },
       ],
     });
     const processor = new FactoryEnvironmentStateProcessor();
@@ -120,7 +120,7 @@ describe('FactoryEnvironmentStateProcessor', () => {
       '1. acme/template-docs-expert at /home/user/template-docs-expert on factory/issue-7 (default main, setup ok), setup ran at aaaaaaaaaaaa; the checkout is at cccccccccccc, so build output and installed dependencies may be out of date',
     );
     expect(contents).toContain(
-      '2. acme/mastra at /home/user/mastra on (detached) (default main, setup skipped), setup ran at bbbbbbbbbbbb\n',
+      '2. acme/mastra at /home/user/mastra on (detached) (default main, setup ok), setup ran at bbbbbbbbbbbb\n',
     );
   });
 
