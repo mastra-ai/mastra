@@ -1179,6 +1179,12 @@ You can use an AI SDK model (e.g. \`groq('gemma2-9b-it')\`) anywhere that accept
 
 AI SDK provider factories, such as \`createOpenAI()\` or \`createAnthropic()\`, accept a \`baseURL\` option. Use it to send requests to a proxy, a self-hosted deployment, or another service that implements the same API as the provider.
 
+Install the provider package:
+
+\`\`\`bash npm2yarn
+npm install @ai-sdk/openai
+\`\`\`
+
 \`\`\`typescript title="src/mastra/agents/my-agent.ts"
 import { createOpenAI } from "@ai-sdk/openai";
 import { Agent } from "@mastra/core/agent";
@@ -1191,9 +1197,12 @@ const provider = createOpenAI({
 const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
+  instructions: "You are a helpful assistant",
   model: provider("your-model-id")
 })
 \`\`\`
+
+\`provider("your-model-id")\` uses the OpenAI Responses API. If your endpoint only supports Chat Completions, use \`provider.chat("your-model-id")\` instead.
 
 For an OpenAI-compatible endpoint, you can also pass a \`url\` to the model router instead. See [Use local models with Mastra](#use-local-models-with-mastra).
 
