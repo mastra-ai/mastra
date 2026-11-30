@@ -19,6 +19,7 @@ import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { PubSub } from '../../../events/pubsub';
 import { noopLogger } from '../../../logger/noop-logger';
 import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
 import type { ObservabilityEntrypoint, ObservabilityInstance } from '../../../observability';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
@@ -27,8 +28,9 @@ import { Agent } from '../../agent';
 import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes, DurableStepIds } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
+import { createEventedAgent } from '../create-evented-agent';
 import type { DurableAgent } from '../durable-agent';
-import { DurableExecutionEngine } from '../execution-engine';
+import { DefaultAgentExecutionEngine } from '../execution-engine';
 import {
   EXECUTION_LEASE_RENEW_INTERVAL_MS,
   EXECUTION_LEASE_TTL_MS,
@@ -169,7 +171,7 @@ describe('Durable snapshot ownership across storage reads', () => {
       const workflows = (await store.getStore('workflows'))!;
       await seed(store, 'changed-owner', 'running', 'agent-A');
       const identity = { id: 'agent-A', name: 'Agent A' };
-      const engine = new DurableExecutionEngine(identity.id);
+      const engine = new DefaultAgentExecutionEngine(identity.id);
 
       // Both readers must check ownership after the asynchronous storage read.
       if (reader === 'recover') {
@@ -191,7 +193,7 @@ describe('Durable snapshot ownership across storage reads', () => {
       const workflows = (await store.getStore('workflows'))!;
       await seed(store, 'current-owner', 'running', 'agent-B');
       const identity = { id: 'agent-A', name: 'Agent A' };
-      const engine = new DurableExecutionEngine(identity.id);
+      const engine = new DefaultAgentExecutionEngine(identity.id);
 
       if (reader === 'recover') {
         const result = engine.loadRecoverableSnapshot(workflows, 'current-owner', identity);
@@ -209,7 +211,7 @@ describe('Durable snapshot ownership across storage reads', () => {
     const store = new InMemoryStore();
     const workflows = (await store.getStore('workflows'))!;
     const identity = { id: 'agent-A', name: 'Agent A' };
-    const engine = new DurableExecutionEngine(identity.id);
+    const engine = new DefaultAgentExecutionEngine(identity.id);
     const result = engine.loadRecoverableSnapshot(workflows, 'missing', identity);
     identity.name = 'Renamed agent';
     await expect(result).rejects.toMatchObject({ details: { agentName: 'Renamed agent' } });
@@ -355,6 +357,41 @@ describe('DurableAgent.recover(runId)', () => {
     expect(drainPendingSignals?.('pending')).toEqual([
       expect.objectContaining({ type: 'user', contents: 'after restart' }),
     ]);
+
+    await globalRunRegistry.get(runId)?.workflowExecution;
+    recovered.cleanup();
+  });
+
+  // A run started where its signals stay in memory, recovered by a process whose evented agent would store them.
+  it('keeps signals of a recovered run where the run started keeping them', async () => {
+    const eventedStore = new InMemoryStore();
+    const evented = createEventedAgent({
+      agent: new Agent({
+        id: 'agent-E',
+        name: 'agent-E',
+        instructions: 'x',
+        model: makeMockModel(),
+        memory: new MockMemory({ storage: eventedStore }),
+      }),
+      pubsub: new EventEmitterPubSub(),
+    });
+    void new Mastra({ agents: { 'agent-E': evented as any }, storage: eventedStore, logger: false });
+    const runId = 'run-recovered-map-signal';
+    // The seeded run input carries no `signalsStored`, as a run that keeps its signals in memory.
+    await seed(eventedStore, runId, 'running', 'agent-E');
+    stubWorkflow(evented as unknown as DurableAgent, 'success');
+
+    const recovered = await evented.recover(runId);
+    const signalResult = evented.sendSignal(
+      { type: 'user-message', contents: 'after restart' },
+      { runId, resourceId: 'r', threadId: 't' },
+    );
+
+    await expect(signalResult.accepted).resolves.toEqual({ action: 'deliver', runId });
+    expect(globalRunRegistry.get(runId)?.drainPendingSignals?.('pending')).toEqual([
+      expect.objectContaining({ type: 'user', contents: 'after restart' }),
+    ]);
+    expect(await eventedStore.stores.memory!.listPendingSignals({ threadId: 't' })).toEqual([]);
 
     await globalRunRegistry.get(runId)?.workflowExecution;
     recovered.cleanup();

@@ -163,8 +163,8 @@ function dependencyAffectedTests({
     }
   }
 
-  // The affected-unit job splits at most three ways by file count; past this share of the
-  // suite the full run, sharded four ways, finishes sooner.
+  // The affected-unit job splits at most eight ways by file count; past this share of the
+  // suite the full run, also sharded eight ways, finishes sooner.
   if (tests.size > testFiles.length * MAX_SELECTED_SHARE) {
     return { runFull: true, reason: 'dependency changes select most of the suite', packages: [], tests: [] };
   }

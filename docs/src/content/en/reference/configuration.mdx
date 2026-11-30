@@ -204,7 +204,7 @@ export const mastra = new Mastra({
     isOptional: true,
     defaultValue: 'true',
     description:
-      "Whether the manager recovers abandoned `running` and `pending` tasks on startup. A `running` task is only recovered once its owner's execution lease has expired, so this is safe when several managers share storage. When enabled, the manager scans again once the earliest live lease it found expires, and checks every `leaseDurationMs` for `pinToWorker` tasks whose worker stopped renewing their lease. See [Execution ownership and recovery](/docs/harness/background-tasks#execution-ownership-and-recovery).",
+      "Whether the manager recovers abandoned `running` and `pending` tasks on startup. A `running` task is only recovered once its owner's execution lease has expired, so this is safe when several managers share storage. When enabled, the manager scans again once the earliest live lease it found expires, and checks every `leaseDurationMs` for `running` and `pinToWorker` tasks whose worker stopped renewing their lease. See [Execution ownership and recovery](/docs/harness/background-tasks#execution-ownership-and-recovery).",
   },
   {
     name: 'leaseDurationMs',
@@ -912,6 +912,7 @@ Configures the [built-in MCP server](/docs/server/mcp) that exposes your agents,
 | `enumLimit` | `number` | `25` | Up to this many visible agents or workflows are listed as an enum on the id argument, and up to this many tools get an individual `tool_<id>` tool. |
 | `featured` | `{ agents?: string[]; workflows?: string[] }` | `undefined` | Agents and workflows that also get a dedicated `agent_<id>` or `workflow_<id>` tool. |
 | `readOnly` | `boolean` | `false` | Only serve tools whose backing route is a read operation. Clients can also request this with `?readonly=1` or the `X-MCP-Readonly` header. |
+| `skills` | `boolean` | `true` | Serve the [official Mastra skills](/docs/server/mcp#agent-skills) to clients that support the MCP Skills extension. |
 | `apps` | `boolean` | `true` | Serve [MCP Apps](/docs/server/mcp#mcp-apps), such as the trace viewer and the observability explorer (traces, logs, and metrics), to clients that render them. Needs `@mastra/mcp-apps-components` installed. |
 | `studioUrl` | `string \| false` | `undefined` | Studio's base URL, used by the MCP Apps' **Open in Studio** button. Defaults to the local Studio when using `mastra dev`. Set `false` to hide the button. |
 | `include` | `{ agents?: string[]; workflows?: string[]; tools?: string[] }` | `undefined` | When set for a primitive type, only these are exposed. Each entry matches a primitive's `id` or its registration key. |
@@ -1002,7 +1003,7 @@ Build-time configuration for server features. These options control development 
 | Property | Type | Default | Description |
 | - | - | - | - |
 | `swaggerUI` | `boolean` | `false` | Enable Swagger UI at `/swagger-ui` for interactive API exploration (requires `openAPIDocs` to be `true`) |
-| `apiReqLogs` | `boolean` | `false` | Enable API request logging to the console |
+| `apiReqLogs` | `boolean \| HttpLoggingConfig` | `false` | Enable API request logging to the console. The server that `mastra dev` and `mastra build` generate logs every request when this is truthy and ignores the object options. When you run Mastra through a server adapter, pass an `HttpLoggingConfig` object with `enabled: true` to also set `level`, `excludePaths`, and other options |
 | `openAPIDocs` | `boolean` | `false` | Enable OpenAPI specification at `/api/openapi.json`. Built-in Mastra routes use `servers: [{url: "/api"}]` while custom routes get a per-path `servers: [{url: "/"}]` override. |
 
 ```typescript title="src/mastra/index.ts"
@@ -1029,9 +1030,9 @@ CORS (Cross-Origin Resource Sharing) configuration for the server. Set to `false
 | - | - | - | - |
 | `origin` | `string \| string[]` | `'*'` | Origins for CORS requests |
 | `allowMethods` | `string[]` | `['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']` | HTTP methods |
-| `allowHeaders` | `string[]` | `['Content-Type', 'Authorization', 'x-mastra-client-type', 'x-mastra-dev-playground']` | Request headers |
-| `exposeHeaders` | `string[]` | `['Content-Length', 'X-Requested-With']` | Browser headers |
-| `credentials` | `boolean` | `false` | Credentials (cookies, authorization headers) |
+| `allowHeaders` | `string[]` | `['Content-Type', 'Authorization', 'A2A-Version', 'x-mastra-client-type', 'x-mastra-dev-playground']` | Request headers. Custom values are added to these defaults |
+| `exposeHeaders` | `string[]` | `['Content-Length', 'X-Requested-With']` | Browser headers. Custom values are added to these defaults |
+| `credentials` | `boolean` | `false` | Credentials (cookies, authorization headers). Defaults to `true` when authentication is configured and `origin` is set explicitly |
 | `maxAge` | `number` | `3600` | Preflight request cache duration in seconds |
 
 ```typescript title="src/mastra/index.ts"
