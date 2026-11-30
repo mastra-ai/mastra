@@ -11,6 +11,7 @@ import { checkEnvironmentBuild } from './build-workflow.js';
 import type { EnvironmentBuildWorkflowResult } from './build-workflow.js';
 import { MAX_BUILD_WAIT_MS, errorReason, runEnvironmentBuild } from './build.js';
 import type { EnvironmentBuildDeps, EnvironmentBuildOutcome, EnvironmentBuildTrigger } from './build.js';
+import type { ScheduleService } from './build-schedule.js';
 import type { EnvironmentHeads } from './heads.js';
 
 export const DEFAULT_BUILD_CHECK_SECONDS = 15;
@@ -44,17 +45,20 @@ export interface QueuedEnvironmentBuildsOptions {
   onSettled?: (projectId: string, result: EnvironmentBuildWorkflowResult) => void;
   /** The trigger a saved change starts; defaults to `settings`. A host that builds on an environment's first save answers `manual` before it has a template. */
   saveTrigger?: (projectId: string) => Promise<EnvironmentBuildTrigger | undefined>;
+  /** Where build schedules live. The host fires due ones itself (a `start` with trigger `schedule`); without it, schedules are unavailable. */
+  schedules?: ScheduleService;
 }
 
 export class QueuedEnvironmentBuilds {
   readonly #options: QueuedEnvironmentBuildsOptions;
-  readonly scheduleAvailable = false;
+  readonly scheduleAvailable: boolean;
 
   constructor(options: QueuedEnvironmentBuildsOptions) {
     this.#options = options;
+    this.scheduleAvailable = Boolean(options.schedules);
   }
 
-  schedules = () => undefined;
+  schedules = (): ScheduleService | undefined => this.#options.schedules;
 
   /** A saved change builds when it moved the template inputs. */
   onEnvironmentSaved = (projectId: string): void => {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EnvironmentBuildTask } from './build-queue.js';
 import { QueuedEnvironmentBuilds } from './build-queue.js';
+import type { ScheduleService } from './build-schedule.js';
 
 const runEnvironmentBuild = vi.fn();
 const checkEnvironmentBuild = vi.fn();
@@ -12,7 +13,11 @@ vi.mock('./build-workflow.js', () => ({
   checkEnvironmentBuild: (...args: unknown[]) => checkEnvironmentBuild(...args),
 }));
 
-function setup(now = new Date('2026-11-30T00:00:00Z'), saveTrigger?: () => Promise<'manual' | undefined>) {
+function setup(
+  now = new Date('2026-11-30T00:00:00Z'),
+  saveTrigger?: () => Promise<'manual' | undefined>,
+  schedules?: ScheduleService,
+) {
   const enqueued: { task: EnvironmentBuildTask; name?: string; delaySeconds?: number }[] = [];
   const settled: unknown[] = [];
   const builds = new QueuedEnvironmentBuilds({
@@ -32,6 +37,7 @@ function setup(now = new Date('2026-11-30T00:00:00Z'), saveTrigger?: () => Promi
     now: () => now,
     onSettled: (_id, result) => settled.push(result),
     ...(saveTrigger ? { saveTrigger } : {}),
+    ...(schedules ? { schedules } : {}),
   });
   return { builds, enqueued, settled };
 }
@@ -94,5 +100,21 @@ describe('QueuedEnvironmentBuilds', () => {
     runEnvironmentBuild.mockResolvedValueOnce({ outcome: 'skipped', reason: 'starting' });
     await builds.handle({ kind: 'start', projectId: 'p1', trigger: 'settings' });
     expect(enqueued).toEqual([{ task: { kind: 'start', projectId: 'p1', trigger: 'settings' }, delaySeconds: 30 }]);
+  });
+
+  it('offers schedules only when the host gives it somewhere to keep them', () => {
+    expect(setup().builds.scheduleAvailable).toBe(false);
+    const schedules: ScheduleService = {
+      create: vi.fn(),
+      get: vi.fn(),
+      list: vi.fn(),
+      update: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      delete: vi.fn(),
+    };
+    const { builds } = setup(undefined, undefined, schedules);
+    expect(builds.scheduleAvailable).toBe(true);
+    expect(builds.schedules()).toBe(schedules);
   });
 });
