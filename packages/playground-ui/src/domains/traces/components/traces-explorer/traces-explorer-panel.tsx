@@ -40,9 +40,8 @@ export type TracesExplorerPanelProps = {
   /** The records of the open trace (Studio: `useOpenTraceQuery`). Omitted while no trace is open. */
   trace?: TracesExplorerOpenTrace;
   /**
-   * The open trace's spans in the main column: `TracesExplorer.Spans`, or the host's own span view.
-   * The panel shows its "No spans found" state instead while `trace.spans` is empty and not loading, so a
-   * view that loads spans page by page gets them from the host: `trace.isLoading`, then the loaded spans.
+   * The open trace's spans in the main column: `TracesExplorer.Spans`, or the host's own span view. The
+   * panel only lays it out, so the view draws its own loading and empty states.
    */
   spans: ReactNode;
   /** Where the panel opens things (the entity, tools, delegated agents, the trace's own page): the host's callbacks. */
