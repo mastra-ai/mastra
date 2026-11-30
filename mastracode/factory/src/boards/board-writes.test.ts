@@ -93,8 +93,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
       phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'support-agent' } } : phase,
     ),
   };
-  const UNDECLARED =
-    "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but the host declares no such agent. Pass it in MastraFactory({ agents }).";
+  const UNDECLARED = "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.";
 
   it('refuses a board that names an agent the host did not declare, on create and on edit', async () => {
     const { writes, writer, scope, storage } = await setup();
@@ -134,8 +133,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
         sorting: { name: 'Sorting', kind: 'working', runner: { agentId: 'support-agent' }, nextPhases: ['inbox'] },
       },
     });
-    const problem =
-      "Board 'triage' phase 'sorting' runs on agent 'support-agent', but the host declares no such agent. Pass it in MastraFactory({ agents }).";
+    const problem = "Board 'triage' phase 'sorting' runs on agent 'support-agent', but this project has no such agent.";
 
     const undeclared = await setup({ codeBoards: [triage] });
     expect((await undeclared.boards.describe(undeclared.scope)).details.get('triage')?.problems).toEqual([problem]);

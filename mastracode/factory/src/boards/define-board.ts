@@ -92,14 +92,14 @@ export const REVIEW_CONTEXT = 'review';
 /** Who runs a working phase, and with what. */
 export interface BoardPhaseRunner {
   /**
-   * The agent that runs the phase; omitted means `code-agent`, the agent Factory runs. Name one
-   * of the agents the host declares (`MastraFactory({ agents })`) to have the host run the phase:
-   * Factory queues the run and leaves it for the host, it never runs it on its own agent.
+   * The agent that runs the phase; omitted means `code-agent`, the only agent Factory runs.
+   * Another agent is for a host that serves boards on Factory storage and runs the cards itself:
+   * `MastraFactory` refuses a board that names one, since it would never run that phase.
    */
   readonly agentId?: string;
   /**
    * Skill started when a card enters the phase. Without one, entering a `code-agent` phase starts
-   * no run, and a host agent's phase is prompted with the card and the runner's instructions.
+   * no run, and another agent's phase is prompted with the card and the runner's instructions.
    */
   readonly skill?: string;
   /**

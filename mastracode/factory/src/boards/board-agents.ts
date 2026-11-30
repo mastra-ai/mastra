@@ -36,16 +36,25 @@ export function assertFactoryAgents(agents: unknown): readonly BoardAgent[] {
  * written or loaded instead of when a card's run sits unclaimed: Factory never runs another
  * agent's phase itself, so a phase naming an agent no host runs would start nothing.
  */
-export function findBoardAgentProblems(boards: BoardRegistry, agents: readonly BoardAgent[]): string[] {
-  const declared = new Set(agents.map(agent => agent.id));
-  const problems: string[] = [];
+/** The working phases that run on an agent outside `agents`. */
+export function findUnknownAgentPhases(
+  boards: BoardRegistry,
+  agents: readonly BoardAgent[],
+): { boardId: string; phaseId: string; agentId: string }[] {
+  const known = new Set(agents.map(agent => agent.id));
+  const phases: { boardId: string; phaseId: string; agentId: string }[] = [];
   for (const [boardId, board] of boards) {
     for (const [phaseId, phase] of Object.entries(board.phases)) {
-      if (phase.kind !== 'working' || declared.has(phase.runner.agentId)) continue;
-      problems.push(
-        `Board '${boardId}' phase '${phaseId}' runs on agent '${phase.runner.agentId}', but the host declares no such agent. Pass it in MastraFactory({ agents }).`,
-      );
+      if (phase.kind !== 'working' || known.has(phase.runner.agentId)) continue;
+      phases.push({ boardId, phaseId, agentId: phase.runner.agentId });
     }
   }
-  return problems;
+  return phases;
+}
+
+export function findBoardAgentProblems(boards: BoardRegistry, agents: readonly BoardAgent[]): string[] {
+  return findUnknownAgentPhases(boards, agents).map(
+    ({ boardId, phaseId, agentId }) =>
+      `Board '${boardId}' phase '${phaseId}' runs on agent '${agentId}', but this project has no such agent.`,
+  );
 }

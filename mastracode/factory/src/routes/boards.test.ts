@@ -892,8 +892,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect(refused.status).toBe(422);
     expect(refused.body).toEqual({
       error: 'unknown_agent',
-      message:
-        "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but the host declares no such agent. Pass it in MastraFactory({ agents }).",
+      message: "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.",
     });
     expect((await replicaA.send('GET', base)).body.agents).toEqual([{ id: 'code-agent' }]);
 
