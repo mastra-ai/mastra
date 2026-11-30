@@ -441,6 +441,19 @@ function partMatches(a: StepMessagePart | undefined, b: StepMessagePart | undefi
   return true;
 }
 
+/**
+ * @internal
+ * True when the run looped on its own response through a feedback continuation
+ * (`onIterationComplete` feedback). Only then does the response message hold earlier
+ * iterations that output processors must not see again.
+ */
+export function isFeedbackContinuation(messageList: MessageList, steps: readonly unknown[] | undefined): boolean {
+  if (!steps || steps.length < 2) return false;
+  // Only `onIterationComplete` feedback sets this marker; completion-check results can also carry
+  // `suppressFeedback`, and must not separate the response.
+  return messageList.get.response.db().some(message => message.content.metadata?.iterationFeedback === true);
+}
+
 /** @internal */
 export function findIterationOffsetInParts(parts: StepMessagePart[], stepText: string | undefined): number | undefined {
   if (!stepText) return undefined;
@@ -530,6 +543,10 @@ export function findStepPartBoundaries<OUTPUT>(
   return { offsets };
 }
 
+function joinTextParts(message: MastraDBMessage | undefined): string {
+  return (message?.content.parts ?? []).map(part => (part.type === 'text' ? part.text : '')).join('');
+}
+
 /** @internal */
 export function clearStepPartIndexes(messages: MastraDBMessage[]): void {
   for (const message of messages) {
@@ -594,7 +611,12 @@ export function reconcileBufferedStepTexts<OUTPUT>(
     index++;
   }
 
-  if (index === steps.length) return;
+  if (index === steps.length) {
+    // Every step survived unchanged; text a processor appended belongs to the last step.
+    const appended = processedText.slice(offset);
+    if (appended && steps.length) steps[steps.length - 1]!.text += appended;
+    return;
+  }
 
   steps[index]!.text = processedText.slice(offset);
   for (const step of steps.slice(index + 1)) step.text = '';
@@ -1850,9 +1872,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
                   const outputTextBeforeProcessing = resolveOutputTextSkippingCompletionChecks(self.messageList);
                   const stepMessage = resolveOutputMessageSkippingCompletionChecks(self.messageList);
-                  const iterationPartOffset = stepMessage
-                    ? findIterationPartOffset(self.messageList, stepMessage, lastStepText)
-                    : undefined;
+                  const iterationPartOffset =
+                    stepMessage && isFeedbackContinuation(self.messageList, self.#bufferedSteps)
+                      ? findIterationPartOffset(self.messageList, stepMessage, lastStepText)
+                      : undefined;
                   const separatedIteration =
                     stepMessage && iterationPartOffset !== undefined
                       ? self.messageList.splitResponseMessageAtPartOffset(stepMessage.id, iterationPartOffset)
@@ -1868,6 +1891,20 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   const earlierTextBeforeProcessing = earlierStepMessage
                     ? resolveMessageText(earlierStepMessage)
                     : undefined;
+                  // When one unsplit response holds every step's text, a processor edit is reconciled across all
+                  // buffered steps. If the response id rotated mid-run (signal, completion retry, resume), earlier
+                  // steps live in an earlier message, so only the last step is updated.
+                  const wholeTextCandidate =
+                    !separatedIteration && stepMessage && self.#bufferedSteps.length > 1
+                      ? joinTextParts(stepMessage)
+                      : undefined;
+                  const holdsEveryStep =
+                    wholeTextCandidate !== undefined &&
+                    wholeTextCandidate === self.#bufferedSteps.map(step => step.text).join('');
+                  const wholeStepPartBoundaries = holdsEveryStep
+                    ? findStepPartBoundaries(stepMessage!, self.#bufferedSteps)
+                    : undefined;
+                  const wholeTextBeforeProcessing = holdsEveryStep ? wholeTextCandidate : undefined;
                   const processorStepMessageId = separatedIteration?.currentMessageId ?? stepMessage?.id;
                   const processorStepMessage = processorStepMessageId
                     ? self.messageList.get.response.db().find(message => message.id === processorStepMessageId)
@@ -1935,6 +1972,27 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                         ? processedOutputText
                         : `${processedEarlierText}${stepText ?? ''}`
                       : processedOutputText;
+
+                    const processedWholeText =
+                      wholeTextBeforeProcessing !== undefined
+                        ? processedStepMessage
+                          ? joinTextParts(processedStepMessage)
+                          : ''
+                        : undefined;
+                    if (
+                      processedWholeText !== undefined &&
+                      self.#status !== 'canceled' &&
+                      processedWholeText !== wholeTextBeforeProcessing
+                    ) {
+                      reconcileBufferedStepTexts(
+                        self.#bufferedSteps,
+                        processedWholeText,
+                        processedStepMessage,
+                        wholeStepPartBoundaries,
+                        wholeTextBeforeProcessing,
+                      );
+                      stepText = lastStep?.text;
+                    }
 
                     if (processedEarlierText !== undefined) {
                       reconcileBufferedStepTexts(

@@ -1,3 +1,4 @@
+import { HrefLink } from '../../../ui/HrefLink';
 import type { SessionRowStatus } from '@internal/factory-contract';
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { HoverCardContent } from '@mastra/playground-ui/components/HoverCard';
@@ -6,16 +7,17 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import { useClock } from '@mastra/playground-ui/hooks/use-clock';
 import type { RefObject } from 'react';
 
-import { useBoardCatalog } from '../../../../hooks/useBoardCatalog';
-import { useSessionWorkItemsQuery } from '@mastra/react/hooks/factory';
-import { PullRequestStatusIcon } from '../../factory/components/PullRequestStatusIcon';
-import { RelatedWorkItemLink } from '../../factory/components/RelatedWorkItemLink';
-import { toMinute } from '../../factory/stageStays';
+import { useBoardCatalog, useSessionWorkItemsQuery } from '@mastra/react/hooks/factory';
+import {
+  PullRequestStatusIcon,
+  RelatedWorkItemLink,
+  toMinute,
+  layoutSessionTrack,
+} from '@mastra/playground-ui/domains/factory';
 import type { TrailPerson } from '../hooks/useSessionTrail';
 import type { PullRequestSubscription } from '../../factory/services/githubSubscriptions';
 import { isPullRequestSource } from '@internal/factory-contract';
 import { useSessionTrail } from '../hooks/useSessionTrail';
-import { layoutSessionTrack } from '../services/sessionTrack';
 import type { SessionOwnerDetails } from '../services/sessionPresentation';
 import type { SessionRowSession } from '../services/sessionRows';
 import { SessionTrack } from './SessionTrack';
@@ -110,6 +112,7 @@ function SessionPreview({
           />
           {card?.url != null && (
             <RelatedWorkItemLink
+              LinkComponent={HrefLink}
               item={card}
               href={card.url}
               kind="external"

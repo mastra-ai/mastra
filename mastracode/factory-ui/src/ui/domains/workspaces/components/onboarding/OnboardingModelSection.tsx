@@ -13,7 +13,7 @@ import { modelSectionIndex } from '../../services/onboardingSteps';
 import { OnboardingAccountLanes } from './OnboardingAccountLanes';
 import { OnboardingCreateNotice } from './OnboardingCreateNotice';
 import { OnboardingLaneSkeleton, OnboardingScopeChoiceSkeleton } from './OnboardingModelSkeletons';
-import { OnboardingPageAction } from './OnboardingPageAction';
+import { OnboardingPageAction } from '@mastra/playground-ui/domains/factory/onboarding';
 import { OnboardingScopeChoice } from './OnboardingScopeChoice';
 import { OnboardingStepCard } from './OnboardingStepCard';
 

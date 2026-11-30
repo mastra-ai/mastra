@@ -135,10 +135,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           changed_files=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
-          # The package instructions and the generated changelog are exempt.
+          # The package instructions, the generated changelog and the Vitest config are exempt:
+          # none of them reach generated applications.
           deployer_file=$(printf '%s\n' "$changed_files" \
             | grep '^packages/deployer/' \
-            | grep -vxE 'packages/deployer/(AGENTS|CHANGELOG)\.md' \
+            | grep -vxE 'packages/deployer/((AGENTS|CHANGELOG)\.md|vitest\.config\.ts)' \
             | head -n 1 || true)
           if [ -z "$deployer_file" ]; then
             echo "No deployer changes."
@@ -316,10 +317,12 @@ jobs:
           path: /tmp/affected-outputs/
           retention-days: 1
 
+  # Starts beside the build instead of after it: tests resolve workspace packages from source, and
+  # the suites that need build output build in their own job (test-suite.yml).
   test-suite:
     name: Unit and E2E Tests
-    needs: [changes, prebuild, affected-tests]
-    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && needs.changes.result == 'success' && (needs.changes.outputs.has_code != 'true' || needs.prebuild.result == 'success') }}
+    needs: [changes, affected-tests]
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && needs.changes.result == 'success' }}
     uses: ./.github/workflows/test-suite.yml
     permissions:
       actions: read
