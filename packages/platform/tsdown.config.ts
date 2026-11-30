@@ -11,6 +11,7 @@ export default defineConfig({
   treeshake: true,
   deps: {
     neverBundle: [
+      '@mastra/agent-browser',
       '@mastra/client-js',
       '@mastra/connect',
       '@mastra/core',
@@ -18,7 +19,6 @@ export default defineConfig({
       '@mastra/pg',
       '@mastra/platform-workspace',
       '@mastra/redis',
-      '@mastra/stagehand',
     ],
   },
   onSuccess: async () => {

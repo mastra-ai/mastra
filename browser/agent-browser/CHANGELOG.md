@@ -1,5 +1,14 @@
 # @mastra/agent-browser
 
+## 0.7.1-alpha.0
+
+### Patch Changes
+
+- Fixed thread-scoped browsers launching a new browser while closing. Closing an `AgentBrowser` (or a remote provider built on it, such as `FirecrawlBrowser`) no longer opens a browser for the default thread just to read its state. ([#31665](https://github.com/mastra-ai/mastra/pull/31665))
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42)]:
+  - @mastra/core@1.87.0-alpha.9
+
 ## 0.7.0
 
 ### Minor Changes

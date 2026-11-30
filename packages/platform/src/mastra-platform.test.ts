@@ -320,6 +320,9 @@ describe('MastraPlatform managed agents', () => {
     });
     expect(agent.name).toBe('Ticket triage');
 
+    await agent.update({ description: 'Routes support tickets' });
+    expect(agent.getDescription()).toBe('Routes support tickets');
+
     await agent.delete();
     expect(Object.keys(await client.listAgents())).not.toContain(agent.id);
     await expect(agent.delete()).rejects.toThrow(/404/);
