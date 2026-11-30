@@ -91,11 +91,14 @@ function setup(
     floors,
     creates,
     cursor: () => cursor,
+    seedCursor: (next: AlertSyncCursor) => void (cursor = next),
     reads,
     bind: (next: AlertBinding[]) => void (bindings = next),
   };
 }
 
+/** `createdAt` of the default binding, as the cursor records it. */
+const BOUND_AT = '2026-11-01T00:00:00.000Z';
 const committed = { status: 'committed', workItemId: 'w1', board: 'work', created: true, reopened: false } as const;
 
 describe('createAlertSync', () => {
@@ -108,7 +111,7 @@ describe('createAlertSync', () => {
     await sync();
     // i2 recovered before the project was bound: no card for it.
     expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.thread_linked']);
-    expect(cursor()).toEqual({ projects: { 'fp-1': { after: '4-0' } } });
+    expect(cursor()).toEqual({ projects: { 'fp-1': { after: '4-0', boundAt: BOUND_AT } } });
 
     append('i3');
     append('i3', 'alert.resolved');
@@ -135,7 +138,7 @@ describe('createAlertSync', () => {
     append('i1', 'alert.resolved');
     await sync();
     expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.opened', 'fp-1:i1:alert.resolved']);
-    expect(cursor().projects?.['fp-1']).toEqual({ after: '2-0' });
+    expect(cursor().projects?.['fp-1']).toEqual({ after: '2-0', boundAt: BOUND_AT });
   });
 
   it('moves past an event that never files after the pending limit', async () => {
@@ -233,18 +236,52 @@ describe('createAlertSync', () => {
     await sync();
     bind([]);
     await sync();
-    expect(cursor()).toEqual({ projects: { 'fp-1': { after: '1-0', unbound: true } } });
+    expect(cursor().projects?.['fp-1']?.after).toBe('1-0');
     append('i1', 'alert.resolved');
     append('i2');
-    // An incident that came and went while the project was unbound files no card.
+    // An incident that came and went while the project was unbound files no card; one that came
+    // back and is still open does.
     append('i3');
     append('i3', 'alert.resolved');
+    append('i4');
+    append('i4', 'alert.resolved');
+    append('i4');
     bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
     reads.length = 0;
     await sync();
     expect(reads[0]).toBe('1-0');
-    expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.resolved', 'fp-1:i2:alert.opened']);
-    expect(cursor()).toEqual({ projects: { 'fp-1': { after: '5-0' } } });
+    expect(ingested).toEqual([
+      'fp-1:i1:alert.opened',
+      'fp-1:i1:alert.resolved',
+      'fp-1:i2:alert.opened',
+      'fp-1:i4:alert.opened',
+      'fp-1:i4:alert.resolved',
+      'fp-1:i4:alert.opened',
+    ]);
+    expect(cursor().projects?.['fp-1']).toEqual({ after: '8-0', boundAt: '2026-11-05T00:00:00.000Z' });
+  });
+
+  it('notices a project unbound and bound again between two syncs', async () => {
+    const { sync, append, ingested, bind } = setup();
+    append('i1');
+    await sync();
+    append('i2');
+    append('i2', 'alert.resolved');
+    append('i3');
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    await sync();
+    expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i3:alert.opened']);
+  });
+
+  it('keeps tailing a project whose binding is unchanged, and records the binding on an older place', async () => {
+    const { sync, append, ingested, cursor, seedCursor } = setup();
+    append('i1');
+    append('i2');
+    append('i2', 'alert.resolved');
+    seedCursor({ projects: { 'fp-1': { after: '1-0' } } });
+    await sync();
+    expect(ingested).toEqual(['fp-1:i2:alert.opened', 'fp-1:i2:alert.resolved']);
+    expect(cursor().projects?.['fp-1']).toEqual({ after: '3-0', boundAt: BOUND_AT });
   });
 
   it('drops the place of a project that no longer exists', async () => {
@@ -267,7 +304,7 @@ describe('createAlertSync', () => {
     await sync();
     expect(reads).toHaveLength(2);
     expect(ingested).toEqual([]);
-    expect(cursor().projects?.['fp-1']).toEqual({ after: null, scan: { through: '4-0', open: ['i1', 'i2', 'i3', 'i4'] } });
+    expect(cursor().projects?.['fp-1']).toEqual({ after: null, boundAt: BOUND_AT, scan: { through: '4-0', open: ['i1', 'i2', 'i3', 'i4'] } });
     reads.length = 0;
     await sync();
     expect(reads.slice(0, 2)).toEqual(['4-0', '6-0']);
@@ -277,7 +314,7 @@ describe('createAlertSync', () => {
       'fp-1:i5:alert.opened',
       'fp-1:i6:alert.opened',
     ]);
-    expect(cursor().projects?.['fp-1']).toEqual({ after: '8-0' });
+    expect(cursor().projects?.['fp-1']).toEqual({ after: '8-0', boundAt: BOUND_AT });
   });
 
   it("claims the thread reply only where the Factory's Slack app can post", async () => {
