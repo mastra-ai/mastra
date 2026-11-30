@@ -56,18 +56,26 @@ function threadFromApi(thread: MemoryThread): StorageThreadType {
   };
 }
 
+const API_ROLES = new Set<MastraDBMessage['role']>(['user', 'assistant', 'system', 'signal']);
+
 function messageFromApi(message: MemoryMessage, threadId: string, resourceId?: string): MastraDBMessage {
+  const role = API_ROLES.has(message.role as MastraDBMessage['role'])
+    ? (message.role as MastraDBMessage['role'])
+    : 'user';
   return {
     id: message.id,
-    role: message.role === 'assistant' ? 'assistant' : 'user',
+    // Signals stay signals so history renders them as they streamed, not as user turns.
+    role,
     createdAt: new Date(message.createdAt),
     threadId,
     resourceId,
+    ...(message.type ? { type: message.type } : {}),
     content: {
       format: 2,
       parts: (message.parts?.length
         ? message.parts
         : [{ type: 'text', text: message.content }]) as MastraDBMessage['content']['parts'],
+      ...(message.metadata ? { metadata: message.metadata } : {}),
     },
   };
 }

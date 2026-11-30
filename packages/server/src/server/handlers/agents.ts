@@ -26,6 +26,7 @@ import type {
 } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { StorageCreateAgentInput, StorageModelListEntry } from '@mastra/core/storage';
+import { resolveEffectiveGoalSettings } from '@mastra/core/tools';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
 import { toStandardSchema, standardSchemaToJSONSchema } from '@mastra/schema-compat/schema';
 import type { PublicSchema } from '@mastra/schema-compat/schema';
@@ -80,6 +81,11 @@ import {
   queueAgentSignalBodySchema,
   subscribeAgentThreadBodySchema,
   abortAgentThreadBodySchema,
+  agentObjectiveResponseSchema,
+  agentThreadPathParams,
+  agentThreadQuerySchema,
+  setAgentObjectiveBodySchema,
+  updateAgentObjectiveBodySchema,
   abortAgentThreadResponseSchema,
   cancelPendingAgentSignalsBodySchema,
   cancelPendingAgentSignalsResponseSchema,
@@ -2984,6 +2990,183 @@ export const CANCEL_AGENT_PENDING_SIGNALS_ROUTE = createRoute({
   },
 });
 
+async function getObjectiveAgent({
+  mastra,
+  agentId,
+  threadId,
+  resourceId,
+  requestContext,
+  permission,
+}: {
+  mastra: Parameters<typeof getAgentFromSystem>[0]['mastra'];
+  agentId: string;
+  threadId: string;
+  resourceId?: string;
+  requestContext: Parameters<typeof getAgentFromSystem>[0]['requestContext'];
+  permission: (typeof MastraFGAPermissions)[keyof typeof MastraFGAPermissions];
+}) {
+  const agent = await getAgentFromSystem({ mastra, agentId, requestContext });
+  const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
+  const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
+  if (!effectiveThreadId) throw new HTTPException(400, { message: 'threadId is required' });
+  const memory = await agent.getMemory({ requestContext });
+  if (!memory) throw new HTTPException(400, { message: 'Memory is not initialized' });
+  // Without a thread record there is no owner to check access against.
+  const thread = await memory.getThreadById({ threadId: effectiveThreadId });
+  if (!thread) throw new HTTPException(404, { message: 'Thread not found' });
+  await enforceThreadAccess({
+    mastra,
+    requestContext,
+    threadId: effectiveThreadId,
+    thread,
+    effectiveResourceId,
+    permission,
+  });
+  return { agent, threadId: effectiveThreadId, resourceId: effectiveResourceId };
+}
+
+/** A record only stores fields the caller set; report the run budget the judge will enforce. */
+function withEffectiveRunBudget<TGoal extends NonNullable<Parameters<typeof resolveEffectiveGoalSettings>[0]>>(
+  agent: Awaited<ReturnType<typeof getObjectiveAgent>>['agent'],
+  goal: TGoal | null | undefined,
+): TGoal | undefined {
+  if (!goal) return undefined;
+  const { maxRuns } = resolveEffectiveGoalSettings(goal, { maxRuns: agent.__getGoalConfig()?.maxRuns });
+  return { ...goal, maxRuns };
+}
+
+export const GET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'GET',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Get the thread goal',
+  description: 'Returns the active, paused or done goal objective for a memory thread, if any.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:read',
+  handler: async ({ mastra, agentId, threadId, resourceId, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
+      const goal = await target.agent.getObjective({ threadId: target.threadId });
+      return { goal: withEffectiveRunBudget(target.agent, goal) };
+    } catch (error) {
+      return handleError(error, 'error reading thread goal');
+    }
+  },
+});
+
+export const SET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'PUT',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  bodySchema: setAgentObjectiveBodySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Set the thread goal',
+  description: 'Sets a new objective for a memory thread. The agent goal judge evaluates progress after each turn.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, objective, judgeModelId, maxRuns, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      const record = await target.agent.setObjective(objective, {
+        threadId: target.threadId,
+        ...(target.resourceId ? { resourceId: target.resourceId } : {}),
+        ...(judgeModelId ? { judgeModelId } : {}),
+        ...(maxRuns != null ? { maxRuns } : {}),
+      });
+      return { goal: withEffectiveRunBudget(target.agent, record) };
+    } catch (error) {
+      return handleError(error, 'error setting thread goal');
+    }
+  },
+});
+
+export const UPDATE_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'PATCH',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  bodySchema: updateAgentObjectiveBodySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Update the thread goal',
+  description: 'Updates the judge model, max runs or status of the active goal. No-op when no goal is set.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, judgeModelId, maxRuns, status, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      const record = await target.agent.updateObjectiveOptions({
+        threadId: target.threadId,
+        ...(judgeModelId !== undefined ? { judgeModelId } : {}),
+        ...(maxRuns !== undefined ? { maxRuns } : {}),
+        ...(status !== undefined ? { status } : {}),
+      });
+      return { goal: withEffectiveRunBudget(target.agent, record) };
+    } catch (error) {
+      return handleError(error, 'error updating thread goal');
+    }
+  },
+});
+
+export const CLEAR_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'DELETE',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Clear the thread goal',
+  description: 'Removes the goal from a memory thread.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      await target.agent.clearObjective({ threadId: target.threadId });
+      return { goal: undefined };
+    } catch (error) {
+      return handleError(error, 'error clearing thread goal');
+    }
+  },
+});
+
 export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
   method: 'POST',
   path: '/agents/:agentId/threads/subscribe',
@@ -4492,14 +4675,21 @@ Remember: A good system prompt should be specific enough to guide behavior but f
 
 // Helper to find the first model with a connected provider
 async function findConnectedModel(agent: Agent): Promise<Awaited<ReturnType<Agent['getModel']>> | null> {
+  // Only gateway/router models depend on a provider API key env var. An explicit AI SDK
+  // model instance (e.g. `openai('gpt-4o')`) or any other non-router model carries its
+  // credentials on the instance itself, so it is usable without that env var and must not
+  // be gated behind isProviderConnected. (#31608)
+  const isUsable = (model: unknown): boolean =>
+    !(model instanceof ModelRouterLanguageModel) || isProviderConnected((model as { provider: string }).provider);
+
   const modelList = await agent.getModelList();
 
   if (modelList && modelList.length > 0) {
-    // Find the first enabled model with a connected provider
+    // Find the first enabled model that can be used
     for (const modelConfig of modelList) {
       if (modelConfig.enabled !== false) {
         const model = modelConfig.model;
-        if (isProviderConnected(model.provider)) {
+        if (isUsable(model)) {
           return model;
         }
       }
@@ -4509,7 +4699,7 @@ async function findConnectedModel(agent: Agent): Promise<Awaited<ReturnType<Agen
 
   // No model list, check the default model
   const defaultModel = await agent.getModel();
-  if (isProviderConnected(defaultModel.provider)) {
+  if (isUsable(defaultModel)) {
     return defaultModel;
   }
   return null;
