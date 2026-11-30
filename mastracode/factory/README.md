@@ -200,7 +200,7 @@ A release that changes what Factory's own boards need can carry a board migratio
 
 #### Writing a board into projects
 
-`factory.upsertBoard()` writes a board definition into projects after `prepare()`: each named project (or all of them) that has no board under its key gets it, and each one that has it, edited or not, has it replaced at the next revision. Run it after `prepare()` at every startup to ship your boards: with `projects: 'all'`, a project that has no boards yet when it first loads (one created later, during onboarding, or one that never loaded) gets the board too, before Factory's own, so a project that gets your `work` board never gets Factory's Work beside it. Factory only adds Work to a project with no boards. That lasts for the process, which is why it runs at every startup; a project that already has boards is changed only by the call itself. The board is checked once, as the boards API checks it, each replacement passes the checks an edit does (cards in a removed phase refuse it with `phase_in_use` there), and each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`. It returns the projects it stored the board in, the ones it replaced it in, and the ones that already had it unchanged. A refused board throws `BoardWriteError`, whose `code` is the boards API's error code (`invalid_board`, `unknown_skill`, `code_behaviour`, `phase_in_use`, `project_not_found`, or `board_in_use` when the key is `review` and [the retired Review board](#the-retired-review-board) still has an open card in a project). Projects are written one at a time and the call stops at the first one that refuses. The projects written before it keep the board, so move or finish what was refused and run the call again. A board under a new key has no code behaviour; an app board's key keeps the app board's, so it also brings back an app board a project deleted.
+`factory.upsertBoard()` writes a board definition into projects after `prepare()`: each named project (or all of them) that has no board under its key gets it, and each one that has it, edited or not, has it replaced at the next revision. Run it after `prepare()` at every startup to ship your boards: with `projects: 'all'`, a project that has no boards yet when it first loads (one created later, during onboarding, or one that never loaded) gets the board too, before Factory's own, so a project that gets your `work` board never gets Factory's Work beside it. Factory only adds Work to a project with no boards. That lasts for the process, which is why it runs at every startup; a project that already has boards is changed only by the call itself. The board is checked once, as the boards API checks it, each replacement passes the checks an edit does (cards in a removed phase refuse it with `phase_in_use` there), and each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`. It returns the projects it stored the board in, the ones it replaced it in, and the ones that already had it unchanged. A refused board throws `BoardWriteError`, whose `code` is the boards API's error code (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use`, `project_not_found`, or `board_in_use` when the key is `review` and [the retired Review board](#the-retired-review-board) still has an open card in a project). Projects are written one at a time and the call stops at the first one that refuses. The projects written before it keep the board, so move or finish what was refused and run the call again. A board under a new key has no code behaviour; an app board's key keeps the app board's, so it also brings back an app board a project deleted.
 
 ```ts
 const bugs = {
@@ -222,7 +222,7 @@ const { inserted, updated, unchanged } = await factory.upsertBoard(bugs, { proje
 
 - Board and phase keys never change. Renaming changes `name`. Any phase may become the first phase, as long as it is `resting`.
 - Removing a phase, or changing its `kind`, while cards sit in it is refused with `409 phase_in_use` and the count per phase. Deleting a board that has cards is refused with `409 board_in_use`. Factory never moves cards for you, except the retired Review board's when a board takes its key (see [The retired Review board](#the-retired-review-board)). A card created between the check and the write can still land on a removed phase; it then shows as an unsupported item until it is moved.
-- A runner skill that does not exist is refused (`422 unknown_skill`). A review skill outside the `review` context is saved with a warning in `problems`. A skill that disappears later never stops a board from loading; it shows in the catalog's `problems`.
+- A runner skill that does not exist is refused (`422 unknown_skill`), and so is a runner agent your app did not declare (`422 unknown_agent`). A review skill outside the `review` context is saved with a warning in `problems`. A skill that disappears later never stops a board from loading; it shows in the catalog's `problems`.
 
 **Replicas.** Each board write replaces the project's board version. The replica that wrote it sees the change at once; other replicas notice within a second, the next time they touch that project.
 
@@ -757,7 +757,7 @@ A board with no `factory_review_source` phase has no pull request loop: a pull r
 
 Boards and phases take `name` and an optional `description`. A phase lists the phases a card may move to in `nextPhases`. A working phase can also declare:
 
-- `runner` — `{ agentId?, skill?, context?, instructions?, goal? }`. The runner is the only way a phase starts work: when a card enters the phase, from any source and including a card filed straight into it, Factory starts `skill` in the `context` session. `context` names the session the phase runs in (defaults to `work`); phases that share a context share a session. When the agent moves its own card into another phase of its context, that phase's `skill` still starts: its kickoff is queued onto the agent's run. Moving a card back into the phase it is in (a re-entry, such as a re-review after a push) supersedes the run in flight and resumes the skill. `skill` names a built-in Factory skill or one of your app's skills (see [Skills for custom boards](#skills-for-custom-boards)); a phase without one starts nothing. The kickoff names the card only by its URL (or title, quoted as untrusted data when an outside author wrote it); the agent reads everything else from the [`factory-work-item` signal](#the-factory-work-item-signal). `instructions` (up to 1,000 characters) are added to the kickoff. `agentId` defaults to `code-agent`, the only agent Factory runs today.
+- `runner` — `{ agentId?, skill?, context?, instructions?, goal? }`. The runner is the only way a phase starts work: when a card enters the phase, from any source and including a card filed straight into it, Factory starts `skill` in the `context` session. `context` names the session the phase runs in (defaults to `work`); phases that share a context share a session. When the agent moves its own card into another phase of its context, that phase's `skill` still starts: its kickoff is queued onto the agent's run. Moving a card back into the phase it is in (a re-entry, such as a re-review after a push) supersedes the run in flight and resumes the skill. `skill` names a built-in Factory skill or one of your app's skills (see [Skills for custom boards](#skills-for-custom-boards)); a phase without one starts nothing, unless it names one of your app's agents (see [Agents your app runs](#agents-your-app-runs)). The kickoff names the card only by its URL (or title, quoted as untrusted data when an outside author wrote it); the agent reads everything else from the [`factory-work-item` signal](#the-factory-work-item-signal). `instructions` (up to 1,000 characters) are added to the kickoff. `agentId` names the agent that runs the phase. It defaults to `code-agent`, the only agent Factory runs itself.
 - `runner.goal` — `{ objective, maxRuns? }`: the run pursues `objective` (up to 2,000 characters) as a Mastra goal. Factory stores it on the session's thread as the run starts, with the session's model as judge, and after each run the judge decides from the objective text and the latest messages whether the work is done, should continue (Factory starts another run, up to `maxRuns`, 1–50) or is waiting for a person. Waiting leaves the goal active and the card in its phase; the next message a person sends resumes it, and a skill asks people with `ask_user`, which parks the run in Factory's attention view. When `maxRuns` runs out, the goal pauses and the card stays: resume it from the session or move the card. When the card leaves the phase, by anyone, Factory marks the goal done. The judge sees only the objective and the latest messages, so state the done and waiting criteria in the objective. Work's Building pursues the approved plan this way, with up to 20 runs.
 - `autoStart` and `autoStartWhen` — the phase's runs start without a person's approval, for every card or only for cards matching the rule. To start only trusted authors' cards, add `item.trusted equals true` to `autoStartWhen`; by default, [intake routes](#intake-routes) file GitHub and GitLab cards from outside the write-access circle in Work › Intake, where nothing starts on its own.
 - `exitTool` — a tool name, or `{ id, autoApprove, autoApproveWhen }`, that ends the phase. The phase holds the card until that tool succeeds (for `submit_plan`, with an approved plan) in the session that works the card there: until then an agent or board rule asking to move the card on to another working phase is rejected with `approval_required`. Once it has succeeded during the card's current visit to the phase, the success is the phase's outcome: the phase's `advance` outcome, else its only outcome into a working phase (else the agent reports one). Factory moves the card when the run ends, unless a board tool rule for the exit tool moves it first. A person can move the card at any time. The phase needs at least one next phase. `autoApprove` and `autoApproveWhen` only decide whether the tool approves itself, for every card or only cards matching the rule, or waits for a person; they are the only way plans are approved without a person. Factory sessions already run tools without asking, so for `submit_plan` this means an auto-approved plan is accepted without a person. Any other exit tool that pauses for a yes or no is approved the same way, and the sessions following the card are told a run waits on them only when a person has to answer. Work's Planning declares `{ id: 'submit_plan', autoApprove: false }`: every plan waits for a person, who approves `submit_plan` in a signed-in chat (or moves the card), and its approval reports `advance`, so Factory moves the card to Building when the run ends.
@@ -883,6 +883,44 @@ const factory = new MastraFactory({
 ### The `factory-work-item` signal
 
 Every session bound to a card gets a `<factory-work-item>` state signal describing it, re-rendered only when the card, its sources or the binding change. It carries the card's key, title, URL, board and phase, next phases, labels, author and whether they're trusted, and the session's branch; its sources (issue and each pull or merge request, with state, head commit, a head branch that passes Factory's branch-name check, and the tool to fetch details); and Factory's state: whether the plan was approved, self-review rounds used, the last self-review and PR review verdicts with the commits they covered and findings, and the card's open change request. The session that reviews a pull request also gets the procedure to follow, the checkout steps and the pull request head to review. The source description is included, inside an `<untrusted-source-description>` block when an outside author wrote it. Comment threads are not included.
+
+### Agents your app runs
+
+A working phase runs on `code-agent`, the agent Factory runs itself, unless its `runner.agentId` names another. Declare the agents your app runs, then name one on a phase:
+
+```typescript
+const factory = new MastraFactory({
+  ...config,
+  agents: [{ id: 'support-agent', name: 'Support' }],
+});
+await factory.prepare();
+
+await factory.upsertBoard(
+  {
+    key: 'support',
+    name: 'Support',
+    phases: [
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['answering'] },
+      {
+        key: 'answering',
+        name: 'Answering',
+        kind: 'working',
+        runner: { agentId: 'support-agent', goal: { objective: 'Answer the customer.' } },
+        nextPhases: ['answered'],
+      },
+      { key: 'answered', name: 'Answered', kind: 'terminal' },
+    ],
+  },
+  { projects: 'all' },
+);
+```
+
+- `agents` takes `{ id, name? }` entries. An id is 1–64 letters, digits, hyphens and underscores, starting with a letter or digit. Ids must be unique, or the constructor throws. `name` is what the board shows for the agent; without one it shows the id. `code-agent` is always available and needs no entry.
+- A board that names an agent missing from `agents` is refused when it is stored (`422 unknown_agent`). A code board that names one still loads, with the problem in the catalog's `problems` and in the startup log.
+- A phase on one of your agents needs no `skill`. Without one the run is a plain prompt: the card's URL or title, then the runner's `instructions`. Here `goal` is allowed without a skill, and the run carries it.
+- Factory queues the run and stops there. When a card enters the phase, Factory stores an `invokeSkill` decision that carries `agentId`. Its dispatcher never claims that decision, so it never starts a `code-agent` run for the phase, and it never fails or drops the run either: the decision waits until your app takes it.
+- Your app takes its runs from the same queue: call `WorkItemsStorage.claimDeferredDecisions()` with a `decisionFilter` that keeps the `invokeSkill` decisions whose `agentId` is yours, then settle each one with `completeDeferredDecision()` or `failDeferredDecision()`.
+- `autoStart` only gates the runs Factory starts. Factory holds none of your agent's runs for a person's approval; to wait for one, park the claimed run with `proposeDeferredDecision()`.
 
 ### Skills for custom boards
 
@@ -1058,7 +1096,7 @@ Custom phase signals and persisted tool-result ingestion use the item's installe
 
 ### Custom boards in the Factory UI
 
-`GET /web/factory/projects/:id/boards` returns the project's boards (its code boards, then its stored boards) for an authorized user: each board's `id`, `title`, `initialPhase`, declaration-ordered `phases` (with `kind`, and for working phases `role` and the `skill` the runner starts), and transition topology. Handlers, policies, and prompts are never serialized. The Factory UI reads this catalog instead of assuming Work:
+`GET /web/factory/projects/:id/boards` returns the project's boards (its code boards, then its stored boards) for an authorized user: each board's `id`, `title`, `initialPhase`, declaration-ordered `phases` (with `kind`, and for working phases `role`, the `skill` the runner starts and the `agentId` that runs it), and transition topology. `agents` lists the agents a phase may name, `code-agent` first. Handlers, policies, and prompts are never serialized. The Factory UI reads this catalog instead of assuming Work:
 
 - Installed boards appear in the sidebar — built-ins first, then custom boards in registry order. Work keeps `/factories/:id/work` (`/factories/:id/review` redirects there, filtered to pull requests); custom boards open at `/factories/:id/boards/:boardId`. An unknown board ID or a failed catalog request shows an explicit unavailable state rather than falling back to Work.
 - Columns, phase labels, and working/terminal presentation come from the phase definitions. Card creation sends the selected `board`, so the server picks the initial phase. Card menus offer only moves the topology declares; the server still enforces policy, authorization, and revisions.
