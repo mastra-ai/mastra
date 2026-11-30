@@ -326,3 +326,106 @@ describe('a rerun in place when a person writes a page between the gather read a
     expect(await ctx.tree()).toEqual(before);
   });
 });
+
+/**
+ * Another binding can take a page of this binding's over only by locking the page's ancestors,
+ * this binding's target page among them, and a flush locks its target page and that page's chain
+ * before it reads anything (sink.ts, the anchor). So a takeover started while this binding's flush
+ * reads its rows waits for that flush to commit, and the rows the read-once path keeps can't hold
+ * a node read before the takeover. Here the other binding's target is this binding's agents page.
+ */
+describe("another binding's takeover started while a rerun in place reads its rows", () => {
+  const schema = `${schemaName}_takeover`;
+  afterAll(async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+  });
+
+  async function race(mode: 'batched' | 'op by op') {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await pool.query(`CREATE SCHEMA "${schema}"`);
+    if (mode === 'op by op') {
+      const own = Object.getOwnPropertyDescriptor(PgKnowledgeImporters.prototype, 'writeNodes')!;
+      Object.defineProperty(PgKnowledgeImporters.prototype, 'writeNodes', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      onTestFinished(() => {
+        Object.defineProperty(PgKnowledgeImporters.prototype, 'writeNodes', own);
+      });
+    }
+    const storage = new PostgresStore({ id: 'importer-read-once-takeover', pool, schemaName: schema });
+    const sent: Record<string, KnowledgeImporterOp[]> = { a: [], b: [] };
+    const notes = (id: 'a' | 'b') =>
+      new (class extends KnowledgeImporter({ id: `notes-${id}`, label: 'Notes' }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          for (const op of sent[id]!) if (op.op === 'upsert') await ctx.items.upsert(op.item);
+        }
+      })({ id, target: id === 'a' ? 'docs:acme#notion' : 'docs:acme#notion/agents' });
+    const knowledge = new Knowledge({ scopes: { 'docs:$orgId': {} }, storage, importers: [notes('a'), notes('b')] });
+    const run = (id: 'a' | 'b', ops: KnowledgeImporterOp[]) => {
+      sent[id] = ops;
+      return knowledge.importers!.run(id);
+    };
+    const store = await knowledge.getStorage();
+    const page = async (path: string) => {
+      const [scope] = await store.getScopesByAddress(['docs:acme']);
+      return store.getPageByPath({ scopeId: scope!.id, path: path.split('/'), read: 'all' });
+    };
+    const aOps = [at('a', ['agents']), at('x', ['agents', 'x']), at('y', ['agents', 'y'])];
+    expect(await run('a', aOps)).toMatchObject({ outcome: 'succeeded', counts: { created: 3 } });
+    const x = (await page('notion/agents/x'))!;
+
+    // b starts taking x's page over right after a's flush reads its nodes, and has time to finish
+    // before a reads the pages, were it not waiting on a's locks.
+    const order: string[] = [];
+    let took: Promise<unknown> | undefined;
+    const takeOver = async () => {
+      took = run('b', [at('x', ['x'])]).then(receipt => {
+        order.push('b');
+        return receipt;
+      });
+      await new Promise(resolve => setTimeout(resolve, 500));
+    };
+    // Batched, the gather reads a's nodes in one getNodes; op by op, x's op reads its own with getNode.
+    const getNodes = PgKnowledgeImporters.prototype.getNodes;
+    vi.spyOn(PgKnowledgeImporters.prototype, 'getNodes').mockImplementation(async function (
+      this: PgKnowledgeImporters,
+      bindingId: string,
+      sourceIds: string[],
+    ) {
+      const out = await getNodes.call(this, bindingId, sourceIds);
+      if (!took && bindingId === 'a' && sourceIds.includes('x')) await takeOver();
+      return out;
+    });
+    const getNode = PgKnowledgeImporters.prototype.getNode;
+    vi.spyOn(PgKnowledgeImporters.prototype, 'getNode').mockImplementation(async function (
+      this: PgKnowledgeImporters,
+      bindingId: string,
+      sourceId: string,
+    ) {
+      const out = await getNode.call(this, bindingId, sourceId);
+      if (!took && bindingId === 'a' && sourceId === 'x') await takeOver();
+      return out;
+    });
+    const receipt = await run('a', aOps);
+    order.push('a');
+    const taken = await took;
+    vi.restoreAllMocks();
+    const holders = (await Promise.all(['a', 'b'].map(binding => store.importers!.getNode(binding, 'x')))).filter(
+      node => node?.pageId === x.id,
+    );
+    return { receipt, taken, order, holders: holders.map(node => node!.bindingId) };
+  }
+
+  it('waits for the rerun to commit, then takes the page; batched and op by op alike', async () => {
+    for (const mode of ['batched', 'op by op'] as const) {
+      const { receipt, taken, order, holders } = await race(mode);
+      expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { unchanged: 3, refused: 0 } });
+      expect(receipt).not.toHaveProperty('counts.fallbacks');
+      expect(order).toEqual(['a', 'b']);
+      expect(taken).toMatchObject({ outcome: 'succeeded', counts: { updated: 1, refused: 0 } });
+      expect(holders).toEqual(['b']);
+    }
+  });
+});
