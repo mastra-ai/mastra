@@ -21,7 +21,7 @@ import { SearchInput } from '@/ds/components/SearchInput';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateClockwise } from '@/ds/icons/central/IconArrowRotateClockwise';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
-import { SettingsItem, SettingsItemIcon, SettingsSkeleton } from '@/ds/new/settings';
+import { SettingsContainer, SettingsItem, SettingsItemIcon, SettingsSkeleton } from '@/ds/new/settings';
 
 export interface AddRepositoryOption {
   /** Unique across providers. */
@@ -127,13 +127,15 @@ export function AddRepositoryDialog({
           {error && <Notice variant="destructive">{error}</Notice>}
           {notices}
           {loading ? (
-            <SettingsSkeleton label="Loading available repositories" variant="item" rows={3} />
+            <SettingsContainer>
+              <SettingsSkeleton label="Loading available repositories" variant="item" rows={3} />
+            </SettingsContainer>
           ) : unavailableMessage ? (
             <Txt as="p" variant="caption" tone="muted">
               {unavailableMessage}
             </Txt>
-          ) : (
-            <div className="flex flex-col divide-y divide-border *:py-3">
+          ) : repositories.length > 0 ? (
+            <SettingsContainer aria-label="Available repositories">
               {repositories.map(repo => (
                 <SettingsItem
                   key={repo.key}
@@ -164,12 +166,13 @@ export function AddRepositoryDialog({
                   </Button>
                 </SettingsItem>
               ))}
-              {repositories.length === 0 && !error && (
-                <Txt as="p" variant="caption" tone="muted">
-                  {emptyMessage}
-                </Txt>
-              )}
-            </div>
+            </SettingsContainer>
+          ) : (
+            !error && (
+              <Txt as="p" variant="caption" tone="muted">
+                {emptyMessage}
+              </Txt>
+            )
           )}
         </DialogBody>
         <DialogFooter>
