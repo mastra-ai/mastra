@@ -68,7 +68,7 @@ console.log(response.text)
 ]}
 />
 
-`runId`, `maxSteps`, `modelSettings`, `toolChoice`, `activeTools`, `instructions`, `system`, `context`, `savePerStep`, and `providerOptions` are also sent. `onChunk`, `onStepFinish`, `onFinish`, and `onError` run locally. Other options, such as `tools`, `toolsets`, and `processors`, act on a local run and are ignored.
+`runId`, `maxSteps`, `modelSettings`, `toolChoice`, `activeTools`, `instructions`, `system`, `context`, `savePerStep`, and `providerOptions` are also sent. `onChunk`, `onStepFinish`, `onFinish`, and `onError` run locally. `onError` is also called when the run fails on the platform. `requireToolApproval` throws, because the platform runs the agent's tools without pausing for approval. Other options, such as `tools`, `toolsets`, and `processors`, act on a local run and are ignored.
 
 A run that fails partway through rejects `generate()` and the stream's promises with the platform's reason.
 
@@ -81,6 +81,12 @@ Returns the agent's configuration on the platform: its instructions, model, tool
 ### `update(input)`
 
 Updates the agent and publishes a new version. Only the fields you pass change. `input` takes the same fields as [`createAgent()`](/reference/platform/mastra-platform#createagentinput). The agent's `name`, instructions, model, and tools update in place.
+
+Changing `connectionIds`, `skillIds`, `builtinTools`, or `codeMode` also reloads the agent's tools. If the update is published but the reload fails, `update()` throws a `MastraPlatformError` whose `body` is the published agent. Call `refreshTools()` to retry the reload without publishing again.
+
+### `refreshTools()`
+
+Reloads the agent's tools from the platform, for example after its connections changed elsewhere.
 
 ### `delete()`
 

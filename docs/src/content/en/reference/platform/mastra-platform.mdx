@@ -126,9 +126,11 @@ const agent = await platform.createAgent({
 
 ## Methods
 
-### `project(projectId)`
+### `getProject(projectId)`
 
-Returns a `MastraPlatform` for another project, with the same credentials and options.
+Returns a `MastraProject` for another project, with the same credentials, organization, and API URL. It has the project methods on this page, without the project ID. It makes no request, so an unknown or inaccessible project only fails on its first call.
+
+`new MastraProject({ accessToken, projectId })` from `@mastra/platform` creates one directly.
 
 ### `setupAgents(options?)`
 

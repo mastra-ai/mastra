@@ -190,7 +190,7 @@ const platform = new MastraPlatform({
 })
 
 const created = await platform.projects.create({ name: 'Support Desk' })
-const project = platform.project(created.id)
+const project = platform.getProject(created.id)
 await project.setupAgents()
 
 const memory = await project.memoryInstances.create({ name: 'support-memory' })
@@ -200,7 +200,7 @@ const database = await project.databases.create({ kind: 'turso', name: 'app-db' 
 await project.databases.waitUntilReady(database.id)
 ```
 
-`platform.project(id)` returns a client for another project with the same credentials. `waitUntilReady()` waits up to 15 minutes by default and throws if provisioning fails. Creating Memory instances, Knowledge instances, and databases requires the `admin` role in the organization.
+`platform.getProject(id)` returns a `MastraProject` for another project with the same credentials, so its calls don't take the project ID. `waitUntilReady()` waits up to 15 minutes by default and throws if provisioning fails. Creating Memory instances, Knowledge instances, and databases requires the `admin` role in the organization.
 
 ## Handle errors
 
