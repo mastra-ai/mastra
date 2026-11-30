@@ -2,11 +2,11 @@ import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconFileText } from '@/ds/icons/central/IconFileText';
+import { IconHammer } from '@/ds/icons/central/IconHammer';
 import { IconHashtag } from '@/ds/icons/central/IconHashtag';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { SkillIcon } from '@/ds/icons/SkillIcon';
-import { ToolsIcon } from '@/ds/icons/ToolsIcon';
 import { useLinkComponent } from '@/lib/framework';
 
 export interface AgentEditMenuProps {
@@ -44,7 +44,7 @@ export function AgentEditMenu({
           Instructions
         </DropdownMenu.Item>
         <DropdownMenu.Item render={<Link href={toolsHref} />}>
-          <ToolsIcon />
+          <IconHammer />
           Tools and connections
         </DropdownMenu.Item>
         <DropdownMenu.Item render={<Link href={skillsHref} />}>
