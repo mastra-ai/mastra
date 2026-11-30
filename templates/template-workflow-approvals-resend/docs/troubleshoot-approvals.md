@@ -36,7 +36,11 @@ Transient dispatch failures retry up to eight total attempts. An incompatible ch
 
 ## Check live email delivery
 
-Use a test inbox and a fictional proposal. Before sending, check that Studio and the workflow start and resume endpoints work locally and are blocked through the [approval tunnel](configure-environment-and-storage.md#local-tunnel-settings).
+Use a test inbox and a fictional proposal to test the approval workflow end to end.
+
+For a local run, check that Studio and the workflow start and resume endpoints work locally and are blocked through the approval tunnel before sending email. [Local tunnel settings](configure-environment-and-storage.md#local-tunnel-settings)
+
+For a hosted run, deploy the template to Mastra Platform, set `APPROVAL_BASE_URL` to the hosted Server origin, and run the workflow in the deployed Studio. [Mastra Platform deployment guide](deploy-to-mastra-platform.md)
 
 - For the shared test sender, send from `onboarding@resend.dev` to your Resend account address and confirm that the email renders.
 - For a verified sending domain, disable click tracking and inspect both button destinations before opening them. Check that they point directly to your configured review origin. [Resend click tracking](https://resend.com/blog/open-and-click-tracking)
