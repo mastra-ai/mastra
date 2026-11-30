@@ -10,27 +10,45 @@ export function AgentTabLink({
   active,
   icon,
   label,
+  toggle,
 }: {
   href: string;
   active: boolean;
   icon: ReactNode;
   label: string;
+  /** On the active tab, turns it into a button that opens and closes a panel the tab owns. */
+  toggle?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
   const { Link } = useLinkComponent();
-  return (
-    <Link
-      href={href}
-      aria-current={active ? 'page' : undefined}
-      className={cn(
-        buttonVariants({ variant: 'ghost', size: 'md' }),
-        'shrink-0 gap-1.5',
-        active && 'bg-fill text-foreground',
-      )}
-    >
+  const className = cn(
+    buttonVariants({ variant: 'ghost', size: 'md' }),
+    'shrink-0 gap-1.5',
+    active && 'bg-fill text-foreground',
+  );
+  const content = (
+    <>
       <Icon size="xs">{icon}</Icon>
-      <Txt as="span" variant="caption" className="text-inherit">
+      <Txt as="span" variant="label">
         {label}
       </Txt>
+    </>
+  );
+  if (active && toggle) {
+    return (
+      <button
+        type="button"
+        aria-current="page"
+        aria-expanded={toggle.open}
+        className={className}
+        onClick={() => toggle.onOpenChange(!toggle.open)}
+      >
+        {content}
+      </button>
+    );
+  }
+  return (
+    <Link href={href} aria-current={active ? 'page' : undefined} className={className}>
+      {content}
     </Link>
   );
 }

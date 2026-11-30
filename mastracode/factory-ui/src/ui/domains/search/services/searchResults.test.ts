@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { WorkItem, FactoryUserSession } from '@internal/factory-contract';
 import type { SessionLinks } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { scoreSearch } from '@mastra/playground-ui/lib/search';
 import { createSessionSearchGroups, createWorkItemSearchResults, matchingResults } from './searchResults';
 
 const FACTORY_ID = 'factory-1';
@@ -145,12 +146,8 @@ const rows = [...sessions.work, ...sessions.user, ...cards];
 function shown(typed: string): string[] {
   const terms = searchTerms(typed);
   const kept = matchingResults(rows, terms);
-  // The palette's own filter keeps a row whose value holds every typed word: it must keep each of these.
-  for (const row of kept) {
-    for (const word of typed.toLowerCase().split(/\s+/).filter(Boolean)) {
-      expect(row.value.toLowerCase()).toContain(word);
-    }
-  }
+  // The palette's own filter must keep each of these.
+  for (const row of kept) expect(scoreSearch(row.value, typed, row.keywords)).toBeGreaterThan(0);
   return kept.map(row => row.title).sort();
 }
 
