@@ -41,19 +41,21 @@ export async function resolveCurrentOrg(
 ): Promise<{ orgId: string; orgName: string }> {
   const orgs = await fetchOrgs(token);
 
+  // MASTRA_ORG_ID always wins; never prompt in headless/CI mode.
+  const envOrgId = process.env.MASTRA_ORG_ID;
+  if (envOrgId) {
+    const match = orgs.find(o => o.id === envOrgId);
+    if (match) return { orgId: match.id, orgName: match.name };
+    // An organization API key can't list organizations, so trust the ID it was given.
+    if (process.env.MASTRA_API_TOKEN) return { orgId: envOrgId, orgName: envOrgId };
+  }
+
   if (orgs.length === 0) {
     throw new Error('No organizations found.');
   }
 
   if (orgs.length === 1) {
     return { orgId: orgs[0]!.id, orgName: orgs[0]!.name };
-  }
-
-  // MASTRA_ORG_ID always wins; never prompt in headless/CI mode.
-  const envOrgId = process.env.MASTRA_ORG_ID;
-  if (envOrgId) {
-    const match = orgs.find(o => o.id === envOrgId);
-    if (match) return { orgId: match.id, orgName: match.name };
   }
 
   const currentOrgId = await getCurrentOrgId();

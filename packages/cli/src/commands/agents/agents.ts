@@ -152,6 +152,8 @@ export function registerAgentsCommand(program: Command) {
         print(opts, messages, () =>
           messages.length
             ? messages
+                // The thread also stores the Platform's own `signal` messages; show the conversation.
+                .filter(message => message.role === 'user' || message.role === 'assistant')
                 .map(message => {
                   const text = (message.content.parts ?? [])
                     .flatMap(part => (part.type === 'text' ? [part.text] : []))

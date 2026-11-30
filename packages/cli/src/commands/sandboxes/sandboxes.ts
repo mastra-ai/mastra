@@ -2,7 +2,15 @@ import { Option } from 'commander';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { collect } from '../api/index.js';
-import { environmentId, options, platformCommand, print, projectClient, table } from '../platform/shared.js';
+import {
+  environmentId,
+  options,
+  platformCommand,
+  print,
+  projectClient,
+  table,
+  wholeNumber,
+} from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 export function registerSandboxesCommand(program: Command) {
@@ -27,7 +35,7 @@ export function registerSandboxesCommand(program: Command) {
     .command('create')
     .description('Start a sandbox')
     .option('--env <environment>', 'Environment (defaults to production)')
-    .option('--idle-timeout <minutes>', 'Minutes of inactivity before the sandbox stops', Number)
+    .option('--idle-timeout <minutes>', 'Minutes of inactivity before the sandbox stops', wholeNumber)
     .option('--public-ports', 'Let anyone with a port URL reach it without signing in')
     .addOption(
       new Option('--network-isolation <mode>', 'Network isolation for the sandbox').choices(['ISOLATED', 'PRIVATE']),
@@ -64,7 +72,7 @@ export function registerSandboxesCommand(program: Command) {
     )
     .option('--cwd <path>', 'Directory to run the command in')
     .option('--var <KEY=VALUE>', 'Environment variable for the command (repeatable)', collect, [])
-    .option('--timeout <seconds>', 'Stop the command after this many seconds (default: no limit)', Number)
+    .option('--timeout <seconds>', 'Stop the command after this many seconds (default: no limit)', wholeNumber)
     .action(
       wrapAction(async (sandboxId: string, argv: string[], _opts, command: Command) => {
         const opts = options<{ cwd?: string; var: string[]; timeout?: number }>(command);

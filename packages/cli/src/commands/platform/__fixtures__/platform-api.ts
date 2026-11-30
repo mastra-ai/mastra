@@ -563,7 +563,7 @@ export async function startPlatformApi() {
     if ((m = rest.match(/^\/memory\/threads\/([^/]+)\/messages$/))) {
       const thread = threads.get(decodeURIComponent(m[1]!));
       if (!thread || thread.resource !== searchParams.get('resourceId'))
-        return send(404, { error: 'Thread not found' });
+        return send(404, { type: 'not_found', title: 'Not Found', status: 404, detail: 'Thread not found' });
       const text = (role: string, value: string, i: number) => ({
         id: `msg_${role}_${i}`,
         role,
@@ -572,8 +572,10 @@ export async function startPlatformApi() {
         createdAt: new Date(i * 1000).toISOString(),
         content: { format: 2, parts: [{ type: 'text', text: value }] },
       });
+      // Like the Platform, the thread also stores the session's access as a `signal` message.
       const messages = thread.messages.flatMap((message, i) => [
         text('user', message, 2 * i),
+        ...(i === 0 ? [text('signal', '\n  Your session has access to:\n  - thread (owner)\n', 2 * i)] : []),
         ...(thread.replies[i] === undefined ? [] : [text('assistant', thread.replies[i]!, 2 * i + 1)]),
       ]);
       return send(200, { messages, total: messages.length, page: 0, perPage: 100, hasMore: false });

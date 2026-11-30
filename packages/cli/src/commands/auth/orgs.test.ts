@@ -29,9 +29,32 @@ describe('resolveCurrentOrg', () => {
     setCurrentOrgIdMock.mockReset();
     selectMock.mockReset();
     delete process.env.MASTRA_ORG_ID;
+    delete process.env.MASTRA_API_TOKEN;
     delete process.env.CI;
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
     Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  });
+
+  test('uses MASTRA_ORG_ID with an API key, which cannot list organizations', async () => {
+    process.env.MASTRA_API_TOKEN = 'sk_org_key';
+    process.env.MASTRA_ORG_ID = 'org_from_env';
+    fetchOrgsMock.mockResolvedValue([]);
+
+    expect(await resolveCurrentOrg('sk_org_key')).toEqual({ orgId: 'org_from_env', orgName: 'org_from_env' });
+  });
+
+  test('prefers MASTRA_ORG_ID over the only organization a user belongs to', async () => {
+    process.env.MASTRA_ORG_ID = 'org_b';
+    fetchOrgsMock.mockResolvedValue([ORG_B]);
+
+    expect(await resolveCurrentOrg('tok')).toEqual({ orgId: 'org_b', orgName: 'Org B' });
+  });
+
+  test('ignores an unknown MASTRA_ORG_ID when signed in as a user', async () => {
+    process.env.MASTRA_ORG_ID = 'org_unknown';
+    fetchOrgsMock.mockResolvedValue([]);
+
+    await expect(resolveCurrentOrg('tok')).rejects.toThrow('No organizations found.');
   });
 
   test('auto-selects when user belongs to a single org', async () => {

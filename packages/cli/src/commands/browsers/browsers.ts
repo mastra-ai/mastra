@@ -1,6 +1,15 @@
+import { InvalidArgumentError } from 'commander';
 import type { Command } from 'commander';
 import pc from 'picocolors';
-import { environmentId, options, platformCommand, print, projectClient, table } from '../platform/shared.js';
+import {
+  environmentId,
+  options,
+  platformCommand,
+  print,
+  projectClient,
+  table,
+  wholeNumber,
+} from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 const SECRET_URL = 'Anyone with this URL can reach the browser until it expires. Keep it private.';
@@ -29,8 +38,12 @@ export function registerBrowsersCommand(program: Command) {
     .command('create')
     .description('Start a browser session. It ends after it sits idle, or with mastra browsers end')
     .option('--env <environment>', 'Environment (defaults to production)')
-    .option('--idle-timeout <seconds>', 'Seconds without a connection before the session ends (default: 300)', Number)
-    .option('--max-duration <seconds>', 'Seconds after which the session ends regardless', Number)
+    .option(
+      '--idle-timeout <seconds>',
+      'Seconds without a connection before the session ends (default: 300)',
+      wholeNumber,
+    )
+    .option('--max-duration <seconds>', 'Seconds after which the session ends regardless', wholeNumber)
     .option('--viewport <WIDTHxHEIGHT>', 'Window size, e.g. 1280x720', parseViewport)
     .option('--stealth', 'Make the browser harder for sites to detect, where the provider supports it')
     .option('--record', 'Record the session')
@@ -103,7 +116,7 @@ export function registerBrowsersCommand(program: Command) {
   browsers
     .command('cdp-url <sessionId>')
     .description('Print a Chrome DevTools Protocol URL to drive a running browser session, e.g. with Playwright')
-    .option('--ttl <seconds>', 'Seconds the URL works for (10-3600, default: 300)', Number)
+    .option('--ttl <seconds>', 'Seconds the URL works for (10-3600, default: 300)', wholeNumber)
     .action(
       wrapAction(async (sessionId: string, _opts, command: Command) => {
         const opts = options<{ ttl?: number }>(command);
@@ -117,7 +130,7 @@ export function registerBrowsersCommand(program: Command) {
   browsers
     .command('activity <sessionId>')
     .description("Show a browser session's navigation, console and network log")
-    .option('--limit <count>', 'Entries to show (1-500)', Number)
+    .option('--limit <count>', 'Entries to show (1-500)', wholeNumber)
     .option('--cursor <cursor>', 'Continue from where an earlier page left off')
     .action(
       wrapAction(async (sessionId: string, _opts, command: Command) => {
@@ -165,7 +178,7 @@ export function registerBrowsersCommand(program: Command) {
     .command('usage')
     .description('Show browser usage in an environment')
     .option('--env <environment>', 'Environment (defaults to production)')
-    .option('--days <days>', 'Days to look back (1-90, default: 30)', Number)
+    .option('--days <days>', 'Days to look back (1-90, default: 30)', wholeNumber)
     .action(
       wrapAction(async (_opts, command: Command) => {
         const opts = options<{ env?: string; days?: number }>(command);
@@ -209,6 +222,6 @@ export function registerBrowsersCommand(program: Command) {
 
 function parseViewport(value: string) {
   const match = value.match(/^(\d+)x(\d+)$/);
-  if (!match) throw new Error('--viewport must be WIDTHxHEIGHT, e.g. 1280x720');
+  if (!match) throw new InvalidArgumentError('Expected WIDTHxHEIGHT, e.g. 1280x720.');
   return { width: Number(match[1]), height: Number(match[2]) };
 }

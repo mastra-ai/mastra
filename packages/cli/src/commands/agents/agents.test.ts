@@ -158,7 +158,17 @@ describe('mastra agents', () => {
 
     const foreign = await cli.run(['agents', 'messages', agent.id, 't-other', '--resource', 'user-1']);
     expect(foreign.exitCode).toBe(1);
-    expect(foreign.stderr).toContain('Thread not found');
+    expect(foreign.stderr.trim()).toBe('Error: Thread not found (HTTP 404)');
+
+    const json = await cli.json<{ role: string }[]>([
+      'agents',
+      'messages',
+      agent.id,
+      't-march',
+      '--resource',
+      'user-1',
+    ]);
+    expect(json.map(m => m.role)).toEqual(['user', 'signal', 'assistant']);
   }, 120_000);
 
   it('deletes an agent', async () => {

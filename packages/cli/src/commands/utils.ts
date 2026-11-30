@@ -52,10 +52,18 @@ export function getPackageManager(): PackageManager {
 export function wrapAction(fn: (...args: any[]) => Promise<void>): (...args: any[]) => void {
   return (...args: any[]) => {
     fn(...args).catch((err: Error) => {
-      console.error(`Error: ${err.message}`);
+      console.error(`Error: ${errorText(err)}`);
       process.exit(1);
     });
   };
+}
+
+// @mastra/client-js puts the whole response body in the message; show the reason the server gave.
+function errorText(err: Error & { status?: number; body?: unknown }): string {
+  if (err.name !== 'MastraClientError' || !err.body || typeof err.body !== 'object') return err.message;
+  const { detail, message, error } = err.body as Record<string, unknown>;
+  const reason = [detail, message, error].find(value => typeof value === 'string');
+  return reason ? `${reason} (HTTP ${err.status})` : err.message;
 }
 
 export function parseMcp(value: string) {

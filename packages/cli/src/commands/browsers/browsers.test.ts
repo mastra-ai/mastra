@@ -93,9 +93,17 @@ describe('mastra browsers', () => {
     expect(caps.exitCode, caps.stderr).toBe(0);
     expect(stripVTControlCharacters(caps.stdout)).toContain('Live view:    watch and interact');
 
+    // Bad values are refused with commander's one-line error, not a stack trace, before any request.
     const bad = await cli.run(['browsers', 'create', '--viewport', 'big']);
-    expect(bad.exitCode).not.toBe(0);
-    expect(bad.stderr).toContain('--viewport must be WIDTHxHEIGHT');
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr.trim()).toBe(
+      "error: option '--viewport <WIDTHxHEIGHT>' argument 'big' is invalid. Expected WIDTHxHEIGHT, e.g. 1280x720.",
+    );
+    const nan = await cli.run(['browsers', 'create', '--idle-timeout', '5m']);
+    expect(nan.exitCode).toBe(1);
+    expect(nan.stderr.trim()).toBe(
+      "error: option '--idle-timeout <seconds>' argument '5m' is invalid. Expected a whole number.",
+    );
     expect([...platform.browsers.values()].filter(b => b.platformProjectId === projectId)).toEqual([]);
   }, 60_000);
 });
