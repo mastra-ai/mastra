@@ -22,6 +22,9 @@
  *   with, before it reserves anything. Shutdown waits for that start too.
  * - case 5e: the same hold, held until shutdown's grace runs out. The abandoned
  *   start must not take the thread or run at all once it is released.
+ * - case 5f: a run held at registration until shutdown's grace ran out and
+ *   returned. When its registration lands it must give the thread back rather
+ *   than renew a lease for a process that has shut down.
  *
  * Either way, the replica stops renewing the lease once it has shut down.
  */
@@ -668,6 +671,190 @@ describeForAllEngines('thread runs at shutdown', (engine: EngineVariant) => {
       release();
       registerRunSpy.mockRestore();
       await Promise.allSettled([shutdown]);
+      running.pubsub.dead = true;
+    }
+  }, 20_000);
+
+  it('gives the thread back when a wake registers only after shutdown gave up on it (5f)', async () => {
+    const threadId = `shutdown-registration-timeout-${engine}`;
+    const key = [RESOURCE, threadId].join('\u0000');
+    for (let i = 0; i < 60; i++) {
+      llm.on(
+        { userMessage: 'wake late', sequenceIndex: i },
+        { toolCalls: [{ id: `call_late_${i}`, name: 'tick', arguments: {} }] },
+      );
+    }
+    const shared = new SharedLeases();
+    const events = new EventEmitter();
+    events.setMaxListeners(0);
+    const memory = new MockMemory();
+
+    const running = replica(shared, events, memory, { tick: tickTool({ ticks: 0 }) });
+
+    // Only the thread lease's own renewals: the wake's lease is the one that has to stop, while other
+    // keys on the pubsub renew on their own timers.
+    let threadRenewals = 0;
+    const originalRenew = running.pubsub.renewLease.bind(running.pubsub);
+    const renewSpy = vi.spyOn(running.pubsub, 'renewLease').mockImplementation(async (k, owner, ttl) => {
+      if (k === key) threadRenewals++;
+      return originalRenew(k, owner, ttl);
+    });
+
+    // Hold the wake between its admission and its registration, past shutdown's grace: its start was
+    // abandoned, so the registration that lands afterwards must not take the thread the process gave
+    // back.
+    const originalRegisterRun = agentThreadStreamRuntime.registerRun.bind(agentThreadStreamRuntime);
+    let releaseRegistration!: () => void;
+    const registrationHeld = new Promise<void>(resolve => {
+      releaseRegistration = resolve;
+    });
+    let held = false;
+    const registerRunSpy = vi.spyOn(agentThreadStreamRuntime as never, 'registerRun' as never) as unknown as {
+      mockImplementation: (impl: (...args: unknown[]) => unknown) => unknown;
+      mockRestore: () => void;
+    };
+    registerRunSpy.mockImplementation((...args: unknown[]) => {
+      const streamOptions = args[2] as { memory?: { thread?: string | { id?: string } } } | undefined;
+      const thread = streamOptions?.memory?.thread;
+      const targetThreadId = typeof thread === 'string' ? thread : thread?.id;
+      if (!held && targetThreadId === threadId) {
+        held = true;
+        return registrationHeld.then(() => (originalRegisterRun as (...a: unknown[]) => unknown)(...args));
+      }
+      return (originalRegisterRun as (...a: unknown[]) => unknown)(...args);
+    });
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      releaseRegistration();
+    };
+    try {
+      const sent = running.agent.sendSignal(
+        { type: 'user-message', contents: 'wake late' },
+        { resourceId: RESOURCE, threadId, ifIdle: { behavior: 'wake' } },
+      );
+      // A woken run advances only while someone consumes its stream; leave it running like an app would.
+      void sent.accepted
+        .then(admission => {
+          const output = (admission as { output?: { consumeStream?: () => Promise<unknown> } }).output;
+          void output?.consumeStream?.().catch(() => undefined);
+        })
+        .catch(() => undefined);
+      await vi.waitFor(() => expect(held).toBe(true), { timeout: 5_000 });
+      // The wake took the thread before it registered, so this is the lease its registration has to
+      // give back once it learns the start was given up on.
+      expect(shared.owner(key)).toBeDefined();
+
+      // The grace floors at 500ms, so even a 1ms drain timeout waits out a full grace while the run is
+      // held at registration: shutdown returns with the start still on its way in.
+      await running.mastra.shutdown({ drainTimeout: 1 });
+
+      release();
+      registerRunSpy.mockRestore();
+
+      // The registration ran after shutdown gave the thread back, so it must not take it: the lease is
+      // released and its renewal stopped, and the next replica can start at once.
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(shared.owner(key)).toBeUndefined();
+      const renewalsAfterRegistration = threadRenewals;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(threadRenewals).toBe(renewalsAfterRegistration);
+      expect(shared.owner(key)).toBeUndefined();
+    } finally {
+      release();
+      registerRunSpy.mockRestore();
+      renewSpy.mockRestore();
+      running.pubsub.dead = true;
+    }
+  }, 20_000);
+
+  it('does not start either of two wakes on one thread that shutdown gave up on (5g)', async () => {
+    const threadId = `shutdown-two-starts-${engine}`;
+    const key = [RESOURCE, threadId].join('\u0000');
+    for (let i = 0; i < 60; i++) {
+      llm.on(
+        { userMessage: 'wake the claimed owner', sequenceIndex: i },
+        { toolCalls: [{ id: `call_two_${i}`, name: 'tick', arguments: {} }] },
+      );
+    }
+    const shared = new SharedLeases();
+    const events = new EventEmitter();
+    events.setMaxListeners(0);
+    const memory = new MockMemory();
+
+    const running = replica(shared, events, memory, { tick: tickTool({ ticks: 0 }) });
+
+    // Runs that register for this thread after shutdown gave up on their start, counted per thread.
+    let registrations = 0;
+    const originalRegisterRun = agentThreadStreamRuntime.registerRun.bind(agentThreadStreamRuntime);
+    const registerRunSpy = vi.spyOn(agentThreadStreamRuntime as never, 'registerRun' as never) as unknown as {
+      mockImplementation: (impl: (...args: unknown[]) => unknown) => unknown;
+      mockRestore: () => void;
+    };
+    registerRunSpy.mockImplementation((...args: unknown[]) => {
+      const streamOptions = args[2] as { memory?: { thread?: string | { id?: string } } } | undefined;
+      const thread = streamOptions?.memory?.thread;
+      const targetThreadId = typeof thread === 'string' ? thread : thread?.id;
+      if (targetThreadId === threadId) registrations++;
+      return (originalRegisterRun as (...a: unknown[]) => unknown)(...args);
+    });
+
+    // Both wakes suspend in the options their claim was made with, so both are still on their way in
+    // when shutdown takes its snapshot: the second must not hide the first from it, and neither may
+    // take the thread once the grace has run out.
+    let optionsRequests = 0;
+    let releaseOptions!: () => void;
+    const optionsHeld = new Promise<void>(resolve => {
+      releaseOptions = resolve;
+    });
+    const claim = await running.agent.claimThreadOwnership({
+      resourceId: RESOURCE,
+      threadId,
+      streamOptions: async () => {
+        optionsRequests++;
+        await optionsHeld;
+        return { memory: { resource: RESOURCE, thread: threadId } };
+      },
+    });
+    expect(claim.claimed).toBe(true);
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      releaseOptions();
+    };
+    try {
+      for (let i = 0; i < 2; i++) {
+        const sent = running.agent.sendSignal(
+          { type: 'user-message', contents: 'wake the claimed owner' },
+          { resourceId: RESOURCE, threadId, ifIdle: { behavior: 'wake' } },
+        );
+        // A wake that is not started is refused; that is shutdown's decision, not a test failure.
+        void sent.accepted
+          .then(admission => {
+            void admission.output?.consumeStream?.().catch(() => undefined);
+          })
+          .catch(() => undefined);
+      }
+      await waitForCondition(() => optionsRequests >= 2, 5_000);
+      expect(shared.owner(key)).toBeUndefined();
+
+      // The grace floors at 500ms: both starts are still held when it runs out and shutdown returns.
+      await running.mastra.shutdown({ drainTimeout: 1 });
+
+      release();
+      // Give a start that was not invalidated real time to take the thread, register its run and tick.
+      await new Promise(resolve => setTimeout(resolve, 500));
+
+      expect(shared.owner(key)).toBeUndefined();
+      expect(registrations).toBe(0);
+    } finally {
+      release();
+      registerRunSpy.mockRestore();
+      claim.unsubscribe();
       running.pubsub.dead = true;
     }
   }, 20_000);
