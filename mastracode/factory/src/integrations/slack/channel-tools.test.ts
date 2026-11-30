@@ -8,14 +8,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
 import { SlackIntegration } from './integration.js';
 
-function ctxWith(boundCard: Record<string, unknown> | null = null) {
+function ctxWith(boundCard: Record<string, unknown> | null | 'missing' = null) {
   return {
     storage: { channelIdentity: {}, projects: {}, memorySettings: {} },
     runtime: {
       workItems: {
         findRunBindingByThread: async () => null,
         findActiveRunBindingByThread: async () => (boundCard ? { orgId: 'org-1', workItemId: 'card-1' } : null),
-        get: async () => boundCard,
+        get: async () => (boundCard === 'missing' ? null : boundCard),
       },
     },
   } as any;
@@ -52,7 +52,7 @@ async function factoryWithSlack({
   textDisplay?: 'show' | 'hidden';
   bindChannels?: boolean;
   /** The card the session's active run works on. */
-  boundCard?: Record<string, unknown> | null;
+  boundCard?: Record<string, unknown> | null | 'missing';
 } = {}) {
   const storage = new InMemoryStore();
   const memory = await storage.getStore('memory');
@@ -150,6 +150,9 @@ describe('Slack channel tools', () => {
       boundCard: { id: 'card-1', externalSource: { integrationId: ALERT_INTEGRATION_ID } },
     });
     await expect(slack.agentTools({ requestContext })).resolves.toEqual({});
+    // A bound run whose card can't be found can't be told apart from an alert run.
+    const unverified = await factoryWithSlack({ boundCard: 'missing' });
+    await expect(unverified.slack.agentTools({ requestContext: unverified.requestContext })).resolves.toEqual({});
     const reply = (await stepTools(channels, requestContext))[REPLY_TOOL_NAME];
     await (reply as unknown as Execute).execute({ text: 'Diagnosis posted.' }, {});
     expect(post).toHaveBeenCalledWith({ markdown: 'Diagnosis posted.' });

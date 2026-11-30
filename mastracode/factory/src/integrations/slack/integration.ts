@@ -228,7 +228,7 @@ export class SlackIntegration implements FactoryIntegration {
     };
   }
 
-  /** The card the session's active run works on, or null. */
+  /** The card the session's active run works on, or null when none is bound. Throws when a bound card is missing. */
   async #runCard(requestContext: RequestContext): Promise<Card | null> {
     const controller = requestContext.get('controller') as
       { threadId?: string; resourceId?: string; sessionId?: string } | undefined;
@@ -241,7 +241,10 @@ export class SlackIntegration implements FactoryIntegration {
       resourceId: controller.resourceId,
       sessionId: controller.sessionId,
     });
-    return binding ? this.#workItems.get({ orgId: binding.orgId, id: binding.workItemId }) : null;
+    if (!binding) return null;
+    const card = await this.#workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+    if (!card) throw new Error(`Run is bound to card ${binding.workItemId}, which could not be found.`);
+    return card;
   }
 
   /** A Mastra Alerts card's own Slack status carries its PR link; see `alertThreadOwnsPullRequestAnnouncements`. */
