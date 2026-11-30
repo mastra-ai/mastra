@@ -2669,6 +2669,14 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           created_at: input.now,
         });
         for (const [effectOrdinal, decision] of decisions.entries()) {
+          const idempotencyKey = String(decision.idempotencyKey);
+          // A key an earlier event already queued is that same decision: keep the first one.
+          const queued = await ops.findOne<GovernanceDbRow>('factory_deferred_decisions', {
+            org_id: input.orgId,
+            factory_project_id: input.factoryProjectId,
+            idempotency_key: idempotencyKey,
+          });
+          if (queued) continue;
           const approvedBy = decision.type === 'invokeSkill' ? (input.consentedBy ?? null) : null;
           await ops.insertOne<GovernanceDbRow>('factory_deferred_decisions', {
             org_id: input.orgId,
@@ -2676,7 +2684,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             evaluation_id: evaluation.id,
             work_item_id: item?.id ?? null,
             source_key: decisionSourceKey(decision),
-            idempotency_key: String(decision.idempotencyKey),
+            idempotency_key: idempotencyKey,
             causal_chain: input.causalChain,
             actor: input.actor,
             decision,
@@ -2705,11 +2713,15 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         throw error;
       }
     };
-    try {
-      return await attempt();
-    } catch (error) {
-      if (!(error instanceof UniqueViolationError)) throw error;
-      return attempt();
+    // A concurrent write of the same ingress or of one of its decision keys rolls this commit
+    // back; the retry then reads that row. Each collision settles one key, so one retry per
+    // decision (plus the ingress) is enough.
+    for (let retries = input.decisions.length + 1; ; retries--) {
+      try {
+        return await attempt();
+      } catch (error) {
+        if (!(error instanceof UniqueViolationError) || retries === 0) throw error;
+      }
     }
   }
 

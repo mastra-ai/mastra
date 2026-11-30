@@ -15,9 +15,26 @@ function NewSkill({ onCreate, onDiscard }: { onCreate: (draft: SkillDraft) => vo
   return <SkillEditor edits={edits} status={STATUS} saving={false} onCreate={onCreate} onDiscard={onDiscard} />;
 }
 
-function SavedSkillEditor({ onSave, onDiscard }: { onSave: (sent: SavedSkill) => void; onDiscard?: () => void }) {
+function SavedSkillEditor({
+  onSave,
+  onDiscard,
+  files,
+}: {
+  onSave: (sent: SavedSkill) => void;
+  onDiscard?: () => void;
+  files?: string[];
+}) {
   const edits = useSkillEdits({ description: 'Lint changelogs', instructions: 'Check the headings.' });
-  return <SkillEditor edits={edits} status="Unsaved changes" saving={false} onSave={onSave} onDiscard={onDiscard} />;
+  return (
+    <SkillEditor
+      edits={edits}
+      status="Unsaved changes"
+      saving={false}
+      onSave={onSave}
+      onDiscard={onDiscard}
+      files={files}
+    />
+  );
 }
 
 const status = () => screen.getByRole('status').textContent;
@@ -120,6 +137,22 @@ describe('SkillEditor editing a saved skill', () => {
     expect(onSave).toHaveBeenCalledWith({
       description: 'Lint changelogs locally',
       instructions: 'Check the headings.',
+    });
+  });
+
+  it("points the instructions at one of the skill's files with @", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    render(<SavedSkillEditor onSave={onSave} files={['SKILL.md', 'examples/table.md']} />);
+
+    await user.click(screen.getByRole('textbox', { name: 'Instructions' }));
+    await user.keyboard('{Control>}{End}{/Control} See @table');
+    await user.click(await screen.findByRole('option', { name: /examples\/table\.md/ }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(onSave).toHaveBeenCalledWith({
+      description: 'Lint changelogs',
+      instructions: 'Check the headings. See `examples/table.md`',
     });
   });
 

@@ -1,3 +1,5 @@
+import type { MastraDBMessage } from '../agent/message-list/state/types';
+import { isUserAuthoredMessage } from '../agent/signals';
 import type { ComputeStateSignalArgs, ComputeStateSignalResult, InputProcessorOrWorkflow } from '../processors';
 
 import { SignalProvider } from './signal-provider';
@@ -6,6 +8,12 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DEFAULT_INTERVAL_MS = 15 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
+
+const DEFAULT_MESSAGE_ZONES = 10;
+/** Distinct `timeZone` values examined per step, cached or not, so the result never depends on the cache. */
+const ZONE_SCAN_BUDGET = 16;
+const MAX_ZONE_LENGTH = 64;
+const ZONE_CACHE_SIZE = 256;
 
 const TIME_TAG = 'current-time';
 const TIME_UPDATE_TAG = 'current-time-update';
@@ -39,6 +47,12 @@ export type TimeSignalProviderOptions = {
    * `false`: it moves on once `interval` has passed since the last time the model was shown.
    */
   align?: boolean;
+  /**
+   * Also report the zones users send as `timeZone` in the attributes or metadata of their messages (default `true`).
+   * At each step the newest valid zones among the user messages in context are added after the
+   * configured ones, up to `max` (default 10). `false` reports only the configured zones.
+   */
+  messageTimeZones?: boolean | { max?: number };
 };
 
 const NAMED_INTERVALS = { minute: MINUTE_MS, hour: HOUR_MS, day: DAY_MS } as const;
@@ -131,6 +145,37 @@ function lastShown(args: ComputeStateSignalArgs): { iso?: unknown; timeZones?: u
   return shown?.metadata?.value as { iso?: unknown; timeZones?: unknown } | undefined;
 }
 
+/**
+ * The zone a user message carries. Agent-facing signal `attributes` come first, then the signal's
+ * own `metadata`, then message `metadata`. The first one set to a non-empty string is the only one
+ * read: an invalid value there skips the message rather than falling back.
+ */
+function messageTimeZone(message: MastraDBMessage): string | undefined {
+  const metadata = message.content?.metadata as
+    | {
+        timeZone?: unknown;
+        signal?: { attributes?: { timeZone?: unknown }; metadata?: { timeZone?: unknown } };
+      }
+    | undefined;
+  for (const value of [
+    metadata?.signal?.attributes?.timeZone,
+    metadata?.signal?.metadata?.timeZone,
+    metadata?.timeZone,
+  ]) {
+    if (typeof value === 'string' && value) return value;
+  }
+  return undefined;
+}
+
+function resolveMessageZoneLimit(option: TimeSignalProviderOptions['messageTimeZones']): number {
+  if (option === false) return 0;
+  const max = option === true || option === undefined ? DEFAULT_MESSAGE_ZONES : (option.max ?? DEFAULT_MESSAGE_ZONES);
+  if (!Number.isInteger(max) || max < 1) {
+    throw new Error(`TimeSignalProvider: messageTimeZones.max must be a positive integer, got ${String(max)}`);
+  }
+  return max;
+}
+
 function pad(value: number): string {
   return String(value).padStart(2, '0');
 }
@@ -153,8 +198,14 @@ class TimeStateProcessor {
   readonly #align: boolean;
   readonly #format: TimeSignalFormatter;
   readonly #formatTime: TimeSignalFormatter;
+  readonly #configured: ReadonlySet<string>;
+  readonly #messageZoneLimit: number;
+  /** Canonical names by raw value, `null` for rejected values; least recently used first. */
+  readonly #zoneCache = new Map<string, string | null>();
 
   constructor(options: Omit<TimeSignalProviderOptions, 'timeZone' | 'timeZones'>, timeZones: readonly string[]) {
+    this.#messageZoneLimit = resolveMessageZoneLimit(options.messageTimeZones);
+    this.#configured = new Set(timeZones.map(resolveTimeZone));
     this.#align = options.align ?? true;
     this.#intervalMs = resolveInterval(options.interval, this.#align);
     this.timeZones = timeZones;
@@ -169,6 +220,44 @@ class TimeStateProcessor {
     this.#formatTime = format ? this.#format : timeOfDayFormatter(this.#intervalMs);
   }
 
+  #canonicalZone(raw: string): string | undefined {
+    let canonical = this.#zoneCache.get(raw);
+    if (canonical !== undefined) {
+      this.#zoneCache.delete(raw);
+    } else {
+      try {
+        canonical = new Intl.DateTimeFormat('en-US', { timeZone: raw }).resolvedOptions().timeZone;
+      } catch {
+        canonical = null;
+      }
+      if (this.#zoneCache.size >= ZONE_CACHE_SIZE) this.#zoneCache.delete(this.#zoneCache.keys().next().value!);
+    }
+    this.#zoneCache.set(raw, canonical);
+    return canonical ?? undefined;
+  }
+
+  /**
+   * The configured zones, then the newest valid zones users sent as `timeZone`, sorted by
+   * canonical name so the list only changes when the set does. Scans newest first and stops after
+   * `ZONE_SCAN_BUDGET` distinct values: a zone behind that many newer ones is left out.
+   */
+  #zones(messages: readonly MastraDBMessage[] | undefined): readonly string[] {
+    if (!this.#messageZoneLimit || !messages?.length) return this.timeZones;
+    const seen = new Set<string>();
+    const learned = new Set<string>();
+    for (let i = messages.length - 1; i >= 0 && learned.size < this.#messageZoneLimit; i--) {
+      const message = messages[i]!;
+      if (!isUserAuthoredMessage(message)) continue;
+      const raw = messageTimeZone(message);
+      if (typeof raw !== 'string' || !raw || raw.length > MAX_ZONE_LENGTH || seen.has(raw)) continue;
+      if (seen.size === ZONE_SCAN_BUDGET) break;
+      seen.add(raw);
+      const canonical = this.#canonicalZone(raw);
+      if (canonical && !this.#configured.has(canonical)) learned.add(canonical);
+    }
+    return learned.size ? [...this.timeZones, ...[...learned].sort()] : this.timeZones;
+  }
+
   /** The bucket the clock is in for one zone, keyed by its local wall-clock start. */
   #bucket(now: Date, timeZone: string): string {
     // A day bucket is just the local date, so it holds across DST changes. Shorter buckets add the
@@ -181,6 +270,7 @@ class TimeStateProcessor {
 
   computeStateSignal(args: ComputeStateSignalArgs): ComputeStateSignalResult {
     const now = new Date();
+    const zones = this.#zones(args.messages);
     // Deltas only make sense next to their snapshot, so the base must be visible to the model. It
     // must also list these zones, in this order: another agent on the thread may have written it.
     const shown = args.contextWindow.hasSnapshot ? lastShown(args) : undefined;
@@ -188,22 +278,22 @@ class TimeStateProcessor {
     const inWindow =
       typeof shown?.iso === 'string' &&
       Array.isArray(shownZones) &&
-      shownZones.length === this.timeZones.length &&
-      shownZones.every((zone, i) => zone === this.timeZones[i]);
+      shownZones.length === zones.length &&
+      shownZones.every((zone, i) => zone === zones[i]);
     let cacheKey: string;
 
     if (this.#align) {
       // The lane moves on when any zone enters a new bucket. The key names the zones, since the
       // runner drops a row whose key repeats, and another zone list can share these buckets.
-      cacheKey = `time:${this.timeZones.map(timeZone => `${timeZone}=${this.#bucket(now, timeZone)}`).join('|')}`;
+      cacheKey = `time:${zones.map(timeZone => `${timeZone}=${this.#bucket(now, timeZone)}`).join('|')}`;
       if (inWindow && args.tracking?.currentCacheKey === cacheKey) return;
     } else {
       const last = args.tracking?.updatedAt ? Date.parse(args.tracking.updatedAt) : NaN;
       if (inWindow && now.getTime() - last < this.#intervalMs) return;
-      cacheKey = `time:${this.timeZones.join('|')}@${now.toISOString()}`;
+      cacheKey = `time:${zones.join('|')}@${now.toISOString()}`;
     }
 
-    const value = { iso: now.toISOString(), timeZones: this.timeZones, interval: this.#intervalMs };
+    const value = { iso: now.toISOString(), timeZones: zones, interval: this.#intervalMs };
     const line = (timeZone: string, format: TimeSignalFormatter) =>
       `${timeZone}: ${format(now, { timeZone, locale: this.#locale })}`;
     if (!inWindow) {
@@ -212,22 +302,20 @@ class TimeStateProcessor {
         tagName: TIME_TAG,
         mode: 'snapshot',
         cacheKey,
-        contents: this.timeZones.map(timeZone => line(timeZone, this.#format)).join('\n'),
+        contents: zones.map(timeZone => line(timeZone, this.#format)).join('\n'),
         value,
       };
     }
 
     const shownAt = new Date(shown.iso as string);
-    const rolled = this.timeZones.filter(
-      timeZone => localClock(shownAt, timeZone).date !== localClock(now, timeZone).date,
-    );
+    const rolled = zones.filter(timeZone => localClock(shownAt, timeZone).date !== localClock(now, timeZone).date);
     const changed = rolled.length ? 'date' : 'time';
     return {
       id: this.stateId,
       tagName: TIME_UPDATE_TAG,
       mode: 'delta',
       cacheKey,
-      contents: this.timeZones
+      contents: zones
         .map(timeZone => line(timeZone, rolled.includes(timeZone) ? this.#format : this.#formatTime))
         .join('\n'),
       attributes: { changed },
