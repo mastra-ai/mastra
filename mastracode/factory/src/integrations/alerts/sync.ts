@@ -30,8 +30,14 @@ export interface AlertProjectCursor {
   /**
    * Set once `projectBound` has set the project's board up for alerts. Kept apart from `after`, so a
    * project that was bound before the setup existed still gets it, once, without losing its place.
+   * Cleared while the project is unbound, so binding it again sets the board up again.
    */
   boardSetUp?: true;
+  /**
+   * Set while a newly bound project's scan for open incidents is under way, a few pages per sync:
+   * the last event read and the incidents open as of it. Its pages finish before the project is fed.
+   */
+  scan?: { through: string | null; open: string[] };
 }
 
 /** Cursor state for the one Platform org this Factory's credential reads, per bound project. */
@@ -68,11 +74,14 @@ export interface AlertSyncDeps {
   projectBound?: (scope: { orgId: string; factoryProjectId: string }) => Promise<void>;
   /** A card create the dispatcher hasn't filed holds the cursor; past this many ticks, move on. */
   maxPendingTicks?: number;
+  /** Pages of the log a newly bound project's open-incident scan reads per sync. */
+  maxScanPages?: number;
   userId?: string;
   logger?: { warn: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
 const DEFAULT_MAX_PENDING_TICKS = 30;
+const DEFAULT_MAX_SCAN_PAGES = 10;
 const SEVERITIES = ['info', 'warning', 'error', 'critical'] as const;
 
 /** Order of two Redis stream ids (`<ms>-<seq>`). */
@@ -102,26 +111,30 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
   const pendingTicks = new Map<string, number>();
   const maxPending = deps.maxPendingTicks ?? DEFAULT_MAX_PENDING_TICKS;
   const userId = deps.userId ?? 'factory-rule-dispatcher';
+  const maxScanPages = deps.maxScanPages ?? DEFAULT_MAX_SCAN_PAGES;
 
-  const readAll = async (): Promise<AlertEventPage['events']> => {
-    const events: AlertEventPage['events'] = [];
-    let after: string | undefined;
-    for (;;) {
-      const page = await deps.listEvents(after);
-      events.push(...page.events);
-      after = page.events.at(-1)?.streamId;
-      if (!page.nextCursor || !after) return events;
+  /**
+   * Reads a few more pages of a newly bound project's scan for the incidents still open. Once it
+   * reaches the log's end the project backfills those incidents up to there; true when it has.
+   */
+  const scanStep = async (place: AlertProjectCursor): Promise<boolean> => {
+    let through = place.scan?.through ?? null;
+    const open = new Set(place.scan?.open);
+    for (let read = 0; read < maxScanPages; read++) {
+      const page = await deps.listEvents(through ?? undefined);
+      for (const event of page.events) {
+        if (event.type === 'alert.opened') open.add(event.incident.id);
+        else if (event.type === 'alert.resolved') open.delete(event.incident.id);
+      }
+      through = page.events.at(-1)?.streamId ?? through;
+      if (!page.nextCursor || page.events.length === 0) {
+        delete place.scan;
+        if (through) place.backfill = { until: through, incidents: [...open] };
+        return true;
+      }
     }
-  };
-
-  /** The cursor of a project bound since the last pass: open incidents only, up to the log's end. */
-  const startCursor = async (): Promise<AlertProjectCursor> => {
-    const events = await readAll();
-    const until = events.at(-1)?.streamId;
-    if (!until) return { after: null };
-    const resolved = new Set(events.filter(e => e.type === 'alert.resolved').map(e => e.incident.id));
-    const open = events.filter(e => e.type === 'alert.opened' && !resolved.has(e.incident.id));
-    return { after: null, backfill: { until, incidents: [...new Set(open.map(e => e.incident.id))] } };
+    place.scan = { through, open: [...open] };
+    return false;
   };
 
   return async () => {
@@ -143,13 +156,16 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
         : [];
     const cursor = await deps.loadCursor();
     const projects: Record<string, AlertProjectCursor> = {};
-    // An unbound project drops its place; binding it again starts from the open incidents.
-    for (const binding of bindings) {
-      const known = cursor.projects?.[binding.factoryProjectId];
-      if (known) projects[binding.factoryProjectId] = known;
+    // An unbound project keeps its place, so binding it again resumes there instead of scanning the
+    // log again; only a project that's gone drops it.
+    const bound = new Set(bindings.map(binding => binding.factoryProjectId));
+    for (const [id, known] of Object.entries(cursor.projects ?? {})) {
+      if (!owned.has(id)) continue;
+      const { boardSetUp: _setUp, ...unset } = known;
+      projects[id] = bound.has(id) || !known.boardSetUp ? known : unset;
     }
     const save = () => deps.saveCursor({ projects });
-    if (Object.keys(cursor.projects ?? {}).some(id => !projects[id])) await save();
+    if (Object.entries(cursor.projects ?? {}).some(([id, known]) => projects[id] !== known)) await save();
     summary.projects = bindings.length;
 
     for (const binding of bindings) {
@@ -169,10 +185,18 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
           continue;
         }
       }
-      if (!place || setUp) {
-        place = { ...(place ?? (await startCursor())), ...(setUp ? { boardSetUp: true as const } : {}) };
+      if (!place) {
+        place = { after: null, scan: { through: null, open: [] } };
         projects[factoryProjectId] = place;
+      }
+      if (setUp) {
+        place.boardSetUp = true;
         await save();
+      }
+      if (place.scan) {
+        const scanned = await scanStep(place);
+        await save();
+        if (!scanned) continue;
       }
       const project = place;
       const takes = (event: PlatformAlertEvent) => bindingTakesIssue(binding, bindings, alertRoutingLabels(event));

@@ -12,7 +12,7 @@ import { loose, Route } from './route.js';
 
 export interface IntakeIntegration {
   id: string;
-  intake: Pick<Intake, 'listSources' | 'listItems' | 'bindingLabelFilters'>;
+  intake: Pick<Intake, 'listSources' | 'listItems' | 'bindingLabelFilters' | 'bindingRequiresAdmin'>;
 }
 
 interface AggregatedIntakeItem extends Omit<IntakeItem, 'source'> {
@@ -357,6 +357,20 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
                   "Remove one factory's binding with DELETE /web/intake/bindings?integrationId=…&sourceId=…&factoryProjectId=….",
               },
               400,
+            );
+          }
+          if (
+            binding.factoryProjectId &&
+            integration?.intake.bindingRequiresAdmin &&
+            this.deps.auth.enabled() &&
+            !(await this.deps.auth.isOrganizationAdmin(loose(c), tenant.orgId))
+          ) {
+            return c.json(
+              {
+                error: 'organization_admin_required',
+                message: `Organization administrator access is required to bind a project to ${binding.integrationId}.`,
+              },
+              403,
             );
           }
           if (binding.factoryProjectId && projects) {
