@@ -64,8 +64,9 @@ thrown. Note that `id` and `description` can only be set at creation time.
   {
     name: 'vectorStoreName',
     type: 'string',
-    description: 'Name of the vector store to query. (Can be set at creation or overridden at runtime.)',
-    isOptional: false,
+    description:
+      'Name of the vector store to query. (Can be set at creation or overridden at runtime when no `vectorStore` is passed directly.) Optional when you pass `vectorStore` directly; the direct store is always the one queried.',
+    isOptional: true,
   },
   {
     name: 'indexName',
@@ -107,8 +108,8 @@ thrown. Note that `id` and `description` can only be set at creation time.
         parameters: [
           {
             name: 'model',
-            type: 'MastraLanguageModel',
-            description: 'Language model to use for reranking',
+            type: 'MastraLanguageModel | RelevanceScoreProvider',
+            description: 'Language model or relevance score provider to use for reranking',
             isOptional: false,
           },
           {
@@ -228,6 +229,46 @@ thrown. Note that `id` and `description` can only be set at creation time.
                     description: 'Document content filtering conditions',
                     isOptional: true,
                     type: 'Record<string, any>',
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            name: 'mongodb',
+            type: 'MongoDBConfig',
+            description: 'Configuration specific to MongoDB Atlas vector search',
+            isOptional: true,
+            properties: [
+              {
+                type: 'MongoDBConfig',
+                parameters: [
+                  {
+                    name: 'numCandidates',
+                    description:
+                      'Number of candidates considered before selecting the top-K results. Must be at least topK. Defaults to 20 * topK, capped at 10,000.',
+                    isOptional: true,
+                    type: 'number',
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            name: 'turbopuffer',
+            type: 'TurbopufferConfig',
+            description: 'Configuration specific to turbopuffer',
+            isOptional: true,
+            properties: [
+              {
+                type: 'TurbopufferConfig',
+                parameters: [
+                  {
+                    name: 'consistency',
+                    description:
+                      "Query consistency level. 'strong' (default) sees all data written before the query started; 'eventual' has lower latency but may miss recent writes.",
+                    isOptional: true,
+                    type: "'strong' | 'eventual'",
                   },
                 ],
               },

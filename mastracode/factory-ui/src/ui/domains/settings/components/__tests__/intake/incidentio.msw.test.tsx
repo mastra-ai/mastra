@@ -15,6 +15,7 @@ import {
   useIncidentioHandlers,
   seedFactories,
   renderIntakeSection,
+  openSource,
 } from './fixtures';
 
 describe('IntakeSection incidentio', () => {
@@ -28,7 +29,7 @@ describe('IntakeSection incidentio', () => {
 
       renderIntakeSection();
 
-      const section = await screen.findByRole('region', { name: 'incident.io' });
+      const section = await openSource('incident.io');
       expect(
         await within(section).findByRole('button', { name: 'Remove Incident follow-ups (acme)' }),
       ).toBeInTheDocument();
@@ -61,7 +62,7 @@ describe('IntakeSection incidentio', () => {
 
       renderIntakeSection();
 
-      const section = await screen.findByRole('region', { name: 'incident.io' });
+      const section = await openSource('incident.io');
       expect(await within(section).findByText("Couldn't load follow-up sources.")).toBeInTheDocument();
       expect(within(section).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     });
@@ -94,7 +95,7 @@ describe('IntakeSection incidentio', () => {
 
       renderIntakeSection();
 
-      const section = await screen.findByRole('region', { name: 'incident.io' });
+      const section = await openSource('incident.io');
       expect(await within(section).findByText('incident.io API key configured on this server')).toBeInTheDocument();
       expect(within(section).queryByRole('button', { name: 'Connect incident.io' })).not.toBeInTheDocument();
       expect(await within(section).findByRole('button', { name: 'Remove Incident follow-ups (acme)' })).toBeEnabled();
@@ -130,7 +131,7 @@ describe('IntakeSection incidentio', () => {
 
       renderIntakeSection();
 
-      const section = await screen.findByRole('region', { name: 'incident.io' });
+      const section = await openSource('incident.io');
       expect(await within(section).findByText('incident.io API key configured on this server')).toBeInTheDocument();
       expect(within(section).queryByText("Couldn't load incident.io connections.")).not.toBeInTheDocument();
       expect(await within(section).findByRole('button', { name: 'Remove Incident follow-ups (acme)' })).toBeEnabled();
@@ -160,7 +161,7 @@ describe('IntakeSection incidentio', () => {
 
       renderIntakeSection();
 
-      await screen.findByRole('region', { name: 'GitHub' });
+      await openSource('GitHub');
       expect(screen.queryByRole('region', { name: 'incident.io' })).not.toBeInTheDocument();
       expect(sourceRequests).toBe(0);
     });
@@ -191,7 +192,7 @@ describe('IntakeSection incidentio', () => {
 
       renderIntakeSection();
 
-      const section = await screen.findByRole('region', { name: 'incident.io' });
+      const section = await openSource('incident.io');
       expect(
         await within(section).findByRole('button', { name: 'Remove Incident follow-ups (acme)' }),
       ).toBeInTheDocument();
@@ -230,7 +231,7 @@ describe('IntakeSection incidentio', () => {
 
       renderIntakeSection();
 
-      const section = await screen.findByRole('region', { name: 'incident.io' });
+      const section = await openSource('incident.io');
       expect(await within(section).findByLabelText('Factory for incidentio-source:follow-ups')).toHaveTextContent(
         'Acme Web',
       );

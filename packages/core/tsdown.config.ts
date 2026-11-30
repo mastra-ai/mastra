@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as babel from '@babel/core';
 import { generateTypes } from '@internal/types-builder';
+import { assertLatin1Dist } from '@internal/types-builder/check-ascii-output';
 import { defineConfig } from 'tsdown';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'package.json'), 'utf-8'));
@@ -66,7 +67,14 @@ const dropBareBuiltinImports = {
  * zod, or pull in agent/provider-registry chunks. `src/storage/dashboards-browser-entry.test.ts`
  * also loads the dashboards entry in a context without Node globals.
  */
-const browserSafeEntries = ['storage/dashboards.js', 'storage/dashboards.cjs'];
+const browserSafeEntries = [
+  'storage/dashboards.js',
+  'storage/dashboards.cjs',
+  'llm/reasoning/index.js',
+  'llm/reasoning/index.cjs',
+  'memory/om-events/index.js',
+  'memory/om-events/index.cjs',
+];
 
 function findBrowserUnsafeImports(distDir: string, entry: string): string[] {
   const problems: string[] = [];
@@ -109,6 +117,8 @@ export default defineConfig({
     'src/vector/filter/index.ts',
     'src/test-utils/llm-mock.ts',
     'src/a2a/client.ts',
+    'src/llm/reasoning/index.ts',
+    'src/memory/om-events/index.ts',
     'src/a2a/v1.ts',
     'src/processors/index.ts',
     'src/zod-to-json.ts',
@@ -138,10 +148,17 @@ export default defineConfig({
   inputOptions: {
     plugins: [treeshakeDecorators, dropBareBuiltinImports],
   },
+  // Escape non-ASCII in strings, templates, regex literals and identifiers (core's own code and
+  // the third-party code inlined via `alwaysBundle`, such as tokenx). V8 stores a script at one
+  // byte per character only when every character is Latin-1, so a single wider character doubles
+  // the memory a bundled Worker spends holding its own source. `assertLatin1Dist` enforces it in
+  // `onSuccess`.
+  outputOptions: {
+    charset: 'ascii',
+  },
   define: {
     __MASTRA_VERSION__: JSON.stringify(pkg.version),
   },
-  sourcemap: true,
   deps: {
     neverBundle: ['vite', 'vitest'],
     alwaysBundle: [
@@ -230,5 +247,7 @@ export default defineConfig({
       throw new Error(`Browser-safe entries load Node-only code:\n${unsafe.join('\n')}`);
     }
     console.info(`✓ Checked browser-safe entries: ${browserSafeEntries.join(', ')}`);
+
+    assertLatin1Dist(distDir);
   },
 });

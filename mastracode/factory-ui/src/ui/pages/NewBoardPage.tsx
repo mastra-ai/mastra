@@ -1,24 +1,26 @@
+import {
+  storedBoardQueryOptions,
+  useFactory,
+  useBoardCatalog,
+  useIntakeRoutesQuery,
+  useCreateBoardMutation,
+} from '@mastra/react/hooks/factory';
+import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
-import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@mastra/playground-ui/components/Select';
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
-import { useApiConfig } from '../../api/config';
-import { useBoardCatalog } from '../../hooks/useBoardCatalog';
-import { storedBoardQueryOptions, useCreateBoardMutation } from '../../hooks/useBoardEditor';
-import { useIntakeRoutesQuery } from '../../hooks/useIntakeRoutes';
 import { boardConfigPath } from '../domains/boardConfig/boardConfigPaths';
-import { draftOf, keyFromName, keyProblem, starterBoard } from '../domains/boardConfig/boardDraft';
-import type { BoardDraft } from '../domains/boardConfig/boardDraft';
+import { draftOf, keyFromName, keyProblem, starterBoard, orderedBoards } from '@mastra/playground-ui/domains/factory';
+import type { BoardDraft } from '@mastra/playground-ui/domains/factory';
 import { IntakeNote } from '../domains/boardConfig/components/IntakeNote';
-import { orderedBoards } from '../domains/factory/boardCatalog';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
+import { HrefLink } from '../ui/HrefLink';
 
 const STARTER = '__starter__';
 
@@ -39,7 +41,7 @@ export function NewBoardPage() {
   const [copyError, setCopyError] = useState<string>();
   const [copying, setCopying] = useState(false);
   const create = useCreateBoardMutation(factory.id);
-  const { baseUrl } = useApiConfig();
+  const factoryClient = useFactory(factory.id);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const id = useId();
@@ -70,7 +72,7 @@ export function NewBoardPage() {
     }
     setCopying(true);
     try {
-      const { board } = await queryClient.fetchQuery(storedBoardQueryOptions(baseUrl, factory.id, value));
+      const { board } = await queryClient.fetchQuery(storedBoardQueryOptions(factoryClient, value));
       setPhases(draftOf(board));
     } catch (error) {
       // The phases are still the previous source's, so the form says so.
@@ -83,104 +85,100 @@ export function NewBoardPage() {
 
   return (
     <PageLayout
-      variant="narrow"
-      header={
-        <div className="mx-auto w-full max-w-2xl pb-8">
-          <PageHeader>
-            <PageHeader.Title>New board</PageHeader.Title>
-          </PageHeader>
-        </div>
-      }
+      variant="form"
+      backHref={`/factories/${factory.id}`}
+      backLabel={factory.name}
+      title="New board"
+      LinkComponent={HrefLink}
     >
-      <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
-        {access.isPending ? null : !access.data?.canEdit ? (
-          <Notice variant="info">Only organization admins can create boards.</Notice>
-        ) : (
-          <form
-            className="flex flex-col gap-6"
-            aria-label="New board"
-            onSubmit={event => {
-              event.preventDefault();
-              create.mutate(
-                { ...phases, key, name: name.trim() },
-                { onSuccess: ({ board }) => void navigate(boardConfigPath(factory.id, board.key)) },
-              );
-            }}
-          >
-            <Field>
-              <FieldLabel htmlFor={`${id}-name`}>Board name</FieldLabel>
-              <Input
-                id={`${id}-name`}
-                value={name}
-                disabled={pending}
-                onChange={event => {
-                  create.reset();
-                  setName(event.target.value);
-                }}
-              />
-            </Field>
-            <Field invalid={keyError !== undefined}>
-              <FieldLabel htmlFor={`${id}-key`}>Board key</FieldLabel>
-              <Input
-                id={`${id}-key`}
-                value={key}
-                disabled={pending}
-                onChange={event => {
-                  create.reset();
-                  setTypedKey(event.target.value);
-                }}
-              />
-              {keyError ? (
-                <FieldError>{keyError}</FieldError>
-              ) : (
-                <FieldDescription>Names the board in links and the API. Cannot be changed later.</FieldDescription>
-              )}
-            </Field>
-            <Field>
-              <FieldLabel htmlFor={`${id}-source`}>Start from</FieldLabel>
-              <Select value={source} disabled={pending} onValueChange={value => void startFrom(String(value))}>
-                <SelectTrigger id={`${id}-source`} size="sm" aria-label="Start from">
-                  {sourceName(source)}
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={STARTER}>{sourceName(STARTER)}</SelectItem>
-                  {boards.map(board => (
-                    <SelectItem key={board.id} value={board.id}>
-                      Copy of {board.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <FieldDescription>The phases the board starts with. Change them once it's created.</FieldDescription>
-            </Field>
-            {copyError && (
-              <Notice variant="destructive" role="alert" title="The board was not copied">
-                {copyError}
-              </Notice>
+      {access.isPending ? null : !access.data?.canEdit ? (
+        <Notice variant="info">Only organization admins can create boards.</Notice>
+      ) : (
+        <form
+          className="flex flex-col gap-6"
+          aria-label="New board"
+          onSubmit={event => {
+            event.preventDefault();
+            create.mutate(
+              { ...phases, key, name: name.trim() },
+              { onSuccess: ({ board }) => void navigate(boardConfigPath(factory.id, board.key)) },
+            );
+          }}
+        >
+          <Field>
+            <FieldLabel htmlFor={`${id}-name`}>Board name</FieldLabel>
+            <Input
+              id={`${id}-name`}
+              value={name}
+              disabled={pending}
+              onChange={event => {
+                create.reset();
+                setName(event.target.value);
+              }}
+            />
+          </Field>
+          <Field invalid={keyError !== undefined}>
+            <FieldLabel htmlFor={`${id}-key`}>Board key</FieldLabel>
+            <Input
+              id={`${id}-key`}
+              value={key}
+              disabled={pending}
+              onChange={event => {
+                create.reset();
+                setTypedKey(event.target.value);
+              }}
+            />
+            {keyError ? (
+              <FieldError>{keyError}</FieldError>
+            ) : (
+              <FieldDescription>Names the board in links and the API. Cannot be changed later.</FieldDescription>
             )}
-            <IntakeNote factoryId={factory.id} />
-            {create.error && !refusedKey && (
-              <Notice variant="destructive" role="alert" title="The board was not created">
-                <span className="whitespace-pre-wrap">
-                  {create.error.conflicts.length > 0 ? create.error.conflicts.join('\n') : create.error.message}
-                </span>
-              </Notice>
-            )}
-            <div className="flex justify-end gap-2">
-              <Button render={<Link to={`/factories/${factory.id}`} />} disabled={create.isPending}>
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={pending || name.trim() === '' || invalidKey !== undefined}
-              >
-                {create.isPending ? 'Creating…' : 'Create board'}
-              </Button>
-            </div>
-          </form>
-        )}
-      </div>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${id}-source`}>Start from</FieldLabel>
+            <Select value={source} disabled={pending} onValueChange={value => void startFrom(String(value))}>
+              <SelectTrigger id={`${id}-source`} size="sm" aria-label="Start from">
+                {sourceName(source)}
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={STARTER}>{sourceName(STARTER)}</SelectItem>
+                {boards.map(board => (
+                  <SelectItem key={board.id} value={board.id}>
+                    Copy of {board.title}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <FieldDescription>The phases the board starts with. Change them once it's created.</FieldDescription>
+          </Field>
+          {copyError && (
+            <Notice variant="destructive" role="alert" title="The board was not copied">
+              {copyError}
+            </Notice>
+          )}
+          <IntakeNote factoryId={factory.id} />
+          {create.error && !refusedKey && (
+            <Notice variant="destructive" role="alert" title="The board was not created">
+              <span className="whitespace-pre-wrap">
+                {create.error.conflicts.length > 0 ? create.error.conflicts.join('\n') : create.error.message}
+              </span>
+            </Notice>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button render={<Link to={`/factories/${factory.id}`} />} disabled={create.isPending}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={pending || name.trim() === '' || invalidKey !== undefined}
+              loading={create.isPending}
+            >
+              Create board
+            </Button>
+          </div>
+        </form>
+      )}
     </PageLayout>
   );
 }

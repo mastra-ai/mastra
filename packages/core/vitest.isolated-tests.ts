@@ -70,6 +70,7 @@ export const isolatedTestFiles = [
   'src/agent/durable/__tests__/restart-agreement.test.ts', // reset-modules
   'src/agent/durable/__tests__/restart-harness.test.ts', // reset-modules
   'src/agent/durable/__tests__/resume-claim-loser.test.ts', // env,reset-modules
+  'src/agent/durable/__tests__/stored-signal-hint.test.ts', // reset-modules
   'src/agent/durable/__tests__/workflow-restart-shapes.test.ts', // reset-modules
   'src/agent/durable/workflows/__tests__/finalize-run.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/llm-mapping-background-race.test.ts', // vi.mock
@@ -103,6 +104,7 @@ export const isolatedTestFiles = [
   'src/events/unix-socket-pubsub-lease-recovery.test.ts', // vi.mock
   'src/events/unix-socket-pubsub.test.ts', // heap
   'src/hooks/index.test.ts', // global
+  'src/knowledge/importers/__tests__/runner.test.ts', // vi.mock
   'src/llm/model/cloudflare-workers-ai-url.test.ts', // vi.mock,env
   'src/llm/model/gateways/azure.test.ts', // vi.mock,global
   'src/llm/model/gateways/custom-gateway.test.ts', // env
@@ -144,6 +146,7 @@ export const isolatedTestFiles = [
   'src/telemetry/model-usage-telemetry.test.ts', // vi.mock,env
   'src/telemetry/posthog.test.ts', // vi.mock,env
   'src/telemetry/usage-telemetry.test.ts', // vi.mock,env
+  'src/tools/builtin/web-fetch.server.test.ts', // global (node:dns, node:http spies)
   'src/tools/builtin/web-fetch.test.ts', // vi.mock
   'src/utils.test.ts', // vi.mock,env,global
   'src/utils/fetchWithRetry.test.ts', // vi.mock,global
@@ -169,5 +172,6 @@ export const isolatedTestFiles = [
   'src/workspace/sandbox/local-process-manager.test.ts', // vi.mock,env,reset-modules
   'src/workspace/sandbox/local-sandbox.browser-safety.test.ts', // vi.mock,reset-modules
   'src/workspace/sandbox/local-sandbox.test.ts', // vi.mock,env
+  'src/workspace/sandbox/teardown-context.browser-safety.test.ts', // global,reset-modules
   'src/workspace/skills/skill-versioning.test.ts', // global
 ];
