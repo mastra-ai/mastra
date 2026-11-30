@@ -469,6 +469,18 @@ describe('PlatformAlertRules', () => {
     expect(state(second).incidents.b?.resolvedAt).toBe(new Date(T0).toISOString());
   });
 
+  it("keeps a recovery that arrived before its open when the incident's thread lands on another card first", async () => {
+    const { ingest, drain, cards, state } = await setup();
+    await expect(ingest(alert('alert.resolved', 'b'))).resolves.toEqual({ status: 'remembered' });
+    await ingest(alert('alert.opened', 'a'), T0 + MIN);
+    await drain();
+    const linked = { ...alert('alert.thread_linked', 'b'), slack: { teamId: 'T1', channelId: 'C1', ts: '1700.1' } };
+    await expect(ingest(linked, T0 + 2 * MIN)).resolves.toMatchObject({ status: 'committed' });
+    await ingest(alert('alert.opened', 'b'), T0 + 3 * MIN);
+    const [card] = await cards();
+    expect(state(card!).incidents.b?.resolvedAt).toBe(new Date(T0).toISOString());
+  });
+
   it('keeps a recovery that arrived before its open when its first fire merges into another card', async () => {
     const { ingest, drain, cards, state } = await setup();
     await expect(ingest(alert('alert.resolved', 'b'))).resolves.toEqual({ status: 'remembered' });
