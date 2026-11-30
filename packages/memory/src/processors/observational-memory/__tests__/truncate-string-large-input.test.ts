@@ -100,15 +100,34 @@ describe('truncateStringByTokens on large input', () => {
     expect(truncateStringByTokens('text', 0)).toBe('');
   });
 
-  it('stays bounded for one huge unbroken string and for whitespace padding', () => {
-    const blob = 'a'.repeat(30_000_000);
+  it('stays bounded for one huge unbroken string', () => {
+    const { result, chars, ms } = untokenized(() => truncateStringByTokens('a'.repeat(30_000_000), 5_000));
+    expect(estimateTokenCount(result)).toBeLessThanOrEqual(5_000);
+    expect(chars).toBeLessThan(5_000_000);
+    expect(ms).toBeLessThan(1_000);
+  });
+
+  it('stays fast on whitespace padding, which tokenizes as a single segment', () => {
     const padded = `${'x'.repeat(100)}${' '.repeat(30_000_000)}${'y'.repeat(100)}`;
-    for (const text of [blob, padded]) {
-      const { result, chars, ms } = untokenized(() => truncateStringByTokens(text, 5_000));
-      expect(estimateTokenCount(result)).toBeLessThanOrEqual(5_000);
-      expect(chars).toBeLessThan(5_000_000);
-      expect(ms).toBeLessThan(1_000);
-    }
+    const { result, ms } = untokenized(() => truncateStringByTokens(padded, 5_000));
+    expect(result).toBe(padded);
+    expect(ms).toBeLessThan(1_000);
+  });
+
+  it('keeps useful text that follows a long run of leading whitespace', () => {
+    const text = `${' '.repeat(300_000)}${prose(200_000)}`;
+    const result = truncateStringByTokens(text, 5_000);
+    const visible = result.slice(0, result.lastIndexOf('\n... [truncated'));
+
+    expect(visible.trim().length).toBeGreaterThan(5_000);
+    expect(estimateTokenCount(result)).toBeLessThanOrEqual(5_000);
+    expect(visible).toBe(referenceTruncate(text, 5_000).replace(/\n\.\.\. \[truncated ~\d+ tokens\]$/, ''));
+  });
+
+  it('returns an input that fits unchanged even when it is large in characters', () => {
+    const text = `token${' '.repeat(300_000)}`;
+    expect(estimateTokenCount(text)).toBeLessThanOrEqual(5_000);
+    expect(truncateStringByTokens(text, 5_000)).toBe(text);
   });
 
   it('never splits a surrogate pair', () => {

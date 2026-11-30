@@ -106,9 +106,6 @@ const MAX_CHARS_PER_TOKEN = 8;
 /** Room in the window for the truncation notice and for segments tokenx counts above the floor. */
 const WINDOW_HEADROOM_CHARS = 256;
 
-/** Upper bound on the window, in chars per token of budget, so whitespace padding can't grow it. */
-const MAX_WINDOW_CHARS_PER_TOKEN = 24;
-
 const WS = 0;
 const PUNCT = 1;
 const WORD = 2;
@@ -145,7 +142,7 @@ function runTokens(kind: number, length: number, onlyDigits: boolean, structured
  * is undercounted and CJK much more so; used only for the "~N tokens" total)
  * and the index just past the first `nonWhitespaceLimit` non-whitespace chars.
  */
-function scanText(text: string, nonWhitespaceLimit: number, windowCap: number): { approx: number; windowEnd: number } {
+function scanText(text: string, nonWhitespaceLimit: number): { approx: number; windowEnd: number } {
   let approx = 0;
   let nonWhitespace = 0;
   let windowEnd = -1;
@@ -168,7 +165,7 @@ function scanText(text: string, nonWhitespaceLimit: number, windowCap: number): 
     length++;
     if (cls !== WS) nonWhitespace++;
     if (code < 48 || code > 57) onlyDigits = false;
-    if (windowEnd < 0 && (nonWhitespace > nonWhitespaceLimit || i + 1 >= windowCap)) windowEnd = i + 1;
+    if (windowEnd < 0 && nonWhitespace > nonWhitespaceLimit) windowEnd = i + 1;
   }
   if (length) approx += runTokens(kind, length, onlyDigits, structured);
   return { approx, windowEnd: windowEnd < 0 ? text.length : windowEnd };
@@ -227,7 +224,7 @@ function createPrefixTokenCounter(text: string): (end: number, suffix?: string) 
 /**
  * Cuts `text` to fit `maxTokens` and says how many tokens were dropped. Oversized
  * results are scanned once for an approximate total, and only a bounded prefix is
- * tokenized. A long run of leading whitespace can make that prefix conservative.
+ * tokenized. The prefix ends by non-whitespace content, so whitespace padding never hides text.
  */
 export function truncateStringByTokens(text: string, maxTokens: number): string {
   if (!text || maxTokens <= 0) {
@@ -237,13 +234,12 @@ export function truncateStringByTokens(text: string, maxTokens: number): string 
   let searchEnd = text.length;
   let approximateTotal: number | undefined;
   if (text.length > Math.max(EXACT_MIN_CHAR_LIMIT, maxTokens * EXACT_CHARS_PER_TOKEN)) {
-    const scan = scanText(
-      text,
-      maxTokens * MAX_CHARS_PER_TOKEN + WINDOW_HEADROOM_CHARS,
-      maxTokens * MAX_WINDOW_CHARS_PER_TOKEN,
-    );
-    searchEnd = scan.windowEnd;
-    approximateTotal = scan.approx;
+    const scan = scanText(text, maxTokens * MAX_CHARS_PER_TOKEN + WINDOW_HEADROOM_CHARS);
+    // Text with too few non-whitespace chars to exceed the budget is counted exactly, so it can pass unchanged.
+    if (scan.windowEnd < text.length) {
+      searchEnd = scan.windowEnd;
+      approximateTotal = scan.approx;
+    }
   }
 
   const countPrefixTokens = createPrefixTokenCounter(text.slice(0, searchEnd));
