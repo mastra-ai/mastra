@@ -37,6 +37,19 @@ export interface KnowledgeStorageCapabilities {
    * report it, and core refuses oldest-first activity reads on them.
    */
   supportsActivityAscending?: boolean;
+  /**
+   * `movePage` and batched `move` writes accept a new `key`. Importer items placed by `path` need
+   * it, since a path change renames the page's key; adapters without it refuse those items.
+   */
+  supportsPageRekey?: boolean;
+  /**
+   * A write transaction excludes every other write transaction from its start (one at a time in
+   * process, or the database's write lock held from BEGIN, as SQLite's write transactions do), and
+   * `lockPages` holds nothing. Importer flushes then read their rows once instead of again after
+   * locking. Where a write made outside any transaction can land at once (the in-memory store), the
+   * flag still applies: `lockPages` holds nothing there, so a second read adds reads and no isolation.
+   */
+  serializedWriteTransactions?: boolean;
 }
 
 /** @experimental */
@@ -239,14 +252,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /**
-   * On a {@link transaction} view: locks the pages' rows against other writers until commit. A no-op
-   * on stores whose transactions already exclude every other writer (one write transaction at a
-   * time).
+   * On a {@link transaction} view: locks the pages' rows against other writers until commit, and
+   * returns the id and version of each row it locked (a page that is gone has none). A no-op that
+   * returns nothing on stores whose transactions already exclude every other writer (one write
+   * transaction at a time). A store may also return nothing (`undefined`, its contract before
+   * versions were returned): callers then have no versions to check and read the rows again.
    *
    * @experimental
    */
-  lockPages(_ids: string[]): Promise<void> {
-    return Promise.resolve();
+  lockPages(_ids: string[]): Promise<{ id: string; version: number }[] | void> {
+    return Promise.resolve([]);
   }
 
   /**
