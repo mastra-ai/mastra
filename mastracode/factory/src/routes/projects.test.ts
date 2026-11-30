@@ -1602,13 +1602,19 @@ describe('ProjectRoutes', () => {
             this.starts.push({ sessionId: ctx.sessionId, settings });
             return { buildId: 'tpl-1:build-1', status: 'building', templateId: 'tpl-1' };
           },
-          get: async (ctx, _settings, buildId) => {
+          get: async (ctx, _settings, buildId, options) => {
             this.reads.push({
               buildId,
               heads: { api: await ctx.resolveHead!('https://github.com/acme/api.git') },
             });
             return this.printed
-              ? { buildId, status: 'failed', error: `setup failed: ${this.printed}`, logs: [this.printed] }
+              ? {
+                  buildId,
+                  status: 'failed',
+                  error: `setup failed: ${this.printed}`,
+                  // Like real providers, the log only comes back when asked for.
+                  ...(options?.logsOffset !== undefined ? { logs: [this.printed] } : {}),
+                }
               : { buildId, status: 'ready', templateId: 'tpl-1' };
           },
           list: async () =>
@@ -1738,7 +1744,10 @@ describe('ProjectRoutes', () => {
         expect(detail.status).toBe(200);
         const detailText = await detail.text();
         expect(detailText).not.toContain('npm-sentinel-77');
-        expect(JSON.parse(detailText).build).toMatchObject({ error: 'setup failed: auth failed for ***' });
+        expect(JSON.parse(detailText).build).toMatchObject({
+          error: 'setup failed: auth failed for ***',
+          logs: ['auth failed for ***'],
+        });
       });
 
       it('reports triggers and the last build on GET without calling the provider', async () => {

@@ -326,7 +326,7 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
               return context.json({ error: 'Build not found' }, 404);
             }
           }
-          const build = await capability.builds.get(read.ctx, read.settings, buildId);
+          const build = await capability.builds.get(read.ctx, read.settings, buildId, { logsOffset: 0 });
           return context.json({ build: redactBuild(build, read.ctx.buildEnv) });
         },
       }),

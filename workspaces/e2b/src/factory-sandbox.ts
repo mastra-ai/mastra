@@ -149,7 +149,7 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
     };
     this.builds = {
       start: (ctx, settings) => this.#startBuild(ctx, settings),
-      get: (_ctx, _settings, buildId) => this.#getBuild(buildId),
+      get: (_ctx, _settings, buildId, options) => this.#getBuild(buildId, options?.logsOffset),
       list: (ctx, settings) => this.#listBuilds(ctx, settings),
     };
   }
@@ -207,18 +207,29 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
     return { buildId: `${info.templateId}:${info.buildId}`, templateId: info.templateId, status: 'pending' };
   }
 
-  async #getBuild(compositeId: string): Promise<FactorySandboxBuild> {
+  async #getBuild(compositeId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
     const { templateId, buildId } = splitBuildId(compositeId);
     if (buildId === EXISTING_BUILD) {
       return { buildId: compositeId, templateId, status: 'ready' };
     }
+    let response = await Template.getBuildStatus(
+      { templateId, buildId },
+      logsOffset === undefined ? this.#connection : { ...this.#connection, logsOffset },
+    );
+    const reply = {
+      buildId: compositeId,
+      templateId: response.templateID,
+      status: mapStatus(response.status),
+      ...(response.reason?.message ? { error: response.reason.message } : {}),
+    };
+    // Logs only when asked for, so a status poll stays one call.
+    if (logsOffset === undefined) return reply;
     // E2B returns at most BUILD_LOG_PAGE entries per status call; drain them by offset.
-    let response = await Template.getBuildStatus({ templateId, buildId }, this.#connection);
     const entries = [...(response.logEntries ?? [])];
     while (response.logEntries && response.logEntries.length >= BUILD_LOG_PAGE) {
       response = await Template.getBuildStatus(
         { templateId, buildId },
-        { ...this.#connection, logsOffset: entries.length },
+        { ...this.#connection, logsOffset: logsOffset + entries.length },
       );
       entries.push(...(response.logEntries ?? []));
     }
@@ -227,13 +238,7 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
       : response.logs?.length
         ? response.logs
         : undefined;
-    return {
-      buildId: compositeId,
-      templateId: response.templateID,
-      status: mapStatus(response.status),
-      ...(logs ? { logs } : {}),
-      ...(response.reason?.message ? { error: response.reason.message } : {}),
-    };
+    return { ...reply, ...(logs ? { logs } : {}) };
   }
 
   async #listBuilds(ctx: FactorySandboxContext, settings: E2BFactorySandboxSettings): Promise<FactorySandboxBuild[]> {
