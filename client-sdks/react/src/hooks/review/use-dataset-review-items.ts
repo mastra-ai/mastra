@@ -101,13 +101,11 @@ const useReviewItemsByStatus = (
         scopedExperiments.map(async exp => {
           if (!exp.datasetId) return [];
           try {
-            const [{ results }, scoresByItemId] = await Promise.all([
-              client.listDatasetExperimentResults(exp.datasetId, exp.id),
-              loadScoresByItemId(client, exp.id),
-            ]);
-            return results
-              .filter(r => r.status === status)
-              .map(r => toReviewItem(r, exp.datasetId ?? undefined, scoresByItemId));
+            const { results } = await client.listDatasetExperimentResults(exp.datasetId, exp.id);
+            const flagged = results.filter(r => r.status === status);
+            if (flagged.length === 0) return [];
+            const scoresByItemId = await loadScoresByItemId(client, exp.id);
+            return flagged.map(r => toReviewItem(r, exp.datasetId ?? undefined, scoresByItemId));
           } catch {
             return [];
           }
@@ -158,14 +156,15 @@ const loadReviewItemsPage = async (
   const pages = await Promise.all(
     experiments.map(async experiment => {
       try {
-        const [{ results, pagination }, scoresByItemId] = await Promise.all([
-          client.listDatasetExperimentResults(experiment.datasetId, experiment.experimentId, {
-            page,
-            perPage: RESULTS_PER_PAGE,
-            status,
-          }),
-          loadScoresByItemId(client, experiment.experimentId),
-        ]);
+        const { results, pagination } = await client.listDatasetExperimentResults(
+          experiment.datasetId,
+          experiment.experimentId,
+          { page, perPage: RESULTS_PER_PAGE, status },
+        );
+        // Only experiments with results in this queue need their scores
+        const scoresByItemId = results.some(r => r.status === status)
+          ? await loadScoresByItemId(client, experiment.experimentId)
+          : {};
         return { experiment, results, scoresByItemId, hasMore: pagination.hasMore && results.length > 0 };
       } catch {
         return { experiment, results: [], scoresByItemId: {}, hasMore: false };
