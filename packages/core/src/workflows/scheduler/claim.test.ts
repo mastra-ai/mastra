@@ -133,4 +133,13 @@ describe('runScheduleTick', () => {
     expect(await a.getSchedule('daily')).toBeNull();
     expect(await b.getSchedule('daily')).not.toBeNull();
   });
+
+  it('keeps tenants apart when a tenant id contains the key separator', async () => {
+    const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(root.forTenant('a'), { id: 'b\u0000c', nextFireAt: NOW });
+    await add(root.forTenant('a\u0000b'), { id: 'c', nextFireAt: NOW });
+
+    expect((await root.forTenant('a').getSchedule('b\u0000c'))!.tenantId).toBe('a');
+    expect((await root.forTenant('a\u0000b').getSchedule('c'))!.tenantId).toBe('a\u0000b');
+  });
 });
