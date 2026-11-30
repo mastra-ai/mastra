@@ -1123,7 +1123,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     tx: PageExecutor,
     root: Row,
     parent: Row,
-    options: { position?: string; countLimitId: string; skipRootCount?: boolean },
+    options: { position?: string; countLimitId: string; skipRootCount?: boolean; key?: string },
   ): Promise<{ moved: number; scopeId: string }> {
     const core = await loadPagesCore();
     const isScopeParent = Number(parent.isScope) === 1;
@@ -1142,13 +1142,14 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const shift = newDepth - Number(root.depth);
     const deepest = Math.max(...live.map(row => Number(row.depth)));
     if (deepest + shift > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(String(root.id));
-    if (!root.deletedAt && root.key !== null) {
+    const key = options.key ?? (root.key === null ? null : String(root.key));
+    if (!root.deletedAt && key !== null) {
       const clash = await this.#query(
         tx,
         `SELECT id FROM "${T.pages}" WHERE parentId = ? AND isScope = 0 AND key = ? AND deletedAt IS NULL AND id <> ?`,
-        [String(parent.id), String(root.key), String(root.id)],
+        [String(parent.id), key, String(root.id)],
       );
-      if (clash.length > 0) throw new core.KnowledgePageKeyConflictError(String(root.key), String(parent.id));
+      if (clash.length > 0) throw new core.KnowledgePageKeyConflictError(key, String(parent.id));
     }
     const newPath = `${String(parent.path)}${String(root.id)}/`;
     const position =
@@ -1158,8 +1159,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       args: [newPath, oldPath, shift, newScopeId, ...within.args],
     });
     await tx.execute({
-      sql: `UPDATE "${T.pages}" SET parentId = ?, position = ? WHERE id = ?`,
-      args: [String(parent.id), position, String(root.id)],
+      sql: `UPDATE "${T.pages}" SET parentId = ?, position = ?, key = ? WHERE id = ?`,
+      args: [String(parent.id), position, key, String(root.id)],
     });
     return { moved: live.length, scopeId: newScopeId };
   }
@@ -1169,6 +1170,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const row = await this.#livePage(tx, input.id);
       if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
+      if (input.key !== undefined) {
+        const problem = knowledgePageKeyProblem(input.key);
+        if (problem) throw new Error(problem);
+      }
       const parent = await this.#livePage(tx, input.parentId);
       const path = String(row.path);
       if (String(parent.id) === input.id || String(parent.path).startsWith(path)) {
@@ -1178,6 +1183,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const { scopeId } = await this.#rehome(tx, row, parent, {
         position: input.position,
         countLimitId: input.id,
+        key: input.key,
       });
       await tx.execute({
         sql: `UPDATE "${T.pages}" SET version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
@@ -1452,7 +1458,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (write.op === 'create' || write.op === 'update')
         await assertKnowledgePageDescriptionWithinBound(write.description || undefined);
       if (write.op === 'add-note') await assertKnowledgeNoteTextWithinBound(write.text);
-      if (write.op === 'create' && write.key !== undefined) {
+      if ((write.op === 'create' || write.op === 'move') && write.key !== undefined) {
         const problem = knowledgePageKeyProblem(write.key);
         if (problem) throw new Error(problem);
       }
@@ -1587,9 +1593,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         const moved = await conflictOnKey(write.id, () =>
           this.#query(
             tx,
-            `UPDATE "${T.pages}" SET parentId = ?, position = ?, version = version + 1, updatedBy = ?, updatedAt = ?
+            `UPDATE "${T.pages}" SET parentId = ?, position = ?, key = COALESCE(?, key), version = version + 1, updatedBy = ?, updatedAt = ?
              WHERE id = ? AND version = ? AND deletedAt IS NULL AND isScope = 0 RETURNING id`,
-            [write.parentId, write.position, json(write.provenance), now, write.id, required.get(write)!],
+            [
+              write.parentId,
+              write.position,
+              write.key ?? null,
+              json(write.provenance),
+              now,
+              write.id,
+              required.get(write)!,
+            ],
           ),
         );
         expectIds(moved, [write.id]);

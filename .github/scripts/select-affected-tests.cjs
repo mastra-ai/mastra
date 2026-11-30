@@ -11,7 +11,9 @@ const { loadTiers, selectJobs, selectUnitTests } = require('../../scripts/test-t
 
 const ROUTING_FILES = ['.github/workflows/prebuild.yml', '.github/scripts/select-affected-tests.cjs'];
 const EXPERIMENT_ENTRY_FILES = ['packages/cli/src/commands/index.ts', 'packages/cli/src/index.ts'];
-const UNIT_SHARD_THRESHOLD = 500;
+// Affected selections lean on heavy core suites and run ~300 files in about seven minutes per job.
+const UNIT_FILES_PER_SHARD = 300;
+const MAX_UNIT_SHARDS = 8;
 const WORKSPACE_DOCKER_PACKAGES = ['s3', 'gcs', 'azure'];
 const TEST_FILE_RE = /\.(?:test|spec)(?:-d)?\.tsx?$/;
 const FIXTURE_RE = /__fixtures__|\/fixtures\//;
@@ -103,15 +105,12 @@ function routeTests({
           file === '.github/workflows/e2e-tests.yml',
       ),
     experiment_worker_e2e_changed: fullSuite || experimentWorkerE2eChanged(codeFiles, experimentEntryDiff),
+    // Only Mastra Code's own changes (or the full-tests label) start its E2E; core and dependency
+    // changes reach Mastra Code through its unit tests in the affected-unit job.
     mastracode_e2e_changed:
       fullSuite ||
-      lockfileChanged ||
-      changed(
-        file =>
-          file.startsWith('mastracode/') ||
-          file.startsWith('packages/core/') ||
-          file === '.github/workflows/mastracode-e2e.yml',
-      ),
+      tiers.fullTestsLabel ||
+      changed(file => file.startsWith('mastracode/') || file === '.github/workflows/mastracode-e2e.yml'),
     // The worker-takeover suite drives real child processes against Redis streams and a
     // Postgres workflow store; it only exercises the paths that matter when lease
     // ownership, evented delivery, or the workflow store change.
@@ -159,9 +158,20 @@ function routeTests({
     ...tierInput,
   });
   const runs = key => !jobs.skipped.includes(key);
+  // The workspace-tests job runs only when the PR edits workspaces/ or its routing, or has the
+  // full-tests label; packages that upstream changes reach still run their unit tests in the
+  // affected-unit job.
+  const workspacesEdited =
+    tiers.fullTestsLabel ||
+    workspaceSelection.reason !== 'affected-packages' ||
+    changed(file => file.startsWith('workspaces/'));
   // A gate whose every job is skipped turns off, so its workflow doesn't start at all.
-  const workspaceUnitRun = workspaceSelection.packages.filter(name => runs(`job:workspace-unit/${name}`));
-  const workspaceDockerRun = workspaceDockerPackages.filter(name => runs(`job:workspace-docker/${name}`));
+  const workspaceUnitRun = workspacesEdited
+    ? workspaceSelection.packages.filter(name => runs(`job:workspace-unit/${name}`))
+    : [];
+  const workspaceDockerRun = workspacesEdited
+    ? workspaceDockerPackages.filter(name => runs(`job:workspace-docker/${name}`))
+    : [];
   flags.stores_changed &&= storeNames.length === 0 || storeNames.some(name => runs(`job:store/${name}`));
   flags.memory_changed &&= runs('job:memory');
   // e2e_changed stays as routed: E2E npm import is not tiered, so the workflow always has a job to run.
@@ -172,9 +182,11 @@ function routeTests({
   return {
     runFull: fullSuite,
     unitTestFiles,
-    // Core-touching PRs select 2,000+ unit files, which runs past the job's cap on one
-    // machine. Lists that large run on three; narrow PRs stay one job.
-    unitShards: unitTestFiles.length >= UNIT_SHARD_THRESHOLD ? [1, 2, 3] : [1],
+    // One job per ~300 files, capped at eight, so core-touching PRs (2,000+ files) don't run on one machine.
+    unitShards: Array.from(
+      { length: Math.min(MAX_UNIT_SHARDS, Math.max(1, Math.ceil(unitTestFiles.length / UNIT_FILES_PER_SHARD))) },
+      (_, i) => i + 1,
+    ),
     e2eTestFiles: e2eTiers.kept,
     workspaceSelection,
     workspaceDockerPackages,

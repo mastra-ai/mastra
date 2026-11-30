@@ -16,6 +16,7 @@ import { toStandardSchema } from '../../../schema';
 import {
   clearStepPartIndexes,
   findIterationOffsetInParts,
+  isFeedbackContinuation,
   findStepPartBoundaries,
   persistProcessorDataChunk,
   reconcileBufferedStepTexts,
@@ -354,16 +355,7 @@ export async function runDurableFinishSideEffects({
       });
       const steps = outputResult?.steps;
       const lastStep = steps?.at(-1);
-      const responses = messageList.get.response.db();
-      const feedbackContinuation =
-        steps &&
-        steps.length > 1 &&
-        responses.some(msg => {
-          const result = msg.content.metadata?.completionResult;
-          return (
-            result && typeof result === 'object' && 'suppressFeedback' in result && result.suppressFeedback === true
-          );
-        });
+      const feedbackContinuation = isFeedbackContinuation(messageList, steps);
       const reply = feedbackContinuation ? resolveOutputMessageSkippingCompletionChecks(messageList) : undefined;
       const parts = reply?.content.parts;
       const offset = parts ? findIterationOffsetInParts(parts, lastStep?.text) : undefined;
@@ -616,6 +608,19 @@ export function deadlineMessageListState(
     return { messageListState: inFlight.serialize() };
   }
   return { messageListState: entry.completedStepsState ?? fallback };
+}
+
+/**
+ * The ids of the signals a transcript holds: a signal's message id is its signal id. A total deadline closes a run
+ * that stores its signals with the ids of the transcript it saves, so exactly the signals that reach memory are
+ * deleted and the run's other rows are left to the thread's next run.
+ */
+export function transcriptSignalIds(messageListState: SerializedMessageListState): string[] {
+  return new MessageList()
+    .deserialize(messageListState)
+    .get.all.db()
+    .filter(message => message.role === 'signal')
+    .map(message => message.id);
 }
 
 /**
