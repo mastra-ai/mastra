@@ -260,6 +260,10 @@ export class Scheduler extends MastraBase {
       this.logger.error('Failed to list due schedules', { error: err });
       return;
     }
+    // Tenant rows belong to the host's external tick (`runScheduleTick`); the
+    // in-process scheduler only owns unscoped rows, so it never fires or
+    // deletes a tenant's schedule by its local id.
+    due = due.filter(schedule => schedule.tenantId === undefined);
     this.#lastTickBusy = due.length > 0;
 
     for (const schedule of due) {

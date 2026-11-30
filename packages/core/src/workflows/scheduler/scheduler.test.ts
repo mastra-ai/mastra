@@ -894,6 +894,36 @@ describe('Scheduler', () => {
     await scheduler.stop();
   });
 
+  it('leaves tenant schedules to the external tick, never deleting a root row with the same id', async () => {
+    const { store } = makeStore();
+    const pubsub = new EventEmitterPubSub();
+    const { events } = captureWorkflowsTopic(pubsub);
+    const scheduler = new Scheduler({
+      schedulesStore: store,
+      pubsub,
+      config: { tickIntervalMs: 60_000, isTargetReady: () => false, missesBeforeDelete: 1 },
+    });
+    const past = Date.now() - 5_000;
+    const future = Date.now() + 3_600_000;
+    const row = {
+      target: { type: 'workflow' as const, workflowId: 'wf-missing' },
+      cron: '0 0 1 1 *',
+      status: 'active' as const,
+      createdAt: past,
+      updatedAt: past,
+    };
+    await store.createSchedule({ ...row, id: 'daily', nextFireAt: future });
+    const tenant = store.forTenant('t1');
+    await tenant.createSchedule({ ...row, id: 'daily', nextFireAt: past });
+
+    await scheduler.start();
+    await scheduler.tick();
+    expect(await store.getSchedule('daily')).not.toBeNull();
+    expect(await tenant.getSchedule('daily')).toMatchObject({ nextFireAt: past });
+    expect(events).toHaveLength(0);
+    await scheduler.stop();
+  });
+
   it('resets the miss counter when the target workflow appears within the grace window', async () => {
     const { store } = makeStore();
     const pubsub = new EventEmitterPubSub();
