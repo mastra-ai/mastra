@@ -6,6 +6,7 @@ import type { WorkItemSubscription } from '../storage/domains/work-items/base.js
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import type { FactoryDeliveryTarget } from './deliver.js';
 import {
+  createEnvironmentBuildNotifier,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
   hasFinalReport,
@@ -541,5 +542,49 @@ describe('createStageChangeNotifier', () => {
       toStage: 'work',
     });
     expect(reportingFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('createEnvironmentBuildNotifier', () => {
+  it('tells the waiter on the thread its session is on when the build ends', async () => {
+    const env = reporting();
+    const notify = createEnvironmentBuildNotifier({
+      reporting: async () => env.reporting,
+      currentThreadId: async sessionId => (sessionId === 'session-1' ? 'thread-current' : undefined),
+      logger: { info: vi.fn() },
+    });
+
+    await notify({ sessionId: 'session-1' }, 'The environment build finished.');
+
+    expect(env.deliveries).toEqual([
+      {
+        target: { sessionId: 'session-1', threadId: 'thread-current' },
+        notification: {
+          kind: 'environment-build',
+          priority: 'medium',
+          summary: 'The environment build finished.',
+          payload: { message: 'The environment build finished.' },
+          sourceId: 'session-1',
+        },
+      },
+    ]);
+  });
+
+  it('sends nothing and logs why when the session is not live', async () => {
+    const env = reporting();
+    const logger = { info: vi.fn() };
+    const notify = createEnvironmentBuildNotifier({
+      reporting: async () => env.reporting,
+      currentThreadId: async () => undefined,
+      logger,
+    });
+
+    await notify({ sessionId: 'session-1' }, 'The environment build finished.');
+
+    expect(env.deliveries).toEqual([]);
+    expect(logger.info).toHaveBeenCalledWith('[Mastra Factory] environment build waiter not told', {
+      sessionId: 'session-1',
+      reason: 'no-thread',
+    });
   });
 });

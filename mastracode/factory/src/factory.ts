@@ -60,6 +60,8 @@ import {
   getFactoryAuthUserId,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
+import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
+import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
@@ -259,6 +261,7 @@ import type { FactoryToolDependencies } from './tools/index.js';
 import {
   createSessionApprovalNotifier,
   createSessionRunEndReporter,
+  createEnvironmentBuildNotifier,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
@@ -729,6 +732,9 @@ export class MastraFactory {
   #boardEngineWorkflows: Readonly<Record<string, AnyWorkflow>> | undefined;
   #boardEngine: FactoryBoardEngine | undefined;
   #stopSweeps: (() => Promise<void>) | undefined;
+  /** Puts the open cards no board run holds yet on one; set when the engine can adopt cards. */
+  #adoptOpenCards: ((signal: AbortSignal) => Promise<AdoptOpenCardsResult>) | undefined;
+  #stopAdoption: (() => Promise<void>) | undefined;
   /** The background session resource migration; resolves `true` when it moved run bindings. */
   #sessionResourceMigration: Promise<boolean> | undefined;
   #workItemSplitBackfill: { controller: AbortController; promise: Promise<void> } | undefined;
@@ -1643,6 +1649,22 @@ export class MastraFactory {
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
           runs: {
             inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
+            // A run parked on a person's answer outlives the process only as a suspended run of the code agent.
+            parked: async card => {
+              const agent = this.#prepared?.base.codeAgent;
+              if (!agent) return false;
+              const seats = (
+                await workItemsStorage.listRunBindings(card.orgId, card.factoryProjectId, card.workItemId)
+              ).filter(binding => binding.status === 'active' && binding.role === card.role);
+              for (const seat of seats) {
+                const { runs } = await agent.listSuspendedRuns({
+                  threadId: seat.threadId,
+                  resourceId: seat.resourceId,
+                });
+                if (runs.length > 0) return true;
+              }
+              return false;
+            },
             // A person stops only the runs of sessions they may drive, as the session's Stop does.
             stop: async (card, by) =>
               (await this.#dispatcher?.stopRunsOnCard(
@@ -1658,6 +1680,16 @@ export class MastraFactory {
       : undefined;
     this.#boardEngineWorkflows = boardEngine?.workflows;
     this.#boardEngine = boardEngine;
+    if (boardEngine?.adopt && storage.isDomainReady('projects')) {
+      this.#adoptOpenCards = signal =>
+        adoptOpenCards({
+          engine: boardEngine,
+          projects: factoryProjectsStorage,
+          workItems: workItemsStorage,
+          boards,
+          signal,
+        });
+    }
     // Set once the API routes mount with the live controller; tools and processors read parked runs through it.
     let liveSessions: LiveSessions | undefined;
     // One set of storage and services behind the Factory tools, shared by agent sessions and the MCP endpoint.
@@ -1710,7 +1742,15 @@ export class MastraFactory {
               : undefined,
             logger: { info: (msg, meta) => console.info(`[Mastra Factory] ${msg}`, meta ?? {}) },
           },
-          { getMastra: () => this.#prepared?.base.controller.getMastra() },
+          {
+            getMastra: () => this.#prepared?.base.controller.getMastra(),
+            // Only sessions whose command was refused for the build hear how it ended.
+            notifySession: createEnvironmentBuildNotifier({
+              reporting: factoryReporting,
+              currentThreadId: async sessionId =>
+                (await this.#prepared?.base.controller.getSession(sessionId))?.thread.getId() ?? undefined,
+            }),
+          },
         )
       : undefined;
     const environmentBuilds = this.#environmentBuilds;
@@ -2017,7 +2057,15 @@ export class MastraFactory {
               : [],
           ),
           ...(factoryProjectsStorage ? { projects: factoryProjectsStorage } : {}),
-          ...(this.#environmentBuilds ? { onSandboxCreated: this.#environmentBuilds.onSandboxCreated } : {}),
+          ...(this.#environmentBuilds
+            ? {
+                onSandboxCreated: this.#environmentBuilds.onSandboxCreated,
+                // Sessions leave setup to the build only when a build can run; otherwise they run it themselves.
+                ...(this.#environmentBuilds.canBuild
+                  ? { awaitEnvironmentBuild: this.#environmentBuilds.awaitEnvironmentBuild }
+                  : {}),
+              }
+            : {}),
           sandboxEnvs: sandboxEnvsStorage,
           ...(workItemsStorage ? { workItems: workItemsStorage } : {}),
           workspaceRegistry,
@@ -2511,6 +2559,10 @@ export class MastraFactory {
                   await factoryProjectsStorage.ensureReady();
                   return (await factoryProjectsStorage.get({ orgId, id: factoryProjectId })) !== null;
                 },
+                durableSessionExists: async session => {
+                  await sourceControlStorage.ensureReady();
+                  return sourceControlStorage.sessionExists(session);
+                },
                 reconcileToolResults: () => factoryProcessor?.reconcileBoundThreads() ?? Promise.resolve(),
                 reconcileRunBinding: binding => factoryProcessor?.reconcileBinding(binding) ?? Promise.resolve(),
                 prepareBinding,
@@ -2943,6 +2995,7 @@ export class MastraFactory {
     this.#dispatcher?.start();
     this.#sessionUnloader?.start();
     this.#startSweeps();
+    this.#startAdoption();
     this.#startMetrics();
     // Outside the Mastra logger, which production runs at WARN. Under
     // `mastra factory dev` the CLI's ready banner reports boot time instead.
@@ -2982,6 +3035,30 @@ export class MastraFactory {
         );
       }
       clearTimeout(waited);
+    };
+  }
+
+  /** In the background, cards filed under another engine before this boot get board runs. */
+  #startAdoption(): void {
+    const adopt = this.#adoptOpenCards;
+    this.#adoptOpenCards = undefined;
+    if (!adopt) return;
+    const stopped = new AbortController();
+    const adopting = adopt(stopped.signal)
+      .then(({ adopted, skipped, failed }) => {
+        if (adopted > 0 || failed > 0) {
+          console.info(
+            `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
+          );
+        }
+      })
+      .catch(error =>
+        console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
+      );
+    // Shutdown adopts no further card, and waits for the ones being adopted.
+    this.#stopAdoption = async () => {
+      stopped.abort();
+      await adopting;
     };
   }
 
@@ -3030,7 +3107,9 @@ export class MastraFactory {
         );
       const stopSweeps = this.#stopSweeps;
       this.#stopSweeps = undefined;
-      await stopSweeps?.();
+      const stopAdoption = this.#stopAdoption;
+      this.#stopAdoption = undefined;
+      await Promise.all([stopSweeps?.(), stopAdoption?.()]);
       const stopMetrics = this.#stopMetrics;
       this.#stopMetrics = undefined;
       await stopMetrics?.().catch(() => undefined);

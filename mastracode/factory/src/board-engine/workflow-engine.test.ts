@@ -2261,4 +2261,255 @@ describe('the workflow board engine', () => {
       }),
     ).rejects.toThrow('not registered with Mastra');
   });
+
+  describe('adopting a card filed under the dispatcher engine', () => {
+    /** The card's move made as the dispatcher engine makes it: committed at once, with no board run. */
+    async function movedByDispatcher(storage: WorkItemsStorage, id: string, stage: string, identity: string) {
+      const boards = createBoardRegistry();
+      const transitionService = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards });
+      const dispatcher = new DispatcherBoardEngine({ transitionService, workItems: storage, boards });
+      const request = await personMove(storage, id, stage, identity)();
+      const { stages } = (await storage.get({ orgId: ORG, id }))!;
+      const result = await dispatcher.requestMove({ ...request, reenter: stages.includes(stage) });
+      expect(result).toMatchObject({ status: 'accepted' });
+    }
+
+    const card = (id: string) => ({ orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: id });
+
+    it('takes on a card whose phase run the dispatcher queued as running, naming that run', async () => {
+      const { storage, engine, item } = await setup();
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      const [queued] = await storage.listDeferredDecisions(ORG, PROJECT_ID, {
+        workItemId: item.id,
+        statuses: ['pending'],
+      });
+      expect(queued?.decision.type).toBe('invokeSkill');
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'running',
+        phase: 'planning',
+        probes: 0,
+        deadlineAt: expect.any(Number),
+      });
+      // The run it names is the queued one: a Stop of it reaches the card.
+      await engine.runStopped({ ...card(item.id), role: 'work', runKey: String(queued!.decision.idempotencyKey) });
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({
+        state: 'needs_attention',
+        reason: 'Stopped by a person.',
+      });
+    });
+
+    it('takes on a card whose phase run waits for a go-ahead as awaiting its Start', async () => {
+      const { storage, engine, item } = await setup();
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      const now = new Date();
+      const [claimed] = await storage.claimDeferredDecisions({
+        ownerId: 'worker',
+        now,
+        leaseExpiresAt: new Date(now.getTime() + 30_000),
+        limit: 10,
+      });
+      await storage.proposeDeferredDecision(
+        { id: claimed!.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'worker' },
+        now,
+      );
+
+      await engine.adopt(card(item.id));
+
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'awaiting_start',
+        phase: 'planning',
+        probes: 0,
+      });
+    });
+
+    it("takes on a card whose session is parked on a person's answer as awaiting approval", async () => {
+      const parkedFor: string[] = [];
+      const runs: FactoryCardRuns = {
+        inFlight: async () => false,
+        stop: async () => false,
+        parked: async asked => {
+          parkedFor.push(asked.role);
+          return true;
+        },
+      };
+      const { storage, engine, item } = await setup({ runs });
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+
+      await engine.adopt(card(item.id));
+
+      expect(parkedFor).toEqual(['work']);
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'awaiting_approval',
+        phase: 'planning',
+        probes: 0,
+      });
+    });
+
+    it('takes on a card whose phase has nothing going as awaiting its Start, and others by their phase', async () => {
+      const { engine, item } = await setup();
+
+      await engine.adopt(card(item.id));
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'awaiting_start',
+        phase: 'planning',
+        probes: 0,
+      });
+
+      for (const [stage, state] of [
+        ['intake', 'resting'],
+        ['done', 'terminal'],
+      ] as const) {
+        const { storage: other, engine: fresh, item: filed } = await setup();
+        await other.update({ orgId: ORG, id: filed.id, userId: 'user-1', patch: { stages: [stage] } });
+        await fresh.adopt(card(filed.id));
+        expect(await fresh.describe({ workItemId: filed.id })).toEqual({ state, phase: stage, probes: 0 });
+      }
+    });
+
+    it('leaves a card its run already holds as it is, and takes a card on once however often asked', async () => {
+      const { storage, engine, mastra, runsUrl, item } = await setup();
+      await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-1')());
+      const held = await engine.describe({ workItemId: item.id });
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+      expect(await engine.describe({ workItemId: item.id })).toEqual(held);
+
+      // Two processes taking on the same card at once: one of them does.
+      const { item: other } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:2' },
+            title: 'Another item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-2', branch: 'factory/other', threadId: 'thread-2' },
+        resourceId: 'resource-2',
+        kickoffKey: 'kickoff-2',
+        kickoffMessage: null,
+      });
+      const { engine: second } = replica(storage, runsUrl);
+      const adopted = await Promise.all([engine.adopt(card(other.id)), second.adopt(card(other.id))]);
+      expect(adopted.filter(Boolean)).toHaveLength(1);
+      const recorded = await engine.describe({ workItemId: other.id });
+      expect(recorded).toEqual({ state: 'awaiting_start', phase: 'planning', probes: 0 });
+      // A process that read the card before the other one took it on still leaves it as it is.
+      vi.spyOn(second.workflow, 'getWorkflowRunById').mockResolvedValueOnce(null);
+      await expect(second.adopt(card(other.id))).resolves.toBe(false);
+      expect(await engine.describe({ workItemId: other.id })).toEqual(recorded);
+      await expect(engine.adopt(card(other.id))).resolves.toBe(false);
+      await expect(second.adopt(card(other.id))).resolves.toBe(false);
+      expect(await engine.describe({ workItemId: other.id })).toEqual(recorded);
+
+      // The run keeps ids, keys and states: nothing of the card itself.
+      const stored = await mastra.getWorkflow('factory-board').getWorkflowRunById(boardRunId(other.id));
+      const snapshot = JSON.stringify(stored);
+      expect(snapshot).not.toContain('Another item');
+      expect(snapshot).not.toContain(ORG);
+      expect(snapshot).not.toContain('user-1');
+    });
+
+    it('takes a card on afresh when its run records a phase it left under the other engine', async () => {
+      const { storage, engine, item } = await setup();
+      // On the workflow engine, the card rests in Intake; switched back, the dispatcher moves it on.
+      await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-1')());
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'resting', phase: 'intake' });
+      // The run the card had in Planning before is over.
+      const now = new Date();
+      for (const claimed of await storage.claimDeferredDecisions({
+        ownerId: 'worker',
+        now,
+        leaseExpiresAt: new Date(now.getTime() + 30_000),
+        limit: 10,
+      })) {
+        await storage.completeDeferredDecision(
+          { id: claimed.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'worker' },
+          now,
+        );
+      }
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-2');
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'running', phase: 'planning' });
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+    });
+
+    it("takes a card on afresh when its run records another board's phase of the same name", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const dir = mkdtempSync(join(tmpdir(), 'factory-board-runs-'));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      // Parked's Planning is where cards rest; Work's Planning runs the planning agent.
+      const parked = defineBoard({
+        id: 'parked',
+        name: 'Parked',
+        initialPhase: 'planning',
+        phases: {
+          planning: { name: 'Planning', kind: 'resting', nextPhases: ['done'] },
+          done: { name: 'Done', kind: 'terminal' },
+        },
+      });
+      const boards = createBoardRegistry({ boards: [parked] });
+      const engine = new WorkflowBoardEngine({
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards }),
+        workItems: storage,
+        boards,
+      });
+      const mastra = new Mastra({
+        storage: new LibSQLStore({ id: `board-runs-${randomUUID()}`, url: `file:${join(dir, 'runs.db')}` }),
+        workflows: engine.workflows,
+        logger: false,
+      });
+      onTestFinished(() => mastra.shutdown().catch(() => undefined));
+      const { item } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+            title: 'Factory item',
+            stages: ['intake'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/item', threadId: 'thread-1' },
+        resourceId: 'resource-1',
+        kickoffKey: 'kickoff-1',
+        kickoffMessage: null,
+      });
+      const move = await personMove(storage, item.id, 'planning', 'drag-1')();
+      await expect(engine.requestMove({ ...move, board: 'parked' })).resolves.toMatchObject({ status: 'accepted' });
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'resting',
+        phase: 'planning',
+        probes: 0,
+      });
+      // Switched back, the other engine moved it to Work's Planning, a phase of the same name.
+      await storage.update({
+        orgId: ORG,
+        id: item.id,
+        userId: 'user-1',
+        patch: { board: 'work', stages: ['planning'] },
+      });
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'awaiting_start',
+        phase: 'planning',
+        probes: 0,
+      });
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+    });
+  });
 });

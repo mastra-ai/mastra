@@ -23,6 +23,7 @@ import {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from './pages';
 import type {
+  KnowledgeListedPin,
   KnowledgeNote,
   KnowledgePage,
   KnowledgePageActivityAction,
@@ -480,6 +481,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return Promise.all(input.paths.map(path => this.getPageByPath({ scopeId: input.scopeId, path, read: input.read })));
   }
 
+  async getPagesAtPaths(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    return Promise.all(input.lookups.map(lookup => this.getPageByPath({ ...lookup, read: input.read })));
+  }
+
   async getLastChildPositions(input: { parentIds: string[] }): Promise<Record<string, string | null>> {
     return Object.fromEntries(
       [...new Set(input.parentIds)].map(id => [id, this.#children(id).sort(byPosition).at(-1)?.position ?? null]),
@@ -748,7 +756,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
    * (the moved root for a move, the source's live children for a merge). Only live pages count;
    * `rootCounts` is false for a merge, whose root (the source) is deleted.
    */
-  #checkCarry(pageId: string, subtree: Subtree, parent: KnowledgePage, rootCounts: boolean): void {
+  #checkCarry(pageId: string, subtree: Subtree, parent: KnowledgePage, rootCounts: boolean, rootKey?: string): void {
     if (subtree.some(entry => entry.page.id === parent.id)) {
       throw new Error(`Knowledge page ${pageId} can't move under itself or its own subtree`);
     }
@@ -759,11 +767,12 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (deepest > MAX_KNOWLEDGE_PAGE_DEPTH) throw new KnowledgePageDepthError(pageId);
     const arriving = rootCounts ? [subtree[0]!.page] : live.filter(entry => entry.relativeDepth === 1).map(e => e.page);
     for (const page of arriving) {
-      if (page.key === undefined) continue;
-      const clash = this.#childByKey(parent.id, page.key, page.id);
+      const key = rootCounts && rootKey !== undefined ? rootKey : page.key;
+      if (key === undefined) continue;
+      const clash = this.#childByKey(parent.id, key, page.id);
       // A merge deletes the source, so a source that is itself a child of the target frees its key.
       if (clash && (rootCounts || clash.id !== pageId)) {
-        throw new KnowledgePageKeyConflictError(page.key, parent.id);
+        throw new KnowledgePageKeyConflictError(key, parent.id);
       }
     }
   }
@@ -772,11 +781,16 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const page = this.#livePage(input.id);
     if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
+    if (input.key !== undefined) {
+      const problem = knowledgePageKeyProblem(input.key);
+      if (problem) throw new Error(problem);
+    }
     const parent = this.#livePage(input.parentId);
     const subtree = this.#subtree(page);
-    this.#checkCarry(page.id, subtree, parent, true);
+    this.#checkCarry(page.id, subtree, parent, true, input.key);
     const scopeId = parent.isScope ? parent.id : parent.scopeId;
     for (const { page: carried } of subtree) carried.scopeId = scopeId;
+    if (input.key !== undefined) page.key = input.key;
     page.position = input.position ?? this.#nextPosition(parent.id);
     page.parentId = parent.id;
     page.version++;
@@ -1142,9 +1156,42 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return clone(pin);
   }
 
+  async listPinsByTier(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    limit?: number;
+  }) {
+    const { tiers, count, limit, ...filters } = input;
+    const rank = (pin: KnowledgePin) => tiers.findIndex(tier => pin.audience.some(entry => tier.includes(entry)));
+    // A stable sort keeps newest first within a tier.
+    const pins = this.#matchingPins({ ...filters, audience: tiers.flat() }).sort((a, b) => rank(a) - rank(b));
+    return {
+      pins: pins.slice(0, pageSize(limit)).map(pin => this.#listed(pin)),
+      ...(count ? { total: pins.length } : {}),
+    };
+  }
+
   async listPins(input: Parameters<Store['listPins']>[0]) {
+    const pins = this.#matchingPins(input);
+    const { items, nextCursor } = paginate(pins, input.cursor, input.limit);
+    return {
+      pins: items.map(pin => this.#listed(pin)),
+      ...(nextCursor ? { nextCursor } : {}),
+      ...(input.count ? { total: pins.length } : {}),
+    };
+  }
+
+  #listed(pin: KnowledgePin): KnowledgeListedPin {
+    return { ...clone(pin), pageName: this.#pages.get(pin.pageId)!.name };
+  }
+
+  /** The pins {@link listPins} lists, newest first, before paging. */
+  #matchingPins(input: Omit<Parameters<Store['listPins']>[0], 'cursor' | 'limit' | 'count'>): KnowledgePin[] {
     const audience = input.audience === 'all' ? null : new Set(input.audience);
-    const pins = [...this.#pins.values()]
+    return [...this.#pins.values()]
       .filter(pin => {
         const page = this.#pages.get(pin.pageId);
         if (!page || page.deletedAt || !this.#pageReadable(page, input.read)) return false;
@@ -1155,11 +1202,5 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
         return !audience || pin.audience.some(entry => audience.has(entry));
       })
       .sort(newestFirst);
-    const { items, nextCursor } = paginate(pins, input.cursor, input.limit);
-    return {
-      pins: items.map(pin => ({ ...clone(pin), pageName: this.#pages.get(pin.pageId)!.name })),
-      ...(nextCursor ? { nextCursor } : {}),
-      ...(input.count ? { total: pins.length } : {}),
-    };
   }
 }
