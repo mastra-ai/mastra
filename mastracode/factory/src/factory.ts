@@ -269,7 +269,12 @@ import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-wat
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
-import { createWorkspaceFactory, FACTORY_PLANS_DIR, FactoryWorkspaceRegistry } from './workspace.js';
+import {
+  createWorkspaceFactory,
+  FACTORY_PLANS_DIR,
+  FactoryWorkspaceRegistry,
+  isActiveReviewBinding,
+} from './workspace.js';
 import type { FactorySandboxStart } from './workspace.js';
 
 type BuildApiRoutesDeps = Pick<FactoryApiRoutesDeps, 'controller' | 'authStorage'>;
@@ -2227,10 +2232,7 @@ export class MastraFactory {
                           // A lookup that throws aborts the review rather than
                           // re-publish it as the App.
                           const binding = await findSessionRunBinding(requestContext, workItemsStorage);
-                          if (!binding || binding.role !== REVIEW_CONTEXT || binding.status !== 'active') {
-                            return undefined;
-                          }
-                          if (binding.orgId !== orgId) return undefined;
+                          if (!isActiveReviewBinding(binding, orgId)) return undefined;
                           // Strict read: a settings failure rejects rather than
                           // reading as "no PAT configured", so a review is never
                           // published as the App on a credential lookup that
