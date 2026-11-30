@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { serializeSandboxTemplate } from './template.js';
 import * as platformWorkspace from './index.js';
-import { Template } from './index.js';
+import { Template, getSandboxTemplateBuildLogs } from './index.js';
 import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './index.js';
 
 describe('Template', () => {
@@ -181,6 +181,67 @@ describe('Template', () => {
       },
       templateBuildEnvs: { GH_TOKEN: 'ghs_build_only' },
     });
+  });
+
+  it('asks for a rebuild only when told to', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ status: 'pending', templateId: 'tpl_123' }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    const options = {
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      sandboxProvider: 'e2b' as const,
+      fetch: fetchMock,
+    };
+
+    await Template()
+      .runCmd('pnpm install')
+      .build({ ...options, rebuild: true });
+    await Template().runCmd('pnpm install').build(options);
+
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string).rebuild).toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body as string)).not.toHaveProperty('rebuild');
+  });
+
+  it('reads a build log from an offset, and reads a missing build as undefined', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const page = {
+      entries: [{ timestamp: '2026-11-30T20:00:00.000Z', level: 'info', message: 'Step 3/9 pnpm install' }],
+      nextOffset: 4,
+      done: false,
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(page), { status: 200, headers: { 'content-type': 'application/json' } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'Template build not found' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    const options = {
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      sandboxProvider: 'e2b' as const,
+      fetch: fetchMock,
+    };
+
+    await expect(getSandboxTemplateBuildLogs('tpl 1', { ...options, offset: 3 })).resolves.toEqual(page);
+    const url = new URL(String(fetchMock.mock.calls[0]![0]));
+    expect(url.pathname).toBe('/v1/e2b/projects/proj_123/sandbox/templates/builds/tpl%201/logs');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ environmentId: 'env_123', offset: '3' });
+
+    await expect(getSandboxTemplateBuildLogs('tpl_gone', options)).resolves.toBeUndefined();
+    expect(new URL(String(fetchMock.mock.calls[1]![0])).searchParams.get('offset')).toBe('0');
   });
 
   it('exposes only fluent template methods on the public builder type', () => {

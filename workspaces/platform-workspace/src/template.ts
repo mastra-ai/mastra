@@ -65,6 +65,14 @@ export interface SandboxTemplateBuildOptions extends PlatformClientOptions {
   environmentId?: string;
 }
 
+export interface SandboxTemplateStartBuildOptions extends SandboxTemplateBuildOptions {
+  /**
+   * Build again even when this definition's last build failed. A failed build
+   * otherwise stays failed until the definition changes.
+   */
+  rebuild?: boolean;
+}
+
 export interface SandboxTemplateBuildResult {
   status: 'ready' | 'pending' | 'failed';
   templateId: string;
@@ -91,7 +99,7 @@ export interface SandboxTemplateBuilder {
    */
   docker(): SandboxTemplateBuilder;
   /** Start or reuse this template's provider build without provisioning a sandbox. */
-  build(options?: SandboxTemplateBuildOptions): Promise<SandboxTemplateBuildResult>;
+  build(options?: SandboxTemplateStartBuildOptions): Promise<SandboxTemplateBuildResult>;
   runCmd(command: string | string[]): SandboxTemplateBuilder;
   setWorkdir(path: string): SandboxTemplateBuilder;
   /**
@@ -151,7 +159,7 @@ class SerializableSandboxTemplateBuilder implements SandboxTemplateBuilder {
     return this.#append('docker', [true]);
   }
 
-  async build(options: SandboxTemplateBuildOptions = {}): Promise<SandboxTemplateBuildResult> {
+  async build(options: SandboxTemplateStartBuildOptions = {}): Promise<SandboxTemplateBuildResult> {
     return buildSandboxTemplate(this, options);
   }
 
@@ -274,7 +282,7 @@ export function getSandboxTemplateBuildEnvs(template: SandboxTemplateBuilder): R
 
 async function buildSandboxTemplate(
   template: SandboxTemplateBuilder,
-  options: SandboxTemplateBuildOptions,
+  options: SandboxTemplateStartBuildOptions,
 ): Promise<SandboxTemplateBuildResult> {
   const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
   if (!environmentId) {
@@ -290,6 +298,7 @@ async function buildSandboxTemplate(
       environmentId,
       templateDefinition: serializeSandboxTemplate(template),
       ...(templateBuildEnvs !== undefined && { templateBuildEnvs }),
+      ...(options.rebuild === true && { rebuild: true }),
     }),
   });
   return (await response.json()) as SandboxTemplateBuildResult;
@@ -321,6 +330,45 @@ export async function getSandboxTemplateBuild(
       query: { environmentId },
     });
     return (await response.json()) as SandboxTemplateBuildStatus;
+  } catch (error) {
+    if (error instanceof PlatformApiError && error.status === 404) return undefined;
+    throw error;
+  }
+}
+
+export interface SandboxTemplateBuildLogEntry {
+  timestamp: string;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface SandboxTemplateBuildLogs {
+  entries: SandboxTemplateBuildLogEntry[];
+  /** Pass as `offset` on the next read to get only newer lines. */
+  nextOffset: number;
+  /** The build has finished, so no more lines will arrive. */
+  done: boolean;
+}
+
+/**
+ * Reads one template build's log lines from `offset`, in the environment it
+ * was started in. Secrets are masked by the platform. `undefined` when the
+ * environment has no such build.
+ */
+export async function getSandboxTemplateBuildLogs(
+  templateId: string,
+  options: SandboxTemplateBuildOptions & { offset?: number } = {},
+): Promise<SandboxTemplateBuildLogs | undefined> {
+  const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
+  if (!environmentId) {
+    throw new Error('environmentId is required. Pass it or set MASTRA_ENVIRONMENT_ID.');
+  }
+  const client = new PlatformClient(options);
+  try {
+    const response = await client.requestProvider(`/sandbox/templates/builds/${encodeURIComponent(templateId)}/logs`, {
+      query: { environmentId, offset: options.offset ?? 0 },
+    });
+    return (await response.json()) as SandboxTemplateBuildLogs;
   } catch (error) {
     if (error instanceof PlatformApiError && error.status === 404) return undefined;
     throw error;
