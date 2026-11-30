@@ -66,7 +66,7 @@ import { applyCurrentThreadPack, listResolvableModePacks } from './model-packs/a
 import type { OnboardingResult } from './onboarding-inline.js';
 import { OnboardingInlineComponent } from './onboarding-inline.js';
 import { showModalOverlay } from './overlay.js';
-import { createPendingThread } from './pending-thread.js';
+import { createRequestedThread, takePendingThreadRequest } from './pending-thread.js';
 import { promptForApiKeyIfNeeded } from './prompt-api-key.js';
 
 import {
@@ -571,7 +571,8 @@ export class MastraTUI {
     if (!this.state.pendingNewThread) return inFlight;
     this.state.pendingNewThread = false;
     // A /new issued while an earlier creation runs gets its own thread once that creation settles.
-    const start = () => createPendingThread(this.state);
+    const request = takePendingThreadRequest(this.state);
+    const start = () => createRequestedThread(this.state, request);
     const creation: Promise<void> = (inFlight ? inFlight.then(start, start) : start()).then(
       () => undefined,
       (error: unknown) => {

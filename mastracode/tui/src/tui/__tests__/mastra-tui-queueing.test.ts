@@ -629,6 +629,37 @@ describe('MastraTUI queueing', () => {
     },
   );
 
+  it('keeps a submitted prompt on its isolated thread when a plain /new follows before creation starts', async () => {
+    let finishEarlier!: () => void;
+    const create = vi
+      .fn()
+      .mockReturnValueOnce(new Promise<void>(resolve => (finishEarlier = resolve)))
+      .mockResolvedValue(undefined);
+    const queueMessage = vi.fn().mockResolvedValue(undefined);
+    const tui = Object.create(MastraTUI.prototype) as { state: any; queueFollowUpMessage: (text: string) => void };
+    tui.state = {
+      session: { queueMessage, thread: { create }, stream: { isActive: () => true } },
+      pendingNewThread: true,
+      pendingQueueSubmissions: 0,
+      pendingSlashCommands: [],
+      pendingSlashCommandMessageIds: [],
+      pendingImages: [],
+      ui: { requestRender: vi.fn() },
+    };
+    (tui as any).getEventContext = () => ({ state: tui.state });
+
+    tui.queueFollowUpMessage('for the ordinary thread');
+    requestPendingThread(tui.state, true);
+    tui.queueFollowUpMessage('for the isolated thread');
+    requestPendingThread(tui.state, false);
+    finishEarlier();
+    await vi.waitFor(() => expect(tui.state.pendingQueueSubmissions).toBe(0));
+
+    expect(create.mock.calls).toEqual([[{}], [{ isolatedMemory: true }]]);
+    expect(tui.state.pendingNewThread).toBe(true);
+    expect(tui.state.pendingThreadIsolatedMemory).toBe(false);
+  });
+
   it('runs held slash commands when the last queued submission fails while idle', async () => {
     const handleSlashCommand = vi.fn().mockResolvedValue(undefined);
     const queueMessage = vi.fn().mockRejectedValue(new Error('queue failed'));
