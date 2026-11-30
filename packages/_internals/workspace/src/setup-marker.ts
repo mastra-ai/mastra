@@ -123,6 +123,8 @@ export interface GuardedRepoStepsOptions {
    * build carries on with the other repositories.
    */
   continueOnFailure: boolean;
+  /** Seconds a guarded clone or pin step waits before its one retry. Defaults to 5. */
+  retryDelaySeconds?: number;
 }
 
 /**
@@ -142,6 +144,7 @@ export function guardedRepoSteps({
   setupCommands,
   markerCommand,
   continueOnFailure,
+  retryDelaySeconds = 5,
 }: GuardedRepoStepsOptions): string[] {
   if (!REPO_DIR_PATTERN.test(repoDir)) {
     throw new TypeError(`Repository directory "${repoDir}" must match ${REPO_DIR_PATTERN}.`);
@@ -152,8 +155,10 @@ export function guardedRepoSteps({
   const errors = `${failed}.err`;
   // git's stderr lands in a scratch file that becomes the failure file only
   // when the command fails; the build log still gets it on failure.
+  // A failing clone or pin is tried once more, so a network blip doesn't fail
+  // the repository; the second attempt's error is the one at the end of the file.
   const recorded = (command: string, cleanup = '') =>
-    `mkdir -p "${CLONE_FAILED_MARKER_DIR}" && { ( ${command} ) 2> "${errors}" && rm -f "${errors}" || { cat "${errors}" >&2; ${cleanup}mv "${errors}" "${failed}"; }; }`;
+    `mkdir -p "${CLONE_FAILED_MARKER_DIR}" && { ( ${command} || { sleep ${retryDelaySeconds}; ${cleanup}${command}; } ) 2> "${errors}" && rm -f "${errors}" || { cat "${errors}" >&2; ${cleanup}mv "${errors}" "${failed}"; }; }`;
   const clone = `rm -f "${failed}" && ${recorded(cloneCommand, `rm -rf "${repoDir}"; `)}`;
   const skipIfFailed = (step: string) => `[ -e "${failed}" ] || { ${step}; }`;
   const pins = pinCommands.map((command, index) =>

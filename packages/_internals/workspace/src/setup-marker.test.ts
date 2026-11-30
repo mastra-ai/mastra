@@ -204,6 +204,7 @@ describe('guardedRepoSteps', () => {
         setupCommands: ['touch setup-ran'],
         markerCommand: setupMarkerCommand('sha256:x', repoSetupMarkerPath(repoDir)),
         continueOnFailure: true,
+        retryDelaySeconds: 0,
       });
 
     afterEach(() => rmSync(tmp, { recursive: true, force: true }));
@@ -239,6 +240,27 @@ describe('guardedRepoSteps', () => {
       expect(existsSync(join(build, SETUP_FAILED_MARKER_PATH))).toBe(false);
       expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(true);
       expect(existsSync(join(build, repoCloneFailedPath('widgets')))).toBe(false);
+    });
+
+    it('clones on the second try when the first one fails', () => {
+      setup();
+      // Fails once, like a network blip, then clones.
+      const flaky = `[ -e blip ] && git clone --depth=1 --single-branch 'file://${origin}' 'widgets' || { touch blip; echo blip >&2; false; }`;
+      runAll(
+        guardedRepoSteps({
+          repoDir: 'widgets',
+          cloneCommand: flaky,
+          // No pin step, which would clone again on its own.
+          pinCommands: [],
+          setupCommands: ['touch setup-ran'],
+          markerCommand: setupMarkerCommand('sha256:x', repoSetupMarkerPath('widgets')),
+          continueOnFailure: true,
+          retryDelaySeconds: 0,
+        }),
+      );
+      expect(existsSync(join(build, 'blip'))).toBe(true);
+      expect(existsSync(join(build, repoCloneFailedPath('widgets')))).toBe(false);
+      expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(true);
     });
 
     it('records a commit that cannot be fetched and skips the setup', () => {
