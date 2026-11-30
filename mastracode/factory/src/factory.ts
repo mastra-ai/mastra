@@ -758,7 +758,7 @@ export class MastraFactory {
     if (!hostScopes.resolved) throw new Error(`MastraFactory: 'scopes': ${hostScopes.reason}`);
     if (config.includeDefaultBoards !== undefined) warnIncludeDefaultBoards();
     this.#boards = createBoardRegistry({ boards: config.boards });
-    // Factory would queue that phase's runs and never start one.
+    // The dispatcher fails every run such a phase queues (`unsupported_agent`): refuse the board before a card enters it.
     const strays = findUnknownAgentPhases(this.#boards, FACTORY_AGENTS).map(
       ({ boardId, phaseId, agentId }) => `board '${boardId}' phase '${phaseId}' runs on agent '${agentId}'`,
     );
