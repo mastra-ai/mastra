@@ -56,9 +56,13 @@ export const ComposerModelSwitcher = () => {
   if (policy.active && policy.pickerVisible === false) {
     const lockedLabel = selectedProvider && selectedModel ? `${selectedProvider}/${selectedModel}` : 'Locked by admin';
     return (
-      <Badge icon={<IconLock />} data-testid="composer-model-locked">
-        {lockedLabel}
-      </Badge>
+      <>
+        {/* The notice under the chat still opens the guide while the picker is locked. */}
+        <ModelSetupGuide />
+        <Badge icon={<IconLock />} data-testid="composer-model-locked">
+          {lockedLabel}
+        </Badge>
+      </>
     );
   }
 

@@ -194,6 +194,21 @@ describe('ComposerModelSwitcher', () => {
       expect(within(guide).queryByRole('button', { name: 'Set it up' })).toBeNull();
     });
 
+    it('opens the guide from the notice while an admin has locked the picker', async () => {
+      mockProviderRequests(Promise.resolve(), missingKeyProviders);
+      server.use(
+        http.get(`${BASE_URL}/api/editor/builder/settings`, () =>
+          HttpResponse.json({ enabled: true, modelPolicy: { active: true, pickerVisible: false } }),
+        ),
+      );
+      renderSwitcher({ provider: 'anthropic', model: 'claude-sonnet-4-5' });
+      await screen.findByTestId('composer-model-locked');
+
+      fireEvent.click(within(await screen.findByRole('status')).getByRole('button', { name: 'How to set it up' }));
+
+      expect(await screen.findByRole('dialog', { name: 'Use your Anthropic key' })).toBeTruthy();
+    });
+
     it("on Mastra Platform, links to the project's environment variables instead of .env", async () => {
       window.MASTRA_CLOUD_API_ENDPOINT = 'https://cloud.mastra.ai';
       window.MASTRA_ORGANIZATION_ID = 'org_1';
