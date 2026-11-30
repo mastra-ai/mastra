@@ -139,6 +139,8 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
+      serializedWriteTransactions: true,
     } as const;
   }
 
