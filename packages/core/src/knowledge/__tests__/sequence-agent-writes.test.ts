@@ -1,0 +1,229 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { standardSchemaToJSONSchema } from '../../schema';
+import type { KnowledgeStorage, KnowledgeSequencesStorage } from '../../storage/domains/knowledge';
+import { InMemoryStore } from '../../storage/mock';
+import { knowledgeMemoryScopes } from '../declarations';
+import { Knowledge } from '../index';
+import { agentRunContext } from './agent-run-context';
+
+type Result = Record<string, any>;
+const minutes = (n: number) => new Date(Date.now() + n * 60_000).toISOString();
+
+describe('knowledge_sequence: agents write their own items', () => {
+  let storage: InMemoryStore;
+  let store: KnowledgeStorage;
+  let sequences: KnowledgeSequencesStorage;
+  let knowledge: Knowledge;
+
+  const toolsOf = (k: Knowledge) => k.createTools();
+  const propertiesOf = (tool: string) =>
+    (
+      standardSchemaToJSONSchema(toolsOf(knowledge)[tool]!.inputSchema as never, { io: 'input' }) as {
+        properties: Record<string, { properties?: Record<string, unknown> }>;
+      }
+    ).properties;
+  const as = (agentId: string | undefined, held: string[], k = knowledge) => {
+    const tools = toolsOf(k);
+    return async (tool: string, input: Record<string, unknown>): Promise<Result> => {
+      const context = agentRunContext(agentId ?? 'unused', held) as Record<string, any>;
+      if (agentId === undefined) delete context.agent.agentId;
+      return (await tools[tool]!.execute!(input as never, context as never)) as Result;
+    };
+  };
+  const sam = () => as('sam', ['org:acme', 'resource:u-acme']);
+  const pat = () => as('pat', ['org:acme', 'resource:u-acme']);
+
+  async function sequence(name: string, orderBy: 'timeline' | 'position' = 'timeline', scope = 'org:acme') {
+    const written = await sam()('knowledge_page', { op: 'write', scope, name, body: `The ${name} log.` });
+    await sequences.markSequence({ pageId: written.page.id, orderBy });
+    return { id: written.page.id as string, ref: written.page.ref as string };
+  }
+  const events = async (pageId: string) =>
+    (await store.listPageActivity({ read: 'all' as never, pageId })).events.filter(
+      event => event.action === 'sequence-updated',
+    );
+
+  beforeEach(async () => {
+    storage = new InMemoryStore();
+    store = (await storage.getStore('knowledge'))!;
+    sequences = store.sequences!;
+    knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+    (knowledge as any).logger = { warn() {}, debug() {}, info() {}, error() {} };
+  });
+
+  it('appends an item owned by the agent, under a minted id, and reads it back', async () => {
+    const log = await sequence('Deploys');
+    const appended = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      title: 'Shipped v2',
+      body: 'All green.',
+    });
+    expect(appended.item).toMatchObject({ title: 'Shipped v2', body: 'All green.', version: 1 });
+    expect(appended.item.ref).toMatch(new RegExp(`^${log.ref}@[0-9A-Z]{26}$`));
+
+    const [stored] = (await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items;
+    expect(stored!.writtenBy).toBe('agent:sam');
+    expect(stored!.externalId).toMatch(/^agent:sam\/[0-9A-Z]{26}$/);
+
+    const read = await sam()('knowledge_read', { page: appended.item.ref });
+    expect(read.item ?? read.sequence?.items?.[0]).toMatchObject({ title: 'Shipped v2' });
+  });
+
+  it('edits and removes only its own items, with the version it read', async () => {
+    const log = await sequence('Deploys');
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'first' });
+
+    await expect(
+      pat()('knowledge_sequence', { op: 'edit', item: item.ref, version: 1, body: 'hijack' }),
+    ).rejects.toThrow(/not found/i);
+    await expect(pat()('knowledge_sequence', { op: 'remove', item: item.ref, version: 1 })).rejects.toThrow(
+      /not found/i,
+    );
+
+    const edited = await sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 1, body: 'second' });
+    expect(edited.item).toMatchObject({ body: 'second', version: 2 });
+    await expect(
+      sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 1, body: 'stale' }),
+    ).rejects.toThrow(/version 2/);
+    const removed = await sam()('knowledge_sequence', { op: 'remove', item: item.ref, version: 2 });
+    expect(removed).toMatchObject({ removed: item.ref });
+  });
+
+  it('never edits an importer item', async () => {
+    const log = await sequence('general');
+    await sequences.upsertItem({
+      sequenceId: log.id,
+      externalId: 'm1',
+      occurredAt: new Date(),
+      body: 'hi',
+      writtenBy: 'importer:slack',
+    });
+    const read = await sam()('knowledge_read', { page: log.ref });
+    const ref = read.sequence.items[0].ref;
+    await expect(sam()('knowledge_sequence', { op: 'edit', item: ref, version: 1, body: 'x' })).rejects.toThrow(
+      /not found/i,
+    );
+    await expect(sam()('knowledge_sequence', { op: 'remove', item: ref, version: 1 })).rejects.toThrow(/not found/i);
+  });
+
+  it('keeps occurredAt within a minute ahead and a day back', async () => {
+    const log = await sequence('Deploys');
+    await expect(
+      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'future', occurredAt: minutes(2) }),
+    ).rejects.toThrow(/occurredAt/);
+    await expect(
+      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'old', occurredAt: minutes(-25 * 60) }),
+    ).rejects.toThrow(/occurredAt/);
+    const inside = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      body: 'ok',
+      occurredAt: minutes(-60),
+    });
+    expect(inside.item.body).toBe('ok');
+  });
+
+  it('puts a reply to a reply under its root, and refuses a reply to a deleted root', async () => {
+    const log = await sequence('Deploys');
+    const root = (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'root' })).item;
+    const reply = (await pat()('knowledge_sequence', { op: 'append', in: log.ref, body: 'reply', parent: root.ref }))
+      .item;
+    const nested = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'nested', parent: reply.ref });
+    expect(reply.parent).toBe(root.externalId);
+    expect(nested.item.parent).toBe(root.externalId);
+    expect(nested.parentIs).toBe(root.ref);
+
+    await sam()('knowledge_sequence', { op: 'remove', item: root.ref, version: 1 });
+    await expect(
+      pat()('knowledge_sequence', { op: 'append', in: log.ref, body: 'too late', parent: root.ref }),
+    ).rejects.toThrow(/deleted/);
+  });
+
+  it('needs contributor to append; an owner removes anyone’s item, logged as the owner', async () => {
+    const log = await sequence('Deploys');
+    const viewer = new Knowledge({ storage, scopes: knowledgeMemoryScopes({ orgRole: 'viewer' }), tools: true });
+    await expect(
+      as(
+        'vic',
+        ['org:acme', 'resource:u-acme'],
+        viewer,
+      )('knowledge_sequence', { op: 'append', in: log.ref, body: 'x' }),
+    ).rejects.toThrow(/needs contributor/);
+
+    // The resource scope makes its holder owner there.
+    const mine = await sequence('Private log', 'timeline', 'resource:u-acme');
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: mine.ref, body: 'mine' });
+    const moderated = await pat()('knowledge_sequence', { op: 'remove', item: item.ref, version: 1 });
+    expect(moderated).toMatchObject({ removed: item.ref });
+    expect((await events(mine.id)).map(event => event.provenance.author)).toEqual(['agent:pat', 'agent:sam']);
+
+    // On org:acme the run is an editor, not an owner: someone else's item stays not found.
+    const { item: other } = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'org item' });
+    await expect(pat()('knowledge_sequence', { op: 'remove', item: other.ref, version: 1 })).rejects.toThrow(
+      /not found/i,
+    );
+  });
+
+  it('refuses a run without an agent id', async () => {
+    const log = await sequence('Deploys');
+    await expect(
+      as(undefined, ['org:acme', 'resource:u-acme'])('knowledge_sequence', { op: 'append', in: log.ref, body: 'x' }),
+    ).rejects.toThrow(/agent id/i);
+  });
+
+  it('places items on a position sequence', async () => {
+    const steps = await sequence('Runbook', 'position');
+    const one = (await sam()('knowledge_sequence', { op: 'append', in: steps.ref, title: 'one' })).item;
+    await sam()('knowledge_sequence', { op: 'append', in: steps.ref, title: 'three' });
+    await sam()('knowledge_sequence', { op: 'append', in: steps.ref, title: 'two', after: one.ref });
+    const read = await sam()('knowledge_read', { page: steps.ref });
+    expect(read.sequence.items.map((item: Result) => item.title)).toEqual(['one', 'two', 'three']);
+  });
+
+  it('logs one sequence-updated event per call that changed an item, none for refusals', async () => {
+    const log = await sequence('Deploys');
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'a' });
+    await expect(sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 9, body: 'b' })).rejects.toThrow();
+    await expect(pat()('knowledge_sequence', { op: 'remove', item: item.ref, version: 1 })).rejects.toThrow();
+    expect(await events(log.id)).toHaveLength(1);
+    await sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 1, body: 'b' });
+    expect(await events(log.id)).toHaveLength(2);
+  });
+
+  it('makes a new page a sequence, order only, and appends to it', async () => {
+    const made = await sam()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Standups',
+      body: 'Daily notes.',
+      sequence: { orderBy: 'position' },
+    });
+    expect(await sequences.getSequence({ pageId: made.page.id })).toMatchObject({ orderBy: 'position' });
+    const appended = await sam()('knowledge_sequence', { op: 'append', in: made.page.ref, title: 'Mon' });
+    expect(appended.item.title).toBe('Mon');
+
+    const typed = await sam()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Typed',
+      sequence: { orderBy: 'timeline', itemTypes: { deploy: { label: 'Deploy' } } },
+    });
+    expect(typed).toMatchObject({ error: true, message: expect.stringContaining('sequence') });
+    await expect(
+      sam()('knowledge_page', { op: 'write', page: made.page.ref, body: 'x', sequence: { orderBy: 'timeline' } }),
+    ).rejects.toThrow(/only when creating/);
+    expect(Object.keys(propertiesOf('knowledge_page').sequence!.properties!)).toEqual(['orderBy']);
+  });
+
+  it('refuses a page that is not a sequence, and takes no external id from the caller', async () => {
+    await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Plain', body: 'Not a sequence.' });
+    await expect(sam()('knowledge_sequence', { op: 'append', in: 'Plain', body: 'x' })).rejects.toThrow(
+      /not a sequence/,
+    );
+    const properties = Object.keys(propertiesOf('knowledge_sequence'));
+    expect(properties).toContain('in');
+    expect(properties).not.toContain('externalId');
+    expect(properties).not.toContain('writtenBy');
+  });
+});
