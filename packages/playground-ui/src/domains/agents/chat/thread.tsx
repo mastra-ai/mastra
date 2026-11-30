@@ -112,7 +112,9 @@ export interface ThreadProps {
 }
 
 function landingDockClasses(landing: AgentChatFeatures['landing']) {
-  const base = 'static flex flex-1 flex-col justify-end pt-12 before:hidden';
+  // Eases with the side panels' slide, so opening one carries the landing down instead of snapping it there.
+  const base =
+    'static flex flex-1 flex-col justify-end pt-12 before:hidden transition-[padding] duration-slow ease-in-out-custom motion-reduce:transition-none';
   if (landing === 'bottom') return `${base} pb-(--chat-gutter)`;
   return `${base} pb-[max(--spacing(12),30dvh)]`;
 }
