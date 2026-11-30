@@ -4,7 +4,7 @@ import { MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '../../storage/domains/knowle
 import { Knowledge } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
-import { parseKnowledgeImporterFlushBody } from './host';
+import { knowledgeImporterFlushDigest, parseKnowledgeImporterFlushBody } from './host';
 import { knowledgeImportItemProblem } from './sink';
 import type { KnowledgeImporterOp, KnowledgeImportItem } from './types';
 
@@ -60,9 +60,17 @@ describe('importer item paths', () => {
     vi.restoreAllMocks();
   });
 
-  it('carries path through the flush body and its digest', () => {
-    const body = { ops: [{ op: 'upsert', item: { ...item({ sourceId: 'a' }), path: ['agents', 'tools'] } }] };
+  it('carries path through the flush body and its digest', async () => {
+    const at = (path: string[]): { ops: KnowledgeImporterOp[] } => ({
+      ops: [{ op: 'upsert', item: { ...item({ sourceId: 'a' }), path } }],
+    });
+    const body = at(['agents', 'tools']);
     expect(parseKnowledgeImporterFlushBody(body).ops[0]).toEqual(body.ops[0]);
+    // A resend with another path is another flush, not a replay of this one.
+    expect(await knowledgeImporterFlushDigest(at(['agents', 'tools']))).toBe(await knowledgeImporterFlushDigest(body));
+    expect(await knowledgeImporterFlushDigest(at(['agents', 'tool']))).not.toBe(
+      await knowledgeImporterFlushDigest(body),
+    );
     // Empty arrays and segments parse; the sink refuses them per op.
     expect(() =>
       parseKnowledgeImporterFlushBody({ ops: [{ op: 'declare', item: { sourceId: 'a', title: 'A', path: [''] } }] }),
@@ -173,6 +181,8 @@ describe('importer item paths', () => {
 
   it('does not warn about re-key when only malformed path items were refused', async () => {
     const { knowledge, run } = setup();
+    // Without re-key too: the warning is for valid path items the store can't place.
+    await withoutRekey(knowledge);
     const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
     const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'bad', path: ['a'], parent: 'x' }) }]);
     expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });

@@ -24,7 +24,8 @@ export interface KnowledgeImportDeclaration {
    * Where the item sits under the binding's target, as key segments: `['agents', 'tools']` puts it
    * at `<target>/agents/tools`, and its last segment is its page key. The host makes any missing
    * segment above it as an empty page, and the item that later sends that path takes the page over.
-   * Not with `parent` or `fallbackParent`. Stores that can't change a page's key refuse it.
+   * Not with `fallbackParent`, nor with `parent` other than null. Stores that can't change a page's key
+   * refuse it.
    * @experimental
    */
   path?: string[];
