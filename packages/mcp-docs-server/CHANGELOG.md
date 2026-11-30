@@ -1,5 +1,12 @@
 # @mastra/mcp-docs-server
 
+## 1.3.17-alpha.20
+
+### Patch Changes
+
+- Updated dependencies [[`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/core@1.87.0-alpha.14
+
 ## 1.3.17-alpha.19
 
 ### Patch Changes

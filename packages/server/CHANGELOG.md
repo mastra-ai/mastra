@@ -1,5 +1,14 @@
 # @mastra/server
 
+## 1.87.0-alpha.14
+
+### Patch Changes
+
+- Updated dependencies [[`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/core@1.87.0-alpha.14
+  - @mastra/mcp@2.12.0-alpha.2
+  - @mastra/mcp-apps-components@0.3.0
+
 ## 1.87.0-alpha.13
 
 ### Minor Changes
