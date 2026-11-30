@@ -676,6 +676,21 @@ describe('the workflow board engine', () => {
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(flagged);
   });
 
+  it("keeps a person's Stop when a retryable failure of the run it stopped is told after it", async () => {
+    const { storage, engine, item, binding } = await setup();
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+    const [started] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+    const runKey = String(started!.decision.idempotencyKey);
+    await engine.runStopped({ ...card, runKey });
+    const stopped = await engine.describe({ workItemId: item.id });
+    expect(stopped).toMatchObject({ state: 'needs_attention', reason: 'Stopped by a person.' });
+
+    // Attempt 1's report waited in the card's queue while its retry ran and was stopped.
+    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: started!.id, runKey });
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(stopped);
+  });
+
   it('leaves a card whose move queued no run alone when a failure of the run before it is told late', async () => {
     const { storage, runsUrl, item, binding } = await setup();
     const boards = createBoardRegistry();

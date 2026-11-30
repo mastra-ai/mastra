@@ -512,6 +512,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       if (previous.runKey === undefined && !RUN_STATES.has(previous.state)) return undefined;
       // An earlier attempt told after a later one: the later one already said where the run stands.
       if (failure.attempt < (previous.attempts ?? 0)) return undefined;
+      // A card that already needs attention (stopped, say) is not set going by a retry it won't get.
+      if (previous.state === 'needs_attention' && !failure.terminal) return undefined;
     }
     const key = `${failure.decisionId}:${failure.attempt}`;
     const heard = previous.countedFailures ?? [];
