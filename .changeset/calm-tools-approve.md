@@ -13,4 +13,4 @@ const controller = new AgentController({
 })
 ```
 
-Explicit tool and category policies still take precedence. The default remains `ask`.
+A default of `allow` runs tools without pausing unless the tool declares that the call requires approval through `requireApproval` or `needsApprovalFn`. Tool and category policies or grants remain more specific and can approve or deny those calls. The default remains `ask`.

@@ -284,7 +284,7 @@ const controller = new AgentController({
 })
 ```
 
-Explicit tool and category policies still take precedence. Map custom tools to categories with `toolCategoryResolver` on the controller:
+With `allow`, tools run without pausing unless the tool declares that the specific call requires approval through `requireApproval` or `needsApprovalFn`. A tool-level approval requirement still pauses because the controller fallback can't weaken the tool's own safety setting. Explicit Session tool and category policies or grants can override that requirement, and `deny` can make the controller default stricter. Map custom tools to categories with `toolCategoryResolver` on the controller:
 
 ```typescript
 const controller = new AgentController({

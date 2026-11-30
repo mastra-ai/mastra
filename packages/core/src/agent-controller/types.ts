@@ -299,6 +299,7 @@ export interface AgentControllerConfig<TState = {}> {
 
   /**
    * Default approval policy for tools without a more specific session policy or grant.
+   * An `'allow'` fallback does not bypass approval required by the tool itself.
    * Explicit tool and category policies continue to take precedence.
    * @default 'ask'
    */

@@ -4923,6 +4923,24 @@ export class Session<TState = unknown> {
    * by every other thread in the session.
    */
   resolveToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
+    return this.#resolveToolApproval(toolName, scope).policy;
+  }
+
+  /**
+   * Resolve a call that the tool runtime has already determined requires approval.
+   * A permissive controller fallback cannot weaken the tool's own declaration,
+   * while explicit Session rules and grants can still approve or deny the call.
+   * @internal
+   */
+  resolveRequiredToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
+    const resolved = this.#resolveToolApproval(toolName, scope);
+    return resolved.isDefault && resolved.policy === 'allow' ? 'ask' : resolved.policy;
+  }
+
+  #resolveToolApproval(
+    toolName: string,
+    scope?: string | RequestContext,
+  ): { policy: PermissionPolicy; isDefault: boolean } {
     const { threadId, state } =
       typeof scope === 'string' || scope === undefined
         ? { threadId: scope, state: this.state.get() as Record<string, unknown> }
@@ -4930,22 +4948,22 @@ export class Session<TState = unknown> {
     const rules = readPermissionRules(state);
 
     const toolPolicy = rules.tools[toolName];
-    if (toolPolicy === 'deny') return 'deny';
+    if (toolPolicy === 'deny') return { policy: 'deny', isDefault: false };
 
-    if (state.yolo === true) return 'allow';
+    if (state.yolo === true) return { policy: 'allow', isDefault: false };
 
-    if (toolPolicy) return toolPolicy;
+    if (toolPolicy) return { policy: toolPolicy, isDefault: false };
 
-    if (this.hasToolGrant(toolName, threadId)) return 'allow';
+    if (this.hasToolGrant(toolName, threadId)) return { policy: 'allow', isDefault: false };
 
     const category = this.#resolveCategory?.(toolName);
     if (category) {
-      if (this.hasCategoryGrant(category, threadId)) return 'allow';
+      if (this.hasCategoryGrant(category, threadId)) return { policy: 'allow', isDefault: false };
       const categoryPolicy = rules.categories[category];
-      if (categoryPolicy) return categoryPolicy;
+      if (categoryPolicy) return { policy: categoryPolicy, isDefault: false };
     }
 
-    return this.#defaultToolApprovalPolicy;
+    return { policy: this.#defaultToolApprovalPolicy, isDefault: true };
   }
 
   /**
@@ -5127,7 +5145,7 @@ export class Session<TState = unknown> {
     for (const gate of this.approval.list()) {
       if (gate.threadId !== undefined && gate.threadId !== threadId) continue;
       handled.add(address(gate.runId, gate.toolCallId));
-      const policy = this.resolveToolApproval(gate.toolName, threadId);
+      const policy = this.resolveRequiredToolApproval(gate.toolName, threadId);
       if (policy === 'ask') continue;
       if (this.run.isAbortRequested()) continue;
       this.approval.respond({
@@ -5154,7 +5172,7 @@ export class Session<TState = unknown> {
         if (!call.requiresApproval || !toolCallId || !toolName) continue;
         const key = address(run.runId, toolCallId);
         if (handled.has(key) || this.#answeredParkedApprovals.has(key)) continue;
-        const policy = this.resolveToolApproval(toolName, threadId);
+        const policy = this.resolveRequiredToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
         handled.add(key);
         this.#answeredParkedApprovals.add(key);
@@ -6795,7 +6813,7 @@ export class Session<TState = unknown> {
             const ownedCalls = runScope?.get(SOURCE_APPROVAL_CALLS_KEY) ?? new Set<string>();
             ownedCalls.add(next.toolCallId);
             runScope?.set(SOURCE_APPROVAL_CALLS_KEY, ownedCalls);
-            const policy = this.resolveToolApproval(chunk.payload.toolName, requestContext);
+            const policy = this.resolveRequiredToolApproval(chunk.payload.toolName, requestContext);
             const decision: Promise<ApprovalGateResolution> =
               policy === 'ask'
                 ? this.approval.arm({ ...next, toolName: chunk.payload.toolName })
