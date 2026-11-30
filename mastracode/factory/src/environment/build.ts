@@ -329,6 +329,13 @@ export async function runEnvironmentBuild(
   renewal.unref?.();
 
   const attempted = { lastBuildAttemptedAt: now() };
+  // A build the provider still reports running past the workflow's own wait has no
+  // run polling it any more. Its age comes from the provider when it reports a start,
+  // else from when this factory started (or lost track of) it.
+  const outlivedWait = (build: { startedAt?: string }, fallback: Date | null) => {
+    const startedAt = build.startedAt ? new Date(build.startedAt) : fallback;
+    return startedAt !== null && now().getTime() - startedAt.getTime() >= MAX_BUILD_WAIT_MS;
+  };
   // Set once this run has reconciled an uncertain start, or builds past it.
   let resolved = false;
   const release = (changes: Parameters<EnvironmentBuildDeps['projects']['releaseBuildStart']>[0]['changes'] = {}) =>
@@ -371,7 +378,11 @@ export async function runEnvironmentBuild(
         // mark stays until that build is gone, since its inputs are unknown.
         if (builds.list) {
           const listed = await builds.list(ctx, environment.settings);
-          const running = listed.find(build => build.status === 'pending' || build.status === 'building');
+          const running = listed.find(
+            build =>
+              (build.status === 'pending' || build.status === 'building') &&
+              !outlivedWait(build, project.buildStartUncertainSince),
+          );
           if (running) {
             await release();
             return { outcome: 'skipped', reason: 'in_progress', buildId: running.buildId };
@@ -402,10 +413,10 @@ export async function runEnvironmentBuild(
         // build is never joined by a second one, whatever asked. One the
         // provider still reports running past the workflow's own wait has no
         // run polling it any more and is treated as failed.
-        const stale =
-          project.lastBuildAttemptedAt !== null &&
-          now().getTime() - project.lastBuildAttemptedAt.getTime() >= MAX_BUILD_WAIT_MS;
-        if ((last.status === 'pending' || last.status === 'building') && !stale) {
+        if (
+          (last.status === 'pending' || last.status === 'building') &&
+          !outlivedWait(last, project.lastBuildAttemptedAt)
+        ) {
           await release();
           return {
             outcome: 'skipped',
