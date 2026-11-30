@@ -66,8 +66,14 @@ export function RuleGrip({
         aria-label={`${isRule(node) ? 'Rule' : 'Group'} actions`}
         tooltip="Drag to move, or click for more actions."
         className="shrink-0 cursor-grab active:cursor-grabbing"
-        onClick={() => {
-          if (!move.consumeMoveClick()) setOpen(true);
+        onClick={event => {
+          // The click that ends a move opens nothing. Base UI's own click handler would still open the menu, for
+          // example after a key press mid-drag resets how it tracks the press, so it is stopped here too.
+          if (move.consumeMoveClick()) {
+            event.preventBaseUIHandler();
+            return;
+          }
+          setOpen(true);
         }}
       >
         <IconDotGrid2x3 />
