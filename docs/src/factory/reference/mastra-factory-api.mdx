@@ -223,13 +223,6 @@ The constructor takes one `MastraFactoryConfig` object. Import the type from `@m
         'Skills defined in code with createSkill() from @mastra/core/skills. Every Factory session can load them, and a board phase can run one through runner.skill. A skill here takes precedence over a factory-skills/ folder skill or bundled skill with the same name. Names must be unique.',
     },
     {
-      name: 'agents',
-      type: 'readonly { id: string; name?: string }[]',
-      isOptional: true,
-      description:
-        "Agents your app runs, which a board phase can name through runner.agentId. Factory queues that phase's run and leaves it for your app to claim, and never runs it on its own code agent. A board that names an agent missing from this list is refused. name is what the board shows for the agent. IDs must be unique.",
-    },
-    {
       name: 'includeDefaultBoards',
       type: 'boolean',
       isOptional: true,
@@ -409,7 +402,7 @@ Factory installs a Work board in every project, and that board also reviews pull
 
 Resting phases wait for a person or an event, and terminal phases mark work as finished, so Factory stops the card's sessions and releases what they held. A working phase starts a run only when `runner.skill` is set; `runner.context` picks the session, which defaults to `work`, and phases that name the same context share one session per card. `runner.goal` pursues an `objective` until the objective is met, with an optional `maxRuns` limit.
 
-`runner.agentId` names the agent that runs the phase and defaults to `code-agent`, the agent Factory runs. A phase that names one of the `agents` your app declared needs no skill: Factory queues its run with that `agentId` and leaves it for your app to claim.
+`runner.agentId` names the agent that works the phase and defaults to `code-agent`, the only agent Factory runs. `defineBoard()` accepts another agent's ID for hosts that serve boards from Factory storage and run the cards themselves. `new MastraFactory()` throws for a board that names one, and `upsertBoard()` refuses it with `unknown_agent`.
 
 An unset `nextPhases` on a resting or working phase allows every other phase, and `[]` allows none. Every destination must reference an existing phase. These fields declare allowed moves without performing them. The returned definition exposes `allowsTransition(from, to)` to check whether a move is declared.
 
@@ -446,7 +439,7 @@ Tool-result handlers add `toolName`, `threadId`, `assistantMessageId`, `toolCall
 | `transition` | Move the card to a `board` and `stage`. Optional `message` tells the card's session, and `reenter` runs the destination phase's work again when the card is already there. |
 | `routeEvent` | Hand a status event on an existing card to its board's routes, where the first route that specifies the event and matches moves the card. |
 | `signalActivity` | Tell the card's live session that its source saw activity, carrying pointers rather than provider text. |
-| `invokeSkill` | Start an agent run with a `skillName`, or with a plain `prompt` when no handoff contract is needed. `role` names the session the run joins, such as a phase's `runner.context`. With an `agentId` other than `code-agent`, Factory leaves the run for the app that declared that agent. |
+| `invokeSkill` | Start an agent run with a `skillName`, or with a plain `prompt` when no handoff contract is needed. `role` names the session the run joins, such as a phase's `runner.context`. `agentId` names the agent the run is for. Factory fails a run for an agent other than `code-agent` with `unsupported_agent`. |
 | `upsertLinkedWorkItem` | Create a card for an external record, or move the card that holds it. `skipRules` files it without running arrival rules, and `attachTo` or `closesIssue` files a pull request on an existing card. |
 | `sendMessage` | Send a message to a session. |
 | `notify` | Send a notification to the bound session, with `title`, optional `body`, and optional `level`. |
