@@ -58,6 +58,9 @@ jobs:
       TURBO_CACHE: remote:r
       REDIS_URL: redis://localhost:6381
       POSTGRES_CONNECTION_STRING: postgres://postgres:postgres@localhost:5436/postgres
+      # These suites test the built packages (see Build dependencies), so Vitest and the
+      # fixture processes load dist instead of resolving workspace packages from source.
+      MASTRA_TEST_DIST: '1'
 
     steps:
       - name: Checkout repo

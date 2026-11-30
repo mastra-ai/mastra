@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 describe('importing without native libsql bindings (#28201)', () => {
-  it.each(['import', 'require'])('supports an injected client via %s', mode => {
+  // The tsx child compiles @mastra/core from source; the budget sits above execFileSync's 30s limit.
+  it.each(['import', 'require'])('supports an injected client via %s', { timeout: 40_000 }, mode => {
     // Preload a real SQLite client, then simulate a platform whose native module
     // cannot load. Separate hooks cover ESM imports and CommonJS requires
     // on the minimum supported Node version (22.13.0).
