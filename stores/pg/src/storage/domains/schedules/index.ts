@@ -443,7 +443,11 @@ export class SchedulesPG extends SchedulesStorage {
     return rows.map(rowToSchedule);
   }
 
-  async listDueSchedules(now: number, limit?: number, options?: { unscoped?: boolean }): Promise<Schedule[]> {
+  async listDueSchedules(
+    now: number,
+    limit?: number,
+    options?: { unscoped?: boolean; tenants?: boolean },
+  ): Promise<Schedule[]> {
     const cap = limit ?? 100;
     // Without a tenant this spans every tenant, so one tick claims for all of them.
     const params: unknown[] = ['active', now, cap];
@@ -452,7 +456,9 @@ export class SchedulesPG extends SchedulesStorage {
         ? `AND ${this.#tenantCondition(params)}`
         : options?.unscoped
           ? 'AND tenant_id IS NULL'
-          : '';
+          : options?.tenants
+            ? 'AND tenant_id IS NOT NULL'
+            : '';
     const rows = await this.#client.manyOrNone<Record<string, any>>(
       `SELECT * FROM ${this.#table(TABLE_SCHEDULES)}
        WHERE status = $1 AND next_fire_at <= $2 ${tenant}

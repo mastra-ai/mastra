@@ -22,6 +22,13 @@ async function add(
   });
 }
 
+/** A tenant's view: the external tick only ever fires tenant rows. */
+const tenantStore = () => new InMemorySchedulesStorage({ db: new InMemoryDB() }).forTenant('t');
+
+const failOnError = (error: unknown) => {
+  throw error;
+};
+
 function recorder() {
   const fires: DueScheduleFire[] = [];
   return { fires, dispatch: async (fire: DueScheduleFire) => void fires.push(fire) };
@@ -29,22 +36,22 @@ function recorder() {
 
 describe('runScheduleTick', () => {
   it('dispatches due active schedules and advances them to the next fire', async () => {
-    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    const store = tenantStore();
     await add(store, { id: 'due', nextFireAt: NOW - 1000 });
     await add(store, { id: 'later', nextFireAt: NOW + 60_000 });
     await add(store, { id: 'paused', nextFireAt: NOW - 1000, status: 'paused' });
     const { fires, dispatch } = recorder();
 
-    const fired = await runScheduleTick({ store, now: NOW, dispatch });
+    const fired = await runScheduleTick({ store, now: NOW, dispatch, onError: failOnError });
 
     expect(fires.map(f => f.schedule.id)).toEqual(['due']);
-    expect(fired.map(f => f.runId)).toEqual([`sched_due_${NOW - 1000}`]);
+    expect(fired.map(f => f.runId)).toEqual([`sched@t/due_${NOW - 1000}`]);
     const row = await store.getSchedule('due');
     expect(row!.nextFireAt).toBe(Date.UTC(2026, 10, 30, 13, 0, 0));
   });
 
   it('leaves a schedule due when its dispatch fails', async () => {
-    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    const store = tenantStore();
     await add(store, { id: 'due', nextFireAt: NOW - 1000 });
     const errors: string[] = [];
 
@@ -62,21 +69,33 @@ describe('runScheduleTick', () => {
   });
 
   it('advances an occurrence once across concurrent ticks, with the same run id', async () => {
-    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    const store = tenantStore();
     await add(store, { id: 'due', nextFireAt: NOW - 1000 });
     const { fires, dispatch } = recorder();
 
     const [a, b] = await Promise.all([
-      runScheduleTick({ store, now: NOW, dispatch }),
-      runScheduleTick({ store, now: NOW, dispatch }),
+      runScheduleTick({ store, now: NOW, dispatch, onError: failOnError }),
+      runScheduleTick({ store, now: NOW, dispatch, onError: failOnError }),
     ]);
 
     expect(a.length + b.length).toBe(1);
     expect(new Set(fires.map(f => f.runId)).size).toBe(1);
   });
 
+  it('leaves schedules without a tenant to the in-process Scheduler, even when they are due first', async () => {
+    const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(root, { id: 'workflow-schedule', nextFireAt: NOW - 5000 });
+    await add(root.forTenant('t'), { id: 'daily', nextFireAt: NOW - 1000 });
+    const { fires, dispatch } = recorder();
+
+    await runScheduleTick({ store: root, now: NOW, limit: 1, dispatch, onError: failOnError });
+
+    expect(fires.map(f => `${f.schedule.tenantId}/${f.schedule.id}`)).toEqual(['t/daily']);
+    expect((await root.getSchedule('workflow-schedule'))!.nextFireAt).toBe(NOW - 5000);
+  });
+
   it('reports a schedule whose cron cannot be read without dispatching it', async () => {
-    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    const store = tenantStore();
     await add(store, { id: 'ok', nextFireAt: NOW - 2000 });
     await add(store, { id: 'broken', nextFireAt: NOW - 1000, cron: 'not a cron' });
     const errors: string[] = [];
@@ -96,7 +115,7 @@ describe('runScheduleTick', () => {
     await add(b, { id: 'daily', nextFireAt: NOW - 1000, cron: '30 * * * *' });
     const { fires, dispatch } = recorder();
 
-    await runScheduleTick({ store: root, now: NOW, dispatch });
+    await runScheduleTick({ store: root, now: NOW, dispatch, onError: failOnError });
 
     expect(fires.map(f => f.schedule.tenantId).sort()).toEqual(['org_a:p1', 'org_b:p2']);
     expect((await a.getSchedule('daily'))!.nextFireAt).toBe(Date.UTC(2026, 10, 30, 13, 0, 0));
@@ -107,18 +126,18 @@ describe('runScheduleTick', () => {
     expect(await a.getSchedule('daily')).not.toBeNull();
   });
 
-  it('gives equal schedules in two tenants different run ids, and keeps the unscoped format', async () => {
+  it('gives equal schedules in two tenants different run ids', async () => {
     const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
     await add(root.forTenant('org_a:p1'), { id: 'daily', nextFireAt: NOW - 1000 });
     await add(root.forTenant('org_b:p2'), { id: 'daily', nextFireAt: NOW - 1000 });
     await add(root, { id: 'daily', nextFireAt: NOW - 1000 });
     const { fires, dispatch } = recorder();
 
-    await runScheduleTick({ store: root, now: NOW, dispatch });
+    await runScheduleTick({ store: root, now: NOW, dispatch, onError: failOnError });
 
     const runIds = fires.map(f => f.runId);
-    expect(new Set(runIds).size).toBe(3);
-    expect(runIds).toContain(`sched_daily_${NOW - 1000}`);
+    expect(new Set(runIds).size).toBe(2);
+    expect(runIds).not.toContain(`sched_daily_${NOW - 1000}`);
   });
 
   it("clears only a tenant's own rows from its view", async () => {

@@ -54,6 +54,9 @@ describe('SchedulesPG tenants', () => {
       store: root,
       now: NOW,
       dispatch: async f => void fires.push(`${f.schedule.tenantId}/${f.schedule.id}`),
+      onError: error => {
+        throw error;
+      },
     });
     expect(fires.sort()).toEqual(['org_a:p1/daily', 'org_b:p2/daily']);
     expect((await a.getSchedule('daily'))!.nextFireAt).toBe(Date.UTC(2026, 10, 30, 13, 0, 0));
@@ -145,6 +148,22 @@ describe('SchedulesPG tenants', () => {
     await create(u, 'due');
     const due = await u.listDueSchedules(NOW + 1, 100, { unscoped: true });
     expect(due.map(s => [s.tenantId, s.id])).toEqual([['unscoped_u', 'due']]);
+  });
+
+  it('lists only tenant rows from the root when asked, before the limit', async () => {
+    await root.createSchedule({
+      id: 'tenants_only_root',
+      target: { type: 'workflow', workflowId: 'wf' },
+      cron: '0 * * * *',
+      status: 'active',
+      nextFireAt: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const due = await root.listDueSchedules(NOW + 1, 1, { tenants: true });
+    expect(due).toHaveLength(1);
+    expect(due[0]!.tenantId).toBeDefined();
+    await root.deleteSchedule('tenants_only_root');
   });
 });
 

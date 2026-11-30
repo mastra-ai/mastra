@@ -56,12 +56,16 @@ export interface DueScheduleFire {
 }
 
 /**
- * One scheduler tick without a timer. Lists due schedules (of every tenant,
- * on a store without one), hands each occurrence to `dispatch`, and only then
- * advances the row. A failed dispatch leaves the row due for the next tick; a
+ * One scheduler tick without a timer. Lists due tenant schedules (of every
+ * tenant on the root store, or one tenant's on its view), hands each
+ * occurrence to `dispatch`, and only then advances the row. Schedules without
+ * a tenant belong to the in-process `Scheduler` and are never touched here, so
+ * one occurrence is never fired by both. A failed dispatch leaves the row due for the next tick; a
  * crash after dispatch re-dispatches the same `runId` next tick, so `dispatch`
  * must be idempotent on it (e.g. a named queue task). Hosts that drive ticks
  * from outside the process (a cron job calling an HTTP route) call this.
+ * `onError` receives every failed occurrence; a failing dispatch stays due and
+ * fails again each tick, so log or alert on it.
  * Returns the occurrences this tick dispatched and advanced.
  */
 export async function runScheduleTick({
@@ -75,9 +79,9 @@ export async function runScheduleTick({
   now: number;
   limit?: number;
   dispatch: (fire: DueScheduleFire) => Promise<void>;
-  onError?: (error: unknown, schedule: Schedule) => void;
+  onError: (error: unknown, schedule: Schedule) => void;
 }): Promise<DueScheduleFire[]> {
-  const due = await store.listDueSchedules(now, limit);
+  const due = await store.listDueSchedules(now, limit, { tenants: true });
   const fired: DueScheduleFire[] = [];
   for (const schedule of due) {
     try {
@@ -91,7 +95,7 @@ export async function runScheduleTick({
       await dispatch(fire);
       if (await claimScheduleFire({ store, schedule, now })) fired.push(fire);
     } catch (error) {
-      onError?.(error, schedule);
+      onError(error, schedule);
     }
   }
   return fired;

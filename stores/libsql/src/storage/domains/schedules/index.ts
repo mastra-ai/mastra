@@ -387,7 +387,11 @@ export class SchedulesLibSQL extends SchedulesStorage {
     return result.rows.map(r => rowToSchedule(r as Record<string, any>));
   }
 
-  async listDueSchedules(now: number, limit?: number, options?: { unscoped?: boolean }): Promise<Schedule[]> {
+  async listDueSchedules(
+    now: number,
+    limit?: number,
+    options?: { unscoped?: boolean; tenants?: boolean },
+  ): Promise<Schedule[]> {
     const cap = limit ?? 100;
     // Without a tenant this spans every tenant, so one tick claims for all of them.
     const args: InValue[] = ['active', now];
@@ -396,7 +400,9 @@ export class SchedulesLibSQL extends SchedulesStorage {
         ? ` AND ${this.#tenantCondition(args)}`
         : options?.unscoped
           ? ' AND tenant_id IS NULL'
-          : '';
+          : options?.tenants
+            ? ' AND tenant_id IS NOT NULL'
+            : '';
     args.push(cap);
     const result = await this.#client.execute({
       sql: `SELECT ${selectColumns(TABLE_SCHEDULES)} FROM ${TABLE_SCHEDULES}
