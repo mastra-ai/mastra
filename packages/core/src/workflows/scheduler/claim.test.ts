@@ -142,4 +142,15 @@ describe('runScheduleTick', () => {
     expect((await root.forTenant('a').getSchedule('b\u0000c'))!.tenantId).toBe('a');
     expect((await root.forTenant('a\u0000b').getSchedule('c'))!.tenantId).toBe('a\u0000b');
   });
+
+  it("never reaches a tenant's row through a root lookup, and lets root and tenant share an id", async () => {
+    const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(root.forTenant('acme'), { id: 'daily', nextFireAt: NOW });
+    await add(root, { id: 'acme/daily', nextFireAt: NOW });
+
+    for (const guess of ['acme\u0000daily', 'acme/daily', 'tenant:acme/daily', 'root:tenant:acme/daily']) {
+      expect((await root.getSchedule(guess))?.tenantId).toBeUndefined();
+    }
+    expect((await root.forTenant('acme').getSchedule('daily'))!.tenantId).toBe('acme');
+  });
 });

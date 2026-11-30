@@ -34,9 +34,9 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
     return new InMemorySchedulesStorage({ db: this.db, tenantId });
   }
 
-  /** Map key: ids are unique per tenant. The tenant is encoded so no id can end its prefix early. */
+  /** Map key: root and tenant keys start differently, so neither can reach the other's rows. */
   #key(id: string): string {
-    return this.#tenantId === undefined ? id : `${encodeURIComponent(this.#tenantId)}\u0000${id}`;
+    return this.#tenantId === undefined ? `root:${id}` : `tenant:${encodeURIComponent(this.#tenantId)}/${id}`;
   }
 
   #mine(row: { tenantId?: string }): boolean {
