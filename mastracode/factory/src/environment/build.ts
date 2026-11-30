@@ -399,8 +399,13 @@ export async function runEnvironmentBuild(
         const last = await builds.get(ctx, environment.settings, project.lastBuildId);
         // Two runs polling one template fight over it (each poll resubmits its
         // own definition and the provider cancels the other), so a running
-        // build is never joined by a second one, whatever asked.
-        if (last.status === 'pending' || last.status === 'building') {
+        // build is never joined by a second one, whatever asked. One the
+        // provider still reports running past the workflow's own wait has no
+        // run polling it any more and is treated as failed.
+        const stale =
+          project.lastBuildAttemptedAt !== null &&
+          now().getTime() - project.lastBuildAttemptedAt.getTime() >= MAX_BUILD_WAIT_MS;
+        if ((last.status === 'pending' || last.status === 'building') && !stale) {
           await release();
           return {
             outcome: 'skipped',
