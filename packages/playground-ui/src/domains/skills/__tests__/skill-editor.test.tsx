@@ -41,7 +41,7 @@ describe('SkillEditor creating a skill', () => {
       screen.getByText('Use up to 64 lowercase letters, digits, and single hyphens, such as release-notes.'),
     ).toBeTruthy();
     expect(status()).toBe('Fix the name to create it.');
-    expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Create' })).toHaveProperty('disabled', true);
 
     await user.clear(screen.getByRole('textbox', { name: 'Name' }));
     await user.type(screen.getByRole('textbox', { name: 'Name' }), 'changelog-lint');
@@ -66,7 +66,7 @@ describe('SkillEditor creating a skill', () => {
     await user.type(screen.getByRole('textbox', { name: 'Name' }), 'changelog-lint');
     await user.click(screen.getByRole('button', { name: 'Discard' }));
 
-    expect((screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveProperty('value', '');
     expect(screen.queryByRole('status')).toBeNull();
     expect(onDiscard).toHaveBeenCalledOnce();
   });
@@ -131,7 +131,7 @@ describe('SkillEditor editing a saved skill', () => {
     await user.type(screen.getByRole('textbox', { name: 'Description' }), ' locally');
     await user.click(screen.getByRole('button', { name: 'Discard' }));
 
-    expect((screen.getByRole('textbox', { name: 'Description' }) as HTMLTextAreaElement).value).toBe('Lint changelogs');
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveProperty('value', 'Lint changelogs');
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(onDiscard).toHaveBeenCalledOnce();
   });

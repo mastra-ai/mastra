@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { SkillEditorFields } from './skill-editor-fields';
+import type { ParsedSkill } from './skill-markdown';
 import { SkillSaveBar } from './skill-save-bar';
 import { SkillUpload } from './skill-upload';
 import type { SavedSkill, SkillDraft, SkillEditsState } from './use-skill-edits';
@@ -92,24 +93,19 @@ export function SkillEditor({
   return (
     <div className="flex flex-col gap-8">
       {creating ? (
-        <div className="flex flex-col gap-6">
-          <SegmentedControl aria-label="Start from" className="self-start" value={source} onValueChange={setSource}>
-            <SegmentedControlItem value="write">Write</SegmentedControlItem>
-            <SegmentedControlItem value="upload">Upload</SegmentedControlItem>
-          </SegmentedControl>
-          {source === 'upload' ? (
-            <SkillUpload
-              onLoad={skill => {
-                edits.setName(skill.name.trim());
-                edits.setDescription(skill.description);
-                edits.setInstructions(skill.instructions);
-                setSource('write');
-              }}
-            />
-          ) : (
-            <div inert={saving}>{fields}</div>
-          )}
-        </div>
+        <NewSkillSource
+          source={source}
+          onSourceChange={setSource}
+          saving={saving}
+          onUpload={skill => {
+            edits.setName(skill.name.trim());
+            edits.setDescription(skill.description);
+            edits.setInstructions(skill.instructions);
+            setSource('write');
+          }}
+        >
+          {fields}
+        </NewSkillSource>
       ) : (
         fields
       )}
@@ -161,6 +157,31 @@ export function SkillEditor({
           )}
         </SkillSaveBar>
       )}
+    </div>
+  );
+}
+
+/** Write or Upload for a new skill: the fields, or a SKILL.md dropzone that fills them. */
+function NewSkillSource({
+  source,
+  onSourceChange,
+  saving,
+  onUpload,
+  children,
+}: {
+  source: SkillSource;
+  onSourceChange: (source: SkillSource) => void;
+  saving: boolean;
+  onUpload: (skill: ParsedSkill) => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-6">
+      <SegmentedControl aria-label="Start from" className="self-start" value={source} onValueChange={onSourceChange}>
+        <SegmentedControlItem value="write">Write</SegmentedControlItem>
+        <SegmentedControlItem value="upload">Upload</SegmentedControlItem>
+      </SegmentedControl>
+      {source === 'upload' ? <SkillUpload onLoad={onUpload} /> : <div inert={saving}>{children}</div>}
     </div>
   );
 }
