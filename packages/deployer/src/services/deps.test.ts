@@ -673,6 +673,96 @@ describe('bun patchedDependencies handling', () => {
   });
 });
 
+describe('Bun override transfer', () => {
+  const PACKED_FOO = 'file:./workspace-module/foo-1.0.0.tgz';
+
+  async function createWorkspace(rootManifest: Record<string, unknown>, outputManifest: Record<string, unknown>) {
+    const root = await mkdtemp(join(tmpdir(), 'mastra-deps-bun-overrides-'));
+    tempDirs.push(root);
+    const appDir = join(root, 'apps', 'api');
+    const outputDir = join(appDir, '.mastra', 'output');
+    await mkdir(outputDir, { recursive: true });
+    await mkdir(join(root, 'packages', 'foo'), { recursive: true });
+    const manifest = JSON.stringify({ private: true, workspaces: ['apps/*', 'packages/*'], ...rootManifest });
+    await writeFile(join(root, 'package.json'), manifest);
+    await writeFile(join(root, 'bun.lock'), '{}');
+    await writeFile(join(appDir, 'package.json'), JSON.stringify({ name: 'api', version: '1.2.0' }));
+    await writeFile(join(root, 'packages', 'foo', 'package.json'), JSON.stringify({ name: 'foo', version: '1.0.0' }));
+    await writeFile(
+      join(outputDir, 'package.json'),
+      JSON.stringify({ name: 'server', version: '1.0.0', ...outputManifest }),
+    );
+
+    await new DepsService(appDir).install({ dir: outputDir });
+
+    expect(await readFile(join(root, 'package.json'), 'utf-8')).toBe(manifest);
+    return JSON.parse(await readFile(join(outputDir, 'package.json'), 'utf-8'));
+  }
+
+  it('treats an empty overrides map as authoritative over resolutions', async () => {
+    const output = await createWorkspace({ overrides: {}, resolutions: { ms: '2.1.2' } }, { dependencies: {} });
+
+    expect(output.overrides).toBeUndefined();
+    expect(output.resolutions).toBeUndefined();
+  });
+
+  it('carries resolutions, retargets app paths and keeps packed tarballs winning', async () => {
+    const output = await createWorkspace(
+      {
+        resolutions: {
+          '**/foo': '9.0.0',
+          ms: '2.1.2',
+          'api/debug': '4.4.3',
+          'server/uuid': '11.1.1',
+          local: 'file:../x',
+        },
+      },
+      { dependencies: { foo: PACKED_FOO }, resolutions: { foo: PACKED_FOO } },
+    );
+
+    expect(output.overrides).toBeUndefined();
+    expect(output.resolutions).toEqual({ ms: '2.1.2', 'server/debug': '4.4.3', foo: PACKED_FOO });
+  });
+
+  it('applies Bun override precedence to the app and packed packages and resolves references', async () => {
+    const output = await createWorkspace(
+      {
+        dependencies: { ms: '2.1.2' },
+        workspaces: { packages: ['apps/*', 'packages/*'], catalog: { debug: '4.4.3' } },
+        overrides: {
+          'api@^1.0.0': { ms: '$ms', debug: 'catalog:' },
+          'api@^2.0.0': { ms: '1.0.0' },
+          foo: { 'is-number': '5.0.0' },
+          'foo@^1.0.0': { 'is-number': '7.0.0' },
+          'foo@1.0.0': { 'is-number': '6.0.0', '.': '9.9.9' },
+          'foo@^2.0.0': { 'is-number': '4.0.0' },
+          'external@^1.0.0': { child: '4.0.0', local: 'workspace:*', missing: '$missing' },
+          server: '1.0.0',
+          uuid: '11.1.1',
+        },
+      },
+      { dependencies: { foo: PACKED_FOO }, resolutions: { foo: PACKED_FOO } },
+    );
+
+    expect(output.overrides).toEqual({
+      server: { ms: '2.1.2', debug: '4.4.3' },
+      foo: { 'is-number': '6.0.0', '.': PACKED_FOO },
+      'external@^1.0.0': { child: '4.0.0' },
+      uuid: '11.1.1',
+    });
+    expect(output.resolutions).toEqual({ foo: PACKED_FOO });
+  });
+
+  it('replaces a packed package with its tarball even when an override gives it a version', async () => {
+    const output = await createWorkspace(
+      { overrides: { foo: '2.0.0', ms: '2.1.2' } },
+      { dependencies: { foo: PACKED_FOO }, resolutions: { foo: PACKED_FOO } },
+    );
+
+    expect(output.overrides).toEqual({ foo: PACKED_FOO, ms: '2.1.2' });
+  });
+});
+
 describe('DepsService lockfile installation', () => {
   const managers = [
     {
