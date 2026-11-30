@@ -136,44 +136,17 @@ export type { LiveSessionResponse, TranscribeResponse, VoiceSettingsResponse };
 
 // ── GET response envelopes ─────────────────────────────────────────────────
 
-export interface CustomProvidersResponse {
-  providers: CustomProviderInfo[];
-}
-
 export interface OMResponse {
   config: OMConfigInfo;
 }
 
-/** A skill the Factory skill mount serves (`GET /web/factory/skills`). */
-export interface FactorySkillInfo {
-  name: string;
-  description: string;
-  /** SKILL.md body with the frontmatter removed. */
-  content: string;
-  /**
-   * Shipped with Factory, the app's `factory-skills/` folder, `MastraFactory({ skills })`, or `project` for a skill
-   * this Factory created. Absent from older servers.
-   */
-  origin?: 'bundled' | 'folder' | 'code' | 'project';
-  /** True for a skill Factory ships, including when the app overrides it. Absent from older servers. */
-  builtIn?: boolean;
-  /** Set when the SKILL.md fails runtime parsing/validation; the agent will not be able to load the skill. */
-  error?: string;
-  /** Frontmatter fields besides name and description, kept when the skill is saved from the editor. */
-  frontmatter?: Record<string, unknown>;
-  /** Set when the project has an edited copy; description and content then come from the edit. */
-  edited?: { updatedBy: string; updatedAt: string };
-  /** True when the original SKILL.md changed since the project's edit was made. */
-  originalChanged?: boolean;
-  /** Set for a skill this Factory created (`origin: 'project'`): who saved it last, and when. */
-  created?: { updatedBy: string; updatedAt: string };
-}
-
-export interface FactorySkillsResponse {
-  skills: FactorySkillInfo[];
-  /** Whether the caller may edit this project's skills. Present when the catalog is read for a project. */
-  canEdit?: boolean;
-}
+export type { FactorySkillInfo, FactorySkillsResponse } from '@internal/factory-contract';
+export type {
+  CheckCustomProviderBody,
+  CustomProviderHeaderBody,
+  CustomProvidersResponse,
+  SaveCustomProviderBody,
+} from '@internal/factory-contract';
 
 // ── Mutation request bodies ────────────────────────────────────────────────
 
@@ -195,47 +168,6 @@ export interface OAuthCompleteBody {
 export interface OAuthSessionBody {
   sessionId: string;
 }
-
-/**
- * A custom header as a save or check request sends it. Without `value` the server keeps the saved value of
- * that name; an empty string is refused. Without `secret` a saved header keeps its flag and a new one is secret.
- */
-export interface CustomProviderHeaderBody {
-  name: string;
-  value?: string;
-  secret?: boolean;
-}
-
-/** The connection settings a save and a check both send. */
-interface CustomProviderConnectionBody {
-  url: string;
-  apiKey?: string;
-  authScheme?: CustomProviderInfo['authScheme'];
-  /** The full list. Omitted on an edit keeps the saved list. */
-  headers?: CustomProviderHeaderBody[];
-}
-
-export interface SaveCustomProviderBody extends CustomProviderConnectionBody {
-  name: string;
-  models: string[];
-  /** When editing, the id of the provider being replaced. */
-  previousId?: string;
-  /** Where to save it: the caller's own providers (the default) or their organization's. */
-  scope?: CustomProviderInfo['scope'];
-  /** Run the connection test first and refuse to save when it fails (422 `custom_endpoint_check_failed`). */
-  check?: boolean;
-}
-
-/**
- * `POST /web/config/custom-providers/check`. With `url` the draft is checked, reusing the saved secrets of
- * `previousId` on the same origin. With only `previousId` the saved row is checked as stored and its
- * `lastCheck` is recorded.
- */
-export type CheckCustomProviderBody = {
-  scope?: CustomProviderInfo['scope'];
-  /** Also send the test message to this model. */
-  model?: string;
-} & ((CustomProviderConnectionBody & { previousId?: string }) | { previousId: string; url?: undefined });
 
 export interface UpdateOMModelBody {
   resourceId: string;

@@ -478,12 +478,15 @@ describe('Global search', () => {
       'Manage Factory',
       'Connections',
       'Repositories',
-      'Work Intake',
+      'Intake',
       'Models',
       'Memory',
       'Behavior',
     ]) {
-      expect(within(dialog).getByText(label)).toBeInTheDocument();
+      // A session's kind chip can carry the same word as a settings page, e.g. "Intake".
+      expect(
+        within(dialog).getByText(label, { ignore: '[data-slot="metadata-item"], script, style' }),
+      ).toBeInTheDocument();
     }
     expect(requests.sessionRequests).toEqual({ [ACTIVE_FACTORY_ID]: 1 });
   });

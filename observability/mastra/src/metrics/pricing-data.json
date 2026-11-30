@@ -26010,16 +26010,16 @@
       },
       "kimi-k3": {
         "cost": {
-          "input": 1.95,
-          "output": 9.75,
-          "cache_read": 0.195
+          "input": 1.65,
+          "output": 8.25,
+          "cache_read": 0.165
         }
       },
       "kimi-k3.1-pro": {
         "cost": {
-          "input": 1.4,
-          "output": 7,
-          "cache_read": 0.14
+          "input": 1.2,
+          "output": 6,
+          "cache_read": 0.12
         }
       },
       "qwen3.6-35b-a3b": {
@@ -31033,8 +31033,8 @@
       },
       "MiniMaxAI/MiniMax-M3": {
         "cost": {
-          "input": 0.23,
-          "output": 0.96
+          "input": 0.28,
+          "output": 1.1
         }
       },
       "MiniMaxAI/MiniMax-M3.1-Flash": {
@@ -31183,8 +31183,8 @@
       },
       "Qwen/Qwen3.6-35B-A3B": {
         "cost": {
-          "input": 0.107,
-          "output": 0.799
+          "input": 0.113,
+          "output": 0.85
         }
       },
       "Qwen/Qwen3.8-2.4T-A95B": {
@@ -31351,14 +31351,14 @@
       },
       "google/gemma-4-26B-A4B-it": {
         "cost": {
-          "input": 0.063,
-          "output": 0.227
+          "input": 0.0675,
+          "output": 0.225
         }
       },
       "google/gemma-4-31B-it": {
         "cost": {
-          "input": 0.127,
-          "output": 0.212
+          "input": 0.13,
+          "output": 0.218
         }
       },
       "ibm-granite/granite-4.2-8b": {
@@ -31543,8 +31543,8 @@
       },
       "tencent/Hy4-flash": {
         "cost": {
-          "input": 0.07,
-          "output": 0.281
+          "input": 0.05,
+          "output": 0.2
         }
       },
       "tencent/Hy4-preview": {
@@ -31609,8 +31609,8 @@
       },
       "zai-org/GLM-5.2": {
         "cost": {
-          "input": 0.0069,
-          "output": 2.61
+          "input": 0.5625,
+          "output": 1.8
         }
       },
       "zai-org/GLM-5.3": {
@@ -52908,9 +52908,9 @@
       },
       "tencent/hy4-preview": {
         "cost": {
-          "input": 0.834,
-          "output": 2.501,
-          "cache_read": 0.042
+          "input": 0.7506,
+          "output": 2.2509,
+          "cache_read": 0.0378
         }
       },
       "thinkingmachines/Inkling-Small": {
@@ -53173,9 +53173,9 @@
       },
       "yetalabs/kimi-k3.1-pro-abliterated": {
         "cost": {
-          "input": 1.4,
-          "output": 2.8,
-          "cache_read": 0.14
+          "input": 1.54,
+          "output": 3.08,
+          "cache_read": 0.15
         }
       },
       "z-ai/GLM-4.5-Air": {
@@ -62995,9 +62995,9 @@
       },
       "qwen/qwen3.5-9b": {
         "cost": {
-          "input": 0.085,
-          "output": 0.125,
-          "cache_read": 0.0765
+          "input": 0.078,
+          "output": 0.114,
+          "cache_read": 0.07
         }
       },
       "qwen/qwen3.5-flash-02-23": {

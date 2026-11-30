@@ -47,3 +47,4 @@ export * from './wire/pull-requests.js';
 export * from './run/run-error.js';
 export * from './run/provider-display-name.js';
 export * from './run/default-thinking-level.js';
+export * from './wire/skills.js';

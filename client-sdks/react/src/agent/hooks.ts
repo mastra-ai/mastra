@@ -58,6 +58,23 @@ const extractPendingToolApprovalIdsFromMessages = (messages: MastraDBMessage[], 
   return pendingToolApprovalIds;
 };
 
+const LATE_MODEL_OUTPUT = new Set<string>([
+  'step-start',
+  'step-finish',
+  'text-start',
+  'text-delta',
+  'text-end',
+  'reasoning-start',
+  'reasoning-delta',
+  'reasoning-end',
+  'redacted-reasoning',
+  'tool-call-input-streaming-start',
+  'tool-call-delta',
+  'tool-call-input-streaming-end',
+  'source',
+  'file',
+]);
+
 const toolCallHasOutput = (parts: MastraDBMessage['content']['parts'], toolCallId: string): boolean =>
   parts.some(part => {
     if (part.type !== 'tool-invocation') return false;
@@ -367,6 +384,7 @@ export const useChat = ({
   const pendingToolApprovalIdsRef = useRef(new Set<string>());
   const liveApprovalIds = useRef(new Set<string>());
   const liveRunId = useRef<string | undefined>(undefined);
+  const abortedRunIds = useRef(new Set<string>());
   const liveRunFinished = useRef(false);
   const pendingRunStatuses = useRef<Map<string, ThreadRunStatusChunk> | undefined>(undefined);
   const [isAwaitingToolApproval, setIsAwaitingToolApproval] = useState(false);
@@ -553,6 +571,11 @@ export const useChat = ({
       // its approvals, or trigger its completion callback.
       if (isTerminal && liveRunId.current && chunk.runId !== liveRunId.current) return;
       const runId = 'runId' in chunk && typeof chunk.runId === 'string' ? chunk.runId : undefined;
+      // Model output that arrives after its run aborted would reopen the closed
+      // reply. Only abort counts: a run that finishes suspended resumes under the
+      // same run id. Tool updates addressed by tool-call id still apply.
+      if (runId && abortedRunIds.current.has(runId) && LATE_MODEL_OUTPUT.has(chunk.type)) return;
+      if (runId && chunk.type === 'abort') abortedRunIds.current.add(runId);
       setMessages(prev => {
         const metadata = { mode: 'stream' as const, runId };
         const next = accumulateChunk({ chunk, conversation: prev, metadata });

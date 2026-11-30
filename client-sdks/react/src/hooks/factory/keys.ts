@@ -43,6 +43,7 @@ export const factoryKeys = {
   sessionActivity: (factoryProjectId: string | undefined) =>
     ['factory', 'session-activity', factoryProjectId ?? null] as const,
   boardCatalog: (factoryProjectId: string | undefined) => ['factory', 'boards', factoryProjectId ?? null] as const,
+  skills: (factoryProjectId: string | undefined) => ['factory', 'skills', factoryProjectId ?? null] as const,
   /** Under `boardCatalog`, so invalidating the catalog also refreshes the board. */
   board: (factoryProjectId: string | undefined, boardKey: string) =>
     [...factoryKeys.boardCatalog(factoryProjectId), 'board', boardKey] as const,

@@ -25,6 +25,18 @@ describe('FactoryProjectsStorage', () => {
     expect(await seed.projects.get({ orgId: 'other-org', id: project.id })).toBeNull();
   });
 
+  it('finds the oldest project with a name, within its organization', async () => {
+    const seed = await createFactoryStorageForTests();
+    const first = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'proj_1' } });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'proj_1' } });
+    await seed.projects.create({ orgId: 'org-2', userId: 'user-1', input: { name: 'proj_2' } });
+
+    expect((await seed.projects.findByName({ orgId: 'org-1', name: 'proj_1' }))?.id).toBe(first.id);
+    expect(await seed.projects.findByName({ orgId: 'org-1', name: 'proj_2' })).toBeNull();
+    expect(await seed.projects.findByName({ orgId: 'org-1', name: 'missing' })).toBeNull();
+  });
+
   it('stores an explicit model scope at creation', async () => {
     const seed = await createFactoryStorageForTests();
     const factory = await seed.projects.create({
