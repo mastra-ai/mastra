@@ -50,6 +50,8 @@ export interface AgentChatSlots {
   speechInput?: (props: { agentId?: string; onTranscript: (text: string) => void }) => ReactNode;
   voiceCallPanel?: ReactNode;
   voiceCallButton?: ReactNode;
+  /** A status line under the composer: where the run happens, what it costs, what it remembers. */
+  composerStatus?: ReactNode;
 }
 
 export interface AgentChatObservationalMemory {

@@ -495,6 +495,7 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
           </ComposerRing>
         </Composer>
       </ComposerFileDrop>
+      {features.slots?.composerStatus}
     </div>
   );
 };
