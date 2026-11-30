@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddRepositoryDialog } from './add-repository-dialog';
 import type { AddRepositoryDialogProps } from './add-repository-dialog';
@@ -58,5 +59,36 @@ describe('AddRepositoryDialog', () => {
     renderDialog({ repositories: [] });
 
     expect(screen.getByText('No more repositories available.')).toBeTruthy();
+  });
+
+  it('narrows the list to one account from the search field', async () => {
+    const onAccountKeyChange = vi.fn();
+    renderDialog({
+      accounts: [
+        { key: '1', name: 'acme' },
+        { key: '2', name: 'acme-labs' },
+      ],
+      onAccountKeyChange,
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Filter by account' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'acme-labs' }));
+
+    expect(onAccountKeyChange).toHaveBeenCalledWith('2');
+  });
+
+  it('shows no account filter for a single account', () => {
+    renderDialog({ accounts: [{ key: '1', name: 'acme' }], onAccountKeyChange: vi.fn() });
+
+    expect(screen.queryByRole('button', { name: 'Filter by account' })).toBeNull();
+  });
+
+  it('connects another account', () => {
+    const onConnectAccount = vi.fn();
+    renderDialog({ onConnectAccount });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect account' }));
+
+    expect(onConnectAccount).toHaveBeenCalled();
   });
 });
