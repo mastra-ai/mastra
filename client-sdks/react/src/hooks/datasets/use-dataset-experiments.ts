@@ -45,6 +45,24 @@ export const datasetExperimentQueryOptions = (
     refetchInterval: query => (isInProgress(query.state.data?.status) ? POLL_INTERVAL_MS : false),
   });
 
+/** Every score of an experiment, across all pages. */
+export const listExperimentScores = async (
+  client: MastraClient,
+  experimentId: string,
+): Promise<ClientScoreRowData[]> => {
+  const allScores: ClientScoreRowData[] = [];
+  let page = 0;
+
+  while (true) {
+    const response = await client.listScoresByRunId({ runId: experimentId, page, perPage: SCORES_PER_PAGE });
+    allScores.push(...response.scores);
+    if (!response.pagination.hasMore) break;
+    page++;
+  }
+
+  return allScores;
+};
+
 /**
  * Key and fetcher of the `dataset-experiment-scores` query: every score of an experiment, across all
  * pages, grouped by dataset item id. Polls every 2 seconds while `experimentStatus` is in progress.
@@ -57,18 +75,8 @@ export const experimentScoresQueryOptions = (
   tanstackQueryOptions({
     queryKey: ['dataset-experiment-scores', experimentId, experimentStatus],
     queryFn: async (): Promise<ExperimentScoresByEntity> => {
-      const allScores: ClientScoreRowData[] = [];
-      let page = 0;
-
-      while (true) {
-        const response = await client.listScoresByRunId({ runId: experimentId, page, perPage: SCORES_PER_PAGE });
-        allScores.push(...response.scores);
-        if (!response.pagination.hasMore) break;
-        page++;
-      }
-
       const grouped: ExperimentScoresByEntity = {};
-      for (const row of allScores) {
+      for (const row of await listExperimentScores(client, experimentId)) {
         (grouped[row.entityId] ??= []).push(row);
       }
       return grouped;

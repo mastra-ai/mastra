@@ -1,8 +1,9 @@
-import type { DatasetExperiment, MastraClient } from '@mastra/client-js';
+import type { DatasetExperiment, DatasetExperimentResult, MastraClient } from '@mastra/client-js';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import type { InfiniteData, QueryKey, UseInfiniteQueryResult, UseQueryResult } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useMastraClient } from '../../mastra-client-context';
+import { listExperimentScores } from '../datasets/use-dataset-experiments';
 import { useExperimentsForDatasetFilter } from '../experiments';
 import type { ExperimentTargetFilter } from '../experiments';
 import type { MastraInfiniteQueryOptions, MastraQueryOptions } from '../shared/query-options';
@@ -10,6 +11,42 @@ import { useInView } from '../shared/use-in-view';
 import type { ReviewItem } from './types';
 
 type ReviewStatus = 'needs-review' | 'complete';
+
+type ScoresByItemId = Record<string, Record<string, number>>;
+
+/** The scores of an experiment as `{ [scorerId]: score }` per dataset item id. */
+const loadScoresByItemId = async (client: MastraClient, experimentId: string): Promise<ScoresByItemId> => {
+  const scoresByItemId: ScoresByItemId = {};
+  // Like on the experiment page, scores that fail to load leave the results visible.
+  for (const row of await listExperimentScores(client, experimentId).catch(() => [])) {
+    (scoresByItemId[row.entityId] ??= {})[row.scorerId] = row.score;
+  }
+  return scoresByItemId;
+};
+
+const toReviewItem = (
+  result: DatasetExperimentResult,
+  datasetId: string | undefined,
+  scoresByItemId: ScoresByItemId,
+): ReviewItem => ({
+  id: result.id,
+  input: result.input,
+  output: result.output,
+  error: result.error,
+  itemId: result.itemId,
+  experimentId: result.experimentId,
+  datasetId,
+  traceId: result.traceId ?? undefined,
+  scores: scoresByItemId[result.itemId] ?? {},
+  tags: result.tags ?? [],
+  targetType: result.targetType,
+  createdAt: result.createdAt,
+  startedAt: result.startedAt,
+  completedAt: result.completedAt,
+  status: result.status,
+  groundTruth: result.groundTruth,
+  toolMockReport: result.toolMockReport,
+});
 
 export interface ReviewItemsOptions extends ExperimentTargetFilter {
   /** When set, only this experiment's results are loaded; otherwise every experiment in the project. */
@@ -64,28 +101,13 @@ const useReviewItemsByStatus = (
         scopedExperiments.map(async exp => {
           if (!exp.datasetId) return [];
           try {
-            const { results } = await client.listDatasetExperimentResults(exp.datasetId, exp.id);
+            const [{ results }, scoresByItemId] = await Promise.all([
+              client.listDatasetExperimentResults(exp.datasetId, exp.id),
+              loadScoresByItemId(client, exp.id),
+            ]);
             return results
               .filter(r => r.status === status)
-              .map(r => ({
-                id: r.id,
-                input: r.input,
-                output: r.output,
-                error: r.error,
-                itemId: r.itemId,
-                experimentId: r.experimentId,
-                datasetId: exp.datasetId ?? undefined,
-                traceId: r.traceId ?? undefined,
-                scores: r.scores ? Object.fromEntries(r.scores.map(s => [s.scorerId, s.score ?? 0])) : {},
-                tags: r.tags ?? [],
-                targetType: r.targetType,
-                createdAt: r.createdAt,
-                startedAt: r.startedAt,
-                completedAt: r.completedAt,
-                status: r.status,
-                groundTruth: r.groundTruth,
-                toolMockReport: r.toolMockReport,
-              }));
+              .map(r => toReviewItem(r, exp.datasetId ?? undefined, scoresByItemId));
           } catch {
             return [];
           }
@@ -136,14 +158,17 @@ const loadReviewItemsPage = async (
   const pages = await Promise.all(
     experiments.map(async experiment => {
       try {
-        const { results, pagination } = await client.listDatasetExperimentResults(
-          experiment.datasetId,
-          experiment.experimentId,
-          { page, perPage: RESULTS_PER_PAGE, status },
-        );
-        return { experiment, results, hasMore: pagination.hasMore && results.length > 0 };
+        const [{ results, pagination }, scoresByItemId] = await Promise.all([
+          client.listDatasetExperimentResults(experiment.datasetId, experiment.experimentId, {
+            page,
+            perPage: RESULTS_PER_PAGE,
+            status,
+          }),
+          loadScoresByItemId(client, experiment.experimentId),
+        ]);
+        return { experiment, results, scoresByItemId, hasMore: pagination.hasMore && results.length > 0 };
       } catch {
-        return { experiment, results: [], hasMore: false };
+        return { experiment, results: [], scoresByItemId: {}, hasMore: false };
       }
     }),
   );
@@ -151,28 +176,8 @@ const loadReviewItemsPage = async (
 
   return {
     // Servers without the `status` filter return every result.
-    items: pages.flatMap(({ experiment, results }) =>
-      results
-        .filter(r => r.status === status)
-        .map(r => ({
-          id: r.id,
-          input: r.input,
-          output: r.output,
-          error: r.error,
-          itemId: r.itemId,
-          experimentId: r.experimentId,
-          datasetId: experiment.datasetId,
-          traceId: r.traceId ?? undefined,
-          scores: r.scores ? Object.fromEntries(r.scores.map(s => [s.scorerId, s.score ?? 0])) : {},
-          tags: r.tags ?? [],
-          targetType: r.targetType,
-          createdAt: r.createdAt,
-          startedAt: r.startedAt,
-          completedAt: r.completedAt,
-          status: r.status,
-          groundTruth: r.groundTruth,
-          toolMockReport: r.toolMockReport,
-        })),
+    items: pages.flatMap(({ experiment, results, scoresByItemId }) =>
+      results.filter(r => r.status === status).map(r => toReviewItem(r, experiment.datasetId, scoresByItemId)),
     ),
     next: withMore.length > 0 ? { page: page + 1, experiments: withMore } : undefined,
   };
