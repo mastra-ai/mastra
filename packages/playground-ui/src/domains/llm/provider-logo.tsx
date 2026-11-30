@@ -122,8 +122,20 @@ export const ProviderLogo = ({ providerId, className = '', size = 'lg', style }:
     const fallbackIcon = fallbackProviderIcons.get(cleanedProviderId);
     const fallback = fallbackIcon ? providerMapToIcon[fallbackIcon] : undefined;
     if (fallback) {
+      // A pixel size gets a box of exactly that size; wide marks (Mastra's is 34x21) center in it.
+      if (!iconSize) {
+        return (
+          <span
+            data-slot="icon"
+            className={cn('flex shrink-0 items-center justify-center [&>svg]:size-full', className)}
+            style={{ ...sizeStyle, ...style }}
+          >
+            {fallback}
+          </span>
+        );
+      }
       return (
-        <Icon size={iconSize} className={cn('shrink-0', className)} style={{ ...sizeStyle, ...style }}>
+        <Icon size={iconSize} className={cn('shrink-0', className)} style={style}>
           {fallback}
         </Icon>
       );
