@@ -115,14 +115,15 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
     const baseline = (await flush([])).statements;
     // Per sequence the sink adds one node read and one sequence read to the store's bulk upsert,
     // which sequence-batch-writes.test.ts pins at 5 statements for 200 items and 11 for 500; inside
-    // the flush's transaction that upsert is a savepoint, which adds SAVEPOINT and RELEASE.
+    // the flush's transaction that upsert is a savepoint, which adds SAVEPOINT and RELEASE; holding late
+    // replies adds one read of the items waiting on the roots it wrote, one statement at any size.
     for (const [n, store] of [
       [200, 5],
       [500, 11],
     ] as const) {
       const written = await flush(items(n, `m${n}`));
       expect(written.receipt).toMatchObject({ refused: [], items: { created: n, refused: 0 } });
-      expect(written.statements - baseline).toBe(2 + 2 + store);
+      expect(written.statements - baseline).toBe(2 + 2 + 1 + store);
     }
   });
 

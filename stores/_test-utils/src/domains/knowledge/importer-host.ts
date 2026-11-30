@@ -2646,7 +2646,6 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         message('m1'),
         message('agent:mine'),
         message('page:01ABC'),
-        message('m2', { externalParentId: 'missing' }),
         {
           op: 'sequenceItem',
           sequence: 'nowhere',
@@ -2659,10 +2658,32 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           sequenceItem: { externalId: 'y', occurredAt: '2026-11-29T10:00:00Z', body: 'y' },
         },
       ]);
-      expect(receipt).toMatchObject({ counts: { created: 2, items: { created: 1, refused: 5 } } });
+      expect(receipt).toMatchObject({ counts: { created: 2, items: { created: 1, refused: 4 } } });
       const { items } = await sequencePage('feed/general');
       expect(items.map(i => i.externalId)).toEqual(['m1']);
       expect((await sequencePage('feed/plain')).sequence).toBeNull();
+    });
+
+    it('holds a reply whose parent comes in a later flush at root, then moves it under the parent', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      const early = [channel(), message('m2', { occurredAt: '2026-11-29T10:00:02.000Z', externalParentId: 'm1' })];
+      expect(await run(early)).toMatchObject({ counts: { items: { created: 1, refused: 0 } } });
+      const shape = async () =>
+        (await sequencePage('feed/general')).items
+          .map(i => [i.externalId, i.externalParentId ?? null])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+      expect(await shape()).toEqual([['m2', null]]);
+      expect(await run([channel(), message('m1')])).toMatchObject({ counts: { items: { created: 1 } } });
+      expect(await shape()).toEqual([
+        ['m1', null],
+        ['m2', 'm1'],
+      ]);
+      // The source sending the early flush again changes nothing: the reply stays under its parent.
+      expect(await run(early)).toMatchObject({ counts: { items: { created: 0, updated: 0, unchanged: 1 } } });
+      expect(await shape()).toEqual([
+        ['m1', null],
+        ['m2', 'm1'],
+      ]);
     });
 
     it('refuses a declaration that changes a sequence order, and keeps the sequence as it was', async () => {

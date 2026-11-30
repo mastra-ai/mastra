@@ -67,6 +67,7 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "authorSourceId" text,
       "authorName" text,
       "externalParentId" text COLLATE "C",
+      "pendingParentId" text COLLATE "C",
       "type" text COLLATE "C",
       "title" text,
       "body" text,
@@ -81,6 +82,7 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_parent ON ${t.items} ("sequenceId", "externalParentId", "occurredAt", "id") WHERE "externalParentId" IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_pending ON ${t.items} ("sequenceId", "pendingParentId") WHERE "pendingParentId" IS NOT NULL`,
   ];
 }
 
@@ -112,6 +114,7 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
       ? null
       : { sourceId: row.authorSourceId, ...(row.authorName === null ? {} : { name: row.authorName }) },
   externalParentId: row.externalParentId ?? null,
+  pendingParentId: row.pendingParentId ?? null,
   type: row.type ?? null,
   title: row.title ?? null,
   body: row.body ?? null,
@@ -143,6 +146,7 @@ const PG_SEQUENCE_ITEM_COLUMNS = [
   'searchText',
   'version',
   'writtenBy',
+  'pendingParentId',
 ] as const;
 
 /** PostgreSQL binds up to 65,535 parameters a statement; chunks stay at 100 rows, far under it. */
@@ -279,6 +283,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           knowledgeSequenceItemSearchText(item),
           item.version,
           item.writtenBy,
+          item.pendingParentId,
         ];
         const at = values.length;
         values.push(...row);
@@ -492,16 +497,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   async upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw' | 'report';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
     const { planKnowledgeSequenceItemUpserts } = await loadCore();
@@ -513,6 +521,13 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         input.items,
         {
           items: externalIds => this.#items(tx, sequenceId, externalIds),
+          pending: async externalIds =>
+            (
+              await tx.any(
+                `SELECT * FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "pendingParentId" = ANY($2::text[]) AND "deletedAt" IS NULL`,
+                [sequenceId, externalIds],
+              )
+            ).map(toItem),
           children: async externalIds =>
             (
               await tx.any(
@@ -555,7 +570,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
             return nearest;
           },
         },
-        { refusals: input.refusals },
+        { refusals: input.refusals, parents: input.parents },
       );
       const stored = await this.#write(
         tx,

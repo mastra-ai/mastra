@@ -181,6 +181,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       properties: null,
       type: null,
       externalParentId: null,
+      pendingParentId: null,
       ...fields,
       pageId: page.id,
       deletedAt: null,
@@ -265,16 +266,19 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw' | 'report';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return Promise.resolve([]);
     return this.#serialized(async () => {
@@ -287,6 +291,10 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         input.items,
         {
           items: async ids => ids.flatMap(id => this.#s.items.get(keyOf(sequenceId, id)) ?? []).map(copy),
+          pending: async ids =>
+            all()
+              .filter(item => !item.deletedAt && item.pendingParentId !== null && ids.includes(item.pendingParentId))
+              .map(copy),
           children: async ids =>
             all().filter(item => item.externalParentId !== null && ids.includes(item.externalParentId)),
           holders: async positions =>
@@ -308,7 +316,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
             );
           },
         },
-        { refusals: input.refusals },
+        { refusals: input.refusals, parents: input.parents },
       );
       for (const { item } of writes) this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
       return results;

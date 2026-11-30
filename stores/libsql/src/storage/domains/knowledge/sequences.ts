@@ -58,6 +58,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     authorSourceId TEXT,
     authorName TEXT,
     externalParentId TEXT,
+    pendingParentId TEXT,
     type TEXT,
     title TEXT,
     body TEXT,
@@ -72,6 +73,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_parent ON "${T.items}" (sequenceId, externalParentId, occurredAt, id) WHERE externalParentId IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_kseq_items_pending ON "${T.items}" (sequenceId, pendingParentId) WHERE pendingParentId IS NOT NULL`,
 ];
 
 /** Loaded when first needed, so this adapter keeps loading on cores without `knowledge-sequences`. */
@@ -98,6 +100,7 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
           ...(row.authorName === null ? {} : { name: String(row.authorName) }),
         },
   externalParentId: row.externalParentId === null ? null : String(row.externalParentId),
+  pendingParentId: row.pendingParentId == null ? null : String(row.pendingParentId),
   type: row.type === null ? null : String(row.type),
   title: row.title === null ? null : String(row.title),
   body: row.body === null ? null : String(row.body),
@@ -137,6 +140,7 @@ const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
   'searchText',
   'version',
   'writtenBy',
+  'pendingParentId',
 ] as const;
 
 /** Anchor lookups per grouped read: three parameters each, and well under SQLite's 500-member compound select. */
@@ -281,6 +285,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         knowledgeSequenceItemSearchText(item),
         item.version,
         item.writtenBy,
+        item.pendingParentId,
       ]);
       const { rows } = await tx.execute({
         sql: `INSERT INTO "${T.items}" (${columns.map(column => `"${column}"`).join(', ')}, pageId)
@@ -499,16 +504,19 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   async upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw' | 'report';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
     const { planKnowledgeSequenceItemUpserts } = await loadCore();
@@ -520,6 +528,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         input.items,
         {
           items: externalIds => this.#items(tx, sequenceId, externalIds),
+          pending: async externalIds =>
+            (
+              await tx.execute({
+                sql: `SELECT * FROM "${T.items}" WHERE sequenceId = ? AND pendingParentId IN (SELECT value FROM json_each(?)) AND deletedAt IS NULL`,
+                args: [sequenceId, JSON.stringify(externalIds)],
+              })
+            ).rows.map(toItem),
           children: async externalIds =>
             (
               await tx.execute({
@@ -569,7 +584,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
             return nearest;
           },
         },
-        { refusals: input.refusals },
+        { refusals: input.refusals, parents: input.parents },
       );
       return storedResults(
         results,

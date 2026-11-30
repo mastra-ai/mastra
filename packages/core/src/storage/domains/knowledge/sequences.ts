@@ -146,6 +146,13 @@ export interface KnowledgeSequenceItemRecord {
    * no parent of its own.
    */
   externalParentId: string | null;
+  /**
+   * Set while the item waits for a parent that hasn't arrived: an importer upsert with
+   * `parents: 'hold'` names a parent the sequence doesn't have yet, so the item sits at root with
+   * that parent's `externalId` here. When the parent is written it moves under it and this clears.
+   * Null on every other item.
+   */
+  pendingParentId: string | null;
   /** The item's kind, e.g. `deploy`; null when untyped. A delete keeps it. */
   type: string | null;
   /** One line. */
@@ -202,7 +209,14 @@ export interface UpsertKnowledgeSequenceItemInput {
 }
 
 export type KnowledgeSequenceItemUpsertResult =
-  | { status: 'created' | 'updated' | 'unchanged'; item: KnowledgeSequenceItemRecord }
+  | {
+      status: 'created' | 'updated' | 'unchanged';
+      item: KnowledgeSequenceItemRecord;
+      /** With `parents: 'hold'`: the item was written at root to wait for its missing parent. */
+      held?: true;
+      /** How many waiting items this one's write moved under it. */
+      reparented?: number;
+    }
   /**
    * Nothing changed: the item is deleted (and `restore` wasn't set), or the stored edit is newer
    * than this one, so an out-of-order replay can't roll an edit back.
@@ -505,16 +519,24 @@ export abstract class KnowledgeSequencesStorage {
    * Stores read and write in chunks ({@link planKnowledgeSequenceItemUpserts}), so the statements a
    * call costs grow with its chunks, not its items; an `after` / `before` placement reads its
    * neighbour on its own. An empty call writes and checks nothing.
+   *
+   * With `parents: 'hold'` (for importers, whose replies can arrive before their parent), an item
+   * whose parent is missing is written at root with `pendingParentId` set instead of being refused.
+   * Each call also moves waiting items under the root items it writes, unless that would nest
+   * (the waiting item has items under it) or the new parent is itself waiting. A parent that never
+   * arrives leaves the item at root.
    */
   abstract upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   abstract upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    parents?: 'hold';
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   /**
    * Marks the item deleted and clears its content, keeping its type. Only on a positive signal from the
@@ -1148,6 +1170,8 @@ export function parseKnowledgeSequenceTime(value: string): Date | undefined {
 export interface KnowledgeSequenceItemReads {
   /** Stored items among `externalIds`, deleted ones included. */
   items(externalIds: string[]): Promise<KnowledgeSequenceItemRecord[]>;
+  /** Live stored items waiting for any of `externalIds` as their parent (`pendingParentId`). */
+  pending(externalIds: string[]): Promise<KnowledgeSequenceItemRecord[]>;
   /** Stored items under any of `externalIds`: their `externalId` and `externalParentId`. */
   children(externalIds: string[]): Promise<Array<Pick<KnowledgeSequenceItemRecord, 'externalId' | 'externalParentId'>>>;
   /** Stored items holding any of `positions`. */
@@ -1214,7 +1238,7 @@ export async function planKnowledgeSequenceItemUpserts(
   sequence: KnowledgeSequenceRecord,
   inputs: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[],
   reads: KnowledgeSequenceItemReads,
-  options: { refusals?: 'throw' | 'report' } = {},
+  options: { refusals?: 'throw' | 'report'; parents?: 'hold' } = {},
 ): Promise<{ results: KnowledgeSequenceItemBatchResult[]; writes: KnowledgeSequenceItemWrite[] }> {
   const sequenceId = sequence.pageId;
   // With `refusals: 'report'`, an item refused for what it says takes its error into its slot.
@@ -1347,13 +1371,18 @@ export async function planKnowledgeSequenceItemUpserts(
 
   const results: KnowledgeSequenceItemBatchResult[] = [];
   const changed = new Set<string>();
-  for (const [index, input] of all.entries()) {
+  for (const [index, sent] of all.entries()) {
+    let input = sent;
     const early = refused.get(index);
     if (early) {
       results.push({ status: 'refused', error: early });
       continue;
     }
     const stored = now.get(input.externalId);
+    // A reply whose parent the call can't see waits at root when the caller holds missing parents.
+    const named = input.externalParentId || null;
+    const pendingParentId = options.parents === 'hold' && named && !now.has(named) ? named : null;
+    if (pendingParentId) input = { ...input, externalParentId: undefined };
     let position: string | null;
     try {
       position = positioned ? await place(input, stored) : null;
@@ -1368,6 +1397,7 @@ export async function planKnowledgeSequenceItemUpserts(
       editedAt: input.editedAt ? new Date(input.editedAt) : null,
       author: input.author ? { ...input.author } : null,
       ...knowledgeSequenceItemContent(input),
+      pendingParentId,
       writtenBy: input.writtenBy,
       pageId: null,
     };
@@ -1401,7 +1431,7 @@ export async function planKnowledgeSequenceItemUpserts(
         continue;
       }
       if (!stored.deletedAt) {
-        if (sameKnowledgeSequenceItem(stored, input, position)) {
+        if (sameKnowledgeSequenceItem(stored, input, position) && stored.pendingParentId === pendingParentId) {
           results.push({ status: 'unchanged', item: copyKnowledgeSequenceItem(stored) });
           continue;
         }
@@ -1417,7 +1447,63 @@ export async function planKnowledgeSequenceItemUpserts(
     }
     now.set(input.externalId, item);
     changed.add(input.externalId);
-    results.push({ status, item: copyKnowledgeSequenceItem(item) });
+    results.push({
+      status,
+      item: copyKnowledgeSequenceItem(item),
+      ...(pendingParentId ? { held: true as const } : {}),
+    });
+  }
+
+  // Waiting items move under the live root items the call wrote. One read, and only for a call that
+  // wrote roots; the children read runs only when something is waiting.
+  const roots = [...changed].filter(id => {
+    const item = now.get(id)!;
+    return !item.deletedAt && !item.externalParentId && !item.pendingParentId;
+  });
+  if (options.parents === 'hold' && roots.length > 0) {
+    const rootSet = new Set(roots);
+    const waiting = new Map<string, KnowledgeSequenceItemRecord>();
+    for (const item of await reads.pending(roots)) if (!now.has(item.externalId)) waiting.set(item.externalId, item);
+    for (const item of now.values()) {
+      if (item.pendingParentId && rootSet.has(item.pendingParentId) && !item.deletedAt)
+        waiting.set(item.externalId, item);
+    }
+    if (waiting.size > 0) {
+      const under = new Set(
+        (await reads.children([...waiting.keys()])).flatMap(child => {
+          const current = now.get(child.externalId);
+          return (current ?? child).externalParentId ? [(current ?? child).externalParentId!] : [];
+        }),
+      );
+      for (const item of now.values()) if (item.externalParentId) under.add(item.externalParentId);
+      const moved = new Map<string, number>();
+      for (const [externalId, item] of waiting) {
+        if (under.has(externalId)) continue;
+        const parentId = item.pendingParentId!;
+        const next = { ...item, externalParentId: parentId, pendingParentId: null, version: item.version + 1 };
+        if (!changed.has(externalId)) before.add(externalId);
+        now.set(externalId, next);
+        changed.add(externalId);
+        moved.set(parentId, (moved.get(parentId) ?? 0) + 1);
+      }
+      // The parent's result reports its moves (its last slot, when it repeats in the call).
+      for (let i = results.length - 1; i >= 0 && moved.size > 0; i--) {
+        const result = results[i]!;
+        if (result.status !== 'created' && result.status !== 'updated') continue;
+        const count = moved.get(result.item.externalId);
+        if (count === undefined) continue;
+        results[i] = { ...result, reparented: count };
+        moved.delete(result.item.externalId);
+      }
+      // A held item the call wrote and then moved returns its final form, no longer held.
+      results.forEach((result, i) => {
+        if ((result.status !== 'created' && result.status !== 'updated') || !result.held) return;
+        const final = now.get(result.item.externalId)!;
+        if (final.pendingParentId) return;
+        const { held: _held, ...rest } = result;
+        results[i] = { ...rest, item: copyKnowledgeSequenceItem(final) };
+      });
+    }
   }
   return {
     results,

@@ -741,6 +741,153 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(read.items.map(i => i.externalId)).toEqual(['root', 'reply', 'fine', 'under-fine']);
       });
 
+      describe("parents: 'hold'", () => {
+        const tree = async (sequences: any, sequenceId: string) =>
+          (await sequences.listItems({ sequenceId, read: 'all', limit: 50, order: 'asc' })).items.map((i: any) => [
+            i.externalId,
+            i.externalParentId,
+            i.pendingParentId,
+          ]);
+
+        it('writes a reply whose parent is missing at root, and reparents it when the parent lands', async () => {
+          const { page, sequences } = await setup();
+          const held = await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [body('reply', 1, { externalParentId: 'root' })],
+          });
+          expect(held).toMatchObject([{ status: 'created', held: true }]);
+          expect(await tree(sequences, page.id)).toEqual([['reply', null, 'root']]);
+
+          // Replaying it while the parent is still missing changes nothing.
+          const replay = await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [body('reply', 1, { externalParentId: 'root' })],
+          });
+          expect(replay).toMatchObject([{ status: 'unchanged' }]);
+
+          const landed = await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [body('root', 0)],
+          });
+          expect(landed).toMatchObject([{ status: 'created', reparented: 1 }]);
+          expect(await tree(sequences, page.id)).toEqual([
+            ['root', null, null],
+            ['reply', 'root', null],
+          ]);
+          const [reply] = (
+            await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['reply'] })
+          ).values();
+          expect(reply!.version).toBe(2);
+
+          // Replaying either one afterwards changes nothing.
+          const again = await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [body('reply', 1, { externalParentId: 'root' }), body('root', 0)],
+          });
+          expect(again.map((r: any) => r.status)).toEqual(['unchanged', 'unchanged']);
+        });
+
+        it('gives the same tree whatever the arrival order, in one call or across calls', async () => {
+          const items = [
+            body('r1', 0),
+            body('a', 1, { externalParentId: 'r1' }),
+            body('r2', 2),
+            body('b', 3, { externalParentId: 'r2' }),
+            body('c', 4, { externalParentId: 'r1' }),
+          ];
+          const { page: inOrder, sequences } = await setup();
+          await sequences.upsertItems({ sequenceId: inOrder.id, parents: 'hold', items });
+          const expected = await tree(sequences, inOrder.id);
+
+          const reversed = await setup();
+          await reversed.sequences.upsertItems({
+            sequenceId: reversed.page.id,
+            parents: 'hold',
+            items: [...items].reverse(),
+          });
+          expect(await tree(reversed.sequences, reversed.page.id)).toEqual(expected);
+
+          const oneByOne = await setup();
+          for (const item of [...items].reverse()) {
+            await oneByOne.sequences.upsertItems({ sequenceId: oneByOne.page.id, parents: 'hold', items: [item] });
+          }
+          expect(await tree(oneByOne.sequences, oneByOne.page.id)).toEqual(expected);
+        });
+
+        it('leaves a held item at root when reparenting would nest, or its parent is itself held', async () => {
+          const { page, sequences } = await setup();
+          await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [
+              // x waits for p; y lands under x, so x can no longer move under anything.
+              body('x', 0, { externalParentId: 'p' }),
+              body('y', 1, { externalParentId: 'x' }),
+              // m waits for n, and n waits for m: neither may reparent under the other.
+              body('m', 2, { externalParentId: 'n' }),
+              body('n', 3, { externalParentId: 'm' }),
+            ],
+          });
+          await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [body('p', 4)] });
+          expect(await tree(sequences, page.id)).toEqual([
+            ['x', null, 'p'],
+            ['y', 'x', null],
+            ['m', null, 'n'],
+            ['n', 'm', null],
+            ['p', null, null],
+          ]);
+        });
+
+        it('does not reparent a removed held item, and removal and replay stay idempotent', async () => {
+          const { page, sequences } = await setup();
+          await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [body('reply', 1, { externalParentId: 'root' })],
+          });
+          const writtenBy = 'importer:test';
+          expect(
+            await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'reply', writtenBy }] }),
+          ).toMatchObject([{ status: 'removed' }]);
+          expect(
+            await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'reply', writtenBy }] }),
+          ).toMatchObject([{ status: 'unchanged' }]);
+          const landed = await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [body('root', 0)],
+          });
+          expect(landed).toMatchObject([{ status: 'created' }]);
+          expect(landed[0]).not.toHaveProperty('reparented');
+          const reread = await sequences.listItems({
+            sequenceId: page.id,
+            read: 'all',
+            limit: 10,
+            includeDeleted: true,
+            order: 'asc',
+          });
+          expect(
+            reread.items
+              .map((i: any) => [i.externalId, i.externalParentId, !!i.deletedAt])
+              .sort((a: any[], b: any[]) => a[0].localeCompare(b[0])),
+          ).toEqual([
+            ['reply', null, true],
+            ['root', null, false],
+          ]);
+        });
+
+        it('still refuses a missing parent without hold', async () => {
+          const { page, sequences } = await setup();
+          await expect(
+            sequences.upsertItems({ sequenceId: page.id, items: [body('reply', 1, { externalParentId: 'root' })] }),
+          ).rejects.toBeInstanceOf(KnowledgeSequenceParentNotFoundError);
+        });
+      });
+
       it('refuses an item gaining a parent while an earlier item in the call is under it', async () => {
         const { page, sequences } = await setup();
         await sequences.upsertItems({ sequenceId: page.id, items: [body('a', 0), body('b', 1), body('c', 2)] });

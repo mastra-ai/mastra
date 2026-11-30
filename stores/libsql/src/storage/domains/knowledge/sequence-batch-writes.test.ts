@@ -70,7 +70,7 @@ const formula = (n: number) => 1 + 2 * Math.ceil(n / LIBSQL_SEQUENCE_ITEM_CHUNK)
 
 describe('LibSQL bulk sequence item writes', () => {
   it('derives its chunk from the 999-parameter floor and binds a full chunk', async () => {
-    expect(LIBSQL_SEQUENCE_ITEM_CHUNK).toBe(52);
+    expect(LIBSQL_SEQUENCE_ITEM_CHUNK).toBe(49);
     const sequenceId = await sequence('full-chunk');
     const statements = await statementsFor(() =>
       store.sequences!.upsertItems({ sequenceId, items: items(LIBSQL_SEQUENCE_ITEM_CHUNK, 'full') }),
@@ -95,8 +95,8 @@ describe('LibSQL bulk sequence item writes', () => {
       const statements = await statementsFor(() => store.sequences!.upsertItems({ sequenceId, items: items(n, 'b') }));
       expect(statements).toBe(formula(n));
     }
-    expect(formula(200)).toBe(9);
-    expect(formula(500)).toBe(21);
+    expect(formula(200)).toBe(11);
+    expect(formula(500)).toBe(23);
 
     const sequenceId = await sequence('one-at-a-time');
     const single = await statementsFor(async () => {

@@ -161,6 +161,8 @@ export async function applyKnowledgeImportSequenceOps(
         sequenceId: pageId,
         items: upserts.map(item => toInput(item, writtenBy)),
         refusals: 'report',
+        // A reply whose parent the source has not sent yet waits at root and moves under it on arrival.
+        parents: 'hold',
       });
       results.forEach((written, i) => {
         if (written.status === 'refused') return refuse(sequence, upserts[i]!.externalId);
