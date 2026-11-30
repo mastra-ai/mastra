@@ -1,10 +1,9 @@
 import type { WorkItem } from '@internal/factory-contract';
+import { SessionCardStageBar } from '@mastra/playground-ui/domains/factory';
 
 import type { InstalledBoardInfo } from '../../../../api/types';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import type { FactoryProject } from '../../workspaces/services/github';
-import { useSessionSubscriptions } from '../hooks/useSessionSubscriptions';
-import { CardPanelStageBar } from '@mastra/playground-ui/domains/factory';
 
 export function CardStageBar({
   item,
@@ -20,16 +19,13 @@ export function CardStageBar({
   openContext?: string;
 }) {
   const currentUserId = useFactoryAuth().data?.user?.userId;
-  const { session, links } = useSessionSubscriptions();
   return (
-    <CardPanelStageBar
+    <SessionCardStageBar
       item={item}
       sessionItems={sessionItems}
       board={board}
       factoryProjectId={factory.id}
       currentUserId={currentUserId}
-      repository={session.repository?.slug}
-      subscriptions={links.subscriptions}
       openContext={openContext}
     />
   );

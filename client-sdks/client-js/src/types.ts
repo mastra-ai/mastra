@@ -161,6 +161,15 @@ export interface SubscribeAgentThreadParams {
 }
 
 export type AbortAgentThreadParams = GeneratedRequest<Body<'POST /agents/:agentId/threads/abort'>>;
+export type AgentThreadObjective = NonNullable<
+  GeneratedResponse<'GET /agents/:agentId/threads/:threadId/objective'>['goal']
+>;
+export type AgentThreadObjectiveParams = { threadId: string; resourceId?: string };
+export type SetAgentThreadObjectiveParams = AgentThreadObjectiveParams &
+  GeneratedRequest<Body<'PUT /agents/:agentId/threads/:threadId/objective'>>;
+export type UpdateAgentThreadObjectiveParams = AgentThreadObjectiveParams &
+  GeneratedRequest<Body<'PATCH /agents/:agentId/threads/:threadId/objective'>>;
+export type AgentThreadObjectiveResponse = GeneratedResponse<'GET /agents/:agentId/threads/:threadId/objective'>;
 
 /** Cancels pending signals on the server process handling the request. */
 export type CancelQueuedAgentMessagesParams = GeneratedRequest<Body<'POST /agents/:agentId/threads/signals/cancel'>>;

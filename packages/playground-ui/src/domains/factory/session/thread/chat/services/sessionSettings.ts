@@ -19,7 +19,7 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   factory: 'Manage Factory',
   connections: 'Connections',
   repositories: 'Repositories',
-  intake: 'Work Intake',
+  intake: 'Intake',
   models: 'Models',
   memory: 'Memory',
   tools: 'Tools',

@@ -358,6 +358,16 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
     return { autoRunEnabled: Boolean(row.auto_run_enabled), selfReviewEnabled: Boolean(row.self_review_enabled) };
   }
 
+  /** The oldest project with this exact name, for hosts that key a project by name. */
+  async findByName({ orgId, name }: { orgId: string; name: string }): Promise<FactoryProject | null> {
+    const [row] = await this.#db.findMany<FactoryProjectDbRow>(
+      'factory_projects',
+      { org_id: orgId, name },
+      { orderBy: [['created_at', 'asc']], limit: 1 },
+    );
+    return row ? toFactoryProject(row) : null;
+  }
+
   async getById({ id }: { id: string }): Promise<FactoryProject | null> {
     const row = await this.#db.findOne<FactoryProjectDbRow>('factory_projects', { id });
     return row ? toFactoryProject(row) : null;
