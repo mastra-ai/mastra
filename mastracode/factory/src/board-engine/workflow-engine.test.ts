@@ -2402,6 +2402,10 @@ describe('the workflow board engine', () => {
       expect(adopted.filter(Boolean)).toHaveLength(1);
       const recorded = await engine.describe({ workItemId: other.id });
       expect(recorded).toEqual({ state: 'awaiting_start', phase: 'planning', probes: 0 });
+      // A process that read the card before the other one took it on still leaves it as it is.
+      vi.spyOn(second.workflow, 'getWorkflowRunById').mockResolvedValueOnce(null);
+      await expect(second.adopt(card(other.id))).resolves.toBe(false);
+      expect(await engine.describe({ workItemId: other.id })).toEqual(recorded);
       await expect(engine.adopt(card(other.id))).resolves.toBe(false);
       await expect(second.adopt(card(other.id))).resolves.toBe(false);
       expect(await engine.describe({ workItemId: other.id })).toEqual(recorded);
@@ -2436,6 +2440,75 @@ describe('the workflow board engine', () => {
 
       await expect(engine.adopt(card(item.id))).resolves.toBe(true);
       expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'running', phase: 'planning' });
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+    });
+
+    it("takes a card on afresh when its run records another board's phase of the same name", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const dir = mkdtempSync(join(tmpdir(), 'factory-board-runs-'));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      // Parked's Planning is where cards rest; Work's Planning runs the planning agent.
+      const parked = defineBoard({
+        id: 'parked',
+        name: 'Parked',
+        initialPhase: 'planning',
+        phases: {
+          planning: { name: 'Planning', kind: 'resting', nextPhases: ['done'] },
+          done: { name: 'Done', kind: 'terminal' },
+        },
+      });
+      const boards = createBoardRegistry({ boards: [parked] });
+      const engine = new WorkflowBoardEngine({
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards }),
+        workItems: storage,
+        boards,
+      });
+      const mastra = new Mastra({
+        storage: new LibSQLStore({ id: `board-runs-${randomUUID()}`, url: `file:${join(dir, 'runs.db')}` }),
+        workflows: engine.workflows,
+        logger: false,
+      });
+      onTestFinished(() => mastra.shutdown().catch(() => undefined));
+      const { item } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+            title: 'Factory item',
+            stages: ['intake'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/item', threadId: 'thread-1' },
+        resourceId: 'resource-1',
+        kickoffKey: 'kickoff-1',
+        kickoffMessage: null,
+      });
+      const move = await personMove(storage, item.id, 'planning', 'drag-1')();
+      await expect(engine.requestMove({ ...move, board: 'parked' })).resolves.toMatchObject({ status: 'accepted' });
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'resting',
+        phase: 'planning',
+        probes: 0,
+      });
+      // Switched back, the other engine moved it to Work's Planning, a phase of the same name.
+      await storage.update({
+        orgId: ORG,
+        id: item.id,
+        userId: 'user-1',
+        patch: { board: 'work', stages: ['planning'] },
+      });
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'awaiting_start',
+        phase: 'planning',
+        probes: 0,
+      });
       await expect(engine.adopt(card(item.id))).resolves.toBe(false);
     });
   });

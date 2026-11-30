@@ -17,8 +17,8 @@ export interface AdoptOpenCardsResult {
 /**
  * Puts every open card no board run holds yet on one, in the state it is in: the cards a
  * deployment filed under another engine before switching to this one. A card in a terminal phase
- * is left alone, as is one whose run records it in the phase it's in, so a second boot adopts
- * nothing; a run that recorded another phase was left by an earlier switch, and adopts it afresh. One
+ * is left alone; the engine declines one whose run records it on the board and in the phase it's
+ * in, so a second boot adopts nothing, and takes afresh one whose run recorded elsewhere. One
  * card's error is logged and the walk goes on; an aborted walk adopts no further card.
  */
 export async function adoptOpenCards({
@@ -35,7 +35,7 @@ export async function adoptOpenCards({
   signal?: AbortSignal;
 }): Promise<AdoptOpenCardsResult> {
   const result: AdoptOpenCardsResult = { adopted: 0, skipped: 0, failed: 0 };
-  if (!engine.adopt || !engine.describe) return result;
+  if (!engine.adopt) return result;
   const source = toBoardSource(boards);
   for (const project of await projects.listAll()) {
     if (signal?.aborted) break;
@@ -54,8 +54,7 @@ export async function adoptOpenCards({
         const item = open[next++]!;
         const card = { ...scope, workItemId: item.id };
         try {
-          if ((await engine.describe!(card))?.phase === item.stages[0]) result.skipped += 1;
-          else if (await engine.adopt!(card)) result.adopted += 1;
+          if (await engine.adopt!(card)) result.adopted += 1;
           else result.skipped += 1;
         } catch (error) {
           result.failed += 1;

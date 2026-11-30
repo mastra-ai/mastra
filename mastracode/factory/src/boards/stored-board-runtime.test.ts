@@ -1119,16 +1119,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         await boot(db, orgId, {
           boardEngine: context => {
             const inner = createWorkflowBoardEngine(context);
-            const describe = inner.describe.bind(inner);
             const adopt = inner.adopt.bind(inner);
-            inner.describe = async card => {
-              const doing = await describe(card);
-              looked = new Set([...looked, card.workItemId]);
-              return doing;
-            };
             inner.adopt = async card => {
-              adopted += 1;
-              return adopt(card);
+              const took = await adopt(card);
+              looked = new Set([...looked, card.workItemId]);
+              if (took) adopted += 1;
+              return took;
             };
             return inner;
           },

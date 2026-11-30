@@ -483,6 +483,14 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * dispatcher keeps starting and watching the card's runs.
    */
   async adopt(card: CardAddress): Promise<boolean> {
+    // Read first, so a boot finding every card already held writes no run. The step checks again:
+    // a move or another process may land between this read and the input.
+    const [item, recorded] = await Promise.all([
+      this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId }),
+      this.#recorded(card),
+    ]);
+    const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
+    if (item && phase && recorded?.state && sameVisit(recorded, boardForWorkItem(item), phase)) return false;
     const pending = { adopt: card } satisfies PendingInput as Extract<PendingInput, { adopt: unknown }>;
     await this.#ask(card, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
@@ -527,9 +535,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
 
   /** What the card's run last recorded the card doing; nothing for a card no input was asked of. */
   async describe(card: CardRef): Promise<FactoryCardRunState | undefined> {
-    if (!this.workflow.mastra) return undefined;
-    const run = await this.workflow.getWorkflowRunById(boardRunId(card.workItemId), { withNestedWorkflows: false });
-    const recorded = (run?.steps?.phase as { payload?: FactoryCardRunRecord } | undefined)?.payload;
+    const recorded = await this.#recorded(card);
     if (!recorded?.state) return undefined;
     const {
       countedRunEnds: _counted,
@@ -540,6 +546,12 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...state
     } = recorded;
     return state;
+  }
+  /** The card's run's whole last record, internal keys included. */
+  async #recorded(card: CardRef): Promise<FactoryCardRunRecord | undefined> {
+    if (!this.workflow.mastra) return undefined;
+    const run = await this.workflow.getWorkflowRunById(boardRunId(card.workItemId), { withNestedWorkflows: false });
+    return (run?.steps?.phase as { payload?: FactoryCardRunRecord } | undefined)?.payload;
   }
 
   /**
