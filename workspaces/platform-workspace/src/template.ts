@@ -1,4 +1,4 @@
-import { PlatformClient } from './client.js';
+import { PlatformApiError, PlatformClient } from './client.js';
 import type { PlatformClientOptions } from './client.js';
 
 export type JsonPrimitive = null | boolean | number | string;
@@ -299,12 +299,13 @@ export interface SandboxTemplateBuildStatus {
   templateId: string;
   status: 'pending' | 'building' | 'ready' | 'failed';
   updatedAt: string;
+  error?: string;
 }
 
 /**
- * Reads one template build's status without submitting a definition, so a
- * status check never starts a build. Looks among the environment's latest
- * builds; `undefined` when the build is not among them.
+ * Reads one template build's status by id, in the environment it was started
+ * in. Takes no definition, so a status check never starts or retries a build.
+ * `undefined` when the environment has no such build.
  */
 export async function getSandboxTemplateBuild(
   templateId: string,
@@ -315,11 +316,15 @@ export async function getSandboxTemplateBuild(
     throw new Error('environmentId is required. Pass it or set MASTRA_ENVIRONMENT_ID.');
   }
   const client = new PlatformClient(options);
-  const response = await client.requestProvider('/sandbox/templates/builds', {
-    query: { environmentId, limit: 50 },
-  });
-  const body = (await response.json()) as { builds: SandboxTemplateBuildStatus[] };
-  return body.builds.find(build => build.templateId === templateId);
+  try {
+    const response = await client.requestProvider(`/sandbox/templates/builds/${encodeURIComponent(templateId)}`, {
+      query: { environmentId },
+    });
+    return (await response.json()) as SandboxTemplateBuildStatus;
+  } catch (error) {
+    if (error instanceof PlatformApiError && error.status === 404) return undefined;
+    throw error;
+  }
 }
 
 function validateResourceValue(value: unknown, name: string): number {

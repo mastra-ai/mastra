@@ -394,11 +394,12 @@ describe('PlatformFactorySandbox', () => {
       const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
         const method = init?.method ?? 'GET';
         calls.push({ url: String(url), method });
-        const body =
-          method === 'POST'
-            ? started
-            : { builds: listed.map(build => ({ ...build, updatedAt: '2026-11-30T00:00:00.000Z' })) };
-        return new Response(JSON.stringify(body), { status: 200 });
+        if (method === 'POST') return new Response(JSON.stringify(started), { status: 200 });
+        const id = decodeURIComponent(new URL(String(url)).pathname.split('/').pop()!);
+        const build = listed.find(entry => entry.templateId === id);
+        return build
+          ? new Response(JSON.stringify({ ...build, updatedAt: '2026-11-30T00:00:00.000Z' }), { status: 200 })
+          : new Response(JSON.stringify({ error: { message: 'not found', type: 'not_found' } }), { status: 404 });
       });
       return { fetchMock, calls };
     }
@@ -427,7 +428,7 @@ describe('PlatformFactorySandbox', () => {
       expect(polled).toEqual({ buildId: 'tpl_1', templateId: 'tpl_1', status: 'ready' });
       expect(calls).toHaveLength(1);
       expect(calls[0]!.method).toBe('GET');
-      expect(calls[0]!.url).toContain('/projects/proj_1/sandbox/templates/builds?environmentId=env_1');
+      expect(calls[0]!.url).toContain('/projects/proj_1/sandbox/templates/builds/tpl_1?environmentId=env_1');
     });
 
     it('keeps no build history, since template builds are shared by the whole environment', () => {
@@ -445,7 +446,7 @@ describe('PlatformFactorySandbox', () => {
       });
     });
 
-    it('reports a build Platform no longer lists as unknown', async () => {
+    it('reports a build Platform does not have as unknown', async () => {
       const { fetchMock } = statusFetch({ status: 'ready', templateId: 'tpl_1' }, [
         { templateId: 'tpl_1', status: 'ready' },
       ]);
