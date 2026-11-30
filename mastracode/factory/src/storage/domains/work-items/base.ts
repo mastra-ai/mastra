@@ -2669,6 +2669,14 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           created_at: input.now,
         });
         for (const [effectOrdinal, decision] of decisions.entries()) {
+          const idempotencyKey = String(decision.idempotencyKey);
+          // A key an earlier event already queued is that same decision: keep the first one.
+          const queued = await ops.findOne<GovernanceDbRow>('factory_deferred_decisions', {
+            org_id: input.orgId,
+            factory_project_id: input.factoryProjectId,
+            idempotency_key: idempotencyKey,
+          });
+          if (queued) continue;
           const approvedBy = decision.type === 'invokeSkill' ? (input.consentedBy ?? null) : null;
           await ops.insertOne<GovernanceDbRow>('factory_deferred_decisions', {
             org_id: input.orgId,
@@ -2676,7 +2684,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             evaluation_id: evaluation.id,
             work_item_id: item?.id ?? null,
             source_key: decisionSourceKey(decision),
-            idempotency_key: String(decision.idempotencyKey),
+            idempotency_key: idempotencyKey,
             causal_chain: input.causalChain,
             actor: input.actor,
             decision,
