@@ -190,7 +190,31 @@ describe('live rows match stored rows', () => {
       finish(),
     ]);
     expect(shape(rows)).toEqual(['user:u1', 'user:u2', 'assistant:a1']);
-    expect(partTypes(rows[2]!).filter(type => type !== 'step-start')).toEqual(['reasoning', 'text']);
+    expect(partTypes(rows[2])?.filter(type => type !== 'step-start')).toEqual(['reasoning', 'text']);
+  });
+
+  it('keeps a reply below the user message it answers when the step reuses the start id', () => {
+    const rows = run([
+      start('a1'),
+      userMessage('u1', 'Tell me about owls'),
+      stepStart('a1'),
+      ...text('t1', 'Owls are...'),
+      stepFinish(),
+      finish(),
+    ]);
+    expect(shape(rows)).toEqual(['user:u1', 'assistant:a1']);
+  });
+
+  it('keeps the reply id when the step starts before its user message echoes', () => {
+    const rows = run([
+      start('a1'),
+      stepStart('a1'),
+      userMessage('u1', 'Tell me about owls'),
+      ...text('t1', 'Owls are...'),
+      stepFinish(),
+      finish(),
+    ]);
+    expect(shape(rows)).toEqual(['user:u1', 'assistant:a1']);
   });
 
   it('routes run chunks without a run id to the open reply', () => {

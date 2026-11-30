@@ -790,13 +790,16 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       if (!userMessages.length) return result;
 
       const messageIdPrefix = typeof signalId === 'string' ? signalId : `signal-${chunk.runId}-${Date.now()}`;
-      return [
-        ...settle(result),
-        ...userMessages.map((message, index) => ({
-          ...message,
-          id: index === 0 ? messageIdPrefix : `${messageIdPrefix}-${index}`,
-        })),
-      ];
+      const echoed = userMessages.map((message, index) => ({
+        ...message,
+        id: index === 0 ? messageIdPrefix : `${messageIdPrefix}-${index}`,
+      }));
+      // The run's reply opened before its own user message echoed and has no model
+      // content yet: storage saves it after that message, so it moves below it.
+      if (runIndex !== -1 && runIndex === result.length - 1 && !hasModelContent(result[runIndex]!)) {
+        return [...result.slice(0, runIndex), ...echoed, result[runIndex]!];
+      }
+      return [...settle(result), ...echoed];
     }
 
     if (chunk.type === 'data-signal' && typeof (chunk as any).data?.id === 'string') {
