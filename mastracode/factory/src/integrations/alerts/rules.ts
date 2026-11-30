@@ -414,7 +414,16 @@ export class PlatformAlertRules {
       return { status: 'replayed' };
     }
     if (outcome.status === 'rejected') return { status: 'rejected', code: outcome.code ?? 'rejected' };
-    this.#earlyResolves.delete(earlyKey);
+    // Forget a remembered resolve only once this commit recorded it: a thread-only update doesn't,
+    // and one that arrived while this event was being planned is newer than what it carries.
+    const remembered = this.#earlyResolves.get(earlyKey);
+    if (
+      remembered &&
+      (plan.kind === 'create' || plan.kind === 'update') &&
+      plan.state.incidents[event.incident.id]?.resolvedAt === remembered
+    ) {
+      this.#earlyResolves.delete(earlyKey);
+    }
 
     if (plan.kind === 'create') {
       if (decisions.length === 0) return NOT_FILED;
