@@ -103,6 +103,20 @@ describe('FactoryEnvironmentStateProcessor', () => {
     );
   });
 
+  it('says which commit the environment build set a repository up at', async () => {
+    recordSessionEnvironment('sess-1', {
+      ...environment,
+      repositories: [{ ...environment.repositories[0]!, builtCommit: 'a1b2c3d4e5f6'.repeat(3) + 'a1b2' }],
+    });
+    const processor = new FactoryEnvironmentStateProcessor();
+
+    const signal = await processor.computeStateSignal(stateArgs(requestContext()));
+
+    expect((signal as { contents: string }).contents).toContain(
+      '1. acme/template-docs-expert at /home/user/template-docs-expert on factory/issue-7 (default main, setup ok), set up by the environment build at a1b2c3d4e5f6',
+    );
+  });
+
   it('names a one-repository environment by its checkout as the working directory, with no multi-repository advice', async () => {
     recordSessionEnvironment('sess-1', {
       workingDirectory: '/home/user',

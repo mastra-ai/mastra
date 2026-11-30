@@ -687,6 +687,13 @@ async function resolveSessionEnvironment(
   };
 }
 
+/** The commit a build recorded for a repository; recorded slugs may differ in case. */
+function builtHeadFor(heads: EnvironmentHeads | undefined, slug: string): string | undefined {
+  if (!heads) return undefined;
+  const key = Object.keys(heads).find(candidate => candidate.toLowerCase() === slug.toLowerCase());
+  return key ? heads[key] : undefined;
+}
+
 /** A command refused because the session's environment has no finished build yet. */
 export class EnvironmentNotBuiltError extends Error {
   override name = 'EnvironmentNotBuiltError';
@@ -1753,12 +1760,15 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         for (const repo of repos) {
           const entry = gate.repos.find(candidate => candidate.slug === repo.slug);
           if (!entry) continue;
+          // Only a build-only session is sure it booted this exact build; it never runs setup itself.
+          const builtCommit = setupOnlyInBuild ? builtHeadFor(builtHeads, repo.slug) : undefined;
           const state: SessionEnvironmentRepositoryState = {
             slug: repo.slug,
             dir: entry.dir,
             branch: null,
             defaultBranch: repo.defaultBranch,
             setupStatus: repo.setupCommand ? 'ok' : 'skipped',
+            ...(builtCommit ? { builtCommit } : {}),
           };
           states.push(state);
           if (repo.projectRepositoryId !== session.projectRepositoryId) {

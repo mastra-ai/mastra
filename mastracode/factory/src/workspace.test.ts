@@ -5290,6 +5290,23 @@ describe('factory environment sandbox context', () => {
           awaitEnvironmentBuild: async () => ({}),
         });
 
+      it('tells the agent which commit the build set each repository up at', async () => {
+        const { resolver } = environmentFixture({
+          links: [twoLinks[0]!, { ...twoLinks[1]!, setupCommand: 'pnpm docs' }],
+          project: { activeTemplateHeads: { 'OctoCat/Hello': 'a'.repeat(40), 'octocat/docs': 'b'.repeat(40) } },
+          awaitEnvironmentBuild: async () => ({}),
+        });
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+        await boot(resolver, { repos: { hello: true, docs: true }, workspace: true });
+
+        expect(peekSessionEnvironment('session-a')?.repositories).toMatchObject([
+          { slug: 'octocat/hello', builtCommit: 'a'.repeat(40) },
+          { slug: 'octocat/docs', builtCommit: 'b'.repeat(40) },
+        ]);
+      });
+
       it('never runs a setup command the build does not have, and says it is not built', async () => {
         const { resolver, github } = buildOnly();
         addProject({ setupCommand: 'pnpm i' });

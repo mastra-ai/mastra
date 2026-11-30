@@ -21,6 +21,11 @@ export interface SessionEnvironmentRepositoryState {
   setupStatus: EnvironmentRepositorySetupStatus;
   /** The change request this session opened in the repository, once it has. */
   changeRequestUrl?: string;
+  /**
+   * The commit the environment build cloned and ran setup on. The session's
+   * checkout may have moved past it, so setup output can be behind the code.
+   */
+  builtCommit?: string;
 }
 
 export interface SessionEnvironmentState {
@@ -167,6 +172,7 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
     const lines = state.repositories.map(
       (repo, index) =>
         `${index + 1}. ${escapeText(repo.slug)} at ${escapeText(repo.dir)} on ${escapeText(repo.branch ?? '(detached)')} (default ${escapeText(repo.defaultBranch)}, setup ${repo.setupStatus})` +
+        (repo.builtCommit ? `, set up by the environment build at ${escapeText(repo.builtCommit.slice(0, 12))}` : '') +
         (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : ''),
     );
     const only = state.repositories.length === 1 ? state.repositories[0] : undefined;
