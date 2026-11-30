@@ -4634,13 +4634,23 @@ describe('factory environment sandbox context', () => {
      */
     async function boot(
       resolver: (args: any) => Promise<any>,
-      markers: { repos?: Record<string, boolean | 'failed-in-build'>; workspace?: boolean } = {},
+      markers: {
+        repos?: Record<string, boolean | 'failed-in-build'>;
+        workspace?: boolean;
+        cloneFailed?: Record<string, string>;
+      } = {},
     ) {
       const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
       const sandbox = mocks.createSandbox.mock.results[0]!.value as { exec: ReturnType<typeof vi.fn> };
       const original = sandbox.exec.getMockImplementation()!;
       sandbox.exec.mockImplementation(async (command: string, ...rest: unknown[]) => {
         const text = String(command);
+        if (text.includes('.mastra-sandbox/clone-failed"/*')) {
+          const stdout = Object.entries(markers.cloneFailed ?? {})
+            .map(([dir, error]) => `${dir}\t${Buffer.from(error).toString('base64')}\n`)
+            .join('');
+          return { exitCode: 0, stdout, stderr: '' };
+        }
         const repoProbe = /test -d "[^"]*\/([^/"]+)\/\.git" && test -f/.exec(text);
         if (repoProbe) {
           const marker = markers.repos?.[repoProbe[1]!];
@@ -5362,6 +5372,20 @@ describe('factory environment sandbox context', () => {
           expect(repo).not.toHaveProperty('builtCommit');
       });
 
+      it("names no built commit for a repository the build couldn't clone", async () => {
+        const { resolver } = builtFixture();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+        await boot(resolver, { repos: { hello: true }, cloneFailed: { docs: 'no access' }, workspace: true });
+
+        expect(peekSessionEnvironment('session-a')?.repositories).toMatchObject([
+          { slug: 'octocat/hello', builtCommit: 'a'.repeat(40) },
+          { slug: 'octocat/docs', setupStatus: 'failed' },
+        ]);
+        expect(peekSessionEnvironment('session-a')!.repositories[1]).not.toHaveProperty('builtCommit');
+      });
+
       it('never runs a setup command the build does not have, and says it is not built', async () => {
         const { resolver, github } = buildOnly();
         addProject({ setupCommand: 'pnpm i' });
@@ -5408,6 +5432,46 @@ describe('factory environment sandbox context', () => {
           { orgId: 'org-1', id: 'link-3', status: 'configured', error: null },
         ]);
         warn.mockRestore();
+      });
+
+      it("skips a repository the build couldn't clone and says why on the repository and to the agent", async () => {
+        const { resolver, github } = buildOnly();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+        const gitError = "fatal: could not read Username for 'https://github.com': No such device or address";
+
+        await boot(resolver, { repos: { hello: true, docs: true }, workspace: true, cloneFailed: { docs: gitError } });
+
+        // No session clone, sync or setup for it: the same access fails the same way.
+        expect(mocks.materializeRepo).toHaveBeenCalledTimes(1);
+        expect(mocks.syncEnvironmentRepository).not.toHaveBeenCalled();
+        expect(mocks.runSetupCommand).not.toHaveBeenCalled();
+        const message = `The environment build couldn't clone this repository, so its setup command didn't run: ${gitError}`;
+        expect(peekSessionEnvironment('session-a')?.repositories).toMatchObject([
+          { slug: 'octocat/hello', setupStatus: 'ok' },
+          { slug: 'octocat/docs', setupStatus: 'failed', buildError: message },
+        ]);
+        expect(
+          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
+            (call: [unknown]) => call[0],
+          ),
+        ).toEqual([
+          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
+          { orgId: 'org-1', id: 'link-2', status: 'failed', error: message },
+        ]);
+      });
+
+      it("never shows a credential from git's clone error to the agent", async () => {
+        const { resolver } = buildOnly();
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+        const gitError = "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/octocat/docs.git/'";
+
+        await boot(resolver, { repos: { hello: true, docs: true }, workspace: true, cloneFailed: { docs: gitError } });
+
+        const docs = peekSessionEnvironment('session-a')?.repositories.find(repo => repo.slug === 'octocat/docs');
+        expect(docs?.buildError).toContain('https://***@github.com/octocat/docs.git/');
+        expect(docs?.buildError).not.toContain('ghs_secret123');
       });
     });
 

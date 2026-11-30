@@ -782,24 +782,36 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return chains;
   }
 
-  /** {@link getPageByPath} for many paths: one recursive walk down from the scope, path by path. */
+  /** {@link getPageByPath} for many paths under one scope: {@link getPagesAtPaths}. */
   async getPagesByPaths(input: {
     scopeId: string;
     paths: string[][];
     read: KnowledgeReadScope;
   }): Promise<(KnowledgePage | null)[]> {
-    const found: (KnowledgePage | null)[] = input.paths.map(() => null);
-    if (!input.paths.some(path => path.length)) return found;
+    return this.getPagesAtPaths({
+      lookups: input.paths.map(path => ({ scopeId: input.scopeId, path })),
+      read: input.read,
+    });
+  }
+
+  /** {@link getPageByPath} for many scopes and paths: one recursive walk down from each scope, path by path. */
+  async getPagesAtPaths(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    const found: (KnowledgePage | null)[] = input.lookups.map(() => null);
+    if (!input.lookups.some(lookup => lookup.path.length)) return found;
     const readable = pageReadable('p', input.read);
     // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p.isScope = 0 AND p.deletedAt IS NULL AND ${readable.sql}`;
     const rows = await this.#query(
       this.#read,
       `WITH RECURSIVE input AS (
-         SELECT CAST(key AS INTEGER) AS __path, value AS path FROM json_each(?) WHERE json_array_length(value) > 0
+         SELECT CAST(key AS INTEGER) AS __path, json_extract(value, '$[0]') AS __scopeId, json_extract(value, '$[1]') AS path
+         FROM json_each(?) WHERE json_array_length(value, '$[1]') > 0
        ), walk AS (
          SELECT i.__path, 1 AS __depth, p.* FROM input i
-         JOIN "${T.pages}" p ON p.parentId = ? AND p.key = json_extract(i.path, '$[0]')
+         JOIN "${T.pages}" p ON p.parentId = i.__scopeId AND p.key = json_extract(i.path, '$[0]')
          WHERE ${live}
          UNION ALL
          SELECT w.__path, w.__depth + 1, p.* FROM walk w JOIN input i ON i.__path = w.__path
@@ -807,7 +819,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
          WHERE w.__depth < json_array_length(i.path) AND ${live}
        )
        SELECT w.* FROM walk w JOIN input i ON i.__path = w.__path WHERE w.__depth = json_array_length(i.path)`,
-      [JSON.stringify(input.paths), input.scopeId, ...readable.args, ...readable.args],
+      [JSON.stringify(input.lookups.map(lookup => [lookup.scopeId, lookup.path])), ...readable.args, ...readable.args],
     );
     for (const row of rows) found[Number(row.__path)] ??= toPage(row);
     return found;
@@ -2280,20 +2292,15 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  async listPins(input: {
+  /** The rows {@link listPins} lists pins from, before its cursor, and their arguments. */
+  #pinsFrom(input: {
     audience: string[] | 'all';
     read: KnowledgeReadScope;
     kind?: KnowledgePinKind;
     pageIds?: string[];
     excludePageIds?: string[];
     withBody?: boolean;
-    count?: boolean;
-    cursor?: string;
-    limit?: number;
-  }): Promise<{ pins: KnowledgeListedPin[]; nextCursor?: string; total?: number }> {
-    const core = await loadPagesCore();
-    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-    const cursor = decodeCursor(input.cursor, 2);
+  }): { from: string; args: InValue[] } {
     const readable = pageReadable('p', input.read);
     const args: InValue[] = [...readable.args];
     let filters = '';
@@ -2316,7 +2323,55 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.withBody) {
       filters += ` AND (pin.kind <> 'page' OR (p.body IS NOT NULL AND trim(p.body, char(32, 9, 10, 11, 12, 13)) <> ''))`;
     }
-    const from = `FROM "${T.pins}" pin JOIN "${T.pages}" p ON p.id = pin.pageId WHERE p.deletedAt IS NULL AND ${readable.sql}${filters}`;
+    return {
+      from: `FROM "${T.pins}" pin JOIN "${T.pages}" p ON p.id = pin.pageId WHERE p.deletedAt IS NULL AND ${readable.sql}${filters}`,
+      args,
+    };
+  }
+
+  /** {@link listPins} tier by tier in one query; with `count`, the window count gives the total. */
+  async listPinsByTier(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; total?: number }> {
+    if (input.tiers.length === 0) return { pins: [], ...(input.count ? { total: 0 } : {}) };
+    const core = await loadPagesCore();
+    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const { from, args } = this.#pinsFrom({ ...input, audience: input.tiers.flat() });
+    // A pin ranks by the first tier one of its audience entries is in.
+    const rank = `(SELECT MIN(CAST(t.key AS INTEGER)) FROM json_each(?) t, json_each(t.value) a
+      JOIN "${T.pinAudiences}" pa ON pa.audience = a.value WHERE pa.pinId = pin.id)`;
+    const rows = await this.#query(
+      this.#read,
+      `SELECT pin.*, p.name AS pageName${input.count ? ', COUNT(*) OVER () AS __total' : ''} ${from}
+       ORDER BY ${rank}, pin.createdAt DESC, pin.id DESC LIMIT ?`,
+      [...args, JSON.stringify(input.tiers), limit],
+    );
+    return {
+      pins: rows.map(toListedPin),
+      ...(input.count ? { total: Number(rows[0]?.__total ?? 0) } : {}),
+    };
+  }
+
+  async listPins(input: {
+    audience: string[] | 'all';
+    read: KnowledgeReadScope;
+    kind?: KnowledgePinKind;
+    pageIds?: string[];
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; nextCursor?: string; total?: number }> {
+    const core = await loadPagesCore();
+    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const cursor = decodeCursor(input.cursor, 2);
+    const { from, args } = this.#pinsFrom(input);
     let total: number | undefined;
     if (input.count) {
       total = Number((await this.#query(this.#read, `SELECT COUNT(*) AS n ${from}`, args))[0]!.n);

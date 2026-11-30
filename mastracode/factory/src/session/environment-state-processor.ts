@@ -19,6 +19,8 @@ export interface SessionEnvironmentRepositoryState {
    * setup command, `not built` is waiting for the next environment build.
    */
   setupStatus: EnvironmentRepositorySetupStatus;
+  /** Why the environment build couldn't provide this repository; never a credential. */
+  buildError?: string;
   /** The change request this session opened in the repository, once it has. */
   changeRequestUrl?: string;
   /**
@@ -178,7 +180,8 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
         (repo.builtCommit && repo.checkoutCommit
           ? `; the checkout is at ${escapeText(repo.checkoutCommit.slice(0, 12))}, so build output and installed dependencies may be out of date`
           : '') +
-        (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : ''),
+        (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : '') +
+        (repo.buildError ? `\n   ${escapeText(repo.buildError)}` : ''),
     );
     const only = state.repositories.length === 1 ? state.repositories[0] : undefined;
     const contents =

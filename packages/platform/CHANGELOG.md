@@ -1,5 +1,13 @@
 # @mastra/platform
 
+## 0.3.0-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`e62cf98`](https://github.com/mastra-ai/mastra/commit/e62cf98bf665d75db5d6473ab6f899bf30de2d55), [`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/platform-workspace@1.15.0-alpha.2
+  - @mastra/core@1.87.0-alpha.14
+
 ## 0.3.0-alpha.4
 
 ### Patch Changes

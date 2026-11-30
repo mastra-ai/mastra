@@ -88,6 +88,13 @@ const WORKSPACE_ID_PREFIX = 'mfw';
 const GITHUB_TOKEN_REFRESH_AFTER_MS = 30 * 60_000;
 const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled: boolean }): boolean =>
   !registration.patInstalled && Date.now() - registration.tokenIssuedAt >= GITHUB_TOKEN_REFRESH_AFTER_MS;
+/** What the agent and the repositories page say about a repository the environment build couldn't clone; never a credential. */
+function cloneFailureMessage(gitError: string): string {
+  return redactCredentials(
+    `The environment build couldn't clone this repository, so its setup command didn't run: ${gitError}`,
+  );
+}
+
 /** The Factory UI renders plans only from `.artifacts/`, so every session writes them there. */
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
 const FACTORY_WORKSPACE_TOOLS = createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR);
@@ -1657,6 +1664,8 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         // real; the agent (or an edited setup command) takes it from here.
         // The same goes for a command the environment build already ran and
         // saw fail: running it again here would fail the same way.
+        // The build couldn't clone the repository, so it never ran the setup command either.
+        if (gate.cloneFailedInBuild !== undefined) return;
         if (gate.failedInBuild) {
           console.warn('[Mastra Factory] Skipping setup command that failed in the environment build', {
             orgId: session.orgId,
@@ -1770,7 +1779,11 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           try {
             await runSessionSetup(target, primaryDir, entry.gate);
             state.branch = session.branch;
-            if (repo.setupCommand && entry.gate.notBuilt) {
+            if (entry.gate.cloneFailedInBuild !== undefined) {
+              state.setupStatus = 'failed';
+              state.buildError = cloneFailureMessage(entry.gate.cloneFailedInBuild);
+              failures.set(repo.slug, state.buildError);
+            } else if (repo.setupCommand && entry.gate.notBuilt) {
               state.setupStatus = 'not built';
             } else if (
               repo.setupCommand &&
@@ -1794,6 +1807,13 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         // still run one at a time below, so installs never compete.
         await forEachConcurrently(secondaries, ENVIRONMENT_SYNC_CONCURRENCY, async secondary => {
           const { repo, entry, state } = secondary;
+          // The build couldn't clone it; a session clone with the same access fails the same way.
+          if (entry.gate.cloneFailedInBuild !== undefined) {
+            state.setupStatus = 'failed';
+            state.buildError = cloneFailureMessage(entry.gate.cloneFailedInBuild);
+            failures.set(repo.slug, state.buildError);
+            return;
+          }
           try {
             const access = await repositoryAccess(repo.repositoryId);
             const token = access.authorization?.token;
@@ -1875,7 +1895,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         if (setupOnlyInBuild && gate.created && builtHeads) {
           const built = states.flatMap(state => {
             const repo = repos.find(candidate => candidate.slug === state.slug);
-            if (!repo?.setupCommand || (state.setupStatus !== 'ok' && state.setupStatus !== 'failed')) return [];
+            // A repository the build couldn't clone never ran setup.
+            if (!repo?.setupCommand || state.buildError) return [];
+            if (state.setupStatus !== 'ok' && state.setupStatus !== 'failed') return [];
             const slug = Object.keys(builtHeads!).find(key => key.toLowerCase() === state.slug.toLowerCase());
             return slug ? [{ state, commit: builtHeads![slug]! }] : [];
           });
@@ -1943,12 +1965,20 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           if (setupOnlyInBuild) {
             const repo = repos.find(candidate => candidate.slug === state.slug);
             const gate = gates.find(candidate => candidate.slug === state.slug)?.gate;
-            if (!repo || !gate || !(gate.setupDone || gate.failedInBuild)) continue;
+            if (!repo || !gate || !(gate.setupDone || gate.failedInBuild || gate.cloneFailedInBuild !== undefined)) {
+              continue;
+            }
+            const error =
+              gate.cloneFailedInBuild !== undefined
+                ? cloneFailureMessage(gate.cloneFailedInBuild).slice(-2000)
+                : gate.failedInBuild
+                  ? 'The setup command failed in the environment build.'
+                  : null;
             await storage.projectRepositories.setBuildStatus({
               orgId: session.orgId,
               id: repo.projectRepositoryId,
-              status: gate.failedInBuild ? 'failed' : 'configured',
-              error: gate.failedInBuild ? 'The setup command failed in the environment build.' : null,
+              status: error ? 'failed' : 'configured',
+              error,
             });
             continue;
           }

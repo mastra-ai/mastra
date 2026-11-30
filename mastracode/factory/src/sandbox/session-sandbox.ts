@@ -1,5 +1,6 @@
 import path from 'node:path';
 import {
+  CLONE_FAILED_MARKER_DIR,
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
@@ -83,6 +84,12 @@ export interface SessionSetupGate {
    * environment build, so the boot leaves it for the next build.
    */
   notBuilt?: boolean;
+  /**
+   * The end of git's error output when the environment build couldn't clone,
+   * fetch or check out this repository. The build skipped its setup command;
+   * the boot doesn't run it either.
+   */
+  cloneFailedInBuild?: string;
   /** Write the marker once the setup command succeeded. Best-effort. */
   markSetupDone: () => Promise<void>;
 }
@@ -456,6 +463,26 @@ export async function readCheckoutHeads(
   return heads;
 }
 
+/**
+ * The repositories the environment build couldn't clone, with the end of
+ * git's error for each, in one command for the whole workspace. A probe that
+ * can't run reads as no failures, like the marker probes.
+ */
+async function probeCloneFailures(sandbox: WorkspaceSandbox, root: string): Promise<Map<string, string>> {
+  const dir = `${root}/${CLONE_FAILED_MARKER_DIR}`;
+  const probe = await sandbox.executeCommand!(
+    `[ -d "${dir}" ] || exit 0; for f in "${dir}"/*; do case "$f" in *.err) continue;; esac; [ -f "$f" ] || continue; printf '%s\\t' "$(basename "$f")"; tail -c 1000 "$f" | base64 | tr -d '\\n'; echo; done`,
+  ).catch(() => undefined);
+  const failures = new Map<string, string>();
+  if (probe?.exitCode !== 0) return failures;
+  for (const line of probe.stdout.split('\n')) {
+    const [repoDir, encoded] = line.split('\t');
+    if (!repoDir || encoded === undefined) continue;
+    failures.set(repoDir, Buffer.from(encoded, 'base64').toString('utf8').trim() || 'git exited with an error');
+  }
+  return failures;
+}
+
 /** Write a repository's marker and drop it from `setup-failed`. Best-effort, like `writeMarker`. */
 async function writeRepoMarker(
   sandbox: WorkspaceSandbox,
@@ -514,9 +541,20 @@ export function createEnvironmentSetupHook(
     const workdir = await resolveSessionWorkdir(sessionId, sandbox, repoFullName);
     const root = path.posix.dirname(workdir);
     const repos: SessionEnvironmentRepositoryGate[] = [];
+    const cloneFailures = await timedPhase('workspace.clone-failures', () => probeCloneFailures(sandbox, root));
     for (const repo of environment.repos) {
       const repoDir = repositoryDirectoryName(repo.slug);
       const marker = repo.setupCommand?.trim() ? setupMarkerContent(repo.setupCommand) : undefined;
+      const cloneFailedInBuild = cloneFailures.get(repoDir);
+      if (cloneFailedInBuild !== undefined) {
+        process.stderr.write(`[factory:setup] ${repo.slug}: couldn't be cloned in the environment build\n`);
+        repos.push({
+          ...repo,
+          dir: `${root}/${repoDir}`,
+          gate: { setupDone: false, cloneFailedInBuild, markSetupDone: () => Promise.resolve() },
+        });
+        continue;
+      }
       const setup = marker
         ? await timedPhase(`workspace.setup-marker(${repoDir})`, () => probeRepoSetup(sandbox, root, repoDir, marker))
         : 'done';

@@ -23,6 +23,7 @@ import {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from './pages';
 import type {
+  KnowledgeListedPin,
   KnowledgeNote,
   KnowledgePage,
   KnowledgePageActivityAction,
@@ -478,6 +479,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     read: KnowledgeReadScope;
   }): Promise<(KnowledgePage | null)[]> {
     return Promise.all(input.paths.map(path => this.getPageByPath({ scopeId: input.scopeId, path, read: input.read })));
+  }
+
+  async getPagesAtPaths(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    return Promise.all(input.lookups.map(lookup => this.getPageByPath({ ...lookup, read: input.read })));
   }
 
   async getLastChildPositions(input: { parentIds: string[] }): Promise<Record<string, string | null>> {
@@ -1148,9 +1156,42 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return clone(pin);
   }
 
+  async listPinsByTier(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    limit?: number;
+  }) {
+    const { tiers, count, limit, ...filters } = input;
+    const rank = (pin: KnowledgePin) => tiers.findIndex(tier => pin.audience.some(entry => tier.includes(entry)));
+    // A stable sort keeps newest first within a tier.
+    const pins = this.#matchingPins({ ...filters, audience: tiers.flat() }).sort((a, b) => rank(a) - rank(b));
+    return {
+      pins: pins.slice(0, pageSize(limit)).map(pin => this.#listed(pin)),
+      ...(count ? { total: pins.length } : {}),
+    };
+  }
+
   async listPins(input: Parameters<Store['listPins']>[0]) {
+    const pins = this.#matchingPins(input);
+    const { items, nextCursor } = paginate(pins, input.cursor, input.limit);
+    return {
+      pins: items.map(pin => this.#listed(pin)),
+      ...(nextCursor ? { nextCursor } : {}),
+      ...(input.count ? { total: pins.length } : {}),
+    };
+  }
+
+  #listed(pin: KnowledgePin): KnowledgeListedPin {
+    return { ...clone(pin), pageName: this.#pages.get(pin.pageId)!.name };
+  }
+
+  /** The pins {@link listPins} lists, newest first, before paging. */
+  #matchingPins(input: Omit<Parameters<Store['listPins']>[0], 'cursor' | 'limit' | 'count'>): KnowledgePin[] {
     const audience = input.audience === 'all' ? null : new Set(input.audience);
-    const pins = [...this.#pins.values()]
+    return [...this.#pins.values()]
       .filter(pin => {
         const page = this.#pages.get(pin.pageId);
         if (!page || page.deletedAt || !this.#pageReadable(page, input.read)) return false;
@@ -1161,11 +1202,5 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
         return !audience || pin.audience.some(entry => audience.has(entry));
       })
       .sort(newestFirst);
-    const { items, nextCursor } = paginate(pins, input.cursor, input.limit);
-    return {
-      pins: items.map(pin => ({ ...clone(pin), pageName: this.#pages.get(pin.pageId)!.name })),
-      ...(nextCursor ? { nextCursor } : {}),
-      ...(input.count ? { total: pins.length } : {}),
-    };
   }
 }

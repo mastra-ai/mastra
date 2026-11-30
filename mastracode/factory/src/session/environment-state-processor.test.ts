@@ -124,6 +124,24 @@ describe('FactoryEnvironmentStateProcessor', () => {
     );
   });
 
+  it("tells the agent why the build couldn't provide a repository, under that repository", async () => {
+    const buildError =
+      "The environment build couldn't clone this repository, so its setup command didn't run: no access";
+    recordSessionEnvironment('sess-1', {
+      ...environment,
+      repositories: [
+        environment.repositories[0]!,
+        { ...environment.repositories[1]!, setupStatus: 'failed', buildError },
+      ],
+    });
+
+    const signal = await new FactoryEnvironmentStateProcessor().computeStateSignal(stateArgs(requestContext()));
+
+    expect((signal as { contents: string }).contents).toContain(
+      `2. acme/mastra at /home/user/mastra on (detached) (default main, setup failed)\n   ${buildError}\n`,
+    );
+  });
+
   it('names a one-repository environment by its checkout as the working directory, with no multi-repository advice', async () => {
     recordSessionEnvironment('sess-1', {
       workingDirectory: '/home/user',
