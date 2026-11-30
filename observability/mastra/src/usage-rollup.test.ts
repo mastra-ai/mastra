@@ -333,6 +333,69 @@ describe('internal MODEL_GENERATION usage rollup', () => {
     expect(usageSpans.every(s => s.parentSpanId === agentSpan.id && exportedIds.has(s.parentSpanId))).toBe(true);
   });
 
+  it.each([
+    ['keeps only ended spans', (span: AnyExportedSpan) => span.endTime !== undefined, 'processor'],
+    [
+      'drops the processor span when it ends',
+      (span: AnyExportedSpan) => !(span.type === SpanType.PROCESSOR_RUN && span.endTime),
+      'agent',
+    ],
+  ])(
+    'places the usage spans by the end of their parent with a spanFilter that %s',
+    async (_, spanFilter, parentName) => {
+      const filtered = new DefaultObservabilityInstance({
+        serviceName: 'usage-rollup-test',
+        name: 'filtered-instance',
+        sampling: { type: SamplingStrategyType.ALWAYS },
+        exporters: [exporter],
+        spanFilter,
+      });
+      onTestFinished(() => filtered.shutdown());
+      const agentSpan = filtered.startSpan({ type: SpanType.AGENT_RUN, name: 'agent' });
+      const processorSpan = agentSpan.createChildSpan({ type: SpanType.PROCESSOR_RUN, name: 'processor' });
+      processorSpan
+        .createChildSpan({
+          type: SpanType.MODEL_GENERATION,
+          name: "llm: 'mock'",
+          tracingPolicy: { internal: InternalSpans.ALL },
+        })
+        .end({ attributes: { provider: 'p', model: 'm', usage: { inputTokens: 100, outputTokens: 25 } } });
+      processorSpan.end();
+      agentSpan.end();
+      await filtered.flush();
+
+      const ended = exporter.endedSpans();
+      const usageSpans = ended.filter(s => (s.attributes as { usageOnly?: boolean }).usageOnly);
+      expect(usageSpans).toHaveLength(2);
+      expect(usageSpans.every(s => s.parentSpanId === ended.find(p => p.name === parentName)!.id)).toBe(true);
+    },
+  );
+
+  it('exports no usage span under a rebuilt span that spanFilter drops', async () => {
+    const worker = new DefaultObservabilityInstance({
+      serviceName: 'usage-rollup-test',
+      name: 'worker-instance',
+      sampling: { type: SamplingStrategyType.ALWAYS },
+      exporters: [exporter],
+      spanFilter: span => span.type !== SpanType.PROCESSOR_RUN,
+    });
+    onTestFinished(() => worker.shutdown());
+    const agentSpan = tracing.startSpan({ type: SpanType.AGENT_RUN, name: 'agent' });
+    const processorSpan = agentSpan.createChildSpan({ type: SpanType.PROCESSOR_RUN, name: 'processor' });
+    const rebuilt = worker.rebuildSpan(JSON.parse(JSON.stringify(processorSpan.exportSpan())));
+    rebuilt
+      .createChildSpan({
+        type: SpanType.MODEL_GENERATION,
+        name: "llm: 'mock'",
+        tracingPolicy: { internal: InternalSpans.ALL },
+      })
+      .end({ attributes: { provider: 'p', model: 'm', usage: { inputTokens: 100, outputTokens: 25 } } });
+    rebuilt.end();
+    await worker.flush();
+
+    expect(exporter.endedSpans().filter(s => (s.attributes as { usageOnly?: boolean }).usageOnly)).toEqual([]);
+  });
+
   it('exports only the model and usage of a hidden model call', async () => {
     const processorSpan = tracing.startSpan({
       type: SpanType.PROCESSOR_RUN,

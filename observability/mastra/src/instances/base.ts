@@ -45,6 +45,7 @@ import { emitAutoExtractedMetrics, emitTokenMetricsForUsage } from '../metrics/a
 import { CardinalityFilter } from '../metrics/cardinality';
 import { resolveModelId } from '../model-id';
 import { BaseSpan, NoOpSpan } from '../spans';
+import type { EndSpanOptionsWithTime } from '../spans/default';
 import { isPlainRecord, mergeMetadata, stripUndefined } from '../spans/metadata';
 import { addUsageStats } from '../usage';
 import { isMastraDeprecatedStorageExporter, shouldSkipStorageExporterOnPlatform } from './platform-policy';
@@ -129,8 +130,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   #excludedModelMeta = new WeakMap<AnySpan, { provider?: string; model?: string }>();
   // Usage spans stand in for a hidden model call whose metrics the rollup already emitted.
   #usageSpans = new WeakSet<AnySpan>();
-  // Spans whose start was exported, so a usage span can take one as its parent.
-  #startExported = new WeakSet<AnySpan>();
+  // Usage of hidden model calls, held until the span that parents their usage spans ends.
+  #pendingUsage = new WeakMap<AnySpan, UsageRollup[]>();
 
   constructor(config: ObservabilityInstanceConfig) {
     super({ component: RegisteredLogger.OBSERVABILITY, name: config.serviceName });
@@ -427,9 +428,6 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
 
     // Wire up lifecycle events (but skip SPAN_STARTED since it was already emitted)
     this.wireSpanLifecycle(span);
-    // The process that created the span exported its start, unless it was hidden
-    // or excluded. That process also ran `spanFilter`, which is not run again here.
-    if (!this.isFilteredFromExport(span)) this.#startExported.add(span);
 
     return span;
   }
@@ -936,7 +934,6 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   protected emitSpanStarted(span: AnySpan): void {
     const exportedSpan = this.getSpanForExport(span);
     if (exportedSpan) {
-      this.#startExported.add(span);
       const event: TracingEvent = { type: TracingEventType.SPAN_STARTED, exportedSpan };
       this.emitTracingEvent(event);
     }
@@ -986,6 +983,15 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
         ? this.getProcessedSpanForExport(processedSpan)
         : undefined
       : this.getSpanForExport(span);
+
+    const pendingUsage = this.#pendingUsage.get(span);
+    if (pendingUsage) {
+      this.#pendingUsage.delete(span);
+      // Before this span's end event, so exporters see the children before their parent ends.
+      if (exportedSpan) for (const rollup of pendingUsage) this.exportUsageSpans(span, rollup);
+      else this.queueUsageSpans(span.parent, pendingUsage);
+    }
+
     if (exportedSpan) {
       const event: TracingEvent = { type: TracingEventType.SPAN_ENDED, exportedSpan };
       this.emitTracingEvent(event);
@@ -1128,28 +1134,37 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       this.logger.error('[Observability] Usage rollup metric emission error:', err);
     }
 
-    this.exportUsageSpan(target);
+    this.queueUsageSpans(target.ancestor, [target]);
   }
 
   /**
-   * Export a usage span under the ancestor for one hidden model call: a
-   * MODEL_GENERATION span and a MODEL_INFERENCE span, with the model,
-   * provider and usage of the call, and no input or output. Trace exporters
-   * price model spans only, so without it the cost of the hidden call does
-   * not reach them.
+   * Hold the usage spans of hidden model calls until the closest open span
+   * that can parent them ends. Only then is it known whether that span is
+   * exported, because `spanFilter` sees each event of a span, and usage
+   * spans under a span missing from the trace would be orphans. A span that
+   * already ended can take no child: its exporters have closed it.
    */
-  private exportUsageSpan({ hiddenSpan, ancestor, usage, provider, model, usageIncomplete }: UsageRollup) {
-    // A span that has ended can no longer take child spans: exporters and the
-    // OTel bridge have closed it, and a late child would start a new trace. So
-    // the usage spans go under the closest exported span that is still open.
-    // An output stream processor span, for example, ends with the first model
-    // step, before the hidden call it runs at the end of the stream.
-    // A parent that `spanFilter` dropped is not exported either, and a child
-    // under it would reference a span missing from the trace.
-    let parent: AnySpan | undefined = ancestor;
-    while (parent && (parent.endTime || !this.#startExported.has(parent))) parent = parent.parent;
+  private queueUsageSpans(from: AnySpan | undefined, rollups: UsageRollup[]): void {
+    let parent = from;
+    while (parent && (parent.endTime || this.isFilteredFromExport(parent))) parent = parent.parent;
     if (!parent) return;
+    const pending = this.#pendingUsage.get(parent);
+    if (pending) pending.push(...rollups);
+    else this.#pendingUsage.set(parent, [...rollups]);
+  }
 
+  /**
+   * Export the usage spans of one hidden model call under its exported parent:
+   * a MODEL_GENERATION span and a MODEL_INFERENCE span, with the model,
+   * provider and usage of the call, and no input or output. Trace exporters
+   * price model spans only, so without them the cost of the call does not
+   * reach them.
+   */
+  private exportUsageSpans(
+    parent: AnySpan,
+    { hiddenSpan, usage, provider, model, usageIncomplete }: UsageRollup,
+  ): void {
+    const endTime = hiddenSpan.endTime;
     try {
       const usageSpan = parent.createChildSpan({
         type: SpanType.MODEL_GENERATION,
@@ -1172,10 +1187,13 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
           attributes: { provider, model, usageOnly: true },
         });
         this.#usageSpans.add(inferenceSpan);
-        inferenceSpan.end({ attributes: { usage } });
+        inferenceSpan.end({ attributes: { usage }, endTime } as EndSpanOptionsWithTime<SpanType.MODEL_INFERENCE>);
       }
 
-      usageSpan.end({ attributes: { usage, usageIncomplete } });
+      usageSpan.end({
+        attributes: { usage, usageIncomplete },
+        endTime,
+      } as EndSpanOptionsWithTime<SpanType.MODEL_GENERATION>);
     } catch (err) {
       this.logger.error('[Observability] Usage span export error:', err);
     }
