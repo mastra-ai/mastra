@@ -12,7 +12,7 @@ vi.mock('./build-workflow.js', () => ({
   checkEnvironmentBuild: (...args: unknown[]) => checkEnvironmentBuild(...args),
 }));
 
-function setup(now = new Date('2026-11-30T00:00:00Z')) {
+function setup(now = new Date('2026-11-30T00:00:00Z'), saveTrigger?: () => Promise<'manual' | undefined>) {
   const enqueued: { task: EnvironmentBuildTask; name?: string; delaySeconds?: number }[] = [];
   const settled: unknown[] = [];
   const builds = new QueuedEnvironmentBuilds({
@@ -31,6 +31,7 @@ function setup(now = new Date('2026-11-30T00:00:00Z')) {
     }),
     now: () => now,
     onSettled: (_id, result) => settled.push(result),
+    ...(saveTrigger ? { saveTrigger } : {}),
   });
   return { builds, enqueued, settled };
 }
@@ -42,6 +43,18 @@ describe('QueuedEnvironmentBuilds', () => {
     await Promise.resolve();
     expect(enqueued).toEqual([{ task: { kind: 'start', projectId: 'p1', trigger: 'settings' } }]);
     expect(runEnvironmentBuild).not.toHaveBeenCalled();
+  });
+
+  it('lets the host pick the trigger a save starts, or skip it', async () => {
+    const manual = setup(undefined, async () => 'manual');
+    manual.builds.onEnvironmentSaved('p1');
+    await vi.waitFor(() =>
+      expect(manual.enqueued).toEqual([{ task: { kind: 'start', projectId: 'p1', trigger: 'manual' } }]),
+    );
+    const none = setup(undefined, async () => undefined);
+    none.builds.onEnvironmentSaved('p1');
+    await new Promise(r => setImmediate(r));
+    expect(none.enqueued).toEqual([]);
   });
 
   it('starts a build and queues a delayed check, re-queued while pending, settled once done', async () => {
