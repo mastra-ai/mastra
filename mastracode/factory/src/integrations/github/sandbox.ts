@@ -530,49 +530,6 @@ export function githubCredentialHelper(tokenEnvName = 'GH_TOKEN'): string {
   return `!f() { GH_TOKEN="\${${tokenEnvName}:-$GH_TOKEN}" gh auth git-credential "$@"; }; f`;
 }
 
-/** Each requested head's commit on the remote, by full ref name. A failed lookup reads as none. */
-async function remoteTips(
-  sandbox: ExecutableSandbox,
-  workdir: string,
-  branches: string[],
-  env: Record<string, string>,
-  phase: string,
-): Promise<Map<string, string>> {
-  const listed = await gitTransfer(
-    sandbox,
-    ['-C', workdir, 'ls-remote', '--heads', 'origin', ...branches.map(branch => `refs/heads/${branch}`)],
-    { env, timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS, phase },
-  );
-  return listed.exitCode === 0 ? parseRemoteTips(listed.stdout) : new Map();
-}
-
-/** `git ls-remote` output as commit by full ref name. */
-function parseRemoteTips(stdout: string): Map<string, string> {
-  const tips = new Map<string, string>();
-  for (const line of stdout.split('\n')) {
-    const [sha, ref] = line.trim().split(/\s+/);
-    if (sha && ref && /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(sha)) tips.set(ref, sha);
-  }
-  return tips;
-}
-
-/**
- * Point `origin/<branch>` at `tip` when the checkout already has that commit,
- * as it does on a sandbox from a template built at the remote tip. True when
- * it did, so the caller can branch from `tip` without fetching.
- */
-async function reuseRemoteTip(
-  sandbox: ExecutableSandbox,
-  workdir: string,
-  branch: string,
-  tip: string | undefined,
-): Promise<boolean> {
-  if (!tip) return false;
-  // update-ref refuses a commit the repository doesn't have.
-  const moved = await execute(sandbox, 'git', ['-C', workdir, 'update-ref', `refs/remotes/origin/${branch}`, tip]);
-  return moved.exitCode === 0;
-}
-
 async function fetchStartPoint(
   sandbox: ExecutableSandbox,
   workdir: string,
@@ -719,16 +676,13 @@ export async function syncEnvironmentRepository(
     throw classifyGitFailure(checkout, 'pull-failed');
   }
 
-  // One lookup answers both questions: does the remote carry the session
-  // branch, and where is the default branch's tip.
   const remoteHeads = await gitTransfer(
     sandbox,
-    ['-C', workdir, 'ls-remote', '--heads', 'origin', `refs/heads/${branch}`, `refs/heads/${defaultBranch}`],
+    ['-C', workdir, 'ls-remote', '--heads', 'origin', `refs/heads/${branch}`],
     { env: authEnv, timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS, phase: 'environment branch probe' },
   );
   if (remoteHeads.exitCode !== 0) throw classifyGitFailure(remoteHeads, 'pull-failed');
-  const tips = parseRemoteTips(remoteHeads.stdout);
-  if (tips.has(`refs/heads/${branch}`)) {
+  if (remoteHeads.stdout.trim()) {
     const fetch = await gitTransfer(sandbox, ['-C', workdir, 'fetch', 'origin', branch], {
       env: authEnv,
       timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
@@ -754,18 +708,12 @@ export async function syncEnvironmentRepository(
     if (status.exitCode !== 0) throw classifyGitFailure(status, 'pull-failed');
     if (status.stdout.trim()) return kept;
   }
-  const defaultTip = tips.get(`refs/heads/${defaultBranch}`);
-  let startPoint = 'FETCH_HEAD';
-  if (defaultTip && (await reuseRemoteTip(sandbox, workdir, defaultBranch, defaultTip))) {
-    startPoint = defaultTip;
-  } else {
-    const fetch = await gitTransfer(sandbox, ['-C', workdir, 'fetch', 'origin', defaultBranch], {
-      env: authEnv,
-      timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
-      phase: 'environment default fetch',
-    });
-    if (fetch.exitCode !== 0) throw classifyGitFailure(fetch, 'pull-failed');
-  }
+  const fetch = await gitTransfer(sandbox, ['-C', workdir, 'fetch', 'origin', defaultBranch], {
+    env: authEnv,
+    timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
+    phase: 'environment default fetch',
+  });
+  if (fetch.exitCode !== 0) throw classifyGitFailure(fetch, 'pull-failed');
   if (currentBranch) {
     // Do not discard local-only commits on the default branch. A shallow
     // checkout whose ancestry cannot be established is also left untouched.
@@ -775,12 +723,12 @@ export async function syncEnvironmentRepository(
       'merge-base',
       '--is-ancestor',
       'HEAD',
-      startPoint,
+      'FETCH_HEAD',
     ]);
     if (ancestor.exitCode === 1) return kept;
     if (ancestor.exitCode !== 0) throw classifyGitFailure(ancestor, 'pull-failed');
   } else {
-    const checkout = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-B', defaultBranch, startPoint], {
+    const checkout = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-B', defaultBranch, 'FETCH_HEAD'], {
       env: authEnv,
       timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
       phase: 'environment default checkout',
@@ -790,7 +738,7 @@ export async function syncEnvironmentRepository(
       throw classifyGitFailure(checkout, 'pull-failed');
     }
   }
-  const created = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-b', branch, startPoint], {
+  const created = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-b', branch, 'FETCH_HEAD'], {
     timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
     phase: 'environment branch create',
   });
@@ -908,24 +856,13 @@ async function checkoutSessionBranchImpl(
     return;
   }
 
-  // A new session branch starts at the base branch's remote tip. When the
-  // checkout already has it, nothing is fetched.
-  let startPoint = 'FETCH_HEAD';
-  const tip = changeRequestSession
-    ? undefined
-    : (await remoteTips(sandbox, workdir, [baseBranch], authEnv, 'branch base probe')).get(`refs/heads/${baseBranch}`);
-  if (tip && (await reuseRemoteTip(sandbox, workdir, baseBranch, tip))) {
-    startPoint = tip;
-  } else {
-    const shallowClone =
-      changeRequestSession &&
-      (await execute(sandbox, 'git', ['-C', workdir, 'rev-parse', '--is-shallow-repository'])).stdout.trim() ===
-        'true';
-    const fetch = await fetchStartPoint(sandbox, workdir, options, shallowClone, authEnv);
-    if (fetch.exitCode !== 0) throw classifyGitFailure(fetch, 'pull-failed');
-  }
+  const shallowClone =
+    changeRequestSession &&
+    (await execute(sandbox, 'git', ['-C', workdir, 'rev-parse', '--is-shallow-repository'])).stdout.trim() === 'true';
+  const fetch = await fetchStartPoint(sandbox, workdir, options, shallowClone, authEnv);
+  if (fetch.exitCode !== 0) throw classifyGitFailure(fetch, 'pull-failed');
 
-  const create = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-b', branch, startPoint], {
+  const create = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-b', branch, 'FETCH_HEAD'], {
     env: authEnv,
     timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
     phase: 'branch checkout',
@@ -947,7 +884,7 @@ async function checkoutSessionBranchImpl(
   }
   if (drop.exitCode !== 0) throw classifyGitFailure(create, 'clone-failed');
 
-  const retry = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-b', branch, startPoint], {
+  const retry = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-b', branch, 'FETCH_HEAD'], {
     env: authEnv,
     timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
     phase: 'branch checkout retry',
