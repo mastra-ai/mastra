@@ -269,8 +269,8 @@ export class EnvironmentBuildRunner {
     if (result.status === 'ready') this.#failed.delete(projectId);
     else this.#failed.set(projectId, reason);
     const waiting = this.#waiting.get(projectId);
-    if (!waiting || !this.#notifySession) return;
     this.#waiting.delete(projectId);
+    if (!waiting || !this.#notifySession) return;
     for (const { rebuild, ...waiter } of waiting.values()) {
       const message =
         result.status === 'ready'
