@@ -1,3 +1,4 @@
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
 /**
  * SPA route table (React Router v8, data mode).
  *
@@ -16,14 +17,13 @@ import { createBrowserRouter, Navigate, useLocation, useParams } from 'react-rou
 import type { DataRouter, RouteObject, ShouldRevalidateFunction } from 'react-router';
 
 import { continuesTranscript } from './domains/chat/context/transcriptKey';
-import { opensWithPrompt } from './domains/chat/services/promptHandoff';
+import { opensWithPrompt } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/promptHandoff';
 import { FactoryBoardLanding } from './domains/factory/components/FactoryBoardLanding';
 import { boardConfigPath, newBoardPath } from './domains/boardConfig/boardConfigPaths';
 import { NEW_SKILL_PAGE, newSkillPath, settingsSectionPath, skillPath } from './domains/settings/settingsSections';
 import { AuthPendingSkeleton, RootGuards } from './domains/auth/components/RootGuards';
 import { CustomBoardPage, WorkBoardPage } from './pages/BoardPage';
 
-import { useBoardCatalog } from '../hooks/useBoardCatalog';
 import { useFactoriesQuery } from '../hooks/useFactories';
 import { useServerFeatures } from '../hooks/useServerFeatures';
 import { FactoryLayout } from './domains/workspaces/components/FactoryLayout';

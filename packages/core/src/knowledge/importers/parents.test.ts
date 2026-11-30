@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { knowledgeLinkRefKey } from '../../storage/domains/knowledge';
+import { InMemoryKnowledgeImportersStorage } from '../../storage/domains/knowledge/importers-inmemory';
 import { Knowledge } from '../index';
 import { refreshKnowledgeLinksTo } from '../links';
 import { KnowledgeImporter } from './define';
@@ -15,6 +16,20 @@ import type { KnowledgeImporterOp, KnowledgeImportItem } from './types';
 const upsert = (item: Partial<KnowledgeImportItem> & { sourceId: string }): KnowledgeImporterOp => ({
   op: 'upsert',
   item: { title: item.sourceId.toUpperCase(), body: `body of ${item.sourceId}`, ...item },
+});
+
+// These pin the per-op path, which stores without the batch methods take: without `writeNodes`
+// the sink never tries the batched flush (overlay.ts reads in set-based queries instead).
+const batchWrites = Object.getOwnPropertyDescriptor(InMemoryKnowledgeImportersStorage.prototype, 'writeNodes')!;
+beforeEach(() => {
+  Object.defineProperty(InMemoryKnowledgeImportersStorage.prototype, 'writeNodes', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+});
+afterEach(() => {
+  Object.defineProperty(InMemoryKnowledgeImportersStorage.prototype, 'writeNodes', batchWrites);
 });
 
 function setup() {
