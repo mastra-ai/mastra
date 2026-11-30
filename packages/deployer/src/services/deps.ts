@@ -619,6 +619,20 @@ function parseBunOverrideKey(key: string): { name: string; range?: string } {
   return at === -1 ? { name: key } : { name: key.slice(0, at), range: key.slice(at + 1) };
 }
 
+/**
+ * Splits a flat Bun `parent>child` override key into its parent and child selectors. A `>` that begins
+ * a version range of the parent (`foo@>=1>bar`, `foo@>1>bar`) is not a separator.
+ */
+function splitBunParentSelector(key: string): { parent: string; child: string } | undefined {
+  for (let index = key.indexOf('>', 1); index !== -1; index = key.indexOf('>', index + 1)) {
+    const child = key.slice(index + 1);
+    if (/^(?:@[^/]+\/)?[a-z0-9._-]/i.test(child) && !/^v?\d+(?:[.\s|]|$)/.test(child)) {
+      return { parent: key.slice(0, index), child };
+    }
+  }
+  return undefined;
+}
+
 function bunRangeMatches(range: string | undefined, version: string | undefined): boolean {
   return range === undefined || (!!version && semver.satisfies(version, range));
 }
@@ -678,11 +692,11 @@ function mergeBunOverride(target: Record<string, BunOverride>, key: string, valu
   target[key] = isRecord(current) && isRecord(value) ? { ...current, ...value } : value;
 }
 
-/** Returns the package names in a Bun `resolutions` key (`ms`, `debug/ms`, `@scope/pkg@^1`), ignoring leading globstars. */
+/** Returns the package names in a Bun `resolutions` key (`ms`, `debug/ms`, `@scope/pkg@^1`), ignoring globstars. */
 function parseBunResolutionKey(key: string): string[] {
-  return (key.replace(/^(?:\*\*\/)+/, '').match(/@[^/]+\/[^/]+|[^/]+/g) ?? []).map(
-    segment => parseBunOverrideKey(segment).name,
-  );
+  return (key.match(/@[^/]+\/[^/]+|[^/]+/g) ?? [])
+    .filter(segment => segment !== '**')
+    .map(segment => parseBunOverrideKey(segment).name);
 }
 
 /** Returns the extension with catalog specs resolved, or the first spec the output directory can't install. */
@@ -1125,7 +1139,6 @@ export class Deps extends MastraBase {
 
     const field = isRecord(root.overrides) ? 'overrides' : isRecord(root.resolutions) ? 'resolutions' : undefined;
     if (!field) return;
-    const entries = root[field] as Record<string, unknown>;
 
     const warn = (message: string) => this.logger.warn(message);
     const packed: Record<string, string> = {};
@@ -1140,6 +1153,24 @@ export class Deps extends MastraBase {
     // A package of the source install that shares the generated name; the app itself may also be called that.
     const takenName = app?.name === outputName ? undefined : outputName;
     const carried: Record<string, BunOverride> = {};
+
+    // A flat `parent>child` key whose parent changes name or version in the output is nested under its
+    // parent, so the app and packed packages handle it like the equivalent nested rule.
+    const entries: Record<string, unknown> = {};
+    for (const [key, spec] of Object.entries(root[field] as Record<string, unknown>)) {
+      const split = field === 'overrides' ? splitBunParentSelector(key) : undefined;
+      const parentName = split && parseBunOverrideKey(split.parent).name;
+      const target =
+        split && (parentName === appName || parentName === takenName || packed[parentName!]) ? split.parent : key;
+      const current = entries[target];
+      const value = target === key ? spec : { [split!.child]: spec };
+      entries[target] =
+        isRecord(value) && current !== undefined
+          ? { ...(isRecord(current) ? current : { '.': current }), ...value }
+          : isRecord(current) && typeof value === 'string'
+            ? { ...current, '.': value }
+            : value;
+    }
 
     if (field === 'resolutions') {
       for (const [key, spec] of Object.entries(entries)) {

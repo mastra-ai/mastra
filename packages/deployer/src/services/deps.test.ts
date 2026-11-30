@@ -761,6 +761,38 @@ describe('Bun override transfer', () => {
 
     expect(output.overrides).toEqual({ foo: PACKED_FOO, ms: '2.1.2' });
   });
+
+  it('nests flat parent>child keys for the app and packed packages like the nested form', async () => {
+    const output = await createWorkspace(
+      {
+        overrides: {
+          'api>ms': '2.1.2',
+          'api@^2.0.0>debug': '1.0.0',
+          'api@^1.0.0>debug': '4.4.3',
+          'foo@^1.0.0>is-number': '6.0.0',
+          'foo@^2.0.0>is-number': '4.0.0',
+          'foo@>=1.0.0>has-flag': '4.0.0',
+          'external>child': '4.0.0',
+        },
+      },
+      { dependencies: { foo: PACKED_FOO }, resolutions: { foo: PACKED_FOO } },
+    );
+
+    expect(output.overrides).toEqual({
+      server: { ms: '2.1.2', debug: '4.4.3' },
+      foo: { 'is-number': '6.0.0', 'has-flag': '4.0.0', '.': PACKED_FOO },
+      'external>child': '4.0.0',
+    });
+  });
+
+  it('retargets app resolution paths written with globstars', async () => {
+    const output = await createWorkspace(
+      { resolutions: { '**/api/**/debug': '4.4.3', '**/**/ms': '2.1.2' } },
+      { dependencies: {} },
+    );
+
+    expect(output.resolutions).toEqual({ 'server/debug': '4.4.3', '**/**/ms': '2.1.2' });
+  });
 });
 
 describe('DepsService lockfile installation', () => {
