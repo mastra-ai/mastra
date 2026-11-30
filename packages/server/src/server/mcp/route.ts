@@ -264,7 +264,9 @@ const BUILTIN_MCP_CARD_DESCRIPTION = 'Mastra server exposing agents, workflows, 
  * the server's identity, endpoint URL, and protocol versions, never tools, capabilities, or anything per user.
  */
 export const BUILTIN_MCP_SERVER_CARD_ROUTE: ServerRoute = createRoute({
-  method: 'GET',
+  // ALL so the card answers its own CORS preflight (a browser sends one when a script sets If-None-Match); other
+  // methods get 405 from serverCardResponse.
+  method: 'ALL',
   path: `${DEFAULT_BUILTIN_MCP_PATH}/server-card`,
   // A Response so the card can carry its own media type, CORS, caching, and ETag headers.
   responseType: 'datastream-response',

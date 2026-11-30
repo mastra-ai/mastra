@@ -10,8 +10,19 @@ import serverCardSchema from './server-card.schema.json' with { type: 'json' };
 
 export interface BuiltinMCPServerCardTestSuiteConfig {
   suiteName?: string;
-  /** Serve the Mastra instance over real HTTP and return its base URL. */
-  startServer: (mastra: Mastra) => Promise<{ url: string; close: () => Promise<void> }>;
+  /**
+   * Serve the Mastra instance over real HTTP and return its base URL. With `cors`, first install the framework's usual
+   * CORS middleware on the app, allowing only `cors.origin` and skipping `cors.skipPath` (the card), as the docs advise.
+   */
+  startServer: (
+    mastra: Mastra,
+    options?: { cors?: { origin: string; skipPath: string } },
+  ) => Promise<{ url: string; close: () => Promise<void> }>;
+  /**
+   * The app's CORS middleware answers the card's preflight itself, echoing the requesting origin, because it can't
+   * skip a path (Elysia's `@elysiajs/cors`).
+   */
+  corsPreflightEchoesOrigin?: boolean;
 }
 
 const MEDIA_TYPE = 'application/mcp-server-card+json';
@@ -34,7 +45,7 @@ const echo = createTool({
  * following `server.mcp.path`, and carrying the discovery doc's CORS and caching headers.
  */
 export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCardTestSuiteConfig) {
-  const { suiteName = 'Built-in MCP Server Card', startServer } = config;
+  const { suiteName = 'Built-in MCP Server Card', startServer, corsPreflightEchoesOrigin = false } = config;
 
   describe(suiteName, () => {
     const running: { close: () => Promise<void> }[] = [];
@@ -43,8 +54,8 @@ export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCard
       await Promise.all(running.map(server => server.close()));
     });
 
-    const serve = async (server: ServerConfig) => {
-      const started = await startServer(new Mastra({ logger: false, tools: { echo }, server }));
+    const serve = async (server: ServerConfig, options?: { cors?: { origin: string; skipPath: string } }) => {
+      const started = await startServer(new Mastra({ logger: false, tools: { echo }, server }), options);
       running.push(started);
       return started.url;
     };
@@ -127,6 +138,97 @@ export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCard
       ]) {
         const url = await serve(server);
         expect((await fetch(`${url}/api/mcp/server-card`)).status, JSON.stringify(server.mcp)).toBe(404);
+      }
+    });
+
+    it('answers its own CORS preflight, which a browser sends when a script sets If-None-Match', async () => {
+      const url = await serve({ auth: auth() });
+      const preflight = await fetch(`${url}/api/mcp/server-card`, {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://registry.example',
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': 'if-none-match',
+        },
+      });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
+      expect(preflight.headers.get('access-control-allow-methods')).toBe('GET');
+      expect(preflight.headers.get('access-control-allow-headers')).toBe('Content-Type, If-None-Match');
+      expect((await fetch(`${url}/api/mcp/server-card`, { method: 'POST' })).status).toBe(405);
+    });
+
+    it("answers cross-origin requests with exactly one wildcard origin while the app's CORS allows one origin", async () => {
+      const url = await serve(
+        { auth: auth() },
+        { cors: { origin: 'https://app.example', skipPath: '/api/mcp/server-card' } },
+      );
+      const origin = 'https://registry.example';
+
+      const get = await fetch(`${url}/api/mcp/server-card`, { headers: { origin } });
+      expect(get.status).toBe(200);
+      // A second header value would be joined into this one ("*, https://app.example").
+      expect(get.headers.get('access-control-allow-origin')).toBe('*');
+      expect(get.headers.get('access-control-expose-headers')).toBe('ETag');
+
+      const preflight = await fetch(`${url}/api/mcp/server-card`, {
+        method: 'OPTIONS',
+        headers: { origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'if-none-match' },
+      });
+      expect(preflight.status).toBeGreaterThanOrEqual(200);
+      expect(preflight.status).toBeLessThan(300);
+      expect(preflight.headers.get('access-control-allow-origin')).toBe(corsPreflightEchoesOrigin ? origin : '*');
+      expect(preflight.headers.get('access-control-allow-methods')).toContain('GET');
+      expect(preflight.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('if-none-match');
+
+      // The app's CORS still governs every other route.
+      const other = await fetch(`${url}/api/mcp`, {
+        method: 'OPTIONS',
+        headers: { origin, 'access-control-request-method': 'POST' },
+      });
+      expect(other.headers.get('access-control-allow-origin')).not.toBe('*');
+    });
+
+    it('lists only protocol versions the MCP endpoint negotiates', async () => {
+      const url = await serve({ auth: auth() });
+      const card = (await (await fetch(`${url}/api/mcp/server-card`)).json()) as {
+        remotes: { supportedProtocolVersions: string[] }[];
+      };
+      const headers = {
+        authorization: 'Bearer secret',
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      };
+      for (const version of card.remotes[0]!.supportedProtocolVersions) {
+        const _meta = {
+          'io.modelcontextprotocol/protocolVersion': version,
+          'io.modelcontextprotocol/clientCapabilities': {},
+          'io.modelcontextprotocol/clientInfo': { name: 'card-test', version: '1.0.0' },
+        };
+        const modern = version >= '2026';
+        const response = await fetch(`${url}/api/mcp`, {
+          method: 'POST',
+          headers: modern ? { ...headers, 'mcp-protocol-version': version, 'mcp-method': 'server/discover' } : headers,
+          body: JSON.stringify(
+            modern
+              ? { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta } }
+              : {
+                  jsonrpc: '2.0',
+                  id: 1,
+                  method: 'initialize',
+                  params: {
+                    protocolVersion: version,
+                    capabilities: {},
+                    clientInfo: { name: 'card-test', version: '1.0.0' },
+                  },
+                },
+          ),
+        });
+        expect(response.status, version).toBe(200);
+        const text = await response.text();
+        expect(text, version).toContain(
+          modern ? `"supportedVersions":["${version}"` : `"protocolVersion":"${version}"`,
+        );
       }
     });
 

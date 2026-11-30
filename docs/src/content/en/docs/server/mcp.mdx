@@ -431,6 +431,21 @@ export const mastra = new Mastra({
 
 To publish a card for your own [`MCPServer`](/reference/tools/mcp-server), set its `serverCard` option.
 
+An invalid `server.mcp.card` value, such as a `name` without a slash, stops the server at startup with an error naming the field.
+
+### CORS with a server adapter
+
+`mastra dev` and `mastra build` send the card's CORS headers whatever `server.cors` is set to. When you mount Mastra in your own app with a [server adapter](/docs/server/server-adapters), your app's CORS middleware runs first. A plain cross-origin `GET` still gets `Access-Control-Allow-Origin: *`, but a browser that sends `If-None-Match` from a script first sends a preflight request, and your middleware answers it with its own origin rules. Skip your CORS middleware for the card path so the card answers the preflight itself:
+
+```typescript title="src/server.ts"
+import cors from 'cors'
+
+const appCors = cors({ origin: 'https://app.example.com' })
+app.use((req, res, next) =>
+  req.path === '/api/mcp/server-card' ? next() : appCors(req, res, next),
+)
+```
+
 ## Limitations
 
 - Workflows run synchronously within the MCP request. Long-running workflows are bounded by your server's request timeout.
