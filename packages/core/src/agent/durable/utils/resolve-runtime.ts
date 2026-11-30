@@ -285,9 +285,12 @@ function isHydratedRegistryEntry(entry: RunRegistryEntry | undefined): boolean {
  * key alone, so recovery never resumes with the wrong tool (#31272).
  *
  * The raw keys ride on the tools map (see `recordRawToolNames`) so they survive a
- * shallow copy. When a reformatted persisted name has no raw provenance we cannot
- * prove identity, so we fail closed rather than accept a colliding tool; an
- * already-canonical name is safe to match by key, since its raw form is its own.
+ * shallow copy. Provenance alone is not proof either: a copied map can keep the
+ * symbol while dropping the tool itself, so a matching raw name must *also* still
+ * be present under its canonical execution key. When a reformatted persisted name
+ * has no raw provenance we cannot prove identity, so we fail closed rather than
+ * accept a colliding tool; an already-canonical name is safe to match by key,
+ * since its raw form is its own.
  */
 function assertToolsetToolsAvailable(
   tools: Record<string, unknown>,
@@ -297,7 +300,7 @@ function assertToolsetToolsAvailable(
 ): void {
   const rawToolNames = rawToolNamesOf(tools);
   const missingToolsetTools = (toolsetToolNames ?? []).filter(name => {
-    if (rawToolNames) return !rawToolNames.has(name);
+    if (rawToolNames) return !rawToolNames.has(name) || !(formatToolName(name) in tools);
     return formatToolName(name) !== name || !(name in tools);
   });
   if (missingToolsetTools.length > 0) {
