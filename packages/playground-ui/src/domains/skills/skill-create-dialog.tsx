@@ -18,6 +18,8 @@ export interface SkillEditorDialogProps {
   onCreate: (draft: SkillDraft) => void;
   onSave: (sent: SavedSkill) => void;
   onResetError?: () => void;
+  /** The skill's own file paths, such as `examples/table.md`: typing `@` in the instructions suggests them. */
+  files?: readonly string[];
 }
 
 /** Factory's skill editor in a dialog, for hosts that edit skills without leaving the page. */
@@ -42,7 +44,7 @@ export function SkillEditorDialog({ skill, pending, onClose, ...props }: SkillEd
 
 type BodyProps = Omit<SkillEditorDialogProps, 'skill' | 'onClose'>;
 
-function CreateBody({ pending, error, status, onCreate, onResetError }: BodyProps) {
+function CreateBody({ pending, error, status, onCreate, onResetError, files }: BodyProps) {
   const edits = useSkillEdits(NEW_SKILL);
   return (
     <SkillEditor
@@ -52,6 +54,7 @@ function CreateBody({ pending, error, status, onCreate, onResetError }: BodyProp
       error={error}
       onCreate={onCreate}
       onDiscard={onResetError}
+      files={files}
     />
   );
 }
@@ -63,6 +66,7 @@ function EditBody({
   status,
   onSave,
   onResetError,
+  files,
 }: BodyProps & { skill: SkillEditorDialogSkill }) {
   const edits = useSkillEdits(skill, { pending });
   return (
@@ -73,6 +77,7 @@ function EditBody({
       error={error}
       onSave={onSave}
       onDiscard={onResetError}
+      files={files}
     />
   );
 }

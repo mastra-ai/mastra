@@ -1,8 +1,10 @@
 import { syntaxTree } from '@codemirror/language';
-import type { EditorState, Range, SelectionRange } from '@codemirror/state';
+import type { EditorState, Line, Range, SelectionRange } from '@codemirror/state';
 import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
 import type { DecorationSet, EditorView, ViewUpdate } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
+import { blockMarksEnd, blockMarksShown } from './block-marks';
+import { linkFromNode, linkMarksShown } from './links';
 
 type Span = { from: number; to: number };
 
@@ -73,8 +75,16 @@ function previewDecorations(view: EditorView): DecorationSet {
     }
   };
 
-  const hideUnlessTouched = (span: Span, scope: Span, decoration = hiddenMark) => {
-    if (!touches(selection, scope)) decorations.push(decoration.range(span.from, span.to));
+  const hideUnlessTouched = (span: Span, scope: Span) => {
+    if (!touches(selection, scope)) decorations.push(hiddenMark.range(span.from, span.to));
+  };
+
+  // Block marks stay hidden while the caret is in the line, so its text doesn't jump sideways.
+  const hideBlockMark = (span: Span, line: Line, decoration = hiddenMark) => {
+    const end = blockMarksEnd(state, line);
+    if (end === undefined || !blockMarksShown(state, line, end, selection)) {
+      decorations.push(decoration.range(span.from, span.to));
+    }
   };
 
   for (const visible of view.visibleRanges) {
@@ -95,10 +105,9 @@ function previewDecorations(view: EditorView): DecorationSet {
         }
         const node = ref.node;
         if (name === 'Link') {
-          const [open, close] = node.getChildren('LinkMark');
-          if (open && close && node.getChild('URL') && state.doc.lineAt(close.from).to >= ref.to) {
-            hideUnlessTouched(open, ref);
-            hideUnlessTouched({ from: close.from, to: ref.to }, ref);
+          const link = linkFromNode(state, node);
+          if (link && !linkMarksShown(link, selection)) {
+            decorations.push(hiddenMark.range(link.from, link.textFrom), hiddenMark.range(link.textTo, link.to));
           }
           return;
         }
@@ -113,12 +122,15 @@ function previewDecorations(view: EditorView): DecorationSet {
         const parent = node.parent;
         if (!parent) return;
         if (name === 'HeaderMark' && parent.name.startsWith('ATXHeading')) {
-          hideUnlessTouched(headerMarkSpan(state, node, parent), line);
+          // A closing `#` shows with the caret on the line, so typing at the end never lands behind hidden text.
+          const span = headerMarkSpan(state, node, parent);
+          if (node.from === parent.from) hideBlockMark(span, line);
+          else hideUnlessTouched(span, line);
         } else if (name === 'QuoteMark') {
           const blank = Math.min(1, leadingBlanks(state.sliceDoc(ref.to, line.to)));
-          hideUnlessTouched({ from: ref.from, to: ref.to + blank }, line);
+          hideBlockMark({ from: ref.from, to: ref.to + blank }, line);
         } else if (name === 'ListMark' && parent.parent?.name === 'BulletList') {
-          hideUnlessTouched(ref, line, bulletMark);
+          hideBlockMark(ref, line, bulletMark);
         } else if (inlineMarkParents[name]?.includes(parent.name)) {
           hideUnlessTouched(ref, parent);
         }
