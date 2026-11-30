@@ -351,12 +351,14 @@ Which layer to use depends on where consistency matters: subagent-level configur
 
 A background task can pause itself mid-execution and wait for an external signal before continuing. This is useful for human approvals, webhooks, or any flow where the next step depends on data that arrives later.
 
-A tool calls `suspend(data)` from inside its `execute`, which:
+A tool calls `suspend(data)` from inside its `execute`. Once `execute` returns, Mastra:
 
-- Persists `status: 'suspended'` and the `data` payload on the task record.
 - Saves the workflow snapshot so the run survives process restarts.
-- Emits a `background-task-suspended` chunk on the manager stream.
+- Persists `status: 'suspended'` and the `data` payload on the task record.
 - Releases the concurrency slot so other tasks can run.
+- Emits a `background-task-suspended` chunk on the manager stream.
+
+The task is stored as `suspended` only after its snapshot is saved, so a task stored as `suspended` can always be resumed, even after a crash. Until then the task reads as `running`.
 
 Resume the task with `mastra.backgroundTaskManager.resume(taskId, resumeData)`. The `resumeData` arrives in the tool's `execute` options on the resumed run, and the task transitions back to `running`.
 
@@ -577,7 +579,7 @@ Before a manager runs a task, it claims the task with a conditional write. The w
 
 While the task runs, the owner renews the lease every `leaseDurationMs / 3`, with a minimum of one second. Each renewal is conditional on the task still being `running` under the same owner. The task's final writes, such as `completed`, `failed`, `timed_out`, or `suspended`, carry the same condition, so a manager that lost the task can't overwrite the result of the manager that replaced it.
 
-The owner stops renewing when the task completes, fails, or suspends. On shutdown, the manager releases the leases it still holds, so other managers can recover those tasks without waiting for the lease to expire. A running task with `maxRetries: 0` can't run again, so shutdown fails it with `Worker process terminated before task completed`, the same ending as a crash, rather than cancelling it. A lease that isn't released, for example because the process crashed, expires on its own.
+The owner stops renewing when the task completes, fails, or suspends. On shutdown, the manager releases the leases it still holds, so other managers can recover those tasks without waiting for the lease to expire. A running task with `maxRetries: 0` can't run again, so shutdown fails it with `Worker process terminated before task completed`, the same ending as a crash, rather than cancelling it. A task whose tool already called `suspend()` is kept instead, so it can be answered after the restart. A lease that isn't released, for example because the process crashed, expires on its own.
 
 ### Recover a task from a dead owner
 
