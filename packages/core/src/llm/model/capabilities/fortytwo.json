@@ -1,12 +1,18 @@
 {
-  "attachment": ["qwen/qwen3.8-27b"],
-  "temperature": ["qwen/qwen3.8-27b"],
-  "structuredOutput": ["qwen/qwen3.8-27b"],
+  "attachment": ["nvidia/nemotron-3.5-super-vl", "qwen/qwen3.8-27b"],
+  "temperature": ["nvidia/nemotron-3.5-super-vl", "qwen/qwen3.8-27b"],
+  "structuredOutput": ["nvidia/nemotron-3.5-super-vl", "qwen/qwen3.8-27b"],
   "reasoning": {
     "qwen/qwen3.8-27b": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "nvidia/nemotron-3.5-super-vl": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "xhigh"]
       }
     ]
   }

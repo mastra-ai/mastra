@@ -1,4 +1,4 @@
-import type { KnowledgeReadScope, KnowledgeStorage } from '@mastra/core/storage';
+import type { KnowledgePageWrite, KnowledgeReadScope, KnowledgeStorage } from '@mastra/core/storage';
 import { knowledgePositionBetween, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from '@mastra/core/storage';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -458,6 +458,746 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           (await store.getPageByPath({ scopeId: acme.id, path: ['policies', 'returns'], read: 'all' }))!.id,
         ]);
         expect((await store.listPages({ read: 'all' })).pages).toHaveLength(5);
+      });
+    });
+
+    describe('page parents', () => {
+      // What getPageParents must return: getPage's answer for each row, nearest first, up to and
+      // including the first scope page, stopping at a row getPage returns null for.
+      const walk = async (parentId: string, r: KnowledgeReadScope) => {
+        const rows = [];
+        for (let id: string | null = parentId; id && rows.length <= MAX_KNOWLEDGE_PAGE_DEPTH;) {
+          const row = await store.getPage({ id, read: r });
+          if (!row) break;
+          rows.push(row);
+          id = row.isScope ? null : row.parentId;
+        }
+        return rows;
+      };
+
+      it('returns the parent and its ancestors, nearest first, ending at the scope page', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        const c = await page(b.id, 'C', { key: 'c' });
+        const parents = await store.getPageParents({ parentId: c.id, read: 'all' });
+        expect(ids(parents)).toEqual([c.id, b.id, a.id, acme.id]);
+        expect(parents).toEqual(await walk(c.id, 'all'));
+        expect(ids(await store.getPageParents({ parentId: acme.id, read: 'all' }))).toEqual([acme.id]);
+      });
+
+      it('stops after the first scope page, even when that scope has a parent scope', async () => {
+        const acme = await scope('org:acme', ORG);
+        const eng = await scope('team:acme:eng', TEAM, acme.id);
+        const a = await page(eng.id, 'A', { key: 'a' });
+        expect(ids(await store.getPageParents({ parentId: a.id, read: 'all' }))).toEqual([a.id, eng.id]);
+      });
+
+      it('returns every row of the deepest chain the store allows: the deepest page, its parents and the scope', async () => {
+        const acme = await scope('org:acme', ORG);
+        let parentId = acme.id;
+        const chain = [];
+        for (let level = 1; level <= MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
+          const created = await page(parentId, `Level ${level}`, { key: `l${level}` });
+          chain.unshift(created.id);
+          parentId = created.id;
+        }
+        const parents = await store.getPageParents({ parentId, read: 'all' });
+        expect(ids(parents)).toEqual([...chain, acme.id]);
+        expect(parents).toHaveLength(MAX_KNOWLEDGE_PAGE_DEPTH + 1);
+        expect(parents).toEqual(await walk(parentId, 'all'));
+      });
+
+      it('returns nothing for a missing parent', async () => {
+        expect(await store.getPageParents({ parentId: 'missing', read: 'all' })).toEqual([]);
+      });
+
+      it('returns a deleted row exactly as getPage does', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        await store.deletePage({ id: b.id, expectedVersion: 1, deletedBy: 'alex' });
+        const parents = await store.getPageParents({ parentId: b.id, read: 'all' });
+        expect(ids(parents)).toEqual([b.id, a.id, acme.id]);
+        expect(parents[0]!.deletedAt).toBeTruthy();
+        expect(parents).toEqual(await walk(b.id, 'all'));
+        const r = read(['org:acme']);
+        expect(await store.getPageParents({ parentId: b.id, read: r })).toEqual(await walk(b.id, r));
+      });
+
+      it('filters each row like getPage: nothing from an unreadable scope', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        const r = read(['org:acme']);
+        expect(ids(await store.getPageParents({ parentId: b.id, read: r }))).toEqual([b.id, a.id, acme.id]);
+        expect(await store.getPageParents({ parentId: b.id, read: r })).toEqual(await walk(b.id, r));
+        const other = read(['org:globex']);
+        expect(await store.getPageParents({ parentId: b.id, read: other })).toEqual([]);
+        expect(await walk(b.id, other)).toEqual([]);
+      });
+    });
+
+    describe('batch reads', () => {
+      // Each batch read must answer exactly as the single-row read it names, row for row.
+      const fixture = async () => {
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        const c = await page(b.id, 'C', { key: 'c' });
+        const gone = await page(a.id, 'Gone', { key: 'gone' });
+        const under = await page(gone.id, 'Under gone', { key: 'under' });
+        await store.deletePage({ id: under.id, expectedVersion: 1, deletedBy: 'alex' });
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const g = await page(globex.id, 'G', { key: 'g' });
+        return { acme, globex, a, b, c, gone, under, g };
+      };
+      const reads: Array<[string, KnowledgeReadScope]> = [
+        ['all', 'all'],
+        ['org:acme only', read(['org:acme'])],
+      ];
+
+      it('getPageChains answers as getPageParents for each id', async ctx => {
+        if (!store.getPageChains) ctx.skip();
+        const f = await fixture();
+        // A team scope under the org: a chain stops at the first scope, not at the root.
+        const eng = await scope('team:acme:eng', TEAM, f.acme.id);
+        const e = await page(eng.id, 'E', { key: 'e' });
+        const asked = [f.c.id, f.under.id, f.gone.id, f.acme.id, f.g.id, 'missing', f.c.id, f.b.id, e.id, eng.id];
+        for (const [, r] of reads) {
+          const chains = await store.getPageChains!({ ids: asked, read: r });
+          expect(Object.keys(chains).sort()).toEqual([...new Set(asked)].sort());
+          for (const id of asked) {
+            expect(chains[id]).toEqual(await store.getPageParents({ parentId: id, read: r }));
+          }
+        }
+        expect(ids((await store.getPageChains!({ ids: [f.c.id], read: 'all' }))[f.c.id]!)).toEqual([
+          f.c.id,
+          f.b.id,
+          f.a.id,
+          f.acme.id,
+        ]);
+        expect(ids((await store.getPageChains!({ ids: [e.id], read: 'all' }))[e.id]!)).toEqual([e.id, eng.id]);
+        expect(await store.getPageChains!({ ids: [], read: 'all' })).toEqual({});
+      });
+
+      it('getPageChains returns the deepest chain the store allows for every seed', async ctx => {
+        if (!store.getPageChains) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        let parentId = acme.id;
+        const chain: string[] = [];
+        for (let level = 1; level <= MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
+          parentId = (await page(parentId, `Level ${level}`, { key: `l${level}` })).id;
+          chain.push(parentId);
+        }
+        const seeds = [chain.at(-1)!, chain[3]!, chain[0]!];
+        const chains = await store.getPageChains!({ ids: seeds, read: 'all' });
+        for (const id of seeds) expect(chains[id]).toEqual(await store.getPageParents({ parentId: id, read: 'all' }));
+        expect(chains[chain.at(-1)!]).toHaveLength(MAX_KNOWLEDGE_PAGE_DEPTH + 1);
+      });
+
+      it('getPagesByPaths answers as getPageByPath for each path, in input order', async ctx => {
+        if (!store.getPagesByPaths) ctx.skip();
+        const f = await fixture();
+        await page(f.a.id, 'Gone', { key: 'gone' });
+        const paths = [
+          ['a', 'b', 'c'],
+          ['a'],
+          ['a', 'missing'],
+          ['a', 'gone'],
+          ['a', 'gone', 'under'],
+          ['missing', 'b'],
+          [],
+          ['a', 'b', 'c'],
+          ['a', 'b'],
+        ];
+        for (const scopeId of [f.acme.id, f.globex.id]) {
+          for (const [, r] of reads) {
+            const found = await store.getPagesByPaths!({ scopeId, paths, read: r });
+            expect(found).toHaveLength(paths.length);
+            for (const [i, path] of paths.entries()) {
+              expect(found[i]).toEqual(await store.getPageByPath({ scopeId, path, read: r }));
+            }
+          }
+        }
+        const found = await store.getPagesByPaths!({ scopeId: f.acme.id, paths, read: 'all' });
+        expect(found[0]?.id).toBe(f.c.id);
+        expect(found[3]?.id).not.toBe(f.gone.id);
+        expect(found[4]).toBeNull();
+        expect(await store.getPagesByPaths!({ scopeId: f.acme.id, paths: [], read: 'all' })).toEqual([]);
+      });
+
+      it('findPagesByNames answers as findPagesByName for each name', async ctx => {
+        if (!store.findPagesByNames) ctx.skip();
+        const f = await fixture();
+        // Same canonical name three ways, newest first; one deleted; one in another org.
+        await page(f.acme.id, 'Shared', { key: 's1' });
+        await page(f.b.id, ' shared ', { key: 's2' });
+        await page(f.c.id, 'SHARED', { key: 's3' });
+        const dead = await page(f.a.id, 'Shared', { key: 's4' });
+        await store.deletePage({ id: dead.id, expectedVersion: 1, deletedBy: 'alex' });
+        await page(f.globex.id, 'Shared', { key: 's5' });
+        await page(f.globex.id, 'Only globex', { key: 'og' });
+        const names = ['Shared', 'shared', 'C', 'Only globex', 'Nobody', 'Gone', 'Shared'];
+        for (const [, r] of reads) {
+          for (const scopeId of [undefined, f.acme.id, f.globex.id]) {
+            for (const limit of [undefined, 1, 2]) {
+              const found = await store.findPagesByNames!({ names, read: r, scopeId, limit });
+              expect(Object.keys(found).sort()).toEqual([...new Set(names)].sort());
+              for (const name of names) {
+                expect(found[name]).toEqual(await store.findPagesByName({ name, read: r, scopeId, limit }));
+              }
+            }
+          }
+        }
+        expect((await store.findPagesByNames!({ names: ['Shared'], read: 'all' })).Shared).toHaveLength(4);
+        expect(await store.findPagesByNames!({ names: [], read: 'all' })).toEqual({});
+      });
+
+      it('getLastChildPositions gives the position createPage places a new child after', async ctx => {
+        if (!store.getLastChildPositions) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const parent = await page(acme.id, 'Parent', { key: 'parent' });
+        const empty = await page(acme.id, 'Empty', { key: 'empty' });
+        await page(parent.id, 'One', { key: 'one' });
+        const last = await page(parent.id, 'Two', { key: 'two' });
+        const leaf = await page(parent.id, 'Three', { key: 'three' });
+        await store.deletePage({ id: leaf.id, expectedVersion: 1, deletedBy: 'alex' });
+        const positions = await store.getLastChildPositions!({
+          parentIds: [parent.id, empty.id, 'missing', parent.id],
+        });
+        expect(positions).toEqual({ [parent.id]: last.position, [empty.id]: null, missing: null });
+        const next = await page(parent.id, 'Four', { key: 'four' });
+        expect(next.position).toBe(knowledgePositionBetween(positions[parent.id] ?? undefined));
+        const first = await page(empty.id, 'First', { key: 'first' });
+        expect(first.position).toBe(knowledgePositionBetween(undefined));
+        expect(await store.getLastChildPositions!({ parentIds: [] })).toEqual({});
+      });
+
+      it('getPageSubtrees finds the pages lockSubtree would lock, and null past the limit', async ctx => {
+        if (!store.getPageSubtrees) ctx.skip();
+        const f = await fixture();
+        const d = await page(f.b.id, 'D', { key: 'd' });
+        const roots = [f.a.id, f.b.id, f.c.id, f.gone.id, 'missing', f.a.id];
+        const found = await store.getPageSubtrees!({ rootIds: roots, limit: 10 });
+        expect(Object.keys(found).sort()).toEqual([...new Set(roots)].sort());
+        for (const id of new Set(roots)) {
+          const locked = id === 'missing' ? [] : await store.transaction(tx => tx.lockSubtree(id));
+          expect(ids(found[id]!).sort()).toEqual([...locked].sort());
+        }
+        expect(ids(found[f.a.id]!).sort()).toEqual([f.b.id, f.c.id, d.id].sort());
+        expect(found[f.a.id]!.find(each => each.id === f.c.id)).toEqual(
+          await store.getPage({ id: f.c.id, read: 'all' }),
+        );
+        // Exactly at the limit is a full answer; one over is null, for that root only.
+        expect(await store.getPageSubtrees!({ rootIds: [f.a.id, f.b.id], limit: 2 })).toMatchObject({
+          [f.a.id]: null,
+          [f.b.id]: expect.any(Array),
+        });
+        expect((await store.getPageSubtrees!({ rootIds: [f.a.id], limit: 3 }))[f.a.id]).toHaveLength(3);
+        expect(await store.getPageSubtrees!({ rootIds: [], limit: 10 })).toEqual({});
+      });
+
+      it('batch reads key their answers by own properties, whatever the id or name', async ctx => {
+        if (!store.getPageChains || !store.listNotesByPages) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        // Ids and names that are also Object.prototype members.
+        const ctor = await store.createPage({
+          id: 'constructor',
+          parentId: acme.id,
+          key: 'ctor',
+          name: '__proto__',
+          provenance: alex,
+        });
+        await store.addNote({ pageId: ctor.id, text: 'n', stampScopeIds: [acme.id], mentions: [], provenance: alex });
+        const keys = ['__proto__', 'toString'];
+        const own = (value: object) => Object.keys(value).sort();
+        expect(own(await store.getPageChains!({ ids: keys, read: 'all' }))).toEqual([...keys].sort());
+        expect(own(await store.listNotesByPages!({ pageIds: ['other'], read: 'all' }))).toEqual(['other']);
+        expect(own(await store.listNotesByPages!({ pageIds: keys, read: 'all' }))).toEqual([...keys].sort());
+        if (store.findPagesByNames) {
+          const found = await store.findPagesByNames({ names: ['__proto__', 'toString'], read: 'all' });
+          expect(own(found)).toEqual([...keys].sort());
+          expect(found['__proto__']!.map(row => row.id)).toEqual(['constructor']);
+        }
+        if (store.getPageSubtrees) {
+          expect(own(await store.getPageSubtrees({ rootIds: keys, limit: 5 }))).toEqual([...keys].sort());
+        }
+        if (store.getLastChildPositions) {
+          expect(own(await store.getLastChildPositions({ parentIds: keys }))).toEqual([...keys].sort());
+        }
+      });
+
+      it('listNotesByPages answers as every page of listNotes for each page', async ctx => {
+        if (!store.listNotesByPages) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const one = await page(acme.id, 'One', { key: 'one' });
+        const two = await page(acme.id, 'Two', { key: 'two' });
+        const none = await page(acme.id, 'None', { key: 'none' });
+        const hidden = await page(globex.id, 'Hidden', { key: 'hidden' });
+        const add = (pageId: string, text: string, stampScopeIds: string[]) =>
+          store.addNote({ pageId, text, stampScopeIds, mentions: [], provenance: alex });
+        for (let i = 0; i < 3; i++) await add(one.id, `one ${i}`, [acme.id]);
+        const removed = await add(one.id, 'removed', [acme.id]);
+        await store.removeNote({ id: removed.id, deletedBy: 'agent:alex', provenance: alex });
+        await add(two.id, 'two', [acme.id]);
+        await add(two.id, 'globex-stamped', [globex.id]);
+        await add(hidden.id, 'hidden', [globex.id]);
+        const everyNote = async (pageId: string, r: KnowledgeReadScope) => {
+          const notes = [];
+          let cursor: string | undefined;
+          do {
+            const out = await store.listNotes({ pageId, read: r, limit: 2, ...(cursor ? { cursor } : {}) });
+            notes.push(...out.notes);
+            cursor = out.nextCursor;
+          } while (cursor);
+          return notes;
+        };
+        const asked = [one.id, two.id, none.id, hidden.id, 'missing', one.id];
+        for (const [, r] of reads) {
+          const notes = await store.listNotesByPages!({ pageIds: asked, read: r });
+          expect(Object.keys(notes).sort()).toEqual([...new Set(asked)].sort());
+          for (const id of asked) expect(notes[id]).toEqual(await everyNote(id, r));
+        }
+        expect((await store.listNotesByPages!({ pageIds: [one.id], read: 'all' }))[one.id]).toHaveLength(3);
+        expect(await store.listNotesByPages!({ pageIds: [], read: 'all' })).toEqual({});
+      });
+    });
+
+    describe('batch writes', () => {
+      // applyPageWrites must leave what the single writes would, one by one in input order.
+      const fixture = async () => {
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const p = await page(acme.id, 'P', { key: 'p', body: 'p' });
+        const r = await page(p.id, 'R', { key: 'r' });
+        const q = await page(acme.id, 'Q', { key: 'q', body: 'q' });
+        const d = await page(acme.id, 'D', { key: 'd' });
+        const s = await page(acme.id, 'S', { key: 's' });
+        const t = await page(s.id, 'T', { key: 't' });
+        const u = await page(t.id, 'U', { key: 'u' });
+        await store.deletePage({ id: u.id, expectedVersion: 1, deletedBy: 'alex' });
+        const n1 = await store.addNote({
+          pageId: q.id,
+          text: 'old',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        await store.replacePageBodyLinks({ pageId: d.id, links: [{ ref: 'q', toPageId: q.id, count: 1 }] });
+        return { acme, globex, p, r, q, d, s, t, u, n1 };
+      };
+      type Fixture = Awaited<ReturnType<typeof fixture>>;
+      const mover = { author: 'mover' };
+      const editor = { author: 'editor' };
+      const between = (before?: string) => knowledgePositionBetween(before);
+      const writes = (f: Fixture): KnowledgePageWrite[] => {
+        const xPos = between(f.s.position);
+        return [
+          { op: 'delete', id: f.d.id, scopeId: f.acme.id, expectedVersion: 1, deletedBy: 'alex' },
+          { op: 'replace-links', pageId: f.d.id, links: [] },
+          {
+            op: 'create',
+            id: 'bw-x',
+            scopeId: f.acme.id,
+            parentId: f.acme.id,
+            key: 'x',
+            name: 'X',
+            body: '[[q]]',
+            position: xPos,
+            depth: 1,
+            provenance: alex,
+          },
+          {
+            op: 'create',
+            id: 'bw-y',
+            scopeId: f.acme.id,
+            parentId: 'bw-x',
+            key: 'y',
+            name: 'Y',
+            position: between(),
+            depth: 2,
+            provenance: alex,
+          },
+          { op: 'update', id: f.q.id, scopeId: f.acme.id, expectedVersion: 1, body: 'new', provenance: alex },
+          // R moves with P and keeps its depth relative to it; Z, created after the move, does not move again.
+          {
+            op: 'move',
+            id: f.p.id,
+            fromScopeId: f.acme.id,
+            expectedVersion: 1,
+            parentId: f.q.id,
+            scopeId: f.acme.id,
+            depth: 2,
+            position: between(),
+            provenance: mover,
+          },
+          {
+            op: 'create',
+            id: 'bw-z',
+            scopeId: f.acme.id,
+            parentId: f.p.id,
+            key: 'z',
+            name: 'Z',
+            position: between(f.r.position),
+            depth: 3,
+            provenance: alex,
+          },
+          {
+            op: 'update',
+            id: f.q.id,
+            scopeId: f.acme.id,
+            expectedVersion: 2,
+            name: 'Q2',
+            description: 'd',
+            provenance: alex,
+          },
+          // P is moved then edited, S edited then moved: each ends with its input-last writer.
+          { op: 'update', id: f.p.id, scopeId: f.acme.id, expectedVersion: 2, body: 'p2', provenance: editor },
+          { op: 'update', id: f.s.id, scopeId: f.acme.id, expectedVersion: 1, body: 's2', provenance: editor },
+          // S's subtree, its deleted row U included, moves to globex.
+          {
+            op: 'move',
+            id: f.s.id,
+            fromScopeId: f.acme.id,
+            expectedVersion: 2,
+            parentId: f.globex.id,
+            scopeId: f.globex.id,
+            depth: 1,
+            position: between(),
+            provenance: mover,
+          },
+          { op: 'update', id: f.t.id, scopeId: f.globex.id, expectedVersion: 1, body: 't', provenance: alex },
+          {
+            op: 'add-note',
+            id: 'bw-n2',
+            pageId: 'bw-x',
+            scopeId: f.acme.id,
+            text: 'new note',
+            stampScopeIds: [f.acme.id],
+            mentions: [f.q.id],
+            provenance: alex,
+          },
+          { op: 'remove-note', id: f.n1.id, pageId: f.q.id, scopeId: f.acme.id, deletedBy: 'alex', provenance: alex },
+          {
+            op: 'replace-links',
+            pageId: 'bw-x',
+            links: [
+              { ref: 'q', toPageId: f.q.id, count: 1 },
+              { ref: 'nowhere', toPageId: null, count: 2 },
+            ],
+          },
+          { op: 'replace-links', pageId: 'bw-y', links: [{ ref: 'x', toPageId: 'bw-x', count: 1 }] },
+        ];
+      };
+      const single = async (tx: KnowledgeStorage, write: KnowledgePageWrite) => {
+        switch (write.op) {
+          case 'create':
+            return tx.createPage({
+              id: write.id,
+              parentId: write.parentId,
+              key: write.key,
+              name: write.name,
+              body: write.body,
+              position: write.position,
+              provenance: write.provenance,
+            });
+          case 'update': {
+            const { op: _op, scopeId: _scope, ...rest } = write;
+            return tx.updatePage(rest);
+          }
+          case 'move':
+            return tx.movePage({
+              id: write.id,
+              expectedVersion: write.expectedVersion,
+              parentId: write.parentId,
+              position: write.position,
+              provenance: write.provenance,
+            });
+          case 'delete':
+            return tx.deletePage({ id: write.id, expectedVersion: write.expectedVersion, deletedBy: write.deletedBy });
+          case 'add-note':
+            return tx.addNote({
+              id: write.id,
+              pageId: write.pageId,
+              text: write.text,
+              stampScopeIds: write.stampScopeIds,
+              mentions: write.mentions,
+              provenance: write.provenance,
+            });
+          case 'remove-note':
+            return tx.removeNote({ id: write.id, deletedBy: write.deletedBy, provenance: write.provenance });
+          case 'replace-links':
+            return tx.replacePageBodyLinks({ pageId: write.pageId, links: write.links });
+        }
+      };
+      // Everything the writes can change, without clocks and generated ids.
+      const state = async (db: KnowledgeStorage, f: Fixture, since: number) => {
+        const pageIds = [f.p.id, f.r.id, f.q.id, f.d.id, f.s.id, f.t.id, f.u.id, 'bw-x', 'bw-y', 'bw-z'];
+        // Single reads, so a batch-read defect can't hide a batch-write one.
+        const pages = await Promise.all(
+          pageIds.map(async id => {
+            const { createdAt: _c, updatedAt: _u, deletedAt, ...row } = (await db.getPage({ id, read: 'all' }))!;
+            const parents = row.parentId ? await db.getPageParents({ parentId: row.parentId, read: 'all' }) : [];
+            return { ...row, deleted: Boolean(deletedAt), parents: parents.map(parent => parent.id) };
+          }),
+        );
+        const notes = await Promise.all(
+          [f.n1.id, 'bw-n2'].map(async id => {
+            const note = await db.getNote({ id, read: 'all', includeDeleted: true });
+            if (!note) return null;
+            const { createdAt: _c, updatedAt: _u, deletedAt, ...row } = note;
+            return { ...row, deleted: Boolean(deletedAt) };
+          }),
+        );
+        const activity = (await db.listPageActivity({ read: 'all', order: 'asc', limit: 100 })).events
+          .slice(since)
+          .map(({ action, scopeId, pageId, noteId, provenance }) => ({ action, scopeId, pageId, noteId, provenance }));
+        const links = await db.listPageLinks({ pageIds, read: 'all', direction: 'out' });
+        const sources = {
+          q: (await db.listPageBodyLinkSources({ toPageIds: [f.q.id] })).sort(),
+          nowhere: await db.listPageBodyLinkSources({ refs: ['nowhere'] }),
+        };
+        return { pages, notes, activity, links, sources };
+      };
+      const activityCount = async () =>
+        (await store.listPageActivity({ read: 'all', order: 'asc', limit: 100 })).events.length;
+      // The fixture's ids by role, so two runs on fresh fixtures compare equal.
+      const named = (f: Fixture, value: unknown) => {
+        let text = JSON.stringify(value);
+        for (const [role, row] of Object.entries(f)) text = text.split(row.id).join(`<${role}>`);
+        return JSON.parse(text) as unknown;
+      };
+
+      it('applyPageWrites leaves what the single writes leave, activity in input order', async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        // The activity feed shows only committed rows, so each path commits on its own fresh fixture.
+        const run = async (apply: (f: Fixture) => Promise<void>) => {
+          await store.dangerouslyClearAll();
+          const f = await fixture();
+          const since = await activityCount();
+          await apply(f);
+          return { f, raw: await state(store, f, since) };
+        };
+        const one = await run(async f => {
+          await store.transaction(async tx => {
+            for (const write of writes(f)) await single(tx, write);
+          });
+        });
+        const batch = await run(f => store.applyPageWrites!({ writes: writes(f) }));
+        expect(named(batch.f, batch.raw)).toEqual(named(one.f, one.raw));
+        const { f, raw: actual } = batch;
+        // Spot checks, so a shared mistake in both paths can't pass.
+        const byId = Object.fromEntries(actual.pages.map(row => [row.id, row]));
+        expect(byId[f.r.id]).toMatchObject({ parentId: f.p.id, parents: [f.p.id, f.q.id, f.acme.id] });
+        expect(byId['bw-z']).toMatchObject({ parentId: f.p.id, parents: [f.p.id, f.q.id, f.acme.id] });
+        expect(byId[f.u.id]).toMatchObject({ scopeId: f.globex.id, deleted: true });
+        expect(byId[f.q.id]).toMatchObject({ name: 'Q2', body: 'new', description: 'd', version: 3 });
+        expect(byId[f.p.id]).toMatchObject({ updatedBy: editor, version: 3 });
+        expect(byId[f.s.id]).toMatchObject({ updatedBy: mover, version: 3 });
+        expect(actual.activity.map(event => event.action)).toEqual([
+          'page-deleted',
+          'page-created',
+          'page-created',
+          'page-updated',
+          'page-moved',
+          'page-created',
+          'page-updated',
+          'page-updated',
+          'page-updated',
+          'page-moved',
+          'page-updated',
+          'note-added',
+          'note-removed',
+        ]);
+      });
+
+      it('applyPageWrites applies nothing when a write finds another version', async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        const f = await fixture();
+        const since = await activityCount();
+        const update: Extract<KnowledgePageWrite, { op: 'update' }> = {
+          op: 'update',
+          id: f.q.id,
+          scopeId: f.acme.id,
+          expectedVersion: 1,
+          body: 'one',
+          provenance: alex,
+        };
+        const stale: KnowledgePageWrite[] = [
+          {
+            op: 'create',
+            id: 'bw-x',
+            scopeId: f.acme.id,
+            parentId: f.acme.id,
+            key: 'x',
+            name: 'X',
+            position: between(f.s.position),
+            depth: 1,
+            provenance: alex,
+          },
+          { op: 'update', id: f.q.id, scopeId: f.acme.id, expectedVersion: 1, body: 'one', provenance: alex },
+          { op: 'update', id: f.q.id, scopeId: f.acme.id, expectedVersion: 1, body: 'two', provenance: alex },
+        ];
+        await expect(store.applyPageWrites!({ writes: stale })).rejects.toThrow();
+        await expect(store.applyPageWrites!({ writes: [{ ...update, id: f.u.id }] })).rejects.toThrow();
+        await expect(store.applyPageWrites!({ writes: [{ ...update, id: 'missing' }] })).rejects.toThrow();
+        // A note removed under a page it isn't on.
+        await expect(
+          store.applyPageWrites!({
+            writes: [
+              stale[0]!,
+              {
+                op: 'remove-note',
+                id: f.n1.id,
+                pageId: f.p.id,
+                scopeId: f.acme.id,
+                deletedBy: 'alex',
+                provenance: alex,
+              },
+            ],
+          }),
+        ).rejects.toThrow();
+        expect(await store.getNote({ id: f.n1.id, read: 'all' })).toMatchObject({ pageId: f.q.id });
+        // Consistent within the batch, but not what is stored: only the store's own check can refuse these.
+        for (const write of [
+          { ...update, expectedVersion: 7 },
+          { op: 'delete', id: f.q.id, scopeId: f.acme.id, expectedVersion: 7, deletedBy: 'alex' },
+          {
+            op: 'move',
+            id: f.q.id,
+            fromScopeId: f.acme.id,
+            expectedVersion: 7,
+            parentId: f.acme.id,
+            scopeId: f.acme.id,
+            depth: 1,
+            position: between(f.s.position),
+            provenance: alex,
+          },
+        ] satisfies KnowledgePageWrite[]) {
+          await rejectsNamed(store.applyPageWrites!({ writes: [stale[0]!, write] }), 'KnowledgeConflictError');
+        }
+        expect(await store.getPage({ id: 'bw-x', read: 'all' })).toBeNull();
+        expect((await store.getPage({ id: f.q.id, read: 'all' }))?.body).toBe('q');
+        expect(await activityCount()).toBe(since);
+      });
+
+      it('applyPageWrites refuses two creates, two moves or a delete plus another write of one page before writing', async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        const f = await fixture();
+        const since = await activityCount();
+        const move = (expectedVersion: number): KnowledgePageWrite => ({
+          op: 'move',
+          id: f.d.id,
+          fromScopeId: f.acme.id,
+          expectedVersion,
+          parentId: f.q.id,
+          scopeId: f.acme.id,
+          depth: 2,
+          position: between(),
+          provenance: alex,
+        });
+        const create: KnowledgePageWrite = {
+          op: 'create',
+          id: 'bw-x',
+          scopeId: f.acme.id,
+          parentId: f.acme.id,
+          key: 'x',
+          name: 'X',
+          position: between(f.s.position),
+          depth: 1,
+          provenance: alex,
+        };
+        for (const bad of [
+          [create, { ...create, key: 'x2' }],
+          [create, move(1), move(2)],
+          [
+            create,
+            { op: 'update', id: f.d.id, scopeId: f.acme.id, expectedVersion: 1, body: 'b', provenance: alex },
+            { op: 'delete', id: f.d.id, scopeId: f.acme.id, expectedVersion: 2, deletedBy: 'alex' },
+          ],
+        ] as KnowledgePageWrite[][]) {
+          await expect(store.applyPageWrites!({ writes: bad })).rejects.toThrow(/in one batch/);
+        }
+        // Two writes of one note: the stores apply removals before additions, so either order differs
+        // from one by one.
+        const removeN1: KnowledgePageWrite = {
+          op: 'remove-note',
+          id: f.n1.id,
+          pageId: f.q.id,
+          scopeId: f.acme.id,
+          deletedBy: 'alex',
+          provenance: alex,
+        };
+        const addX: KnowledgePageWrite = {
+          op: 'add-note',
+          id: 'bw-nx',
+          pageId: f.q.id,
+          scopeId: f.acme.id,
+          text: 'fresh',
+          stampScopeIds: [f.acme.id],
+          mentions: [],
+          provenance: alex,
+        };
+        for (const bad of [
+          [create, removeN1, removeN1],
+          [create, { ...removeN1, id: '' }, { ...removeN1, id: '' }],
+          [create, addX, { ...removeN1, id: 'bw-nx' }],
+        ] as KnowledgePageWrite[][]) {
+          await expect(store.applyPageWrites!({ writes: bad })).rejects.toThrow(/in one batch/);
+        }
+        expect(await store.getNote({ id: f.n1.id, read: 'all' })).toMatchObject({ pageId: f.q.id });
+        expect(await store.getNote({ id: 'bw-nx', read: 'all', includeDeleted: true })).toBeNull();
+        expect(await store.getPage({ id: 'bw-x', read: 'all' })).toBeNull();
+        expect(await activityCount()).toBe(since);
+        // A delete may still clear the page's links.
+        await store.applyPageWrites!({
+          writes: [
+            { op: 'delete', id: f.d.id, scopeId: f.acme.id, expectedVersion: 1, deletedBy: 'alex' },
+            { op: 'replace-links', pageId: f.d.id, links: [] },
+          ],
+        });
+        expect(await store.listPageBodyLinkSources({ toPageIds: [f.q.id] })).toEqual([]);
+      });
+
+      it("applyPageWrites keeps a created page's empty description as createPage does", async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        const f = await fixture();
+        const single = await store.createPage({
+          parentId: f.acme.id,
+          key: 'bw-single',
+          name: 'Single',
+          description: '',
+          provenance: alex,
+        });
+        await store.applyPageWrites!({
+          writes: [
+            {
+              op: 'create',
+              id: 'bw-batched',
+              scopeId: f.acme.id,
+              parentId: f.acme.id,
+              key: 'bw-batched',
+              name: 'Batched',
+              description: '',
+              position: between(single.position),
+              depth: 1,
+              provenance: alex,
+            },
+          ],
+        });
+        const batched = await store.getPage({ id: 'bw-batched', read: 'all' });
+        expect(batched?.description).toEqual((await store.getPage({ id: single.id, read: 'all' }))?.description);
+      });
+
+      it('applyPageWrites with no writes changes nothing', async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        await fixture();
+        const since = await activityCount();
+        await store.applyPageWrites!({ writes: [] });
+        expect(await activityCount()).toBe(since);
       });
     });
 

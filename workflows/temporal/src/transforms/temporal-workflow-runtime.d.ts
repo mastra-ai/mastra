@@ -69,7 +69,7 @@ export type WorkflowRuntime = ((startArgs?: {
   thenWorkflow(workflowType: string, id: string): WorkflowRuntime;
   map(mappingId: string, options?: unknown): WorkflowRuntime;
   sleep(durationOrFnId: number | string): WorkflowRuntime;
-  sleepUntil(dateOrFnId: Date | number | string): WorkflowRuntime;
+  sleepUntil(dateOrFnId: Date | number | string | { fn: string }): WorkflowRuntime;
   parallel(entries: ParallelEntry[]): WorkflowRuntime;
   branch(pairs: [string, string][]): WorkflowRuntime;
   dowhile(stepId: string, condId: string): WorkflowRuntime;

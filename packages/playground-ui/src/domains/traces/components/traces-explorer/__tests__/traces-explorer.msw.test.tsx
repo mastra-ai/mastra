@@ -54,8 +54,10 @@ import {
   traceQueryCapabilities,
   twoTracesPage,
   weatherRootSpan,
+  weatherToolSpan,
   weatherTraceSpans,
   weatherTraceUsage,
+  weatherTraceWithoutSpans,
   workflowTracesPage,
   weatherThreadLightTraces,
   weatherThreadTraceSpans,
@@ -604,6 +606,67 @@ describe('TracesExplorer', () => {
 
     it('opens a workflow trace wide', async () => {
       expect(await openSpanDrawerSize(workflowTracesPage)).toBe('wide');
+    });
+  });
+
+  describe('when the host draws its own span view and the open trace has no spans yet', () => {
+    /** A host's own span view, e.g. one that pages the spans in: it is drawn whatever spans the trace holds so far. */
+    function PagedSpansView() {
+      return <p>Paged span view</p>;
+    }
+
+    it('draws the host view', async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-weather`, () =>
+          HttpResponse.json(weatherTraceWithoutSpans),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' },
+        panelProps: { spans: <PagedSpansView /> },
+      });
+      await settle(queryClient);
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      expect(within(dialog).getByText('Paged span view')).not.toBeNull();
+    });
+  });
+
+  describe('when the URL opens a span the loaded spans do not hold', () => {
+    it('shows the span from its own record', async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-weather/spans/span-weather-tool`, () =>
+          HttpResponse.json(weatherToolSpan),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather', spanId: 'span-weather-tool' },
+      });
+      await settle(queryClient);
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      expect(await within(dialog).findByRole('region', { name: 'get-weather' })).not.toBeNull();
+    });
+  });
+
+  describe('when the URL opens a span the trace does not have', () => {
+    it('says the span was not found', async () => {
+      setExplorerHandlers();
+      server.use(
+        http.get(
+          `${TEST_BASE_URL}/api/observability/traces/trace-weather/spans/span-gone`,
+          () => new HttpResponse(null, { status: 404 }),
+        ),
+      );
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather', spanId: 'span-gone' },
+      });
+      await settle(queryClient);
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      expect(await within(dialog).findByText('Span not found.')).not.toBeNull();
     });
   });
 
