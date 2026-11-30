@@ -5,6 +5,11 @@ export interface SkillFile {
 }
 
 const SKILL_FILE_FOLDERS = ['references', 'scripts', 'assets'];
+// The server's limits (`mastracode/factory/src/routes/contracts.ts`).
+export const MAX_SKILL_FILES = 50;
+export const MAX_SKILL_FILES_LENGTH = 1_000_000;
+export const MAX_SKILL_FILE_PATH_LENGTH = 512;
+export const MAX_SKILL_FILE_LENGTH = 200_000;
 
 export function skillFileList(files: Record<string, string> | undefined): SkillFile[] {
   return Object.entries(files ?? {})
@@ -31,7 +36,20 @@ export function newSkillFilePath(files: SkillFile[]): string {
 
 /** Why the server would refuse these files, mirroring its rules, or undefined when it would take them. */
 export function skillFilesProblem(files: SkillFile[]): string | undefined {
-  for (const { path } of files) {
+  if (files.length > MAX_SKILL_FILES) {
+    return `A skill can have up to ${MAX_SKILL_FILES} files. Remove ${files.length - MAX_SKILL_FILES} to save.`;
+  }
+  const length = files.reduce((total, file) => total + file.content.length, 0);
+  if (length > MAX_SKILL_FILES_LENGTH) {
+    return `Files can hold up to ${MAX_SKILL_FILES_LENGTH.toLocaleString('en-US')} characters together. Shorten them by ${(length - MAX_SKILL_FILES_LENGTH).toLocaleString('en-US')}.`;
+  }
+  for (const { path, content } of files) {
+    if (path.length > MAX_SKILL_FILE_PATH_LENGTH) {
+      return `"${path.slice(0, 40)}…" is longer than ${MAX_SKILL_FILE_PATH_LENGTH} characters.`;
+    }
+    if (content.length > MAX_SKILL_FILE_LENGTH) {
+      return `"${path}" can hold up to ${MAX_SKILL_FILE_LENGTH.toLocaleString('en-US')} characters.`;
+    }
     const [folder, ...rest] = path.split('/');
     const valid =
       SKILL_FILE_FOLDERS.includes(folder) &&
