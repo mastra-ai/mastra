@@ -17,6 +17,12 @@ export const adminConnections: ListToolProviderConnectionsResponse = {
     { connectionId: 'conn_shared', status: 'active', authorId: 'shared', label: 'Shared' },
     { connectionId: 'conn_unknown', status: 'active', label: 'Unknown author' },
     { connectionId: 'conn_b', status: 'active', authorId: 'user_B', label: 'B' },
-    { connectionId: 'conn_a', status: 'active', authorId: 'user_A', label: 'A' },
+    {
+      connectionId: 'conn_a',
+      status: 'active',
+      authorId: 'user_A',
+      author: { id: 'user_A', name: 'Ada Lovelace', avatarUrl: 'https://img.example/ada.png' },
+      label: 'A',
+    },
   ],
 };

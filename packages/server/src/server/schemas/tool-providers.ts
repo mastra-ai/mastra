@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { resolvedAuthorSchema } from './common';
 
 // ============================================================================
 // Stored form shape — `toolProviders` field on agents
@@ -280,6 +281,9 @@ export const listConnectionsResponseSchema = z.object({
       createdAt: z.string().optional(),
       label: z.string().nullish().describe('Persisted display label from tool_provider_connections, if any'),
       authorId: z.string().optional().describe('Owner of the connection (when known)'),
+      author: resolvedAuthorSchema
+        .optional()
+        .describe('Resolved owner identity, returned to admins when the auth provider can look users up'),
       scope: connectionScopeSchema
         .optional()
         .describe('Persisted scope from tool_provider_connections. Missing for rows that predate the scope field.'),

@@ -24,7 +24,7 @@ const Wrap = ({ children }: { children: ReactNode }) => {
 describe('IntegrationsPage', () => {
   afterEach(() => cleanup());
 
-  it('groups connections by authorId for admins with shared connections last', async () => {
+  it('groups connections by owner for admins, showing resolved names and shared connections last', async () => {
     const onDisconnect = vi.fn();
     const onProviders = vi.fn();
     const onToolkits = vi.fn();
@@ -67,7 +67,9 @@ describe('IntegrationsPage', () => {
     fireEvent.click(toolkitOption, { detail: 1 });
 
     const groupA = await findByTestId('integration-author-group-user_A');
-    expect(groupA.textContent).toContain('Owned by user_A');
+    expect(groupA.textContent).toContain('Owned by Ada Lovelace');
+    expect(groupA.parentElement?.textContent).toContain('AuthorAda Lovelace');
+    expect(groupA.parentElement?.textContent).not.toContain('user_A');
     const groupB = await findByTestId('integration-author-group-user_B');
     expect(groupB.textContent).toContain('Owned by user_B');
     const sharedGroup = await findByTestId('integration-author-group-shared');

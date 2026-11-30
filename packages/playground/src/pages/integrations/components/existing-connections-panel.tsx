@@ -1,7 +1,12 @@
+import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Metadata } from '@mastra/playground-ui/components/Metadata';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { ConnectionItem, GroupedConnections } from '../types';
+
+function authorLabel(connection: ConnectionItem): string | undefined {
+  return connection.author?.name || connection.author?.email || connection.authorId;
+}
 
 function ConnectionRow({
   connection,
@@ -14,7 +19,7 @@ function ConnectionRow({
   disconnectPending: boolean;
   onDisconnect: () => void;
 }) {
-  const authorId = isAdmin ? connection.authorId : undefined;
+  const author = isAdmin ? authorLabel(connection) : undefined;
 
   return (
     <li className="flex items-center justify-between gap-4 border-b py-2">
@@ -34,7 +39,7 @@ function ConnectionRow({
             </Badge>
           </Metadata.Item>
         </Metadata>
-        {(connection.scope || authorId) && (
+        {(connection.scope || author) && (
           <dl className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             {connection.scope && (
               <div className="flex min-w-0 items-baseline gap-1">
@@ -50,16 +55,17 @@ function ConnectionRow({
                 </dd>
               </div>
             )}
-            {authorId && (
-              <div className="flex min-w-0 items-baseline gap-1">
+            {author && (
+              <div className="flex min-w-0 items-center gap-1">
                 <dt>
                   <Txt as="span" variant="caption" tone="faint">
                     Author
                   </Txt>
                 </dt>
-                <dd className="min-w-0 wrap-anywhere">
+                <dd className="flex min-w-0 items-center gap-1 wrap-anywhere">
+                  <Avatar name={author} src={connection.author?.avatarUrl} size="inline" />
                   <Txt as="span" variant="caption" tone="muted">
-                    {authorId}
+                    {author}
                   </Txt>
                 </dd>
               </div>
@@ -121,7 +127,7 @@ function ConnectionGroups({
       {groups.map(([authorKey, rows]) => (
         <div key={authorKey}>
           <Txt as="h3" variant="subheading" tone="ink" data-testid={`integration-author-group-${authorKey}`}>
-            {authorKey === 'shared' ? 'Shared' : `Owned by ${authorKey}`}
+            {authorKey === 'shared' ? 'Shared' : `Owned by ${(rows[0] && authorLabel(rows[0])) || authorKey}`}
           </Txt>
           <ConnectionList
             connections={rows}
