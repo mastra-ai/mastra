@@ -1,3 +1,5 @@
+import type { PlatformClient } from '@mastra/platform-workspace';
+
 /** Thrown when the Platform API answers with an error status. */
 /**
  * A Platform request or provisioning failure. `status` is the HTTP status when the Platform refused a
@@ -546,12 +548,56 @@ export interface PlatformSandboxRecord {
   [field: string]: unknown;
 }
 
+export interface PlatformSandboxExecOptions {
+  /** Directory to run the command in. The command fails with exit code 1 when it doesn't exist. */
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Stop the command after this many seconds. Omit for no limit. */
+  timeoutSeconds?: number;
+}
+
+export interface PlatformSandboxExecResult {
+  /** `null` when the command was stopped at its timeout. */
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  /** True when the provider cut the output short. */
+  truncated: boolean;
+}
+
 /** The Platform's records of a project's sandboxes, including destroyed ones. */
 export class PlatformSandboxes {
   constructor(
     private readonly api: PlatformApi,
     private readonly projectId: string,
+    private readonly proxy: (provider: PlatformSandboxRecord['provider']) => PlatformClient,
   ) {}
+
+  /**
+   * Runs a shell command in a sandbox through the Platform, whichever provider runs the sandbox,
+   * and resolves with its output once it exits. Pass untrusted values quoted, or through `env`.
+   */
+  async exec(
+    sandboxId: string,
+    command: string,
+    options: PlatformSandboxExecOptions = {},
+  ): Promise<PlatformSandboxExecResult> {
+    const { provider } = await this.get(sandboxId);
+    const { timeoutSeconds } = options;
+    const timeoutSec = timeoutSeconds ? Math.ceil(timeoutSeconds) : undefined;
+    // The Platform answers a missing cwd with a 500, so change directory in the shell instead.
+    const script = options.cwd ? `cd -- ${quote(options.cwd)} || exit 1\n${command}` : command;
+    const response = await this.proxy(provider).request(`/sandbox/${id(sandboxId)}/exec`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ command: script, env: options.env, timeoutSec }),
+      // The request lasts as long as the command, so it gets the command's limit plus a margin.
+      signal: timeoutSec ? AbortSignal.timeout((timeoutSec + 60) * 1000) : new AbortController().signal,
+    });
+    const { exitCode, stdout, stderr, timedOut, truncated } = (await response.json()) as PlatformSandboxExecResult;
+    return { exitCode, stdout, stderr, timedOut, truncated };
+  }
 
   /** Sandboxes in an environment, newest first. */
   async list(environmentId: string): Promise<PlatformSandboxRecord[]> {
@@ -570,4 +616,8 @@ export class PlatformSandboxes {
   get(sandboxId: string): Promise<PlatformSandboxRecord> {
     return this.api.request('GET', `/v1/server/projects/${id(this.projectId)}/sandboxes/${id(sandboxId)}`);
   }
+}
+
+function quote(value: string) {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }

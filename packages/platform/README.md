@@ -78,6 +78,9 @@ const { stdout } = await sandbox.executeCommand('ls', ['-la']);
 const again = await platform.getSandbox(sandbox.sandboxId!);
 const sandboxes = await platform.sandboxes.list('env_123');
 
+// Or run one command through the Platform, without connecting to the sandbox's provider
+const result = await platform.sandboxes.exec(sandbox.sandboxId!, 'npm test', { cwd: 'app', timeoutSeconds: 120 });
+
 // A provisioned file system, for a Workspace
 const workspace = new Workspace({ filesystem: await platform.getFilesystem('bucket_123') });
 
@@ -85,7 +88,7 @@ const workspace = new Workspace({ filesystem: await platform.getFilesystem('buck
 const mastra = new Mastra({ storage: await platform.getStorage('db_123') });
 ```
 
-Each of these is the framework type it stands in for: `getMemory` returns a `MastraMemory`, `getKnowledge` a `Knowledge`, `getFilesystem` a `MastraFilesystem`, `createSandbox` and `getSandbox` a `MastraSandbox`, and `getStorage` a `MastraStorage`. `connect` is the `ConnectClient` from `@mastra/connect`; an end user's connections are visible to, and removable by, only that end user. `getStorage` loads the store for the database's kind, so install it alongside: `@mastra/libsql` for Turso, `@mastra/pg` for Neon and Postgres, `@mastra/redis` for Redis. `getSandbox` reconnects through the provider that runs the sandbox; `createSandbox` with a `sandboxId` reattaches if it can and otherwise starts a new one.
+Each of these is the framework type it stands in for: `getMemory` returns a `MastraMemory`, `getKnowledge` a `Knowledge`, `getFilesystem` a `MastraFilesystem`, `createSandbox` and `getSandbox` a `MastraSandbox`, and `getStorage` a `MastraStorage`. `connect` is the `ConnectClient` from `@mastra/connect`; an end user's connections are visible to, and removable by, only that end user. `getStorage` loads the store for the database's kind, so install it alongside: `@mastra/libsql` for Turso, `@mastra/pg` for Neon and Postgres, `@mastra/redis` for Redis. `getSandbox` and `sandboxes.exec` reach the sandbox through the provider that runs it; `createSandbox` with a `sandboxId` reattaches if it can and otherwise starts a new one.
 
 ### Provisioning projects
 

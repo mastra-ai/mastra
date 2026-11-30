@@ -1,5 +1,9 @@
+import { execFile } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { MastraFilesystem, Workspace } from '@mastra/core/workspace';
 import type { PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,7 +44,7 @@ function platformServices() {
   ]);
   const threads = new Map<string, { id: string; resourceId: string; title: string }>();
   const messages = new Map<string, unknown[]>();
-  const sandboxes = new Map<string, { environmentId: string }>();
+  const sandboxes = new Map<string, { environmentId: string; provider?: 'railway' | 'e2b' }>();
   const filesystems = new Map([
     ['fs_ready', { status: 'ready', bucketName: 'production-docs', error: null }],
     ['fs_new', { status: 'provisioning', bucketName: null, error: null }],
@@ -158,7 +162,7 @@ function platformServices() {
       return send(200, {
         id: m[2],
         environmentId: sandboxes.get(m[2]!)!.environmentId,
-        provider: 'railway',
+        provider: sandboxes.get(m[2]!)!.provider ?? 'railway',
         status: 'ready',
       });
     }
@@ -204,6 +208,31 @@ function platformServices() {
         res.writeHead(200);
         return res.end(objects.get(id));
       }
+    }
+
+    // —— Workspace proxy: run a command and answer with its output, through the provider running the sandbox ——
+    if ((m = path.match(/^\/v1\/(railway|e2b)\/projects\/([^/]+)\/sandbox\/([^/]+)\/exec$/)) && method === 'POST') {
+      const sandbox = sandboxes.get(m[3]!);
+      if (m[2] !== PROJECT_ID || (sandbox?.provider ?? 'railway') !== m[1]) {
+        return send(404, { error: { type: 'not_found', message: 'sandbox not found' } });
+      }
+      // Like the providers, a command that outlives its timeout reports `timedOut` with no exit code.
+      return execFile(
+        'sh',
+        ['-c', body.command],
+        { env: { PATH: process.env.PATH, ...body.env }, timeout: (body.timeoutSec ?? 0) * 1000 },
+        (error, stdout, stderr) => {
+          const timedOut = Boolean(error?.killed);
+          const exitCode = timedOut ? null : typeof error?.code === 'number' ? error.code : 0;
+          send(200, {
+            exitCode,
+            stdout: timedOut ? '' : stdout,
+            stderr: timedOut ? '' : stderr,
+            truncated: false,
+            timedOut,
+          });
+        },
+      );
     }
 
     // —— Workspace proxy ——
@@ -447,6 +476,31 @@ describe('MastraPlatform services', () => {
       expect(again.sandboxId).toBe(first.sandboxId);
       expect(services.sandboxes.size).toBe(sandboxCount);
       expect((await again.executeCommand('echo', ['back'])).stdout).toBe('back\n');
+    });
+
+    it('runs a command through the Platform with the provider that runs the sandbox', async () => {
+      // This process would reach sandboxes through Railway, which doesn't run this one.
+      services.sandboxes.set('sbx_e2b', { environmentId: 'env_1', provider: 'e2b' });
+      const dir = mkdtempSync(join(tmpdir(), 'platform-exec-'));
+
+      const result = await platform().sandboxes.exec('sbx_e2b', 'echo "$GREETING from $(basename "$PWD")"; exit 3', {
+        cwd: dir,
+        env: { GREETING: 'hi' },
+      });
+      expect(result).toEqual({
+        exitCode: 3,
+        stdout: `hi from ${dir.split('/').at(-1)}\n`,
+        stderr: '',
+        timedOut: false,
+        truncated: false,
+      });
+
+      const missing = await platform().sandboxes.exec('sbx_e2b', 'pwd', { cwd: join(dir, "it's not here") });
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stdout).toBe('');
+
+      const slow = await platform().sandboxes.exec('sbx_e2b', 'sleep 5', { timeoutSeconds: 0.5 });
+      expect(slow).toMatchObject({ exitCode: null, timedOut: true });
     });
 
     it('fails rather than starting a new sandbox when the saved one is gone', async () => {
