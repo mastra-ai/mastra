@@ -1,16 +1,16 @@
-import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
-import { Sidebar, useSidebar } from '@mastra/playground-ui/components/Sidebar';
-import { Txt } from '@mastra/playground-ui/components/Txt';
+import { SettingsNavigation as SharedSettingsNavigation } from '@mastra/playground-ui/domains/factory';
+import type { SettingsNavGroup as SharedSettingsNavGroup } from '@mastra/playground-ui/domains/factory';
 import { Cable } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo } from 'react';
+import type { AnchorHTMLAttributes } from 'react';
 import { Link, useLocation, useParams } from 'react-router';
 import { useCloseSettings } from '../hooks/useCloseSettings';
 import { useSettingsSection } from '../hooks/useSettingsSection';
 import { SETTINGS_SECTION_LABELS, settingsSectionPath } from '../settingsSections';
 import type { SettingsSection } from '../settingsSections';
-import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
 import { IconBrain } from '@mastra/playground-ui/icons/central/IconBrain';
+import { IconBook } from '@mastra/playground-ui/icons/central/IconBook';
 import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
 import { IconBug } from '@mastra/playground-ui/icons/central/IconBug';
 import { IconBuildings } from '@mastra/playground-ui/icons/central/IconBuildings';
@@ -78,6 +78,12 @@ const SETTINGS_GROUPS: SettingsNavGroup[] = [
         searchText: 'tools mastra connect connections integrations sessions platform project approval',
       },
       {
+        id: 'skills',
+        label: SETTINGS_SECTION_LABELS.skills,
+        icon: IconBook,
+        searchText: 'skills instructions skill.md agents load phases runner new skill edit revert',
+      },
+      {
         id: 'behavior',
         label: SETTINGS_SECTION_LABELS.behavior,
         icon: IconSettingsSliderHor,
@@ -124,68 +130,22 @@ export function SettingsNavigation() {
   const { factoryId } = useParams<{ factoryId: string }>();
   const location = useLocation();
   const closeSettings = useCloseSettings();
-  const { state } = useSidebar();
-  const [query, setQuery] = useState('');
-  const normalizedQuery = query.trim().toLowerCase();
-  const filteredGroups = SETTINGS_GROUPS.map(group => ({
-    ...group,
-    items: normalizedQuery ? group.items.filter(({ searchText }) => searchText.includes(normalizedQuery)) : group.items,
-  })).filter(group => group.items.length > 0);
+  const RouterLink = useMemo(() => routerLink(location.state), [location.state]);
 
   if (!factoryId) return null;
 
+  const groups: SharedSettingsNavGroup[] = SETTINGS_GROUPS.map(group => ({
+    ...group,
+    items: group.items.map(item => ({ ...item, href: settingsSectionPath(factoryId, item.id) })),
+  }));
+
   return (
-    <>
-      <Sidebar.NavList>
-        <Sidebar.NavLink asChild link={{ name: 'Back to app', url: '#', icon: <IconArrowLeft /> }}>
-          <button type="button" aria-label="Back to app" onClick={closeSettings}>
-            <IconArrowLeft aria-hidden="true" />
-            <Sidebar.NavLabel>Back to app</Sidebar.NavLabel>
-          </button>
-        </Sidebar.NavLink>
-      </Sidebar.NavList>
-      {state === 'default' && (
-        <div className="py-2">
-          <SearchInput label="Search settings" placeholder="Search settings" value={query} onValueChange={setQuery} />
-        </div>
-      )}
-      {filteredGroups.length > 0 ? (
-        filteredGroups.map(group => {
-          const headerId = `settings-${group.id}`;
-          return (
-            <Sidebar.NavSection key={group.id} aria-labelledby={headerId}>
-              <Sidebar.NavHeader id={headerId}>{group.label}</Sidebar.NavHeader>
-              <Sidebar.NavList>
-                {group.items.map(({ id, label, icon: Icon }) => {
-                  const isActive = section === id;
-                  return (
-                    <Sidebar.NavLink
-                      key={id}
-                      asChild
-                      isActive={isActive}
-                      link={{ name: label, url: '#', icon: <Icon /> }}
-                    >
-                      <Link
-                        to={settingsSectionPath(factoryId, id)}
-                        state={location.state}
-                        aria-label={label}
-                        aria-current={isActive ? 'page' : undefined}
-                      >
-                        <Icon aria-hidden="true" />
-                        <Sidebar.NavLabel>{label}</Sidebar.NavLabel>
-                      </Link>
-                    </Sidebar.NavLink>
-                  );
-                })}
-              </Sidebar.NavList>
-            </Sidebar.NavSection>
-          );
-        })
-      ) : (
-        <Txt as="p" variant="caption" role="status" className="px-3 py-2">
-          No settings found.
-        </Txt>
-      )}
-    </>
+    <SharedSettingsNavigation groups={groups} activeId={section} onBack={closeSettings} LinkComponent={RouterLink} />
   );
+}
+
+function routerLink(state: unknown) {
+  return function SettingsRouterLink({ href, ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) {
+    return <Link to={href ?? ''} state={state} {...props} />;
+  };
 }
