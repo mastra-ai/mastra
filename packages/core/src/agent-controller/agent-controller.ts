@@ -2999,6 +2999,7 @@ export class AgentController<TState = {}> {
     // The AgentController owns no session; per-session teardown (thread-subscription
     // cleanup) is the caller's responsibility via `session.thread.*`. Here we
     // only tear down AgentController-shared resources.
+    this.#internalMastra?.__unregisterHooks();
     await this.stopIntervals();
   }
 
