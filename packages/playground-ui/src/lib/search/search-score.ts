@@ -107,8 +107,9 @@ export function scoreSearch(text: string, query: string, keywords: readonly stri
   }
 
   const average = total / terms.length;
-  // Ties break on the item's own text; an item found only through keywords keeps its given order.
-  if (!Number.isFinite(firstIndex)) return average;
+  // An item found only through keywords takes the largest position penalty, so it never passes an item
+  // whose own text matches, and no length penalty, so equal keyword matches keep their given order.
+  if (!Number.isFinite(firstIndex)) return average - POSITION_PENALTY;
   const position = firstIndex / (firstIndex + 20);
   const length = prepared.folded.length / (prepared.folded.length + 100);
   return average - POSITION_PENALTY * position - LENGTH_PENALTY * length;

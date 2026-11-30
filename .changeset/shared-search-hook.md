@@ -2,14 +2,13 @@
 '@mastra/playground-ui': minor
 ---
 
-Added `useRankedSearch` and `filterBySearch` so every list search matches the same way as the command search.
+Added `filterBySearch`, and made the search boxes and lists in Playground UI match the same way as the command search, through `rankBySearch` and `filterBySearch`.
 
 ```tsx
-import { useRankedSearch } from '@mastra/playground-ui/hooks/use-ranked-search';
-import { filterBySearch } from '@mastra/playground-ui/lib/search';
+import { filterBySearch, rankBySearch } from '@mastra/playground-ui/lib/search';
 
 // A search box or picker: best match first (`ship` lists Shipyard before Mothership).
-const results = useRankedSearch(projects, query, project => project.name, project => [project.slug]);
+const results = rankBySearch(projects, query, project => project.name, project => [project.slug]);
 
 // A list the user sorts: same matching, sorted order kept.
 const rows = filterBySearch(workflows, query, workflow => workflow.name, workflow => [workflow.description]);
