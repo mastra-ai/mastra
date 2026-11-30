@@ -1002,7 +1002,7 @@ Build-time configuration for server features. These options control development 
 | Property | Type | Default | Description |
 | - | - | - | - |
 | `swaggerUI` | `boolean` | `false` | Enable Swagger UI at `/swagger-ui` for interactive API exploration (requires `openAPIDocs` to be `true`) |
-| `apiReqLogs` | `boolean \| HttpLoggingConfig` | `false` | Enable API request logging to the console. Pass an `HttpLoggingConfig` object to set `level`, `excludePaths`, and other options |
+| `apiReqLogs` | `boolean \| HttpLoggingConfig` | `false` | Enable API request logging to the console. Pass an `HttpLoggingConfig` object with `enabled: true` to also set `level`, `excludePaths`, and other options |
 | `openAPIDocs` | `boolean` | `false` | Enable OpenAPI specification at `/api/openapi.json`. Built-in Mastra routes use `servers: [{url: "/api"}]` while custom routes get a per-path `servers: [{url: "/"}]` override. |
 
 ```typescript title="src/mastra/index.ts"

@@ -412,7 +412,7 @@ Execute JavaScript in the page context. Use as an escape hatch when other tools 
 | Parameter | Type | Description |
 | - | - | - |
 | `script` | `string` | JavaScript expression to evaluate. The result is returned (required) |
-| `arg` | `unknown` | JSON-serializable argument to pass to the script (optional) |
+| `arg` | `unknown` | JSON-serializable argument accepted by the input schema. `AgentBrowser` doesn't currently pass it to the script (optional) |
 
 ### `browser_screenshot`
 
