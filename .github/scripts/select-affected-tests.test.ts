@@ -70,11 +70,38 @@ describe('Prebuild test routing', () => {
 
     expect(flags).toMatchObject({
       e2e_changed: true,
-      mastracode_e2e_changed: true,
+      mastracode_e2e_changed: false,
       durable_streams_changed: true,
       stores_changed: false,
       memory_changed: false,
     });
+  });
+
+  test('Mastra Code E2E runs only for Mastra Code changes', () => {
+    for (const file of [
+      'mastracode/tui/src/index.ts',
+      'mastracode/sdk/src/index.ts',
+      '.github/workflows/mastracode-e2e.yml',
+    ]) {
+      expect(route({ changedFiles: [file] }).flags.mastracode_e2e_changed).toBe(true);
+    }
+    expect(route({ changedFiles: ['packages/core/src/index.ts'] }).flags.mastracode_e2e_changed).toBe(false);
+    expect(route({ changedFiles: ['packages/core/src/index.ts'], fullSuite: true }).flags.mastracode_e2e_changed).toBe(
+      true,
+    );
+  });
+
+  test('workspace tests run only when the PR edits workspaces', () => {
+    const reached = { changedFiles: ['packages/core/src/index.ts'], affectedTests: ['workspaces/s3/src/a.test.ts'] };
+    const upstream = route(reached);
+    // Unit tests of reached workspaces still run in the affected-unit job.
+    expect(upstream.unitTestFiles).toContain('workspaces/s3/src/a.test.ts');
+    expect(upstream.workspaceUnitRun).toEqual([]);
+    expect(upstream.flags.workspaces_changed).toBe(false);
+
+    expect(route({ changedFiles: ['workspaces/s3/src/index.ts'] }).flags.workspaces_changed).toBe(true);
+    expect(route({ changedFiles: ['workspaces/_test-utils/src/index.ts'] }).flags.workspaces_changed).toBe(true);
+    expect(route({ ...reached, fullSuite: true }).flags.workspaces_changed).toBe(true);
   });
 
   test('editing the routing itself runs the suites it gates', () => {
@@ -156,7 +183,7 @@ describe('Prebuild test tiers', () => {
 
   test('skips quiet workspace packages but keeps the full list for the cloud tests', () => {
     const result = tiered({
-      changedFiles: ['packages/core/src/index.ts'],
+      changedFiles: ['packages/core/src/index.ts', 'workspaces/s3/src/index.ts'],
       affectedTests: ['workspaces/docker/src/a.test.ts', 'workspaces/s3/src/a.test.ts'],
     });
 

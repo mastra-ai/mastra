@@ -103,15 +103,10 @@ function routeTests({
           file === '.github/workflows/e2e-tests.yml',
       ),
     experiment_worker_e2e_changed: fullSuite || experimentWorkerE2eChanged(codeFiles, experimentEntryDiff),
+    // Only Mastra Code's own changes start its E2E; core and dependency changes reach Mastra Code
+    // through its unit tests in the affected-unit job.
     mastracode_e2e_changed:
-      fullSuite ||
-      lockfileChanged ||
-      changed(
-        file =>
-          file.startsWith('mastracode/') ||
-          file.startsWith('packages/core/') ||
-          file === '.github/workflows/mastracode-e2e.yml',
-      ),
+      fullSuite || changed(file => file.startsWith('mastracode/') || file === '.github/workflows/mastracode-e2e.yml'),
     // The worker-takeover suite drives real child processes against Redis streams and a
     // Postgres workflow store; it only exercises the paths that matter when lease
     // ownership, evented delivery, or the workflow store change.
@@ -159,9 +154,17 @@ function routeTests({
     ...tierInput,
   });
   const runs = key => !jobs.skipped.includes(key);
+  // The workspace-tests job runs only when the PR edits workspaces/ or its routing; packages that
+  // upstream changes reach still run their unit tests in the affected-unit job.
+  const workspacesEdited =
+    workspaceSelection.reason !== 'affected-packages' || changed(file => file.startsWith('workspaces/'));
   // A gate whose every job is skipped turns off, so its workflow doesn't start at all.
-  const workspaceUnitRun = workspaceSelection.packages.filter(name => runs(`job:workspace-unit/${name}`));
-  const workspaceDockerRun = workspaceDockerPackages.filter(name => runs(`job:workspace-docker/${name}`));
+  const workspaceUnitRun = workspacesEdited
+    ? workspaceSelection.packages.filter(name => runs(`job:workspace-unit/${name}`))
+    : [];
+  const workspaceDockerRun = workspacesEdited
+    ? workspaceDockerPackages.filter(name => runs(`job:workspace-docker/${name}`))
+    : [];
   flags.stores_changed &&= storeNames.length === 0 || storeNames.some(name => runs(`job:store/${name}`));
   flags.memory_changed &&= runs('job:memory');
   // e2e_changed stays as routed: E2E npm import is not tiered, so the workflow always has a job to run.
