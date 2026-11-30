@@ -330,8 +330,9 @@ function getChangedBrowserState(previous: BrowserState | undefined, current: Bro
     }
   }
 
-  // An open browser that loses its session id must say so, or the model keeps using the old one.
-  if (previous.open && current.open && previous.sessionId && !current.sessionId) {
+  // A browser that loses its session id, by closing or while open, must say so, or the model keeps
+  // using the old one after a reopen without an id.
+  if (previous.sessionId && !current.sessionId) {
     changed.sessionId = undefined;
   }
 
