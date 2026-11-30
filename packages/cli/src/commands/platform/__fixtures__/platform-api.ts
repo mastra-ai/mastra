@@ -43,6 +43,9 @@ export async function startPlatformApi() {
     { resource: string; agentId: string; messages: string[]; replies: string[]; updatedAt: string }
   >();
   const commands: { sandboxId: string; command: string; cwd?: string }[] = [];
+  const gatewayKeys = new Map<string, Record<string, unknown> & { keyId: string; projectId: string }>();
+  /** Gateway calls made with the project's keys, which usage reports on. */
+  const gatewayCalls: { projectId: string; keyId: string; model: string; at: string; tokens: number }[] = [];
   let nextId = 1;
   let url = '';
 
@@ -109,6 +112,100 @@ export async function startPlatformApi() {
 
     // —— Control plane ——
     if (req.headers['x-organization-id'] !== ORG_ID) return send(403, { error: 'Organization access required' });
+
+    // —— Gateway: a project's keys, the models, and usage filtered to one project ——
+    if ((m = path.match(/^\/v1\/gateway\/projects\/([^/]+)\/v2\/keys(?:\/([^/]+))?(\/budget)?$/))) {
+      const [, projectId, keyId, budget] = m;
+      if (!projects.has(projectId!)) return send(404, { error: 'Project not found' });
+      if (!keyId && method === 'GET') {
+        return send(200, {
+          keys: [...gatewayKeys.values()].filter(k => k.projectId === projectId).map(({ projectId: _, ...k }) => k),
+        });
+      }
+      if (!keyId && method === 'POST') {
+        if (body.region && !['us', 'eu'].includes(body.region)) return send(400, { error: 'Invalid region' });
+        const key = {
+          keyId: `gwk_${nextId++}`,
+          projectId: projectId!,
+          keyPrefix: 'mgk_live_',
+          region: 'us',
+          revoked: false,
+          policyRevision: 'rev_1',
+          allowedModels: null,
+          zeroDataRetention: false,
+          ...body,
+          ...(body.spendLimit ? { spendLimit: { ...body.spendLimit, startedAt: '2026-11-30T00:00:00.000Z' } } : {}),
+        };
+        gatewayKeys.set(key.keyId, key);
+        return send(201, { keyId: key.keyId, apiKey: `mgk_live_secret_${key.keyId}` });
+      }
+      const key = keyId ? gatewayKeys.get(keyId) : undefined;
+      if (!key || key.projectId !== projectId) return send(404, { error: 'Key not found' });
+      if (budget) {
+        const limit = key.spendLimit as { limitUsd: string } | undefined;
+        if (!limit) return send(200, { budget: null });
+        return send(200, {
+          budget: {
+            policy: limit,
+            window: { startsAt: '2026-11-30T00:00:00.000Z', endsAt: null },
+            spentUsd: '1.25',
+            heldUsd: '0',
+            remainingUsd: (Number(limit.limitUsd) - 1.25).toFixed(2),
+          },
+        });
+      }
+      if (method === 'PATCH') {
+        if (body.expectedRevision !== key.policyRevision) return send(409, { error: 'Key changed since it was read' });
+        const { expectedRevision: _, spendLimit, ...changes } = body;
+        Object.assign(key, changes, { policyRevision: `rev_${nextId++}` });
+        if (spendLimit === null) delete key.spendLimit;
+        else if (spendLimit) key.spendLimit = { ...spendLimit, startedAt: '2026-11-30T00:00:00.000Z' };
+        const { projectId: _p, ...wire } = key;
+        return send(200, { key: wire });
+      }
+      if (method === 'DELETE') {
+        key.revoked = true;
+        return send(200, { ok: true });
+      }
+    }
+    if (path === '/v1/gateway/organization/v2/models') {
+      const models = [
+        { id: 'openai/gpt-5-mini', regions: ['us', 'eu'] },
+        { id: 'anthropic/claude-sonnet-4-5', regions: ['us'] },
+      ];
+      const region = searchParams.get('region');
+      return send(200, { models: region ? models.filter(model => model.regions.includes(region)) : models });
+    }
+    if (path === '/v1/gateway/organization/v2/usage') {
+      const [from, to] = [searchParams.get('from')!, searchParams.get('to')!];
+      const calls = gatewayCalls.filter(
+        call =>
+          call.projectId === searchParams.get('projectId') &&
+          call.at >= from &&
+          call.at <= to &&
+          (!searchParams.has('apiKeyId') || call.keyId === searchParams.get('apiKeyId')) &&
+          (!searchParams.has('model') || call.model === searchParams.get('model')),
+      );
+      const groupBy = searchParams.get('groupBy') ?? 'total';
+      const groups = new Map<string | null, typeof calls>();
+      for (const call of calls) {
+        const dimension = groupBy === 'model' ? call.model : groupBy === 'api_key' ? call.keyId : null;
+        groups.set(dimension, [...(groups.get(dimension) ?? []), call]);
+      }
+      const rows = [...groups].map(([dimension, group]) =>
+        searchParams.get('view') === 'attempts'
+          ? {
+              dimension,
+              attempts: group.length,
+              servedAttempts: group.length,
+              inputTokens: { sum: group.reduce((n, c) => n + c.tokens, 0), reportedAttempts: group.length },
+              outputTokens: { sum: 0, reportedAttempts: group.length },
+              totalTokens: { sum: group.reduce((n, c) => n + c.tokens, 0), reportedAttempts: group.length },
+            }
+          : { dimension, requests: group.length, errors: 0, delivered: group.length, averageLatencyMs: 100 },
+      );
+      return send(200, { rows });
+    }
 
     if (path === '/v1/server/projects') {
       if (method === 'GET') return send(200, { projects: [...projects.values()] });
@@ -365,6 +462,8 @@ export async function startPlatformApi() {
     sandboxes,
     commands,
     threads,
+    gatewayKeys,
+    gatewayCalls,
     close: () =>
       new Promise<void>(resolve => {
         shell.close();

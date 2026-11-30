@@ -31,6 +31,7 @@ import { envSuggestionsAction } from './commands/env/deploy-suggestions.js';
 import { registerEnvCommands } from './commands/env/index.js';
 import { buildExperimentWorker } from './commands/experiment/build';
 import { registerFilesystemsCommand } from './commands/filesystems/filesystems.js';
+import { registerGatewayCommand } from './commands/gateway/gateway.js';
 import { COMPONENTS, LLMProvider } from './commands/init/utils';
 import { defineProjectRenameCommand, projectRenameAction } from './commands/project/rename.js';
 import { registerKnowledgeCommand } from './commands/knowledge/knowledge.js';
@@ -119,6 +120,7 @@ registerMemoryCommand(program);
 registerKnowledgeCommand(program);
 registerFilesystemsCommand(program);
 registerSandboxesCommand(program);
+registerGatewayCommand(program);
 
 const tracesCommand = program.command('traces').description('Manage observability traces');
 const traceImportCommand = tracesCommand.command('import');
