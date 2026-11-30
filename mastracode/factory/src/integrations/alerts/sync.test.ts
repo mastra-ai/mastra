@@ -261,6 +261,27 @@ describe('createAlertSync', () => {
     expect(cursor().projects?.['fp-1']).toEqual({ after: '8-0', boundAt: '2026-11-05T00:00:00.000Z' });
   });
 
+  it('keeps a recovery the project missed when it is rebound again before catching up', async () => {
+    const { sync, append, ingested, bind } = setup([committed, new Error('storage down')]);
+    append('i1');
+    await sync();
+    append('i2');
+    append('i2', 'alert.resolved');
+    append('i1', 'alert.resolved');
+    append('i3');
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    // The catch-up stops at i1's recovery, then the project is rebound before it retries.
+    await sync();
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-06') }]);
+    await sync();
+    expect(ingested).toEqual([
+      'fp-1:i1:alert.opened',
+      'fp-1:i1:alert.resolved',
+      'fp-1:i1:alert.resolved',
+      'fp-1:i3:alert.opened',
+    ]);
+  });
+
   it('notices a project unbound and bound again between two syncs', async () => {
     const { sync, append, ingested, bind } = setup();
     append('i1');
