@@ -37,6 +37,7 @@ export function LinkCard({ card }: { card: EditorTooltip }) {
           size="sm"
           tooltip={link.url}
           tabIndex={-1}
+          onMouseDown={keepEditorFocus}
           render={<a href={link.url} target="_blank" rel="noopener noreferrer" />}
         >
           {shortUrl(link.url)}

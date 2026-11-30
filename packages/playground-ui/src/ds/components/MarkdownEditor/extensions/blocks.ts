@@ -1,7 +1,6 @@
 import { syntaxTree } from '@codemirror/language';
 import type { ChangeSpec, EditorState, Line, StateCommand, TransactionSpec } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
-import { blockPrefix } from './markdown-commands';
 
 export type BlockId =
   | 'text'
@@ -148,14 +147,40 @@ export const blocks: readonly Block[] = [
 
 const structuralBlock = /^(?:FencedCode|CodeBlock|Table|HTMLBlock|CommentBlock|HorizontalRule|SetextHeading\d)$/;
 
+const quoteMarks = /^\s*(?:>\s?)*/;
+
 /** Code, tables, HTML, dividers and underlined headings keep their own syntax, so their lines never change block type. */
 export function lineHoldsBlocks(state: EditorState, line: Line) {
-  // An indented code block starts after its indentation, so look at the first character, not the line start.
-  const start = line.from + (line.text.length - line.text.trimStart().length);
+  // Look past indentation and quote marks, so an indented code block or a quoted fence counts as code.
+  const start = line.from + (quoteMarks.exec(line.text)?.[0].length ?? 0);
   for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(start, 1); node; node = node.parent) {
     if (structuralBlock.test(node.name)) return false;
   }
   return true;
+}
+
+const lineMark = /^(?:HeaderMark|QuoteMark|ListMark|TaskMarker)$/;
+const blanksAt = (text: string, offset: number) => text.slice(offset).length - text.slice(offset).trimStart().length;
+
+/** Where the line's own markup ends: the real `#`, `>`, list and task marks, not text that looks like them. */
+export function linePrefixEnd(state: EditorState, line: Line) {
+  let pos = line.from + blanksAt(line.text, 0);
+  while (pos < line.to) {
+    const node = syntaxTree(state).resolveInner(pos, 1);
+    const openingHeaderMark = node.name !== 'HeaderMark' || node.parent?.from === node.from;
+    if (node.from !== pos || !lineMark.test(node.name) || !openingHeaderMark) break;
+    pos = node.to + blanksAt(line.text, node.to - line.from);
+  }
+  return pos;
+}
+
+/** The closing `#`s of a heading like `# Title #`, with the spaces before them. */
+function closingHeaderMark(state: EditorState, line: Line) {
+  const heading = syntaxTree(state).resolveInner(line.from + blanksAt(line.text, 0), 1).parent;
+  const closing = heading?.name.startsWith('ATXHeading') ? heading.lastChild : null;
+  if (!closing || closing.name !== 'HeaderMark' || closing.from === heading?.from) return undefined;
+  const before = state.sliceDoc(line.from, closing.from);
+  return { from: line.from + before.trimEnd().length, to: closing.to };
 }
 
 const deepHeading = /^ {0,3}#{4,6}(?:\s|$)/;
@@ -168,11 +193,14 @@ export function blockOfLine(state: EditorState, line: Line): LineBlock | undefin
   return deepHeading.test(line.text) ? undefined : text;
 }
 
-function prefixChange(lineFrom: number, lineText: string, block: LineBlock, number: number) {
-  const current = blockPrefix.exec(lineText)?.[0] ?? '';
-  const indent = block.keepsIndent ? (/^\s*/.exec(lineText)?.[0] ?? '') : '';
-  const prefix = block.id === 'numbered' ? `${number}. ` : block.prefix;
-  return { from: lineFrom, to: lineFrom + current.length, insert: indent + prefix };
+/** Replaces the line's markup up to `prefixEnd` with the block's, keeping its text. */
+function blockChanges(state: EditorState, line: Line, block: LineBlock, number: number, prefixEnd: number) {
+  const indent = block.keepsIndent ? (/^\s*/.exec(line.text)?.[0] ?? '') : '';
+  const insert = indent + (block.id === 'numbered' ? `${number}. ` : block.prefix);
+  const changes: ChangeSpec[] = [{ from: line.from, to: prefixEnd, insert }];
+  const closing = block.prefix.startsWith('#') ? undefined : closingHeaderMark(state, line);
+  if (closing) changes.push(closing);
+  return { changes, insert };
 }
 
 function selectedLines(state: EditorState) {
@@ -198,10 +226,10 @@ export const turnInto =
   ({ state, dispatch }) => {
     if (state.readOnly) return false;
     const lines = selectedLines(state);
-    const changes: ChangeSpec[] = [];
+    const changes: ChangeSpec[][] = [];
     for (const line of lines) {
       if (!lineHoldsBlocks(state, line) || (lines.length > 1 && line.text.trim() === '')) continue;
-      changes.push(prefixChange(line.from, line.text, block, changes.length + 1));
+      changes.push(blockChanges(state, line, block, changes.length + 1, linePrefixEnd(state, line)).changes);
     }
     if (changes.length === 0) return false;
     dispatch(state.update({ changes, scrollIntoView: true, userEvent: 'input.format' }));
@@ -216,13 +244,8 @@ export function blockAtSlash(state: EditorState, block: Block, slash: number, to
       selection: { anchor: slash + block.select.anchor, head: slash + block.select.head },
     };
   }
+  // The slash starts the line's text, so everything before it is markup, and it goes with the query.
   const line = state.doc.lineAt(slash);
-  const rest = state.sliceDoc(to, line.to);
-  const withoutSlash = state.sliceDoc(line.from, slash) + rest;
-  const change = prefixChange(line.from, withoutSlash, block, 1);
-  const strippedFromRest = change.to - line.from - (slash - line.from);
-  return {
-    changes: { from: line.from, to: to + strippedFromRest, insert: change.insert },
-    selection: { anchor: line.from + change.insert.length },
-  };
+  const { changes, insert } = blockChanges(state, line, block, 1, to);
+  return { changes, selection: { anchor: line.from + insert.length } };
 }

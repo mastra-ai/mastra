@@ -38,7 +38,7 @@ export function completionIcon(completion: Completion): Node | null {
       </span>
     )),
   );
-  const icon = completion.type && templates.querySelector(`[data-icon="${CSS.escape(completion.type)}"] > svg`);
+  const icon = completion.type && templates?.querySelector(`[data-icon="${CSS.escape(completion.type)}"] > svg`);
   if (!icon) return null;
   const copy = icon.cloneNode(true);
   if (copy instanceof Element) copy.setAttribute('aria-hidden', 'true');

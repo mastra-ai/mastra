@@ -13,6 +13,15 @@ function openSlashMenu(view: EditorView) {
 
 let cueText: HTMLElement | undefined;
 
+const renderCueText = () =>
+  renderOnce(
+    <>
+      Type <Kbd size="xs">/</Kbd> for blocks
+    </>,
+  );
+
+const cloneChildren = (template: HTMLElement) => [...template.childNodes].map(node => node.cloneNode(true));
+
 class SlashCue extends WidgetType {
   eq() {
     return true;
@@ -26,12 +35,15 @@ class SlashCue extends WidgetType {
       event.preventDefault();
       openSlashMenu(view);
     });
-    cueText ??= renderOnce(
-      <>
-        Type <Kbd size="xs">/</Kbd> for blocks
-      </>,
-    );
-    cue.append(...[...cueText.childNodes].map(node => node.cloneNode(true)));
+    if (cueText) cue.append(...cloneChildren(cueText));
+    // A controlled value change can create the first cue inside a React effect, where React can't render the
+    // template, so the first one renders a microtask later.
+    else {
+      queueMicrotask(() => {
+        cueText ??= renderCueText();
+        if (cueText) cue.append(...cloneChildren(cueText));
+      });
+    }
     return cue;
   }
 }

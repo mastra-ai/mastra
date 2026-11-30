@@ -40,7 +40,7 @@ function hiddenEnd(state: EditorState, line: Line) {
 
 /**
  * A caret inside hidden markup would type in front of `## ` and turn the heading into text, so it moves to where
- * the text starts. Moving left from there goes on to the end of the previous line instead.
+ * the text starts. Moving left from the text start goes on to the end of the previous line instead.
  */
 const caretAfterHiddenMarks = EditorState.transactionFilter.of(transaction => {
   if (!transaction.selection) return transaction;
@@ -51,9 +51,9 @@ const caretAfterHiddenMarks = EditorState.transactionFilter.of(transaction => {
     const end = hiddenEnd(state, line);
     if (end === undefined || range.head >= end) return range;
     moved = true;
-    const before = startState.selection.ranges[index]?.head;
-    const leftFromText = before !== undefined && before >= end && before <= line.to;
-    const goingLeft = !transaction.docChanged && leftFromText && line.number > 1;
+    // Only a step left from the very start of the text leaves the line; Home and clicks stay on it.
+    const fromTextStart = startState.selection.ranges[index]?.head === end;
+    const goingLeft = !transaction.docChanged && fromTextStart && line.number > 1;
     const head = goingLeft ? line.from - 1 : end;
     return range.empty ? EditorSelection.cursor(head) : EditorSelection.range(range.anchor, head);
   });

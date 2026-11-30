@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language';
-import { Prec, RangeSet, RangeValue } from '@codemirror/state';
+import { findClusterBreak, Prec, RangeSet, RangeValue } from '@codemirror/state';
 import type { EditorState, Range, SelectionRange, StateCommand } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
@@ -18,7 +18,7 @@ export function linkFromNode(state: EditorState, node: SyntaxNode): LinkSpan | u
     textTo: close.from,
     urlTo: url.to,
     to: node.to,
-    url: state.sliceDoc(url.from, url.to),
+    url: state.sliceDoc(url.from, url.to).replace(/^<(.*)>$/, '$1'),
   };
 }
 
@@ -68,40 +68,55 @@ const atomicLinkMarkup = EditorView.atomicRanges.of(view => {
   return RangeSet.of(ranges, true);
 });
 
-function deleteRange(from: number, to: number): StateCommand {
-  return ({ state, dispatch }) => {
-    if (from < 0 || to > state.doc.length) return true;
-    dispatch(state.update({ changes: { from, to }, scrollIntoView: true, userEvent: 'delete' }));
-    return true;
-  };
+const hiddenLinksAt = (state: EditorState, pos: number) =>
+  linksAround(state, pos).filter(link => !linkMarksShown(link, state.selection.ranges));
+
+/** The position one whole character from `pos`, so an emoji or accented letter goes as one. */
+function characterFrom(state: EditorState, pos: number, forward: boolean) {
+  const line = state.doc.lineAt(pos);
+  if (forward ? pos === line.to : pos === line.from) return forward ? pos + 1 : pos - 1;
+  return line.from + findClusterBreak(line.text, pos - line.from, forward);
+}
+
+/** The first or last character of a folded link's text, or the whole link when that is all its text. */
+function linkCharacter(state: EditorState, link: LinkSpan, forward: boolean) {
+  const at = forward ? link.textFrom : link.textTo;
+  const other = characterFrom(state, at, forward);
+  const [from, to] = forward ? [at, other] : [other, at];
+  return from <= link.textFrom && to >= link.textTo ? { from: link.from, to: link.to } : { from, to };
+}
+
+/** What Backspace or Delete at `pos` removes when a folded link sits on that side, or undefined to leave it to the editor. */
+function deletionAtLinkEdge(state: EditorState, pos: number, forward: boolean) {
+  const links = hiddenLinksAt(state, pos);
+  // Right beside a link, or at the edge of its text: the link's own outer character.
+  const touching = links.find(link =>
+    forward ? link.from === pos || link.textFrom === pos : link.to === pos || link.textTo === pos,
+  );
+  if (touching) return linkCharacter(state, touching, forward);
+  // At the inner edge of a link's text: the character beyond its hidden markup, in a neighbouring link if there is one.
+  const leaving = links.find(link => (forward ? link.textTo === pos : link.textFrom === pos));
+  if (!leaving) return undefined;
+  const outside = forward ? leaving.to : leaving.from;
+  const neighbour = hiddenLinksAt(state, outside).find(link => (forward ? link.from : link.to) === outside);
+  if (neighbour) return linkCharacter(state, neighbour, forward);
+  const other = characterFrom(state, outside, forward);
+  if (other < 0 || other > state.doc.length) return { from: outside, to: outside };
+  return forward ? { from: outside, to: other } : { from: other, to: outside };
 }
 
 /**
- * Deleting next to a folded link edits its text, as in a rich text editor, instead of removing `](url)` as one
- * piece and leaving a broken `[text`. Removing the last character removes the link.
+ * Deleting next to a folded link edits its visible text, as in a rich text editor, instead of removing hidden
+ * markup and leaving a broken `[text`. Removing a link's last character removes the link.
  */
 function deleteAtLinkEdge(forward: boolean): StateCommand {
-  return target => {
-    const { state } = target;
+  return ({ state, dispatch }) => {
     const { main } = state.selection;
     if (state.readOnly || state.selection.ranges.length > 1 || !main.empty) return false;
-    const pos = main.head;
-    const link = hiddenLinkAt(state, pos);
-    if (!link) return false;
-    const lastCharacter = link.textTo - link.textFrom <= 1;
-    if (lastCharacter && (forward ? pos === link.textFrom : pos === link.textTo)) {
-      return deleteRange(link.from, link.to)(target);
-    }
-    if (forward ? pos === link.from : pos === link.to) {
-      if (lastCharacter) return deleteRange(link.from, link.to)(target);
-      return forward
-        ? deleteRange(link.textFrom, link.textFrom + 1)(target)
-        : deleteRange(link.textTo - 1, link.textTo)(target);
-    }
-    if (forward ? pos === link.textTo : pos === link.textFrom) {
-      return forward ? deleteRange(link.to, link.to + 1)(target) : deleteRange(link.from - 1, link.from)(target);
-    }
-    return false;
+    const range = deletionAtLinkEdge(state, main.head, forward);
+    if (!range) return false;
+    if (range.from < range.to) dispatch(state.update({ changes: range, scrollIntoView: true, userEvent: 'delete' }));
+    return true;
   };
 }
 
