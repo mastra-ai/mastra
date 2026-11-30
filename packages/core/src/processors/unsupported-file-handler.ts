@@ -231,6 +231,21 @@ function isToolMediaItem(item: unknown): item is ToolMediaItem {
 /** A URL other than a `data:` URL. Base64 has no colon, so a scheme prefix tells the two apart. */
 const isUrl = (data: string) => !data.startsWith('data:') && /^[a-z][a-z\d+.-]*:/i.test(data);
 
+/** Whether two URLs are the same once normalized: AI SDK v7 provider packages send `new URL(url).toString()`. */
+function sameUrl(stored: string, sent: string): boolean {
+  if (stored === sent) return true;
+  const normalized = normalizedUrl(stored);
+  return normalized !== undefined && normalized === normalizedUrl(sent);
+}
+
+function normalizedUrl(url: string): string | undefined {
+  try {
+    return new URL(url).href;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The URL a tool result's content item points at: `image-url`/`file-url`'s `url`, or a legacy `media` item's `data`. */
 function urlOf(item: unknown): string | undefined {
   const { url, data } = (item ?? {}) as { url?: unknown; data?: unknown };
@@ -432,7 +447,7 @@ function isSentAs(item: unknown, block: Record<string, unknown>): boolean {
     );
   }
   const url = urlOf(item);
-  return url !== undefined && url === source.url;
+  return url !== undefined && typeof source.url === 'string' && sameUrl(url, source.url);
 }
 
 function toolResultIn(body: Record<string, unknown>, path: string[]): Record<string, unknown> | undefined {

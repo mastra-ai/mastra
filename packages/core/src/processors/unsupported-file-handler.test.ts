@@ -891,42 +891,34 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
   });
 
   const CHART_URL = 'https://example.com/chart.png';
-  const IMAGE_URL_ITEM = { type: 'image-url', url: CHART_URL };
-  // The legacy stored form: a `media` item whose data is the URL.
-  const LEGACY_URL_ITEM = { type: 'media', data: CHART_URL, mediaType: 'image/png' };
-  it.each([
-    {
-      urlLabel: 'an image-url item',
-      urlItem: IMAGE_URL_ITEM,
-      siblingLabel: 'the same bytes',
-      siblingBytes: WEBP,
-      siblingType: 'image/webp',
-    },
-    {
-      urlLabel: 'an image-url item',
-      urlItem: IMAGE_URL_ITEM,
-      siblingLabel: 'different bytes',
-      siblingBytes: PNG,
-      siblingType: 'image/png',
-    },
+  // AI SDK v7 provider packages send `new URL(url).toString()`, so this one reaches Anthropic respelled.
+  const RAW_URL = 'HTTPS://Example.COM/charts/Q3 chart.png';
+  const URL_FORMS = [
+    { urlLabel: 'an image-url item', urlItem: { type: 'image-url', url: CHART_URL }, sentUrl: CHART_URL },
+    // The legacy stored form: a `media` item whose data is the URL.
     {
       urlLabel: 'a legacy media URL',
-      urlItem: LEGACY_URL_ITEM,
-      siblingLabel: 'the same bytes',
-      siblingBytes: WEBP,
-      siblingType: 'image/webp',
+      urlItem: { type: 'media', data: CHART_URL, mediaType: 'image/png' },
+      sentUrl: CHART_URL,
     },
     {
-      urlLabel: 'a legacy media URL',
-      urlItem: LEGACY_URL_ITEM,
-      siblingLabel: 'different bytes',
-      siblingBytes: PNG,
-      siblingType: 'image/png',
+      urlLabel: 'an image-url item v7 normalizes',
+      urlItem: { type: 'image-url', url: RAW_URL },
+      sentUrl: new URL(RAW_URL).toString(),
     },
-  ])(
+    {
+      urlLabel: 'a legacy media URL v7 normalizes',
+      urlItem: { type: 'media', data: RAW_URL, mediaType: 'image/png' },
+      sentUrl: new URL(RAW_URL).toString(),
+    },
+  ];
+  const SIBLINGS = [
+    { siblingLabel: 'the same bytes', siblingBytes: WEBP, siblingType: 'image/webp' },
+    { siblingLabel: 'different bytes', siblingBytes: PNG, siblingType: 'image/png' },
+  ];
+  it.each(URL_FORMS.flatMap(form => SIBLINGS.map(sibling => ({ ...form, ...sibling }))))(
     'maps an exact path past $urlLabel to the rejected item, keeping the URL and a sibling with $siblingLabel',
-    async ({ urlItem, siblingBytes, siblingType }) => {
-      const url = CHART_URL;
+    async ({ urlItem, sentUrl, siblingBytes, siblingType }) => {
       const rejected = { type: 'media', data: WEBP.toString('base64'), mediaType: 'image/png' };
       const sibling = { type: 'media', data: siblingBytes.toString('base64'), mediaType: siblingType };
       const viewed = {
@@ -935,13 +927,14 @@ describe('UnsupportedFileHandler, for a file or image in a tool result the provi
         mediaType: 'image/png',
         items: [urlItem, rejected, sibling],
       };
-      // The request as the AI SDK v6 Anthropic package sends it: the URL is a media block too, before the rejected one.
+      // The request as the AI SDK v6 and v7 Anthropic packages send it: the URL is a media block too, before the
+      // rejected one.
       const toolResult = {
         type: 'tool_result',
         tool_use_id: 'call-0',
         content: [
           { type: 'text', text: viewed.path },
-          { type: 'image', source: { type: 'url', url } },
+          { type: 'image', source: { type: 'url', url: sentUrl } },
           { type: 'image', source: { type: 'base64', media_type: 'image/png', data: rejected.data } },
           { type: 'image', source: { type: 'base64', media_type: siblingType, data: sibling.data } },
         ],
