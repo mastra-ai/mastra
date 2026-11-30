@@ -64,7 +64,8 @@ function waitForMessage(
   });
 }
 
-describe('UnixSocketPubSub - multi-process per-thread isolation', () => {
+// Workers load @mastra/core through tsx, so startup can approach the 15s ready wait; the budget sits above it.
+describe('UnixSocketPubSub - multi-process per-thread isolation', { timeout: 30_000 }, () => {
   let tempDir: string;
   let workerScript: string;
   let threadWorkerScript: string;
