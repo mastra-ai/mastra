@@ -179,7 +179,17 @@ export class MastraProject {
       knowledgeInstances: new PlatformKnowledgeInstances(this.#api, projectId),
       databases: new PlatformDatabases(this.#api, projectId),
       filesystems: new PlatformFilesystems(this.#api, projectId),
-      sandboxes: new PlatformSandboxes(this.#api, projectId),
+      sandboxes: new PlatformSandboxes(
+        this.#api,
+        projectId,
+        sandboxProvider =>
+          new PlatformClient({
+            accessToken: this.#accessToken,
+            projectId,
+            sandboxProvider,
+            fetch: this.#options.fetch,
+          }),
+      ),
       browsers: new PlatformBrowsers(
         new PlatformClient({ accessToken: this.#accessToken, projectId, fetch: this.#options.fetch }),
       ),

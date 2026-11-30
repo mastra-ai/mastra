@@ -37,6 +37,8 @@ export type {
   PlatformFilesystemRecord,
   CreatePlatformFilesystemInput,
   PlatformSandboxRecord,
+  PlatformSandboxExecOptions,
+  PlatformSandboxExecResult,
 } from './provisioning/index';
 export { PlatformGateway } from './gateway/index';
 export type {
