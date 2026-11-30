@@ -5,12 +5,13 @@ import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { ProviderRoutes } from './config.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 
-async function setup() {
+async function setup(controllerOptions: { gatewayServedByHost?: boolean } = {}) {
   const seed = await createFactoryStorageForTests();
   const controller = {
     listAvailableModels: async () => [
       { id: 'anthropic/claude-fable-5', modelName: 'claude-fable-5', provider: 'anthropic', hasApiKey: false },
     ],
+    ...controllerOptions,
   };
   const app = new Hono<{ Variables: { factoryAuthUser: { workosId: string; organizationId: string } } }>();
   app.use('*', async (c, next) => {
@@ -44,5 +45,22 @@ describe('ProviderRoutes', () => {
     const del = await app.request('/web/config/providers/anthropic/key', { method: 'DELETE' });
     expect(del.status).toBe(200);
     expect(await seed.credentials.listCredentials('org1', 'user-a')).toHaveLength(0);
+  });
+
+  it('lists no Gateway when the host serves it, without asking the Gateway', async () => {
+    const { app } = await setup({ gatewayServedByHost: true });
+    const realFetch = globalThis.fetch;
+    let gatewayCalls = 0;
+    globalThis.fetch = async (input, init) => {
+      gatewayCalls += 1;
+      return realFetch(input, init);
+    };
+    try {
+      const body: { providers: { provider: string }[] } = await (await app.request('/web/config/providers')).json();
+      expect(body.providers.map(p => p.provider)).toEqual(['anthropic']);
+      expect(gatewayCalls).toBe(0);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });
