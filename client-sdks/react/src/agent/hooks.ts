@@ -1767,9 +1767,14 @@ export const useChat = ({
       // the chat stranded in a "running" state until reload (issue #18768).
       // A reply the thread stream follows stays running: a follow-up that failed
       // to send (the phone was offline) doesn't stop the reply the server is
-      // writing, and the stream says when it ends.
+      // writing, and the stream says when it ends. One waiting on an approval
+      // stays paused.
       const replyGoesOn =
-        !!signalId && !_threadSignalsUnsupportedRef.current && !!liveRunId.current && !liveRunFinished.current;
+        !!signalId &&
+        !_threadSignalsUnsupportedRef.current &&
+        !!liveRunId.current &&
+        !liveRunFinished.current &&
+        pendingToolApprovalIdsRef.current.size === 0;
       if (!replyGoesOn) setIsRunning(false);
       // Drop the optimistic bubble instead of leaving it pending until reload
       // (issue #26831). If the server did accept the turn before the response

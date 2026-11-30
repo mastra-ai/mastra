@@ -165,6 +165,31 @@ describe('useChat when the thread stream drops mid-reply', () => {
     }
   });
 
+  it('keeps a reply waiting on an approval paused when a follow-up fails to send', async () => {
+    const { streams } = givenThreadStreams();
+    givenSendingFails();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.emit(chunk('tool-call-approval', { toolCallId: 'approval-1', toolName: 'refund', args: {} }));
+      await streams[0]!.emit(chunk('thread-run-status', { status: 'suspended' }));
+      await waitFor(() => expect(result.current.isAwaitingToolApproval).toBe(true));
+      await waitFor(() => expect(result.current.isRunning).toBe(false));
+
+      await act(async () => {
+        await result.current
+          .sendMessage({ mode: 'stream', message: 'And then?', threadId: 'thread-1' })
+          .catch(() => {});
+      });
+
+      expect(result.current.isRunning).toBe(false);
+      expect(result.current.isAwaitingToolApproval).toBe(true);
+    } finally {
+      unmount();
+    }
+  });
+
   it('stops showing the chat as running when a follow-up fails to send after the reply ended', async () => {
     const { streams } = givenThreadStreams();
     givenSendingFails();
