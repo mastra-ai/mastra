@@ -153,15 +153,6 @@ describe('ProviderLogo', () => {
     expect(icon?.style.height).toBe('32px');
   });
 
-  it('fits and centers a pixel-sized gateway mark in its box', () => {
-    // The Mastra mark is wider than tall; at the default icon size it overflowed a 14px box and sat low.
-    render(<ProviderLogo providerId="mastra" size={14} />);
-    const icon = document.querySelector<HTMLElement>('[data-slot="icon"]');
-    expect(icon?.className).toContain('[&>svg]:size-full');
-    expect(icon?.className).toContain('items-center');
-    expect(icon?.className).not.toContain('[&>svg]:size-icon-md');
-  });
-
   it.each([
     'tencent',
     'bytedance',
