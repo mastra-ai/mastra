@@ -603,6 +603,24 @@ function retargetAppScopedOverrides(
   return retargeted;
 }
 
+/**
+ * Splits a Bun override key into its package names: `parent>name` selectors on `>` (trimmed, as Bun does)
+ * and `parent/name` paths on `/`, keeping `@scope/name` together. The last name is the overridden package.
+ */
+function parseBunOverrideKey(key: string): { target: string; versioned: boolean } {
+  const names: string[] = [];
+  if (key.includes('>')) {
+    names.push(...key.split('>').map(name => name.trim()));
+  } else {
+    for (const segment of key.split('/')) {
+      const last = names.at(-1);
+      if (last?.startsWith('@') && !last.includes('/')) names[names.length - 1] = `${last}/${segment}`;
+      else names.push(segment);
+    }
+  }
+  return { target: names.at(-1) ?? key, versioned: names.some(name => name.includes('@', 1)) };
+}
+
 // `catalog:` reads the top-level `catalog`, or `catalogs.default` when that is where it is declared.
 function resolveCatalogSpec(workspace: Record<string, unknown>, name: string, spec: string): unknown {
   const catalogName = spec.slice('catalog:'.length) || 'default';
@@ -1030,7 +1048,8 @@ export class Deps extends MastraBase {
    * Copies the top-level overrides of the source workspace root into the output package.json, so the
    * output install keeps the versions the project pinned (#29311). Bun reads `overrides` when it is an
    * object and `resolutions` otherwise. Packed workspace tarballs win over a source override for the same
-   * package. Nested and `name@range` overrides are not copied.
+   * package, including a parent-scoped key (`parent>name` or `parent/name`) that targets a packed package.
+   * Other parent-scoped keys are copied. Object-form nested overrides and version-qualified selectors are not copied.
    */
   private async copyBunOverridesToOutput(dir: string): Promise<void> {
     if (!this.lockFile) return;
@@ -1051,10 +1070,18 @@ export class Deps extends MastraBase {
 
     const copied: Record<string, string> = {};
     for (const [key, value] of Object.entries(sourceOverrides)) {
-      if (Object.hasOwn(packed, key)) continue;
-      if (typeof value !== 'string' || key.includes('@', 1)) {
+      const { target, versioned } = parseBunOverrideKey(key);
+      if (Object.hasOwn(packed, target)) {
+        if (target !== key) {
+          this.logger.debug(
+            `Not copying Bun override "${key}" into the build output: "${target}" is a packed workspace package.`,
+          );
+        }
+        continue;
+      }
+      if (typeof value !== 'string' || versioned) {
         this.logger.debug(
-          `Not copying Bun override "${key}" into the build output: only top-level overrides are copied.`,
+          `Not copying Bun override "${key}" into the build output: nested and version-qualified overrides are not copied.`,
         );
         continue;
       }
@@ -1068,7 +1095,7 @@ export class Deps extends MastraBase {
               .find(deps => Object.hasOwn(deps, referenced))?.[referenced]
           : value,
       );
-      if (spec?.startsWith('catalog:')) spec = toSpec(resolveCatalogSpec(workspace, key, spec));
+      if (spec?.startsWith('catalog:')) spec = toSpec(resolveCatalogSpec(workspace, target, spec));
       if (!spec || SOURCE_WORKSPACE_SPEC.test(spec) || BUN_LOCAL_TARBALL_SPEC.test(spec)) {
         this.logger.warn(`Skipping Bun override "${key}": "${value}" can't be resolved in the build output.`);
         continue;

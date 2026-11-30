@@ -726,6 +726,46 @@ describe('bun overrides handling (#29311)', () => {
     expect(output.resolutions).toEqual({ foo: PACKED_FOO });
   });
 
+  it('skips parent-scoped overrides that target a packed workspace package and copies the others', async () => {
+    const scopedPacked = 'file:./workspace-module/scope-bar-1.0.0.tgz';
+    const output = await installWithRootManifest(
+      {
+        workspaces: { packages: ['apps/*'], catalog: { ms4: '4.0.0' } },
+        overrides: {
+          'consumer>foo': '^2.0.0',
+          'consumer/foo': '^2.0.0',
+          'consumer> foo ': '^2.0.0',
+          'consumer>@scope/bar': '^2.0.0',
+          'consumer/@scope/bar': '^2.0.0',
+          '@other/foo': '1.0.0',
+          'debug>ms': '2.1.2',
+          'debug/ms2': '1.0.0',
+          'debug>@scope/ms': '1.0.0',
+          'debug/@scope/ms3': '1.0.0',
+          'debug>ms4': 'catalog:',
+          'debug@^4>ms': '2.1.2',
+          'debug>ms@^2': '2.1.2',
+        },
+      },
+      {
+        name: 'server',
+        dependencies: { foo: PACKED_FOO, '@scope/bar': scopedPacked },
+        resolutions: { foo: PACKED_FOO, '@scope/bar': scopedPacked },
+      },
+    );
+
+    expect(output.overrides).toEqual({
+      '@other/foo': '1.0.0',
+      'debug>ms': '2.1.2',
+      'debug/ms2': '1.0.0',
+      'debug>@scope/ms': '1.0.0',
+      'debug/@scope/ms3': '1.0.0',
+      'debug>ms4': '4.0.0',
+      foo: PACKED_FOO,
+      '@scope/bar': scopedPacked,
+    });
+  });
+
   it('copies root resolutions into resolutions when the root has no overrides', async () => {
     const output = await installWithRootManifest({ resolutions: { uuid: '^11.1.1' } }, packedOutputManifest);
 
