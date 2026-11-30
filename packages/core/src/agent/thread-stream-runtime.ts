@@ -2224,7 +2224,9 @@ export class AgentThreadStreamRuntime {
   /**
    * A durable execution's heartbeat can re-take the thread lease just after its run settled and released it,
    * until the heartbeat sees the run is over and releases the lease again. Don't treat that finished run as the
-   * thread's owner: while storage shows its claim released or superseded, wait for the lease instead. (COR-1676)
+   * thread's owner: while storage shows its claim released or superseded, wait for the lease instead. If the
+   * heartbeat never cleans up (its process died after the re-take), release that exact owner token ourselves
+   * rather than delivering into the finished run. (COR-1676)
    */
   async #waitForReleasedDurableOwner(
     agent: Agent<any, any, any, any>,
@@ -2232,29 +2234,39 @@ export class AgentThreadStreamRuntime {
     key: string,
     owner: string,
     lease: { acquired: boolean; owner?: string },
+    deadline = Date.now() + DURABLE_THREAD_CLAIM_WAIT_MS,
   ): Promise<{ acquired: boolean; owner?: string }> {
-    const identity = parseThreadLeaseOwner(lease.owner);
-    if (lease.acquired || identity?.[1] !== 'generation') return lease;
-    try {
-      const store = await agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
-      if (typeof store?.supportsRunFencing !== 'function' || !(await store.supportsRunFencing())) return lease;
-      const record = await store.getRunOwnership({ runId: identity[0] });
-      if (record && record.leaseExpiresAt !== null && record.generation === identity[2]) return lease;
-      // A suspension releases the execution claim but keeps its thread lease.
-      const status = await this.#readStoredRunStatus(agent, identity[0]);
-      if (status === 'suspended' || status === 'waiting') return lease;
-    } catch {
-      return lease;
-    }
     const blockingOwner = lease.owner;
-    const deadline = Date.now() + DURABLE_THREAD_CLAIM_WAIT_MS;
+    if (lease.acquired || !(await this.#isFinishedDurableOwner(agent, blockingOwner))) return lease;
     while (!lease.acquired && (lease.owner === undefined || lease.owner === blockingOwner)) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       await new Promise(resolve => setTimeout(resolve, Math.min(remaining, DURABLE_THREAD_CLAIM_POLL_MS)));
       lease = await provider.acquireLease(key, owner, AGENT_THREAD_LEASE_TTL_MS).catch(() => lease);
     }
+    if (!lease.acquired && lease.owner === blockingOwner && (await this.#isFinishedDurableOwner(agent, blockingOwner))) {
+      // Release is owner-conditional, so this only clears the finished run's own token.
+      await provider.releaseLease(key, blockingOwner!).catch(() => {});
+      lease = await provider.acquireLease(key, owner, AGENT_THREAD_LEASE_TTL_MS).catch(() => lease);
+    }
     return lease;
+  }
+
+  /** Whether a thread lease owner is a durable execution whose run storage shows as released or superseded. */
+  async #isFinishedDurableOwner(agent: Agent<any, any, any, any>, leaseOwner: string | undefined): Promise<boolean> {
+    const identity = parseThreadLeaseOwner(leaseOwner);
+    if (identity?.[1] !== 'generation') return false;
+    try {
+      const store = await agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
+      if (typeof store?.supportsRunFencing !== 'function' || !(await store.supportsRunFencing())) return false;
+      const record = await store.getRunOwnership({ runId: identity[0] });
+      if (record && record.leaseExpiresAt !== null && record.generation === identity[2]) return false;
+      // A suspension releases the execution claim but keeps its thread lease.
+      const status = await this.#readStoredRunStatus(agent, identity[0]);
+      return status !== 'suspended' && status !== 'waiting';
+    } catch {
+      return false;
+    }
   }
 
   #trackPendingThreadAdmission(
@@ -3578,6 +3590,23 @@ export class AgentThreadStreamRuntime {
       let lease: { acquired: boolean; owner?: string };
       try {
         lease = await this.#acquireOrTransferThreadLease(pubsub, key, runId);
+        if (!lease.acquired) {
+          const resolved = this.#getPubSub(pubsub);
+          const leaseOwner = this.#threadLeaseOwner(resolved, runId);
+          lease = await this.#waitForReleasedDurableOwner(
+            owner.agent,
+            this.#getLeaseProvider(resolved),
+            key,
+            leaseOwner,
+            lease,
+            // Leave the stale-owner fallback time to finish before this acceptance expires.
+            Math.min(Date.now() + DURABLE_THREAD_CLAIM_WAIT_MS, expiresAt - 1_000),
+          );
+          if (lease.acquired) {
+            this.#startLeaseRenewal(resolved, key, runId, leaseOwner);
+            lease = { acquired: true, owner: runId };
+          }
+        }
       } catch (error) {
         failThreadAdmission(error);
         // No run and no lease exist for this attempt yet, so unwind the run
