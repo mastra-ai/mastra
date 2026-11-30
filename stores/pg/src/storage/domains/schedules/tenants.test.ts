@@ -88,6 +88,14 @@ describe('SchedulesPG tenants', () => {
     expect(await a.getSchedule('b/daily')).not.toBeNull();
   });
 
+  it('lets a tenant reuse an id that a root schedule holds with a slash', async () => {
+    await create(root, 'k/daily');
+    const k = root.forTenant('k');
+    await create(k, 'daily');
+    expect((await root.getSchedule('k/daily'))!.tenantId).toBeUndefined();
+    expect((await k.getSchedule('daily'))!.tenantId).toBe('k');
+  });
+
   it("clears only a tenant's own rows from its view", async () => {
     const x = root.forTenant('clear_x');
     const y = root.forTenant('clear_y');

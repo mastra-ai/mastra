@@ -301,11 +301,11 @@ export class SchedulesLibSQL extends SchedulesStorage {
     return result.rows.map(r => rowToSchedule(r as Record<string, any>));
   }
 
-  async listDueSchedules(now: number, limit?: number): Promise<Schedule[]> {
+  async listDueSchedules(now: number, limit?: number, options?: { unscoped?: boolean }): Promise<Schedule[]> {
     const cap = limit ?? 100;
     const result = await this.#client.execute({
       sql: `SELECT ${buildSelectColumns(TABLE_SCHEDULES)} FROM ${TABLE_SCHEDULES}
-            WHERE status = ? AND next_fire_at <= ?
+            WHERE status = ? AND next_fire_at <= ?${options?.unscoped ? ' AND tenant_id IS NULL' : ''}
             ORDER BY next_fire_at ASC
             LIMIT ?`,
       args: ['active', now, cap],

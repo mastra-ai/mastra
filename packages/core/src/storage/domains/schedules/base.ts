@@ -309,8 +309,10 @@ export abstract class SchedulesStorage extends StorageDomain {
    * to find the earliest active fire without loading every schedule.
    * Used by the scheduler tick loop. Called on a store without a tenant, it
    * returns due rows of every tenant (see {@link SchedulesStorage.forTenant}).
+   * `options.unscoped` keeps only rows without a tenant, filtered before
+   * `limit`, so tenant rows can never fill a batch meant for unscoped ones.
    */
-  abstract listDueSchedules(now: number, limit?: number): Promise<Schedule[]>;
+  abstract listDueSchedules(now: number, limit?: number, options?: { unscoped?: boolean }): Promise<Schedule[]>;
 
   /** Partial update of a schedule row. */
   abstract updateSchedule(id: string, patch: ScheduleUpdate): Promise<Schedule>;

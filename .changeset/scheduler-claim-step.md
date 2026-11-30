@@ -14,3 +14,5 @@ await project.createSchedule(schedule);
 
 await runScheduleTick({ store: schedules, now: Date.now(), dispatch: fire => queue.enqueue(fire.runId, fire) });
 ```
+
+`listDueSchedules(now, limit, { unscoped: true })` returns only rows without a tenant, filtered before the limit; the in-process `Scheduler` uses it, so due tenant rows never crowd unscoped ones out of its batch. In Postgres, tenant keys carry a leading marker, so a tenant can reuse an id that an unscoped schedule holds with a `/` (unscoped ids may not start with that control character).

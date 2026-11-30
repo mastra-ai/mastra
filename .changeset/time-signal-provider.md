@@ -5,13 +5,13 @@
 Added `TimeSignalProvider`, which keeps the current time in an agent's context as a `<current-time>` state signal. The model knows the time without a tool call, to the precision you choose.
 
 ```ts
-import { TimeSignalProvider } from '@mastra/core/signals'
+import { TimeSignalProvider } from '@mastra/core/signals';
 
 const agent = new Agent({
   // ...
   memory,
   signals: [new TimeSignalProvider({ timeZones: ['UTC', 'America/New_York'] })],
-})
+});
 ```
 
 The clock is read at each model step. The model gets one full `<current-time>` snapshot with one line per zone, then a short `<current-time-update>` delta each time the interval (15 minutes by default) moves on in any zone:

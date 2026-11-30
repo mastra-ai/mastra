@@ -226,7 +226,7 @@ export class Scheduler extends MastraBase {
     try {
       // Every adapter returns due rows ordered by nextFireAt, so asking for one
       // row with an unbounded `now` is a bounded earliest-fire lookup.
-      next = await this.#schedulesStore.listDueSchedules(Number.MAX_SAFE_INTEGER, 1);
+      next = await this.#schedulesStore.listDueSchedules(Number.MAX_SAFE_INTEGER, 1, { unscoped: true });
     } catch (err) {
       this.logger.error('Failed to look up the next scheduled fire', { error: err });
       return interval;
@@ -255,7 +255,7 @@ export class Scheduler extends MastraBase {
     let due: Schedule[];
     this.#lastTickBusy = true;
     try {
-      due = await this.#schedulesStore.listDueSchedules(Date.now(), this.#config.batchSize);
+      due = await this.#schedulesStore.listDueSchedules(Date.now(), this.#config.batchSize, { unscoped: true });
     } catch (err) {
       this.logger.error('Failed to list due schedules', { error: err });
       return;

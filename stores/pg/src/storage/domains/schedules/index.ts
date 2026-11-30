@@ -54,20 +54,28 @@ function toNumber(val: unknown): number {
 }
 
 /**
- * A tenant's rows are keyed `<encoded tenantId>/<id>` so ids only need to be
- * unique per tenant. Encoding keeps the first `/` the separator, so tenant `a`
- * with id `b/x` and tenant `a/b` with id `x` get different keys. Every by-id
- * query also matches `tenant_id`, so a key alone never reaches another tenant.
+ * A tenant's rows are keyed `<TENANT_KEY_MARK><encoded tenantId>/<id>` so ids
+ * only need to be unique per tenant. Encoding keeps the first `/` the
+ * separator, so tenant `a` with id `b/x` and tenant `a/b` with id `x` get
+ * different keys, and the mark (refused at the start of an unscoped id) keeps
+ * a root id like `a/daily` from ever matching a tenant key. Every by-id query
+ * also matches `tenant_id`, so a key alone never reaches another tenant.
  */
+const TENANT_KEY_MARK = '\u001f';
+
+function tenantPrefix(tenantId: string): string {
+  return `${TENANT_KEY_MARK}${encodeURIComponent(tenantId)}/`;
+}
+
 function storedId(tenantId: string | undefined, id: string): string {
-  return tenantId === undefined ? id : `${encodeURIComponent(tenantId)}/${id}`;
+  return tenantId === undefined ? id : `${tenantPrefix(tenantId)}${id}`;
 }
 
 function localId(row: Record<string, any>, column: string): string {
   const id = String(row[column]);
   const tenantId = row.tenant_id;
   if (tenantId == null) return id;
-  const prefix = `${encodeURIComponent(String(tenantId))}/`;
+  const prefix = tenantPrefix(String(tenantId));
   return id.startsWith(prefix) ? id.slice(prefix.length) : id;
 }
 
@@ -338,6 +346,9 @@ export class SchedulesPG extends SchedulesStorage {
   }
 
   async createSchedule(schedule: Schedule): Promise<Schedule> {
+    if (this.#tenantId === undefined && schedule.id.startsWith(TENANT_KEY_MARK)) {
+      throw new Error(`Schedule id "${schedule.id}" may not start with a control character`);
+    }
     const existing = await this.#getSchedule(this.#client, schedule.id);
     if (existing) {
       throw new Error(`Schedule with id "${schedule.id}" already exists`);
@@ -421,11 +432,16 @@ export class SchedulesPG extends SchedulesStorage {
     return rows.map(rowToSchedule);
   }
 
-  async listDueSchedules(now: number, limit?: number): Promise<Schedule[]> {
+  async listDueSchedules(now: number, limit?: number, options?: { unscoped?: boolean }): Promise<Schedule[]> {
     const cap = limit ?? 100;
     // Without a tenant this spans every tenant, so one tick claims for all of them.
     const params: unknown[] = ['active', now, cap];
-    const tenant = this.#tenantId === undefined ? '' : `AND ${this.#tenantCondition(params)}`;
+    const tenant =
+      this.#tenantId !== undefined
+        ? `AND ${this.#tenantCondition(params)}`
+        : options?.unscoped
+          ? 'AND tenant_id IS NULL'
+          : '';
     const rows = await this.#client.manyOrNone<Record<string, any>>(
       `SELECT * FROM ${this.#table(TABLE_SCHEDULES)}
        WHERE status = $1 AND next_fire_at <= $2 ${tenant}

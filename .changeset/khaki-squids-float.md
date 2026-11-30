@@ -15,7 +15,7 @@ await agent.stream('Summarize the conversation', {
       contextManagement: [{ type: 'compaction', compactThreshold: 10_000 }],
     },
   },
-})
+});
 ```
 
 When the selected history contains a compaction checkpoint, Mastra keeps the complete conversation in Memory while sending OpenAI only the latest checkpoint, system instructions, and messages after that checkpoint. Memory's history controls still determine which stored messages are selected before compaction is applied.

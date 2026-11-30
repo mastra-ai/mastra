@@ -89,9 +89,10 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
     return rows.map(cloneRow);
   }
 
-  async listDueSchedules(now: number, limit?: number): Promise<Schedule[]> {
+  async listDueSchedules(now: number, limit?: number, options?: { unscoped?: boolean }): Promise<Schedule[]> {
     const due: Schedule[] = [];
     for (const row of this.db.schedules.values()) {
+      if (options?.unscoped && row.tenantId !== undefined) continue;
       // A store without a tenant claims for every tenant; a tenant's view sees its own.
       if (this.#tenantId !== undefined && !this.#mine(row)) continue;
       if (row.status === 'active' && row.nextFireAt <= now) {

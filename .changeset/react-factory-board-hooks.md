@@ -5,7 +5,11 @@
 Added Factory board hooks under `@mastra/react/hooks/factory`, so any app can render a Factory board from the same data layer Factory's own UI uses.
 
 ```tsx
-import { FactoryBasePathProvider, useBoardPhasesQuery, useTransitionWorkItemMutation } from '@mastra/react/hooks/factory';
+import {
+  FactoryBasePathProvider,
+  useBoardPhasesQuery,
+  useTransitionWorkItemMutation,
+} from '@mastra/react/hooks/factory';
 
 // Inside MastraReactProvider and a React Query QueryClientProvider:
 function Board({ projectId, currentUserId }: { projectId: string; currentUserId: string }) {

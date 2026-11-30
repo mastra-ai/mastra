@@ -12,13 +12,13 @@ Upgrade `@mastra/core` to `1.87.0-alpha.8` or newer â€” `1.87.0` once it ships â
 Pass the caps to `createCodeMode()`; the transport applies them while it runs the program:
 
 ```typescript
-import { createCodeMode } from '@mastra/core/tools'
-import { QuickJsCodeModeTransport } from '@mastra/quickjs'
+import { createCodeMode } from '@mastra/core/tools';
+import { QuickJsCodeModeTransport } from '@mastra/quickjs';
 
 const { tool, instructions } = createCodeMode(
   { tools: { getTopProducts }, maxLogBytes: 8192, maxLogLines: 200 },
   new QuickJsCodeModeTransport(),
-)
+);
 ```
 
 `IsolatedVmCodeModeTransport` behaves the same. Both caps are optional: `maxLogBytes` also bounds the line count (each retained line costs at least one byte), and either cap truncates the logs instead of failing the run.
