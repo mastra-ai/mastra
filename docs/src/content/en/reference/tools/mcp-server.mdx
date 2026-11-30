@@ -836,6 +836,9 @@ export type MCPServerResources = {
     requestContext: RequestContext
   }) => Promise<ResourceTemplate[]>
 
+  // Optional callback to suggest template variable values; see Argument completion
+  complete?: (params: { uri: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
   // Shape of the answer a suspended getResourceContent expects
   resumeSchema?: StandardSchemaWithJSON
 }
@@ -959,6 +962,9 @@ export type MCPServerPrompts = {
     params: { name: string; args?: Record<string, unknown> } & MCPServerRequest,
   ) => Promise<PromptMessage[] | void>
 
+  // Optional callback to suggest argument values; see Argument completion
+  complete?: (params: { name: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
   // Shape of the answer a suspended getPromptMessages expects
   resumeSchema?: StandardSchemaWithJSON
 }
@@ -1025,6 +1031,81 @@ await serverWithPrompts.prompts.notifyListChanged();
 - Validate all required arguments in `getPromptMessages`.
 - Return an error for unknown prompts or missing required arguments.
 - Notify clients whenever prompts change.
+
+## Argument completion
+
+Clients can ask the server to suggest values while a user fills in a prompt argument or a resource template variable (`completion/complete`). Add a `complete` callback to `prompts`, `resources`, or both. The server declares the `completions` capability only when at least one `complete` callback is set. Without one, `completion/complete` fails with `Method not found`.
+
+```typescript oxfmt:false
+// On MCPServerPrompts
+complete?: (
+  params: { name: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+// On MCPServerResources; `uri` is the template's `uriTemplate`
+complete?: (
+  params: { uri: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+export interface MCPServerCompletionRequest {
+  argument: { name: string; value: string }
+  context?: { arguments?: Record<string, string> }
+  extra: MCPRequestHandlerExtra
+  requestContext: RequestContext
+}
+
+export interface MCPServerCompletion {
+  values: string[]
+  total?: number
+  hasMore?: boolean
+}
+```
+
+`argument.value` is what the user has typed so far. `context.arguments` holds the values of the arguments the user already chose, so a callback can narrow its suggestions. The callback receives the same `extra` and `requestContext` as the other prompt and resource callbacks.
+
+The server checks each request before it calls your callback:
+
+- The prompt must be in the caller's `listPrompts`, and `argument.name` must be one of its `arguments`.
+- The template must be in the caller's `resourceTemplates` with the exact `uriTemplate`, and `argument.name` must be one of its variables.
+- Otherwise the request fails with `Invalid params` (`-32602`). If the callback throws or returns something other than `{ values: string[] }`, the request fails with `Internal error` (`-32603`).
+
+When only one of `prompts.complete` and `resources.complete` is set, a valid request for the other kind returns no values.
+
+A response carries at most 100 values. When the callback returns more, the server sends the first 100, sets `hasMore: true`, and sets `total` to the number returned unless the callback set it.
+
+Example:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+
+const languages = ['javascript', 'python', 'rust', 'typescript']
+const frameworks: Record<string, string[]> = { python: ['django', 'fastapi', 'flask'] }
+
+const server = new MCPServer({
+  id: 'review-server',
+  name: 'Review Server',
+  version: '1.0.0',
+  tools: {},
+  prompts: {
+    listPrompts: async () => [
+      {
+        name: 'code-review',
+        arguments: [{ name: 'language', required: true }, { name: 'framework' }],
+      },
+    ],
+    getPromptMessages: async ({ args }) => [
+      { role: 'user', content: { type: 'text', text: `Review this ${args?.language} code.` } },
+    ],
+    complete: async ({ argument, context }) => {
+      const options =
+        argument.name === 'language'
+          ? languages
+          : (frameworks[context?.arguments?.language ?? ''] ?? [])
+      return { values: options.filter(value => value.startsWith(argument.value)) }
+    },
+  },
+})
+```
 
 ## Dynamic tool management
 
