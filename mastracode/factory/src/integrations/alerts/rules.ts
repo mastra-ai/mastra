@@ -1,20 +1,21 @@
-import type { BoardEventFacts } from '../../boards/board-events.js';
+import type {
+  BoardEventFacts,
+  ExternalWorkItemSource,
+  FactoryPlatformAlertEventName,
+  FactoryPlatformAlertRuleContext,
+  FactoryRuleDecision,
+  PlatformAlertEvent,
+} from '@internal/factory-contract';
 import { boardForWorkItem, rulePhaseField, withBoardClosure, withIntakeTarget } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
 import { routeEventDecision } from '../../rules/event-rules.js';
-import type {
-  FactoryPlatformAlertEventName,
-  FactoryPlatformAlertRuleContext,
-  FactoryRuleDecision,
-  PlatformAlertEvent,
-} from '../../rules/types.js';
 import { assertFactoryDecisionTarget, validateFactoryRuleDecisions } from '../../rules/validation.js';
 import type { StoredBoardScope } from '../../storage/domains/boards/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import { WorkItemSourceConflictError } from '../../storage/domains/work-items/base.js';
-import type { Card, ExternalWorkItemSource, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
+import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import type { IntegrationContext } from '../base.js';
 import { alertLabels, defaultPlatformAlertRules } from './default-rules.js';
 import type { PlatformAlertEventRules } from './default-rules.js';
@@ -198,7 +199,8 @@ export class PlatformAlertRules {
     if (!thread) return;
     const source = alertThreadSource(thread);
     const attached = card.workItem.sources.some(
-      s => s.integrationId === source.integrationId && s.sourceType === source.type && s.externalId === source.externalId,
+      s =>
+        s.integrationId === source.integrationId && s.sourceType === source.type && s.externalId === source.externalId,
     );
     if (attached) return;
     try {

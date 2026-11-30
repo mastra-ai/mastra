@@ -1,8 +1,8 @@
+import type { PlatformAlertEvent } from '@internal/factory-contract';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry } from '../../boards/index.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
-import type { PlatformAlertEvent } from '../../rules/types.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { ALERT_STATE_KEY, ALERT_TIMELINE_KEY, findAlertCardForThread, PlatformAlertRules } from './rules.js';
 import type { PlatformAlertRulesOptions } from './rules.js';
@@ -284,7 +284,9 @@ describe('PlatformAlertRules', () => {
     await expect(ingest(linked, T0 + MIN)).rejects.toThrow('database went away');
     expect(await findAlertCardForThread(seeded.workItems, { teamId: 'T1', threadId: 'slack:C1:1700.1' })).toBeNull();
     await expect(ingest(linked, T0 + 2 * MIN)).resolves.toMatchObject({ status: 'replayed' });
-    expect(await findAlertCardForThread(seeded.workItems, { teamId: 'T1', threadId: 'slack:C1:1700.1' })).not.toBeNull();
+    expect(
+      await findAlertCardForThread(seeded.workItems, { teamId: 'T1', threadId: 'slack:C1:1700.1' }),
+    ).not.toBeNull();
   });
 
   it('lands a late resolve on the card that filed its incident, not the newer one', async () => {

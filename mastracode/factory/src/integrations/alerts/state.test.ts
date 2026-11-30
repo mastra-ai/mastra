@@ -1,5 +1,5 @@
+import type { PlatformAlertEvent } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
-import type { PlatformAlertEvent } from '../../rules/types.js';
 import { alertGeneration, alertSourceKey, alertWorkKey, planAlertEvent } from './state.js';
 import type { AlertCardView, AlertPlan, PlanAlertEventInput } from './state.js';
 
