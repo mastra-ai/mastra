@@ -22,8 +22,10 @@ Before:
 import { TraceTimeline } from '@mastra/playground-ui/domains/traces/components/trace-timeline';
 import { SpanDetailsView } from '@mastra/playground-ui/domains/traces/components/span-details-view';
 
-<TraceTimeline hierarchicalSpans={spans} onSpanClick={setSpanId} selectedSpanId={spanId} />
-<SpanDetailsView spanId={spanId} span={span} onClose={close} />
+<>
+  <TraceTimeline hierarchicalSpans={spans} onSpanClick={setSpanId} selectedSpanId={spanId} />
+  <SpanDetailsView spanId={spanId} span={span} onClose={close} />
+</>
 ```
 
 After:
@@ -32,6 +34,8 @@ After:
 import { TraceSpanTimeline } from '@mastra/playground-ui/domains/traces/components/trace-span-timeline';
 import { SpanDataPanelView } from '@mastra/playground-ui/domains/traces/components/span-data-panel-view';
 
-<TraceSpanTimeline hierarchicalSpans={spans} onSpanClick={setSpanId} selectedSpanId={spanId} />
-<SpanDataPanelView traceId={traceId} spanId={spanId} span={span} onClose={close} />
+<>
+  <TraceSpanTimeline hierarchicalSpans={spans} onSpanClick={setSpanId} selectedSpanId={spanId} />
+  <SpanDataPanelView traceId={traceId} spanId={spanId} span={span} onClose={close} />
+</>
 ```
