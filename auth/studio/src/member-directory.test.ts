@@ -109,6 +109,15 @@ function advanceClock(ms: number) {
   vi.setSystemTime(Date.now() + ms);
 }
 
+/**
+ * Wait for the background refresh the previous lookup started: a lookup of an
+ * ID the list doesn't know joins the running fetch (and can't start its own
+ * within a minute of it).
+ */
+async function settleRefresh(auth: MastraAuthStudio) {
+  await auth.getUser('user_not_a_member');
+}
+
 describe('MastraAuthStudio member lookup', () => {
   it('shows the names and avatars of org members across every page of the member list', async () => {
     const auth = createAuth();
@@ -167,17 +176,23 @@ describe('MastraAuthStudio member lookup', () => {
     expect(memberListRequests).toHaveLength(requestsAfterFirstMiss);
   });
 
-  it('picks up renamed members once a day even when every ID is already known', async () => {
+  it('checks for renamed members once a day without making lookups wait for it', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const auth = createAuth();
     await auth.getUser('user_alice');
+    const requestsAfterFirstLookup = memberListRequests.length;
 
     members[0] = member('user_alice', 'Alicia', 'Smith');
     advanceClock(DAY_MS - 1_000);
     expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
+    expect(memberListRequests).toHaveLength(requestsAfterFirstLookup);
 
     advanceClock(1_000);
-    expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alicia Smith' }));
+    // Answered from the cached list while the daily check runs in the background.
+    expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
+    await vi.waitFor(async () =>
+      expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alicia Smith' })),
+    );
   });
 
   it('keeps showing the last known names while the shared API is failing', async () => {
@@ -187,6 +202,8 @@ describe('MastraAuthStudio member lookup', () => {
 
     failMemberList = true;
     advanceClock(DAY_MS);
+    await auth.getUser('user_alice');
+    await settleRefresh(auth);
 
     expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
     expect(await auth.getUser('user_new')).toBeNull();
@@ -222,6 +239,8 @@ describe('MastraAuthStudio member lookup', () => {
     members[0] = member('user_alice', 'Alicia', 'Smith');
     endlessCursor = true;
     advanceClock(DAY_MS);
+    await auth.getUser('user_alice');
+    await settleRefresh(auth);
 
     expect(await auth.getUser('user_alice')).toEqual(expect.objectContaining({ name: 'Alice Smith' }));
   });

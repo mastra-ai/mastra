@@ -81,7 +81,7 @@ export interface MastraAuthStudioOptions extends MastraAuthProviderOptions<Studi
 
 const DEFAULT_SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
 
-/** How long the cached member list is used before it is fetched again. */
+/** How often the cached member list is checked for updates (renames, new avatars). */
 const MEMBER_DIRECTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /**
  * Minimum gap between member list fetches. A user ID the list doesn't know
@@ -678,21 +678,22 @@ export class MastraAuthStudio
   }
 
   /**
-   * Resolve user IDs against the organization's member list. The list is
-   * cached and fetched again once a day, or sooner when it doesn't know a
-   * requested ID (at most once a minute). A failed fetch keeps serving the
-   * last list.
+   * Resolve user IDs against the organization's member list. The cached list
+   * is never dropped: it's checked for updates in the background once a day,
+   * and fetched right away when it doesn't know a requested ID (at most once a
+   * minute). A failed fetch keeps serving the last list.
    */
   async getUsers(userIds: string[]): Promise<Array<StudioUser | null>> {
     let directory = this.memberDirectory;
     const now = Date.now();
-    const stale = !directory || now - directory.fetchedAt >= MEMBER_DIRECTORY_MAX_AGE_MS;
-    const missing = userIds.some(id => !directory?.users.has(id));
+    const missing = !directory || userIds.some(id => !directory?.users.has(id));
     const canFetch =
       this.memberDirectoryFetchStartedAt === undefined ||
       now - this.memberDirectoryFetchStartedAt >= MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS;
-    if ((stale || missing) && (canFetch || this.memberDirectoryRefresh)) {
+    if (missing && (canFetch || this.memberDirectoryRefresh)) {
       directory = (await this.refreshMemberDirectory()) ?? directory;
+    } else if (directory && now - directory.fetchedAt >= MEMBER_DIRECTORY_MAX_AGE_MS && canFetch) {
+      void this.refreshMemberDirectory();
     }
     return userIds.map(id => directory?.users.get(id) ?? null);
   }
