@@ -65,6 +65,11 @@ export interface CredentialAccount {
   refreshFailedAt?: Date;
 }
 
+/** A stored credential with the provider's OAuth subscriptions at that scope: none beside an API key. */
+export interface CredentialRecordWithAccounts extends CredentialRecord {
+  accounts: CredentialAccount[];
+}
+
 export interface AddAccountOptions {
   label?: string;
   /**
@@ -454,8 +459,8 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     if (!updated) await this.#upsertFirst(tenant, provider, credential, options.label ?? null);
   }
 
-  async #accountsOf(row: CredentialDbRow, scope: CredentialScope): Promise<CredentialAccount[]> {
-    const first = await this.#decryptCredential(row.data);
+  /** The row's OAuth subscriptions; `first` is its already decrypted `data`. */
+  async #accountsOf(row: CredentialDbRow, scope: CredentialScope, first: AuthCredential): Promise<CredentialAccount[]> {
     const extras = await this.#extras(row);
     return [
       ...(first.type === 'oauth'
@@ -488,8 +493,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
    * each provider's accounts in sign-in order.
    */
   async listAccounts(orgId: string, userId: string): Promise<CredentialAccount[]> {
-    const rows = await this.#visibleRows(orgId, userId);
-    return (await Promise.all(rows.map(({ row, scope }) => this.#accountsOf(row, scope)))).flat();
+    return (await this.listCredentialsWithAccounts(orgId, userId)).flatMap(record => record.accounts);
   }
 
   /**
@@ -542,6 +546,20 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
   async listCredentials(orgId: string, userId: string): Promise<CredentialRecord[]> {
     const rows = await this.#visibleRows(orgId, userId);
     return Promise.all(rows.map(({ row, scope }) => this.#toRecord(row, scope)));
+  }
+
+  /**
+   * {@link listCredentials} and {@link listAccounts} from one read of the rows,
+   * for a caller that needs both.
+   */
+  async listCredentialsWithAccounts(orgId: string, userId: string): Promise<CredentialRecordWithAccounts[]> {
+    const rows = await this.#visibleRows(orgId, userId);
+    return Promise.all(
+      rows.map(async ({ row, scope }) => {
+        const record = await this.#toRecord(row, scope);
+        return { ...record, accounts: await this.#accountsOf(row, scope, record.credential) };
+      }),
+    );
   }
 
   /** Resolve a provider credential from exactly one tenancy scope: the first account, or `accountId`. */

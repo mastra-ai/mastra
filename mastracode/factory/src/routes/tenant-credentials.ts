@@ -99,17 +99,12 @@ export class TenantCredentialStore implements CredentialStore {
     const storage = await getTenantCredentialsStorage(this.#credentials);
     if (!storage) return; // Keep the last tenant-scoped snapshot.
     const storageScope = storedScopeFor(this.#scope);
-    const [records, accounts] = await Promise.all([
-      storage.listCredentials(this.#orgId, this.#userId),
-      storage.listAccounts(this.#orgId, this.#userId),
-    ]);
+    const records = await storage.listCredentialsWithAccounts(this.#orgId, this.#userId);
     const next = new Map<string, AuthCredential>();
+    const nextAccounts = new Map<string, CredentialAccount[]>();
     for (const record of records.filter(r => r.scope === storageScope)) {
       next.set(record.provider, record.credential);
-    }
-    const nextAccounts = new Map<string, CredentialAccount[]>();
-    for (const account of accounts.filter(a => a.scope === storageScope)) {
-      nextAccounts.set(account.provider, [...(nextAccounts.get(account.provider) ?? []), account]);
+      nextAccounts.set(record.provider, record.accounts);
     }
     this.#snapshot = next;
     this.#accounts = nextAccounts;

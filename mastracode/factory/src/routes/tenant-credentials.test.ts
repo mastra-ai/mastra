@@ -257,6 +257,22 @@ describe('TenantCredentialStore with two Claude subscriptions', () => {
     expect(store.listAccounts('openai')).toEqual([]);
   });
 
+  it('reads the stored rows once to refresh both the credentials and the subscriptions', async () => {
+    await seed.credentials.setCredential(USER_TENANT, 'openai', { type: 'api_key', key: 'user-key' });
+    await seed.credentials.addAccount(USER_TENANT, 'anthropic', FIRST);
+    await seed.credentials.addAccount(USER_TENANT, 'anthropic', SECOND);
+    const store = new TenantCredentialStore(ORG, USER, seed.credentials, 'user');
+    const queries = vi.spyOn(seed.storage.ops, 'findMany');
+    onTestFinished(() => queries.mockRestore());
+
+    await store.ensureFresh();
+
+    // The user's rows and the org's rows: SQL cannot match both in one query.
+    expect(queries).toHaveBeenCalledTimes(2);
+    expect(store.getStoredApiKey('openai')).toBe('user-key');
+    expect(store.listAccounts('anthropic').map(account => account.access)).toEqual(['a-first', 'a-second']);
+  });
+
   it('serves later model calls from the subscription rotation switched to', async () => {
     const { store, secondId } = await signInTwice();
     expect(store.activateAccount('anthropic', secondId)?.id).toBe(secondId);
@@ -345,7 +361,7 @@ describe('registerTenantCredentialResolver', () => {
 
   it('does not sink a run when scoped snapshot priming fails', async () => {
     const error = new Error('storage unavailable');
-    vi.spyOn(seed.credentials, 'listCredentials').mockRejectedValueOnce(error);
+    vi.spyOn(seed.credentials, 'listCredentialsWithAccounts').mockRejectedValueOnce(error);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     registerTenantCredentialResolver(seed.credentials);
 
