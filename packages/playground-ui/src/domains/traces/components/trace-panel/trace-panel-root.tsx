@@ -24,11 +24,12 @@ export interface TracePanelRootProps {
    */
   entityType?: string | null;
   /**
-   * The open span, as the host holds it (e.g. in the URL). The panel never changes it on its own: a span
-   * the spans do not hold (yet) stays open, and the span detail says whether it exists.
+   * Controlled open span, as the host holds it (e.g. in the URL), `null` for none; the root keeps its own
+   * when omitted. The panel never drops it on its own: a span the spans do not hold (yet) stays open, and
+   * the span detail says whether it exists.
    */
   selectedSpanId?: string | null;
-  /** Reports the span to open, or `undefined` to close it; the host then passes it back as `selectedSpanId`. */
+  /** Reports the span to open, or `undefined` to close it; a host that controls `selectedSpanId` passes it back. */
   onSpanSelect?: (spanId: string | undefined) => void;
   /** Controlled span search query; the root keeps its own when omitted. */
   searchQuery?: string;
@@ -48,6 +49,13 @@ export interface TracePanelRootProps {
   navigation?: TraceNavigation;
   /** Typically a `TracePanel.Frame`. */
   children?: ReactNode;
+}
+
+/** A host that passes `selectedSpanId` (`null` for none) holds the open span; otherwise the root's own one is open. */
+function resolveSelectedSpanId(controlled: string | null | undefined, own: string | undefined): string | undefined {
+  if (controlled === undefined) return own;
+  if (controlled === null) return undefined;
+  return controlled;
 }
 
 /**
@@ -74,6 +82,7 @@ export function TracePanelRoot({
   navigation,
   children,
 }: TracePanelRootProps) {
+  const [ownSelectedSpanId, setOwnSelectedSpanId] = useState<string>();
   const [ownQuery, setOwnQuery] = useState('');
   const [ownSpanView, setOwnSpanView] = useState<TraceSpanView>('tree');
   const [ownSideView, setOwnSideView] = useState<string>();
@@ -89,8 +98,11 @@ export function TracePanelRoot({
     anchorSpanId,
     rootSpan,
     layoutKey,
-    selectedSpanId: selectedSpanId ?? undefined,
-    selectSpan: spanId => onSpanSelect?.(spanId),
+    selectedSpanId: resolveSelectedSpanId(selectedSpanId, ownSelectedSpanId),
+    selectSpan: spanId => {
+      setOwnSelectedSpanId(spanId);
+      onSpanSelect?.(spanId);
+    },
     query: searchQuery ?? ownQuery,
     setQuery: query => {
       setOwnQuery(query);

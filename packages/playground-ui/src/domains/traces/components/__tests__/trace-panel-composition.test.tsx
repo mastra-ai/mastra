@@ -578,6 +578,16 @@ describe('TracePanel, fully composed — the actions row', () => {
 });
 
 describe('TracePanel, fully composed — span selection', () => {
+  describe('when no host holds the selection', () => {
+    it('selects the clicked span itself', () => {
+      render(<FullTracePanel {...baseProps} />);
+
+      fireEvent.click(screen.getByText('agent run'));
+
+      expect(isSelectedRow('agent run')).toBe(true);
+    });
+  });
+
   it('toggles a span off when it is clicked again', () => {
     const onSpanSelect = vi.fn();
     render(<SelectionHost {...baseProps} onSpanSelect={onSpanSelect} />);
