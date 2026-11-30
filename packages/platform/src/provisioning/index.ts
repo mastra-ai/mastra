@@ -11,8 +11,9 @@ export class MastraPlatformError extends Error {
     message: string,
     readonly status: number | undefined,
     readonly body: unknown,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'MastraPlatformError';
   }
 }
@@ -85,16 +86,24 @@ export async function waitUntilReady<T extends { status: string; error?: string 
   { timeoutMs = 15 * 60_000, intervalMs = 2_000 }: WaitOptions = {},
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
+  let last: T | undefined;
+  const timedOut = () => new MastraPlatformError(`${label} was not ready after ${timeoutMs}ms`, undefined, last);
   for (;;) {
-    const resource = await get();
+    // A status check that stalls still ends at the deadline, and a late answer doesn't count.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resource = await Promise.race([
+      get(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(timedOut()), Math.max(0, deadline - Date.now()));
+      }),
+    ]).finally(() => clearTimeout(timer));
+    last = resource;
     if (resource.status === 'ready') return resource;
     if (resource.status !== 'provisioning') {
       const reason = resource.error ? `: ${resource.error}` : '';
       throw new MastraPlatformError(`${label} is ${resource.status}${reason}`, undefined, resource);
     }
-    if (Date.now() + intervalMs > deadline) {
-      throw new MastraPlatformError(`${label} was not ready after ${timeoutMs}ms`, undefined, resource);
-    }
+    if (Date.now() + intervalMs > deadline) throw timedOut();
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
 }

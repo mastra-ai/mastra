@@ -385,6 +385,25 @@ describe('MastraPlatform services', () => {
         { id: 'msg_1', content: 'Where is my invoice?' },
       ]);
     });
+
+    it("uses the project's own credentials even when handed another client", async () => {
+      const elsewhere = new MastraPlatform({ accessToken: 'wrong', projectId: 'proj_other' }).getMemory({
+        instanceId: 'mem_1',
+        apiUrl: baseUrl,
+      });
+      // @ts-expect-error a project's memory can't take a client made for another project
+      const memory = platform().getMemory({ instanceId: 'mem_1', apiUrl: baseUrl, client: elsewhere.client });
+
+      expect(memory.client).not.toBe(elsewhere.client);
+      await expect(memory.client.listThreads({ resourceId: 'user-1' })).resolves.toBeDefined();
+    });
+  });
+
+  it('keeps every project service usable when SANDBOX_PROVIDER is not a provider', async () => {
+    vi.stubEnv('SANDBOX_PROVIDER', 'nope');
+    const project = platform();
+    expect(project.browsers).toBeDefined();
+    await expect(project.connect.listIntegrations()).resolves.toHaveLength(1);
   });
 
   describe('knowledge', () => {
@@ -480,6 +499,12 @@ describe('MastraPlatform services', () => {
     it('fails rather than starting a new sandbox when the saved one is gone', async () => {
       const sandboxCount = services.sandboxes.size;
       await expect(platform().getSandbox('sbx_gone', { environmentId: 'env_1' })).rejects.toThrow();
+      expect(services.sandboxes.size).toBe(sandboxCount);
+    });
+
+    it('refuses to reconnect without a sandbox id instead of starting a new sandbox', async () => {
+      const sandboxCount = services.sandboxes.size;
+      await expect(platform().getSandbox('', { environmentId: 'env_1' })).rejects.toThrow('sandboxId is required');
       expect(services.sandboxes.size).toBe(sandboxCount);
     });
   });

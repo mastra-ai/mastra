@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -8,9 +8,9 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { PostgresStore } from '@mastra/pg';
 import { RedisStore } from '@mastra/redis';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MastraPlatform } from './mastra-platform';
-import { MastraPlatformError } from './provisioning/index';
+import { MastraPlatformError, waitUntilReady } from './provisioning/index';
 
 const ORG_ID = 'org_1';
 /** Where the stand-in's Turso databases live: real libSQL files, so a store built from one works. */
@@ -226,10 +226,16 @@ const platformApi = platformControlPlane();
 const wait = { intervalMs: 1, timeoutMs: 1_000 };
 
 beforeAll(() => new Promise<void>(resolve => platformApi.server.listen(0, '127.0.0.1', resolve)));
-afterAll(() => new Promise(resolve => platformApi.server.close(resolve)));
+afterAll(async () => {
+  await new Promise(resolve => platformApi.server.close(resolve));
+  rmSync(TURSO_DIR, { recursive: true, force: true });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 beforeEach(() => {
-  delete process.env.MASTRA_PROJECT_ID;
-  delete process.env.MASTRA_ORG_ID;
+  vi.stubEnv('MASTRA_PROJECT_ID', undefined);
+  vi.stubEnv('MASTRA_ORG_ID', undefined);
 });
 
 function signedIn(session = 'admin-session') {
@@ -282,13 +288,18 @@ describe('MastraPlatform project provisioning', () => {
     expect(storage).toBeInstanceOf(LibSQLStore);
     expect(storage.id).toBe(database.id);
 
-    const memory = new Memory({ storage });
-    const thread = await memory.createThread({ resourceId: 'user-1', title: 'Refund' });
-    // A second store over the same database sees what the first one saved.
-    const second = await project.getStorage(database.id, { id: 'reopened' });
-    expect(second.id).toBe('reopened');
-    const reopened = new Memory({ storage: second });
-    expect(await reopened.getThreadById({ threadId: thread.id })).toMatchObject({ title: 'Refund' });
+    let second: typeof storage | undefined;
+    try {
+      const memory = new Memory({ storage });
+      const thread = await memory.createThread({ resourceId: 'user-1', title: 'Refund' });
+      // A second store over the same database sees what the first one saved.
+      second = await project.getStorage(database.id, { id: 'reopened' });
+      expect(second.id).toBe('reopened');
+      const reopened = new Memory({ storage: second });
+      expect(await reopened.getThreadById({ threadId: thread.id })).toMatchObject({ title: 'Refund' });
+    } finally {
+      await Promise.all([storage.close(), second?.close()]);
+    }
   });
 
   it('picks the store for each kind of database', async () => {
@@ -372,9 +383,32 @@ describe('MastraPlatform project provisioning', () => {
     const withoutOrg = new MastraPlatform({ accessToken: 'admin-session', apiUrl: platformApi.apiUrl });
     await expect(withoutOrg.projects.list()).rejects.toMatchObject({ status: 403 });
 
-    process.env.MASTRA_ORG_ID = ORG_ID;
+    vi.stubEnv('MASTRA_ORG_ID', ORG_ID);
     const fromEnv = new MastraPlatform({ accessToken: 'admin-session', apiUrl: platformApi.apiUrl });
     await expect(fromEnv.projects.list()).resolves.toBeInstanceOf(Array);
+  });
+
+  it('gives its projects the organization and API URL it resolved, even if the environment changes', async () => {
+    vi.stubEnv('MASTRA_ORG_ID', ORG_ID);
+    vi.stubEnv('MASTRA_PLATFORM_API_URL', platformApi.apiUrl);
+    const platform = new MastraPlatform({ accessToken: 'admin-session' });
+    const { id } = await platform.projects.create({ name: 'Later' });
+    vi.stubEnv('MASTRA_ORG_ID', 'org_other');
+    vi.stubEnv('MASTRA_PLATFORM_API_URL', 'http://127.0.0.1:1');
+
+    await expect(platform.getProject(id).memoryInstances.create({ name: 'later' })).resolves.toMatchObject({
+      status: 'provisioning',
+    });
+  });
+
+  it('gives up at the deadline when a status check stalls, and ignores a late answer', async () => {
+    let answer!: (resource: { status: string }) => void;
+    const stalled = new Promise<{ status: string }>(resolve => (answer = resolve));
+    const error = await waitUntilReady(() => stalled, 'Database db_1', { timeoutMs: 20, intervalMs: 1 }).catch(e => e);
+    answer({ status: 'ready' });
+
+    expect(error).toBeInstanceOf(MastraPlatformError);
+    expect(error).toMatchObject({ message: 'Database db_1 was not ready after 20ms', status: undefined });
   });
 
   it("cannot reach another project's resources through a project it was pointed at", async () => {

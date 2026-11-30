@@ -15,6 +15,7 @@ import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
 import {
+  MastraPlatformError,
   PlatformApi,
   PlatformDatabases,
   PlatformEnvironments,
@@ -34,7 +35,8 @@ export interface PlatformStorageOptions {
   disableInit?: boolean;
 }
 
-type ProjectScoped<T> = Omit<T, 'accessToken' | 'projectId' | 'fetch'>;
+// A project's handles always use its own credentials, never a client made for another project.
+type ProjectScoped<T> = Omit<T, 'accessToken' | 'projectId' | 'fetch' | 'client'>;
 
 /** Platform sandboxes, and the workspace proxy routes file systems go through, run on E2B. */
 const SANDBOX_PROVIDER = 'e2b';
@@ -194,7 +196,13 @@ export class MastraProject {
         }),
       ),
       browsers: new PlatformBrowsers(
-        new PlatformClient({ accessToken: this.#accessToken, projectId, fetch: this.#options.fetch }),
+        // Browsers don't depend on the sandbox provider; naming one keeps a bad `SANDBOX_PROVIDER` out.
+        new PlatformClient({
+          accessToken: this.#accessToken,
+          projectId,
+          sandboxProvider: SANDBOX_PROVIDER,
+          fetch: this.#options.fetch,
+        }),
       ),
     };
     return this.#project;
@@ -285,14 +293,28 @@ export class MastraProject {
     return `/v1/server/projects/${encodeURIComponent(this.projectId)}/agents`;
   }
 
-  /** Creates a managed agent in the project. */
+  /**
+   * Creates a managed agent in the project. If the agent is created but reading it back fails, the
+   * `MastraPlatformError` thrown has the created agent as its `body`, so it can be found or deleted.
+   */
   async createAgent(input: CreatePlatformAgentInput): Promise<PlatformAgent> {
     const created = await this.#services.client.request<PlatformAgentRecord>('/agents', {
       method: 'POST',
       body: toAgentBody(input),
     });
     // The Platform resolves the default model and the tools the connections bring.
-    return this.getAgent(created.id);
+    try {
+      return await this.getAgent(created.id);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const status = (error as { status?: unknown }).status;
+      throw new MastraPlatformError(
+        `Created agent ${created.id}, but reading it back failed: ${reason}`,
+        typeof status === 'number' ? status : undefined,
+        created,
+        { cause: error },
+      );
+    }
   }
 
   /**
@@ -345,8 +367,9 @@ export class MastraProject {
    * through `memory.client`. `instanceId` falls back to `MASTRA_MEMORY_INSTANCE_ID`.
    */
   getMemory(options: ProjectScoped<PlatformMemoryOptions> = {}): PlatformMemory {
+    const { client: _client, ...rest } = options as PlatformMemoryOptions;
     return new PlatformMemory({
-      ...options,
+      ...rest,
       accessToken: this.#accessToken,
       projectId: this.projectId,
       fetch: this.#options.fetch,
@@ -439,6 +462,7 @@ export class MastraProject {
     sandboxId: string,
     options: ProjectScoped<Omit<SandboxOptions, 'sandboxId' | 'reattach'>> = {},
   ): Promise<PlatformSandbox> {
+    if (!sandboxId) throw new Error('getSandbox: sandboxId is required');
     return this.createSandbox({ ...options, sandboxId, reattach: 'required' });
   }
 
@@ -483,8 +507,9 @@ export class MastraPlatform extends MastraProject {
 
   constructor(options: MastraPlatformOptions = {}) {
     super(options);
-    const { accessToken, api } = resolveOptions(options, 'MastraPlatform');
-    this.#options = { ...options, accessToken };
+    const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, 'MastraPlatform');
+    // Projects keep what this client resolved, even if the environment changes later.
+    this.#options = { ...options, accessToken, apiUrl, organizationId };
     this.projects = new PlatformProjects(api);
   }
 

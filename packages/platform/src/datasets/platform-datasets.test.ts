@@ -176,6 +176,10 @@ describe('PlatformDatasets', () => {
       expect(all.datasets).toHaveLength(105);
       expect(all.pagination).toMatchObject({ total: 105, perPage: false, hasMore: false });
 
+      // Like core, an empty targetIds filters nothing out.
+      const noTargets = await project.datasets.list({ perPage: false, filters: { name: 'paging-', targetIds: [] } });
+      expect(noTargets.datasets).toHaveLength(105);
+
       const someIds = [created[3]!.id, created[104]!.id];
       const byId = await project.datasets.list({ filters: { datasetIds: someIds } });
       expect(byId.datasets.map(d => d.id).sort()).toEqual([...someIds].sort());
@@ -201,6 +205,11 @@ describe('PlatformDatasets', () => {
     // A version on its own returns every item at that version, past the first page.
     const all = await dataset.listItems({ version });
     expect(Array.isArray(all) && all.length).toBe(121);
+    // The snapshot keeps the order asked for.
+    const oldestFirst = await dataset.listItems({ version, orderBy: { field: 'createdAt', direction: 'ASC' } });
+    const newestFirst = await dataset.listItems({ version, orderBy: { field: 'createdAt', direction: 'DESC' } });
+    expect(Array.isArray(oldestFirst) && oldestFirst[0]!.id).toBe(first.id);
+    expect(Array.isArray(newestFirst) && newestFirst.at(-1)!.id).toBe(first.id);
 
     const page = await dataset.listItems({ page: 0, perPage: 10 });
     expect(Array.isArray(page)).toBe(false);
@@ -323,8 +332,14 @@ describe('PlatformDatasets', () => {
       dataset.startExperiment({ task: ({ input }) => input }),
       'PLATFORM_DATASETS_UNSUPPORTED_METHOD',
     );
-    await expectRefusal(dataset.startExperimentAsync(), 'PLATFORM_DATASETS_UNSUPPORTED_METHOD');
-    await expectRefusal(dataset.runExperimentItem(), 'PLATFORM_DATASETS_UNSUPPORTED_METHOD');
+    await expectRefusal(
+      dataset.startExperimentAsync({ task: ({ input }) => input }),
+      'PLATFORM_DATASETS_UNSUPPORTED_METHOD',
+    );
+    await expectRefusal(
+      dataset.runExperimentItem({ experimentId: 'exp_1', itemId: 'item_1' }),
+      'PLATFORM_DATASETS_UNSUPPORTED_METHOD',
+    );
     await project.datasets.delete({ id: dataset.id });
   });
 });

@@ -1,4 +1,5 @@
 import { Dataset } from '@mastra/core/datasets';
+import type { StartExperimentAsyncConfig, StartExperimentConfig } from '@mastra/core/datasets';
 import type { Mastra } from '@mastra/core/mastra';
 import type {
   DatasetItem,
@@ -129,7 +130,7 @@ export class PlatformDataset extends Dataset {
     const onlyVersion =
       args?.version !== undefined && args.search === undefined && args.page === undefined && args.perPage === undefined;
     // Like core, a version on its own returns every item at that version as an array.
-    if (onlyVersion) return this.#itemsAt(args.version!);
+    if (onlyVersion) return this.#itemsAt(args.version!, args.orderBy);
 
     const result = await this.#http.get<ItemsPage>(datasetPath(this.id, 'items'), {
       page: args?.page ?? 0,
@@ -144,9 +145,14 @@ export class PlatformDataset extends Dataset {
     };
   }
 
-  async #itemsAt(version: number): Promise<DatasetItem[]> {
+  async #itemsAt(version: number, orderBy?: ListDatasetItemsInput['orderBy']): Promise<DatasetItem[]> {
     return readAllPages(async (page, perPage) => {
-      const result = await this.#http.get<ItemsPage>(datasetPath(this.id, 'items'), { version, page, perPage });
+      const result = await this.#http.get<ItemsPage>(datasetPath(this.id, 'items'), {
+        version,
+        page,
+        perPage,
+        ...(orderBy ? { orderBy } : {}),
+      });
       return {
         rows: result.items.map(item => revive<DatasetItem>(item, DATASET_DATES)),
         pagination: result.pagination,
@@ -402,15 +408,19 @@ export class PlatformDataset extends Dataset {
    * Not supported yet. Run the items yourself, then save them with {@link createExperiment},
    * {@link submitExperimentResult} and {@link finalizeExperiment}.
    */
-  override async startExperiment(): Promise<never> {
+  override async startExperiment<I = unknown, O = unknown, E = unknown>(
+    _config: StartExperimentConfig<I, O, E>,
+  ): Promise<never> {
     throw unsupportedMethod('startExperiment', DRIVE_IT_YOURSELF);
   }
 
-  override async startExperimentAsync(): Promise<never> {
+  override async startExperimentAsync<I = unknown, O = unknown, E = unknown>(
+    _config: StartExperimentAsyncConfig<I, O, E>,
+  ): Promise<never> {
     throw unsupportedMethod('startExperimentAsync', DRIVE_IT_YOURSELF);
   }
 
-  override async runExperimentItem(): Promise<never> {
+  override async runExperimentItem(..._args: Parameters<Dataset['runExperimentItem']>): Promise<never> {
     throw unsupportedMethod('runExperimentItem', DRIVE_IT_YOURSELF);
   }
 }

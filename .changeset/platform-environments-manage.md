@@ -6,6 +6,7 @@ Added environment management to `MastraPlatform` and `MastraProject`. `project.e
 
 ```ts
 await project.environments.setVars(environmentId, { LOG_LEVEL: 'debug' });
+// Restarting needs a deployed server; an environment that was never deployed refuses it.
 await project.environments.restart(environmentId);
 
 const [latest] = await project.environments.listDeploys(environmentId);

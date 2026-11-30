@@ -109,7 +109,7 @@ export class PlatformBrowsers {
     return this.#request('/capabilities');
   }
 
-  /** Starts a browser session. It is running when this resolves. */
+  /** Starts a browser session. It can still be `starting` when this resolves; check its `status`. */
   create(input: CreatePlatformBrowserSessionInput): Promise<PlatformBrowserSession> {
     return this.#request('', { method: 'POST', body: JSON.stringify(input) });
   }

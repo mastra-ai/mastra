@@ -38,6 +38,9 @@ import { MastraPlatform } from '@mastra/platform';
 
 const platform = new MastraPlatform({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN });
 
+// Once per project, before its first managed agent (or run `mastra agents setup`).
+await platform.setupAgents();
+
 const agent = await platform.createAgent({
   name: 'Support',
   instructions: 'Answer billing questions.',
@@ -124,6 +127,7 @@ const staging = await project.environments.create({ name: 'Staging', type: 'stag
 // Change some variables and keep the rest. They take effect on the next deploy or restart.
 await project.environments.setVars(staging.id, { LOG_LEVEL: 'debug', OPENAI_API_KEY: process.env.OPENAI_API_KEY! });
 await project.environments.unsetVars(staging.id, ['LEGACY_FLAG']);
+// Once `mastra deploy` has deployed it, restart to apply the change. A never-deployed environment refuses.
 await project.environments.restart(staging.id);
 
 const [latest] = await project.environments.listDeploys(staging.id);
@@ -224,9 +228,11 @@ By default each thread gets its own browser, which ends when the thread session 
 `platform.browsers` manages the sessions themselves: list them, watch one, read its activity and recordings, or end it.
 
 ```ts
-const sessions = await platform.browsers.list('env_123');
-const { url } = await platform.browsers.liveView(sessions[0].id);
-await platform.browsers.end(sessions[0].id);
+const [session] = await platform.browsers.list('env_123');
+if (session) {
+  const { url } = await platform.browsers.liveView(session.id);
+  await platform.browsers.end(session.id);
+}
 const usage = await platform.browsers.usage('env_123', { days: 7 });
 ```
 

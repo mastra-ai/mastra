@@ -7,12 +7,15 @@ import type {
 import { Agent, MessageList } from '@mastra/core/agent';
 import type { AgentExecutionOptionsBase, PublicStructuredOutputOptions, ToolsInput } from '@mastra/core/agent';
 import type { AIV5ResponseMessage, MessageListInput } from '@mastra/core/agent/message-list';
+import { getErrorFromUnknown } from '@mastra/core/error';
 import type { LanguageModel } from '@mastra/core/llm';
 import type { MastraMemory } from '@mastra/core/memory';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { toStandardSchema } from '@mastra/core/schema';
 import { MastraModelOutput } from '@mastra/core/stream';
 import type { ChunkType, FullOutput } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
+import { MastraPlatformError } from '../provisioning/index';
 
 type ClientAgent = ReturnType<MastraClient['getAgent']>;
 
@@ -76,6 +79,8 @@ export interface PlatformAgentConfig {
  * `maxSteps`, `modelSettings`, `toolChoice`, `activeTools`, `instructions`, `system`, `context`,
  * `savePerStep`, `providerOptions`, and `abortSignal`. `onChunk`, `onStepFinish`, `onFinish`, and
  * `onError` run locally. Options that act on a local run, such as tools or processors, are ignored.
+ * `requireToolApproval` is refused: the Platform can't yet pause a run for approval, and ignoring
+ * it would run the tools unapproved.
  *
  * A project access token is not tied to a user, so a run must name the end user it acts for with
  * `resourceId`, `memory.resource`, or the request context's `mastra__resourceId`.
@@ -173,6 +178,8 @@ export class PlatformAgent extends Agent<string> {
   readonly #memory: PlatformAgentConfig['memory'];
   // Core's description is fixed at construction; `update()` can change the Platform's.
   #description: string | undefined;
+  // Counts tool refreshes, so an older refresh that answers last can't install stale tools.
+  #toolsRevision = 0;
 
   constructor(client: MastraClient, config: PlatformAgentConfig) {
     super({
@@ -231,7 +238,13 @@ export class PlatformAgent extends Agent<string> {
     return this.#description ?? '';
   }
 
-  /** Updates the agent and publishes a new version. Only the fields you pass change. */
+  /**
+   * Updates the agent and publishes a new version. Only the fields you pass change.
+   *
+   * Changing connections, skills, built-in tools, or code mode also reloads the agent's tools. If
+   * the update is published but that reload fails, this throws a `MastraPlatformError` whose
+   * `body` is the published agent; call {@link refreshTools} to retry the reload alone.
+   */
   async update(input: UpdatePlatformAgentInput): Promise<PlatformAgentRecord> {
     const record = await this.#client.request<PlatformAgentRecord>(this.#path, {
       method: 'PATCH',
@@ -243,9 +256,27 @@ export class PlatformAgent extends Agent<string> {
     if (input.model !== undefined) this.__updateModel({ model: platformModel(input.model) });
     // Connections, skills, and built-in tools change the agent's tools.
     if (input.connectionIds || input.skillIds || input.builtinTools || input.codeMode !== undefined) {
-      this.__setTools(this.#tools((await this.details()).tools ?? {}));
+      try {
+        await this.refreshTools();
+      } catch (error) {
+        throw new MastraPlatformError(
+          `Updated agent ${this.id}, but couldn't reload its tools: ${getErrorFromUnknown(error).message}. Call refreshTools() to retry.`,
+          undefined,
+          record,
+          { cause: error },
+        );
+      }
     }
     return record;
+  }
+
+  /** Reloads the agent's tools from the Platform, e.g. after its connections change elsewhere. */
+  async refreshTools(): Promise<void> {
+    const revision = ++this.#toolsRevision;
+    const { tools } = await this.details();
+    // A newer refresh started while this one waited; its tools are the current ones.
+    if (revision !== this.#toolsRevision) return;
+    this.__setTools(this.#tools(tools ?? {}));
   }
 
   /** Deletes the agent, its workspace bucket, and its Gateway key. */
@@ -302,12 +333,19 @@ export class PlatformAgent extends Agent<string> {
   }
 
   async #run(messages: MessageListInput, options: PlatformAgentRunOptions<any> = {}) {
+    if (options.requireToolApproval) {
+      throw new Error(
+        `Managed agent ${this.id} can't require tool approval: the Platform runs its tools without pausing for approval`,
+      );
+    }
     const runId = options.runId ?? crypto.randomUUID();
+    const localContext = options.requestContext instanceof RequestContext ? options.requestContext : undefined;
+    // The Platform authorizes the project token; the app's own users still need `agents:execute`.
+    await this.requireAgentExecutionFGA({ requestContext: localContext, memory: options.memory, runId });
     // The Platform reads the caller's end user from a top-level `resourceId`; `memory.resource`
     // alone is not enough for a project access token. A server that authenticated the end user
     // carries it in the request context, which also reaches agents run as workflow steps.
-    const contextResourceId =
-      options.requestContext instanceof RequestContext ? options.requestContext.get(MASTRA_RESOURCE_ID_KEY) : undefined;
+    const contextResourceId = localContext?.get(MASTRA_RESOURCE_ID_KEY);
     // As in a local run, the request context's end user wins over `memory.resource`.
     const resourceId =
       options.resourceId ??
@@ -323,11 +361,8 @@ export class PlatformAgent extends Agent<string> {
     if (resourceId !== undefined) body.resourceId = resourceId;
     const requestContext = wireRequestContext(options.requestContext);
     if (requestContext && Object.keys(requestContext).length > 0) body.requestContext = requestContext;
-    if (options.structuredOutput) {
-      // The model that would repair structured output locally cannot cross the wire.
-      const { model: _model, ...structuredOutput } = options.structuredOutput;
-      body.structuredOutput = structuredOutput;
-    }
+    // The model that would repair structured output locally cannot cross the wire.
+    if (options.structuredOutput) body.structuredOutput = { ...options.structuredOutput, model: undefined };
 
     const cancel = new AbortController();
     const signals = [cancel.signal, options.abortSignal].filter((signal): signal is AbortSignal => !!signal);
@@ -361,6 +396,13 @@ export class PlatformAgent extends Agent<string> {
       if (from < reply.length) messageList.add(reply.slice(from), 'response');
     };
     const { onChunk } = options;
+    // A failed run arrives as an error chunk and then fails the stream too; report it once.
+    let failed = false;
+    const onError = async (error: unknown) => {
+      if (failed) return;
+      failed = true;
+      await options.onError?.({ error: getErrorFromUnknown(error) });
+    };
     const chunks = new ReadableStream<ChunkType<any>>({
       start(controller) {
         response
@@ -378,13 +420,19 @@ export class PlatformAgent extends Agent<string> {
               if (chunk.type === 'finish' && chunk.payload.messages?.nonUser) {
                 addReply(chunk.payload.messages.nonUser);
               }
+              if (chunk.type === 'error') {
+                await onError(chunk.payload.error);
+              }
               await onChunk?.(chunk as never);
               controller.enqueue(chunk as ChunkType<any>);
             },
           })
           .then(
             () => controller.close(),
-            error => controller.error(error),
+            async error => {
+              await onError(error);
+              controller.error(error);
+            },
           );
       },
       cancel() {
@@ -400,7 +448,13 @@ export class PlatformAgent extends Agent<string> {
       messageId: crypto.randomUUID(),
       options: {
         runId,
-        requestContext: options.requestContext instanceof RequestContext ? options.requestContext : undefined,
+        // Without the schema, `object` resolves to `undefined` before the Platform's object arrives.
+        structuredOutput: options.structuredOutput && {
+          ...options.structuredOutput,
+          model: undefined,
+          schema: toStandardSchema(options.structuredOutput.schema),
+        },
+        requestContext: localContext,
         onFinish: options.onFinish,
         onStepFinish: options.onStepFinish,
       },

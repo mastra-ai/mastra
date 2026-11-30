@@ -60,8 +60,13 @@ function gatewayApi() {
     if (url.pathname === '/v1/gateway/organization/v2/usage') {
       usageQueries.push(url.searchParams);
       const q = url.searchParams;
-      const from = Date.parse(q.get('from')!);
-      const to = Date.parse(q.get('to')!);
+      // Like the Platform, a date-only bound is midnight UTC, and a date-only `to` takes in that day.
+      const bound = (value: string, end: boolean) =>
+        /^\d{4}-\d{2}-\d{2}$/.test(value)
+          ? Date.parse(`${value}T00:00:00Z`) + (end ? 24 * 60 * 60 * 1000 : 0)
+          : Date.parse(value);
+      const from = bound(q.get('from')!, false);
+      const to = bound(q.get('to')!, true);
       if (!(from < to)) return send(400, { detail: 'Usage interval must be positive and at most 90 days' });
       const matching = calls.filter(
         c =>
@@ -80,7 +85,14 @@ function gatewayApi() {
       }
       const rows = [...groups].map(([dimension, n]) =>
         view === 'attempts'
-          ? { dimension, attempts: n, servedAttempts: n, totalTokens: { sum: n * 10, reportedAttempts: n } }
+          ? {
+              dimension,
+              attempts: n,
+              servedAttempts: n,
+              inputTokens: { sum: n * 6, reportedAttempts: n },
+              outputTokens: { sum: n * 4, reportedAttempts: n },
+              totalTokens: { sum: n * 10, reportedAttempts: n },
+            }
           : { dimension, requests: n, errors: 0, delivered: n, averageLatencyMs: 100 },
       );
       return send(200, { view, groupBy, rows });
@@ -215,6 +227,10 @@ describe('MastraProject gateway', () => {
       gateway.updateKey(keyId, { label: 'mine', expectedRevision: before!.policyRevision }),
     ).rejects.toMatchObject({ status: 409 });
     expect((await gateway.listKeys()).find(k => k.keyId === keyId)?.label).toBe('renamed by someone else');
+    // An empty revision is sent as given, not swapped for the current one.
+    await expect(gateway.updateKey(keyId, { label: 'mine', expectedRevision: '' })).rejects.toMatchObject({
+      status: 409,
+    });
 
     await expect(gateway.updateKey('key_missing', { label: 'x' })).rejects.toMatchObject({ status: 404 });
   });
@@ -247,10 +263,19 @@ describe('MastraProject gateway', () => {
     // A view chosen at run time is accepted too, and returns either kind of row.
     const view = ['requests', 'attempts'][1] as 'requests' | 'attempts';
     expect(await gateway.usage({ from, to, keyId: b.keyId, view })).toEqual([attempts]);
-    expect(attempts).toMatchObject({ attempts: 1, totalTokens: { sum: 10 } });
+    expect(attempts).toMatchObject({
+      attempts: 1,
+      inputTokens: { sum: 6, reportedAttempts: 1 },
+      outputTokens: { sum: 4, reportedAttempts: 1 },
+      totalTokens: { sum: 10, reportedAttempts: 1 },
+    });
 
-    expect(api.usageQueries.every(q => q.get('projectId') === PROJECT_ID)).toBe(true);
     expect(api.usageQueries.at(-1)!.get('from')).toBe(from.toISOString());
+
+    // A date-only `to` takes in the whole of that day, as in the README's example.
+    const lastDay = await gateway.usage({ from: '2026-01-16', to: '2026-01-16', keyId: a.keyId });
+    expect(lastDay).toMatchObject([{ requests: 1 }]);
+    expect(api.usageQueries.every(q => q.get('projectId') === PROJECT_ID)).toBe(true);
   });
 
   it('lists the models keys of a region can call', async () => {
