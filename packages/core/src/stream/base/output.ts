@@ -449,10 +449,9 @@ function partMatches(a: StepMessagePart | undefined, b: StepMessagePart | undefi
  */
 export function isFeedbackContinuation(messageList: MessageList, steps: readonly unknown[] | undefined): boolean {
   if (!steps || steps.length < 2) return false;
-  return messageList.get.response.db().some(message => {
-    const result = message.content.metadata?.completionResult;
-    return !!result && typeof result === 'object' && 'suppressFeedback' in result && result.suppressFeedback === true;
-  });
+  // Only `onIterationComplete` feedback sets this marker; completion-check results can also carry
+  // `suppressFeedback`, and must not separate the response.
+  return messageList.get.response.db().some(message => message.content.metadata?.iterationFeedback === true);
 }
 
 /** @internal */
@@ -612,7 +611,12 @@ export function reconcileBufferedStepTexts<OUTPUT>(
     index++;
   }
 
-  if (index === steps.length) return;
+  if (index === steps.length) {
+    // Every step survived unchanged; text a processor appended belongs to the last step.
+    const appended = processedText.slice(offset);
+    if (appended && steps.length) steps[steps.length - 1]!.text += appended;
+    return;
+  }
 
   steps[index]!.text = processedText.slice(offset);
   for (const step of steps.slice(index + 1)) step.text = '';
@@ -1893,7 +1897,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                     !separatedIteration && stepMessage && self.#bufferedSteps.length > 1
                       ? findStepPartBoundaries(stepMessage, self.#bufferedSteps)
                       : undefined;
-                  const wholeTextBeforeProcessing = wholeStepPartBoundaries ? joinTextParts(stepMessage) : undefined;
+                  const wholeTextBeforeProcessing =
+                    !separatedIteration && stepMessage && self.#bufferedSteps.length > 1
+                      ? joinTextParts(stepMessage)
+                      : undefined;
                   const processorStepMessageId = separatedIteration?.currentMessageId ?? stepMessage?.id;
                   const processorStepMessage = processorStepMessageId
                     ? self.messageList.get.response.db().find(message => message.id === processorStepMessageId)

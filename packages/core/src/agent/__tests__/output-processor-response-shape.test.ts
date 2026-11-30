@@ -5,8 +5,10 @@ import { MockMemory } from '../../memory/mock';
 import type { Processor } from '../../processors';
 import { ModerationProcessor } from '../../processors/processors/moderation';
 import { InMemoryStore } from '../../storage';
+import { isFeedbackContinuation, reconcileBufferedStepTexts } from '../../stream/base/output';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
+import { MessageList } from '../message-list';
 import type { MastraDBMessage } from '../message-list';
 
 const usage = {
@@ -229,5 +231,52 @@ describe('processOutputResult receives the whole response', () => {
     const resultPhase = judged.at(-1)!;
     expect(resultPhase).toContain('Earlier step text.');
     expect(resultPhase).toContain('Done.');
+  });
+});
+
+describe('isFeedbackContinuation', () => {
+  const listWith = (metadata: Record<string, unknown>) => {
+    const list = new MessageList();
+    list.add(
+      {
+        id: 'm1',
+        role: 'assistant',
+        createdAt: new Date(),
+        content: { format: 2, parts: [{ type: 'text', text: 'x' }], metadata },
+      } as MastraDBMessage,
+      'response',
+    );
+    return list;
+  };
+
+  it('is true for onIterationComplete feedback', () => {
+    expect(
+      isFeedbackContinuation(listWith({ iterationFeedback: true, completionResult: { suppressFeedback: true } }), [
+        {},
+        {},
+      ]),
+    ).toBe(true);
+  });
+
+  it('ignores completion-check results that suppress feedback', () => {
+    expect(
+      isFeedbackContinuation(listWith({ completionResult: { passed: false, suppressFeedback: true } }), [{}, {}]),
+    ).toBe(false);
+  });
+});
+
+describe('reconcileBufferedStepTexts without step boundaries', () => {
+  const steps = () => [{ text: 'Before. ' }, { text: 'After.' }] as never[] as { text: string }[];
+
+  it('keeps text a processor appended after the last step', () => {
+    const s = steps();
+    reconcileBufferedStepTexts(s as never, 'Before. After. Signed.', undefined, undefined, 'Before. After.');
+    expect(s.map(step => step.text)).toEqual(['Before. ', 'After. Signed.']);
+  });
+
+  it('clears later steps once a processor rewrites an earlier one', () => {
+    const s = steps();
+    reconcileBufferedStepTexts(s as never, 'Rewritten.', undefined, undefined, 'Before. After.');
+    expect(s.map(step => step.text)).toEqual(['Rewritten.', '']);
   });
 });
