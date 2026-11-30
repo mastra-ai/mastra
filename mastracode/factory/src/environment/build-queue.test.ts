@@ -72,7 +72,7 @@ describe('QueuedEnvironmentBuilds', () => {
 
     checkEnvironmentBuild.mockResolvedValueOnce({ status: 'pending' });
     await builds.handle(check.task);
-    expect(enqueued[1]).toEqual(check);
+    expect(enqueued[1]).toEqual({ ...check, name: 'check-b1-1', task: { ...check.task, attempt: 1 } });
 
     checkEnvironmentBuild.mockResolvedValueOnce({ outcome: 'started', buildId: 'b1', status: 'ready' });
     await builds.handle(check.task);
@@ -155,6 +155,52 @@ describe('QueuedEnvironmentBuilds', () => {
     });
     await builds.handle({ kind: 'start', projectId: 'p1', trigger: 'manual' });
     expect(enqueued).toMatchObject([{ task: { kind: 'check', buildId: 'b1', heads: { r: 'sha' } } }]);
+  });
+
+  it('settles a build once when several starts land while it runs', async () => {
+    const live = new Set<string>();
+    const tasks: EnvironmentBuildTask[] = [];
+    const settled: unknown[] = [];
+    const builds = new QueuedEnvironmentBuilds({
+      queue: {
+        enqueue: async ({ task, name }) => {
+          if (name && live.has(name)) return;
+          if (name) live.add(name);
+          tasks.push(task);
+        },
+      },
+      deps: async () => ({
+        sandbox: undefined,
+        projects: {
+          getById: vi.fn(),
+          claimBuildAttempt: vi.fn(),
+          claimBuildStart: vi.fn(),
+          renewBuildStart: vi.fn(),
+          releaseBuildStart: vi.fn(),
+          pinActiveTemplate: vi.fn(),
+        },
+        sourceControl: undefined,
+      }),
+      now: () => new Date('2026-11-30T00:00:00Z'),
+      onSettled: (_id, result) => settled.push(result),
+      saveTrigger: async () => undefined,
+    });
+    runEnvironmentBuild.mockResolvedValue({
+      outcome: 'skipped',
+      reason: 'in_progress',
+      buildId: 'b1',
+      heads: { r: 'sha' },
+    });
+    for (let i = 0; i < 3; i++) await builds.handle({ kind: 'start', projectId: 'p1', trigger: 'manual' });
+    runEnvironmentBuild.mockReset();
+    expect(tasks.filter(t => t.kind === 'check')).toHaveLength(1);
+
+    checkEnvironmentBuild.mockResolvedValueOnce({ status: 'pending' });
+    await builds.handle(tasks[0]!);
+    checkEnvironmentBuild.mockResolvedValueOnce({ outcome: 'started', buildId: 'b1', status: 'ready' });
+    await builds.handle(tasks[1]!);
+    expect(tasks.map(t => (t.kind === 'check' ? t.attempt : t.kind))).toEqual([0, 1]);
+    expect(settled).toHaveLength(1);
   });
 
   it('rejects a queued start the queue refuses, and names it when asked', async () => {

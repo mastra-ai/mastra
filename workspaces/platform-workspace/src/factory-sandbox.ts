@@ -218,7 +218,12 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
   async #getBuild(buildId: string): Promise<FactorySandboxBuild> {
     const found = await getSandboxTemplateBuild(buildId, this.#buildOptions());
     if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
-    return { buildId, templateId: found.templateId, status: found.status };
+    return {
+      buildId,
+      templateId: found.templateId,
+      status: found.status,
+      ...(found.error ? { error: found.error } : {}),
+    };
   }
 
   async #resolveBuilder(

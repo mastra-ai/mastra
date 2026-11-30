@@ -388,7 +388,7 @@ describe('PlatformFactorySandbox', () => {
 
     function statusFetch(
       started: { status: 'ready' | 'pending' | 'failed'; templateId: string },
-      listed: Array<{ templateId: string; status: 'pending' | 'building' | 'ready' | 'failed' }>,
+      listed: Array<{ templateId: string; status: 'pending' | 'building' | 'ready' | 'failed'; error?: string }>,
     ) {
       const calls: Array<{ url: string; method: string }> = [];
       const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -435,14 +435,15 @@ describe('PlatformFactorySandbox', () => {
       expect(new PlatformFactorySandbox().builds.list).toBeUndefined();
     });
 
-    it('reports a failed build', async () => {
+    it('reports a failed build with the reason Platform gives', async () => {
       const { fetchMock } = statusFetch({ status: 'pending', templateId: 'tpl_1' }, [
-        { templateId: 'tpl_1', status: 'failed' },
+        { templateId: 'tpl_1', status: 'failed', error: 'apt-get exited 100' },
       ]);
       expect(await buildSandbox(fetchMock as unknown as typeof fetch).builds!.get(listContext(), {}, 'tpl_1')).toEqual({
         buildId: 'tpl_1',
         templateId: 'tpl_1',
         status: 'failed',
+        error: 'apt-get exited 100',
       });
     });
 
