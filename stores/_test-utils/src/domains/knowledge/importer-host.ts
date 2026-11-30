@@ -96,6 +96,39 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(child?.body).toBe('body of c1\n\nLinks:\n- up: [[docs:acme#notion/p1]]');
     });
 
+    it('refuses an item whose description is over the page bound as invalid, and still saves and finishes the rest', async () => {
+      const { run, page } = setup();
+      const long = 'word '.repeat(400).trim();
+      await run([upsert({ sourceId: 'kept', description: 'short', parent: null })]);
+
+      const receipt = await run([
+        upsert({ sourceId: 'long', description: long, parent: null }),
+        upsert({ sourceId: 'kept', description: long, body: 'edited body', parent: null }),
+        upsert({ sourceId: 'ok', description: 'fine', parent: null }),
+      ]);
+      expect(receipt).toMatchObject({
+        outcome: 'succeeded',
+        counts: { created: 1, refused: 2 },
+        refused: [
+          { sourceId: 'long', reason: 'invalid' },
+          { sourceId: 'kept', reason: 'invalid' },
+        ],
+      });
+      expect(await page('notion/ok')).toMatchObject({ description: 'fine' });
+      expect(await page('notion/long')).toBeNull();
+      // A refused update leaves the page as it was.
+      expect(await page('notion/kept')).toMatchObject({
+        description: 'short',
+        body: expect.stringContaining('body of kept'),
+      });
+
+      // The next run is not stuck behind it.
+      expect(await run([upsert({ sourceId: 'long', description: 'now short', parent: null })])).toMatchObject({
+        outcome: 'succeeded',
+        counts: { created: 1, refused: 0 },
+      });
+    });
+
     it('tells change listeners about each page an import created, moved, updated or removed', async () => {
       const { knowledge, run, page } = setup();
       const events: KnowledgeChangeEvent[] = [];

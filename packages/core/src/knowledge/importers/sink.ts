@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { estimateTokenCount } from 'tokenx';
+
 import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge/base';
 import type {
@@ -9,7 +11,11 @@ import type {
   KnowledgeImporterNodeRecord,
   KnowledgeImportersStorage,
 } from '../../storage/domains/knowledge/importers';
-import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '../../storage/domains/knowledge/pages';
+import {
+  MAX_KNOWLEDGE_PAGE_DEPTH,
+  MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
+  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+} from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -200,6 +206,16 @@ const live = (page: KnowledgePage | null): page is KnowledgePage => !!page && !p
 export const KNOWLEDGE_IMPORT_PATH_STUB_PREFIX = '~path:';
 
 /**
+ * Why an item's description can never land: every store refuses one over the page bound, and that
+ * error would roll back the whole flush, leaving the cursor on this item for every later run.
+ */
+function knowledgeImportDescriptionProblem(description: string | undefined): string | null {
+  if (description === undefined || estimateTokenCount(description) <= MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS)
+    return null;
+  return `description must be at most ${MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS} tokens; put long-form text in the body`;
+}
+
+/**
  * Why an item can never land, whatever the store holds: a reserved `sourceId`, or a `path` the host
  * can't place (with `parent` or `fallbackParent`, empty, an empty or blank segment, a page key too long to
  * link to, or deeper than a page can sit under a target `targetDepth` keys deep). Null when it can.
@@ -364,7 +380,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const problem =
       op.op === 'remove'
         ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)
-        : !!knowledgeImportItemProblem(op.item, 1);
+        : !!knowledgeImportItemProblem(op.item, 1) ||
+          (op.op === 'upsert' && !!knowledgeImportDescriptionProblem(op.item.description));
     // Placing by path needs a store that can change a page's key when its path changes.
     const unplaceable = op.op !== 'remove' && op.item.path !== undefined && !rekey;
     if (!problem && !unplaceable) return true;
