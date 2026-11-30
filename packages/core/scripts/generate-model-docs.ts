@@ -1225,7 +1225,7 @@ ${gatewaysList
       if (g === 'mastra') {
         return `    <CardGridItem
       title="Mastra"
-      description="Built-in Observational Memory"
+      description="One API key for models from many providers"
       href="/models/gateways/${g}"
       logo="/img/integrations/mastra.svg"
     />`;
