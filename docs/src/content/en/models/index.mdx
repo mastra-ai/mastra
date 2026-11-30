@@ -511,6 +511,8 @@ const agent = new Agent({
 
 `provider("your-model-id")` uses the OpenAI Responses API. If your endpoint only supports Chat Completions, use `provider.chat("your-model-id")` instead.
 
+If `apiKey` is undefined, `createOpenAI()` falls back to `OPENAI_API_KEY` and sends it to your `baseURL`. Make sure your endpoint key is set before you create the provider.
+
 For an OpenAI-compatible endpoint, you can also pass a `url` to the model router instead. See [Use local models with Mastra](#use-local-models-with-mastra).
 
 <Inject>
