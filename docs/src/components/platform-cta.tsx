@@ -9,6 +9,10 @@ const signupUrl = 'https://projects.mastra.ai/sign-up'
 const primaryAction =
   'bg-(--mastra-text-primary) text-(--ifm-background-color)! no-underline! transition-[background-color,transform] duration-150 ease-out hover:bg-[color-mix(in_oklab,var(--mastra-text-primary)_85%,var(--ifm-background-color))] active:scale-[0.97]'
 
+// Quieter tonal fill for the TOC card so it doesn't compete with the page content.
+const secondaryAction =
+  'bg-(--mastra-surface-5) text-(--mastra-text-primary)! no-underline! transition-[background-color,transform] duration-150 ease-out hover:bg-[color-mix(in_oklab,var(--mastra-surface-5)_70%,var(--mastra-text-primary)_10%)] active:scale-[0.97]'
+
 export default function PlatformCta({ placement }: { placement: 'header' | 'card' }) {
   if (placement === 'header') {
     return (
@@ -38,11 +42,11 @@ export default function PlatformCta({ placement }: { placement: 'header' | 'card
             Managed hosting for your agents and a shared workspace for your team.
           </p>
         </div>
-        <Button asChild weight="medium" className={`h-8 w-full gap-1.5 rounded-lg text-sm ${primaryAction}`}>
+        <Button asChild weight="medium" className={`h-8 w-full gap-1.5 rounded-lg text-sm ${secondaryAction}`}>
           <a href={signupUrl}>
             <span className="hidden @max-[13rem]:inline">Sign up</span>
             <span className="@max-[13rem]:hidden">Deploy your agents</span>
-            <ArrowUpRight aria-hidden="true" className="size-3.5! @max-[13rem]:hidden" />
+            <ArrowUpRight aria-hidden="true" className="size-3.5! text-(--mastra-text-tertiary) @max-[13rem]:hidden" />
           </a>
         </Button>
       </Card>
