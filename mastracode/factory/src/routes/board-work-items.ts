@@ -357,7 +357,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               boardEngine,
               intakeRoutes: this.deps.intakeRoutes,
               intakeEvaluator: this.deps.intakeEvaluator,
-              audit: auditInput => audit.emit({ context: loose(c), input: auditInput }),
+              audit: auditInput => emitCommitted(audit, { context: loose(c), input: auditInput }),
               orgId: resolved.orgId,
               userId: resolved.userId,
               factoryProjectId: resolved.factoryProjectId,

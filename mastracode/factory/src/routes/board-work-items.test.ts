@@ -177,4 +177,15 @@ describe('BoardWorkItemRoutes on a host serving some projects', () => {
     expect((await request(hono, 'DELETE', `/web/factory/work-items/${id}`)).status).toBe(200);
     expect(await seed.workItems.get({ orgId: 'org1', id })).toBeNull();
   });
+
+  it('keeps a saved filing successful when the audit emit fails', async () => {
+    const hono = app(onlyServed(), { emit: async () => Promise.reject(new Error('audit down')) });
+    const filed = await request(hono, 'POST', `/web/factory/projects/${served}/work-items`, {
+      title: 'Filed',
+      stages: ['intake'],
+    });
+    expect(filed.status).toBe(200);
+    const items = await seed.workItems.listShared({ orgId: 'org1', factoryProjectId: served });
+    expect(items.map(item => item.title)).toEqual(['Filed']);
+  });
 });
