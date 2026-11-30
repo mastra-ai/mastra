@@ -371,4 +371,43 @@ describe('ModelPicker', () => {
       expect(optionNames(list)[0]).toBe('Claude 3 Opus');
     });
   });
+
+  describe('notices', () => {
+    const gateway: ModelPickerProvider = {
+      id: 'mastra',
+      name: 'Mastra Gateway',
+      connected: false,
+      recommended: true,
+      models: [{ id: 'openai/gpt-5-mini' }],
+    };
+
+    it("given the picked model can't run, says so on the trigger and inside the picker, with its action", () => {
+      const blocked = {
+        ...anthropic,
+        connected: false,
+        notice: { message: 'Set ANTHROPIC_API_KEY to use Anthropic', action: <a href="#guide">How to set it up</a> },
+      };
+      const list = openPicker([blocked, openai]);
+
+      expect(screen.getByRole('button', { name: "Model: Claude Sonnet 4.6, can't run" })).toBeTruthy();
+      const status = screen.getByRole('status');
+      expect(status.textContent).toContain('Set ANTHROPIC_API_KEY to use Anthropic');
+      expect(within(status).getByRole('link', { name: 'How to set it up' })).toBeTruthy();
+      expect(list).toBeTruthy();
+    });
+
+    it('given a provider that runs, shows no notice', () => {
+      openPicker([anthropic, openai]);
+
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(screen.queryByRole('button', { name: /can't run/ })).toBeNull();
+    });
+
+    it('given a recommended provider without credentials, keeps it in the filter and marks its group', () => {
+      const list = openPicker([gateway, anthropic, openai]);
+
+      expect(screen.getByRole('button', { name: /^Mastra Gateway/ })).toBeTruthy();
+      expect(within(list).getByText('Recommended')).toBeTruthy();
+    });
+  });
 });

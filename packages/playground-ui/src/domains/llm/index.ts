@@ -12,6 +12,7 @@ export { MissingProviderKeyNotice, ModelNotice } from './model-notice';
 export type {
   ModelPickerAddProvider,
   ModelPickerModel,
+  ModelPickerNotice,
   ModelPickerProvider,
   ModelPickerValue,
 } from './model-picker-types';

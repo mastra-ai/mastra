@@ -9,6 +9,7 @@ import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from '@/ds/componen
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
+import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { focusRing } from '@/ds/primitives/transitions';
 import { useIsMobile } from '@/hooks/use-is-mobile';
 import { cn } from '@/utils/cn';
@@ -79,6 +80,8 @@ export function ModelPicker({
   const sheet = useIsMobile(DIALOG_DRAWER_BREAKPOINT_PX);
   const [open, setOpen] = useState(false);
   const selectedProvider = providers.find(provider => provider.id === value?.provider);
+  // The picked model can't run: the trigger turns the warning color, a triangle in the logo's place.
+  const blocked = Boolean(selectedProvider?.notice);
   const close = () => setOpen(false);
   const select = (next: ModelPickerValue) => {
     close();
@@ -88,7 +91,9 @@ export function ModelPicker({
   const triggerProps = {
     type: 'button' as const,
     disabled: busy,
-    'aria-label': ariaLabel ?? (!children && value?.model ? `Model: ${formatModelName(value.model)}` : undefined),
+    'aria-label':
+      ariaLabel ??
+      (!children && value?.model ? `Model: ${formatModelName(value.model)}${blocked ? ", can't run" : ''}` : undefined),
     'aria-busy': busy,
     title: value ? `${value.provider}/${value.model}` : undefined,
   };
@@ -98,8 +103,18 @@ export function ModelPicker({
       {children ?? (
         <>
           <span className="sr-only">Model: </span>
-          {value?.provider ? <span className="flex shrink-0">{renderProviderIcon(value.provider)}</span> : null}
-          <span className="truncate max-sm:max-w-28" data-composer-line-hidden={value?.provider ? true : undefined}>
+          {value?.provider ? (
+            blocked ? (
+              // `!`: a ghost button paints every icon inside it with its own icon color.
+              <IconExclamationTriangle aria-hidden className="size-icon-sm shrink-0 text-warning-foreground!" />
+            ) : (
+              <span className="flex shrink-0">{renderProviderIcon(value.provider)}</span>
+            )
+          ) : null}
+          <span
+            className={cn('truncate max-sm:max-w-28', blocked && 'text-warning-foreground')}
+            data-composer-line-hidden={value?.provider ? true : undefined}
+          >
             {value?.model ? formatModelName(value.model) : 'Select model'}
           </span>
         </>

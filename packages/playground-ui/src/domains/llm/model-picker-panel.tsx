@@ -1,5 +1,6 @@
 import { useDeferredValue, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
+import { ModelNotice } from './model-notice';
 import { ModelPickerOption } from './model-picker-option';
 import { ModelPickerProviderFilter } from './model-picker-provider-filter';
 import { ModelPickerProviderOption } from './model-picker-provider-option';
@@ -9,6 +10,7 @@ import type {
   ModelPickerProvider,
   ModelPickerValue,
 } from './model-picker-types';
+import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import {
   Command,
@@ -145,11 +147,19 @@ export function ModelPickerPanel({
   const [scrolled, setScrolled] = useState(false);
   // Providers without credentials wait behind "+N" (or a search) unless picked or filtered to.
   const inRow = (provider: ModelPickerProvider) =>
-    provider.connected !== false || provider.id === value?.provider || provider.id === providerFilter;
+    provider.recommended ||
+    provider.connected !== false ||
+    provider.id === value?.provider ||
+    provider.id === providerFilter;
   const inRowProviders = providers.filter(inRow);
   const usable =
     inRowProviders.length > MAX_PROVIDER_PILLS
-      ? busiestProviders(inRowProviders, [value?.provider, defaultModel?.provider, providerFilter])
+      ? busiestProviders(inRowProviders, [
+          value?.provider,
+          defaultModel?.provider,
+          providerFilter,
+          ...inRowProviders.filter(provider => provider.recommended).map(provider => provider.id),
+        ])
       : inRowProviders;
   const others = providers.filter(provider => !usable.includes(provider));
   const filtering = usable.length > 1 || others.length > 0;
@@ -160,6 +170,19 @@ export function ModelPickerPanel({
     setProviderFilter(providerId);
     setBrowsingMore(false);
   };
+  // What stops the provider in view (the one filtered to, else the picked one) shows under the filters.
+  const inView = providers.find(provider => provider.id === (providerFilter ?? value?.provider));
+  const groupHeading = (provider: ModelPickerProvider) =>
+    provider.recommended ? (
+      <span className="flex items-center gap-1.5">
+        {provider.name}
+        <Badge variant="success" size="xs" className="normal-case">
+          Recommended
+        </Badge>
+      </span>
+    ) : (
+      provider.name
+    );
   // A lone group's provider is already on screen (the trigger, or the pressed filter), so it needs no heading.
   const mixedProviders = shownProviders.length > 1;
   // A picked provider filter lists all its models: it is how a capped list reaches the rest.
@@ -257,6 +280,13 @@ export function ModelPickerPanel({
                 />
               </div>
             ) : null}
+            {inView?.notice && !deferredQuery && !browsingMore ? (
+              <div className="px-3 pt-0.5 pb-1.5" onKeyDown={keepKeysFromList}>
+                <ModelNotice role="status" action={inView.notice.action}>
+                  {inView.notice.message}
+                </ModelNotice>
+              </div>
+            ) : null}
           </div>
           <CommandList className="max-h-none overflow-visible">
             <CommandEmpty>No matching model.</CommandEmpty>
@@ -285,7 +315,7 @@ export function ModelPickerPanel({
             ) : (
               <>
                 {shownProviders.map(provider => (
-                  <CommandGroup key={provider.id} heading={mixedProviders ? provider.name : undefined}>
+                  <CommandGroup key={provider.id} heading={mixedProviders ? groupHeading(provider) : undefined}>
                     {listedModels(provider).map(model => renderOption(provider, model))}
                   </CommandGroup>
                 ))}

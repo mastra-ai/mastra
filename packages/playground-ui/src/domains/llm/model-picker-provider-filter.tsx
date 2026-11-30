@@ -53,13 +53,31 @@ export function ModelPickerProviderFilter({
             size="icon-sm"
             className={cn('relative shrink-0 aria-pressed:bg-fill', sheet && 'size-11')}
             aria-pressed={value === provider.id}
-            aria-label={disconnected ? `${provider.name}, not connected` : provider.name}
-            tooltip={disconnected ? `${provider.name} (not connected)` : provider.name}
+            aria-label={
+              provider.notice
+                ? `${provider.name}, can't run`
+                : disconnected
+                  ? `${provider.name}, not connected`
+                  : provider.name
+            }
+            tooltip={
+              provider.notice
+                ? `${provider.name} (can't run)`
+                : disconnected
+                  ? `${provider.name} (not connected)`
+                  : provider.name
+            }
             onClick={() => onChange(value === provider.id ? undefined : provider.id)}
           >
             {renderProviderIcon(provider.id)}
-            {disconnected ? (
-              <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-destructive-indicator" />
+            {provider.notice || disconnected ? (
+              <span
+                aria-hidden
+                className={cn(
+                  'absolute top-1 right-1 size-1.5 rounded-full',
+                  provider.notice ? 'bg-warning-indicator' : 'bg-destructive-indicator',
+                )}
+              />
             ) : null}
           </Button>
         );
