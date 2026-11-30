@@ -1,6 +1,16 @@
 import type { Schedule, SchedulesStorage } from '../../storage/domains/schedules/base';
 import { computeNextFire } from './cron';
 
+/**
+ * Deterministic per occurrence. Unscoped rows keep `sched_<id>_<fireAt>`; a
+ * tenant's row adds its encoded tenant so equal ids in two tenants never share
+ * a run id.
+ */
+export function scheduleRunId(schedule: Pick<Schedule, 'id' | 'nextFireAt' | 'tenantId'>): string {
+  if (schedule.tenantId === undefined) return `sched_${schedule.id}_${schedule.nextFireAt}`;
+  return `sched@${encodeURIComponent(schedule.tenantId)}/${schedule.id}_${schedule.nextFireAt}`;
+}
+
 export interface ClaimedScheduleFire {
   schedule: Schedule;
   /** Deterministic per occurrence, so every process derives the same id. */
@@ -24,7 +34,7 @@ export async function claimScheduleFire({
   now: number;
 }): Promise<ClaimedScheduleFire | undefined> {
   const { nextFireAt, completed } = computeNextFire(schedule, now);
-  const runId = `sched_${schedule.id}_${schedule.nextFireAt}`;
+  const runId = scheduleRunId(schedule);
   // A tenant's row is only addressable through that tenant's view.
   const owner = schedule.tenantId === undefined ? store : store.forTenant(schedule.tenantId);
   const claimed = await owner.updateScheduleNextFire(
@@ -73,7 +83,7 @@ export async function runScheduleTick({
     try {
       const fire = {
         schedule,
-        runId: `sched_${schedule.id}_${schedule.nextFireAt}`,
+        runId: scheduleRunId(schedule),
         scheduledFireAt: schedule.nextFireAt,
       };
       // Validate the cron before dispatching so a broken row isn't fired every tick.

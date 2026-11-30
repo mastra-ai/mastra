@@ -106,4 +106,31 @@ describe('runScheduleTick', () => {
     await b.deleteSchedule('daily');
     expect(await a.getSchedule('daily')).not.toBeNull();
   });
+
+  it('gives equal schedules in two tenants different run ids, and keeps the unscoped format', async () => {
+    const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(root.forTenant('org_a:p1'), { id: 'daily', nextFireAt: NOW - 1000 });
+    await add(root.forTenant('org_b:p2'), { id: 'daily', nextFireAt: NOW - 1000 });
+    await add(root, { id: 'daily', nextFireAt: NOW - 1000 });
+    const { fires, dispatch } = recorder();
+
+    await runScheduleTick({ store: root, now: NOW, dispatch });
+
+    const runIds = fires.map(f => f.runId);
+    expect(new Set(runIds).size).toBe(3);
+    expect(runIds).toContain(`sched_daily_${NOW - 1000}`);
+  });
+
+  it("clears only a tenant's own rows from its view", async () => {
+    const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    const a = root.forTenant('org_a:p1');
+    const b = root.forTenant('org_b:p2');
+    await add(a, { id: 'daily', nextFireAt: NOW });
+    await add(b, { id: 'daily', nextFireAt: NOW });
+
+    await a.dangerouslyClearAll();
+
+    expect(await a.getSchedule('daily')).toBeNull();
+    expect(await b.getSchedule('daily')).not.toBeNull();
+  });
 });

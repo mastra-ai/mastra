@@ -53,15 +53,22 @@ function toNumber(val: unknown): number {
   return Number(val);
 }
 
-/** A tenant's rows are keyed `<tenantId>/<id>` so ids only need to be unique per tenant. */
+/**
+ * A tenant's rows are keyed `<encoded tenantId>/<id>` so ids only need to be
+ * unique per tenant. Encoding keeps the first `/` the separator, so tenant `a`
+ * with id `b/x` and tenant `a/b` with id `x` get different keys. Every by-id
+ * query also matches `tenant_id`, so a key alone never reaches another tenant.
+ */
 function storedId(tenantId: string | undefined, id: string): string {
-  return tenantId === undefined ? id : `${tenantId}/${id}`;
+  return tenantId === undefined ? id : `${encodeURIComponent(tenantId)}/${id}`;
 }
 
 function localId(row: Record<string, any>, column: string): string {
   const id = String(row[column]);
   const tenantId = row.tenant_id;
-  return tenantId != null && id.startsWith(`${tenantId}/`) ? id.slice(String(tenantId).length + 1) : id;
+  if (tenantId == null) return id;
+  const prefix = `${encodeURIComponent(String(tenantId))}/`;
+  return id.startsWith(prefix) ? id.slice(prefix.length) : id;
 }
 
 function rowToSchedule(row: Record<string, any>): Schedule {
@@ -312,9 +319,17 @@ export class SchedulesPG extends SchedulesStorage {
     return statements;
   }
 
+  /** The root store clears everything; a tenant's view clears only that tenant. */
   async dangerouslyClearAll(): Promise<void> {
-    await this.#db.clearTable({ tableName: TABLE_SCHEDULE_TRIGGERS });
-    await this.#db.clearTable({ tableName: TABLE_SCHEDULES });
+    if (this.#tenantId === undefined) {
+      await this.#db.clearTable({ tableName: TABLE_SCHEDULE_TRIGGERS });
+      await this.#db.clearTable({ tableName: TABLE_SCHEDULES });
+      return;
+    }
+    for (const table of [TABLE_SCHEDULE_TRIGGERS, TABLE_SCHEDULES] as const) {
+      const params: unknown[] = [];
+      await this.#client.none(`DELETE FROM ${this.#table(table)} WHERE ${this.#tenantCondition(params)}`, params);
+    }
   }
 
   #table(tableName: typeof TABLE_SCHEDULES | typeof TABLE_SCHEDULE_TRIGGERS): string {
@@ -361,9 +376,10 @@ export class SchedulesPG extends SchedulesStorage {
    * lagging read replica cannot yield stale or missing rows mid-update.
    */
   async #getSchedule(client: DbClient, id: string): Promise<Schedule | null> {
+    const params: unknown[] = [this.#id(id)];
     const row = await client.oneOrNone<Record<string, any>>(
-      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1`,
-      [this.#id(id)],
+      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1 AND ${this.#tenantCondition(params)}`,
+      params,
     );
     return row ? rowToSchedule(row) : null;
   }
@@ -454,8 +470,9 @@ export class SchedulesPG extends SchedulesStorage {
     }
 
     params.push(this.#id(id));
+    const idParam = params.length;
     await this.#client.none(
-      `UPDATE ${this.#table(TABLE_SCHEDULES)} SET ${setClauses.join(', ')} WHERE id = $${params.length}`,
+      `UPDATE ${this.#table(TABLE_SCHEDULES)} SET ${setClauses.join(', ')} WHERE id = $${idParam} AND ${this.#tenantCondition(params)}`,
       params,
     );
 
@@ -472,19 +489,36 @@ export class SchedulesPG extends SchedulesStorage {
     lastRunId: string,
     newStatus?: ScheduleStatus,
   ): Promise<boolean> {
+    const params: unknown[] = [
+      newNextFireAt,
+      lastFireAt,
+      lastRunId,
+      Date.now(),
+      this.#id(id),
+      expectedNextFireAt,
+      'active',
+      newStatus ?? null,
+    ];
     const result = await this.#client.query(
       `UPDATE ${this.#table(TABLE_SCHEDULES)}
        SET next_fire_at = $1, last_fire_at = $2, last_run_id = $3, updated_at = $4, status = COALESCE($8, status)
-       WHERE id = $5 AND next_fire_at = $6 AND status = $7`,
-      [newNextFireAt, lastFireAt, lastRunId, Date.now(), this.#id(id), expectedNextFireAt, 'active', newStatus ?? null],
+       WHERE id = $5 AND next_fire_at = $6 AND status = $7 AND ${this.#tenantCondition(params)}`,
+      params,
     );
     return (result.rowCount ?? 0) > 0;
   }
 
   async deleteSchedule(id: string): Promise<void> {
-    const stored = this.#id(id);
-    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULE_TRIGGERS)} WHERE schedule_id = $1`, [stored]);
-    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1`, [stored]);
+    const triggerParams: unknown[] = [this.#id(id)];
+    await this.#client.none(
+      `DELETE FROM ${this.#table(TABLE_SCHEDULE_TRIGGERS)} WHERE schedule_id = $1 AND ${this.#tenantCondition(triggerParams)}`,
+      triggerParams,
+    );
+    const params: unknown[] = [this.#id(id)];
+    await this.#client.none(
+      `DELETE FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1 AND ${this.#tenantCondition(params)}`,
+      params,
+    );
   }
 
   async recordTrigger(trigger: ScheduleTrigger): Promise<void> {
@@ -508,8 +542,8 @@ export class SchedulesPG extends SchedulesStorage {
   }
 
   async listTriggers(scheduleId: string, opts?: ScheduleTriggerListOptions): Promise<ScheduleTrigger[]> {
-    const conditions: string[] = [];
     const params: unknown[] = [];
+    const conditions: string[] = [this.#tenantCondition(params)];
 
     params.push(this.#id(scheduleId));
     conditions.push(`schedule_id = $${params.length}`);

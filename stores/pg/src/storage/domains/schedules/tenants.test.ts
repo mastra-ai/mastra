@@ -61,4 +61,42 @@ describe('SchedulesPG tenants', () => {
     expect(await a.getSchedule('daily')).not.toBeNull();
     expect(await a.listDueSchedules(NOW + 3_600_000)).toHaveLength(1);
   });
+
+  const create = (store: ReturnType<SchedulesPG['forTenant']>, id: string) =>
+    store.createSchedule({
+      id,
+      target: { type: 'workflow', workflowId: 'wf' },
+      cron: '0 * * * *',
+      status: 'active',
+      nextFireAt: NOW,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+
+  it('keeps slash-bearing tenants and ids apart', async () => {
+    const a = root.forTenant('a');
+    const ab = root.forTenant('a/b');
+    await create(a, 'b/daily');
+    await create(ab, 'daily');
+
+    expect((await a.getSchedule('b/daily'))!.tenantId).toBe('a');
+    expect((await ab.getSchedule('daily'))!.tenantId).toBe('a/b');
+    expect(await a.getSchedule('daily')).toBeNull();
+    expect(await root.getSchedule('a/b/daily')).toBeNull();
+
+    await ab.deleteSchedule('daily');
+    expect(await a.getSchedule('b/daily')).not.toBeNull();
+  });
+
+  it("clears only a tenant's own rows from its view", async () => {
+    const x = root.forTenant('clear_x');
+    const y = root.forTenant('clear_y');
+    await create(x, 'daily');
+    await create(y, 'daily');
+
+    await x.dangerouslyClearAll();
+
+    expect(await x.getSchedule('daily')).toBeNull();
+    expect(await y.getSchedule('daily')).not.toBeNull();
+  });
 });

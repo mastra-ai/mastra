@@ -43,9 +43,16 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
     return row.tenantId === this.#tenantId;
   }
 
+  /** The root store clears everything; a tenant's view clears only that tenant. */
   async dangerouslyClearAll(): Promise<void> {
-    this.db.schedules.clear();
-    this.db.scheduleTriggers.length = 0;
+    if (this.#tenantId === undefined) {
+      this.db.schedules.clear();
+      this.db.scheduleTriggers.length = 0;
+      return;
+    }
+    for (const [key, row] of this.db.schedules) if (this.#mine(row)) this.db.schedules.delete(key);
+    const kept = this.db.scheduleTriggers.filter(row => !this.#mine(row));
+    this.db.scheduleTriggers.splice(0, this.db.scheduleTriggers.length, ...kept);
   }
 
   async createSchedule(schedule: Schedule): Promise<Schedule> {
