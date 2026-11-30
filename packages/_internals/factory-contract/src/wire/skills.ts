@@ -21,6 +21,8 @@ export interface FactorySkillInfo {
   originalChanged?: boolean;
   /** Set for a skill this Factory created (`origin: 'project'`): who saved it last, and when. */
   created?: { updatedBy: string; updatedAt: string };
+  /** A created skill's other files by skill-relative path (`references/…`, `scripts/…`, `assets/…`). */
+  files?: Record<string, string>;
 }
 
 export interface FactorySkillsResponse {

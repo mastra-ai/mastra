@@ -1319,22 +1319,66 @@ function refineSkillContent(content: string, context: z.RefinementCtx, directory
 
 const skillContentSchema = z.string().min(1).max(MAX_SKILL_OVERRIDE_LENGTH);
 
+/** Most files a created skill may hold besides its SKILL.md. */
+export const MAX_SKILL_FILES = 50;
+/** Largest total size of a created skill's files, in characters. */
+export const MAX_SKILL_FILES_LENGTH = 1_000_000;
+
+/** A created skill's file path: relative, inside `references/`, `scripts/`, or `assets/`. */
+const skillFilePathSchema = z
+  .string()
+  .max(512)
+  .refine(
+    filePath => {
+      const [dir, ...rest] = filePath.split('/');
+      return (
+        (dir === 'references' || dir === 'scripts' || dir === 'assets') &&
+        rest.length > 0 &&
+        rest.every(segment => segment !== '' && segment !== '.' && segment !== '..' && !segment.includes('\\'))
+      );
+    },
+    { message: 'File paths must be relative paths inside references/, scripts/, or assets/' },
+  );
+
+/** A created skill's files by path. A path can't be both a file and the folder of another. */
+const skillFilesSchema = z
+  .record(skillFilePathSchema, z.string().max(MAX_SKILL_OVERRIDE_LENGTH))
+  .superRefine((files, context) => {
+    const paths = Object.keys(files);
+    if (paths.length > MAX_SKILL_FILES) {
+      context.addIssue({ code: 'custom', message: `A skill can hold at most ${MAX_SKILL_FILES} files` });
+    }
+    const length = Object.values(files).reduce((total, content) => total + content.length, 0);
+    if (length > MAX_SKILL_FILES_LENGTH) {
+      context.addIssue({
+        code: 'custom',
+        message: `A skill's files can total at most ${MAX_SKILL_FILES_LENGTH} characters`,
+      });
+    }
+    for (const filePath of paths) {
+      if (paths.some(other => other.startsWith(`${filePath}/`))) {
+        context.addIssue({ code: 'custom', message: `"${filePath}" is both a file and a folder`, path: [filePath] });
+      }
+    }
+  });
+
 export const skillOverrideBodySchema = z
-  .object({ content: skillContentSchema })
+  .object({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context));
 
 /**
  * The full save request: the edited SKILL.md must load under the skill's own
- * name, exactly as the runtime validates it.
+ * name, exactly as the runtime validates it. `files` replaces a created skill's
+ * files; leaving it out keeps them.
  */
 export const skillOverrideSaveRequestSchema = skillPathSchema
-  .extend({ content: skillContentSchema })
+  .extend({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
 /** A new skill's SKILL.md must load under the name it is created with, exactly as the runtime validates it. */
 export const skillCreateBodySchema = z
-  .object({ name: skillNameSchema, content: skillContentSchema })
+  .object({ name: skillNameSchema, content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
