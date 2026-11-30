@@ -125,7 +125,9 @@ export type KnowledgeImportRefusalReason =
   /** The item's page or the pages on the way to it changed while the flush waited, or Knowledge refused the write (a move too large, for example). */
   | 'conflict'
   /** The op names something the binding can't hold (bad parent, malformed item). */
-  | 'invalid';
+  | 'invalid'
+  /** A sequence item for a sequence whose `itemSchema` names a schema Knowledge no longer has. */
+  | 'schema-missing';
 
 export interface KnowledgeImportRefusal {
   /** The item's `sourceId`; for a sequence item, its sequence's. */

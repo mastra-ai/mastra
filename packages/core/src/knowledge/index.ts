@@ -428,6 +428,7 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schema: name => this.#schemas.schema(name),
     };
   }
 
