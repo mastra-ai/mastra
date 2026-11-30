@@ -29,13 +29,15 @@
         "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "toggle"
-      },
+    "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen3-30b-a3b-fp8": [
+      {
+        "type": "toggle"
       }
     ],
     "gpt-5.6-luna": [
@@ -49,12 +51,10 @@
         "type": "toggle"
       }
     ],
-    "qwen3-30b-a3b-fp8": [
+    "deepseek-v4.1-flash": [
       {
         "type": "toggle"
-      }
-    ],
-    "glm-5.3-flash": [
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]

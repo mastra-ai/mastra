@@ -1,5 +1,16 @@
 # @mastra/platform
 
+## 1.15.0-alpha.1
+
+### Minor Changes
+
+- Added `PlatformClient.requestProject` for calling project-level workspace routes that have no provider segment. ([#31665](https://github.com/mastra-ai/mastra/pull/31665))
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42)]:
+  - @mastra/core@1.87.0-alpha.9
+
 ## 1.14.1-alpha.0
 
 ### Patch Changes

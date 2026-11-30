@@ -573,8 +573,8 @@ For detailed configuration options and advanced features, check out [Speech to S
     })
 
     // Listen for agent audio responses
-    voiceAgent.voice.on('speaker', ({ audio }) => {
-      playAudio(audio)
+    voiceAgent.voice.on('speaker', stream => {
+      playAudio(stream)
     })
 
     // Initiate the conversation
@@ -617,8 +617,8 @@ For detailed configuration options and advanced features, check out [Speech to S
     await voiceAgent.voice.connect()
 
     // Listen for agent audio responses
-    voiceAgent.voice.on('speaker', ({ audio }) => {
-      playAudio(audio)
+    voiceAgent.voice.on('speaker', stream => {
+      playAudio(stream)
     })
 
     // Listen for text responses and transcriptions

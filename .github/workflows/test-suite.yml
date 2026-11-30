@@ -14,7 +14,7 @@ on:
         type: string
         default: 'false'
       unit_shards:
-        description: JSON list of shard numbers for the affected unit job, e.g. [1] or [1, 2, 3]
+        description: JSON list of shard numbers for the affected unit job, e.g. [1] or [1, 2, 3, 4]
         required: false
         type: string
         default: '[1]'
@@ -47,7 +47,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        # ~1,270 files took 13 minutes per shard on four; eight keep the full suite near seven.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
@@ -86,7 +87,7 @@ jobs:
       - name: Build packages
         run: pnpm turbo build --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*"
 
-      - name: Run changed tests (Shard ${{ matrix.shard }}/4)
+      - name: Run changed tests (Shard ${{ matrix.shard }}/${{ strategy.job-total }})
         run: |
           pnpm vitest run \
             --project 'unit:*' --project 'typecheck:*' \
@@ -94,7 +95,7 @@ jobs:
             --reporter=verbose \
             --reporter=github-actions \
             --outputFile.blob=.vitest-reports/blob-unit-${{ matrix.shard }}.json \
-            --shard=${{ matrix.shard }}/4 \
+            --shard=${{ matrix.shard }}/${{ strategy.job-total }} \
             --passWithNoTests
 
       - name: Upload test results

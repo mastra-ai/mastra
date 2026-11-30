@@ -1,10 +1,18 @@
-import { MAX_RULE_GROUP_DEPTH } from '@mastra/factory/rules/rule-group';
-import type { RuleCondition, RuleGroup } from '@mastra/factory/rules/rule-group';
+import { MAX_RULE_GROUP_DEPTH } from '@internal/factory-contract';
+import type { RuleCondition, RuleGroup } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
 
-import { fromRule, isGroup, toRule } from '../../settings/components/conditionTree';
-import type { Group, Row } from '../../settings/components/conditionTree';
-import { addCondition, canJoin, joinRow, replaceRow, setLogic } from '../components/conditions/cellModel';
+import {
+  fromRule,
+  isGroup,
+  toRule,
+  addCondition,
+  canJoin,
+  joinRow,
+  replaceRow,
+  setLogic,
+} from '@mastra/playground-ui/domains/factory';
+import type { Group, Row } from '@mastra/playground-ui/domains/factory';
 
 const BUG: RuleCondition = { field: 'item.labels', operator: 'contains', value: 'bug' };
 const REPO: RuleCondition = { field: 'source.repository', operator: 'equals', value: 'acme/app' };

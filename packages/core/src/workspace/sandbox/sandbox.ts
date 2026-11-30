@@ -344,6 +344,9 @@ export interface WorkspaceSandbox extends SandboxLifecycle<SandboxInfo> {
   /** Provider type identifier */
   readonly provider: string;
 
+  /** Native pipefail support guaranteed by the shell used for string commands; unset if unknown. */
+  readonly nativePipefail?: boolean;
+
   /**
    * The provider's physical, reattachable sandbox id, resolved after the VM is
    * started (connected or created). Distinct from `id`, which is the logical
