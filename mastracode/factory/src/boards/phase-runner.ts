@@ -27,8 +27,8 @@ function workItemReference(item: FactoryStageRuleContext['item']): string {
  * The run a card's entry into a phase starts: the phase runner's skill in its context, or
  * nothing when the phase is not working, names no skill, or the card did not enter it.
  *
- * A phase that names a host agent queues its run for that agent: the decision carries `agentId`,
- * and without a skill it prompts the agent with the work item and the runner's instructions.
+ * A phase that names another agent than the code agent queues its run for that agent: the decision
+ * carries `agentId`, and without a skill it prompts with the work item and the runner's instructions.
  *
  * Card detail reaches the agent through the `factory-work-item` state signal, so the run only
  * names the work item and adds the runner's instructions. Entering from another phase starts

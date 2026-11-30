@@ -164,14 +164,8 @@ export const isInteractiveDecision = (
   actor.human === true &&
   actor.trusted === true &&
   actor.factoryAuthored === false;
-/**
- * A run for an agent the host runs (`runner.agentId`) is the host's to start. No lane here claims
- * it, so it stays queued and untouched until the host's own worker claims it.
- */
-const isHostAgentRun = (decision: Record<string, unknown>): boolean =>
-  decision.type === 'invokeSkill' && typeof decision.agentId === 'string' && decision.agentId !== FACTORY_AGENT_ID;
 const isAutomatedRunDecision = (decision: Record<string, unknown>, provenance: FactoryDecisionProvenance): boolean =>
-  isRunBearingDecision(decision) && !isInteractiveDecision(decision, provenance) && !isHostAgentRun(decision);
+  isRunBearingDecision(decision) && !isInteractiveDecision(decision, provenance);
 const MAX_INTERACTIVE_IN_FLIGHT = 2;
 const BOOKKEEPING_MAX_IN_FLIGHT = 4;
 // Staleness sweep: legacy/leaked active bindings (item deleted, transition
@@ -1340,6 +1334,14 @@ export class FactoryDecisionDispatcher {
     try {
       const decision = validateFactoryRuleDecision(record.decision, record.causalChain.length);
       if (decision.type === 'reject') throw new Error('Deferred Factory decisions cannot reject.');
+      // Only a board another host stored can queue it. Refused before the approval gate: an
+      // approval would start nothing either.
+      if (decision.type === 'invokeSkill' && decision.agentId !== undefined && decision.agentId !== FACTORY_AGENT_ID) {
+        throw new FactoryDispatchError(
+          'unsupported_agent',
+          `This phase runs on agent '${decision.agentId}', and Factory runs only '${FACTORY_AGENT_ID}'.`,
+        );
+      }
       if (await this.#needsApproval(record, decision)) {
         const proposed = await this.#storage.proposeDeferredDecision(leaseIdentity(record, this.#ownerId), new Date());
         if (!proposed) throw new Error('Factory decision lease was lost before approval could be requested.');

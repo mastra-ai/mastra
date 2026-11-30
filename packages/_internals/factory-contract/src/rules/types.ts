@@ -800,9 +800,9 @@ interface FactoryInvokeSkillDecisionBase extends FactoryCommitDecisionBase {
   type: 'invokeSkill';
   role: string;
   /**
-   * The agent the run is for, when the phase names one the host runs (`runner.agentId`). Factory
-   * runs only its own agent: it leaves a run that names another pending, for the host to claim.
-   * Absent on a run for Factory's code agent.
+   * The agent the run is for, when the phase names another than Factory's code agent
+   * (`runner.agentId`). Factory runs only its own agent: its dispatcher fails a run that names
+   * another. Absent on a run for the code agent.
    */
   agentId?: string;
   arguments?: string;
