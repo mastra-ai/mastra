@@ -228,8 +228,9 @@ export class PlatformAlertRules {
    * Applies a resolve held while this incident's card was being filed, now that the card holds the
    * incident. When the card still lacks the recovery afterwards (a rule error, or an overlapping
    * delivery's failed evaluation), this throws so the delivery that got here is retried, each retry
-   * under its own ingress since a failed evaluation is stored. After a few attempts the resolve is
-   * dropped so the alert's other events aren't held up. A rule that rejects the resolve drops it.
+   * under its own ingress since a failed evaluation is stored. After a few failed attempts the
+   * recovery is recorded without the rule, so the alert's other events aren't held up and the card
+   * doesn't stay open. A rule that rejects the resolve drops it.
    */
   async #applyHeldResolve(input: PlatformAlertRulesIngress, card: Card): Promise<void> {
     const key = `${input.orgId}:${input.event.incident.id}`;
@@ -250,12 +251,12 @@ export class PlatformAlertRules {
     // Overlapping deliveries that hit the same failed evaluation count it once.
     held.failures = Math.max(held.failures ?? 0, retry + 1);
     if (held.failures >= MAX_HELD_RESOLVE_ATTEMPTS) {
-      this.#earlyResolves.delete(key);
-      console.warn('[mastra-alerts] Dropping a held resolve the rules kept failing on', {
+      console.warn('[mastra-alerts] Recording a held resolve without the rules, which kept failing on it', {
         workItemId: card.id,
         incidentId: input.event.incident.id,
       });
-      return;
+      await this.ingest({ ...input, event: held.event }, 1, false, undefined, MAX_HELD_RESOLVE_ATTEMPTS);
+      if (!unresolved(await this.options.storage.get({ orgId: input.orgId, id: card.id }))) return;
     }
     throw new Error(`Mastra Alerts rules failed on the held resolve for incident ${input.event.incident.id}.`);
   }
@@ -284,7 +285,10 @@ export class PlatformAlertRules {
     merging = false,
     /** A resolve the creation being merged had applied, so the merge doesn't lose it. */
     carriedResolve?: string,
-    /** Earlier failed evaluations of a held resolve; a retry is evaluated under its own ingress. */
+    /**
+     * Earlier failed evaluations of a held resolve; a retry is evaluated under its own ingress. At
+     * the cap the resolve is recorded without the rule.
+     */
     retry = 0,
   ): Promise<PlatformAlertIngestResult> {
     const { event } = input;
@@ -374,7 +378,8 @@ export class PlatformAlertRules {
     let outcome: { status: 'accepted' | 'rejected'; code?: string; reason?: string } = { status: 'accepted' };
     if (plan.kind === 'reject') {
       outcome = { status: 'rejected', code: plan.code, reason: plan.reason };
-    } else {
+    } else if (retry < MAX_HELD_RESOLVE_ATTEMPTS) {
+      // At the cap the rules kept failing on a held resolve: it's recorded as planned, with no decisions.
       try {
         const rule = this.#rules[name];
         const decision: FactoryRuleDecision | void = rule ? await rule(Object.freeze(context)) : undefined;
@@ -462,6 +467,8 @@ export class PlatformAlertRules {
         return this.ingest(input, 1, true, createdResolve(prior.decisions as unknown[], event.incident.id));
       }
       if (card) await this.#attachThread(input, card);
+      // An overlapping delivery's rejection, so a held resolve the rules turned down isn't retried.
+      if (prior.status === 'rejected') return { status: 'rejected', code: String(prior.code ?? 'rejected') };
       return { status: 'replayed' };
     }
     if (outcome.status === 'rejected') {
