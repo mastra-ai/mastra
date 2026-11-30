@@ -736,6 +736,6 @@ describe('MarkdownEditor — variables', () => {
     await user.keyboard('{{{{cus');
     await user.click(await screen.findByRole('option', { name: /customerName/ }));
 
-    expect(onChange.mock.lastCall?.[0]).toContain('Hi {{customerName');
+    expect(onChange.mock.lastCall?.[0]).toBe('Hi {{customerName}}');
   });
 });

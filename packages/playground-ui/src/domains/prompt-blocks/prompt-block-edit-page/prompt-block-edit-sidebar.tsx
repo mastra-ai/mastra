@@ -1,6 +1,5 @@
 import { useStoredAgents } from '@mastra/react/hooks/agents';
-import { useCallback, useMemo } from 'react';
-import { useWatch } from 'react-hook-form';
+import { useMemo } from 'react';
 import type { UseFormReturn } from 'react-hook-form';
 import { SectionHeader } from '../section-header';
 import { PromptBlockVariablesEditor } from './prompt-block-variables-editor';
@@ -46,7 +45,6 @@ export function PromptBlockEditSidebar({
 }: PromptBlockEditSidebarProps) {
   const {
     register,
-    control,
     formState: { errors },
   } = form;
 
