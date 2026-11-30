@@ -570,6 +570,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     externalId: string;
     writtenBy: string;
     deletedAt?: Date;
+    expectedVersion?: number;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
     const { sequenceId, ...item } = input;
     return (await this.removeItems({ sequenceId, items: [item] }))[0]!;

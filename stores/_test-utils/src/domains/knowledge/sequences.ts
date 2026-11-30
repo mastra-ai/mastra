@@ -3,6 +3,7 @@ import {
   KnowledgeNotFoundError,
   KnowledgeSequenceItemInvalidError,
   KnowledgeSequenceItemPropertiesError,
+  KnowledgeSequenceItemVersionError,
   KnowledgeSequenceNotFoundError,
   KnowledgeSequenceOrderByChangeError,
   KnowledgeSequencePageItemError,
@@ -127,6 +128,27 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(older).toMatchObject({ status: 'ignored', reason: 'stale', item: { body: 'edited', version: 2 } });
       const unedited = await item('1', 0, { body: 'message 1' });
       expect(unedited).toMatchObject({ status: 'ignored', reason: 'stale', item: { body: 'edited' } });
+    });
+
+    it('writes or removes an item only at the expected version, and reports the current one on a miss', async () => {
+      const { page, sequences, item } = await setup();
+      const created = await item('1', 0);
+      const stale = item('1', 0, { body: 'late', editedAt: at(1), expectedVersion: 2 });
+      await expect(stale).rejects.toBeInstanceOf(KnowledgeSequenceItemVersionError);
+      await expect(stale).rejects.toMatchObject({ externalId: '1', expectedVersion: 2, currentVersion: 1 });
+      await expect(item('new', 0, { expectedVersion: 1 })).rejects.toMatchObject({
+        externalId: 'new',
+        currentVersion: null,
+      });
+      expect(await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['new'] })).toEqual(new Map());
+
+      const edited = await item('1', 0, { body: 'edited', editedAt: at(1), expectedVersion: created.item.version });
+      expect(edited.item).toMatchObject({ body: 'edited', version: 2 });
+      const remove = (expectedVersion: number) =>
+        sequences.removeItem({ sequenceId: page.id, externalId: '1', writtenBy: importer, expectedVersion });
+      await expect(remove(1)).rejects.toMatchObject({ expectedVersion: 1, currentVersion: 2 });
+      expect((await item('1', 0, { body: 'edited', editedAt: at(1) })).status).toBe('unchanged');
+      expect(await remove(2)).toMatchObject({ status: 'removed', item: { version: 3 } });
     });
 
     it('keeps a deleted item deleted on replay unless restored', async () => {

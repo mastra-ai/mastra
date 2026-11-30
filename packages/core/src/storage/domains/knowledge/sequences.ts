@@ -199,6 +199,11 @@ export interface UpsertKnowledgeSequenceItemInput {
   writtenBy: string;
   /** Bring back an item the source deleted. Without it, a deleted item stays deleted. */
   restore?: boolean;
+  /**
+   * Write only if the stored item is at this version; otherwise the call fails with
+   * {@link KnowledgeSequenceItemVersionError} and writes nothing. A missing item has no version, so it fails too.
+   */
+  expectedVersion?: number;
 }
 
 export type KnowledgeSequenceItemUpsertResult =
@@ -234,6 +239,8 @@ export interface KnowledgeSequenceItemRemoveInput {
   externalId: string;
   writtenBy: string;
   deletedAt?: Date;
+  /** Remove only if the stored item is at this version, as on {@link UpsertKnowledgeSequenceItemInput.expectedVersion}. */
+  expectedVersion?: number;
 }
 
 export interface ListKnowledgeSequenceItemsInput {
@@ -396,6 +403,38 @@ export class KnowledgeSequenceNotFoundError extends Error {
   }
 }
 
+/**
+ * The item isn't at the version the call expected: someone wrote it since, or it doesn't exist
+ * (`currentVersion` null). The whole call failed and wrote nothing.
+ */
+export class KnowledgeSequenceItemVersionError extends Error {
+  constructor(
+    readonly sequenceId: string,
+    readonly externalId: string,
+    readonly expectedVersion: number,
+    readonly currentVersion: number | null,
+  ) {
+    super(
+      `Knowledge sequence item ${JSON.stringify(externalId)} on ${sequenceId} is at version ${currentVersion ?? 'none'}, not ${expectedVersion}.`,
+    );
+    this.name = 'KnowledgeSequenceItemVersionError';
+  }
+}
+
+function checkKnowledgeSequenceItemVersion(
+  sequenceId: string,
+  input: { externalId: string; expectedVersion?: number },
+  stored: KnowledgeSequenceItemRecord | undefined,
+): void {
+  if (input.expectedVersion === undefined || stored?.version === input.expectedVersion) return;
+  throw new KnowledgeSequenceItemVersionError(
+    sequenceId,
+    input.externalId,
+    input.expectedVersion,
+    stored?.version ?? null,
+  );
+}
+
 /** An item field breaks the item rules (no content, a field over its limit, a bad type key). Nothing was written. */
 export class KnowledgeSequenceItemInvalidError extends TypeError {
   constructor(
@@ -525,6 +564,7 @@ export abstract class KnowledgeSequencesStorage {
     externalId: string;
     writtenBy: string;
     deletedAt?: Date;
+    expectedVersion?: number;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
     const { sequenceId, ...item } = input;
     return (await this.removeItems({ sequenceId, items: [item] }))[0]!;
@@ -1354,6 +1394,7 @@ export async function planKnowledgeSequenceItemUpserts(
       continue;
     }
     const stored = now.get(input.externalId);
+    checkKnowledgeSequenceItemVersion(sequenceId, input, stored);
     let position: string | null;
     try {
       position = positioned ? await place(input, stored) : null;
@@ -1436,6 +1477,7 @@ export function planKnowledgeSequenceItemRemoves(
   const changed = new Set<string>();
   const results: KnowledgeSequenceItemRemoveResult[] = inputs.map(input => {
     const item = now.get(input.externalId);
+    checkKnowledgeSequenceItemVersion(sequenceId, input, item);
     if (!item) return { status: 'missing' };
     if (item.deletedAt) return { status: 'unchanged', item: copyKnowledgeSequenceItem(item) };
     const removed = {
