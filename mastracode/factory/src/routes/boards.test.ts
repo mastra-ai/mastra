@@ -8,9 +8,9 @@ import { PgFactoryStorage } from '@mastra/pg';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import type { BoardAgent } from '../boards/board-agents.js';
 import { compileBoardDefinition } from '../boards/define-board.js';
 import { ownReviewBoard, ProjectBoardCache } from '../boards/project-boards.js';
+import type { ProjectAgents } from '../boards/project-boards.js';
 import { createBoardRegistry } from '../boards/registry.js';
 import type { InstalledBoard } from '../boards/registry.js';
 import { reviewBoard } from '../boards/review.js';
@@ -105,8 +105,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       auth?: RouteAuth;
       clock?: { now: number };
       release?: InstalledBoard | null;
-      /** As `MastraFactory({ agents })` declares them. */
-      agents?: readonly BoardAgent[];
+      /** The agents each project has, as a host that runs them resolves them. */
+      agents?: ProjectAgents['list'];
     } = {},
   ) {
     const clock = options.clock ?? { now: 0 };
@@ -122,7 +122,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       // As MastraFactory wires it: a project still using the retired Review board keeps it.
       reviewBoardInUse: scope => domains.workItems.reviewBoardInUse(scope),
       releaseReviewCards: (ops, scope) => domains.workItems.releaseReviewCards(ops, scope, { open: 'move' }),
-      ...(options.agents ? { agents: options.agents } : {}),
+      ...(options.agents ? { projectAgents: { list: options.agents } } : {}),
       recheckMs: RECHECK_MS,
       now: () => clock.now,
       warn: () => {},
@@ -880,23 +880,29 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     ]);
   });
 
-  it('lists the agents the host runs, and stores a board only when the host runs the agent it names', async () => {
-    const { a, orgId, base, replicaA } = await setup();
+  it("lists a project's agents, and stores a board only in a project that has the agent it names", async () => {
+    const { a, orgId, scope, base } = await setup();
+    const other = await a.projects.create({ orgId, userId: ADMIN, input: { name: 'Globex' } });
+    const otherBase = `/web/factory/projects/${other.id}/boards`;
+    const host = replica(a, orgId, {
+      agents: async project =>
+        project.factoryProjectId === scope.factoryProjectId ? [{ id: 'support-agent', name: 'Support' }] : [],
+    });
     const supportBugs = {
       ...bugsBoard,
       phases: bugsBoard.phases.map(phase =>
         phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'support-agent' } } : phase,
       ),
     };
-    const refused = await replicaA.send('POST', base, supportBugs);
+
+    const refused = await host.send('POST', otherBase, supportBugs);
     expect(refused.status).toBe(422);
     expect(refused.body).toEqual({
       error: 'unknown_agent',
       message: "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.",
     });
-    expect((await replicaA.send('GET', base)).body.agents).toEqual([{ id: 'code-agent' }]);
+    expect((await host.send('GET', otherBase)).body.agents).toEqual([{ id: 'code-agent' }]);
 
-    const host = replica(a, orgId, { agents: [{ id: 'support-agent', name: 'Support' }] });
     expect((await host.send('POST', base, supportBugs)).status).toBe(201);
     const catalog = (await host.send('GET', base)).body;
     expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);

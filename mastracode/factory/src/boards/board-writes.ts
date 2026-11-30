@@ -38,14 +38,11 @@ import { workBoard } from './work.js';
 
 export interface BoardWritesDeps {
   storage: StoredBoardsStorage;
-  /**
-   * The per-project boards: the code boards and their seeds, skills, and the cache to invalidate.
-   * `agents` are the ones a runner may name; without it, only Factory's code agent.
-   */
+  /** The per-project boards: the code boards and their seeds, skills, agents, and the cache to invalidate. */
   boards: Pick<
     ProjectBoardCache,
-    'describe' | 'invalidate' | 'codeRegistry' | 'codeSkills' | 'projectSkillNames' | 'seedFor'
-  > & { readonly agents?: readonly BoardAgent[] };
+    'describe' | 'invalidate' | 'codeRegistry' | 'codeSkills' | 'projectSkillNames' | 'projectAgents' | 'seedFor'
+  >;
   /** Read to refuse edits that would strand cards; the retired Review board's cards leave `review` through it. */
   workItems: Pick<WorkItemsStorage, 'listShared' | 'releaseReviewCards'>;
 }
@@ -128,13 +125,17 @@ export class BoardWrites {
   }
 
   /**
-   * Validates a definition the way `defineBoard()` does, plus the agents its runners name, which the
-   * host must have declared, and the skills they name: the app's, and `projectSkills`, the skills the
-   * project it is stored in created. `null` leaves the runners' skills unchecked, for a caller that
-   * checks them per project. A code board's copy is also checked against the code behaviour of its
-   * board and phase keys.
+   * Validates a definition the way `defineBoard()` does, plus what its runners name. An agent must be
+   * among `agents`, the ones the project it is stored in may name: without them, Factory's code agent.
+   * A skill must be the app's or among `projectSkills`, the skills that project created. `null` leaves
+   * the runners' skills unchecked, for a caller that checks them per project. A code board's copy is
+   * also checked against the code behaviour of its board and phase keys.
    */
-  validate(input: unknown, projectSkills?: ReadonlySet<string> | null): StoredBoardInput {
+  validate(
+    input: unknown,
+    projectSkills?: ReadonlySet<string> | null,
+    agents: readonly BoardAgent[] = FACTORY_AGENTS,
+  ): StoredBoardInput {
     const { boards } = this.deps;
     const parsed = storedBoardInputSchema.safeParse(input);
     if (!parsed.success) {
@@ -148,9 +149,9 @@ export class BoardWrites {
       }
     }
     const registry = boardRegistryOf([code ? compileStoredBoard(parsed.data, code) : compileStoredBoard(parsed.data)]);
-    const undeclared = findBoardAgentProblems(registry, boards.agents ?? FACTORY_AGENTS);
-    if (undeclared.length > 0) {
-      throw new BoardWriteError(422, { error: 'unknown_agent', message: undeclared.join(' ') });
+    const unknownAgents = findBoardAgentProblems(registry, agents);
+    if (unknownAgents.length > 0) {
+      throw new BoardWriteError(422, { error: 'unknown_agent', message: unknownAgents.join(' ') });
     }
     if (projectSkills === null) return parsed.data;
     const problems = findBoardSkillProblems(registry, boards.codeSkills, undefined, projectSkills);
@@ -163,7 +164,11 @@ export class BoardWrites {
   async create(scope: StoredBoardScope, input: unknown, writer: BoardWriter): Promise<StoredBoardRecord> {
     const key = (input as { key?: unknown } | null)?.key;
     if (typeof key === 'string') this.refuseCodeBoard(key, 'create');
-    const board = this.validate(input, await this.deps.boards.projectSkillNames(scope));
+    const board = this.validate(
+      input,
+      await this.deps.boards.projectSkillNames(scope),
+      await this.deps.boards.projectAgents(scope),
+    );
     // Factory stores its boards only into a project that has none, so they go in first.
     await this.deps.boards.describe(scope);
     const row = await stored(() =>
@@ -238,7 +243,11 @@ export class BoardWrites {
     // The project's first load stores Factory's boards.
     if (seed) await boards.describe(scope);
     const row = await this.existing(scope, key);
-    const input = this.validate({ key, ...definition }, await boards.projectSkillNames(scope));
+    const input = this.validate(
+      { key, ...definition },
+      await boards.projectSkillNames(scope),
+      await boards.projectAgents(scope),
+    );
     if (row.revision === expectedRevision && sameBoardDefinition(row, input)) {
       return { row, written: false };
     }

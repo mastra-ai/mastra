@@ -19,6 +19,7 @@ import { BoardWriteError, BoardWrites } from './board-writes.js';
 import type { BoardWriter } from './board-writes.js';
 import { defineBoard } from './define-board.js';
 import { ProjectBoardCache } from './project-boards.js';
+import type { ProjectAgents } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
 import type { InstalledBoard } from './registry.js';
 import { boardDefinitionOf } from './stored-board.js';
@@ -48,7 +49,7 @@ async function refusal(write: () => Promise<unknown>): Promise<BoardWriteError> 
 }
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on %s', backend => {
-  async function setup(host: { agents?: readonly BoardAgent[]; codeBoards?: readonly InstalledBoard[] } = {}) {
+  async function setup(host: { agents?: ProjectAgents['list']; codeBoards?: readonly InstalledBoard[] } = {}) {
     let url = ':memory:';
     if (backend === 'libsql') {
       const dir = mkdtempSync(join(tmpdir(), 'factory-board-writes-'));
@@ -69,22 +70,20 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     const orgId = `org-${randomUUID()}`;
     const project = await projects.create({ orgId, userId: 'admin', input: { name: 'Acme' } });
     const scope = { orgId, factoryProjectId: project.id };
-    const cache = (agents?: readonly BoardAgent[]) =>
-      new ProjectBoardCache({
-        codeRegistry: createBoardRegistry({ boards: host.codeBoards ?? [] }),
-        storage,
-        projects,
-        projectSkills: projectSkillNamesOf(skillOverrides),
-        ...(agents ? { agents } : {}),
-        recheckMs: 0,
-        warn: () => {},
-      });
-    const boards = cache(host.agents);
+    const boards = new ProjectBoardCache({
+      codeRegistry: createBoardRegistry({ boards: host.codeBoards ?? [] }),
+      storage,
+      projects,
+      projectSkills: projectSkillNamesOf(skillOverrides),
+      ...(host.agents ? { projectAgents: { list: host.agents } } : {}),
+      recheckMs: 0,
+      warn: () => {},
+    });
     const audits: EmitAuditInput[] = [];
     const writer: BoardWriter = { id: 'admin', audit: async input => void audits.push(input) };
     const writes = new BoardWrites({ storage, boards, workItems });
     const served = async (key: string) => (await boards.describe(scope)).registry.get(key);
-    return { storage, workItems, skillOverrides, scope, boards, cache, writes, writer, audits, served };
+    return { storage, workItems, skillOverrides, scope, boards, writes, writer, audits, served };
   }
 
   const supportBugs = {
@@ -93,13 +92,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
       phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'support-agent' } } : phase,
     ),
   };
-  const UNDECLARED = "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.";
+  const NO_SUCH_AGENT =
+    "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.";
 
-  it('refuses a board that names an agent the host did not declare, on create and on edit', async () => {
+  it('refuses a board that names an agent its project does not have, on create and on edit', async () => {
     const { writes, writer, scope, storage } = await setup();
 
     const created = await refusal(() => writes.create(scope, supportBugs, writer));
-    expect(created).toMatchObject({ status: 422, code: 'unknown_agent', message: UNDECLARED });
+    expect(created).toMatchObject({ status: 422, code: 'unknown_agent', message: NO_SUCH_AGENT });
     expect(await storage.get(scope, 'bugs')).toBeNull();
 
     await writes.create(scope, bugs, writer);
@@ -110,20 +110,25 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     expect((await storage.get(scope, 'bugs'))?.revision).toBe(1);
   });
 
-  it('stores a board that names a declared agent, and flags it once the host stops declaring the agent', async () => {
-    const { writes, writer, scope, served, boards, cache } = await setup({ agents: [{ id: 'support-agent' }] });
+  it('stores a board that names an agent of its project, and flags it once the project loses the agent', async () => {
+    const agents: BoardAgent[] = [{ id: 'support-agent', name: 'Support' }];
+    const { writes, writer, scope, boards } = await setup({ agents: async () => agents });
 
     await writes.create(scope, supportBugs, writer);
-    expect((await served('bugs'))?.phases.fixing?.runner?.agentId).toBe('support-agent');
-    expect((await boards.describe(scope)).details.get('bugs')?.problems).toEqual([]);
+    const kept = await boards.describe(scope);
+    expect(kept.registry.get('bugs')?.phases.fixing?.runner?.agentId).toBe('support-agent');
+    expect(kept.details.get('bugs')?.problems).toEqual([]);
+    expect(kept.agents).toEqual([{ id: 'code-agent' }, { id: 'support-agent', name: 'Support' }]);
 
-    // The same project served by a host that declares no agents: the board loads, with the problem on it.
-    const undeclared = await cache().describe(scope);
-    expect(undeclared.registry.get('bugs')?.phases.fixing?.runner?.agentId).toBe('support-agent');
-    expect(undeclared.details.get('bugs')?.problems).toEqual([UNDECLARED]);
+    // No board is written in between: the next load reads the project's agents again.
+    agents.length = 0;
+    const lost = await boards.describe(scope);
+    expect(lost.registry.get('bugs')?.phases.fixing?.runner?.agentId).toBe('support-agent');
+    expect(lost.details.get('bugs')?.problems).toEqual([NO_SUCH_AGENT]);
+    expect(lost.agents).toEqual([{ id: 'code-agent' }]);
   });
 
-  it('flags a code board that names an agent the host did not declare', async () => {
+  it('flags a code board that names an agent its project does not have', async () => {
     const triage = defineBoard({
       id: 'triage',
       name: 'Triage',
@@ -135,11 +140,44 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     });
     const problem = "Board 'triage' phase 'sorting' runs on agent 'support-agent', but this project has no such agent.";
 
-    const undeclared = await setup({ codeBoards: [triage] });
-    expect((await undeclared.boards.describe(undeclared.scope)).details.get('triage')?.problems).toEqual([problem]);
+    const without = await setup({ codeBoards: [triage] });
+    expect((await without.boards.describe(without.scope)).details.get('triage')?.problems).toEqual([problem]);
 
-    const declared = await setup({ codeBoards: [triage], agents: [{ id: 'support-agent' }] });
-    expect((await declared.boards.describe(declared.scope)).details.get('triage')?.problems).toEqual([]);
+    const withAgent = await setup({ codeBoards: [triage], agents: async () => [{ id: 'support-agent' }] });
+    expect((await withAgent.boards.describe(withAgent.scope)).details.get('triage')?.problems).toEqual([]);
+  });
+
+  it("fails a write, and still serves the boards, while the project's agents cannot be read", async () => {
+    let readable = true;
+    const { writes, writer, scope, boards, storage } = await setup({
+      agents: async () => {
+        if (!readable) throw new Error('agents are down');
+        return [{ id: 'support-agent' }];
+      },
+    });
+    await writes.create(scope, supportBugs, writer);
+
+    readable = false;
+    // Not a 422: the project may well have the agent.
+    await expect(writes.create(scope, { ...supportBugs, key: 'chores' }, writer)).rejects.toThrow('agents are down');
+    expect(await storage.get(scope, 'chores')).toBeNull();
+    const unread = await boards.describe(scope);
+    expect(unread.details.get('bugs')?.problems).toEqual([NO_SUCH_AGENT]);
+    expect(unread.agents).toEqual([{ id: 'code-agent' }]);
+
+    readable = true;
+    expect((await boards.describe(scope)).details.get('bugs')?.problems).toEqual([]);
+  });
+
+  it('refuses a list of project agents with an id that is not one, or one listed twice', async () => {
+    let agents: BoardAgent[] = [{ id: 'support agent' }];
+    const { writes, writer, scope } = await setup({ agents: async () => agents });
+
+    await expect(writes.create(scope, bugs, writer)).rejects.toThrow(
+      "Project agent 'support agent' is not an agent id.",
+    );
+    agents = [{ id: 'support-agent' }, { id: 'support-agent' }];
+    await expect(writes.create(scope, bugs, writer)).rejects.toThrow("Project agent 'support-agent' is listed twice.");
   });
 
   it("runs a skill the project created, and flags the phase once it's deleted", async () => {

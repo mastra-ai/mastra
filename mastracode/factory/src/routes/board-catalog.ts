@@ -57,7 +57,12 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
           if ('response' in resolved) return resolved.response;
           const project = this.deps.boards.describe
             ? await this.deps.boards.describe(resolved)
-            : { registry: await this.deps.boards.load(resolved), details: undefined, problems: [] };
+            : {
+                registry: await this.deps.boards.load(resolved),
+                details: undefined,
+                problems: [],
+                agents: FACTORY_AGENTS,
+              };
           return c.json({
             boards: [...project.registry].map(([id, board]) => ({
               id,
@@ -102,7 +107,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
               })),
             })),
             ...(project.problems.length > 0 ? { problems: [...project.problems] } : {}),
-            agents: [...(this.deps.boards.agents ?? FACTORY_AGENTS)],
+            agents: [...project.agents],
           });
         },
       }),

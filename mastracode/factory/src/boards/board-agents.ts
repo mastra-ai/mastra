@@ -8,34 +8,34 @@ import type { BoardRegistry } from './registry.js';
 
 export type { BoardAgent };
 
-/** What a phase may name when the host declares nothing: Factory's own agent. */
+/** What a phase may name in a project with no agents of its own: Factory's code agent. */
 export const FACTORY_AGENTS: readonly BoardAgent[] = Object.freeze([Object.freeze({ id: FACTORY_AGENT_ID })]);
 
 /**
- * Check `MastraFactory({ agents })` and return every agent a phase may name: Factory's code
- * agent, then the host's. Only an agent's id and name are kept, and listing the code agent only
- * names it. Its own result passes unchanged, so the checked list can be handed on.
+ * Checks the agents a host lists for a project and returns every agent the project's phases may
+ * name: Factory's code agent, then the project's. Only an agent's id and name are kept, and
+ * listing the code agent only names it.
  */
-export function assertFactoryAgents(agents: unknown): readonly BoardAgent[] {
-  if (agents === undefined) return FACTORY_AGENTS;
-  const parsed = z.array(boardAgentSchema).safeParse(agents);
-  if (!parsed.success) throw new Error("MastraFactory: 'agents' must be an array of agents with an id.");
-  const declared = new Map(FACTORY_AGENTS.map(agent => [agent.id, agent]));
+export function boardAgentsOf(projectAgents: unknown): readonly BoardAgent[] {
+  const parsed = z.array(boardAgentSchema).safeParse(projectAgents);
+  if (!parsed.success) throw new Error('Project agents must be an array of agents with an id.');
+  const agents = new Map(FACTORY_AGENTS.map(agent => [agent.id, agent]));
   const listed = new Set<string>();
   for (const agent of parsed.data) {
-    if (!isAgentId(agent.id)) throw new Error(`MastraFactory: '${agent.id}' in 'agents' is not an agent id.`);
-    if (listed.has(agent.id)) throw new Error(`MastraFactory: duplicate agent id '${agent.id}' in 'agents'.`);
+    if (!isAgentId(agent.id)) throw new Error(`Project agent '${agent.id}' is not an agent id.`);
+    if (listed.has(agent.id)) throw new Error(`Project agent '${agent.id}' is listed twice.`);
     listed.add(agent.id);
-    declared.set(agent.id, agent);
+    agents.set(agent.id, agent);
   }
-  return Object.freeze([...declared.values()]);
+  return [...agents.values()];
 }
 
-/**
- * Problems with the agents board phases name in `runner.agentId`, found when the board is
- * written or loaded instead of when a card's run sits unclaimed: Factory never runs another
- * agent's phase itself, so a phase naming an agent no host runs would start nothing.
- */
+export function sameBoardAgents(a: readonly BoardAgent[], b: readonly BoardAgent[]): boolean {
+  return (
+    a === b || (a.length === b.length && a.every((agent, i) => agent.id === b[i]?.id && agent.name === b[i]?.name))
+  );
+}
+
 /** The working phases that run on an agent outside `agents`. */
 export function findUnknownAgentPhases(
   boards: BoardRegistry,

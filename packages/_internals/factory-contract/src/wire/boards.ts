@@ -109,7 +109,7 @@ export const boardCatalogResponseSchema = z.object({
           context: z.string().optional(),
           /** @deprecated Use `context`. */
           role: z.string().optional(),
-          /** The agent that runs the phase (`runner.agentId`); `code-agent` unless a host names its own. */
+          /** The agent that runs the phase (`runner.agentId`); `code-agent` unless it names one of the project's. */
           agentId: z.string().optional(),
           /** The skill the phase's runner starts when a card enters it (`runner.skill`). */
           skill: z.string().optional(),
@@ -138,8 +138,9 @@ export const boardCatalogResponseSchema = z.object({
   /** Stored boards that could not be loaded or that a code board serves in their place, and why. */
   problems: z.array(z.string()).optional(),
   /**
-   * The agents a phase may name. The first is the default, Factory's code agent, which runs a phase
-   * that names none; the ones the host declares follow. Absent from servers older than phase agents.
+   * The agents a phase of this project may name. The first is the default, Factory's code agent,
+   * which runs a phase that names none; the project's own follow, run by the host that serves its
+   * boards. Absent from servers older than phase agents.
    */
   agents: z.array(boardAgentSchema).optional(),
 });
