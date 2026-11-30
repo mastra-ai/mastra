@@ -443,8 +443,8 @@ export class DefaultAgentExecutionEngine {
    * Close the stored signals of a parked run that was aborted. Call it before
    * the snapshot is deleted and before the abort terminal is published.
    * Returns nothing to wait for when this engine's runs never store signals.
-   * Resolves `false` when the run was left open because its committed state
-   * could not be determined yet.
+   * Resolves `false` when the run was left open: its committed state could not
+   * be determined yet, or the close did not commit.
    */
   closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
     return undefined;
@@ -1105,13 +1105,15 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     if (!context?.input?.signalsStored) return true;
     const committed = await this.#parkedRunState(workflowsStore!, snapshot);
     if (!committed) return false;
-    await closeStoredSignalRun({
-      mastra: this.mastra,
-      runId,
-      input: context.input,
-      state: committed.state,
-    });
-    return true;
+    // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
+    return (
+      (await closeStoredSignalRun({
+        mastra: this.mastra,
+        runId,
+        input: context.input,
+        state: committed.state,
+      })) ?? false
+    );
   }
 
   /**

@@ -1198,8 +1198,11 @@ export class AgentThreadStreamRuntime {
   #stalledLeaseReads = new WeakMap<LeaseProvider, Map<string, number>>();
   /** Per run, the resolution of its signals store in flight (see `#signalsStoreOf`). */
   #storeResolutions = new WeakMap<object, Promise<ThreadSignalsStore | undefined>>();
-  /** Parked storage-backed runs letting go of their thread for queued input; one release at a time per run. */
-  #releasingParkedStoredRuns = new WeakSet<AgentThreadRunRecord<any>>();
+  /**
+   * Parked storage-backed runs letting go of their thread for queued input, one release at a time per run. `again`
+   * records a trigger that arrived meanwhile, which checks the run again unless the release let go of the thread.
+   */
+  #releasingParkedStoredRuns = new WeakMap<AgentThreadRunRecord<any>, { again: boolean }>();
   // Some runtimes, such as Cloudflare Workers with a compatibility date before 2025-05-05, do not provide
   // FinalizationRegistry. There, an abandoned output that is never consumed keeps its prepared run until the
   // run finishes, is aborted, or the runtime state is reset; every other cleanup path is unchanged.
@@ -4845,8 +4848,14 @@ export class AgentThreadStreamRuntime {
     record: AgentThreadRunRecord<any>,
     canStart: () => boolean,
   ): Promise<void> {
-    if (this.#releasingParkedStoredRuns.has(record)) return;
-    this.#releasingParkedStoredRuns.add(record);
+    const inFlight = this.#releasingParkedStoredRuns.get(record);
+    if (inFlight) {
+      inFlight.again = true;
+      return;
+    }
+    const release = { again: false };
+    this.#releasingParkedStoredRuns.set(record, release);
+    let released = false;
     const { runId } = record;
     const holds = () => canStart() && state.activeThreadRunIds.get(key) === runId && this.#isParkedRun(state, runId);
     try {
@@ -4857,7 +4866,9 @@ export class AgentThreadStreamRuntime {
         const outcome = await state.storedSignals
           .runWrite(key, async (): Promise<'released' | 'kept' | 'retry'> => {
             if (!holds() || !(await this.#hasStoredRunInput(state, key, record))) return 'kept';
-            // `false`: the run's committed state isn't readable yet, so it was left open.
+            // A resume that took its hold during the read keeps the run's signals for its next model request.
+            if (!holds()) return 'kept';
+            // `false`: the run was left open, as when its committed state isn't readable yet.
             if ((await record.agent.__closeParkedRunSignals?.(runId)) === false) return 'retry';
             if (!holds()) return 'kept';
             state.activeThreadRunIds.delete(key);
@@ -4870,7 +4881,10 @@ export class AgentThreadStreamRuntime {
             return 'retry' as const;
           });
         if (outcome === 'kept') return;
-        if (outcome === 'released') break;
+        if (outcome === 'released') {
+          released = true;
+          break;
+        }
         if (attempt >= PARKED_STORED_RUN_RELEASE_RETRY_DELAYS_MS.length) {
           this.#logParkedRunReleaseFailure(record, new Error('The parked run kept the thread after every retry'));
           return;
@@ -4879,6 +4893,7 @@ export class AgentThreadStreamRuntime {
       }
     } finally {
       this.#releasingParkedStoredRuns.delete(record);
+      if (release.again && !released) this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record);
     }
     // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
     // check of the store acquires it fresh.
