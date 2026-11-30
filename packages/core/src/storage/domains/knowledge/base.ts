@@ -345,6 +345,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return {};
   }
 
+  /**
+   * Named property schemas the store supplies itself, such as the ones a hosted store keeps in its
+   * instance config. Knowledge checks each entry, skips an invalid one with a warning, and merges the
+   * rest under its config's `propertySchemas` (a name the config declares keeps the config's schema),
+   * reusing the answer for a short window. None by default.
+   *
+   * @experimental
+   */
+  async getSchemas(): Promise<Record<string, unknown>> {
+    return {};
+  }
+
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
   // adapter that hasn't moved to schema 4 fails loudly instead of returning empty results.
   materializeScope(
