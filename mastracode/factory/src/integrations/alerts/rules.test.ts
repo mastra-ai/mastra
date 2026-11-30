@@ -292,8 +292,8 @@ describe('PlatformAlertRules', () => {
     expect(state(card!).fireCount).toBe(1);
   });
 
-  it('counts overlapping deliveries that hit the same failed held resolve once, and stops retrying after a few', async () => {
-    const { ingest, drain, cards, timeline } = await setup({
+  it('counts overlapping deliveries that hit the same failed held resolve once, then records the recovery without the rule', async () => {
+    const { ingest, drain, cards, timeline, state } = await setup({
       rules: {
         ...defaultPlatformAlertRules,
         alertResolved: () => {
@@ -309,9 +309,58 @@ describe('PlatformAlertRules', () => {
     const overlapping = await Promise.allSettled([redeliver(2), redeliver(2)]);
     expect(overlapping.map(result => result.status)).toEqual(['rejected', 'rejected']);
     await expect(redeliver(3)).rejects.toThrow(/held resolve/);
-    // The third attempt gives up, so the alert's later events aren't held up behind it.
+    // The third failure records the recovery anyway, so the card doesn't stay open and the alert's
+    // later events aren't held up behind it.
     await expect(redeliver(4)).resolves.toMatchObject({ status: 'replayed' });
+    const [card] = await cards();
+    expect(timeline(card!)).toEqual(['fired', 'recovered']);
+    expect(state(card!).incidents.i1?.resolvedAt).toBeTruthy();
     await expect(redeliver(5)).resolves.toMatchObject({ status: 'replayed' });
+    expect(timeline((await cards())[0]!)).toEqual(['fired', 'recovered']);
+  });
+
+  it('records a held resolve after three transient rule errors', async () => {
+    let failures = 0;
+    const { ingest, drain, cards, timeline } = await setup({
+      rules: {
+        ...defaultPlatformAlertRules,
+        alertResolved: () => {
+          failures++;
+          throw new Error('rules service unavailable');
+        },
+      },
+    });
+    await ingest(alert('alert.opened', 'i1'));
+    await ingest(alert('alert.resolved', 'i1'), T0 + MIN);
+    await drain();
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 2 * MIN)).rejects.toThrow(/held resolve/);
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 3 * MIN)).rejects.toThrow(/held resolve/);
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 4 * MIN)).resolves.toMatchObject({ status: 'replayed' });
+    expect(failures).toBe(3);
+    expect(timeline((await cards())[0]!)).toEqual(['fired', 'recovered']);
+  });
+
+  it('drops a held resolve the rules deliberately reject, even for an overlapping delivery', async () => {
+    let evaluations = 0;
+    const { ingest, drain, cards, timeline } = await setup({
+      rules: {
+        ...defaultPlatformAlertRules,
+        alertResolved: () => {
+          evaluations++;
+          return { type: 'reject', code: 'muted', reason: 'Muted.' };
+        },
+      },
+    });
+    await ingest(alert('alert.opened', 'i1'));
+    await ingest(alert('alert.resolved', 'i1'), T0 + MIN);
+    await drain();
+    const overlapping = await Promise.allSettled([
+      ingest(alert('alert.opened', 'i1'), T0 + 2 * MIN),
+      ingest(alert('alert.opened', 'i1'), T0 + 2 * MIN),
+    ]);
+    expect(overlapping.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+    await expect(ingest(alert('alert.opened', 'i1'), T0 + 3 * MIN)).resolves.toMatchObject({ status: 'replayed' });
+    expect(evaluations).toBeLessThanOrEqual(2);
     expect(timeline((await cards())[0]!)).toEqual(['fired']);
   });
 
