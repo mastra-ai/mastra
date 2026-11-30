@@ -13,9 +13,13 @@ const isTextEntry = (target: EventTarget) =>
 /**
  * The history step a key press asks for: Cmd or Ctrl+Z undoes; Shift+Cmd or Ctrl+Z, or Ctrl+Y, redoes. A text field
  * keeps the browser's own undo for what is typed in it, and a key pressed mid-composition (an IME) is still text.
+ * Keys from an open popup are left alone.
  */
 export function historyShortcut(event: React.KeyboardEvent): 'undo' | 'redo' | undefined {
   if (event.nativeEvent.isComposing || event.altKey || !(event.metaKey || event.ctrlKey)) return undefined;
+  // Select and menu popups render in a portal, so their keys reach the builder through React but not through the DOM.
+  // Undoing behind an open popup would change the rule it is editing.
+  if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return undefined;
   if (isTextEntry(event.target)) return undefined;
   const key = event.key.toLowerCase();
   if (key === 'z') return event.shiftKey ? 'redo' : 'undo';

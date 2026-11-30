@@ -208,4 +208,21 @@ describe('RuleBuilder', () => {
     await runAction(1, 'Move out of group');
     expect(result.current?.conditions).toEqual([plan, first, second]);
   });
+
+  it('leaves the rule alone when Cmd+Z is pressed inside an open picker', async () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [{ field: 'plan', operator: 'equals', value: 'pro' }],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+    expect(result.current?.conditions).toHaveLength(2);
+
+    fireEvent.click(screen.getAllByRole('combobox', { name: 'Operator' })[0]);
+    const option = await screen.findByRole('option', { name: /^not equals$/ });
+    fireEvent.keyDown(option, { key: 'z', metaKey: true });
+    expect(result.current?.conditions).toHaveLength(2);
+
+    fireEvent.keyDown(screen.getAllByRole('button', { name: 'Rule actions' })[0], { key: 'z', metaKey: true });
+    expect(result.current?.conditions).toHaveLength(1);
+  });
 });
