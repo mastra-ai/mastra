@@ -49,6 +49,14 @@ export interface ModelPickerProps {
   'aria-label'?: string;
 }
 
+/** The trigger's leading mark: the provider's icon, or a warning triangle while the picked model can't run. */
+function TriggerMark({ blocked, icon }: { blocked: boolean; icon: ReactNode }) {
+  // `!`: a ghost button paints every icon inside it with its own icon color.
+  if (blocked)
+    return <IconExclamationTriangle aria-hidden className="size-icon-sm shrink-0 text-warning-foreground!" />;
+  return <span className="flex shrink-0">{icon}</span>;
+}
+
 const defaultProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={14} />;
 
 /**
@@ -103,14 +111,7 @@ export function ModelPicker({
       {children ?? (
         <>
           <span className="sr-only">Model: </span>
-          {value?.provider ? (
-            blocked ? (
-              // `!`: a ghost button paints every icon inside it with its own icon color.
-              <IconExclamationTriangle aria-hidden className="size-icon-sm shrink-0 text-warning-foreground!" />
-            ) : (
-              <span className="flex shrink-0">{renderProviderIcon(value.provider)}</span>
-            )
-          ) : null}
+          {value?.provider ? <TriggerMark blocked={blocked} icon={renderProviderIcon(value.provider)} /> : null}
           <span
             className={cn('truncate max-sm:max-w-28', blocked && 'text-warning-foreground')}
             data-composer-line-hidden={value?.provider ? true : undefined}

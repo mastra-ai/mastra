@@ -31,6 +31,13 @@ export interface EnvVariablesFieldProps {
   className?: string;
 }
 
+/** After `=`: the value (masked while it's a hidden secret), else the muted example. */
+function EnvValue({ value, example, masked }: { value?: string; example?: string; masked: boolean }) {
+  if (value) return <span className="syntax-string">{masked ? maskSecret(value) : value}</span>;
+  if (example) return <span className="text-placeholder select-none">{example}</span>;
+  return null;
+}
+
 /**
  * Environment variables to paste into `.env`, in code colors, copied all together. A value can be a secret, masked
  * until revealed, or left for the reader to fill in, with an example in its place. One line is a pill like any
@@ -72,11 +79,7 @@ export function EnvVariablesField({
           >
             <span className="syntax-name">{name}</span>
             <span className="syntax-comment">=</span>
-            {value ? (
-              <span className="syntax-string">{secret && !revealed ? maskSecret(value) : value}</span>
-            ) : example ? (
-              <span className="text-placeholder select-none">{example}</span>
-            ) : null}
+            <EnvValue value={value} example={example} masked={Boolean(secret) && !revealed} />
           </Txt>
         ))}
       </div>

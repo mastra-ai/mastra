@@ -122,6 +122,19 @@ const keepKeysFromList = (event: KeyboardEvent) => {
   if (event.key !== 'Escape' && event.key !== 'Tab') event.stopPropagation();
 };
 
+/** A provider's group heading, with a Recommended badge on the one to start with. */
+function GroupHeading({ provider }: { provider: ModelPickerProvider }) {
+  if (!provider.recommended) return provider.name;
+  return (
+    <span className="flex items-center gap-1.5">
+      {provider.name}
+      <Badge variant="success" size="xs" className="normal-case">
+        Recommended
+      </Badge>
+    </span>
+  );
+}
+
 /** Search, provider filters, the model list and the selected model's settings. */
 export function ModelPickerPanel({
   providers,
@@ -173,17 +186,6 @@ export function ModelPickerPanel({
   };
   // What stops the provider in view (the one filtered to, else the picked one) shows under the filters.
   const inView = providers.find(provider => provider.id === (providerFilter ?? value?.provider));
-  const groupHeading = (provider: ModelPickerProvider) =>
-    provider.recommended ? (
-      <span className="flex items-center gap-1.5">
-        {provider.name}
-        <Badge variant="success" size="xs" className="normal-case">
-          Recommended
-        </Badge>
-      </span>
-    ) : (
-      provider.name
-    );
   // A lone group's provider is already on screen (the trigger, or the pressed filter), so it needs no heading.
   const mixedProviders = shownProviders.length > 1;
   // A picked provider filter lists all its models: it is how a capped list reaches the rest.
@@ -287,7 +289,7 @@ export function ModelPickerPanel({
                 onKeyDown={keepKeysFromList}
                 // Its action leads somewhere else (a page, a dialog), so the picker steps aside.
                 onClick={event => {
-                  if ((event.target as HTMLElement).closest('a, button')) onAddProvider();
+                  if (event.target instanceof Element && event.target.closest('a, button')) onAddProvider();
                 }}
               >
                 <ModelNotice role="status" action={inView.notice.action}>
@@ -323,7 +325,10 @@ export function ModelPickerPanel({
             ) : (
               <>
                 {shownProviders.map(provider => (
-                  <CommandGroup key={provider.id} heading={mixedProviders ? groupHeading(provider) : undefined}>
+                  <CommandGroup
+                    key={provider.id}
+                    heading={mixedProviders ? <GroupHeading provider={provider} /> : undefined}
+                  >
                     {listedModels(provider).map(model => renderOption(provider, model))}
                   </CommandGroup>
                 ))}
