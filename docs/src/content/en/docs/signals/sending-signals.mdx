@@ -47,16 +47,16 @@ The model receives `<user name="Jane" sentFrom="slack">Use the latest customer n
 
 ### Tell the agent the user's time zone
 
-Put the user's IANA time zone in `metadata.timeZone`:
+Put the user's IANA time zone in `attributes.timeZone`:
 
 ```typescript
 const result = agent.sendMessage(
-  { contents: 'Remind me after lunch.', metadata: { timeZone: 'Europe/Paris' } },
+  { contents: 'Remind me after lunch.', attributes: { timeZone: 'Europe/Paris' } },
   { resourceId: 'user_123', threadId: 'thread_456' },
 )
 ```
 
-`metadata` isn't shown to the model. A [`TimeSignalProvider`](/reference/signals/time-signal-provider#zones-from-user-messages) on the agent reads the zone and adds a line with the time there to its `<current-time>` tag.
+The model sees the attribute on the user's message, as `<user timeZone="Europe/Paris">`. A [`TimeSignalProvider`](/reference/signals/time-signal-provider#zones-from-user-messages) on the agent also reads it and adds a line with the time there to its `<current-time>` tag. To keep the zone from the model, put it in `metadata.timeZone` instead: the provider reads it there too.
 
 ## Queue a follow-up
 

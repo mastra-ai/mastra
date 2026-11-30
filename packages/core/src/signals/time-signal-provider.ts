@@ -10,7 +10,7 @@ const DEFAULT_INTERVAL_MS = 15 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
 const DEFAULT_MESSAGE_ZONES = 10;
-/** Distinct `metadata.timeZone` values examined per step, cached or not, so the result never depends on the cache. */
+/** Distinct `timeZone` values examined per step, cached or not, so the result never depends on the cache. */
 const ZONE_SCAN_BUDGET = 16;
 const MAX_ZONE_LENGTH = 64;
 const ZONE_CACHE_SIZE = 256;
@@ -48,7 +48,7 @@ export type TimeSignalProviderOptions = {
    */
   align?: boolean;
   /**
-   * Also report the zones users send as `metadata.timeZone` on their messages (default `true`).
+   * Also report the zones users send as `timeZone` in the attributes or metadata of their messages (default `true`).
    * At each step the newest valid zones among the user messages in context are added after the
    * configured ones, up to `max` (default 10). `false` reports only the configured zones.
    */
@@ -145,12 +145,26 @@ function lastShown(args: ComputeStateSignalArgs): { iso?: unknown; timeZones?: u
   return shown?.metadata?.value as { iso?: unknown; timeZones?: unknown } | undefined;
 }
 
-/** The `metadata.timeZone` a user put on a message: a user signal's own metadata, or a user row's. */
-function messageTimeZone(message: MastraDBMessage): unknown {
+/**
+ * The zone a user message carries. Agent-facing signal `attributes` come first, then the signal's
+ * own `metadata`, then message `metadata`. The first one set to a non-empty string is the only one
+ * read: an invalid value there skips the message rather than falling back.
+ */
+function messageTimeZone(message: MastraDBMessage): string | undefined {
   const metadata = message.content?.metadata as
-    | { timeZone?: unknown; signal?: { metadata?: { timeZone?: unknown } } }
+    | {
+        timeZone?: unknown;
+        signal?: { attributes?: { timeZone?: unknown }; metadata?: { timeZone?: unknown } };
+      }
     | undefined;
-  return metadata?.signal?.metadata?.timeZone ?? metadata?.timeZone;
+  for (const value of [
+    metadata?.signal?.attributes?.timeZone,
+    metadata?.signal?.metadata?.timeZone,
+    metadata?.timeZone,
+  ]) {
+    if (typeof value === 'string' && value) return value;
+  }
+  return undefined;
 }
 
 function resolveMessageZoneLimit(option: TimeSignalProviderOptions['messageTimeZones']): number {
@@ -223,7 +237,7 @@ class TimeStateProcessor {
   }
 
   /**
-   * The configured zones, then the newest valid zones users sent as `metadata.timeZone`, sorted by
+   * The configured zones, then the newest valid zones users sent as `timeZone`, sorted by
    * canonical name so the list only changes when the set does. Scans newest first and stops after
    * `ZONE_SCAN_BUDGET` distinct values: a zone behind that many newer ones is left out.
    */

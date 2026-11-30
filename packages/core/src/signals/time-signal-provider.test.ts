@@ -401,7 +401,11 @@ function userRow(metadata?: Record<string, unknown>, role: 'user' | 'assistant' 
 }
 
 /** A stored signal row of `type`; `metadata` is the signal's own metadata, as sendMessage stores it. */
-function signalRow(metadata: Record<string, unknown>, type = 'user'): MastraDBMessage {
+function signalRow(
+  metadata: Record<string, unknown> | undefined,
+  type = 'user',
+  extra: { attributes?: Record<string, unknown>; messageMetadata?: Record<string, unknown> } = {},
+): MastraDBMessage {
   return {
     id: `m${++messageSeq}`,
     role: 'signal',
@@ -410,13 +414,23 @@ function signalRow(metadata: Record<string, unknown>, type = 'user'): MastraDBMe
       format: 2,
       parts: [{ type: 'text', text: 'hi' }],
       metadata: {
-        signal: { id: `s${messageSeq}`, type, tagName: type, createdAt: new Date().toISOString(), metadata },
+        ...extra.messageMetadata,
+        signal: {
+          id: `s${messageSeq}`,
+          type,
+          tagName: type,
+          createdAt: new Date().toISOString(),
+          ...(extra.attributes ? { attributes: extra.attributes } : {}),
+          ...(metadata ? { metadata } : {}),
+        },
       },
     },
   } as MastraDBMessage;
 }
 
 const zoned = (timeZone: unknown) => userRow({ timeZone });
+/** A user signal whose zone is only in its agent-facing attributes, as `sendMessage({ attributes })` stores it. */
+const attributed = (timeZone: unknown, type = 'user') => signalRow(undefined, type, { attributes: { timeZone } });
 const canonical = (timeZone: string) => new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone;
 const zonesOf = (result: ComputeStateSignalResult) => (result?.value as { timeZones: string[] }).timeZones;
 
@@ -444,6 +458,71 @@ describe('TimeSignalProvider zones from user messages', () => {
         'America/Chicago: Tuesday, December 1, 2026 at 10:15 AM CST\n' +
         'Asia/Tokyo: Wednesday, December 2, 2026 at 1:15 AM GMT+9',
     );
+  });
+
+  it('reads attributes.timeZone from user signals, and ignores it on other signals', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      attributed('Europe/Berlin', 'notification'),
+      attributed('Asia/Tokyo'),
+      attributed('America/Chicago', 'user-message'),
+    ];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'America/Chicago', 'Asia/Tokyo']);
+  });
+
+  it('takes attributes over signal metadata over message metadata, one value per message', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      signalRow({ timeZone: 'Europe/Paris' }, 'user', {
+        attributes: { timeZone: 'Asia/Tokyo' },
+        messageMetadata: { timeZone: 'America/Chicago' },
+      }),
+      signalRow({ timeZone: 'Europe/Berlin' }, 'user', { messageMetadata: { timeZone: 'America/Denver' } }),
+    ];
+    // Only the highest-precedence value on each message counts: Tokyo, then Berlin.
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Asia/Tokyo', 'Europe/Berlin']);
+  });
+
+  it('skips a message whose attribute zone is invalid, without falling back to its metadata', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      signalRow({ timeZone: 'Europe/Paris' }, 'user', { attributes: { timeZone: 'Mars/Base' } }),
+      signalRow({ timeZone: 'Europe/Berlin' }, 'user', { attributes: { timeZone: 42 } }),
+      attributed(''),
+      attributed('Asia/Tokyo'),
+    ];
+    // A non-string or empty attribute counts as unset, so Berlin's metadata is read; Mars/Base is set but invalid.
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Asia/Tokyo', 'Europe/Berlin']);
+  });
+
+  it('dedupes a zone set in attributes on one message and metadata on another', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      attributed('Asia/Tokyo'),
+      zoned('Asia/Tokyo'),
+      signalRow({ timeZone: 'Asia/Tokyo' }),
+      attributed('Etc/UTC'),
+    ];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Asia/Tokyo']);
+  });
+
+  it('counts attribute zones toward the cap of 10, newest first', async () => {
+    const zones = [
+      'Africa/Lagos',
+      'America/Chicago',
+      'America/Denver',
+      'America/Sao_Paulo',
+      'Asia/Dubai',
+      'Asia/Seoul',
+      'Asia/Tokyo',
+      'Australia/Sydney',
+      'Europe/Berlin',
+      'Europe/Paris',
+      'Pacific/Auckland',
+    ];
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = zones.map((zone, i) => (i % 2 ? attributed(zone) : zoned(zone)));
+    expect(zonesOf(await time.step())).toEqual(['UTC', ...zones.slice(1)]);
   });
 
   it('dedupes by canonical name and shows learned aliases by it, so an alias leaving adds no row', async () => {
@@ -873,6 +952,29 @@ describe('TimeSignalProvider on an agent', () => {
       await agent.generate('and now?', target);
       expect(await timeRows(memory)).toEqual([utcAndTokyo]);
       expect(prompts.at(-1)).toContain('Asia/Tokyo: Tuesday, November 24, 2026 at 5:15 PM GMT+9');
+    });
+
+    it('learns the zone a sendMessage user signal sets only in attributes, which the model also sees', async () => {
+      const memory = new MockMemory();
+      const prompts: string[] = [];
+      const agent = zoneAgent(memory, { prompts });
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      const sent = agent.sendMessage(
+        { contents: 'what time is it for me?', attributes: { timeZone: 'Asia/Tokyo' } },
+        {
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          ifActive: { behavior: 'persist' },
+          ifIdle: { behavior: 'persist' },
+        },
+      );
+      await sent.persisted;
+      await agent.generate('and now?', target);
+      expect(await timeRows(memory)).toEqual([utcAndTokyo]);
+      const prompt = prompts.at(-1)!;
+      expect(prompt).toContain('Asia/Tokyo: Tuesday, November 24, 2026 at 5:15 PM GMT+9');
+      // The attribute itself reaches the model on the user's own turn.
+      expect(prompt).toContain('timeZone=\\"Asia/Tokyo\\">what time is it for me?');
     });
 
     it.each([
