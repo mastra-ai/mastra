@@ -118,7 +118,7 @@ function recordOf(snapshot: unknown): FactoryCardRunRecord | undefined {
 }
 
 /** A sweep's answer: a run end to move the card by, and the run the card named when it ended. */
-type DeadlineAnswer = { outcome?: FactoryRunEndedBinding; runKey?: string };
+type DeadlineAnswer = { outcome?: FactoryRunEndedBinding; runKey?: string; attempts?: number };
 
 /** Whether the record was made in this phase of this board. */
 function sameVisit(previous: FactoryCardRunRecord, board: string, phase: string): boolean {
@@ -724,7 +724,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         await this.#ask(pending.deadline, pending);
         const { answer } = pending;
         if (answer && 'error' in answer) throw answer.error;
-        if (answer?.outcome) await this.#moveByOutcome(answer.outcome, answer.runKey, engine);
+        if (answer?.outcome) await this.#moveByOutcome(answer.outcome, answer, engine);
       } catch (error) {
         // One card's trouble doesn't keep the sweep from the others; the next sweep asks again.
         console.warn(`[factory] sweeping card ${workItemId} past its deadline failed`, error);
@@ -739,7 +739,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    */
   async #moveByOutcome(
     ended: FactoryRunEndedBinding,
-    runKey: string | undefined,
+    run: Omit<DeadlineAnswer, 'outcome'>,
     engine: Pick<FactoryBoardEngine, 'requestMove'>,
   ): Promise<void> {
     try {
@@ -753,8 +753,14 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       const { orgId, factoryProjectId, workItemId, role } = ended;
       await this.runFailed(
         { orgId, factoryProjectId, workItemId, role },
-        // The refusal is the failure of the run the card names.
-        { code: error.code, attempt: 1, terminal: true, decisionId: ended.runEnd!, runKey: runKey ?? ended.runEnd! },
+        // The refusal is the last failure of the run the card names, after the attempts it counted.
+        {
+          code: error.code,
+          attempt: Math.max(run.attempts ?? 0, 1),
+          terminal: true,
+          decisionId: ended.runEnd!,
+          runKey: run.runKey ?? ended.runEnd!,
+        },
       );
     }
   }
@@ -820,6 +826,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (next?.state === 'running' && next.lastOutcome !== undefined) {
       answer.outcome = ended;
       if (previous.runKey !== undefined) answer.runKey = previous.runKey;
+      if (previous.attempts !== undefined) answer.attempts = previous.attempts;
       // Still past due until the move commits: one that keeps racing edits is tried by the next sweep.
       return { ...next, deadlineAt: pending.deadlineAt + 1 };
     }

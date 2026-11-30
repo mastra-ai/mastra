@@ -891,57 +891,62 @@ describe('the workflow board engine', () => {
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['execute']);
   });
 
-  it("flags a running card past its deadline when a board rule refuses its agent's outcome, and asks the move no more", async () => {
-    const { runs } = sweptRuns({ inFlight: false });
-    const { storage, engine, item, binding } = await setup({ runs });
-    await engine.runFailed(
-      { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
-      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
-    );
-    await storage.update({
-      orgId: ORG,
-      id: item.id,
-      userId: 'agent:binding',
-      patch: {
-        metadata: {
-          [PHASE_EXIT_METADATA_KEY]: { phase: 'planning', tool: 'submit_plan', at: new Date().toISOString() },
+  it.each([1, 2])(
+    "flags a running card past its deadline when a board rule refuses its agent's outcome, and asks the move no more (after %i failed attempts)",
+    async failedAttempts => {
+      const { runs } = sweptRuns({ inFlight: false });
+      const { storage, engine, item, binding } = await setup({ runs });
+      for (let attempt = 1; attempt <= failedAttempts; attempt++) {
+        await engine.runFailed(
+          { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
+          { code: 'run_failed', attempt, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
+        );
+      }
+      await storage.update({
+        orgId: ORG,
+        id: item.id,
+        userId: 'agent:binding',
+        patch: {
+          metadata: {
+            [PHASE_EXIT_METADATA_KEY]: { phase: 'planning', tool: 'submit_plan', at: new Date().toISOString() },
+          },
         },
-      },
-    });
-    const asked: string[] = [];
-    const refusing: Pick<FactoryBoardEngine, 'requestMove'> = {
-      requestMove: async request => {
-        asked.push(request.stage);
-        return {
-          status: 'rejected',
-          transitionId: 'refused',
-          itemId: item.id,
-          code: 'forbidden',
-          reason: 'Plans wait.',
-        };
-      },
-    };
+      });
+      const asked: string[] = [];
+      const refusing: Pick<FactoryBoardEngine, 'requestMove'> = {
+        requestMove: async request => {
+          asked.push(request.stage);
+          return {
+            status: 'rejected',
+            transitionId: 'refused',
+            itemId: item.id,
+            code: 'forbidden',
+            reason: 'Plans wait.',
+          };
+        },
+      };
 
-    await engine.sweep(Date.now() + 7 * HOUR, refusing);
+      await engine.sweep(Date.now() + 7 * HOUR, refusing);
 
-    expect(asked).toEqual(['execute']);
-    expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
-    const flagged = await engine.describe({ workItemId: item.id });
-    expect(flagged).toEqual({
-      state: 'needs_attention',
-      phase: 'planning',
-      probes: 0,
-      attempts: 1,
-      lastOutcome: 'advance',
-      failure: 'forbidden',
-      reason: "A board rule refused the run's move: the board refused the move",
-    });
+      expect(asked).toEqual(['execute']);
+      expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
+      const flagged = await engine.describe({ workItemId: item.id });
+      expect(flagged).toEqual({
+        state: 'needs_attention',
+        phase: 'planning',
+        probes: 0,
+        attempts: failedAttempts,
+        lastOutcome: 'advance',
+        failure: 'forbidden',
+        reason: "A board rule refused the run's move: the board refused the move",
+      });
 
-    await engine.sweep(Date.now() + 14 * HOUR, refusing);
+      await engine.sweep(Date.now() + 14 * HOUR, refusing);
 
-    expect(asked).toEqual(['execute']);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(flagged);
-  });
+      expect(asked).toEqual(['execute']);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(flagged);
+    },
+  );
 
   it('stops a run still going past its deadline and flags the card as overdue, or looks again when the run is out of reach', async () => {
     const going = { inFlight: true, stops: false };
