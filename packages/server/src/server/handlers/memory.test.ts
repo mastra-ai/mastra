@@ -2576,6 +2576,35 @@ describe('Memory Handlers', () => {
         expect(result.metadata).toEqual({ tag: 'new', isolatedMemory: true });
       });
 
+      it('rejects an update when the thread moves to another resource after its access check', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({ threadId: 'moving-thread', resourceId: 'user-1', metadata: { tag: 'old' } });
+        const getThreadById = mockMemory.getThreadById.bind(mockMemory);
+        let moved = false;
+        const read = vi.spyOn(mockMemory, 'getThreadById').mockImplementation(async args => {
+          const thread = await getThreadById(args);
+          if (!moved && thread) {
+            moved = true;
+            await mockMemory.saveThread({ thread: { ...thread, resourceId: 'user-2', metadata: { owner: 'user-2' } } });
+          }
+          return thread;
+        });
+
+        await expect(
+          UPDATE_THREAD_ROUTE.handler({
+            ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+            agentId: 'test-agent',
+            threadId: 'moving-thread',
+            metadata: { tag: 'new' },
+          }),
+        ).rejects.toThrow(/Thread not found/);
+        read.mockRestore();
+
+        const stored = await mockMemory.getThreadById({ threadId: 'moving-thread' });
+        expect(stored?.resourceId).toBe('user-2');
+        expect(stored?.metadata).toEqual({ owner: 'user-2' });
+      });
+
       it('drops a client isolatedMemory when the thread has none stored', async () => {
         const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
         await mockMemory.createThread({ threadId: 'plain-thread', resourceId: 'user-1' });

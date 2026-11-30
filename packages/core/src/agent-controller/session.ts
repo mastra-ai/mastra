@@ -928,7 +928,7 @@ export class SessionThread {
     await store.setMetadata({ threadId, key, value });
     // Metadata writes swallow storage errors, so isolation is read back: it must never be reported on
     // while the stored thread is still ordinary.
-    if (isolating && store.hasStorage() && (await store.getMetadata({ threadId, key })) !== true) {
+    if (isolating && store.hasStorage() && (await store.getById({ threadId }))?.metadata?.[key] !== true) {
       throw new Error(`Could not save isolatedMemory for thread ${threadId}.`);
     }
   }
@@ -1190,8 +1190,10 @@ export class SessionThread {
     this.cleanupSubscription();
     const bindingGeneration = this.#set({ threadId: thread.id, preserveStartupSelection });
     if (isolated) {
-      await (session.state as SessionState).hydrate({ [ISOLATED_MEMORY_KEY]: true }, () =>
-        this.#isCurrentBinding(thread.id, bindingGeneration),
+      await (session.state as SessionState).hydrate(
+        { [ISOLATED_MEMORY_KEY]: true },
+        () => this.#isCurrentBinding(thread.id, bindingGeneration),
+        true,
       );
     }
 
@@ -3467,15 +3469,20 @@ class SessionState<TState = unknown> {
     if (changedKeys.length > 0) this.#bus.emit({ type: 'state_changed', state: after, changedKeys });
   }
 
-  /** Hydration must not overwrite successful writes held by a warm source view. */
-  hydrate(updates: Partial<TState>, shouldApply: () => boolean): Promise<boolean> {
+  /**
+   * Hydration must not overwrite successful writes held by a warm source view, unless `overwrite` says the
+   * stored values are authoritative, as for a thread created over an existing id.
+   */
+  hydrate(updates: Partial<TState>, shouldApply: () => boolean, overwrite = false): Promise<boolean> {
     const source = this.#source;
     return this.#enqueue(source, async () => {
       const pending = Object.fromEntries(
-        Object.entries(updates as Record<string, unknown>).filter(([key]) => !source.writtenKeys.has(key)),
+        Object.entries(updates as Record<string, unknown>).filter(([key]) => overwrite || !source.writtenKeys.has(key)),
       ) as Partial<TState>;
       if (Object.keys(pending).length === 0) return false;
-      return this.apply(source, pending, undefined, shouldApply, undefined, undefined, true);
+      const applied = await this.apply(source, pending, undefined, shouldApply, undefined, undefined, true);
+      if (applied && overwrite) for (const key of Object.keys(pending)) source.writtenKeys.delete(key);
+      return applied;
     });
   }
 

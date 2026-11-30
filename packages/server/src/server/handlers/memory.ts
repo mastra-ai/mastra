@@ -1987,7 +1987,7 @@ export const UPDATE_THREAD_ROUTE = createRoute({
       // Metadata is written back whole, so take it from a read just before the save: a server-owned
       // value such as isolatedMemory written while access was checked must not be lost.
       const latest = await memory.getThreadById({ threadId: effectiveThreadId! });
-      if (!latest) {
+      if (!latest || latest.resourceId !== thread.resourceId) {
         throw new HTTPException(404, { message: 'Thread not found' });
       }
       const updatedThread = {

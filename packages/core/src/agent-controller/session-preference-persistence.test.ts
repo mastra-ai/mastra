@@ -296,6 +296,22 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     expect((session.state.get() as any).isolatedMemory).toBe(true);
   });
 
+  it('turns isolatedMemory on live when thread.create reuses an isolated id after a live write', async () => {
+    const controller = createController(storage);
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const thread = await session.thread.create();
+    await session.state.set({ isolatedMemory: false } as any);
+    const memory = (await storage.getStore('memory'))!;
+    const stored = (await memory.getThreadById({ threadId: thread.id }))!;
+    await memory.saveThread({ thread: { ...stored, metadata: { ...stored.metadata, isolatedMemory: true } } });
+
+    await session.thread.create({ id: thread.id });
+
+    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata?.isolatedMemory).toBe(true);
+    expect((session.state.get() as any).isolatedMemory).toBe(true);
+  });
+
   it('rejects turning on isolatedMemory when saving it fails, and leaves it off', async () => {
     const controller = createController(storage);
     await controller.init();
