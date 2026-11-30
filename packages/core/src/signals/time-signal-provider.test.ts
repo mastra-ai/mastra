@@ -590,6 +590,31 @@ describe('TimeSignalProvider on an agent', () => {
     expect(create).toThrow('Agent "twice" has two TimeSignalProviders; use one with timeZones');
   });
 
+  it('rejects a second TimeSignalProvider even when both are already connected to other agents', () => {
+    const make = (id: string, provider: TimeSignalProvider) =>
+      new Agent({
+        id,
+        name: id,
+        instructions: 'You know the time.',
+        model: new MockLanguageModelV2(),
+        signals: [provider],
+      });
+    const utc = new TimeSignalProvider({ timeZone: 'UTC' });
+    const newYork = new TimeSignalProvider({ timeZone: 'America/New_York' });
+    make('utc', utc);
+    make('new-york', newYork);
+    expect(
+      () =>
+        new Agent({
+          id: 'both',
+          name: 'both',
+          instructions: 'You know the time.',
+          model: new MockLanguageModelV2(),
+          signals: [utc, newYork],
+        }),
+    ).toThrow('Agent "both" has two TimeSignalProviders; use one with timeZones');
+  });
+
   it('needs memory: an agent without it fails like any state lane', async () => {
     const { agent } = setup(undefined);
     await expect(agent.generate('what time is it?', { maxSteps: 1 })).rejects.toThrow(

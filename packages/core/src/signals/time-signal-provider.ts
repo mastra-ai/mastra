@@ -1,4 +1,3 @@
-import type { Agent } from '../agent/agent';
 import type { ComputeStateSignalArgs, ComputeStateSignalResult, InputProcessorOrWorkflow } from '../processors';
 
 import { SignalProvider } from './signal-provider';
@@ -277,16 +276,6 @@ export class TimeSignalProvider extends SignalProvider<'time-signals'> {
       throw new Error('TimeSignalProvider: duplicate time zone.');
     }
     this.#processor = new TimeStateProcessor(rest, zones);
-  }
-
-  connect(agent: Agent<any, any, any, any>): void {
-    // Every provider writes the one `current-time` lane, so a second would overwrite the first.
-    if (agent.listSignalProviders().some(provider => provider !== this && provider instanceof TimeSignalProvider)) {
-      throw new Error(
-        `Agent "${agent.id}" has two TimeSignalProviders; use one with timeZones to report several zones`,
-      );
-    }
-    super.connect(agent);
   }
 
   getInputProcessors(): InputProcessorOrWorkflow[] {

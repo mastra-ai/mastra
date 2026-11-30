@@ -1555,6 +1555,12 @@ export class Agent<
     const effectiveSignals: SignalProvider[] =
       config.goal && !hasGoalProvider ? [...configuredSignals, new GoalSignalProvider()] : configuredSignals;
 
+    // Every TimeSignalProvider writes the one `current-time` lane, so a second would overwrite the
+    // first. Checked here, not in connect(), because already-connected providers skip connect().
+    if (effectiveSignals.filter(p => p.id === 'time-signals').length > 1) {
+      throw new Error(`Agent "${this.id}" has two TimeSignalProviders; use one with timeZones to report several zones`);
+    }
+
     if (effectiveSignals.length > 0) {
       this.#signals = effectiveSignals;
 
