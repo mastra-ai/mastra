@@ -1184,7 +1184,16 @@ ${providerLinks}
 </Inject>`;
 }
 
-function generateGatewaysIndexPage(grouped: GroupedProviders): string {
+// Counts models the Mastra gateway serves over chat completions, which is what `mastra/` model IDs use.
+async function fetchMastraGatewayModelCount(): Promise<number> {
+  const response = await fetch('https://gateway-api.mastra.ai/v1/models', { signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`Gateway model catalog unavailable (${response.status})`);
+  const body = (await response.json()) as { data?: { endpoints?: unknown }[] };
+  if (!Array.isArray(body.data)) throw new Error('Gateway model catalog has an invalid response');
+  return body.data.filter(model => Array.isArray(model.endpoints) && model.endpoints.includes('chat')).length;
+}
+
+function generateGatewaysIndexPage(grouped: GroupedProviders, mastraGatewayModelCount: number): string {
   // Sort gateways alphabetically
   const gatewaysList = Array.from(grouped.gateways.keys()).sort((a, b) => a.localeCompare(b));
 
@@ -1225,7 +1234,7 @@ ${gatewaysList
       if (g === 'mastra') {
         return `    <CardGridItem
       title="Mastra"
-      description="One API key for models from many providers"
+      description="${mastraGatewayModelCount} models"
       href="/models/gateways/${g}"
       logo="/img/integrations/mastra.svg"
     />`;
@@ -1461,7 +1470,7 @@ async function generateDocs() {
   console.info('✅ Generated models/environment-variables.mdx');
 
   // Generate gateways overview page
-  const gatewaysIndexContent = generateGatewaysIndexPage(grouped);
+  const gatewaysIndexContent = generateGatewaysIndexPage(grouped, await fetchMastraGatewayModelCount());
   await fs.writeFile(path.join(gatewaysDir, 'index.mdx'), gatewaysIndexContent);
   console.info('✅ Generated gateways/index.mdx');
 
