@@ -159,7 +159,7 @@ describe('ComposerModelSwitcher', () => {
       const notice = await screen.findByRole('status');
       expect(notice.textContent).toContain('Set ANTHROPIC_API_KEY to use Anthropic');
 
-      fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up' }));
+      fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up?' }));
 
       const guide = await screen.findByRole('dialog', { name: 'Use your Anthropic key' });
       expect(
@@ -183,7 +183,7 @@ describe('ComposerModelSwitcher', () => {
       fireEvent.click(pills[1]);
       const notice = within(screen.getByRole('dialog')).getAllByRole('status')[0];
       expect(notice.textContent).toContain('Set MASTRA_GATEWAY_API_KEY to use the Gateway');
-      fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up' }));
+      fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up?' }));
 
       const guide = await screen.findByRole('dialog', { name: 'Set up Mastra Gateway' });
       expect(
@@ -204,7 +204,7 @@ describe('ComposerModelSwitcher', () => {
       renderSwitcher({ provider: 'anthropic', model: 'claude-sonnet-4-5' });
       await screen.findByTestId('composer-model-locked');
 
-      fireEvent.click(within(await screen.findByRole('status')).getByRole('button', { name: 'How to set it up' }));
+      fireEvent.click(within(await screen.findByRole('status')).getByRole('button', { name: 'How to set it up?' }));
 
       expect(await screen.findByRole('dialog', { name: 'Use your Anthropic key' })).toBeTruthy();
     });
@@ -215,7 +215,7 @@ describe('ComposerModelSwitcher', () => {
       window.MASTRA_PLATFORM_PROJECT_ID = 'proj_1';
       await renderAnthropic();
 
-      fireEvent.click(within(await screen.findByRole('status')).getByRole('button', { name: 'How to set it up' }));
+      fireEvent.click(within(await screen.findByRole('status')).getByRole('button', { name: 'How to set it up?' }));
 
       const guide = await screen.findByRole('dialog', { name: 'Use your Anthropic key' });
       expect(
@@ -233,7 +233,7 @@ describe('ComposerModelSwitcher', () => {
 
       const notice = await screen.findByRole('status');
       expect(notice.textContent).toContain('Set MASTRA_GATEWAY_API_KEY to use the Gateway');
-      fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up' }));
+      fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up?' }));
 
       const guide = await screen.findByRole('dialog', { name: 'Set up Mastra Gateway' });
       expect(within(guide).getByText('Add the key to .env')).toBeTruthy();
