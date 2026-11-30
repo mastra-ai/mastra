@@ -42,16 +42,19 @@ function longestCommonSubsequence(first: string[], second: string[]): number {
 
   // Each distinct item gets a number, because numbers compare faster than strings
   const codes = new Map<string, number>();
-  const encode = (items: string[]) =>
-    new Uint32Array(
-      items.map(item => {
-        const code = codes.get(item) ?? codes.size;
-        codes.set(item, code);
-        return code;
-      }),
-    );
-  const firstCodes = encode(first.slice(start, first.length - end));
-  const secondCodes = encode(second.slice(start, second.length - end));
+  // Reads only the middle in place, so no copy of the input is made
+  const encode = (items: string[]) => {
+    const encoded = new Uint32Array(items.length - start - end);
+    for (let k = 0; k < encoded.length; k++) {
+      const item = items[start + k]!;
+      const code = codes.get(item) ?? codes.size;
+      codes.set(item, code);
+      encoded[k] = code;
+    }
+    return encoded;
+  };
+  const firstCodes = encode(first);
+  const secondCodes = encode(second);
 
   let previous = new Uint32Array(secondCodes.length + 1);
   let current = new Uint32Array(secondCodes.length + 1);
