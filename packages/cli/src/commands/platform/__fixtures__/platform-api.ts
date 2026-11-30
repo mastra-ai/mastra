@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
-import { WebSocketServer } from 'ws';
 
 export const TOKEN = 'user-session';
 export const ORG_ID = 'org_1';
@@ -17,16 +16,16 @@ type Sandbox = {
   projectId: string;
   environmentId: string;
   status: 'ready' | 'destroyed';
-  provider: 'railway';
+  provider: 'railway' | 'e2b';
   request?: Record<string, unknown>;
 };
 
 /**
- * A stand-in for Mastra Platform: the control-plane API, the workspace proxy, and the Railway
- * shell that runs sandbox commands over a WebSocket. Like the real services it acts for the
- * signed-in user (the control plane also wants the organization in `x-organization-id`), answers
- * provisioning with a `provisioning` row that turns `ready` when read, refuses an agent run that
- * names no end user, and only lets a command into a sandbox with that sandbox's exec lease.
+ * A stand-in for Mastra Platform: the control-plane API and the workspace proxy. Like the real
+ * services it acts for the signed-in user (the control plane also wants the organization in
+ * `x-organization-id`), answers provisioning with a `provisioning` row that turns `ready` when read,
+ * refuses an agent run that names no end user, and reaches a sandbox only through the provider
+ * that runs it.
  */
 export async function startPlatformApi() {
   const projects = new Map<string, { id: string; name: string; slug: string; organizationId: string }>();
@@ -79,8 +78,8 @@ export async function startPlatformApi() {
     let m: RegExpMatchArray | null;
 
     // —— Workspace proxy: the user's token reaches any project in their organization ——
-    if ((m = path.match(/^\/v1\/railway\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec-lease)?$/))) {
-      const [, projectId, sandboxId, lease] = m;
+    if ((m = path.match(/^\/v1\/(railway|e2b)\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec)?$/))) {
+      const [, provider, projectId, sandboxId, exec] = m;
       if (!projects.has(projectId!)) return send(404, { error: { type: 'not_found', message: 'Project not found' } });
       if (!sandboxId && method === 'POST') {
         if (!environments.some(e => e.id === body.environmentId && e.projectId === projectId)) {
@@ -91,26 +90,40 @@ export async function startPlatformApi() {
           projectId: projectId!,
           environmentId: body.environmentId,
           status: 'ready',
-          provider: 'railway',
+          provider: provider as Sandbox['provider'],
           request: body,
         };
         sandboxes.set(sandbox.id, sandbox);
         return send(201, { id: sandbox.id, createdAt: new Date().toISOString() });
       }
       const sandbox = sandboxId ? sandboxes.get(sandboxId) : undefined;
-      if (!sandbox || sandbox.projectId !== projectId || sandbox.status === 'destroyed') {
+      // The proxy only finds a sandbox through the provider that runs it.
+      if (
+        !sandbox ||
+        sandbox.projectId !== projectId ||
+        sandbox.provider !== provider ||
+        sandbox.status === 'destroyed'
+      ) {
         return send(404, { error: { type: 'not_found', message: 'Sandbox not found' } });
       }
-      if (lease && method === 'POST') {
-        return send(200, {
-          provider: 'railway',
-          sandboxId,
-          providerResourceId: `rw_${sandboxId}`,
-          jwt: `lease-${sandboxId}`,
-          wsEndpoint: `${url.replace(/^http/, 'ws')}/ws/exec`,
-          subprotocol: 'railway-shell',
-          expiresAt: '2030-01-01T00:00:00.000Z',
-        });
+      if (exec && method === 'POST') {
+        // A `--cwd` arrives as a `cd` preamble on its own line ahead of the command, as the SDK sends it.
+        const lines = String(body.command).split('\n');
+        const command = lines.at(-1)!;
+        const cwd = lines.length > 1 ? lines[0]!.match(/cd -- '?([^' ]+)'? \|\|/)?.[1] : undefined;
+        commands.push({ sandboxId: sandbox.id, command, ...(cwd ? { cwd } : {}) });
+        const [program, ...args] = command.split(' ');
+        const result = { exitCode: 0 as number | null, stdout: '', stderr: '', truncated: false, timedOut: false };
+        if (program === 'echo') result.stdout = `${args.join(' ')}\n`;
+        else if (program === 'pwd') result.stdout = `${cwd ?? '/home/user'}\n`;
+        else if (program === 'printenv') result.stdout = `${body.env?.[args[0]!] ?? ''}\n`;
+        else if (program === 'sleep') {
+          // Never finishes on its own: it's stopped at its timeout, which the CLI must pass.
+          if (!body.timeoutSec) return;
+          await new Promise(resolve => setTimeout(resolve, body.timeoutSec * 1000));
+          Object.assign(result, { exitCode: null, timedOut: true });
+        } else Object.assign(result, { exitCode: 127, stderr: `${program}: command not found\n` });
+        return send(200, result);
       }
       if (method === 'GET') return send(200, { id: sandbox.id, createdAt: new Date().toISOString() });
       if (method === 'DELETE') {
@@ -634,40 +647,6 @@ export async function startPlatformApi() {
     handle(req, res).catch(err => res.writeHead(500).end(String(err)));
   });
 
-  // The provider shell: frames are a 1-byte stream tag (1 stdout, 3 stderr) plus the bytes, then an exit frame.
-  const shell = new WebSocketServer({ server, path: '/ws/exec', handleProtocols: () => 'railway-shell' });
-  shell.on('connection', (socket, req) => {
-    const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(/,\s*/);
-    const sandbox = [...sandboxes.values()].find(s => offered.includes(`lease-${s.id}`) && s.status === 'ready');
-    if (!sandbox) return socket.close(4401, 'invalid lease');
-    socket.on('message', (data, isBinary) => {
-      if (isBinary) return;
-      const frame = JSON.parse(String(data)) as {
-        type: string;
-        data?: { command: string; cwd?: string; env?: Record<string, string> };
-      };
-      if (frame.type !== 'init_exec') return;
-      // A `--cwd` arrives as a `cd` preamble on its own line ahead of the command, as the SDK sends it.
-      const lines = frame.data!.command.split('\n');
-      const command = lines.at(-1)!;
-      const cwd = lines.length > 1 ? lines[0]!.match(/cd -- '?([^' ]+)'? \|\|/)?.[1] : frame.data!.cwd;
-      commands.push({ sandboxId: sandbox.id, command, ...(cwd ? { cwd } : {}) });
-      const [program, ...args] = command.split(' ');
-      const out = (tag: number, text: string) => socket.send(Buffer.concat([Buffer.from([tag]), Buffer.from(text)]));
-      let exitCode = 0;
-      if (program === 'echo') out(1, `${args.join(' ')}\n`);
-      else if (program === 'pwd') out(1, `${cwd ?? '/home/user'}\n`);
-      else if (program === 'printenv') out(1, `${frame.data!.env?.[args[0]!] ?? ''}\n`);
-      else if (program === 'sleep')
-        return; // Never finishes: the caller has to give up on it.
-      else {
-        out(3, `${program}: command not found\n`);
-        exitCode = 127;
-      }
-      socket.send(JSON.stringify({ type: 'exit', data: { exit_code: exitCode } }));
-    });
-  });
-
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -689,7 +668,6 @@ export async function startPlatformApi() {
     experimentResults,
     close: () =>
       new Promise<void>(resolve => {
-        shell.close();
         server.close(() => resolve());
         server.closeAllConnections();
       }),
@@ -712,8 +690,6 @@ export async function mastraCli(platformUrl: string) {
     MASTRA_ORG_ID: ORG_ID,
     MASTRA_PLATFORM_API_URL: platformUrl,
     MASTRA_WORKSPACE_PROXY_URL: platformUrl,
-    // The stand-in shell speaks Railway's exec protocol; E2B (the default) uses E2B's own transport.
-    SANDBOX_PROVIDER: 'railway',
   };
 
   function run(args: string[], extraEnv: Record<string, string> = {}, input?: string) {
