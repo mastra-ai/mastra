@@ -42,6 +42,8 @@ export interface QueuedEnvironmentBuildsOptions {
   now?: () => Date;
   logger?: { info: (msg: string, meta?: Record<string, unknown>) => void };
   onSettled?: (projectId: string, result: EnvironmentBuildWorkflowResult) => void;
+  /** The trigger a saved change starts; defaults to `settings`. A host that builds on an environment's first save answers `manual` before it has a template. */
+  saveTrigger?: (projectId: string) => Promise<EnvironmentBuildTrigger | undefined>;
 }
 
 export class QueuedEnvironmentBuilds {
@@ -56,7 +58,7 @@ export class QueuedEnvironmentBuilds {
 
   /** A saved change builds when it moved the template inputs. */
   onEnvironmentSaved = (projectId: string): void => {
-    void this.#enqueueStart(projectId, 'settings');
+    void this.#enqueueSave(projectId);
   };
 
   onRepositoryPush = (projectId: string): void => {
@@ -122,6 +124,18 @@ export class QueuedEnvironmentBuilds {
 
   #now() {
     return (this.#options.now ?? (() => new Date()))();
+  }
+
+  async #enqueueSave(projectId: string) {
+    try {
+      const trigger = this.#options.saveTrigger ? await this.#options.saveTrigger(projectId) : 'settings';
+      if (trigger) await this.#enqueueStart(projectId, trigger);
+    } catch (error) {
+      this.#options.logger?.info('environment build enqueue failed', {
+        factoryProjectId: projectId,
+        reason: errorReason(error),
+      });
+    }
   }
 
   async #enqueueStart(projectId: string, trigger: EnvironmentBuildTrigger, delaySeconds?: number) {
