@@ -1119,6 +1119,7 @@ export class SessionThread {
       }
     }
     if (isolated) metadata[ISOLATED_MEMORY_KEY] = true;
+    else if (id && metadata[ISOLATED_MEMORY_KEY] === true) await this.assertCanIsolateMemory({ threadId: id });
     if (modelId) {
       metadata.currentModelId = modelId;
       metadata[MODEL_PERSISTENCE_VERSION_KEY] = MODEL_PERSISTENCE_VERSION;

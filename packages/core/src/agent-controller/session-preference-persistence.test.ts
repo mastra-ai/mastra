@@ -270,6 +270,37 @@ describe('AgentController session preference persistence (thinkingLevel, notific
     expect((session.state.get() as any).isolatedMemory).toBeUndefined();
   });
 
+  it('rejects startup isolation when an unbound session creates over an existing thread id that has messages', async () => {
+    const controller = createController(storage, { isolatedMemory: true });
+    await controller.init();
+    const session = await controller.createSession({
+      id: 'test-session',
+      ownerId: 'test-owner',
+      createInitialThread: false,
+      resumeLatestThread: false,
+    });
+    const memory = (await storage.getStore('memory'))!;
+    const now = new Date();
+    await memory.saveThread({
+      thread: { id: 'populated', resourceId: 'test-controller', title: '', createdAt: now, updatedAt: now },
+    });
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'earlier',
+          role: 'user',
+          threadId: 'populated',
+          resourceId: 'test-controller',
+          createdAt: now,
+          content: { format: 2, parts: [{ type: 'text', text: 'earlier work' }] },
+        },
+      ] as any,
+    });
+
+    await expect(session.thread.create({ id: 'populated' })).rejects.toThrow(/already has messages/);
+    expect((await memory.getThreadById({ threadId: 'populated' }))?.metadata?.isolatedMemory).toBeUndefined();
+  });
+
   it('keeps isolatedMemory when thread.create reuses the id of an isolated thread', async () => {
     const controller = createController(storage);
     await controller.init();
