@@ -1,3 +1,5 @@
+export { claimDueSchedules, claimScheduleFire } from './claim';
+export type { ClaimedScheduleFire } from './claim';
 export { computeNextFireAt, validateCron } from './cron';
 export { computeScheduleDefinitionHash } from './definition-hash';
 export { Scheduler, WorkflowScheduler } from './scheduler';
