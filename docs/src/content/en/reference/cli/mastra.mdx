@@ -1378,7 +1378,7 @@ mastra datasets show <datasetId>
 mastra datasets delete <datasetId>
 ```
 
-`items add --file` reads a JSON array or a JSONL file of items, each an object with an `input` and optionally a `groundTruth`. `--input` and `--ground-truth` add one item; their values are parsed as JSON when they're valid JSON and kept as text otherwise. Deleting items creates a new dataset version, and earlier versions keep them.
+`items add --file` reads a JSON array or a JSONL file of items, each an object with an `input` and optionally a `groundTruth`. `--input` and `--ground-truth` add one item; their values are parsed as JSON when they're valid JSON and kept as text otherwise. Deleting items creates a new dataset version, and earlier versions keep them. Pass `--dataset-version <version>` to `items list` to see the items as they were at that version.
 
 ```bash
 mastra datasets experiments list <datasetId>

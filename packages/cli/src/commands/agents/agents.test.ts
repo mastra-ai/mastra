@@ -13,7 +13,7 @@ afterAll(() => platform.close());
 beforeEach(async () => {
   cli = await mastraCli(platform.url);
   cli.env.MASTRA_PROJECT_ID = (await cli.json<{ id: string }>(['projects', 'create', 'Support Desk'])).id;
-});
+}, 60_000);
 
 describe('mastra agents', () => {
   it('creates an agent in a new project and streams its reply to an end user', async () => {

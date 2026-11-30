@@ -407,7 +407,12 @@ export async function startPlatformApi() {
       };
       if (sub === 'items' && !subId && method === 'GET') {
         const search = searchParams.get('search');
-        const live = items.filter(i => !i.deleted && (!search || JSON.stringify(i.input).includes(search)));
+        const at = searchParams.has('version') ? Number(searchParams.get('version')) : undefined;
+        const present = (i: Record<string, unknown>) =>
+          at === undefined
+            ? !i.deleted
+            : Number(i.datasetVersion) <= at && (!i.deleted || Number(i.deletedAtVersion) > at);
+        const live = items.filter(i => present(i) && (!search || JSON.stringify(i.input).includes(search)));
         return paged('items', live);
       }
       if (sub === 'items' && !subId && method === 'POST') return send(200, addItem(body));
@@ -419,6 +424,7 @@ export async function startPlatformApi() {
         if (!item) return send(404, { error: 'Item not found' });
         item.deleted = true;
         dataset.version = Number(dataset.version) + 1;
+        item.deletedAtVersion = dataset.version;
         return send(200, { success: true });
       }
       if (sub === 'experiments' && !subId) {
