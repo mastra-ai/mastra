@@ -67,6 +67,10 @@ export class QueuedEnvironmentBuilds {
     void this.#enqueueStart(projectId, 'session');
   };
 
+  /** Queues a start for any trigger; the host picks `manual` for an environment's first build. */
+  enqueue = (projectId: string, trigger: EnvironmentBuildTrigger): Promise<void> =>
+    this.#enqueueStart(projectId, trigger);
+
   /** Starts a build now and queues its first check; for routes that answer with the build id. */
   start = async (projectId: string, trigger: EnvironmentBuildTrigger): Promise<EnvironmentBuildOutcome> => {
     const deps = await this.#options.deps(projectId);
