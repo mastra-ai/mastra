@@ -798,6 +798,7 @@ describe('ProviderList with several subscriptions of one provider', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
     expect(screen.queryByRole('button', { name: 'Complete sign in' })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Authorization code')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Open authorization page' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
     await user.keyboard('{Enter}');
 

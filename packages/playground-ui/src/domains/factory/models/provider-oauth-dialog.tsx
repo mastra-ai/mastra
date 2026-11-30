@@ -97,7 +97,7 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
           <Txt as="p" variant="caption" tone="muted">
             {session.instructions}
           </Txt>
-          <Button icon={<IconSquareArrowTopRight />} onClick={() => openAuthorizationUrl(session.url)}>
+          <Button icon={<IconSquareArrowTopRight />} disabled={ended} onClick={() => openAuthorizationUrl(session.url)}>
             Open authorization page
           </Button>
           <Input
@@ -118,7 +118,7 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
           )}
         </DialogBody>
         <DialogFooter>
-          {/* The way out takes the focus the removed action held. */}
+          {/* An ended sign-in leaves this one control, which takes the focus. */}
           <DialogCancel ref={ended ? focusOnAttach : undefined}>Cancel</DialogCancel>
           {!ended && (
             <DialogAction
