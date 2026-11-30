@@ -10988,10 +10988,10 @@
       "reason": "seed-rule-b"
     },
     "packages/core/src/agent/__tests__/thread-stream-initial-history-agent.test.ts": {
-      "tier": "out",
-      "since": "2026-11-14",
-      "last_failure": null,
-      "reason": "seed-rule-b"
+      "tier": "in",
+      "since": "2026-11-30",
+      "last_failure": "2026-11-30",
+      "reason": "versioning-fail"
     },
     "packages/core/src/agent/__tests__/thread-stream-initial-history.test.ts": {
       "tier": "out",
