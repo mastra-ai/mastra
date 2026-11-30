@@ -154,6 +154,11 @@ export interface ModelCatalog {
   >;
   /** Drops cached auth so the next `listAvailableModels` call sees a credential change. */
   invalidateAvailableModelsCache?: () => void;
+  /**
+   * The host connects Mastra Gateway itself (and lists its models where it wants them), so tenant
+   * callers get neither the Gateway's models nor a Gateway provider row from this catalog.
+   */
+  gatewayServedByHost?: boolean;
   listModes?: () => Array<{ id: string; defaultModelId?: string }>;
   getDefaultMode?: () => { defaultModelId?: string };
   getSession?: (sessionId: string) => Promise<OMSession | undefined>;
@@ -196,7 +201,12 @@ async function listCatalogModels(
   tenantCredentials: CredentialRecord[] | undefined,
 ): Promise<CatalogModel[]> {
   const models = await controller.listAvailableModels();
-  if (!tenantCredentials || models.some(m => m.provider === MASTRA_GATEWAY_CATALOG_PROVIDER)) return models;
+  if (
+    !tenantCredentials ||
+    controller.gatewayServedByHost ||
+    models.some(m => m.provider === MASTRA_GATEWAY_CATALOG_PROVIDER)
+  )
+    return models;
   const gateway = (await new MastraGateway().fetchProviders())[MASTRA_GATEWAY_CATALOG_PROVIDER];
   const gatewayModels = (gateway?.models ?? []).map(modelName => ({
     id: `${MASTRA_GATEWAY_CATALOG_PROVIDER}/${modelName}`,
