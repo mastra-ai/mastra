@@ -52,17 +52,21 @@ describe('Prebuild test routing', () => {
     expect(result.flags.e2e_changed).toBe(true);
   });
 
-  test('splits 500 or more unit test files across three affected-unit jobs', () => {
+  test('gives each affected-unit job about 300 unit test files, up to eight jobs', () => {
     const unitTests = (count: number) => Array.from({ length: count }, (_, i) => `packages/core/src/t${i}.test.ts`);
     const changedFiles = ['packages/core/src/index.ts'];
+    const shards = (affectedTests: string[], fullSuite = false) =>
+      route({ changedFiles, affectedTests, fullSuite }).unitShards;
 
-    expect(route({ changedFiles, affectedTests: unitTests(499) }).unitShards).toEqual([1]);
-    expect(route({ changedFiles, affectedTests: unitTests(500) }).unitShards).toEqual([1, 2, 3]);
+    expect(shards(unitTests(1))).toEqual([1]);
+    expect(shards(unitTests(300))).toEqual([1]);
+    expect(shards(unitTests(301))).toEqual([1, 2]);
+    expect(shards(unitTests(2000))).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(shards(unitTests(5000))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     // E2E tests run in their own job, so they don't count toward the split.
-    const mixed = [...unitTests(499), 'packages/core/src/a.e2e.test.ts'];
-    expect(route({ changedFiles, affectedTests: mixed }).unitShards).toEqual([1]);
+    expect(shards([...unitTests(300), 'packages/core/src/a.e2e.test.ts'])).toEqual([1]);
     // The full suite shards itself; the affected-unit job doesn't run.
-    expect(route({ changedFiles, affectedTests: unitTests(600), fullSuite: true }).unitShards).toEqual([1]);
+    expect(shards(unitTests(600), true)).toEqual([1]);
   });
 
   test('a lockfile-only change starts the suites that install published packages', () => {
@@ -110,7 +114,7 @@ describe('Prebuild test tiers', () => {
     route({ ...input, storeNames: ['pg', 'libsql'], tiers: { tiers: { files: tierFiles }, fullTestsLabel } } as never);
 
   test('drops quiet files the PR does not edit, before deciding the unit shards', () => {
-    const many = Array.from({ length: 499 }, (_, i) => `packages/core/src/t${i}.test.ts`);
+    const many = Array.from({ length: 300 }, (_, i) => `packages/core/src/t${i}.test.ts`);
     const result = tiered({
       changedFiles: ['packages/core/src/index.ts'],
       affectedTests: [...many, 'packages/core/src/quiet.test.ts', 'packages/core/src/quiet.e2e.test.ts'],
