@@ -77,9 +77,6 @@ export const BUILD_MESSAGES = {
     `The environment's latest saved change failed to build, so this sandbox runs the previous build: ${reason}`,
   /** Sent to each session that waited on a build that finished. */
   finished: 'The environment build finished. Run the command again to start the sandbox.',
-  /** The environment was saved again after this session set up its sandbox: the sandbox is set up again with it. */
-  environmentChanged:
-    'The environment changed while this session waited for its build. Run the command again to start the sandbox with the change.',
 };
 
 export class EnvironmentBuildRunner {
@@ -212,6 +209,11 @@ export class EnvironmentBuildRunner {
     void this.start(project.id, 'session');
   };
 
+  /** Whether this runner can build at all; without source control every build is unavailable. */
+  get canBuild(): boolean {
+    return Boolean(this.#deps.sandbox?.builds && this.#deps.sourceControl);
+  }
+
   /**
    * Decide whether a session's sandbox boots now. It boots from the finished
    * build when that build has the environment as saved now. With no finished
@@ -221,11 +223,6 @@ export class EnvironmentBuildRunner {
    * retried here, since it would fail the same way; a session then boots the
    * previous build if there is one, else it is refused with the failure.
    */
-  /** Whether this runner can build at all; without source control every build is unavailable. */
-  get canBuild(): boolean {
-    return Boolean(this.#deps.sandbox?.builds && this.#deps.sourceControl);
-  }
-
   readonly awaitEnvironmentBuild = async (
     project: FactoryProject,
     waiter: EnvironmentBuildWaiter,

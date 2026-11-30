@@ -22,8 +22,7 @@ import type {
 import { getFactoryAuthUserFromContext, getFactoryAuthUserId } from './auth.js';
 import { REVIEW_CONTEXT } from './boards/define-board.js';
 import type { RepositoryAccess, VersionControl } from './capabilities/version-control.js';
-import { BUILD_MESSAGES } from './environment/build-runner.js';
-import { environmentBuildInputs, redactCredentials } from './environment/build.js';
+import { redactCredentials } from './environment/build.js';
 import { recordedHeadResolver } from './environment/heads.js';
 import type { EnvironmentHeads } from './environment/heads.js';
 import { groupRepositoryIds, groupedRepositoryAccess } from './environment/repository-access.js';
@@ -847,13 +846,6 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         sessionEnvironment.project;
       const decision = await options.awaitEnvironmentBuild!(project, { sessionId: session.sessionId });
       if (decision.refuse) throw new EnvironmentNotBuiltError(decision.refuse);
-      // The sandbox was set up with the environment as saved when the workspace resolved; one saved
-      // again since boots with stale setup commands and settings, so the next command resolves anew.
-      const current = await resolveProjectEnvironment(storage, project);
-      if (environmentBuildInputs(current) !== environmentBuildInputs(sessionEnvironment.environment)) {
-        await workspaceRegistry.invalidateSession(session.sessionId);
-        throw new EnvironmentNotBuiltError(BUILD_MESSAGES.environmentChanged);
-      }
       builtHeads = project.activeTemplateHeads ?? undefined;
       setSessionEnvironmentBuildNote(session.sessionId, decision.note ?? null);
       buildDecided = true;
