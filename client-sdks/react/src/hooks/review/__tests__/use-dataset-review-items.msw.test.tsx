@@ -221,6 +221,29 @@ describe('useReviewItems', () => {
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
       expect(result.current.data?.map(item => item.scores)).toEqual([{}, { accuracy: 0.5, tone: 1 }]);
     });
+
+    it('does not load the scores of experiments with nothing in the queue', async () => {
+      servePagedResults({
+        [EXPERIMENT_ID]: manyResults(1, [0]),
+        [OTHER_EXPERIMENT_ID]: manyResults(1, [], OTHER_EXPERIMENT_ID),
+      });
+      const scoreRequests: string[] = [];
+      server.use(
+        http.get(`${BASE_URL}/api/scores/run/:experimentId`, ({ params }) => {
+          scoreRequests.push(String(params.experimentId));
+          return HttpResponse.json(scoresResponse([]));
+        }),
+      );
+
+      const { result } = renderHook(
+        () => useInfiniteReviewItems({ experiments: [experiment, { ...experiment, id: OTHER_EXPERIMENT_ID }] }),
+        { wrapper: makeWrapper() },
+      );
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(result.current.data).toHaveLength(1);
+      expect(scoreRequests).toEqual([EXPERIMENT_ID]);
+    });
   });
 
   describe('when the experiment result ran against an agent', () => {
