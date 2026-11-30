@@ -7,6 +7,7 @@ import { startsInAutoPhase } from '../boards/phase-automation.js';
 import { pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
+import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { failureLabel } from '../rules/public-failure-reason.js';
 import { markRunInterrupted } from '../rules/transition-service.js';
@@ -720,16 +721,32 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         await this.#ask(pending.deadline, pending);
         const { answer } = pending;
         if (answer && 'error' in answer) throw answer.error;
-        if (answer?.outcome) {
-          await applyPhaseOutcome(
-            { storage: this.#context.workItems, boards: this.#context.boards, boardEngine: engine },
-            answer.outcome,
-          );
-        }
+        if (answer?.outcome) await this.#moveByOutcome(answer.outcome, engine);
       } catch (error) {
         // One card's trouble doesn't keep the sweep from the others; the next sweep asks again.
         console.warn(`[factory] sweeping card ${workItemId} past its deadline failed`, error);
       }
+    }
+  }
+
+  /**
+   * Moves a card a sweep found past its deadline by the outcome its agent reported. Nothing asks
+   * that run's outcome again, and a sweep starts no run, so a board rule's refusal is the card's
+   * last failure: it is flagged with it, and no later sweep finds the card past its deadline.
+   */
+  async #moveByOutcome(ended: FactoryRunEndedBinding, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<void> {
+    try {
+      await applyPhaseOutcome(
+        { storage: this.#context.workItems, boards: this.#context.boards, boardEngine: engine },
+        ended,
+      );
+    } catch (error) {
+      if (!(error instanceof FactoryRuleRejectedError)) throw error;
+      const { orgId, factoryProjectId, workItemId, role } = ended;
+      await this.runFailed(
+        { orgId, factoryProjectId, workItemId, role },
+        { code: error.code, attempt: 1, terminal: true, decisionId: ended.runEnd! },
+      );
     }
   }
 
