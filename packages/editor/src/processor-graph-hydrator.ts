@@ -16,6 +16,7 @@ import type { ProcessorProvider } from '@mastra/core/processor-provider';
 import { PhaseFilteredProcessor } from '@mastra/core/processor-provider';
 import type { StoredProcessorGraph, ProcessorGraphEntry, ProcessorGraphStep } from '@mastra/core/storage';
 import { createWorkflow, createStep } from '@mastra/core/workflows';
+import type { AnyWorkflow } from '@mastra/core/workflows';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type { Mastra } from '@mastra/core';
 
@@ -147,8 +148,9 @@ function buildWorkflow(
   workflowId: string,
   ctx: HydrationContext,
 ): ProcessorWorkflow | undefined {
-  // Resolve all steps and convert to workflow steps
-  let workflow = createWorkflow({
+  // Resolve all steps and convert to workflow steps. The graph is stored data, so each step's types are only known
+  // at runtime: the chain is typed as any workflow rather than threading step types through `.then()` and `.map()`.
+  let workflow: AnyWorkflow = createWorkflow({
     id: workflowId,
     inputSchema: ProcessorStepSchema,
     outputSchema: ProcessorStepSchema,

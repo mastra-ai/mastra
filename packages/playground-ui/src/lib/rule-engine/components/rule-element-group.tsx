@@ -46,7 +46,8 @@ export function RuleElementGroup({
           />
           <ElementRuleRow
             itemSchema={itemSchema}
-            itemType={items ? getPropertyType(items) : undefined}
+            // Items of unknown type are compared as strings, so the condition can still be edited.
+            itemType={items ? getPropertyType(items) : 'string'}
             rule={condition}
             onChange={rule => replace(index, rule)}
             onRemove={() => onChange({ ...group, conditions: group.conditions.filter((_, i) => i !== index) })}

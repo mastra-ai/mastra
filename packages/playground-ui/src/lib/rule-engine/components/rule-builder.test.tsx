@@ -30,6 +30,7 @@ const schema: JsonSchema = {
       items: { type: 'object', properties: { name: { type: 'string', title: 'Name' } } },
     },
     tags: { type: 'array', title: 'Tags', items: { type: 'string' } },
+    aliases: { type: 'array', title: 'Aliases' },
   },
 };
 
@@ -315,6 +316,20 @@ describe('RuleBuilder', () => {
     expect(result.current?.conditions[0]?.value).toEqual({
       operator: 'AND',
       conditions: [{ field: '', operator: 'equals', value: 'urgent' }],
+    });
+  });
+  it('compares the items of an array without an item schema as strings', async () => {
+    const result = renderBuilder({ operator: 'AND', conditions: [{ field: 'plan', operator: 'equals', value: '' }] });
+
+    await choose(screen.getByRole('combobox', { name: 'Field' }), /^Aliases$/);
+    const items = screen.getByRole('group', { name: 'Item conditions' });
+    await choose(within(items).getByRole('combobox', { name: 'Operator' }), /^contains$/);
+    fireEvent.change(within(items).getByRole('textbox', { name: 'Value' }), { target: { value: 'acme' } });
+
+    expect(result.current?.conditions[0]).toEqual({
+      field: 'aliases',
+      operator: 'some',
+      value: { operator: 'AND', conditions: [{ field: '', operator: 'contains', value: 'acme' }] },
     });
   });
 });
