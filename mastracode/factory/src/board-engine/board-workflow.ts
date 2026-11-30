@@ -39,8 +39,8 @@ const runStateSchema = z.object({
   reason: z.string().optional(),
   /** Which attempt at running this phase failed last; a phase starts with none. */
   attempts: z.number().int().nonnegative().optional(),
-  /** When a move last started a run on the card (epoch ms): a stop from before it was of an earlier run. */
-  runStartedAt: z.number().int().nonnegative().optional(),
+  /** The key of the run decision the card's last move queued in this phase: a Stop of another run isn't its. */
+  runKey: z.string().optional(),
   /** The failure code that left the card needing attention, never its error text. */
   failure: z.string().optional(),
   /** The latest failed attempts heard (decision id and attempt), so telling of one again counts nothing. */
@@ -57,7 +57,7 @@ const runStateSchema = z.object({
  */
 export type FactoryCardRunState = Omit<
   FactoryCardRunRecord,
-  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runStartedAt'
+  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey'
 >;
 
 /** Everything the run carries from one input to the next. */

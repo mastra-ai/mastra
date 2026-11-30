@@ -22,7 +22,9 @@ export function createRunStopMarker({
   runInFlight = async () => false,
 }: {
   auth: Pick<RouteAuth, 'enabled' | 'ensureUser' | 'tenant'>;
-  workItems: () => Pick<WorkItemsStorage, 'requestRunBindingStop' | 'listRunBindingsForSession'> | undefined;
+  workItems: () =>
+    | Pick<WorkItemsStorage, 'requestRunBindingStop' | 'listRunBindingsForSession' | 'listDeferredDecisions'>
+    | undefined;
   boardEngine?: () => Pick<FactoryBoardEngine, 'runStopped'> | undefined;
   /** Whether a run is going on the session, read before the abort ends it. */
   runInFlight?: (sessionId: string) => Promise<boolean>;
@@ -40,24 +42,36 @@ export function createRunStopMarker({
     if (!match || !storage) return next();
     const sessionId = decodeURIComponent(match[1]!);
     const engine = boardEngine();
-    // Before the abort: a run a person starts after it is another run, which this Stop leaves alone.
-    const stoppedAt = Date.now();
     let stopped: Parameters<NonNullable<FactoryBoardEngine['runStopped']>>[0][] = [];
     try {
       const orgId = await callerOrgId(c);
       if (orgId) {
-        await storage.requestRunBindingStop({ orgId, sessionId, at: new Date(stoppedAt) });
+        await storage.requestRunBindingStop({ orgId, sessionId, at: new Date() });
         // The seats the stop is for, read before the abort can end them.
         if (engine?.runStopped && (await runInFlight(sessionId))) {
-          stopped = (await storage.listRunBindingsForSession({ orgId, sessionId }))
-            .filter(binding => binding.status === 'active')
-            .map(({ orgId, factoryProjectId, workItemId, role }) => ({
-              orgId,
-              factoryProjectId,
-              workItemId,
-              role,
-              stoppedAt,
-            }));
+          const bindings = (await storage.listRunBindingsForSession({ orgId, sessionId })).filter(
+            binding => binding.status === 'active',
+          );
+          stopped = await Promise.all(
+            bindings.map(async ({ orgId, factoryProjectId, workItemId, role }) => {
+              // The phase run going is the card's leased run decision of this role: naming it lets
+              // the card's run tell this Stop from one of a run a person started after it.
+              const leased = await storage.listDeferredDecisions(orgId, factoryProjectId, {
+                statuses: ['leased'],
+                workItemId,
+              });
+              const run = leased.find(
+                ({ decision }) => decision.type === 'invokeSkill' && decision.role === role,
+              )?.decision;
+              return {
+                orgId,
+                factoryProjectId,
+                workItemId,
+                role,
+                ...(run ? { runKey: String(run.idempotencyKey) } : {}),
+              };
+            }),
+          );
         }
       }
     } catch (error) {

@@ -657,18 +657,17 @@ describe('the workflow board engine', () => {
   it('leaves a stopped card in its phase needing attention, and a card no run works as it was', async () => {
     const { storage, engine, mastra, item, binding } = await setup();
     const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    const stop = () => ({ ...seat, stoppedAt: Date.now() });
     // Nothing recorded working the phase yet: a Stop of the session flags nothing.
-    await engine.runStopped(stop());
+    await engine.runStopped(seat);
     await expect(engine.describe({ workItemId: item.id })).resolves.toBeUndefined();
 
     await engine.runFailed(seat, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
     // A session working another role's phase doesn't stop this one.
-    await engine.runStopped({ ...stop(), role: 'review' });
+    await engine.runStopped({ ...seat, role: 'review' });
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
 
-    await engine.runStopped(stop());
-    await engine.runStopped(stop());
+    await engine.runStopped(seat);
+    await engine.runStopped(seat);
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'needs_attention',
       phase: 'planning',
@@ -693,11 +692,12 @@ describe('the workflow board engine', () => {
   it('leaves the run a person started again alone when the Stop of the one before it is told late', async () => {
     const { storage, engine, item, binding } = await setup();
     const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    // A person stopped the card's run, then started the card again before the Stop's notice came.
-    const stoppedAt = Date.now();
-    await new Promise(resolve => setTimeout(resolve, 5));
+    // A person stopped the card's run, then started the card again before the Stop's notice came:
+    // the notice names the run before, whatever either process's clock reads.
     await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
-    await engine.runStopped({ ...seat, stoppedAt });
+    const [started] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+    const runKey = String(started!.decision.idempotencyKey);
+    await engine.runStopped({ ...seat, runKey: 'ingress-before:planning:plan' });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'running',
       phase: 'planning',
@@ -705,7 +705,7 @@ describe('the workflow board engine', () => {
     });
 
     // A Stop of the run going now still flags the card.
-    await engine.runStopped({ ...seat, stoppedAt: Date.now() });
+    await engine.runStopped({ ...seat, runKey });
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
       state: 'needs_attention',
       reason: 'Stopped by a person.',

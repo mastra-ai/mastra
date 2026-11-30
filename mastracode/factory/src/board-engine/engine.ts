@@ -44,9 +44,12 @@ export type FactoryRunEndedBinding = Pick<
 /** A card and the role whose runs work it: the seat a run of the card's phase sits in, bound or not yet. */
 export type FactoryCardSeat = Pick<FactoryRunEndedBinding, 'role' | 'orgId' | 'factoryProjectId' | 'workItemId'>;
 
-/** A person's Stop of a card's run: the seat, and when the Stop was asked (epoch ms), before the abort. */
+/**
+ * A person's Stop of a card's run: the seat, and the key (`idempotencyKey`) of the phase run decision
+ * the stopped run was started by, read before the abort. Without one, the Stop names no run.
+ */
 export interface FactoryCardStop extends FactoryCardSeat {
-  stoppedAt: number;
+  runKey?: string;
 }
 
 /** One failed attempt at running a card's phase: its failure code, never its error text. */
@@ -110,7 +113,7 @@ export interface FactoryBoardEngine {
   /**
    * Tells the engine that a person stopped the run of a session bound to a card, for an engine
    * that keeps what a card is doing. The card stays in its phase until someone starts it again.
-   * A Stop asked before the card's current run started was of an earlier run, and changes nothing.
+   * A Stop naming another run than the one the card's last move started (one before a restart) changes nothing.
    */
   runStopped?(stop: FactoryCardStop): Promise<void>;
   /**

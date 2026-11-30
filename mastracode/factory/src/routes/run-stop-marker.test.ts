@@ -116,6 +116,17 @@ describe('createRunStopMarker', () => {
 
   it('tells the board engine of the stop once the abort succeeded, for each card the session was running', async () => {
     const { workItems, binding } = await setupWithBinding();
+    // The card's phase run going on the session, as the dispatcher leased it; a decision of another
+    // role, or no run at all, names nothing.
+    const decisions = vi.spyOn(workItems, 'listDeferredDecisions');
+    decisions.mockImplementation(async (_orgId, _project, filter) =>
+      filter?.workItemId === binding.workItemId && filter.statuses?.includes('leased')
+        ? [
+            { decision: { type: 'invokeSkill', role: 'review', idempotencyKey: 'ingress-1:review:check' } },
+            { decision: { type: 'invokeSkill', role: 'work', idempotencyKey: 'ingress-2:execute:build' } },
+          ].map(record => record as unknown as Awaited<ReturnType<WorkItemsStorage['listDeferredDecisions']>>[number])
+        : [],
+    );
     const heard: unknown[] = [];
     let running = false;
     const app = new Hono();
@@ -145,7 +156,7 @@ describe('createRunStopMarker', () => {
           factoryProjectId: 'project-1',
           workItemId: binding.workItemId,
           role: 'work',
-          stoppedAt: expect.any(Number),
+          runKey: 'ingress-2:execute:build',
         },
       ]),
     );

@@ -97,7 +97,7 @@ function carried(previous: FactoryCardRunRecord): Partial<FactoryCardRunRecord> 
     ...(previous.countedRunEnds ? { countedRunEnds: previous.countedRunEnds } : {}),
     ...(previous.appliedMoves ? { appliedMoves: previous.appliedMoves } : {}),
     ...(previous.countedFailures ? { countedFailures: previous.countedFailures } : {}),
-    ...(previous.runStartedAt !== undefined ? { runStartedAt: previous.runStartedAt } : {}),
+    ...(previous.runKey !== undefined ? { runKey: previous.runKey } : {}),
   };
 }
 
@@ -350,7 +350,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       countedRunEnds: _counted,
       appliedMoves: _applied,
       countedFailures: _failures,
-      runStartedAt: _started,
+      runKey: _run,
       board: _board,
       ...state
     } = recorded;
@@ -383,11 +383,14 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     // A refused move, or one that left the card where it was, changes nothing the card was doing there.
     if (sameVisit(previous, board, phase) && previous.state && !run) return previous;
     // The outcome that ended the last phase, and the inputs already heard, outlive the move.
+    const { runKey: _before, ...carriedOn } = carried(previous);
     const kept = {
-      ...carried(previous),
+      ...carriedOn,
       ...(result.status === 'accepted'
         ? { appliedMoves: [...applied, result.transitionId].slice(-APPLIED_MOVES) }
         : {}),
+      // The run this visit's move queued, so a Stop of a run before it can be told apart.
+      ...(run ? { runKey: run.idempotencyKey } : {}),
     };
     if (kind !== 'working') return { state: kind, phase, board, probes: 0, ...kept };
     // The dispatcher's own rule for a run that starts without a person: never on an outside
@@ -400,7 +403,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
         item.autonomyArmedAt != null ||
         startsInAutoPhase(boards, item, run));
     if (!goAhead) return { state: 'awaiting_start', phase, board, probes: 0, ...kept };
-    return { state: 'running', phase, board, probes: 0, ...kept, runStartedAt: Date.now() };
+    return { state: 'running', phase, board, probes: 0, ...kept };
   }
 
   /**
@@ -526,7 +529,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     previous: FactoryCardRunRecord,
   ): Promise<FactoryCardRunRecord | undefined> {
     // Told late, a Stop of the run before a person started the card again is not this run's.
-    if (previous.runStartedAt !== undefined && seat.stoppedAt < previous.runStartedAt) return undefined;
+    if (seat.runKey !== undefined && previous.runKey !== undefined && seat.runKey !== previous.runKey) return undefined;
     const item = await this.#context.workItems.get({ orgId: seat.orgId, id: seat.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase || !RUN_STATES.has(previous.state)) return undefined;
