@@ -114,6 +114,24 @@ describe('Observational memory on D1 (unsupported store)', () => {
     expect(prompts).toHaveLength(1);
   });
 
+  it('uses only the explicit processor store when observational memory is also enabled in config', async () => {
+    // The explicit processor replaces the config-enabled one, so D1 is never used for observations.
+    const memory = await createMemory('om_explicit_wins');
+    const supportedStore = await new InMemoryStore().getStore('memory');
+    const omProcessor = {
+      id: 'observational-memory',
+      engine: { getStorage: () => supportedStore },
+      processInput: ({ messages }) => messages,
+      processOutputResult: ({ messages }) => messages,
+    } satisfies Processor<'observational-memory'> & { engine: unknown };
+    const { agent, prompts } = createAgent(memory, [omProcessor]);
+
+    await agent.generate('My favourite colour is teal.', {
+      memory: { thread: 'thread-explicit-wins', resource: 'user-1' },
+    });
+    expect(prompts).toHaveLength(1);
+  });
+
   it('saves and recalls messages when observational memory is disabled', async () => {
     const memory = await createMemory('om_off', { observationalMemory: false });
     const { agent, prompts } = createAgent(memory);

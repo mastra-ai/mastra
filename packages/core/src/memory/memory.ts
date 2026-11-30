@@ -865,7 +865,8 @@ https://mastra.ai/en/docs/memory/overview`,
    * dropping or degrading memory is worse than failing loudly.
    *
    * Config-enabled observational memory runs on this Memory's store. An explicitly configured
-   * processor runs on the store of its own engine, which can differ from this Memory's store.
+   * processor runs on the store of its own engine, which can differ from this Memory's store,
+   * and replaces the config-enabled processor for that phase, so only its store is checked.
    */
   protected observationalMemoryHandlesHistory(
     configuredProcessors: (InputProcessorOrWorkflow | OutputProcessorOrWorkflow)[],
@@ -875,7 +876,9 @@ https://mastra.ai/en/docs/memory/overview`,
     const storesInUse: (MemoryStorage | undefined)[] = configuredProcessors
       .filter(p => !isProcessorWorkflow(p) && p.id === 'observational-memory')
       .map(p => getObservationalMemoryProcessorStore(p) ?? memoryStore);
-    if (isObservationalMemoryEnabled(config.observationalMemory)) storesInUse.push(memoryStore);
+    if (storesInUse.length === 0 && isObservationalMemoryEnabled(config.observationalMemory)) {
+      storesInUse.push(memoryStore);
+    }
     if (storesInUse.length === 0) return false;
 
     const unsupportedStore = storesInUse.find(store => store && !store.supportsObservationalMemory);
