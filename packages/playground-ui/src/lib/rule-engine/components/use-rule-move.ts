@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { RuleGroup } from '../types';
-import { moveNode } from './rule-tree';
+import { getNode, moveNode } from './rule-tree';
 import type { RulePath } from './rule-tree';
 import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
@@ -18,6 +18,23 @@ const GRIP_STYLE: React.CSSProperties = { touchAction: 'none' };
 export type RuleDropZone = { group: RulePath; index: number };
 export const dropZoneKey = ({ group, index }: RuleDropZone) => [...group, index].join('.');
 
+/**
+ * Where a drop lands, worked out against the rule as it is at release, so a change made mid-drag (an undo, the owner
+ * updating the rule) is kept. `dragged` is the dragged node as it was when the drag began; when the node at `path` no
+ * longer matches it, the row moved or changed under the pointer and the drop does nothing. Matched by value, because
+ * an owner that copies the rule hands back new objects for unchanged nodes.
+ */
+export function dropResult(
+  root: RuleGroup | undefined,
+  path: RulePath,
+  dragged: string,
+  zone: RuleDropZone,
+  maxDepth: number,
+) {
+  if (!root || JSON.stringify(getNode(root, path)) !== dragged) return undefined;
+  return moveNode(root, path, zone.group, zone.index, maxDepth);
+}
+
 type Point = { x: number; y: number };
 
 type Move = {
@@ -29,9 +46,11 @@ type Move = {
   started: boolean;
   row?: HTMLElement;
   ghost?: HTMLElement;
-  /** The zones this row may land in, each with where it lands. */
-  zones: Array<{ element: HTMLElement; next: RuleGroup }>;
-  over?: { element: HTMLElement; next: RuleGroup };
+  /** The dragged node as it was when the drag began, to tell at release whether it changed. */
+  dragged: string;
+  /** The zones this row may land in. */
+  zones: Array<{ element: HTMLElement; zone: RuleDropZone }>;
+  over?: { element: HTMLElement; zone: RuleDropZone };
   frame?: number;
   onKeyDown?: (event: KeyboardEvent) => void;
 };
@@ -156,10 +175,10 @@ export function useRuleMove({
     move.row = move.handle.closest<HTMLElement>('[data-rule-row]') ?? undefined;
     if (!builder || !move.row || !root) return;
     move.started = true;
+    move.dragged = JSON.stringify(getNode(root, move.path));
     move.zones = [...builder.querySelectorAll<HTMLElement>('[data-drop-zone]')].flatMap(element => {
       const zone = parseZone(element);
-      const next = zone && moveNode(root, move.path, zone.group, zone.index, maxDepth)?.root;
-      return next ? [{ element, next }] : [];
+      return zone && moveNode(root, move.path, zone.group, zone.index, maxDepth) ? [{ element, zone }] : [];
     });
     move.ghost = createGhost(move.row);
     move.row.dataset.moving = '';
@@ -206,6 +225,7 @@ export function useRuleMove({
           origin: point,
           pointer: point,
           started: false,
+          dragged: '',
           zones: [],
         };
       },
@@ -219,10 +239,10 @@ export function useRuleMove({
       onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
         const move = current(event);
         if (!move) return;
-        const landing = move.over?.next;
+        const landing = move.over && dropResult(root, move.path, move.dragged, move.over.zone, maxDepth);
         if (finish(move)) {
           swallowClick.current = true;
-          if (landing) onDrop(landing);
+          if (landing) onDrop(landing.root);
         }
       },
       onPointerCancel: (event: React.PointerEvent<HTMLElement>) => {
