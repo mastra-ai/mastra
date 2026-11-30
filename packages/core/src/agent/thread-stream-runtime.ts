@@ -2221,6 +2221,42 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /**
+   * A durable execution's heartbeat can re-take the thread lease just after its run settled and released it,
+   * until the heartbeat sees the run is over and releases the lease again. Don't treat that finished run as the
+   * thread's owner: while storage shows its claim released or superseded, wait for the lease instead. (COR-1676)
+   */
+  async #waitForReleasedDurableOwner(
+    agent: Agent<any, any, any, any>,
+    provider: LeaseProvider,
+    key: string,
+    owner: string,
+    lease: { acquired: boolean; owner?: string },
+  ): Promise<{ acquired: boolean; owner?: string }> {
+    const identity = parseThreadLeaseOwner(lease.owner);
+    if (lease.acquired || identity?.[1] !== 'generation') return lease;
+    try {
+      const store = await agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
+      if (typeof store?.supportsRunFencing !== 'function' || !(await store.supportsRunFencing())) return lease;
+      const record = await store.getRunOwnership({ runId: identity[0] });
+      if (record && record.leaseExpiresAt !== null && record.generation === identity[2]) return lease;
+      // A suspension releases the execution claim but keeps its thread lease.
+      const status = await this.#readStoredRunStatus(agent, identity[0]);
+      if (status === 'suspended' || status === 'waiting') return lease;
+    } catch {
+      return lease;
+    }
+    const blockingOwner = lease.owner;
+    const deadline = Date.now() + DURABLE_THREAD_CLAIM_WAIT_MS;
+    while (!lease.acquired && (lease.owner === undefined || lease.owner === blockingOwner)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(remaining, DURABLE_THREAD_CLAIM_POLL_MS)));
+      lease = await provider.acquireLease(key, owner, AGENT_THREAD_LEASE_TTL_MS).catch(() => lease);
+    }
+    return lease;
+  }
+
   #trackPendingThreadAdmission(
     state: AgentThreadRuntimeState,
     key: string,
@@ -9676,12 +9712,19 @@ export class AgentThreadStreamRuntime {
       // but failing closed would silently drop user messages on any Redis blip which
       // is the worse failure mode. Lease TTL + renewal still bound the duplicate
       // window to a single run, and the next clean acquireLease re-serializes callers.
-      const lease = await this.#waitForRetakeOwner(
+      const reservedOwner = threadLeaseOwner(reservedRunId);
+      const lease = await this.#waitForReleasedDurableOwner(
+        agent,
         leaseProvider,
         reservedKey,
-        await leaseProvider
-          .acquireLease(reservedKey, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
-          .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined })),
+        reservedOwner,
+        await this.#waitForRetakeOwner(
+          leaseProvider,
+          reservedKey,
+          await leaseProvider
+            .acquireLease(reservedKey, reservedOwner, AGENT_THREAD_LEASE_TTL_MS)
+            .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined })),
+        ),
       );
 
       if (!lease.acquired) {

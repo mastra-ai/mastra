@@ -2069,6 +2069,105 @@ it.each(['workflow.end', 'workflow.suspend'] as const)('handles a late heartbeat
   expect(await pubsub.getLeaseOwner(key)).toBe(type === 'workflow.suspend' ? owner : undefined);
 });
 
+// COR-1676: a heartbeat reclaim that was already in flight when the run finished
+// briefly makes the finished run the thread lease owner again. A follow-up sent in
+// that window was acknowledged as delivered to the finished run and never reached the model.
+it('starts a new run for a follow-up sent while a finished run re-takes its thread lease', async () => {
+  vi.useFakeTimers();
+  const { pubsub, mastra, event, coordinator } = await createExecution(true, true);
+  const key = 'resource\u0000thread';
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', coordinator.generation);
+  event.data.requestContext[MASTRA_DURABLE_EXECUTIONS_KEY].run = {
+    ...coordinator.claim,
+    threadId: 'thread',
+    resourceId: 'resource',
+  };
+  await participateInDurableExecution(mastra, event, async () => {});
+  const finishedOwner = (await pubsub.getLeaseOwner(key))!;
+  await pubsub.releaseLease(key, finishedOwner);
+
+  const { model, prompts } = deliveryModel('follow-up reply');
+  const agent = new Agent({ id: 'agent', name: 'agent', instructions: 'Test', model, pubsub });
+  agent.__registerMastra(mastra);
+  const entered = Promise.withResolvers<void>();
+  const grant = Promise.withResolvers<void>();
+  const followUpSawOwner = Promise.withResolvers<string | undefined>();
+  let followUp: ReturnType<typeof agentThreadStreamRuntime.sendSignal> | undefined;
+  const acquire = pubsub.acquireLease.bind(pubsub);
+  vi.spyOn(pubsub, 'acquireLease')
+    .mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await grant.promise;
+      const reclaimed = await acquire(...args);
+      followUp = agentThreadStreamRuntime.sendSignal(
+        agent,
+        { type: 'user-message', contents: 'immediate follow-up' },
+        { resourceId: 'resource', threadId: 'thread', ifIdle: { behavior: 'wake' } },
+        pubsub,
+      );
+      // Hold the late grant until the follow-up has tried the thread lease.
+      await followUpSawOwner.promise;
+      return reclaimed;
+    })
+    .mockImplementationOnce(async (...args) => {
+      const lease = await acquire(...args);
+      followUpSawOwner.resolve(lease.owner);
+      return lease;
+    });
+
+  await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+  await entered.promise;
+  await settleEventedDurableExecution(mastra, { ...event, type: 'workflow.end' });
+  grant.resolve();
+  await vi.advanceTimersByTimeAsync(AGENT_LEASE_TTL_MS);
+
+  expect(await followUpSawOwner.promise).toBe(finishedOwner);
+  const accepted = await followUp!.accepted;
+  expect(accepted).toMatchObject({ action: 'wake' });
+  expect(accepted).not.toMatchObject({ runId: 'run' });
+  await vi.waitFor(() => expect(prompts).toHaveLength(1));
+  expect(prompts[0]).toContain('immediate follow-up');
+});
+
+// A suspension releases the execution claim but keeps the thread lease, so the COR-1676
+// wait must not hold up input for a parked run.
+it('does not delay input for a suspended run that keeps its thread lease', async () => {
+  vi.useFakeTimers();
+  const { workflowsStore, pubsub, mastra, event, coordinator } = await createExecution(true, true);
+  const key = 'resource\u0000thread';
+  await agentThreadStreamRuntime.claimDurableThreadLease(pubsub, 'run', 'thread', 'resource', coordinator.generation);
+  event.data.requestContext[MASTRA_DURABLE_EXECUTIONS_KEY].run = {
+    ...coordinator.claim,
+    threadId: 'thread',
+    resourceId: 'resource',
+  };
+  await participateInDurableExecution(mastra, event, async () => {});
+  const parkedOwner = (await pubsub.getLeaseOwner(key))!;
+  await seedRunningRows(workflowsStore, 'suspended');
+  await settleEventedDurableExecution(mastra, { ...event, type: 'workflow.suspend' });
+  expect(await pubsub.getLeaseOwner(key)).toBe(parkedOwner);
+
+  const { model, prompts } = deliveryModel('unused');
+  const agent = new Agent({ id: 'agent', name: 'agent', instructions: 'Test', model, pubsub });
+  agent.__registerMastra(mastra);
+  const followUp = agentThreadStreamRuntime.sendSignal(
+    agent,
+    { type: 'user-message', contents: 'input for the parked run' },
+    { resourceId: 'resource', threadId: 'thread', ifIdle: { behavior: 'wake' } },
+    pubsub,
+  );
+  let answered = false;
+  void followUp.accepted.then(
+    () => (answered = true),
+    () => (answered = true),
+  );
+  await vi.advanceTimersByTimeAsync(50);
+
+  expect(answered).toBe(true);
+  expect(await followUp.accepted).toMatchObject({ runId: 'run' });
+  expect(prompts).toHaveLength(0);
+});
+
 it('retries a silent thread lease check without dropping storage ownership', async () => {
   vi.useFakeTimers();
   const { workflowsStore, pubsub, mastra, event, coordinator } = await createExecution();
