@@ -11,6 +11,7 @@ import { TracesExplorerList } from './traces-explorer-list';
 import { TracesExplorerPanel } from './traces-explorer-panel';
 import { TracesExplorerRoot } from './traces-explorer-root';
 import { TracesExplorerSavedViews } from './traces-explorer-saved-views';
+import { TracesExplorerSpans } from './traces-explorer-spans';
 
 /**
  * The traces page as a compound component that never fetches: the root takes the host's state, what
@@ -28,6 +29,7 @@ export const TracesExplorer = Object.assign(TracesExplorerRoot, {
   Histogram: TracesExplorerHistogram,
   List: TracesExplorerList,
   Panel: TracesExplorerPanel,
+  Spans: TracesExplorerSpans,
   SavedViews: TracesExplorerSavedViews,
 });
 
@@ -49,6 +51,7 @@ export type {
   TracesExplorerPanelThreadArgs,
 } from './traces-explorer-panel';
 export type { TracesExplorerSavedViewsProps } from './traces-explorer-saved-views';
+export type { TracesExplorerSpansProps } from './traces-explorer-spans';
 export {
   DEFAULT_TRACES_FILTERS,
   DEFAULT_TRACES_SORT,

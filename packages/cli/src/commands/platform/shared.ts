@@ -46,7 +46,7 @@ export async function projectClient(opts: PlatformOptions): Promise<MastraPlatfo
   if (opts.project) {
     const projects = await platform.projects.list();
     const match = projects.find(p => p.id === opts.project || p.slug === opts.project);
-    return platform.project(match?.id ?? opts.project);
+    return platform.getProject(match?.id ?? opts.project);
   }
   const projectId = process.env.MASTRA_PROJECT_ID ?? (await loadProjectConfig(process.cwd()))?.projectId;
   if (!projectId) {
@@ -54,7 +54,7 @@ export async function projectClient(opts: PlatformOptions): Promise<MastraPlatfo
       'No project selected. Pass --project <id>, set MASTRA_PROJECT_ID, or run `mastra projects create`.',
     );
   }
-  return platform.project(projectId);
+  return platform.getProject(projectId);
 }
 
 /** The environment named by `--env` (id, slug or name), or the project's production environment. */

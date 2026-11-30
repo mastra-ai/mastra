@@ -233,9 +233,19 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     const node = this.#s.nodes.get(key(bindingId, sourceId));
     return node ? structuredClone(node) : null;
   }
+  async getNodes(bindingId: string, sourceIds: string[]) {
+    return [...new Set(sourceIds)].flatMap(sourceId => {
+      const node = this.#s.nodes.get(key(bindingId, sourceId));
+      return node ? [structuredClone(node)] : [];
+    });
+  }
   async getNodeByPage(pageId: string) {
     const node = [...this.#s.nodes.values()].find(n => n.pageId === pageId);
     return node ? structuredClone(node) : null;
+  }
+  async getNodesByPages(pageIds: string[]) {
+    const pages = new Set(pageIds);
+    return [...this.#s.nodes.values()].filter(n => pages.has(n.pageId)).map(n => structuredClone(n));
   }
   async saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>) {
     const owner = [...this.#s.nodes.values()].find(n => n.pageId === node.pageId);
@@ -246,6 +256,26 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
   }
   async deleteNode(bindingId: string, sourceId: string) {
     this.#s.nodes.delete(key(bindingId, sourceId));
+  }
+  async writeNodes(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }) {
+    const next = new Map(this.#s.nodes);
+    for (const d of input.deletes) next.delete(key(d.bindingId, d.sourceId));
+    const updatedAt = new Date();
+    for (const node of input.saves) {
+      next.set(key(node.bindingId, node.sourceId), structuredClone({ ...node, updatedAt }));
+    }
+    const byPage = new Map<string, string>();
+    for (const [k, node] of next) {
+      const other = byPage.get(node.pageId);
+      if (other !== undefined && other !== k) {
+        throw new Error(`Knowledge page ${node.pageId} is already mapped to another imported node`);
+      }
+      byPage.set(node.pageId, k);
+    }
+    this.#s.nodes = next;
   }
   async listNodes(
     bindingId: string,
@@ -307,6 +337,9 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     const id = key(change.runId, change.sourceId);
     const order = this.#s.changes.get(id)?.order ?? ++this.#s.order;
     this.#s.changes.set(id, { order, change: structuredClone(change) });
+  }
+  async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
+    for (const change of changes) await this.recordRunChange(change);
   }
   async listRunChanges(
     runId: string,
