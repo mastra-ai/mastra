@@ -15575,10 +15575,7 @@ export class Agent<
           const workflow = this.getWorkflow();
           // The prior segment was settled above (before the event-offset
           // capture), so the snapshot is already persisted as 'suspended'.
-          // Evented engine: make sure the workflow event workers are running
-          // before resume — a resume in a fresh process (or after shutdown())
-          // would otherwise publish events nobody consumes and hang.
-          await this.executionEngine.ensureEngineWorkersStarted(this.logger);
+          await this.executionEngine.beforeResume(this.logger);
           const run = await workflow.createRun({
             runId,
             resourceId: memoryInfo?.resourceId,
