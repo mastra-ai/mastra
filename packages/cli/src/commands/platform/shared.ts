@@ -1,4 +1,5 @@
-import type { MastraPlatform } from '@mastra/platform';
+import type { MastraPlatform, MastraProject } from '@mastra/platform';
+import { InvalidArgumentError } from 'commander';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { MASTRA_PLATFORM_API_URL } from '../auth/client.js';
@@ -41,7 +42,7 @@ export async function organizationClient(opts: PlatformOptions): Promise<MastraP
 }
 
 /** The client for `--project`, `MASTRA_PROJECT_ID` or the linked project, matching `--project` by id or slug. */
-export async function projectClient(opts: PlatformOptions): Promise<MastraPlatform> {
+export async function projectClient(opts: PlatformOptions): Promise<MastraProject> {
   const platform = await organizationClient(opts);
   if (opts.project) {
     const projects = await platform.projects.list();
@@ -58,7 +59,7 @@ export async function projectClient(opts: PlatformOptions): Promise<MastraPlatfo
 }
 
 /** The environment named by `--env` (id, slug or name), or the project's production environment. */
-export async function environmentId(platform: MastraPlatform, env?: string): Promise<string> {
+export async function environmentId(platform: MastraProject, env?: string): Promise<string> {
   const environments = await platform.environments.list();
   const match = env
     ? environments.find(e => e.id === env || e.slug === env || e.name === env)
@@ -95,4 +96,10 @@ export async function provision<T extends { id: string; status: string }>(
   if (opts.wait === false || created.status === 'ready') return created;
   if (!opts.json) console.info(pc.dim(`Provisioning ${label} ${created.id}...`));
   return waitUntilReady(created.id);
+}
+
+/** Option parser for counts and durations: rejects anything but a whole number before the command runs. */
+export function wholeNumber(value: string): number {
+  if (!/^\d+$/.test(value)) throw new InvalidArgumentError('Expected a whole number.');
+  return Number(value);
 }

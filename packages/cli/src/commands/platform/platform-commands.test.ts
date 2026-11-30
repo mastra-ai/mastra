@@ -14,7 +14,7 @@ beforeEach(async () => {
   cli = await mastraCli(platform.url);
   projectId = (await cli.json<{ id: string }>(['projects', 'create', 'Research Bot'])).id;
   cli.env.MASTRA_PROJECT_ID = projectId;
-});
+}, 60_000);
 
 describe('mastra projects', () => {
   it('creates, lists and deletes projects in the organization', async () => {
@@ -23,6 +23,14 @@ describe('mastra projects', () => {
 
     await cli.json(['projects', 'delete', projectId]);
     expect(platform.projects.has(projectId)).toBe(false);
+
+    const other = await cli.json<{ id: string }>(['projects', 'create', 'Scratch Pad']);
+    await cli.json(['projects', 'delete', 'scratch-pad']);
+    expect(platform.projects.has(other.id)).toBe(false);
+
+    const missing = await cli.run(['projects', 'delete', 'no-such-project']);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr.trim()).toBe('Error: Project not found: no-such-project');
   }, 120_000);
 
   it('targets a project by its slug', async () => {
@@ -74,6 +82,9 @@ describe('mastra sandboxes', () => {
     const pwd = await cli.run(['sandboxes', 'exec', sandbox.id, '--cwd', '/srv/app', '--', 'pwd']);
     expect(pwd.stdout).toBe('/srv/app');
     expect(platform.commands.map(c => c.sandboxId)).toEqual([sandbox.id, sandbox.id]);
+    // Arguments reach the sandbox's shell quoted, as they were typed.
+    await cli.run(['sandboxes', 'exec', sandbox.id, '--', 'echo', "it's $HOME"]);
+    expect(platform.commands.at(-1)?.command).toBe(`echo 'it'\\''s $HOME'`);
 
     await cli.json(['sandboxes', 'destroy', sandbox.id]);
     expect(platform.sandboxes.get(sandbox.id)?.status).toBe('destroyed');
@@ -113,6 +124,21 @@ describe('mastra sandboxes', () => {
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr).toContain('--var expects KEY=VALUE');
   }, 180_000);
+
+  it('runs sandboxes on E2B even when SANDBOX_PROVIDER says Railway', async () => {
+    cli.env.SANDBOX_PROVIDER = 'railway';
+    try {
+      const created = await cli.json<{ id: string }>(['sandboxes', 'create']);
+      expect(platform.sandboxes.get(created.id)?.provider).toBe('e2b');
+
+      const result = await cli.run(['sandboxes', 'exec', created.id, '--', 'echo', 'on', 'e2b']);
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stdout).toBe('on e2b');
+      expect(platform.commands.at(-1)).toEqual({ sandboxId: created.id, command: 'echo on e2b' });
+    } finally {
+      delete cli.env.SANDBOX_PROVIDER;
+    }
+  }, 120_000);
 
   it('fails instead of starting a new sandbox when the id is wrong', async () => {
     const before = platform.sandboxes.size;

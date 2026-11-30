@@ -1,3 +1,5 @@
+import type { PlatformClient } from '@mastra/platform-workspace';
+
 /** Thrown when the Platform API answers with an error status. */
 /**
  * A Platform request or provisioning failure. `status` is the HTTP status when the Platform refused a
@@ -9,8 +11,9 @@ export class MastraPlatformError extends Error {
     message: string,
     readonly status: number | undefined,
     readonly body: unknown,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'MastraPlatformError';
   }
 }
@@ -22,7 +25,7 @@ export interface PlatformApiOptions {
   fetch?: typeof fetch;
 }
 
-function errorMessage(body: unknown): string | undefined {
+export function errorMessage(body: unknown): string | undefined {
   if (!body || typeof body !== 'object') return undefined;
   // Problem details (RFC 9457), which the Platform API answers most errors with.
   if ('detail' in body && typeof body.detail === 'string' && body.detail) return body.detail;
@@ -83,16 +86,24 @@ export async function waitUntilReady<T extends { status: string; error?: string 
   { timeoutMs = 15 * 60_000, intervalMs = 2_000 }: WaitOptions = {},
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
+  let last: T | undefined;
+  const timedOut = () => new MastraPlatformError(`${label} was not ready after ${timeoutMs}ms`, undefined, last);
   for (;;) {
-    const resource = await get();
+    // A status check that stalls still ends at the deadline, and a late answer doesn't count.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resource = await Promise.race([
+      get(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(timedOut()), Math.max(0, deadline - Date.now()));
+      }),
+    ]).finally(() => clearTimeout(timer));
+    last = resource;
     if (resource.status === 'ready') return resource;
     if (resource.status !== 'provisioning') {
       const reason = resource.error ? `: ${resource.error}` : '';
       throw new MastraPlatformError(`${label} is ${resource.status}${reason}`, undefined, resource);
     }
-    if (Date.now() + intervalMs > deadline) {
-      throw new MastraPlatformError(`${label} was not ready after ${timeoutMs}ms`, undefined, resource);
-    }
+    if (Date.now() + intervalMs > deadline) throw timedOut();
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
 }
@@ -137,47 +148,184 @@ export class PlatformProjects {
   }
 }
 
+export type PlatformEnvironmentType = 'production' | 'staging' | 'preview';
+
 export interface PlatformEnvironment {
   id: string;
   projectId: string;
   name: string;
   slug: string;
-  type: 'production' | 'staging' | 'preview';
+  type: PlatformEnvironmentType;
   branch: string | null;
+  region: string | null;
+  /** Where the environment's deployed server answers, once it has been deployed. */
+  instanceUrl: string | null;
+  customServerUrl: string | null;
+  /**
+   * The environment's variables. Where the project keeps secrets encrypted, a secret's value reads as
+   * `__mastra_secret__`; sending that value back keeps the stored secret.
+   */
+  envVars: Record<string, string> | null;
+  /** Names of the variables the project's databases add at deploy time. Their values are never returned. */
+  managedEnvVarNames?: string[];
   [field: string]: unknown;
 }
 
 export interface CreatePlatformEnvironmentInput {
   name: string;
-  type: 'production' | 'staging' | 'preview';
+  type: PlatformEnvironmentType;
+  /** Git branch that deploys to this environment on push. */
   branch?: string;
   region?: string;
+  customServerUrl?: string;
+  envVars?: Record<string, string>;
 }
 
-/** A project's environments. Databases and file systems can be scoped to one. */
+export interface UpdatePlatformEnvironmentInput {
+  name?: string;
+  /** Git branch that deploys to this environment on push. `null` unbinds it. */
+  branch?: string | null;
+  customServerUrl?: string | null;
+  /** Replaces all of the environment's variables. Use `setVars()` and `unsetVars()` to change some. */
+  envVars?: Record<string, string>;
+}
+
+export interface DeletedPlatformEnvironment {
+  deletedAt?: string;
+  /** Until when `restore()` can bring the environment back. `null` for an immediate delete. */
+  undoUntil: string | null;
+  /** Set when an environment that was already deleted is torn down immediately. */
+  teardownAfter?: string;
+}
+
+export type PlatformDeployStatus =
+  | 'queued'
+  | 'uploading'
+  | 'starting'
+  | 'building'
+  | 'deploying'
+  | 'running'
+  | 'sleeping'
+  | 'stopped'
+  | 'failed'
+  | 'crashed'
+  | 'cancelled'
+  | 'unknown';
+
+export interface PlatformDeploy {
+  id: string;
+  environmentId: string;
+  status: PlatformDeployStatus;
+  instanceUrl: string | null;
+  mastraVersion: string | null;
+  error: string | null;
+  createdAt: string | null;
+  githubBranch: string | null;
+  githubCommitSha: string | null;
+  [field: string]: unknown;
+}
+
+/**
+ * A project's environments: their variables, deploys, and lifecycle. Databases, file systems,
+ * sandboxes and browsers run in one.
+ */
 export class PlatformEnvironments {
   constructor(
     private readonly api: PlatformApi,
     private readonly projectId: string,
   ) {}
 
+  #path(environmentId?: string, rest = '') {
+    const base = `/v1/projects/${id(this.projectId)}/environments`;
+    return environmentId === undefined ? base : `${base}/${id(environmentId)}${rest}`;
+  }
+
   async list(): Promise<PlatformEnvironment[]> {
-    return (
-      await this.api.request<{ environments: PlatformEnvironment[] }>(
-        'GET',
-        `/v1/projects/${id(this.projectId)}/environments`,
-      )
-    ).environments;
+    return (await this.api.request<{ environments: PlatformEnvironment[] }>('GET', this.#path())).environments;
   }
 
   async create(input: CreatePlatformEnvironmentInput): Promise<PlatformEnvironment> {
+    return (await this.api.request<{ environment: PlatformEnvironment }>('POST', this.#path(), input)).environment;
+  }
+
+  async get(environmentId: string): Promise<PlatformEnvironment> {
+    return (await this.api.request<{ environment: PlatformEnvironment }>('GET', this.#path(environmentId))).environment;
+  }
+
+  async update(environmentId: string, input: UpdatePlatformEnvironmentInput): Promise<PlatformEnvironment> {
+    const { environment } = await this.api.request<{ environment: PlatformEnvironment | null }>(
+      'PATCH',
+      this.#path(environmentId),
+      input,
+    );
+    if (!environment) {
+      throw new MastraPlatformError(`Environment ${environmentId} was deleted during the update`, 404, null);
+    }
+    return environment;
+  }
+
+  /**
+   * Sets variables, keeping the others. Reads the variables and writes them all back, so a change
+   * someone else saves in between is overwritten. Takes effect on the next deploy or `restart()`.
+   */
+  async setVars(environmentId: string, vars: Record<string, string>): Promise<PlatformEnvironment> {
+    const { envVars } = await this.get(environmentId);
+    return this.update(environmentId, { envVars: { ...envVars, ...vars } });
+  }
+
+  /** Removes variables, keeping the others. Same caveats as `setVars()`. */
+  async unsetVars(environmentId: string, names: string[]): Promise<PlatformEnvironment> {
+    const envVars = { ...(await this.get(environmentId)).envVars };
+    for (const name of names) delete envVars[name];
+    return this.update(environmentId, { envVars });
+  }
+
+  /**
+   * Deletes the environment. It can be restored until `undoUntil`; `immediate` skips that window
+   * and tears it down on the next pass.
+   */
+  async delete(environmentId: string, options: { immediate?: boolean } = {}): Promise<DeletedPlatformEnvironment> {
+    const query = options.immediate ? '?immediate=true' : '';
+    const { success: _, ...deleted } = await this.api.request<DeletedPlatformEnvironment & { success: true }>(
+      'DELETE',
+      this.#path(environmentId, query),
+    );
+    return deleted;
+  }
+
+  /** Brings back an environment deleted within its undo window. */
+  async restore(environmentId: string): Promise<PlatformEnvironment> {
     return (
-      await this.api.request<{ environment: PlatformEnvironment }>(
-        'POST',
-        `/v1/projects/${id(this.projectId)}/environments`,
-        input,
-      )
+      await this.api.request<{ environment: PlatformEnvironment }>('POST', this.#path(environmentId, '/undelete'))
     ).environment;
+  }
+
+  /** Restarts the deployed server, so saved variables take effect without a deploy. */
+  async restart(environmentId: string): Promise<{ id: string; status: string }> {
+    return this.api.request('POST', this.#path(environmentId, '/restart'));
+  }
+
+  /** The environment's deploys, newest first. */
+  async listDeploys(environmentId: string): Promise<PlatformDeploy[]> {
+    return (await this.api.request<{ deploys: PlatformDeploy[] }>('GET', this.#path(environmentId, '/deploys')))
+      .deploys;
+  }
+
+  async getDeploy(environmentId: string, deployId: string): Promise<PlatformDeploy> {
+    return (
+      await this.api.request<{ deploy: PlatformDeploy }>('GET', this.#path(environmentId, `/deploys/${id(deployId)}`))
+    ).deploy;
+  }
+
+  /** A deploy's build and runtime logs. */
+  async deployLogs(environmentId: string, deployId: string): Promise<string> {
+    return (await this.api.request<{ logs: string }>('GET', this.#path(environmentId, `/deploys/${id(deployId)}/logs`)))
+      .logs;
+  }
+
+  /** Cancels a deploy that is still queued or uploading. */
+  async cancelDeploy(environmentId: string, deployId: string): Promise<{ id: string; status: PlatformDeployStatus }> {
+    return this.api.request('POST', this.#path(environmentId, `/deploys/${id(deployId)}/cancel`));
   }
 }
 
@@ -409,12 +557,55 @@ export interface PlatformSandboxRecord {
   [field: string]: unknown;
 }
 
+export interface PlatformSandboxExecOptions {
+  /** Directory to run the command in. The command fails with exit code 1 when it doesn't exist. */
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Stop the command after this many seconds. Omit for no limit. */
+  timeoutSeconds?: number;
+}
+
+export interface PlatformSandboxExecResult {
+  /** `null` when the command was stopped at its timeout. */
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  /** True when the provider cut the output short. */
+  truncated: boolean;
+}
+
 /** The Platform's records of a project's sandboxes, including destroyed ones. */
 export class PlatformSandboxes {
   constructor(
     private readonly api: PlatformApi,
     private readonly projectId: string,
+    private readonly proxy: PlatformClient,
   ) {}
+
+  /**
+   * Runs a shell command in a sandbox through the Platform and resolves with its output once it
+   * exits. Pass untrusted values quoted, or through `env`.
+   */
+  async exec(
+    sandboxId: string,
+    command: string,
+    options: PlatformSandboxExecOptions = {},
+  ): Promise<PlatformSandboxExecResult> {
+    const { timeoutSeconds } = options;
+    const timeoutSec = timeoutSeconds ? Math.ceil(timeoutSeconds) : undefined;
+    // The Platform answers a missing cwd with a 500, so change directory in the shell instead.
+    const script = options.cwd ? `cd -- ${quote(options.cwd)} || exit 1\n${command}` : command;
+    const response = await this.proxy.request(`/sandbox/${id(sandboxId)}/exec`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ command: script, env: options.env, timeoutSec }),
+      // The request lasts as long as the command, so it gets the command's limit plus a margin.
+      signal: timeoutSec ? AbortSignal.timeout((timeoutSec + 60) * 1000) : new AbortController().signal,
+    });
+    const { exitCode, stdout, stderr, timedOut, truncated } = (await response.json()) as PlatformSandboxExecResult;
+    return { exitCode, stdout, stderr, timedOut, truncated };
+  }
 
   /** Sandboxes in an environment, newest first. */
   async list(environmentId: string): Promise<PlatformSandboxRecord[]> {
@@ -433,4 +624,8 @@ export class PlatformSandboxes {
   get(sandboxId: string): Promise<PlatformSandboxRecord> {
     return this.api.request('GET', `/v1/server/projects/${id(this.projectId)}/sandboxes/${id(sandboxId)}`);
   }
+}
+
+function quote(value: string) {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }

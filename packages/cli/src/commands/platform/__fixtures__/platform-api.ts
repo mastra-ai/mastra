@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
-import { WebSocketServer } from 'ws';
 
 export const TOKEN = 'user-session';
 export const ORG_ID = 'org_1';
@@ -17,16 +16,15 @@ type Sandbox = {
   projectId: string;
   environmentId: string;
   status: 'ready' | 'destroyed';
-  provider: 'railway';
+  provider: 'e2b';
   request?: Record<string, unknown>;
 };
 
 /**
- * A stand-in for Mastra Platform: the control-plane API, the workspace proxy, and the Railway
- * shell that runs sandbox commands over a WebSocket. Like the real services it acts for the
- * signed-in user (the control plane also wants the organization in `x-organization-id`), answers
- * provisioning with a `provisioning` row that turns `ready` when read, refuses an agent run that
- * names no end user, and only lets a command into a sandbox with that sandbox's exec lease.
+ * A stand-in for Mastra Platform: the control-plane API and the workspace proxy. Like the real
+ * services it acts for the signed-in user (the control plane also wants the organization in
+ * `x-organization-id`), answers provisioning with a `provisioning` row that turns `ready` when read,
+ * refuses an agent run that names no end user, and runs sandboxes only on E2B.
  */
 export async function startPlatformApi() {
   const projects = new Map<string, { id: string; name: string; slug: string; organizationId: string }>();
@@ -38,8 +36,24 @@ export async function startPlatformApi() {
   >();
   const setups = new Map<string, 'none' | 'provisioning' | 'ready'>();
   const sandboxes = new Map<string, Sandbox>();
-  const threads = new Map<string, { resource: string; messages: string[] }>();
+  const threads = new Map<
+    string,
+    { resource: string; agentId: string; messages: string[]; replies: string[]; updatedAt: string }
+  >();
   const commands: { sandboxId: string; command: string; cwd?: string }[] = [];
+  const browsers = new Map<
+    string,
+    Record<string, unknown> & { id: string; platformProjectId: string; status: string }
+  >();
+  type Row = Record<string, unknown> & { id: string };
+  const datasets = new Map<string, Row & { projectId: string }>();
+  const datasetItems = new Map<string, (Row & { deleted?: boolean })[]>();
+  /** Experiments and their results, seeded by tests: the CLI only reads them. */
+  const experiments = new Map<string, Row & { projectId: string; datasetId: string }>();
+  const experimentResults = new Map<string, (Row & { status: string | null })[]>();
+  const gatewayKeys = new Map<string, Record<string, unknown> & { keyId: string; projectId: string }>();
+  /** Gateway calls made with the project's keys, which usage reports on. */
+  const gatewayCalls: { projectId: string; keyId: string; model: string; at: string; tokens: number }[] = [];
   let nextId = 1;
   let url = '';
 
@@ -63,8 +77,8 @@ export async function startPlatformApi() {
     let m: RegExpMatchArray | null;
 
     // —— Workspace proxy: the user's token reaches any project in their organization ——
-    if ((m = path.match(/^\/v1\/railway\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec-lease)?$/))) {
-      const [, projectId, sandboxId, lease] = m;
+    if ((m = path.match(/^\/v1\/e2b\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec)?$/))) {
+      const [, projectId, sandboxId, exec] = m;
       if (!projects.has(projectId!)) return send(404, { error: { type: 'not_found', message: 'Project not found' } });
       if (!sandboxId && method === 'POST') {
         if (!environments.some(e => e.id === body.environmentId && e.projectId === projectId)) {
@@ -75,7 +89,7 @@ export async function startPlatformApi() {
           projectId: projectId!,
           environmentId: body.environmentId,
           status: 'ready',
-          provider: 'railway',
+          provider: 'e2b',
           request: body,
         };
         sandboxes.set(sandbox.id, sandbox);
@@ -85,16 +99,24 @@ export async function startPlatformApi() {
       if (!sandbox || sandbox.projectId !== projectId || sandbox.status === 'destroyed') {
         return send(404, { error: { type: 'not_found', message: 'Sandbox not found' } });
       }
-      if (lease && method === 'POST') {
-        return send(200, {
-          provider: 'railway',
-          sandboxId,
-          providerResourceId: `rw_${sandboxId}`,
-          jwt: `lease-${sandboxId}`,
-          wsEndpoint: `${url.replace(/^http/, 'ws')}/ws/exec`,
-          subprotocol: 'railway-shell',
-          expiresAt: '2030-01-01T00:00:00.000Z',
-        });
+      if (exec && method === 'POST') {
+        // A `--cwd` arrives as a `cd` preamble on its own line ahead of the command, as the SDK sends it.
+        const lines = String(body.command).split('\n');
+        const command = lines.at(-1)!;
+        const cwd = lines.length > 1 ? lines[0]!.match(/cd -- '?([^' ]+)'? \|\|/)?.[1] : undefined;
+        commands.push({ sandboxId: sandbox.id, command, ...(cwd ? { cwd } : {}) });
+        const [program, ...args] = command.split(' ');
+        const result = { exitCode: 0 as number | null, stdout: '', stderr: '', truncated: false, timedOut: false };
+        if (program === 'echo') result.stdout = `${args.join(' ')}\n`;
+        else if (program === 'pwd') result.stdout = `${cwd ?? '/home/user'}\n`;
+        else if (program === 'printenv') result.stdout = `${body.env?.[args[0]!] ?? ''}\n`;
+        else if (program === 'sleep') {
+          // Never finishes on its own: it's stopped at its timeout, which the CLI must pass.
+          if (!body.timeoutSec) return;
+          await new Promise(resolve => setTimeout(resolve, body.timeoutSec * 1000));
+          Object.assign(result, { exitCode: null, timedOut: true });
+        } else Object.assign(result, { exitCode: 127, stderr: `${program}: command not found\n` });
+        return send(200, result);
       }
       if (method === 'GET') return send(200, { id: sandbox.id, createdAt: new Date().toISOString() });
       if (method === 'DELETE') {
@@ -102,10 +124,208 @@ export async function startPlatformApi() {
         return send(204);
       }
     }
+    // —— Hosted browser sessions (workspace proxy, project-scoped) ——
+    if ((m = path.match(/^\/v1\/projects\/([^/]+)\/browsers(?:\/([^/]+))?(\/[a-z-]+)?$/))) {
+      const [, browserProjectId, sessionId, action] = m;
+      if (!projects.has(browserProjectId!)) return send(404, { error: 'Project not found' });
+      if (body !== undefined && req.headers['content-type'] !== 'application/json')
+        return send(415, { error: 'JSON only' });
+      const inProject = (environmentId: unknown) =>
+        environments.some(e => e.id === environmentId && e.projectId === browserProjectId);
+      if (sessionId === 'capabilities') {
+        return send(200, {
+          region: 'us',
+          stealth: true,
+          liveView: { readOnly: false },
+          recording: { formats: ['mp4'] },
+          activityLog: true,
+          maxIdleTimeoutSeconds: 3600,
+          maxDurationSeconds: 21600,
+        });
+      }
+      if (sessionId === 'usage') {
+        const list = [...browsers.values()].filter(
+          b => b.platformProjectId === browserProjectId && b.environmentId === searchParams.get('environmentId'),
+        );
+        return send(200, {
+          since: `days=${searchParams.get('days') ?? '30'}`,
+          until: '2026-11-30T00:00:00.000Z',
+          sessions: list.length,
+          failed: 0,
+          live: list.filter(b => b.status === 'running').length,
+          browserSeconds: 60 * list.length,
+        });
+      }
+      if (!sessionId && method === 'POST') {
+        if (!inProject(body.environmentId)) return send(400, { error: 'Unknown environment' });
+        const session = {
+          id: `brs_${nextId++}`,
+          platformProjectId: browserProjectId,
+          provider: 'browserbase',
+          region: 'us',
+          status: 'running',
+          endReason: null,
+          error: null,
+          idleTimeoutSeconds: 300,
+          maxDurationSeconds: null,
+          viewport: null,
+          stealth: false,
+          recording: false,
+          startedAt: '2026-11-30T00:00:00.000Z',
+          endedAt: null,
+          createdAt: '2026-11-30T00:00:00.000Z',
+          updatedAt: '2026-11-30T00:00:00.000Z',
+          ...body,
+        };
+        browsers.set(session.id, session);
+        return send(201, session);
+      }
+      if (!sessionId && method === 'GET') {
+        const list = [...browsers.values()].filter(
+          b => b.platformProjectId === browserProjectId && b.environmentId === searchParams.get('environmentId'),
+        );
+        return send(200, { browserSessions: list, hasMore: false });
+      }
+      const session = sessionId ? browsers.get(sessionId) : undefined;
+      if (!session || session.platformProjectId !== browserProjectId)
+        return send(404, { error: 'Browser session not found' });
+      if (!action && method === 'GET') return send(200, session);
+      if (!action && method === 'DELETE') {
+        Object.assign(session, { status: 'ended', endReason: 'user', endedAt: '2026-11-30T00:05:00.000Z' });
+        return send(200, session);
+      }
+      if (session.status !== 'running' && (action === '/cdp-url' || action === '/live-view')) {
+        return send(409, { error: 'Browser session has ended' });
+      }
+      if (action === '/cdp-url') {
+        return send(200, { url: `wss://cdp.example/${sessionId}?ttl=${body?.ttlSeconds ?? 300}`, expiresAt: null });
+      }
+      if (action === '/live-view') {
+        const readOnly = body?.readOnly ?? true;
+        return send(200, { url: `https://live.example/${sessionId}?readOnly=${readOnly}`, expiresAt: null });
+      }
+      if (action === '/activity') {
+        const entries = Array.from({ length: 3 }, (_, i) => ({
+          at: `2026-11-30T00:00:0${i}.000Z`,
+          kind: 'navigation',
+          level: 'info',
+          message: `Visited page ${i}`,
+          url: `https://example.com/${i}`,
+          details: null,
+        }));
+        const start = Number(searchParams.get('cursor') ?? 0);
+        const limit = Number(searchParams.get('limit') ?? 100);
+        const next = start + limit < entries.length ? String(start + limit) : null;
+        return send(200, { entries: entries.slice(start, start + limit), nextCursor: next });
+      }
+      if (action === '/recordings') {
+        return send(200, {
+          recordings: session.recording
+            ? [{ recordingId: `rec_${sessionId}`, format: 'mp4', status: 'ready', startedAt: null, endedAt: null }]
+            : [],
+        });
+      }
+      return send(404, { error: 'Not found' });
+    }
+    // Railway sandboxes are gone: nothing answers there.
     if (path.startsWith('/v1/railway/')) return send(404, { error: { type: 'not_found', message: 'Not found' } });
 
     // —— Control plane ——
     if (req.headers['x-organization-id'] !== ORG_ID) return send(403, { error: 'Organization access required' });
+
+    // —— Gateway: a project's keys, the models, and usage filtered to one project ——
+    if ((m = path.match(/^\/v1\/gateway\/projects\/([^/]+)\/v2\/keys(?:\/([^/]+))?(\/budget)?$/))) {
+      const [, projectId, keyId, budget] = m;
+      if (!projects.has(projectId!)) return send(404, { error: 'Project not found' });
+      if (!keyId && method === 'GET') {
+        return send(200, {
+          keys: [...gatewayKeys.values()].filter(k => k.projectId === projectId).map(({ projectId: _, ...k }) => k),
+        });
+      }
+      if (!keyId && method === 'POST') {
+        if (body.region && !['us', 'eu'].includes(body.region)) return send(400, { error: 'Invalid region' });
+        const key = {
+          keyId: `gwk_${nextId++}`,
+          projectId: projectId!,
+          keyPrefix: 'mgk_live_',
+          region: 'us',
+          revoked: false,
+          policyRevision: 'rev_1',
+          allowedModels: null,
+          zeroDataRetention: false,
+          ...body,
+          ...(body.spendLimit ? { spendLimit: { ...body.spendLimit, startedAt: '2026-11-30T00:00:00.000Z' } } : {}),
+        };
+        gatewayKeys.set(key.keyId, key);
+        return send(201, { keyId: key.keyId, apiKey: `mgk_live_secret_${key.keyId}` });
+      }
+      const key = keyId ? gatewayKeys.get(keyId) : undefined;
+      if (!key || key.projectId !== projectId) return send(404, { error: 'Key not found' });
+      if (budget) {
+        const limit = key.spendLimit as { limitUsd: string } | undefined;
+        if (!limit) return send(200, { budget: null });
+        return send(200, {
+          budget: {
+            policy: limit,
+            window: { startsAt: '2026-11-30T00:00:00.000Z', endsAt: null },
+            spentUsd: '1.25',
+            heldUsd: '0',
+            remainingUsd: (Number(limit.limitUsd) - 1.25).toFixed(2),
+          },
+        });
+      }
+      if (method === 'PATCH') {
+        if (body.expectedRevision !== key.policyRevision) return send(409, { error: 'Key changed since it was read' });
+        const { expectedRevision: _, spendLimit, ...changes } = body;
+        Object.assign(key, changes, { policyRevision: `rev_${nextId++}` });
+        if (spendLimit === null) delete key.spendLimit;
+        else if (spendLimit) key.spendLimit = { ...spendLimit, startedAt: '2026-11-30T00:00:00.000Z' };
+        const { projectId: _p, ...wire } = key;
+        return send(200, { key: wire });
+      }
+      if (method === 'DELETE') {
+        key.revoked = true;
+        return send(200, { ok: true });
+      }
+    }
+    if (path === '/v1/gateway/organization/v2/models') {
+      const models = [
+        { id: 'openai/gpt-5-mini', regions: ['us', 'eu'] },
+        { id: 'anthropic/claude-sonnet-4-5', regions: ['us'] },
+      ];
+      const region = searchParams.get('region');
+      return send(200, { models: region ? models.filter(model => model.regions.includes(region)) : models });
+    }
+    if (path === '/v1/gateway/organization/v2/usage') {
+      const [from, to] = [searchParams.get('from')!, searchParams.get('to')!];
+      const calls = gatewayCalls.filter(
+        call =>
+          call.projectId === searchParams.get('projectId') &&
+          call.at >= from &&
+          call.at <= to &&
+          (!searchParams.has('apiKeyId') || call.keyId === searchParams.get('apiKeyId')) &&
+          (!searchParams.has('model') || call.model === searchParams.get('model')),
+      );
+      const groupBy = searchParams.get('groupBy') ?? 'total';
+      const groups = new Map<string | null, typeof calls>();
+      for (const call of calls) {
+        const dimension = groupBy === 'model' ? call.model : groupBy === 'api_key' ? call.keyId : null;
+        groups.set(dimension, [...(groups.get(dimension) ?? []), call]);
+      }
+      const rows = [...groups].map(([dimension, group]) =>
+        searchParams.get('view') === 'attempts'
+          ? {
+              dimension,
+              attempts: group.length,
+              servedAttempts: group.length,
+              inputTokens: { sum: group.reduce((n, c) => n + c.tokens, 0), reportedAttempts: group.length },
+              outputTokens: { sum: 0, reportedAttempts: group.length },
+              totalTokens: { sum: group.reduce((n, c) => n + c.tokens, 0), reportedAttempts: group.length },
+            }
+          : { dimension, requests: group.length, errors: 0, delivered: group.length, averageLatencyMs: 100 },
+      );
+      return send(200, { rows });
+    }
 
     if (path === '/v1/server/projects') {
       if (method === 'GET') return send(200, { projects: [...projects.values()] });
@@ -134,6 +354,111 @@ export async function startPlatformApi() {
       projects.delete(projectId);
       return send(200, { ok: true });
     }
+    // —— Datasets and experiments, through the project's Mastra server routes ——
+    if (rest.startsWith('/datasets') || rest.startsWith('/experiments')) {
+      const page = Number(searchParams.get('page') ?? 0);
+      const perPage = Number(searchParams.get('perPage') ?? 20);
+      const paged = <T>(key: string, rows: T[]) =>
+        send(200, {
+          [key]: rows.slice(page * perPage, (page + 1) * perPage),
+          pagination: { total: rows.length, page, perPage, hasMore: (page + 1) * perPage < rows.length },
+        });
+      const parts = rest.split('/').slice(1).map(decodeURIComponent);
+      if (parts[0] === 'experiments') {
+        const experiment = experiments.get(parts[1]!);
+        if (!experiment || experiment.projectId !== projectId) return send(404, { error: 'Experiment not found' });
+        if (method === 'DELETE') {
+          experiments.delete(experiment.id);
+          return send(200, { success: true });
+        }
+        return send(200, experiment);
+      }
+      const [, datasetId, sub, subId, subSub] = parts;
+      if (!datasetId && method === 'GET') {
+        return paged(
+          'datasets',
+          [...datasets.values()].filter(d => d.projectId === projectId),
+        );
+      }
+      if (!datasetId && method === 'POST') {
+        const now = new Date().toISOString();
+        const dataset = { id: `ds_${nextId++}`, projectId, version: 0, createdAt: now, updatedAt: now, ...body };
+        datasets.set(dataset.id, dataset);
+        datasetItems.set(dataset.id, []);
+        return send(200, dataset);
+      }
+      const dataset = datasetId ? datasets.get(datasetId) : undefined;
+      if (!dataset || dataset.projectId !== projectId) return send(404, { error: 'Dataset not found' });
+      const items = datasetItems.get(dataset.id)!;
+      if (!sub) {
+        if (method === 'GET') return send(200, dataset);
+        if (method === 'PATCH') return send(200, Object.assign(dataset, body));
+        if (method === 'DELETE') {
+          datasets.delete(dataset.id);
+          return send(200, { success: true });
+        }
+      }
+      const addItem = (payload: Record<string, unknown>) => {
+        dataset.version = Number(dataset.version) + 1;
+        const now = new Date().toISOString();
+        const item = {
+          id: `item_${nextId++}`,
+          datasetId: dataset.id,
+          datasetVersion: dataset.version,
+          createdAt: now,
+          updatedAt: now,
+          ...payload,
+        };
+        items.push(item);
+        return item;
+      };
+      if (sub === 'items' && !subId && method === 'GET') {
+        const search = searchParams.get('search');
+        const at = searchParams.has('version') ? Number(searchParams.get('version')) : undefined;
+        const present = (i: Record<string, unknown>) =>
+          at === undefined
+            ? !i.deleted
+            : Number(i.datasetVersion) <= at && (!i.deleted || Number(i.deletedAtVersion) > at);
+        const live = items.filter(i => present(i) && (!search || JSON.stringify(i.input).includes(search)));
+        return paged('items', live);
+      }
+      if (sub === 'items' && !subId && method === 'POST') return send(200, addItem(body));
+      if (sub === 'items' && subId === 'batch' && method === 'POST') {
+        return send(200, { items: (body.items as Record<string, unknown>[]).map(addItem) });
+      }
+      if (sub === 'items' && subId && method === 'DELETE') {
+        const item = items.find(i => i.id === subId && !i.deleted);
+        if (!item) return send(404, { error: 'Item not found' });
+        item.deleted = true;
+        dataset.version = Number(dataset.version) + 1;
+        item.deletedAtVersion = dataset.version;
+        return send(200, { success: true });
+      }
+      if (sub === 'experiments' && !subId) {
+        return paged(
+          'experiments',
+          [...experiments.values()].filter(e => e.datasetId === dataset.id && e.projectId === projectId),
+        );
+      }
+      if (sub === 'experiments' && subId && subSub === 'results') {
+        const experiment = experiments.get(subId);
+        if (!experiment || experiment.datasetId !== dataset.id) return send(404, { error: 'Experiment not found' });
+        const status = searchParams.get('status');
+        return paged(
+          'results',
+          (experimentResults.get(subId) ?? []).filter(r => !status || r.status === status),
+        );
+      }
+      if (sub === 'compare' && method === 'POST') {
+        const ids = body.experimentIds as string[];
+        if (ids.some(id => experiments.get(id)?.projectId !== projectId)) {
+          return send(404, { error: 'Experiment not found' });
+        }
+        return send(200, { baselineId: body.baselineId, items: [] });
+      }
+      return send(404, { error: 'Not found' });
+    }
+
     if (rest === '/environments')
       return send(200, { environments: environments.filter(e => e.projectId === projectId) });
 
@@ -159,7 +484,18 @@ export async function startPlatformApi() {
       const agent = agents.get(m[1]!);
       if (agent?.projectId !== projectId) return send(404, { error: 'Agent not found' });
       if (method === 'GET') {
-        return send(200, { name: agent.name, instructions: agent.instructions, modelId: 'openai/gpt-5-mini' });
+        return send(200, {
+          name: agent.name,
+          description: agent.description,
+          instructions: agent.instructions,
+          provider: 'mastra',
+          modelId: (agent.model as { name?: string } | undefined)?.name ?? 'openai/gpt-5-mini',
+          tools: { list_agents: { id: 'list_agents', description: 'List agents' } },
+        });
+      }
+      if (method === 'PATCH') {
+        Object.assign(agent, body);
+        return send(200, { id: agent.id, name: agent.name, description: agent.description });
       }
       if (method === 'DELETE') {
         agents.delete(m[1]!);
@@ -173,13 +509,20 @@ export async function startPlatformApi() {
       // Memory: a thread belongs to one end user and remembers what they said in it.
       const thread = body.memory?.thread as string | undefined;
       const history = thread
-        ? (threads.get(thread) ?? { resource: body.resourceId as string, messages: [] as string[] })
+        ? (threads.get(thread) ?? {
+            resource: body.resourceId as string,
+            agentId: agent.id,
+            messages: [] as string[],
+            replies: [] as string[],
+            updatedAt: '',
+          })
         : undefined;
       if (history && history.resource !== body.resourceId)
         return send(403, { error: 'Thread belongs to another user' });
       const earlier = history?.messages.at(-1);
       if (thread && history) {
         history.messages.push(String(body.messages));
+        history.updatedAt = new Date(Date.now() + threads.size).toISOString();
         threads.set(thread, history);
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -194,12 +537,42 @@ export async function startPlatformApi() {
       }
       const reply = [`${agent.name} here. `, `You asked: ${body.messages}`];
       if (earlier) reply.push(` (earlier you said: ${earlier})`);
+      history?.replies.push(reply.join(''));
       for (const text of reply) {
         const chunk = { type: 'text-delta', runId: 'run_1', from: 'AGENT', payload: { id: 't', text } };
         res.write(`data: ${JSON.stringify(chunk)}\n\n`);
       }
       res.end('data: [DONE]\n\n');
       return;
+    }
+
+    // Memory: an end user reads only their own threads with an agent.
+    if (rest === '/memory/threads') {
+      const list = [...threads]
+        .filter(([, t]) => t.resource === searchParams.get('resourceId') && t.agentId === searchParams.get('agentId'))
+        .sort(([, a], [, b]) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(([id, t]) => ({ id, resourceId: t.resource, title: `Thread ${id}`, updatedAt: t.updatedAt }));
+      return send(200, { threads: list, total: list.length, page: 0, perPage: 100, hasMore: false });
+    }
+    if ((m = rest.match(/^\/memory\/threads\/([^/]+)\/messages$/))) {
+      const thread = threads.get(decodeURIComponent(m[1]!));
+      if (!thread || thread.resource !== searchParams.get('resourceId'))
+        return send(404, { type: 'not_found', title: 'Not Found', status: 404, detail: 'Thread not found' });
+      const text = (role: string, value: string, i: number) => ({
+        id: `msg_${role}_${i}`,
+        role,
+        threadId: m![1],
+        resourceId: thread.resource,
+        createdAt: new Date(i * 1000).toISOString(),
+        content: { format: 2, parts: [{ type: 'text', text: value }] },
+      });
+      // Like the Platform, the thread also stores the session's access as a `signal` message.
+      const messages = thread.messages.flatMap((message, i) => [
+        text('user', message, 2 * i),
+        ...(i === 0 ? [text('signal', '\n  Your session has access to:\n  - thread (owner)\n', 2 * i)] : []),
+        ...(thread.replies[i] === undefined ? [] : [text('assistant', thread.replies[i]!, 2 * i + 1)]),
+      ]);
+      return send(200, { messages, total: messages.length, page: 0, perPage: 100, hasMore: false });
     }
 
     if ((m = rest.match(/^\/environments\/([^/]+)\/sandboxes$/))) {
@@ -270,40 +643,6 @@ export async function startPlatformApi() {
     handle(req, res).catch(err => res.writeHead(500).end(String(err)));
   });
 
-  // The provider shell: frames are a 1-byte stream tag (1 stdout, 3 stderr) plus the bytes, then an exit frame.
-  const shell = new WebSocketServer({ server, path: '/ws/exec', handleProtocols: () => 'railway-shell' });
-  shell.on('connection', (socket, req) => {
-    const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(/,\s*/);
-    const sandbox = [...sandboxes.values()].find(s => offered.includes(`lease-${s.id}`) && s.status === 'ready');
-    if (!sandbox) return socket.close(4401, 'invalid lease');
-    socket.on('message', (data, isBinary) => {
-      if (isBinary) return;
-      const frame = JSON.parse(String(data)) as {
-        type: string;
-        data?: { command: string; cwd?: string; env?: Record<string, string> };
-      };
-      if (frame.type !== 'init_exec') return;
-      // A `--cwd` arrives as a `cd` preamble on its own line ahead of the command, as the SDK sends it.
-      const lines = frame.data!.command.split('\n');
-      const command = lines.at(-1)!;
-      const cwd = lines.length > 1 ? lines[0]!.match(/cd -- '?([^' ]+)'? \|\|/)?.[1] : frame.data!.cwd;
-      commands.push({ sandboxId: sandbox.id, command, ...(cwd ? { cwd } : {}) });
-      const [program, ...args] = command.split(' ');
-      const out = (tag: number, text: string) => socket.send(Buffer.concat([Buffer.from([tag]), Buffer.from(text)]));
-      let exitCode = 0;
-      if (program === 'echo') out(1, `${args.join(' ')}\n`);
-      else if (program === 'pwd') out(1, `${cwd ?? '/home/user'}\n`);
-      else if (program === 'printenv') out(1, `${frame.data!.env?.[args[0]!] ?? ''}\n`);
-      else if (program === 'sleep')
-        return; // Never finishes: the caller has to give up on it.
-      else {
-        out(3, `${program}: command not found\n`);
-        exitCode = 127;
-      }
-      socket.send(JSON.stringify({ type: 'exit', data: { exit_code: exitCode } }));
-    });
-  });
-
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -316,9 +655,15 @@ export async function startPlatformApi() {
     sandboxes,
     commands,
     threads,
+    gatewayKeys,
+    gatewayCalls,
+    browsers,
+    datasets,
+    datasetItems,
+    experiments,
+    experimentResults,
     close: () =>
       new Promise<void>(resolve => {
-        shell.close();
         server.close(() => resolve());
         server.closeAllConnections();
       }),
@@ -341,8 +686,6 @@ export async function mastraCli(platformUrl: string) {
     MASTRA_ORG_ID: ORG_ID,
     MASTRA_PLATFORM_API_URL: platformUrl,
     MASTRA_WORKSPACE_PROXY_URL: platformUrl,
-    // The stand-in shell speaks Railway's exec protocol; E2B (the default) uses E2B's own transport.
-    SANDBOX_PROVIDER: 'railway',
   };
 
   function run(args: string[], extraEnv: Record<string, string> = {}, input?: string) {
