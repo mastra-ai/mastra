@@ -151,6 +151,9 @@ export async function executeStep(
       step,
     });
 
+  // The step this resume targets, whether or not it carried a payload (issue #31873).
+  const isResumeTarget = resume?.steps[0] === step.id;
+
   let resumeDataToUse: unknown;
   if (timeTravelResumeData !== undefined && !timeTravelResumeValidationError) {
     resumeDataToUse = timeTravelResumeData;
@@ -159,18 +162,42 @@ export async function executeStep(
       stepId: step.id,
       error: timeTravelResumeValidationError.message,
     });
-  } else if (resume?.steps[0] === step.id) {
+  } else if (isResumeTarget) {
     resumeDataToUse = resume?.resumePayload;
   } else if (restart?.activeStepsPath?.[step.id] && stepResults[step.id]?.status === 'running') {
     // A resumed step that was in flight when the process died re-runs with its original resume data.
     resumeDataToUse = (stepResults[step.id] as { resumePayload?: unknown }).resumePayload;
   }
 
-  // Extract suspend data if this step was previously suspended
-  // A resumed step re-run after a crash is stored as 'running' but still carries its suspendPayload.
   const priorStatus = stepResults[step.id]?.status;
+  const hasResumeData = resumeDataToUse !== undefined;
+  const isForeachIteration = executionContext.foreachIndex !== undefined;
+
+  // A resume with no `resumeData` (e.g. `run.resume({ step })`) still records its start so a
+  // crash/restart resumes from it instead of replaying the suspension (issue #31873). During a
+  // `restart()` the original `resume` object is gone, so the same call shape is recognized from
+  // the persisted evidence: the resumed step is in flight (`running`) and kept its `suspendPayload`.
+  // A nested workflow step is excluded: its parent re-enters it to continue a run whose nested
+  // child was resumed, the nested run holds the parent's lease until it finishes, and recording
+  // that re-entry would flip the parent's persisted status to `running` before the hand-back.
+  const isPayloadFreeResumeTarget =
+    step.component !== 'WORKFLOW' &&
+    !isForeachIteration &&
+    (isResumeTarget ||
+      (restart?.activeStepsPath?.[step.id] !== undefined &&
+        priorStatus === 'running' &&
+        stepResults[step.id]?.suspendPayload !== undefined));
+
+  // Whether this start write may overwrite the stored `suspended` snapshot with `running`.
+  // A foreach iteration keeps the existing per-iteration handling, so the exception never applies
+  // there (a resume carrying data still must not overwrite the suspended step record early).
+  const recordResumedStepStartException = (hasResumeData || isPayloadFreeResumeTarget) && !isForeachIteration;
+
+  // Extract suspend data if this step was previously suspended. A payload-free resume of a
+  // step stored as `running` must keep reading its `suspendPayload`, exactly as a resume with
+  // data does, so a restart after another crash still restores the original suspend data.
   let suspendDataToUse =
-    priorStatus === 'suspended' || (priorStatus === 'running' && resumeDataToUse !== undefined)
+    priorStatus === 'suspended' || (priorStatus === 'running' && (hasResumeData || isPayloadFreeResumeTarget))
       ? stepResults[step.id]?.suspendPayload
       : undefined;
 
@@ -194,7 +221,6 @@ export async function executeStep(
     suspendDataToUse = userSuspendData;
   }
 
-  const hasResumeData = resumeDataToUse !== undefined;
   const startTime = hasResumeData ? undefined : Date.now();
   const resumeTime = hasResumeData ? Date.now() : undefined;
 
@@ -204,7 +230,8 @@ export async function executeStep(
     ...omitForeachProgress(omitPriorCompletionFields((stepResults[step.id] ?? {}) as Record<string, unknown>)),
     ...(hasResumeData ? { resumePayload: resumeDataToUse } : { payload: inputData, resumePayload: undefined }),
     // Keep the suspend payload while the resumed step runs so a restart after a crash still sees it.
-    ...(hasResumeData && stepResults[step.id]?.suspendPayload !== undefined
+    // A payload-free resume records its start too, so the payload has to stay on that record.
+    ...((hasResumeData || isPayloadFreeResumeTarget) && stepResults[step.id]?.suspendPayload !== undefined
       ? { suspendPayload: stepResults[step.id]?.suspendPayload }
       : {}),
     ...(startTime ? { startedAt: startTime } : {}),
@@ -269,7 +296,7 @@ export async function executeStep(
       workflowStatus: 'running',
       requestContext,
       phase: 'start',
-      recordResumedStepStart: resumeDataToUse !== undefined && executionContext.foreachIndex === undefined,
+      recordResumedStepStart: recordResumedStepStartException,
       // A foreach's iterations all run this step, so their writes would name the same step at the
       // same time. Its result is written when the foreach ends. A loop runs one iteration at a time
       // and can't be a parallel or branch arm, so nothing else of the run is in flight here: the

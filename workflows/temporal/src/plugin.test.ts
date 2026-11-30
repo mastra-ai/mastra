@@ -281,6 +281,11 @@ describe('Temporal prebuild integration', () => {
         'inner-workflow': expect.objectContaining({ status: 'success', output: { value: 'test-step1-inner' } }),
         step2: expect.objectContaining({ status: 'success', output: { step2: 'test-step1-inner-step2' } }),
         step3: expect.objectContaining({ status: 'success', output: { step3: 'test-step1-inner-step3' } }),
+        // The `.sleep(1000)` between the parallel and step4 passes the parallel output through.
+        sleep_0: expect.objectContaining({
+          status: 'success',
+          output: { step2: { step2: 'test-step1-inner-step2' }, step3: { step3: 'test-step1-inner-step3' } },
+        }),
         step4: expect.objectContaining({
           status: 'success',
           output: { result: 'test-step1-inner-step2|test-step1-inner-step3|final' },
