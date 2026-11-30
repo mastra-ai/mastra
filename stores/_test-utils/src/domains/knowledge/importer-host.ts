@@ -2680,6 +2680,31 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect((await sequencePage('feed/general')).sequence).toMatchObject({ orderBy: 'timeline' });
     });
 
+    it('skips the declaration of a page someone merged away, as the page sink skips its upsert', async () => {
+      const { knowledge, run, sequencePage } = sequenceSetup();
+      await run([channel({ orderBy: 'timeline' })]);
+      const storage = await knowledge.getStorage();
+      const [scope] = await storage.getScopesByAddress(['docs:acme']);
+      const provenance = { author: 'agent:dana' };
+      const keeper = await storage.createPage({
+        parentId: scope!.id,
+        key: 'kept',
+        name: 'Kept',
+        body: 'kept',
+        provenance,
+      });
+      const { page: source } = await sequencePage('feed/general');
+      await storage.mergePages({
+        sourceId: source!.id,
+        sourceVersion: source!.version,
+        targetId: keeper.id,
+        provenance,
+      });
+
+      const receipt = await run([channel({ orderBy: 'timeline' })]);
+      expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { merged: 1, refused: 0 }, refused: [] });
+    });
+
     it('does not count a sequence write timeout after the settle pass against settling', async () => {
       const { knowledge, run } = sequenceSetup();
       // The first run makes the binding folder, so the next flush runs a settle pass before its items.

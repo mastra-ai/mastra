@@ -116,6 +116,10 @@ export async function applyKnowledgeImportSequenceOps(
       if (status !== 'unchanged') result.applied = true;
     } catch (error) {
       if (!declarationRefused(error)) throw error;
+      // The page sink skips the upsert of a page someone merged away; its declaration goes with it.
+      if (error instanceof KnowledgeNotFoundError && (await storage.getPage({ id: pageId, read: 'all' }))?.mergedInto) {
+        continue;
+      }
       result.refused.push({ sourceId: declaration.sourceId, reason: 'invalid' });
     }
   }
@@ -125,7 +129,11 @@ export async function applyKnowledgeImportSequenceOps(
     result.items.refused++;
   };
   const bySequence = new Map<string, KnowledgeImporterSequenceOp[]>();
-  for (const op of input.ops) bySequence.set(op.sequence, [...(bySequence.get(op.sequence) ?? []), op]);
+  for (const op of input.ops) {
+    const group = bySequence.get(op.sequence);
+    if (group) group.push(op);
+    else bySequence.set(op.sequence, [op]);
+  }
   for (const [sequence, ops] of bySequence) {
     const pageId = await pageOf(sequence);
     const marked = pageId ? await sequences.getSequence({ pageId }) : null;
