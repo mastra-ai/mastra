@@ -5549,6 +5549,12 @@ importers:
       '@vitest/ui':
         specifier: 'catalog:'
         version: 5.1.0(vitest@5.1.0)
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+      ajv-formats:
+        specifier: ^3.0.1
+        version: 3.0.1(ajv@8.20.0)
       json-schema-to-typescript-lite:
         specifier: 15.0.0
         version: 15.0.0
@@ -7473,6 +7479,12 @@ importers:
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+      ajv-formats:
+        specifier: ^3.0.1
+        version: 3.0.1(ajv@8.20.0)
       jose:
         specifier: ^6.2.12
         version: 6.2.15

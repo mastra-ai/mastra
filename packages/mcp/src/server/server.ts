@@ -53,6 +53,7 @@ import {
   inputRequired,
   inputResponse,
   isInitializeRequest,
+  SUPPORTED_PROTOCOL_VERSIONS,
   specTypeSchemas,
 } from '@modelcontextprotocol/server';
 import type {
@@ -104,6 +105,15 @@ import {
   toToolExecutionContext,
 } from './request';
 import type { ContinuationEnvelope } from './request';
+import {
+  SERVER_CARD_PATH_SUFFIX,
+  createServerCard,
+  defaultServerCardName,
+  renderServerCard,
+  toServerCardText,
+  validateServerCardOptions,
+} from './server-card';
+import type { MCPServerCardOptions, ServerCard } from './server-card';
 import { registerSkillHandlers, servesDirectories, skillFileContents, skillSourceFor } from './skills';
 import type { MCPServerSkills, SkillSource } from './skills';
 import { BackgroundTaskMCPTaskStore } from './tasks/background-store';
@@ -134,6 +144,7 @@ import {
   withLoadedSteps,
 } from './tasks/workflow-runs';
 import type { AnsweredSuspension, WorkflowRunView, WorkflowTaskContext } from './tasks/workflow-runs';
+import { MCP_PROTOCOL_VERSION } from './types';
 import type {
   AppResources,
   MCPAuthInfoToUserMapper,
@@ -285,6 +296,14 @@ export interface MCPServerConfig extends CoreMCPServerConfig {
    * `resources/directory/read`, and each file as a `skill://` resource.
    */
   skills?: MCPServerSkills;
+  /**
+   * Serve an MCP Server Card (SEP-2127) at `GET <httpPath>/server-card` from `startHTTP`: public metadata that lets
+   * clients and registries discover the server before connecting. `true` derives every field from this server;
+   * an object overrides some of them. Off by default. `getServerCard()` builds the card either way.
+   *
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  serverCard?: boolean | MCPServerCardOptions;
 }
 
 /** Skill sources by `skills` config, so servers built per request from one config hash its files once. */
@@ -411,6 +430,7 @@ export class MCPServer extends MCPServerBase {
   private readonly webhooks?: WebhookDispatcher;
   private readonly legacy: 'reject' | 'stateless';
   private readonly maxRequestBodySize?: number;
+  private readonly serverCardOptions?: MCPServerCardOptions;
   private readonly toolResultOptions: MCPServerToolResultOptions;
   private readonly tasks: ResolvedTasksConfig;
   /** Where tasks are kept: `tasks.store`, or the store picked on first use. */
@@ -442,6 +462,10 @@ export class MCPServer extends MCPServerBase {
     this.eventsOptions = config.eventsOptions ?? {};
     this.legacy = config.legacy ?? 'reject';
     this.maxRequestBodySize = config.maxRequestBodySize;
+    if (config.serverCard) {
+      this.serverCardOptions = config.serverCard === true ? {} : config.serverCard;
+      validateServerCardOptions(this.serverCardOptions);
+    }
     this.toolResultOptions = config.toolResult ?? {};
     this.tasks = resolveTasksConfig(config.tasks, {
       tools: Object.keys(config.tools ?? {}),
@@ -2533,6 +2557,10 @@ export class MCPServer extends MCPServerBase {
    * `legacy: 'stateless'` is configured.
    */
   async startHTTP({ url, httpPath, req, res, options }: MCPServerHTTPOptions): Promise<void> {
+    if (this.serverCardOptions && url.pathname === `${httpPath}${SERVER_CARD_PATH_SUFFIX}`) {
+      await this.writeServerCard(`${url.origin}${httpPath}`, req, res);
+      return;
+    }
     if (url.pathname !== httpPath) {
       res.writeHead(404);
       res.end();
@@ -2570,6 +2598,60 @@ export class MCPServer extends MCPServerBase {
         );
       }
     }
+  }
+
+  /** Protocol revisions the Streamable HTTP endpoint negotiates: 2026-07-28, plus the 2025-era ones under `legacy: 'stateless'`. */
+  private supportedProtocolVersions(): string[] {
+    return this.legacy === 'stateless'
+      ? [MCP_PROTOCOL_VERSION, ...SUPPORTED_PROTOCOL_VERSIONS]
+      : [MCP_PROTOCOL_VERSION];
+  }
+
+  /**
+   * Builds this server's MCP Server Card (SEP-2127) for its Streamable HTTP endpoint, applying the `serverCard`
+   * overrides. Use it to serve the card from your own host; `startHTTP` serves it when `serverCard` is set.
+   *
+   * @param url Public URL of the Streamable HTTP endpoint. `serverCard.url` takes precedence.
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  getServerCard({ url }: { url: string }): ServerCard {
+    const overrides = this.serverCardOptions ?? {};
+    const endpoint = overrides.url ?? url;
+    const repository =
+      overrides.repository ??
+      (this.repository && { url: this.repository.url, source: this.repository.source, id: this.repository.id });
+    return createServerCard({
+      name:
+        overrides.name ??
+        (/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/.test(this.name) && this.name.length <= 200
+          ? this.name
+          : defaultServerCardName(endpoint, this.id)),
+      version: this.version,
+      description: overrides.description ?? toServerCardText(this.description || `${this.name} MCP server`),
+      title: overrides.title ?? toServerCardText(this.title || this.name),
+      websiteUrl: overrides.websiteUrl ?? this.websiteUrl,
+      repository,
+      icons: overrides.icons ?? this.icons,
+      remotes: [
+        { type: 'streamable-http', url: endpoint, supportedProtocolVersions: this.supportedProtocolVersions() },
+      ],
+    });
+  }
+
+  private async writeServerCard(
+    url: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse<http.IncomingMessage>,
+  ): Promise<void> {
+    const ifNoneMatch = req.headers['if-none-match'];
+    // A card derived from the request URL may differ per Host, so shared caches revalidate it instead of reusing it.
+    const result = await renderServerCard(
+      this.getServerCard({ url }),
+      { method: req.method ?? 'GET', ifNoneMatch: Array.isArray(ifNoneMatch) ? ifNoneMatch.join(',') : ifNoneMatch },
+      { cacheControl: this.serverCardOptions?.url ? undefined : 'no-cache' },
+    );
+    res.writeHead(result.status, result.headers);
+    res.end(result.body);
   }
 
   async close(): Promise<void> {
