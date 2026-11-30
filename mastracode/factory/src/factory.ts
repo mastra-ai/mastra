@@ -2060,7 +2060,10 @@ export class MastraFactory {
           ...(this.#environmentBuilds
             ? {
                 onSandboxCreated: this.#environmentBuilds.onSandboxCreated,
-                awaitEnvironmentBuild: this.#environmentBuilds.awaitEnvironmentBuild,
+                // Sessions leave setup to the build only when a build can run; otherwise they run it themselves.
+                ...(this.#environmentBuilds.canBuild
+                  ? { awaitEnvironmentBuild: this.#environmentBuilds.awaitEnvironmentBuild }
+                  : {}),
               }
             : {}),
           sandboxEnvs: sandboxEnvsStorage,

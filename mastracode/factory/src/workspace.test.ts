@@ -143,6 +143,7 @@ vi.mock('./integrations/github/sandbox', async importOriginal => ({
   runTeardownCommand: (...args: unknown[]) => (mocks.runTeardownCommand as any)(...args),
 }));
 
+import { BUILD_MESSAGES } from './environment/build-runner.js';
 import { MaterializeError, SetupCommandError } from './integrations/github/sandbox.js';
 import { createGithubSubscriptionTools } from './integrations/github/session-subscriptions.js';
 import { requireGithubTokenInjector } from './integrations/github/token-refresh.js';
@@ -4510,7 +4511,6 @@ describe('factory environment sandbox context', () => {
       expect(created.start).not.toHaveBeenCalled();
       expect(awaitEnvironmentBuild).toHaveBeenCalledWith(expect.objectContaining({ id: 'factory-1' }), {
         sessionId: 'session-a',
-        threadId: 'session-a',
       });
 
       // The build finished: the next command boots it, pinned to its commits.
@@ -4543,6 +4543,51 @@ describe('factory environment sandbox context', () => {
         contextWindow: { hasSnapshot: false },
       } as never);
       expect((signal as { contents: string }).contents).toContain(`\n${note}`);
+    });
+
+    it('sets the sandbox up again when the environment was saved again while the session waited', async () => {
+      const awaitEnvironmentBuild = vi
+        .fn<NonNullable<CreateWorkspaceFactoryOptions['awaitEnvironmentBuild']>>()
+        .mockResolvedValueOnce({ refuse: BUILDING })
+        .mockResolvedValue({});
+      const workspaceRegistry = new FactoryWorkspaceRegistry();
+      const invalidate = vi.spyOn(workspaceRegistry, 'invalidateSession');
+      const { resolver, project } = environmentFixture({
+        links: twoLinks,
+        project: { activeTemplateHeads: null },
+        workspaceRegistry,
+        awaitEnvironmentBuild,
+      });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+      const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+      const created = mocks.createSandbox.mock.results[0]!.value as { start: ReturnType<typeof vi.fn> };
+      await expect(workspace!.sandbox!.executeCommand!('echo ok')).rejects.toThrow(BUILDING);
+
+      // Saved again while the session waited; the build that finishes has that change.
+      (project as Record<string, unknown>).workspaceSetupCommand = 'touch .changed';
+      (project as Record<string, unknown>).activeTemplateHeads = { 'octocat/hello': 'a'.repeat(40) };
+      await expect(workspace!.sandbox!.executeCommand!('echo ok')).rejects.toThrow(BUILD_MESSAGES.environmentChanged);
+      expect(created.start).not.toHaveBeenCalled();
+      expect(invalidate).toHaveBeenCalledWith('session-a');
+    });
+
+    it('boots without setting the sandbox up again when the environment is as it was resolved', async () => {
+      const workspaceRegistry = new FactoryWorkspaceRegistry();
+      const invalidate = vi.spyOn(workspaceRegistry, 'invalidateSession');
+      const { resolver } = environmentFixture({
+        links: twoLinks,
+        workspaceRegistry,
+        awaitEnvironmentBuild: async () => ({}),
+      });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+      const workspace = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+      await workspace!.sandbox!.executeCommand!('echo ok');
+
+      expect(invalidate).not.toHaveBeenCalled();
     });
 
     it('fails a start that did not come through a command while nothing is built', async () => {

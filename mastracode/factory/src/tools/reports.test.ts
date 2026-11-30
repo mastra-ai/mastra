@@ -546,22 +546,19 @@ describe('createStageChangeNotifier', () => {
 });
 
 describe('createEnvironmentBuildNotifier', () => {
-  const quiet = { info: vi.fn() };
-
-  it('tells the waiter on the thread it waited on', async () => {
+  it('tells the waiter on the thread its session is on when the build ends', async () => {
     const env = reporting();
-    const currentThreadId = vi.fn(async () => 'thread-current');
     const notify = createEnvironmentBuildNotifier({
       reporting: async () => env.reporting,
-      currentThreadId,
-      logger: quiet,
+      currentThreadId: async sessionId => (sessionId === 'session-1' ? 'thread-current' : undefined),
+      logger: { info: vi.fn() },
     });
 
-    await notify({ sessionId: 'session-1', threadId: 'thread-1' }, 'The environment build finished.');
+    await notify({ sessionId: 'session-1' }, 'The environment build finished.');
 
     expect(env.deliveries).toEqual([
       {
-        target: { sessionId: 'session-1', threadId: 'thread-1' },
+        target: { sessionId: 'session-1', threadId: 'thread-current' },
         notification: {
           kind: 'environment-build',
           priority: 'medium',
@@ -571,23 +568,9 @@ describe('createEnvironmentBuildNotifier', () => {
         },
       },
     ]);
-    expect(currentThreadId).not.toHaveBeenCalled();
   });
 
-  it("uses the live session's current thread when the waiter has none", async () => {
-    const env = reporting();
-    const notify = createEnvironmentBuildNotifier({
-      reporting: async () => env.reporting,
-      currentThreadId: async sessionId => (sessionId === 'session-1' ? 'thread-current' : undefined),
-      logger: quiet,
-    });
-
-    await notify({ sessionId: 'session-1' }, 'The environment build finished.');
-
-    expect(env.deliveries.map(d => d.target)).toEqual([{ sessionId: 'session-1', threadId: 'thread-current' }]);
-  });
-
-  it('sends nothing and logs why when the session has no thread', async () => {
+  it('sends nothing and logs why when the session is not live', async () => {
     const env = reporting();
     const logger = { info: vi.fn() };
     const notify = createEnvironmentBuildNotifier({

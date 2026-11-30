@@ -240,9 +240,9 @@ describe('factory-environment-build workflow', () => {
         'ready',
       ]);
 
-      const first = await runner.awaitEnvironmentBuild(project, { sessionId: 's-1', threadId: 't-1' });
-      const second = await runner.awaitEnvironmentBuild(project, { sessionId: 's-2', threadId: 't-2' });
-      await runner.awaitEnvironmentBuild(project, { sessionId: 's-1', threadId: 't-1' });
+      const first = await runner.awaitEnvironmentBuild(project, { sessionId: 's-1' });
+      const second = await runner.awaitEnvironmentBuild(project, { sessionId: 's-2' });
+      await runner.awaitEnvironmentBuild(project, { sessionId: 's-1' });
 
       expect(first.refuse).toMatch(/the environment is being built\./);
       expect(second).toEqual(first);
@@ -252,8 +252,8 @@ describe('factory-environment-build workflow', () => {
       release();
       await vi.waitFor(() => expect(notifySession).toHaveBeenCalledTimes(2));
       expect(notifySession.mock.calls).toEqual([
-        [{ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.finished],
-        [{ sessionId: 's-2', threadId: 't-2' }, BUILD_MESSAGES.finished],
+        [{ sessionId: 's-1' }, BUILD_MESSAGES.finished],
+        [{ sessionId: 's-2' }, BUILD_MESSAGES.finished],
       ]);
 
       // A build that ends with nobody waiting tells nobody.
@@ -269,12 +269,12 @@ describe('factory-environment-build workflow', () => {
     it('tells waiting sessions a build failed, and does not start the same failing build again for the next one', async () => {
       const { project, runner, starts, release, notifySession } = await waitingRunner(['building', 'failed']);
 
-      await runner.awaitEnvironmentBuild(project, { sessionId: 's-1', threadId: 't-1' });
+      await runner.awaitEnvironmentBuild(project, { sessionId: 's-1' });
       release();
       await vi.waitFor(() => expect(notifySession).toHaveBeenCalledTimes(1));
-      expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.failed('boom'));
+      expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1' }, BUILD_MESSAGES.failed('boom'));
 
-      const next = await runner.awaitEnvironmentBuild(project, { sessionId: 's-2', threadId: 't-2' });
+      const next = await runner.awaitEnvironmentBuild(project, { sessionId: 's-2' });
       expect(next.refuse).toMatch(
         /^The sandbox can't start because the environment build failed: boom\. It starts once a build succeeds/,
       );
@@ -319,13 +319,11 @@ describe('factory-environment-build workflow', () => {
       sandbox.statuses = ['ready', 'building', 'ready'];
       await change();
 
-      const decision = await runner.awaitEnvironmentBuild(await current(), { sessionId: 's-1', threadId: 't-1' });
+      const decision = await runner.awaitEnvironmentBuild(await current(), { sessionId: 's-1' });
 
       expect(decision.refuse).toMatch(/being rebuilt with its latest saved change/);
       expect(starts).toHaveBeenCalledTimes(2);
-      await vi.waitFor(() =>
-        expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1', threadId: 't-1' }, BUILD_MESSAGES.finished),
-      );
+      await vi.waitFor(() => expect(notifySession).toHaveBeenCalledWith({ sessionId: 's-1' }, BUILD_MESSAGES.finished));
       await expect(runner.awaitEnvironmentBuild(await current(), { sessionId: 's-2' })).resolves.toEqual({});
       expect(starts).toHaveBeenCalledTimes(2);
     });
@@ -336,15 +334,15 @@ describe('factory-environment-build workflow', () => {
       sandbox.failedError = 'setup exited 1';
       await change();
 
-      await runner.awaitEnvironmentBuild(await current(), { sessionId: 's-1', threadId: 't-1' });
+      await runner.awaitEnvironmentBuild(await current(), { sessionId: 's-1' });
       await vi.waitFor(() =>
         expect(notifySession).toHaveBeenCalledWith(
-          { sessionId: 's-1', threadId: 't-1' },
+          { sessionId: 's-1' },
           BUILD_MESSAGES.previousBuild('setup exited 1'),
         ),
       );
 
-      const next = await runner.awaitEnvironmentBuild(await current(), { sessionId: 's-1', threadId: 't-1' });
+      const next = await runner.awaitEnvironmentBuild(await current(), { sessionId: 's-1' });
       expect(next).toEqual({
         note: "The environment's latest saved change failed to build, so this sandbox runs the previous build: setup exited 1",
       });
@@ -657,6 +655,17 @@ describe('factory-environment-build workflow', () => {
         expect((await seed.projects.getById({ id: project.id }))?.activeTemplateId).toBe('tpl-2');
       });
     });
+  });
+
+  it('can build only with source control, so sessions without it run setup themselves', async () => {
+    const sandbox = new BuildingSandbox();
+    expect(new EnvironmentBuildRunner(depsFor(seed, sandbox), { getMastra: () => undefined }).canBuild).toBe(true);
+    expect(
+      new EnvironmentBuildRunner(
+        { ...depsFor(seed, sandbox), sourceControl: undefined },
+        { getMastra: () => undefined },
+      ).canBuild,
+    ).toBe(false);
   });
 
   it('is unavailable before the host booted', async () => {
