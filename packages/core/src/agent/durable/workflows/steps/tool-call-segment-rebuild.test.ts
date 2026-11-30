@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { AgentController } from '../../../../agent-controller/agent-controller';
 import { Mastra } from '../../../../mastra';
+import { MockMemory } from '../../../../memory/mock';
 import { RequestContext } from '../../../../request-context';
+import { InMemoryStore } from '../../../../storage';
 import { createTool } from '../../../../tools';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import { Agent } from '../../../agent';
@@ -100,4 +103,68 @@ describe('durable tool call in a newer run segment', () => {
       expect(result.delegationBailed).toBe(true);
     },
   );
+});
+
+describe('durable tool call in a newer run segment on a controller worker', () => {
+  it("keeps the controller's toolset tools when it rebuilds the run's tools", async () => {
+    const storage = new InMemoryStore();
+    const memory = new MockMemory({ storage });
+    const agent = new Agent({ id: 'agent', name: 'Agent', instructions: 'Help.', model: 'openai/gpt-4o-mini', memory });
+    const controller = new AgentController({
+      id: 'controller',
+      storage,
+      agent,
+      modes: [{ id: 'build', name: 'Build', default: true, defaultModelId: 'openai/gpt-4o-mini' }],
+    });
+    const mastra = new Mastra({ agents: { agent }, agentControllers: { controller }, storage, logger: false });
+    try {
+      await memory.createThread({ threadId: 'thread', resourceId: 'resource' });
+      const staleExecute = vi.fn();
+      globalRunRegistry.set(runId, {
+        tools: { task_write: { id: 'task_write', execute: staleExecute } },
+        model: { modelId: 'gpt-4o-mini', provider: 'openai' },
+        toolsSegment: 'segment-1',
+        saveQueueManager: { flushMessages: vi.fn().mockResolvedValue(undefined) },
+        outputProcessors: [],
+        processorStates: new Map(),
+      } as any);
+      // A step of the next segment, on a worker that restores the controller's request context.
+      const requestContext = await controller.__restoreWorkerRequestContext(
+        new RequestContext([[DURABLE_CONTEXT_SEGMENT_KEY, 'segment-2']]),
+        {
+          controllerId: controller.id,
+          agentId: agent.id,
+          sessionId: 'session',
+          ownerId: 'owner',
+          resourceId: 'resource',
+          threadId: 'thread',
+          modeId: 'build',
+        },
+        new AbortController().signal,
+        runId,
+      );
+
+      const result = await (createDurableToolCallStep() as any).execute({
+        getState: async () => ({}),
+        inputData: { toolCallId: 'call-1', toolName: 'task_write', args: { tasks: [] } },
+        suspend: vi.fn(),
+        requestContext,
+        getInitData: () => ({
+          runId,
+          agentId: agent.id,
+          options: { toolsetToolNames: ['task_write'] },
+          requestContextEntries: { controller: { controllerId: controller.id } },
+          state: { threadId: 'thread', resourceId: 'resource' },
+        }),
+        mastra,
+        [PUBSUB_SYMBOL]: { publish: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), flush: vi.fn() },
+      });
+
+      expect(staleExecute).not.toHaveBeenCalled();
+      expect(result.error).toBeUndefined();
+      expect(Object.keys(globalRunRegistry.get(runId)?.baseTools ?? {})).toContain('task_write');
+    } finally {
+      await mastra.shutdown();
+    }
+  });
 });

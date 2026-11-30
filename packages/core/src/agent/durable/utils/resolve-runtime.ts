@@ -164,6 +164,8 @@ export async function rebuildToolsForSegment(
     memoryConfig: state.memoryConfig,
     autoResumeSuspendedTools: options?.autoResumeSuspendedTools,
     clientTools: options?.clientTools as ToolsInput | undefined,
+    // A controller worker rebuilds its controller's toolsets, as the cold rebuilds below do.
+    toolsets: await restoreWorkerToolsets(mastra, requestContext, options?.toolsetToolNames),
     delegation: entry.delegation,
     methodType: entry.methodType ?? 'stream',
     backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
