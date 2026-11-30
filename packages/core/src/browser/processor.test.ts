@@ -350,6 +350,41 @@ describe('BrowserContextProcessor', () => {
       );
     });
 
+    it('withdraws the session id when the browser closes, so a reopen without one leaves no stale id', async () => {
+      const open = createSignal({
+        type: 'state',
+        contents: 'Browser is open. Session ID: agent-browser-1.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'open', version: 1 },
+          browser: { open: true, sessionId: 'agent-browser-1' },
+        },
+      });
+
+      const closed = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', isOpen: false, closeReason: 'agent' }, [open as any]),
+      );
+      expect(closed).toEqual(
+        expect.objectContaining({
+          mode: 'delta',
+          contents: 'changed: browser closed; session ID is no longer available',
+        }),
+      );
+
+      const closedSignal = createSignal({
+        type: 'state',
+        contents: closed!.contents as string,
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: closed!.cacheKey, version: 2 },
+          browser: closed!.value,
+        },
+      });
+      const reopened = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', isOpen: true }, [open as any, closedSignal as any]),
+      );
+      expect(reopened).toEqual(expect.objectContaining({ mode: 'delta', contents: 'changed: browser opened' }));
+      expect((reopened!.value as { sessionId?: string }).sessionId).toBeUndefined();
+    });
+
     it('leaves the session id out of a closed browser state', async () => {
       const closed = createSignal({
         type: 'state',
