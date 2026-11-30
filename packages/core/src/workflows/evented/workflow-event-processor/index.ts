@@ -1293,8 +1293,9 @@ export class WorkflowEventProcessor extends EventProcessor {
     const requiresGuardedSnapshot = guardsSteps && !restart && (!header || (!timeTravel && !resumeSteps?.length));
 
     // A resume or time travel event is applied once. Delivered again, it must not rewrite the run
-    // from its own data, which would undo the progress made since. Its first step event goes out
-    // again only while the step it targets is still as this event wrote it; the guards then decide.
+    // from its own data, which would undo the progress made since. Only the latest applied event
+    // sends its first step event again, and only while the step it targets is still as that event
+    // wrote it; the guards then decide.
     const targetId = timeTravel ? timeTravel.steps?.[0] : resumeSteps?.[0];
     const trigger =
       guardsSteps &&
@@ -1306,10 +1307,13 @@ export class WorkflowEventProcessor extends EventProcessor {
     // The target as this event writes it: a resume finds its step suspended. A storage v2 resume
     // event carries no step results, so the occurrence it expected is kept with the run.
     const writtenStatus = timeTravel ? timeTravel.stepResults?.[targetId!]?.status : 'suspended';
-    const alreadyApplied = trigger && header?.appliedTriggerEventId === eventId;
+    const appliedTriggerEventIds = header?.appliedTriggerEventIds ?? [];
+    const alreadyApplied = trigger && !!header && appliedTriggerEventIds.includes(eventId);
     if (alreadyApplied) {
-      const stored = (await runStorage.loadStep(targetId!))?.context?.[targetId!];
+      const latest = appliedTriggerEventIds.at(-1) === eventId;
+      const stored = latest ? (await runStorage.loadStep(targetId!))?.context?.[targetId!] : undefined;
       if (
+        !latest ||
         header.status !== 'running' ||
         stored?.status !== writtenStatus ||
         stored?.metadata?.startedBy !== header.appliedTriggerTargetStartedBy
@@ -1391,10 +1395,10 @@ export class WorkflowEventProcessor extends EventProcessor {
         ...(guardedOnlySnapshotId && { guardedOnlySnapshotId }),
         ...(trigger
           ? {
-              appliedTriggerEventId: eventId,
+              appliedTriggerEventIds: [...appliedTriggerEventIds, eventId!],
               appliedTriggerTargetStartedBy: (timeTravel?.stepResults ?? stepResults)?.[targetId!]?.metadata?.startedBy,
             }
-          : {}),
+          : header?.appliedTriggerEventIds && { appliedTriggerEventIds: header.appliedTriggerEventIds }),
         value: initialState,
         // A cancel sent before the first step result reads its execution claim from here.
         requestContext: withoutAuthToken(requestContext),
