@@ -263,8 +263,9 @@ function overflowLine(names: string[], more: number, read: boolean): string {
  */
 /** `read` is whether the run has `knowledge_read` and `knowledge_list`; without them no entry names either. */
 export async function knowledgeDeliveredPins(run: KnowledgeRun, budget: PinBudget, read: boolean): Promise<PinEntry[]> {
-  // Store calls per turn: one listPinsByTier with its count (on stores without it, one listPins per
-  // pinnedContextPriority tier the run holds plus one count), one getPages for pin pages, one countNotes, and one
+  // Store calls per turn: one listPinsByTier with its count (plus one listPins count if the store returns no
+  // total; on stores without it, or above 100 wanted pins, one listPins per pinnedContextPriority tier the run
+  // holds plus one count), one getPages for pin pages, one countNotes, and one
   // getPages per page-tree level above the pinned pages, plus the config-pin lookups (one getScopesByAddress and
   // one getPagesAtPaths, or one getPageByPath per path without it) and one tree walk per pinned listing; never
   // one per page pin.
