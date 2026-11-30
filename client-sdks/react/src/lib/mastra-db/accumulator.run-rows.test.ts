@@ -217,6 +217,27 @@ describe('live rows match stored rows', () => {
     expect(shape(rows)).toEqual(['user:u1', 'assistant:a1']);
   });
 
+  it('keeps the reply id when the step starts before a pending user message reconciles', () => {
+    const rows = run([
+      pending('u1', 'Tell me about owls'),
+      start('a1'),
+      stepStart('a1'),
+      userMessage('u1', 'Tell me about owls'),
+      ...text('t1', 'Owls are...'),
+    ]);
+    expect(shape(rows)).toEqual(['user:u1', 'assistant:a1']);
+  });
+
+  it('keeps a signal echoed before model output above the reply', () => {
+    const rows = run([start('a1'), stepStart('a1'), signal('s1', 'Reminder'), ...text('t1', 'Owls are...')]);
+    expect(shape(rows)).toEqual(['signal:s1', 'assistant:a1']);
+  });
+
+  it('leaves a reply that already streamed in place when a signal arrives', () => {
+    const rows = run([start('a1'), stepStart('a1'), ...text('t1', 'Owls are...'), signal('s1', 'Reminder')]);
+    expect(shape(rows)).toEqual(['assistant:a1', 'signal:s1']);
+  });
+
   it('routes run chunks without a run id to the open reply', () => {
     const rows = run([
       start('a1'),

@@ -430,6 +430,27 @@ const runRowIndex = (conversation: MastraDBMessage[], runId: string | undefined)
     message => message.role === 'assistant' && (runId === undefined || message.content.metadata?.runId === runId),
   );
 
+/**
+ * Index of the run's reply when it is the last row and has no model content
+ * yet, i.e. framed by `start`/`step-start` but still waiting for output.
+ */
+const waitingReplyIndex = (conversation: MastraDBMessage[], runId: string | undefined): number => {
+  if (!runId) return -1;
+  const index = runRowIndex(conversation, runId);
+  return index !== -1 && index === conversation.length - 1 && !hasModelContent(conversation[index]!) ? index : -1;
+};
+
+/** Add rows that storage saves before the run's waiting reply above it; otherwise at the end. */
+const insertAboveWaitingReply = (
+  conversation: MastraDBMessage[],
+  runId: string | undefined,
+  rows: MastraDBMessage[],
+): MastraDBMessage[] => {
+  const index = waitingReplyIndex(conversation, runId);
+  if (index === -1) return [...conversation, ...rows];
+  return [...conversation.slice(0, index), ...rows, conversation[index]!];
+};
+
 // Chunks that frame rows or create rows of their own; everything else is run output.
 const FRAMING_CHUNKS = new Set(['start', 'step-start', 'tripwire', 'error', 'data-user-message', 'data-signal']);
 
@@ -745,7 +766,11 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       const runIndex = chunk.runId ? runRowIndex(result, chunk.runId) : -1;
       const midStep =
         runIndex !== -1 && runIndex === runRowIndex(result, undefined) && hasModelContent(result[runIndex]!);
-      const settle = (rows: MastraDBMessage[]) => (midStep ? rows : finishStreamingAssistantMessage(rows));
+      // A reply framed before its user message echoes is still waiting for
+      // output; finishing it would drop it as an empty shell and lose its id.
+      const replyWaiting = waitingReplyIndex(result, chunk.runId) !== -1;
+      const settle = (rows: MastraDBMessage[]) =>
+        midStep || replyWaiting ? rows : finishStreamingAssistantMessage(rows);
 
       // Preferred reconciliation: the optimistic pending bubble and the outgoing
       // message both carry a client-generated `clientMessageId`; the server
@@ -796,17 +821,16 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       }));
       // The run's reply opened before its own user message echoed and has no model
       // content yet: storage saves it after that message, so it moves below it.
-      if (runIndex !== -1 && runIndex === result.length - 1 && !hasModelContent(result[runIndex]!)) {
-        return [...result.slice(0, runIndex), ...echoed, result[runIndex]!];
-      }
-      return [...settle(result), ...echoed];
+      return insertAboveWaitingReply(settle(result), chunk.runId, echoed);
     }
 
     if (chunk.type === 'data-signal' && typeof (chunk as any).data?.id === 'string') {
       const data = (chunk as any).data as AgentSignalData;
       // Delivery-only signals are never saved, so they get no row.
       if (data.transient || result.some(message => message.id === data.id)) return result;
-      return [...result, signalDataToMessage(data)];
+      // Core echoes input signals before model output, and storage saves them
+      // above the reply they lead into.
+      return insertAboveWaitingReply(result, chunk.runId, [signalDataToMessage(data)]);
     }
 
     const dataPart = {
