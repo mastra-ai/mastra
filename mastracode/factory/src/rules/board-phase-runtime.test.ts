@@ -697,6 +697,40 @@ function builder(): (text: string) => ToolCall | undefined {
   };
 }
 
+it('shuts Factory down while a board run sweep is stuck, after waiting a while for it', async () => {
+  // Catch the sweep's minute timer so the test fires it without waiting a minute.
+  const realSetInterval = globalThis.setInterval;
+  let fireSweep: (() => void) | undefined;
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(((handler: () => void, ms?: number) => {
+    if (ms === 60_000) fireSweep = handler;
+    return realSetInterval(handler, ms);
+  }) as typeof setInterval);
+  let swept = 0;
+  const runtime = await startFactory(release, 'build', [publishSkill], {
+    boardEngine: context => {
+      const engine = createWorkflowBoardEngine(context);
+      // A sweep whose storage call never answers.
+      engine.sweep = () => {
+        swept++;
+        return new Promise<void>(() => {});
+      };
+      return engine;
+    },
+  });
+  fireSweep!();
+  expect(swept).toBe(1);
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let closed = false;
+  const closing = runtime.close().then(() => (closed = true));
+  await vi.advanceTimersByTimeAsync(9_000);
+  expect(closed).toBe(false);
+  await vi.advanceTimersByTimeAsync(1_000);
+  vi.useRealTimers();
+  await closing;
+  expect(closed).toBe(true);
+});
+
 it("flags a card on the workflow engine when its phase's agent ends two runs without reporting an outcome", async () => {
   const requests: string[] = [];
   // The agent answers in words and never reports how the phase ended.

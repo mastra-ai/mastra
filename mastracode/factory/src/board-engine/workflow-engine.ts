@@ -781,6 +781,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const role = board?.roleForPhase(previous.phase);
     const binding = pending.bindings.find(seat => seat.role === role);
     if (!binding) return later;
+    // A card placed elsewhere since its record was written is no longer where its run worked.
+    const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
+    if (item?.stages.length !== 1 || item.stages[0] !== previous.phase || boardForWorkItem(item) !== previous.board) {
+      return later;
+    }
     const inFlight = await runs.inFlight(card);
     // A probe is the phase run once more, and gets as long as any run of the phase, once.
     if (inFlight && previous.state === 'probing' && !previous.probeExtended)
@@ -815,6 +820,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (next?.state === 'running' && next.lastOutcome !== undefined) {
       answer.outcome = ended;
       if (previous.runKey !== undefined) answer.runKey = previous.runKey;
+      // Still past due until the move commits: one that keeps racing edits is tried by the next sweep.
+      return { ...next, deadlineAt: pending.deadlineAt + 1 };
     }
     return next ?? later;
   }

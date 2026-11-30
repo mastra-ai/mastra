@@ -556,6 +556,8 @@ export interface MastraFactoryDispatcherConfig {
 const CONTROLLER_ID = 'code';
 /** How often each process looks for cards whose automation is past its deadline. */
 const SWEEP_INTERVAL_MS = 60_000;
+/** How long shutdown waits for a sweep going to finish. */
+const SWEEP_DRAIN_MS = 10_000;
 
 /**
  * Providers whose sandbox a session's agent may recreate itself. Each needs
@@ -2963,10 +2965,22 @@ export class MastraFactory {
         .finally(() => (sweeping = undefined));
     }, SWEEP_INTERVAL_MS);
     timer.unref();
-    // Stopped, no sweep starts; one going finishes before what it stops runs or moves cards with shuts down.
+    // Stopped, no sweep starts; one going gets a while to finish before what it stops runs or moves
+    // cards with shuts down, but a stalled one doesn't hold shutdown up.
     this.#stopSweeps = async () => {
       clearInterval(timer);
-      await sweeping;
+      if (!sweeping) return;
+      let waited: ReturnType<typeof setTimeout> | undefined;
+      const stalled = new Promise<'stalled'>(resolve => {
+        waited = setTimeout(() => resolve('stalled'), SWEEP_DRAIN_MS);
+        waited.unref();
+      });
+      if ((await Promise.race([sweeping, stalled])) === 'stalled') {
+        console.warn(
+          `[factory] a board run sweep was still going ${SWEEP_DRAIN_MS} ms into shutdown; shutting down anyway`,
+        );
+      }
+      clearTimeout(waited);
     };
   }
 

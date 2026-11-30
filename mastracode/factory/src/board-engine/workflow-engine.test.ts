@@ -1032,6 +1032,59 @@ describe('the workflow board engine', () => {
     });
   });
 
+  it('leaves a live run alone when its card was placed elsewhere since its record was written', async () => {
+    const { runs, stopped } = sweptRuns({ inFlight: true, stops: true });
+    const { storage, engine, item, binding } = await setup({ runs });
+    await engine.runFailed(
+      { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
+    );
+    // Placed elsewhere without its run hearing of it.
+    await storage.update({ orgId: ORG, id: item.id, userId: 'user-1', patch: { stages: ['intake'] } });
+
+    await engine.sweep(Date.now() + 7 * HOUR, engine);
+
+    expect(stopped).toEqual([]);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', probes: 0 });
+  });
+
+  it("keeps a probing card past its deadline due while its outcome's move races edits", async () => {
+    const { runs } = sweptRuns({ inFlight: false });
+    const { storage, engine, item, binding } = await setup({ runs });
+    await engine.runFailed(
+      { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
+      { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
+    );
+    await engine.runEnded({ ...binding, runEnd: 'end-1' }, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing' });
+    await storage.update({
+      orgId: ORG,
+      id: item.id,
+      userId: 'agent:binding',
+      patch: {
+        metadata: {
+          [PHASE_EXIT_METADATA_KEY]: { phase: 'planning', tool: 'submit_plan', at: new Date().toISOString() },
+        },
+      },
+    });
+    let racing = true;
+    const contended: Pick<FactoryBoardEngine, 'requestMove'> = {
+      requestMove: async request => {
+        if (racing)
+          return { status: 'rejected', transitionId: 'stale', itemId: item.id, code: 'stale', reason: 'Moved.' };
+        return engine.requestMove(request);
+      },
+    };
+
+    await engine.sweep(Date.now() + HOUR, contended);
+    expect((await engine.describe({ workItemId: item.id }))!.deadlineAt!).toBeLessThan(Date.now() + HOUR);
+
+    // The next sweep, a minute on, tries the move again.
+    racing = false;
+    await engine.sweep(Date.now() + HOUR + 60_000, contended);
+    expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['execute']);
+  });
+
   it("leaves a run going past its deadline to the dispatcher while it still holds the run's decision", async () => {
     const { runs, stopped } = sweptRuns({ inFlight: true, stops: true });
     const { storage, engine, item, binding } = await setup({ runs });
