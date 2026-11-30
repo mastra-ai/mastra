@@ -35,8 +35,11 @@ export interface AlertProjectCursor {
    * Its pages finish before the project is fed.
    */
   scan?: { through: string | null; open: string[]; closed?: string[] };
-  /** Set while the project is unbound; it keeps its place, and a rebind resumes from it. */
-  unbound?: true;
+  /**
+   * `createdAt` of the binding this place was kept for. A different one means the project was
+   * unbound and bound again since, so it resumes from its place after scanning what it missed.
+   */
+  boundAt?: string;
 }
 
 /** Cursor state for the one Platform org this Factory's credential reads, per bound project. */
@@ -118,7 +121,10 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
     for (let read = 0; read < maxScanPages; read++) {
       const page = await deps.listEvents(through ?? undefined);
       for (const event of page.events) {
-        if (event.type === 'alert.opened') open.add(event.incident.id);
+        if (event.type === 'alert.opened') {
+          open.add(event.incident.id);
+          closed.delete(event.incident.id);
+        }
         else if (event.type === 'alert.resolved' && open.delete(event.incident.id)) closed.add(event.incident.id);
       }
       through = page.events.at(-1)?.streamId ?? through;
@@ -155,27 +161,31 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
     const projects: Record<string, AlertProjectCursor> = {};
     // An unbound project keeps its place, so binding it again resumes there instead of scanning the
     // whole log again; only a project that's gone drops it.
-    const bound = new Set(bindings.map(binding => binding.factoryProjectId));
     for (const [id, known] of Object.entries(cursor.projects ?? {})) {
-      if (!owned.has(id)) continue;
-      projects[id] = bound.has(id) || known.unbound ? known : { ...known, unbound: true };
+      if (owned.has(id)) projects[id] = known;
     }
     const save = () => deps.saveCursor({ projects });
-    if (Object.entries(cursor.projects ?? {}).some(([id, known]) => projects[id] !== known)) await save();
+    if (Object.keys(cursor.projects ?? {}).some(id => !projects[id])) await save();
     summary.projects = bindings.length;
 
     for (const binding of bindings) {
       const factoryProjectId = binding.factoryProjectId;
+      const boundAt = new Date(binding.createdAt).toISOString();
       let place = projects[factoryProjectId];
-      if (!place || (place.unbound && place.backfill)) {
-        // New, or unbound before its first backfill finished: scan the log from the start.
-        place = { after: null, scan: { through: null, open: [] } };
+      const rebound = place?.boundAt !== undefined && place.boundAt !== boundAt;
+      if (!place || (rebound && place.backfill)) {
+        // New, or rebound before its first backfill finished: scan the log from the start.
+        place = { after: null, boundAt, scan: { through: null, open: [] } };
         projects[factoryProjectId] = place;
-      } else if (place.unbound) {
-        // Rebound: scan what it missed, so incidents that came and went meanwhile don't file cards.
-        const { unbound: _unbound, ...kept } = place;
-        place = { ...kept, scan: kept.scan ?? { through: kept.after, open: [], closed: [] } };
-        projects[factoryProjectId] = place;
+        await save();
+      } else if (rebound) {
+        // Scan what it missed first, so incidents that came and went meanwhile don't file cards.
+        place.scan ??= { through: place.after, open: [], closed: [] };
+        place.boundAt = boundAt;
+        await save();
+      } else if (!place.boundAt) {
+        place.boundAt = boundAt;
+        await save();
       }
       if (place.scan) {
         const scanned = await scanStep(place);
