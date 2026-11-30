@@ -1,5 +1,97 @@
 # @mastra/client-js
 
+## 1.63.0-alpha.14
+
+### Patch Changes
+
+- Updated dependencies [[`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/core@1.87.0-alpha.14
+
+## 1.63.0-alpha.13
+
+### Minor Changes
+
+- Added `factory.runState(workItemId)` to read what a card's board run records it doing: its phase, state (`running`, `needs_attention`, …), probes, failed attempts, last outcome and why it needs attention. Boards on the default engine answer `{}`. ([#31739](https://github.com/mastra-ai/mastra/pull/31739))
+
+  ```ts
+  const { runState } = await client.getFactory('fp-1').runState(card.id);
+  if (runState?.state === 'needs_attention') console.log(runState.reason);
+  ```
+
+- Added `idleTimeoutMs` to `processDataStream` on thread subscriptions. A connection left on a lost network, for example by a phone switching networks, can stay open without failing while nothing more arrives on it. With `idleTimeoutMs`, processing gives the stream up once it sends nothing, heartbeats included, for that long: it rejects, or subscribes again with `reconnect`. A Mastra server writes a heartbeat every 25 seconds on a quiet thread stream, so about 60 seconds tells a dead connection from a quiet thread. ([#31874](https://github.com/mastra-ai/mastra/pull/31874))
+
+  ```ts
+  const subscription = await agent.subscribeToThread({ threadId, withRunStatus: true });
+  await subscription.processDataStream({
+    onChunk,
+    idleTimeoutMs: 60_000,
+    reconnect: true,
+  });
+  ```
+
+  Without `idleTimeoutMs`, processing waits on the stream however long it stays silent, as before.
+
+### Patch Changes
+
+- Updated dependencies [[`4a1c226`](https://github.com/mastra-ai/mastra/commit/4a1c226ac44fc30cba440b4a89d8b53be496723c), [`144991c`](https://github.com/mastra-ai/mastra/commit/144991c6ddf6789723787e638e12151ee26ede60), [`d2ed103`](https://github.com/mastra-ai/mastra/commit/d2ed10388e77221980b625c18ab6e545f38506a8), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f7bac35`](https://github.com/mastra-ai/mastra/commit/f7bac35ff57636ded41b43f7c73518f0c2672a82), [`42faaae`](https://github.com/mastra-ai/mastra/commit/42faaaecd840fc713abb3fbce82ec7162d6c11be), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`2c554a7`](https://github.com/mastra-ai/mastra/commit/2c554a705f5f6a08ee53baae6d580b72e130a5ae), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f41e8cc`](https://github.com/mastra-ai/mastra/commit/f41e8cc42c94c9544b7f89da2d88834a6d91124f), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`df86ee5`](https://github.com/mastra-ai/mastra/commit/df86ee5ed1c05315b3173b0d78a0ab6792fb1af9), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`b9ffc8f`](https://github.com/mastra-ai/mastra/commit/b9ffc8fc080a0295efa5c0f0769f7046c61a3a4c), [`74968b7`](https://github.com/mastra-ai/mastra/commit/74968b7bd46eddfc04288f64bb93de4bc57617a6), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`d060e09`](https://github.com/mastra-ai/mastra/commit/d060e09cb1f457f4528dab752d6725adcf1a2c9a)]:
+  - @mastra/core@1.87.0-alpha.13
+
+## 1.63.0-alpha.12
+
+### Minor Changes
+
+- Added Factory activity reads. In `@mastra/client-js`, `Factory.auditEvents()` pages a project's audit events and refuses a page with a malformed shape, and `Factory.sessionActivity()` reads which sessions are running or parked. In `@mastra/react`, `useRecentAuditEvents`, `useSessionActivityQuery` and `useCardSessions` wrap them. ([#31814](https://github.com/mastra-ai/mastra/pull/31814))
+
+  `@mastra/factory/model-packs` and `@mastra/factory/session/session-row-query` resolve again, and `@mastra/factory/rules/validation` exports `IDENTIFIER_RE`, `BOARD_IDENTIFIER_RE` and `MAX_BOARD_IDENTIFIER_LENGTH` again.
+
+- Factory's client and React hooks now cover card sessions, audit events, board definitions and intake routes. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+  - `factory.sessionActivity()`, `factory.auditEvents()`, `factory.boardCatalog()`, `factory.board(key)`, `factory.replaceBoard(key, body)` and `factory.intakeRoutes()`
+  - Refused requests throw `FactoryRequestError`, which carries the server's refusal `code` (for example `revision_mismatch`) and its `reasons`
+  - Hooks: `useCardSessions`, `useRecentAuditEvents`, `useBoardCatalog`, `useBoardQuery`, `useSaveBoardMutation`, `useIntakeRoutesQuery`, `useCanEditBoards`
+
+- Factory boards can be created, reset and deleted, and their intake rules, intake order, Not routed items, dry runs and tests read and written through `client.getFactory(id)` and new `@mastra/react` hooks (`useCreateBoardMutation`, `useIntakeRouteWrites`, `useIntakeOrderQuery`, `useNotRoutedQuery`, `useIntakeDryRunQuery`, `useIntakeTestQuery`, and others). ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Exported the Factory card and audit types that `@mastra/playground-ui`'s Factory components take: `AuditAction`, `AuditActorType`, `AuditTarget`, `BoardPhaseKind`, `CardChangeRequest`, `ProviderPerson`, `PullRequestFacts`, `PullRequestStatus`, `SessionRowStatus`, `SourceFilters`, `WireAuditActor` and `WireAuditEvent`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Add `client.getFactoryWeb()` for the routes a Factory session reads outside Factory's own prefix: model config, provider credentials, voice and the session workspace. Hosts serve them under their own `webBasePath` (default `/web`). Request bodies that are a `Blob` are now sent as-is instead of JSON-encoded. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Added thread goal routes (`GET/PUT/PATCH/DELETE /agents/:agentId/threads/:threadId/objective`), matching client methods (`agent.getObjective`, `setObjective`, `updateObjective`, `clearObjective`) and the `useAgentObjective` / `useAgentObjectiveActions` hooks. Managed-agent sessions in the Factory session view can now set, pause, resume and clear a goal, and show each goal evaluation. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+### Patch Changes
+
+- Add Factory skills reads and writes to the Factory client and `@mastra/react/hooks/factory`, so any host serving Factory's routes can list, create, edit and revert a project's skills. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Add Factory session hooks for model config, provider credentials, voice settings and workspace files (`useFactoryWeb`, `FactoryWebBasePathProvider`, `factoryWebKeys`). Export the `FactoryWeb` resource types from `@mastra/client-js`. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Factory's phase setup now lives in `@mastra/playground-ui`: `BoardPhaseSetup`, `BoardPhaseSetupHoverCard`, `BoardPhaseSetupCard`, `AutoStartSwitch`, `RuleRow` and `usePhaseArrivals`, plus the rule helpers they read (board drafts, board flow, rule lanes, rule targets and condition fields). `@mastra/client-js` exports the rule types `RuleCondition`, `RuleGroup`, `RuleOperator` and `RuleValue`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Factory's custom OpenAI-compatible endpoint form, dialog and row moved into `@mastra/playground-ui/domains/factory`, with `ProviderListWithCustomEndpoints` pairing them with the provider list, so any Factory host can add, test and edit custom endpoints. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory custom OpenAI-compatible endpoints are on the shared Factory client (`customProviders`, `saveCustomProvider`, `checkCustomProvider`, `removeCustomProvider`) with matching hooks in `@mastra/react/hooks/factory`, so hosts other than Factory can list and edit them. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel Workspace section (repository, branch, pull request edge and changes card) now lives in playground-ui so other hosts can draw it. `@mastra/client-js` exports the `WorkspaceChange`, `PullRequestSubscription` and `LinkedRepositoryPayload` types it uses. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+
+## 1.63.0-alpha.11
+
+### Minor Changes
+
+- Added `options.contextWindowOnly` to the clone-thread endpoint. Send `contextWindowOnly: true` to copy only the observations and the messages still in the context window of a thread with observational memory; without it the clone copies every message, as before. A body that combines `contextWindowOnly: true` with `messageFilter` or `messageLimit` gets a 400 `Invalid request body` response on `options.contextWindowOnly`, and nothing is cloned. ([#31794](https://github.com/mastra-ai/mastra/pull/31794))
+
+  ```ts
+  await client.getMemoryThread({ threadId: 'thread-123', agentId: 'my-agent' }).clone({
+    options: { contextWindowOnly: true },
+  });
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+
 ## 1.63.0-alpha.10
 
 ### Patch Changes

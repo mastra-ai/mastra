@@ -1,5 +1,350 @@
 # @mastra/core
 
+## 1.87.0-alpha.14
+
+### Minor Changes
+
+- Schedules can run in hosts that serve many tenants from one database and drive ticks from outside the process. ([#31911](https://github.com/mastra-ai/mastra/pull/31911))
+
+  - `runScheduleTick({ store, now, dispatch, onError })` runs one tick without a timer for tenant schedules: it dispatches each due occurrence, then advances the row, so a failed dispatch leaves the schedule due for the next tick. `dispatch` receives a deterministic `runId` to dedupe on. Schedules without a tenant are left to the in-process `Scheduler`, so an occurrence is never fired by both. `onError` is required: a dispatch that keeps failing fails on every tick, and this is where it gets reported.
+  - `SchedulesStorage.forTenant(tenantId)` returns a view limited to one tenant's schedules and triggers; ids only need to be unique per tenant. A store without a tenant claims due schedules of every tenant. Schedules and triggers carry an optional `tenantId`. Implemented for in-memory, Postgres and LibSQL (`@mastra/libsql`); other stores throw.
+
+  ```ts
+  const project = schedules.forTenant('org_1:project_1');
+  await project.createSchedule(schedule);
+
+  await runScheduleTick({
+    store: schedules,
+    now: Date.now(),
+    dispatch: fire => queue.enqueue(fire.runId, fire),
+    onError: (error, schedule) => logger.error('Schedule dispatch failed', { scheduleId: schedule.id, error }),
+  });
+  ```
+
+  `listDueSchedules(now, limit, { unscoped: true })` returns only rows without a tenant, filtered before the limit; the in-process `Scheduler` uses it, so due tenant rows never crowd unscoped ones out of its batch. `{ tenants: true }` is the opposite, rows with a tenant only, and is what `runScheduleTick` uses. On a tenant view both are ignored and only that tenant's rows come back.
+
+  In Postgres, existing rows are untouched. Tenant rows get a generated key and keep their public id in a new `tenant_key` column, unique per tenant, for both schedules and triggers, so tenants can reuse each other's ids and existing ids never block a tenant. The store defines `tenant_id` and `tenant_key` itself, so they are added on startup even with an older `@mastra/core`. `prune()` runs from the root store; a tenant view refuses it. A patch never changes a row's tenant.
+
+## 1.87.0-alpha.13
+
+### Minor Changes
+
+- Fixed signals sent to a running evented agent not reaching the run when its steps execute in another process. Evented agents with memory now keep these signals in the messages table of their memory storage on Postgres, LibSQL and the in-memory store, so a message or steer sent while the run is working reaches the run's next model call. When every process shares the storage, as with Postgres or a LibSQL file or server, that holds when the call runs in another process. On the in-memory store, signals stay in one process. The run needs a thread and a `resourceId`. A signal the run never took becomes the thread's next turn. A transient signal of these runs waits as a row of the messages table under the reserved thread ID `mastra-queue:pending:<threadId>`, and under `mastra-queue:taken:<threadId>` once a run takes it, with no resource ID, until the run that takes it ends, and is then deleted; no message read by thread or resource returns it, and it is never saved as a message. ([#31481](https://github.com/mastra-ai/mastra/pull/31481))
+
+  A run with `readOnly` memory, or a run started with `prepare()`, keeps its signals in the process that started it.
+
+  **`sendSignal` resolves `accepted` after the signal is stored**
+
+  For these agents, `accepted` resolves once the signal is saved, so a resolved `deliver` means the run will see it. A signal sent to a running run, or one that joined a run being woken, rejects `accepted` when it cannot be saved. A signal sent while a `stream()` call is starting its run waits in the sending process and is saved for the run when the run registers, before its first model call. If that save fails after `accepted` resolved, the signal stays in the sending process, and the end of that run saves it and starts the thread's next turn with it. If that save fails too, the signal waits in the sending process for the thread's next run in that process.
+
+  **`cancelQueuedMessages` now returns a promise**
+
+  `Agent.cancelQueuedMessages` now returns a promise, for every agent. It resolves with the IDs this process cancelled, including ones it deleted from memory storage when it knows the thread's store: this process started the thread's current run and that run hasn't ended, or the agent's memory is a fixed instance and this process knows the thread's run keeps its signals in storage. Other processes cancel matching input when they get the request, and those IDs are not in the result. A signal a run already took stays delivered. Code that reads its result without `await` has to add one.
+
+  Before:
+
+  ```ts
+  const { cancelledSignalIds } = agent.cancelQueuedMessages({ resourceId, threadId, signalIds: [signal.id] });
+  ```
+
+  After:
+
+  ```ts
+  const { cancelledSignalIds } = await agent.cancelQueuedMessages({ resourceId, threadId, signalIds: [signal.id] });
+  ```
+
+  A warning is logged once when the pubsub reaches other processes and an evented agent's signals stay in one process, with the reason: the run has no memory, thread or `resourceId`, the memory storage does not keep pending signals, or it keeps them in this process only.
+
+- Knowledge importer items accept an optional `path` of key segments (`['agents', 'tools']`) that says where the item sits under the binding's target. The host refuses as `invalid` a path sent with `parent` or `fallbackParent`, an empty path or segment, a segment whose page key would be longer than 512 characters, a path deeper than a page can sit, and any `sourceId` starting with the reserved `~path:` prefix. The host places a path item at that path on its first save. Missing folders along the path are created as empty importer-owned pages, and an item whose own path is a folder takes that folder over in place, keeping its page, position and children. A body someone wrote in the folder is kept as a note. A page already at the path is adopted when it is a person's page or another binding's, and the item is refused as `occupied` when this binding's own item already sits there. When an item's path changes, its page moves there with its new key, children along. A move onto a path held by another page is refused `occupied`, so two items swapping paths in one save both refuse. A folder that holds the new path is absorbed: its children move under the item's page and the folder goes, and a body someone wrote in it is kept as a note that comes back when the item is removed, unless someone left notes on it, or its body would replace a body the item's page already keeps. Empty folders stay when their items go. A page a person moved out of the target stays where they put it. Path items save in the same batched flush as other items: on PostgreSQL a flush of 5, 20 or 40 path items, folders and takeovers included, takes about 50 statements. Saving items again that are already in place reads no paths, positions or notes for them, by path or by parent; their folders come from the page chains the flush already read. Stores that can't change a page's key (`supportsPageRekey` unset) refuse every path item, and the host warns once per run. ([#31869](https://github.com/mastra-ai/mastra/pull/31869))
+
+- Added `requireExpectedVersion` to `Knowledge.createTools()`. When it's set, the `knowledge_page` tool refuses to edit, move, merge or delete a page unless the call passes `expectedVersion`, instead of using the version the tool just read. Use it for agents that write without a person watching, so a write planned from an older read can't overwrite a newer change. Creating a page doesn't need a version. It's off by default. ([#31402](https://github.com/mastra-ai/mastra/pull/31402))
+
+  ```ts
+  const tools = knowledge.createTools({
+    read: true,
+    write: true,
+    principals: ['agent:curator'],
+    requireExpectedVersion: true,
+  });
+  ```
+
+- Added `key` to Knowledge `movePage` and to batched `move` writes, so a move can also rename a page's key. The new key is checked like a created page's key and must be free among the new siblings. Descendants keep their own keys, so their key paths follow the page. Stores that support it report `supportsPageRekey`; `@mastra/pg`, `@mastra/libsql` and the in-memory store do. ([#31869](https://github.com/mastra-ai/mastra/pull/31869))
+
+  ```ts
+  await storage.movePage({ id: guideId, expectedVersion: 1, parentId: docsId, key: 'tutorial', provenance });
+  // docs/guide/step now resolves at docs/tutorial/step
+  ```
+
+- Added pending agent signals to the memory storage domain for storage adapter authors. A memory store that sets `supportsPendingSignals` keeps a signal sent to a thread as a row of its messages table under reserved thread IDs until a run of the thread saves it with the run's messages, and the row then becomes a normal message of the thread. A transient signal is never saved: its row is deleted when the run that took it ends. `pendingQueueThreadId`, `takenQueueThreadId`, `isQueueThreadId` and `assertNotQueueThreadId` from `@mastra/core/storage` build and check those IDs; adapters reject thread IDs that start with `QUEUE_THREAD_PREFIX`. The in-memory store supports it. Other adapters are unchanged, and the new methods throw on them. These methods and flags are experimental, and their contract may change in a minor release. ([#31481](https://github.com/mastra-ai/mastra/pull/31481))
+
+  ```ts
+  import { isTransientSignalMessage } from '@mastra/core/agent';
+
+  const memory = await storage.getStore('memory');
+  if (memory?.supportsPendingSignals) {
+    await memory.setSignalRun({ threadId, runId });
+    await memory.enqueuePendingSignal({ message: signal.toDBMessage({ threadId, resourceId }), toRunId: runId });
+    const signals = await memory.claimPendingSignals({ threadId, runId, consumedIds: [] });
+    // The run saves the signals it delivered with its messages, except transient ones; the save moves each row into the thread.
+    await memory.saveMessages({ messages: signals.filter(s => !isTransientSignalMessage(s)) });
+    // The close deletes the consumed rows still taken, here the transient signals.
+    await memory.closeSignalRun({ threadId, runId, consumedIds: signals.map(s => s.id) });
+  }
+  ```
+
+  `pendingSignalsSharedAcrossProcesses` tells whether every process of a deployment sees the same rows; it is false for the in-memory store.
+
+- Fixed an evented workflow run's suspend cleanup deleting a record it did not write. A run whose `shouldPersistSnapshot` declines its suspended snapshot deletes the temporary record it stored while running. It used to delete whatever was stored under the run ID, so a cancellation that landed while the run was suspending, or a newer execution that stored the same run ID, was lost. The record is now deleted only while it is still running and is still the one this execution stored, checked atomically with the delete. Storage adapters can opt in to the new optional `expectedStatus` and `expectedGuardedOnlySnapshotId` guards on `deleteWorkflowRunById` by returning `true` from `supportsGuardedRunDeletes()` (in-memory, Postgres and LibSQL do); `deleteWorkflowRunById` still resolves to `void`. On other adapters the record is kept. ([#31036](https://github.com/mastra-ai/mastra/pull/31036))
+
+  ```ts
+  // Inside a custom WorkflowsStorage adapter
+  supportsGuardedRunDeletes(): boolean {
+    return true;
+  }
+
+  // Deletes the run only while it is stored as running and carries the given id
+  await store.deleteWorkflowRunById({
+    runId,
+    workflowName,
+    expectedStatus: 'running',
+    expectedGuardedOnlySnapshotId: guardedOnlySnapshotId,
+  });
+  ```
+
+- Added the official Mastra Agent Skills to the built-in MCP server. Coding agents connected to `/api/mcp` that support the MCP Skills extension can load the `mastra` and `mastra-factory` skills, so they work from current Mastra APIs without installing anything. Serving them needs a version of `@mastra/mcp` with skills support. With an older one, the endpoint works as before without them. To turn them off: ([#31661](https://github.com/mastra-ai/mastra/pull/31661))
+
+  ```ts
+  export const mastra = new Mastra({
+    server: { mcp: { skills: false } },
+  });
+  ```
+
+- Added configurable step budgets for AgentController sessions. Set `maxSteps` on the controller to apply the same limit to initial runs and resumed continuations. ([#31741](https://github.com/mastra-ai/mastra/pull/31741))
+
+  ```typescript
+  const controller = new AgentController({
+    id: 'assistant-controller',
+    agent,
+    maxSteps: 100,
+    modes,
+  });
+  ```
+
+  The default remains 1,000 steps.
+
+- Added `TimeSignalProvider`, which keeps the current time in an agent's context as a `<current-time>` state signal. The model knows the time without a tool call, to the precision you choose. ([#31302](https://github.com/mastra-ai/mastra/pull/31302))
+
+  ```ts
+  import { TimeSignalProvider } from '@mastra/core/signals';
+
+  const agent = new Agent({
+    // ...
+    memory,
+    signals: [new TimeSignalProvider({ timeZones: ['UTC', 'America/New_York'] })],
+  });
+  ```
+
+  The clock is read at each model step. The model gets one full `<current-time>` snapshot with one line per zone, then a short `<current-time-update>` delta each time the interval (15 minutes by default) moves on in any zone:
+
+  ```xml
+  <current-time>
+  UTC: Tuesday, November 24, 2026 at 8:15 AM UTC
+  America/New_York: Tuesday, November 24, 2026 at 3:15 AM EST
+  </current-time>
+  <current-time-update changed="time">
+  UTC: 8:30 AM UTC
+  America/New_York: 3:30 AM EST
+  </current-time-update>
+  ```
+
+  A zone whose local date rolls over shows its full date in that delta. When the snapshot leaves the context, a fresh snapshot is appended and later deltas build on it. Intervals align to wall-clock boundaries by default. No timers run and idle threads are never woken. Each update stays in the context. A long run at `'minute'` that takes a step every minute carries one short delta per minute, however many zones it reports. A run that takes fewer steps carries fewer deltas. Requires agent memory. An agent takes one `TimeSignalProvider`; pass every zone in `timeZones`.
+
+### Patch Changes
+
+- Fixed idle AgentController sessions retaining finished runs and their processor state until deletion. Fixes #28230. ([#28288](https://github.com/mastra-ai/mastra/pull/28288))
+
+- Fixed the browser context breaking the prompt cache after every restart. The browser system message used to include the browser session ID, which changes each time the process starts, so the next request sent different system text and the provider cache after it was lost. When the agent runs in a memory thread, the session ID now appears in the `<state type="browser">` update instead, which changes only when the browser does. When the browser closes or loses its session ID, the update says the ID is no longer available. Agents without memory, and calls that name no thread, keep it in the system message. The CDP WebSocket URL of CLI providers stays in the system message, because it can carry credentials and state updates are stored on the thread. ([#31889](https://github.com/mastra-ai/mastra/pull/31889))
+
+- Fixed `run.resume()`, `run.timeTravel()` and `run.restart()` on the evented workflow engine when a workflow's `id` differs from the key it is registered under in `new Mastra({ workflows })`. These runs now continue, as they do on the default engine, instead of failing with `Workflow with ID ... not found`. For example, a workflow with `id: 'approval-workflow'` registered as `approvalWorkflow` now resumes. Fixes [#29359](https://github.com/mastra-ai/mastra/issues/29359). ([#29535](https://github.com/mastra-ai/mastra/pull/29535))
+
+- Fixed durable agents failing to resume a call-time `toolsets` tool whose name is reformatted for execution. Tool names containing characters outside `[a-zA-Z0-9_-]` — for example `tickets.lookup-ticket` — are renamed when tools are offered to the model, but a resumed run compared the persisted raw names against those renamed execution keys and failed with `DURABLE_AGENT_TOOLSETS_UNAVAILABLE`, even when the tool was registered on the worker. Recovery now identifies the tool by the raw name it was registered under, recorded before formatting, in both the fresh-worker rebuild and the cross-process rebuild. ([#31887](https://github.com/mastra-ai/mastra/pull/31887))
+
+  Because formatting is many-to-one (`tickets.lookup-ticket` and `tickets/lookup-ticket` both become `tickets_lookup-ticket`), this also keeps a mismatched tool from standing in for the persisted one: a resumed run accepts the exact registered tool and still rejects one that merely formats to the same key. Persisted toolset names and the error diagnostic stay raw, so existing snapshots keep working and a tool genuinely missing from the worker still fails loudly.
+
+  Fixes #31272.
+
+- Fixed background tasks that suspend (for example a deferred tool asking a question, or an MCP task waiting for input) being lost around a shutdown or crash. A task is now stored as `suspended` only once it can actually be resumed, so a graceful shutdown no longer cancels a task that has just asked its question, and a task stored as `suspended` can be answered after a crash instead of failing with "This workflow run was not suspended". The answer reaches the tool once, including for delegated sub-agents. Fixes #30226. ([#30319](https://github.com/mastra-ai/mastra/pull/30319))
+
+  A task whose worker crashed right after the question was saved is now kept as `suspended` by the next worker and can be answered, instead of failing when it has no retries left. A question answered while it was still being recorded no longer reappears on the tool call as an open request.
+
+- The experimental Knowledge storage method `lockPages` now returns the id and version of each page row it locked (the default, for stores whose transactions exclude every other writer, returns none). A store that still returns nothing keeps working: the importer reads its rows again under the lock. On PostgreSQL an importer flush that only writes pages already in place reads its rows once when the lock finds every page it read at the version it read, and the target page is read once when its chain is unchanged under the lock. A flush that creates, moves or removes a page, or reads notes, reads again under the lock as before. A PostgreSQL rerun of 5, 20 or 40 pages already in place takes 28 statements by parent and 29 by path, down from 32 and 34. ([#31869](https://github.com/mastra-ai/mastra/pull/31869))
+
+- Fixed memory growth from workflow runs that suspend and are never resumed (default and evented engines). Once a run's suspension is saved to storage and nothing in the process is watching it, the workflow stops holding it. While your code still holds the run, `createRun({ runId })` returns that same run, so watchers and `cancel()` keep working across handles; once nothing holds it, `createRun({ runId })` rebuilds it from the saved snapshot, in the same process or a new one, and keeps the stored `resourceId` when you pass none. ([#31036](https://github.com/mastra-ai/mastra/pull/31036))
+  On runtimes without `WeakRef` or `FinalizationRegistry` (such as Cloudflare Workers with a compatibility date before 2025-05-05), suspended runs stay held as before.
+
+- Improved steering of evented agents whose steps run in another process, such as a worker. A message sent to a running agent now also cuts short a model request that has produced only reasoning so far when that request runs in another process, so the agent asks again with the message right away instead of after the request finishes. ([#31481](https://github.com/mastra-ai/mastra/pull/31481))
+
+  This applies when the agent is evented, has memory whose storage shares pending signals across processes (Postgres or LibSQL on a shared database), the run has a thread and a `resourceId`, and the pubsub reaches the process running the request.
+
+- Reduced filesystem calls for workspace skills when `LocalFilesystem` has many `allowedPaths` entries, such as one per skill directory. Contained operations now resolve only the allowed paths that hold the file in the common case, and skill processing lists skills once per step instead of twice. Fixes [#30224](https://github.com/mastra-ai/mastra/issues/30224). ([#30310](https://github.com/mastra-ai/mastra/pull/30310))
+
+- Fixed workflows re-running a step that had already successfully resumed inside a parallel or conditional entry. Resuming such a step returned the block's result straight out of the entry handler, so the block never stored the checkpoint that marks it finished. A process that died before the next entry started then left a checkpoint where the block still looked in-flight, and restarting the run replayed it — picking a branch again, or re-running the parallel arms that had already completed. Both resume paths now fall through to the same completion tail as every other entry, and a resume with no `resumeData` (e.g. `run.resume({ step })`) records the resumed step's start, so its completion checkpoint is stored too. Payload-free resumes also keep and restore the step's original suspend data across a crash, and a nested workflow that hands back without resume data still publishes its parent block's completion. Fresh-step, foreach and nested re-entry behavior are unchanged. ([#31883](https://github.com/mastra-ai/mastra/pull/31883))
+
+  Fixes #31873.
+
+- Knowledge storage adapters can report `serializedWriteTransactions` in `getCapabilities()` when their transactions run one at a time and `lockPages` holds nothing. LibSQL and the in-memory store report it. On those stores an importer flush reads its rows once instead of reading them again after locking, unless it read notes, and skips the second read of the binding's target page. A LibSQL rerun of 40 pages already in place takes 23 statements by parent and 24 by path, down from 27 and 29. ([#31869](https://github.com/mastra-ai/mastra/pull/31869))
+
+- Fixed thread subscribers that reopen after a run failed learning only that it failed, not why. With `withRunStatus`, the error the run ended with now comes right before its `failed` outcome, as the live stream sent it, even once the run's unsaved output has been trimmed, so an app that lost its connection meanwhile (for example a phone switching networks) can show why the reply failed. The run's other unsaved output still does not replay, and a subscriber that already received the error does not get it twice. ([#31874](https://github.com/mastra-ai/mastra/pull/31874))
+
+- Fixed `.map()` losing its return type in workflows. A function passed to `.map()` now sets the input type of the next step, so TypeScript reports an error when that step expects a different shape. Synchronous mapping functions are now accepted too. `.dowhile()`, `.dountil()` and `.foreach()` now check the previous output the same way `.then()` does (the previous output must satisfy the step's input); they used to check the reverse, which rejected steps with optional input fields. ([#31737](https://github.com/mastra-ai/mastra/pull/31737))
+
+  ```ts
+  workflow
+    .map(async ({ inputData }) => ({ wrong: inputData.value }))
+    // Before: compiled. Now: type error, the step expects { name: string }
+    .then(stepNeedingName);
+  ```
+
+  Chains that compiled only because `.map()` returned `any` now fail type checking; return the shape the next step expects. The check uses the next step's parsed schema type, so a field with a Zod `.default()` counts as required: return it from the mapper, or drop the schema default. Object-form mappings (`.map({ key: { step, path } })`) still produce `any`.
+
+  Because loops now check the same direction as `.then()`, a loop step that needs fields the previous step does not produce is rejected even without `.map()`. These chains used to compile and then failed input validation at runtime:
+
+  ```ts
+  workflow
+    .then(producesName) // outputs { name: string }
+    // Before: compiled, failed at runtime. Now: type error, the step expects { name: string; age: number }
+    .dountil(needsNameAndAge, async () => true);
+  ```
+
+  A `.map()` function's `requestContext` is now typed from the workflow's `requestContextSchema`, so reading a key the schema does not declare is a type error. `.agent('agent-id')` now checks the previous output against `{ prompt: string }`, like `.agent(agent)` already did.
+
+  Fixes #6751
+
+## 1.87.0-alpha.12
+
+### Minor Changes
+
+- Add the browser-safe `@mastra/core/llm/reasoning` entry: thinking levels per model, provider thinking request mapping and the model-fallback message part. `@mastra/code-sdk` re-exports them unchanged. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Added `@mastra/core/memory/om-events`, a browser-safe `omEventFromChunk` that turns Observational Memory `data-om-*` stream parts into the events the Agent Controller emits. The controller now uses it, and managed-agent sessions in the session view show memory budgets and the observing/reflecting phase from the thread stream. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added `thinkingProviderOptions` to `@mastra/core/llm/reasoning`, turning a model id and thinking level into provider options. Managed-agent sessions now store the picked model and thinking level on the thread and send them with every message, so the model picker, `/model` and `/think` work there. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+### Patch Changes
+
+- Fixed `execute_command` masking upstream failures in supported final `... | tail` pipelines on legacy dash. Non-isolated Unix `LocalSandbox` can opt in with `shell: { path, nativePipefail }`. Use an absolute executable path and specify the capability only when it is known for that exact executable and startup configuration. Native-capable shells run the original source once with `pipefail` enabled. A configured legacy shell needs only one copy of an eligible pipeline, so larger pipelines can be emulated without evaluating their source again. ([#29461](https://github.com/mastra-ai/mastra/pull/29461))
+
+  Emulation is limited to simple final pipelines with literal command names and static redirections, including pipelines split after `|`. Unknown launchers use inline dispatch only when both branches fit the byte budget. Oversized or unsupported pipelines run unchanged after the native guard; without native `pipefail`, they report the final stage's status. Use the tool's `tail` output option instead of appending `| tail` to retain the command's exit status without a shell pipeline.
+
+- Fixed agent replies being saved as two messages (reasoning in one, text in the other) when output processors run on a serialized `MessageList`, such as a remote memory service. `serialize()` now keeps the record of split response messages, so `cloneForPersistence()` merges them back into one message before saving. ([#31879](https://github.com/mastra-ai/mastra/pull/31879))
+
+- Fixed durable agents offering the wrong tools after a resume by a different caller. When a run paused for approval is resumed with a different request context, the steps after the approval now get the tools built for the resuming caller, on the same server, on another server or worker, and after crash recovery. Previously they could keep tools built for the caller who started the run. ([#31588](https://github.com/mastra-ai/mastra/pull/31588))
+
+  Call-time `toolsets` from the starting call are no longer carried into later steps, matching a regular `Agent` resume. To keep them, pass them again on the resume.
+
+  Before: a resume kept the starting call's `toolsets`.
+
+  ```ts
+  const stream = await agent.stream('Clean up the records', { toolsets: { admin: adminTools } });
+  // ...
+  await agent.approveToolCall({ runId: stream.runId, toolCallId });
+  ```
+
+  After: pass them again on the resume.
+
+  ```ts
+  await agent.approveToolCall({ runId: stream.runId, toolCallId, toolsets: { admin: adminTools } });
+  ```
+
+- Fixed evented runs from locally started agent controllers using Redis Streams so plan and tool approvals can pause and resume. ([#31894](https://github.com/mastra-ai/mastra/pull/31894))
+
+- Fixed output processors that saw only part of the agent's reply. Replies with reasoning, tool calls or several steps reached `processOutputResult` cut into two messages, and one of them had an id that was never saved. As a result, checks like `ModerationProcessor` and `PIIDetector` with `lastMessageOnly: true` only looked at the last step, so text from earlier steps could skip result-phase moderation or redaction. Processors now get the whole reply as one message under its saved id, as documented. The reply is still separated by iteration after a feedback continuation (`onIterationComplete` returning `{ continue: true }`), matching durable agents. ([#31886](https://github.com/mastra-ai/mastra/pull/31886))
+
+## 1.87.0-alpha.11
+
+### Minor Changes
+
+- Added batch reads to Knowledge storage, so code that reads many pages at once can do it in one query instead of one per page. Each returns exactly what the matching single-page read returns, row for row. They are optional: stores that don't implement them keep working, and callers fall back to the single reads. ([#31852](https://github.com/mastra-ai/mastra/pull/31852))
+
+  - `getPageChains({ ids, read })`: each page and its parents, like `getPageParents`, for many pages.
+  - `getPagesByPaths({ scopeId, paths, read })`: the page at each path, like `getPageByPath`, in input order.
+  - `getLastChildPositions({ parentIds })`: the position a new child of each parent goes after.
+  - `listNotesByPages({ pageIds, read })`: every note on each page, like `listNotes`.
+  - `importers.getNodesByPages(pageIds)`: the imported node of each page, like `getNodeByPage`.
+  - `findPagesByNames({ names, read, scopeId?, limit? })`: the pages with each name, like `findPagesByName`.
+  - `getPageSubtrees({ rootIds, limit })`: the live pages under each page, or `null` for a page with more than `limit` under it.
+
+  Check for a method before calling it, and fall back to the single read:
+
+  ```ts
+  const ids = [docsId, guideId];
+  const chains = storage.getPageChains
+    ? await storage.getPageChains({ ids, read: 'all' })
+    : Object.fromEntries(
+        await Promise.all(ids.map(async id => [id, await storage.getPageParents({ parentId: id, read: 'all' })])),
+      );
+  ```
+
+  `@mastra/pg` and `@mastra/libsql` implement all seven, each in one query, with two exceptions: LibSQL's notes read adds one query each for stamps and mentions, and `getPageSubtrees` reads a root again on its own when the combined read reaches its row cap.
+
+- Added batch writes to Knowledge storage, so code that writes many pages at once can do it in a few statements instead of several per page. The result is the same as making the single writes one by one in input order: the same pages, notes, links and versions, and activity in the same order. ([#31852](https://github.com/mastra-ai/mastra/pull/31852))
+
+  - `applyPageWrites({ writes })`: creates, updates, moves and deletes pages, adds and removes notes, and replaces page links. The caller passes the scope, depth, position and expected version each write would work out for itself. If any write finds another version, nothing is applied.
+  - `importers.writeNodes({ deletes, saves })`: deletes and saves imported nodes together. When one node is saved twice, the last save wins.
+
+  A batch refuses, before it writes, writes that can't keep input order: two creates, two moves or two deletes of one page; a create, update or move of a page the batch deletes; a create that takes a key a move in the batch frees; and two writes of one note. Make those as single writes in a transaction instead.
+
+  Check for the method before calling it. This example stops when the store has none; to support such stores, make the single writes (`createPage`, `updatePage`, ...) in one transaction there instead:
+
+  ```ts
+  if (!storage.applyPageWrites) {
+    throw new Error('This store has no batch writes');
+  }
+  await storage.applyPageWrites({
+    writes: [
+      {
+        op: 'create',
+        id: guideId,
+        scopeId,
+        parentId: docsId,
+        key: 'guide',
+        name: 'Guide',
+        position,
+        depth: 2,
+        provenance,
+      },
+      { op: 'update', id: docsId, scopeId, expectedVersion: 3, body: 'See [[Guide]].', provenance },
+    ],
+  });
+  ```
+
+  Both are optional: stores that don't implement them keep working. `@mastra/pg` and `@mastra/libsql` implement both. A batch of 5 or 20 new pages, each updated, noted and linked, takes 8 statements on PostgreSQL and 9 on LibSQL.
+
+- Added `metadata` and `options` to `session.thread.clone()` and `session.thread.cloneToCurrentResource()`. `options` takes the same `messageFilter`, `messageLimit` and `contextWindowOnly` as `memory.cloneThread()`, so a clone can carry the source thread's observational and working memory without copying its old messages. `contextWindowOnly: true` with `messageFilter` or `messageLimit` throws before anything is copied, with or without a configured memory. `metadata` sets the clone's metadata; with `cloneToCurrentResource()` it replaces the source thread's, so the clone no longer inherits settings like the source's project path. Left out, both methods behave as before. ([#31794](https://github.com/mastra-ai/mastra/pull/31794))
+
+  ```ts
+  const clone = await session.thread.clone({
+    sourceThreadId: 'thread-7',
+    metadata: { clonedFrom: 'thread-7' },
+    options: { messageFilter: { startDate: new Date() } },
+  });
+  ```
+
+- Importer flushes now read and write in batches on stores that support it (PostgreSQL, LibSQL, in-memory). The importer reads and locks the rows a flush needs in a few queries, works out every item against that copy, then saves all page, note and node changes in one batch instead of one query per change. Moves and removes are batched too, and so are the link-index repairs and the run's change records. On PostgreSQL a flush of 5, 20 or 40 new or edited pages now takes under 60 statements, against about 950 for 20 pages before. The pages, nodes, notes, links and activity it leaves are the same as saving item by item. ([#31852](https://github.com/mastra-ai/mastra/pull/31852))
+
+  Settling is batched as well. After each save the importer moves pages whose parent has arrived and rewrites links that now resolve; it now does this for the whole slice in one batch instead of page by page. A slice makes at most 50 moves and leaves the rest for the next one. On PostgreSQL a slice takes about 50 statements plus one a move, against about 480 for 5 pages before.
+
+  When a flush or a settle slice can't be batched, it is saved item by item. The flush receipt then has a `fallback` reason, the run's counts add `fallbacks`, and the host logs a warning. Stores without the batch methods (MySQL, MongoDB, older adapters) are unchanged. For a flush to batch, a Knowledge store must implement `getPageChains()`, `getPagesByPaths()`, `getLastChildPositions()`, `listNotesByPages()`, `getPageSubtrees()`, `findPagesByNames()` and `applyPageWrites()`, and its importer store `getNodes()`, `getNodesByPages()` and `writeNodes()`. With any missing, the flush saves item by item.
+
+  Separately, importer stores can save a run's change records in one query with the optional `recordRunChanges()` method. The host uses it whenever it is there, batched flush or not:
+
+  ```ts
+  await importers.recordRunChanges?.([
+    { runId, sourceId: 'docs/intro', pageId: introId, change: 'created', title: 'Intro', path: 'docs/intro' },
+    { runId, sourceId: 'docs/setup', pageId: setupId, change: 'updated', title: 'Setup', path: 'docs/setup' },
+  ]);
+  ```
+
 ## 1.87.0-alpha.10
 
 ### Patch Changes

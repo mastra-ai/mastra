@@ -807,6 +807,36 @@ export const subscribeAgentThreadBodySchema = agentThreadBodySchema.extend({
     .describe('Emit one thread-history chunk with stored messages before live parts'),
 });
 
+export const setAgentObjectiveBodySchema = z.object({
+  objective: z.string(),
+  judgeModelId: z.string().optional(),
+  maxRuns: z.number().optional(),
+});
+
+export const updateAgentObjectiveBodySchema = z.object({
+  judgeModelId: z.string().optional(),
+  maxRuns: z.number().optional(),
+  status: z.enum(['active', 'paused', 'done']).optional(),
+});
+
+export const agentObjectiveRecordSchema = z.object({
+  id: z.string().optional(),
+  objective: z.string(),
+  status: z.enum(['active', 'paused', 'done']),
+  runsUsed: z.number(),
+  maxRuns: z.number().optional(),
+  judgeModelId: z.string().optional(),
+  startedAt: z.number(),
+  updatedAt: z.number(),
+  pausedReason: z.string().optional(),
+});
+
+export const agentObjectiveResponseSchema = z.object({ goal: agentObjectiveRecordSchema.optional() });
+
+export const agentThreadPathParams = agentIdPathParams.extend({ threadId: z.string().min(1) });
+
+export const agentThreadQuerySchema = z.object({ resourceId: z.string().optional() });
+
 export const abortAgentThreadBodySchema = agentThreadBodySchema.extend({
   threadId: z.string().min(1),
   clearPendingSignals: z.boolean().optional(),
