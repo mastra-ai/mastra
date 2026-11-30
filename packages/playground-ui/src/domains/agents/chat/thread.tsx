@@ -8,7 +8,7 @@ import { ComposerAttachmentsProvider, useComposerAttachments } from './attachmen
 import { ComposerFileDrop } from './attachments/composer-file-drop';
 import { BracketOverlay } from './bracket-overlay';
 import { FallbackThreadInputProvider, useAgentChatFeatures, useResolvedThreadInput } from './features';
-import type { AgentChatSlots } from './features';
+import type { AgentChatFeatures, AgentChatSlots } from './features';
 import { SuggestedPromptList } from './suggested-prompt-list';
 import { TaskPanel } from './task-panel';
 import { useComposerAutofocus } from './use-composer-autofocus';
@@ -109,6 +109,12 @@ export interface ThreadProps {
   isHistoryLoading?: boolean;
   onLoadPrevious?: () => void | Promise<void>;
   isLoadingPrevious?: boolean;
+}
+
+function landingDockClasses(landing: AgentChatFeatures['landing']) {
+  const base = 'static flex flex-1 flex-col justify-end pt-12 before:hidden';
+  if (landing === 'bottom') return `${base} pb-(--chat-gutter)`;
+  return `${base} pb-[max(--spacing(12),30dvh)]`;
 }
 
 const ThreadContent = ({
@@ -265,11 +271,7 @@ const ThreadContent = ({
             </ChatShell.Content>
             <ChatShell.Dock
               data-testid={landingShown ? 'thread-landing' : undefined}
-              className={
-                landingShown
-                  ? 'static flex flex-1 flex-col justify-end pt-12 pb-[max(--spacing(12),30dvh)] before:hidden'
-                  : undefined
-              }
+              className={landingShown ? landingDockClasses(features.landing) : undefined}
             >
               {landingShown ? null : <ChatShell.ScrollButton busy={isRunning} />}
               <ChatShell.Column className={landingShown ? 'gap-6 px-1 md:px-1' : 'gap-2 px-1 md:px-1'}>

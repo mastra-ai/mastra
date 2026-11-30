@@ -20,7 +20,7 @@ export function DetailsCardRoot({ onClose, isLoading, children }: DetailsCardPro
       aria-label="Details"
       aria-busy={isLoading || undefined}
       className={cn(
-        'flex w-75 shrink-0 flex-col self-start overflow-hidden rounded-card',
+        'flex w-75 shrink-0 flex-col overflow-hidden rounded-card',
         raisedSurfaceStyle,
         '[[role=dialog]_&]:w-full [[role=dialog]_&]:rounded-none [[role=dialog]_&]:bg-transparent [[role=dialog]_&]:shadow-none',
       )}
@@ -48,7 +48,7 @@ export function DetailsCardRoot({ onClose, isLoading, children }: DetailsCardPro
           <Skeleton className="h-4 w-2/3" />
         </div>
       ) : (
-        children
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</div>
       )}
     </aside>
   );

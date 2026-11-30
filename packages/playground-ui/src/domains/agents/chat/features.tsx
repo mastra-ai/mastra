@@ -75,6 +75,11 @@ export interface AgentChatFeatures {
   modelOverride?: string;
   settings?: AgentSettingsType;
   mcpAppTools?: ThreadProps['mcpAppTools'];
+  /**
+   * Where an empty thread's greeting and composer sit: `center` (the default) in the middle of the chat, or `bottom`
+   * where an open thread docks its composer, for a chat flanked by open side panels.
+   */
+  landing?: 'center' | 'bottom';
 }
 
 const EMPTY_FEATURES: AgentChatFeatures = { canExecute: true };
