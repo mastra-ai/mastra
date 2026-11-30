@@ -171,7 +171,8 @@ export const FACTORY_API_ROUTE_METADATA = {
     "hasQuery": false,
     "hasBody": false,
     "responseShape": {
-      "kind": "single"
+      "kind": "object-property",
+      "listProperty": "boards"
     }
   },
   "GET /web/factory/projects/:id/boards/:boardKey": {
@@ -535,7 +536,8 @@ export const FACTORY_API_ROUTE_METADATA = {
     "hasQuery": true,
     "hasBody": false,
     "responseShape": {
-      "kind": "single"
+      "kind": "object-property",
+      "listProperty": "workItems"
     }
   },
   "GET /web/factory/projects/:id/work-items/:workItemId/run-state": {
