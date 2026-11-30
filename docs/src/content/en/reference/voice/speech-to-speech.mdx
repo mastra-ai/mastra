@@ -49,8 +49,8 @@ const agent = new Agent({
 await agent.voice.connect()
 
 // Listen for agent audio responses
-agent.voice.on('speaker', ({ audio }) => {
-  playAudio(audio)
+agent.voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
 // Initiate the conversation
@@ -171,8 +171,8 @@ const agent = new Agent({
 
 await agent.voice.connect()
 
-agent.voice.on('speaker', ({ audio }) => {
-  playAudio(audio)
+agent.voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
 agent.voice.on('writing', ({ role, text }) => {

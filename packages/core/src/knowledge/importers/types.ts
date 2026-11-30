@@ -21,6 +21,15 @@ export interface KnowledgeImportDeclaration {
   /** Where the item waits while `parent` hasn't arrived: a holding item's `sourceId`. */
   fallbackParent?: string;
   /**
+   * Where the item sits under the binding's target, as key segments: `['agents', 'tools']` puts it
+   * at `<target>/agents/tools`, and its last segment is its page key. The host makes any missing
+   * segment above it as an empty page, and the item that later sends that path takes the page over.
+   * Not with `fallbackParent`, nor with `parent` other than null. Stores that can't change a page's key
+   * refuse it.
+   * @experimental
+   */
+  path?: string[];
+  /**
    * Makes the page a sequence, with this order and these schemas. Importers send it on every run;
    * the same declaration writes nothing, a changed schema replaces the old one, and a different
    * `orderBy` is refused.

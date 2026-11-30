@@ -594,6 +594,12 @@ export interface MoveKnowledgePageInput {
   parentId: string;
   /** Defaults to after the last sibling. */
   position?: string;
+  /**
+   * A new key for the page, checked like a created page's key and unique among its new siblings.
+   * Its descendants keep their own keys, so their key paths follow it. Check
+   * `supportsPageRekey` first: stores without it ignore the key.
+   */
+  key?: string;
   provenance: KnowledgeProvenance;
 }
 
@@ -665,6 +671,8 @@ export type KnowledgePageWrite =
       scopeId: string;
       depth: number;
       position: string;
+      /** A new key, as {@link MoveKnowledgePageInput.key}. */
+      key?: string;
       provenance: KnowledgeProvenance;
     }
   | { op: 'delete'; id: string; scopeId: string; expectedVersion: number; deletedBy: string }

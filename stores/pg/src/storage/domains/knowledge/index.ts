@@ -209,6 +209,7 @@ export class KnowledgePG extends KnowledgeStorage {
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
     } as const;
   }
 
@@ -331,7 +332,7 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.getPages(input);
   }
 
-  override lockPages(ids: string[]): Promise<void> {
+  override lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
     return this.#pages.lockPages(ids);
   }
 

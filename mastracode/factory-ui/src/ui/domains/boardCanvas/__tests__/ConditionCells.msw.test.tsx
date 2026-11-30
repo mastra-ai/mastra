@@ -3,9 +3,8 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import { CARD_FACTS } from '../../settings/components/conditionFields';
-import type { Facts } from '../../settings/components/conditionFields';
-import { ConditionCells } from '../components/conditions/ConditionCells';
+import { CARD_FACTS, ConditionCells } from '@mastra/playground-ui/domains/factory';
+import type { Facts } from '@mastra/playground-ui/domains/factory';
 
 const POINTS: Facts = {
   type: 'object',

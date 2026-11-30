@@ -784,7 +784,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
    * (the moved root for a move, the source's live children for a merge). Only live pages count;
    * `rootCounts` is false for a merge, whose root (the source) is deleted.
    */
-  #checkCarry(pageId: string, subtree: Subtree, parent: KnowledgePage, rootCounts: boolean): void {
+  #checkCarry(pageId: string, subtree: Subtree, parent: KnowledgePage, rootCounts: boolean, rootKey?: string): void {
     if (subtree.some(entry => entry.page.id === parent.id)) {
       throw new Error(`Knowledge page ${pageId} can't move under itself or its own subtree`);
     }
@@ -795,11 +795,12 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (deepest > MAX_KNOWLEDGE_PAGE_DEPTH) throw new KnowledgePageDepthError(pageId);
     const arriving = rootCounts ? [subtree[0]!.page] : live.filter(entry => entry.relativeDepth === 1).map(e => e.page);
     for (const page of arriving) {
-      if (page.key === undefined) continue;
-      const clash = this.#childByKey(parent.id, page.key, page.id);
+      const key = rootCounts && rootKey !== undefined ? rootKey : page.key;
+      if (key === undefined) continue;
+      const clash = this.#childByKey(parent.id, key, page.id);
       // A merge deletes the source, so a source that is itself a child of the target frees its key.
       if (clash && (rootCounts || clash.id !== pageId)) {
-        throw new KnowledgePageKeyConflictError(page.key, parent.id);
+        throw new KnowledgePageKeyConflictError(key, parent.id);
       }
     }
   }
@@ -808,13 +809,18 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const page = this.#livePage(input.id);
     if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
+    if (input.key !== undefined) {
+      const problem = knowledgePageKeyProblem(input.key);
+      if (problem) throw new Error(problem);
+    }
     const parent = this.#livePage(input.parentId);
     const subtree = this.#subtree(page);
-    this.#checkCarry(page.id, subtree, parent, true);
+    this.#checkCarry(page.id, subtree, parent, true, input.key);
     const placed = this.placement?.pagePosition(parent.id, page.id, input.position);
     const scopeId = parent.isScope ? parent.id : parent.scopeId;
     for (const { page: carried } of subtree) carried.scopeId = scopeId;
     const from = page.parentId;
+    if (input.key !== undefined) page.key = input.key;
     page.position = placed ?? input.position ?? this.#nextPosition(parent.id);
     page.parentId = parent.id;
     page.version++;

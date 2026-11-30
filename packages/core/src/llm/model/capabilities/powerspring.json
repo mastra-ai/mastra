@@ -31,10 +31,10 @@
         "values": ["low", "high"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "gemma-4-31b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high"]
+        "values": ["none", "high"]
       }
     ],
     "gemma-4-26b-a4b": [
@@ -43,10 +43,10 @@
         "values": ["none", "high"]
       }
     ],
-    "gemma-4-31b": [
+    "deepseek-v4.1-flash": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "low", "high"]
       }
     ],
     "gpt-oss-20b": [
