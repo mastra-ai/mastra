@@ -28,7 +28,11 @@ import {
   inlineFieldTheme,
   useCodemirrorFieldAttributes,
 } from '@/ds/components/CodeEditor/codemirror-field';
+import { flattenSchemaToVariables } from '@/ds/components/CodeEditor/schema-to-variables';
+import { createVariableCompletionSource } from '@/ds/components/CodeEditor/variable-autocomplete-extension';
+import { variableHighlight } from '@/ds/components/CodeEditor/variable-highlight-extension';
 import { fieldErrorRimWithin, inputSurfaceAndFocusWithinStyle } from '@/ds/primitives/form-element';
+import type { JsonSchema } from '@/lib/json-schema';
 import { cn } from '@/lib/utils';
 
 const markdownEditorVariants = cva('relative transition-colors duration-normal ease-out-custom', {
@@ -73,6 +77,12 @@ const readOnly: Extension = [
   Prec.highest(EditorView.domEventHandlers({ paste: () => true })),
 ];
 
+// Language data, like the slash commands, so both completion sources run in one autocomplete.
+function variableExtensions(schema: JsonSchema): Extension[] {
+  const autocomplete = createVariableCompletionSource(flattenSchemaToVariables(schema));
+  return [markdownLanguage.data.of({ autocomplete }), variableHighlight];
+}
+
 export type MarkdownEditorProps = {
   value: string;
   onChange?: (value: string) => void;
@@ -81,6 +91,8 @@ export type MarkdownEditorProps = {
   autoFocus?: boolean;
   /** Paths the text can point to: typing `@` suggests them, matched fuzzily, and inserts the picked one as inline code. */
   files?: readonly string[];
+  /** The `{{name}}` variables the text can use: typing `{{` suggests them, and they're highlighted. */
+  variables?: JsonSchema;
 } & VariantProps<typeof markdownEditorVariants> &
   Omit<HTMLAttributes<HTMLDivElement>, 'onChange'>;
 
@@ -92,6 +104,7 @@ export const MarkdownEditor = forwardRef<ReactCodeMirrorRef, MarkdownEditorProps
     editable = true,
     autoFocus,
     files,
+    variables,
     variant,
     className,
     id,
@@ -122,9 +135,10 @@ export const MarkdownEditor = forwardRef<ReactCodeMirrorRef, MarkdownEditorProps
       toolbar.extension,
       linkCard.extension,
       ...(files?.length ? [fileReferences(files)] : []),
+      ...(variables ? variableExtensions(variables) : []),
       ...(editable ? [] : [readOnly]),
     ],
-    [contentAttributes, toolbar, linkCard, editable, files],
+    [contentAttributes, toolbar, linkCard, editable, files, variables],
   );
 
   return (
