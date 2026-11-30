@@ -48,9 +48,12 @@ type Move = {
   ghost?: HTMLElement;
   /** The dragged node as it was when the drag began, to tell at release whether it changed. */
   dragged: string;
-  /** The zones this row may land in. */
-  zones: Array<{ element: HTMLElement; zone: RuleDropZone }>;
-  over?: { element: HTMLElement; zone: RuleDropZone };
+  /**
+   * The zone lines this row may land in. Only the elements are kept: a rule added mid-drag shifts the position a line
+   * stands for, so the drop reads it from the highlighted line at release.
+   */
+  zones: HTMLElement[];
+  over?: HTMLElement;
   frame?: number;
   onKeyDown?: (event: KeyboardEvent) => void;
 };
@@ -111,7 +114,7 @@ function nearestZone(move: Move, builder: Element) {
   let bestDistance = Infinity;
   let bestWidth = Infinity;
   for (const zone of move.zones) {
-    const rect = zone.element.getBoundingClientRect();
+    const rect = zone.getBoundingClientRect();
     if (x < rect.left || x > rect.right) continue;
     const distance = Math.abs(y - (rect.top + rect.height / 2));
     if (distance < bestDistance - 1 || (Math.abs(distance - bestDistance) <= 1 && rect.width < bestWidth)) {
@@ -126,7 +129,7 @@ function nearestZone(move: Move, builder: Element) {
 function stopMove(move: Move) {
   if (move.frame !== undefined) cancelAnimationFrame(move.frame);
   if (move.onKeyDown) removeEventListener('keydown', move.onKeyDown, true);
-  if (move.over) delete move.over.element.dataset.over;
+  if (move.over) delete move.over.dataset.over;
   if (move.row) delete move.row.dataset.moving;
   move.ghost?.remove();
 }
@@ -177,9 +180,9 @@ export function useRuleMove({
     if (!builder || !move.row || !root) return;
     move.started = true;
     move.dragged = JSON.stringify(getNode(root, move.path));
-    move.zones = [...builder.querySelectorAll<HTMLElement>('[data-drop-zone]')].flatMap(element => {
+    move.zones = [...builder.querySelectorAll<HTMLElement>('[data-drop-zone]')].filter(element => {
       const zone = parseZone(element);
-      return zone && moveNode(root, move.path, zone.group, zone.index, maxDepth) ? [{ element, zone }] : [];
+      return zone !== undefined && moveNode(root, move.path, zone.group, zone.index, maxDepth) !== undefined;
     });
     move.ghost = createGhost(move.row);
     move.row.dataset.moving = '';
@@ -189,8 +192,8 @@ export function useRuleMove({
       if (move.ghost) move.ghost.style.top = `${move.pointer.y + GHOST_BELOW_POINTER}px`;
       const over = nearestZone(move, builder);
       if (over !== move.over) {
-        if (move.over) delete move.over.element.dataset.over;
-        if (over) over.element.dataset.over = '';
+        if (move.over) delete move.over.dataset.over;
+        if (over) over.dataset.over = '';
         move.over = over;
       }
       move.frame = requestAnimationFrame(tick);
@@ -240,7 +243,8 @@ export function useRuleMove({
       onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
         const move = current(event);
         if (!move) return;
-        const landing = move.over && dropResult(root, move.path, move.dragged, move.over.zone, maxDepth);
+        const zone = move.over?.isConnected ? parseZone(move.over) : undefined;
+        const landing = zone && dropResult(root, move.path, move.dragged, zone, maxDepth);
         if (finish(move)) {
           swallowClick.current = true;
           if (landing) onDrop(landing);
