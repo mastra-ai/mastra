@@ -308,6 +308,16 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
       expect(saved.content.metadata).toEqual({ source: 'e2e' });
       expect(JSON.stringify(messages)).not.toContain('userTurn');
     });
+
+    // Factory's optional JSON APIs live under /web; an unmatched /web GET that accepts JSON must get
+    // the ordinary 404, not the deployer's Studio/welcome HTML catch-all (which would be a false 200).
+    it('returns 404 instead of HTML for unmatched /web JSON requests (#30943)', async () => {
+      const res = await fetch(`http://localhost:${port}/web/integrations/platform/jira/connections`, {
+        headers: { Accept: 'application/json' },
+      });
+      expect(res.status).toBe(404);
+      expect(res.headers.get('content-type') ?? '').not.toContain('text/html');
+    });
   }
 
   describe('dev', { concurrent: false }, async () => {

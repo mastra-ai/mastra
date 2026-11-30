@@ -1085,6 +1085,7 @@ export class Mastra<
   #loggerExplicit = false;
   #workflows: TWorkflows;
   #harnesses: Record<string, Harness<any>> = {};
+  #ownedAgentController?: AgentController<any>;
   #hiddenWorkflowKeys = new Set<string>();
   #observability: ObservabilityEntrypoint;
   #observabilityExplicit = false;
@@ -3018,6 +3019,7 @@ export class Mastra<
    * ```
    */
   public getAgentControllerById(id: string): AgentController<any> | undefined {
+    if (this.#ownedAgentController?.id === id) return this.#ownedAgentController;
     return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.#harnesses[id];
   }
 
@@ -3027,6 +3029,11 @@ export class Mastra<
    */
   public listAgentControllers(): Record<string, AgentController<any>> {
     return this.#harnesses;
+  }
+
+  /** Make the standalone controller discoverable for worker restoration without owning its lifecycle. @internal */
+  __setStandaloneAgentController(controller: AgentController<any>): void {
+    this.#ownedAgentController = controller;
   }
 
   /**

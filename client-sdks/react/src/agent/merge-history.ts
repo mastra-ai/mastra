@@ -20,6 +20,7 @@ export const mergeHistoryIntoConversation = ({
   history,
   previousHistory,
   activeRunId,
+  latestRunId,
 }: {
   conversation: MastraDBMessage[];
   history: MastraDBMessage[];
@@ -30,6 +31,12 @@ export const mergeHistoryIntoConversation = ({
    * the stored ones (or are dropped) and the stream rebuilds the rest once.
    */
   activeRunId?: string;
+  /**
+   * The latest run the page follows, running or not. What the page holds of any other run and the server didn't store
+   * (what a run that failed wrote, and why it failed) is over: it stays under the message it came after, above what was
+   * stored since, so the latest run goes on into its own message.
+   */
+  latestRunId?: string;
 }): MastraDBMessage[] => {
   const previousById = new Map(previousHistory.map(message => [message.id, message]));
   const fromActiveRun = (message: MastraDBMessage) =>
@@ -58,8 +65,40 @@ export const mergeHistoryIntoConversation = ({
     const clientMessageId = liveClientMessageId(message);
     return !historyIds.has(message.id) && !(clientMessageId && storedClientMessageIds.has(clientMessageId));
   });
+  const ended = new Set(
+    unstoredLive.filter(message => {
+      const runId = message.content.metadata?.runId;
+      return !!latestRunId && message.role === 'assistant' && typeof runId === 'string' && runId !== latestRunId;
+    }),
+  );
+  if (ended.size === 0) return [...mergedHistory, ...unstoredLive];
 
-  return [...mergedHistory, ...unstoredLive];
+  // Where a page message is in history: under its id, or under the client id it was stored with.
+  const storedAt = new Map<string, number>();
+  const storedClientAt = new Map<string, number>();
+  mergedHistory.forEach((message, index) => {
+    storedAt.set(message.id, index);
+    const clientMessageId = storedClientMessageId(message);
+    if (clientMessageId) storedClientAt.set(clientMessageId, index);
+  });
+  const indexOf = (message: MastraDBMessage) => {
+    const clientMessageId = liveClientMessageId(message);
+    return storedAt.get(message.id) ?? (clientMessageId ? storedClientAt.get(clientMessageId) : undefined) ?? -1;
+  };
+  // What is over of other runs, by the stored message it came after on the page (-1: none).
+  const under = new Map<number, MastraDBMessage[]>();
+  let after = -1;
+  for (const message of conversation) {
+    if (!ended.has(message)) after = Math.max(after, indexOf(message));
+    else if (under.has(after)) under.get(after)!.push(message);
+    else under.set(after, [message]);
+  }
+
+  return [
+    ...(under.get(-1) ?? []),
+    ...mergedHistory.flatMap((message, index) => [message, ...(under.get(index) ?? [])]),
+    ...unstoredLive.filter(message => !ended.has(message)),
+  ];
 };
 
 /**

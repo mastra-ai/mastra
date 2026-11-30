@@ -1,10 +1,34 @@
-import { fromWireWorkItem, toWireCreateInput } from '@internal/factory-contract';
+import { DEFAULT_BOARD_ID, fromWireWorkItem, isWireAuditPage, toWireCreateInput } from '@internal/factory-contract';
 import type {
+  BoardCatalogResponse,
+  CreateBoardBody,
+  IntakeRouteInput,
+  IntakeRoutePatch,
+  IntakeRouteReorderBody,
+  IntakeRerouteResponse,
+  IntakeRerouteApplyResponse,
+  IntakeOrderResponse,
+  IntakeOrderBody,
+  IntakeNotRoutedResponse,
+  IntakeSkippedResponse,
+  IntakeRouteAgainResponse,
+  IntakeDryRunBody,
+  IntakeDryRunResponse,
+  IntakeTestBody,
+  IntakeTestResponse,
+  IntakeRouteResponse,
+  InstalledBoardInfo,
+  IntakeRouteListResponse,
+  ReplaceBoardBody,
+  StoredBoardResponse,
   BoardPhasesRequest,
   BoardPhasesResponse,
   BoardSnapshot,
   CreateWorkItemInput,
   FactoryBoard,
+  FactorySkillInfo,
+  FactorySkillsResponse,
+  FactorySkillWriteResponse,
   FactoryDecisionAction,
   FactoryDecisionPage,
   FactoryDecisionStatus,
@@ -12,8 +36,10 @@ import type {
   FactoryRuleStage,
   FactoryTransitionResult,
   RunQueueResponse,
+  SessionActivityResponse,
   SubmittedTransition,
   UpdateWorkItemInput,
+  WireAuditPage,
   WireWorkItem,
   WorkItem,
   WorkItemActivityResponse,
@@ -28,6 +54,33 @@ import { MastraClientError } from '../types';
 import { BaseResource } from './base';
 
 export type {
+  BoardCatalogResponse,
+  FactorySkillInfo,
+  FactorySkillsResponse,
+  FactorySkillWriteResponse,
+  CreateBoardBody,
+  IntakeRouteInput,
+  IntakeRoutePatch,
+  IntakeRouteReorderBody,
+  IntakeRerouteResponse,
+  IntakeRerouteApplyResponse,
+  IntakeOrderResponse,
+  IntakeOrderBody,
+  IntakeNotRoutedResponse,
+  IntakeSkippedResponse,
+  IntakeRouteAgainResponse,
+  IntakeDryRunBody,
+  IntakeDryRunResponse,
+  IntakeTestBody,
+  IntakeTestResponse,
+  IntakeRouteResponse,
+  IntakeDecisionInfo,
+  InstalledBoardInfo,
+  InstalledPhaseInfo,
+  IntakeRouteInfo,
+  IntakeRouteListResponse,
+  ReplaceBoardBody,
+  StoredBoardResponse,
   BoardPhasesFilter,
   BoardPhasesRequest,
   BoardPhasesResponse,
@@ -40,10 +93,37 @@ export type {
   FactoryDecisionStatus,
   FactoryDecisionSummary,
   FactoryRuleStage,
+  RuleCondition,
+  RuleGroup,
+  RuleOperator,
+  RuleValue,
   FactoryTransitionResult,
   RunQueueResponse,
+  SessionActivityResponse,
   SubmittedTransition,
   TransitionOutcome,
+  AuditAction,
+  AuditActorType,
+  AuditTarget,
+  BoardPhaseKind,
+  CardChangeRequest,
+  ProviderPerson,
+  PullRequestFacts,
+  PullRequestStatus,
+  ChangeRequestProvider,
+  PullRequestSubscription,
+  FactoryModelScope,
+  FactoryProject,
+  FactoryProjectPayload,
+  FactoryUserSession,
+  LinkedRepositoryPayload,
+  ModelPack,
+  WorkspaceChange,
+  SessionRowStatus,
+  SourceFilters,
+  WireAuditActor,
+  WireAuditEvent,
+  WireAuditPage,
   UpdateWorkItemInput,
   WorkItem,
   WorkItemActivityResponse,
@@ -87,6 +167,78 @@ interface Read {
   signal?: AbortSignal;
 }
 
+type BoardFlow = NonNullable<InstalledBoardInfo['flow']>;
+
+/**
+ * The loop parts a server older than the catalog's `flow` ran by fixed phase ids: Work's, and the
+ * retired Review board's. The Factory UI ships with the CLI while `@mastra/factory` versions on its
+ * own, so it can meet such a server.
+ */
+const LEGACY_FLOWS: Readonly<Record<string, BoardFlow>> = {
+  [DEFAULT_BOARD_ID]: {
+    triage: 'triage',
+    build: 'execute',
+    selfReview: 'review',
+    pullRequestReview: 'pr-review',
+    completed: 'done',
+    canceled: 'canceled',
+  },
+  review: { pullRequestReview: 'review', completed: 'done', canceled: 'canceled' },
+};
+
+/** A catalog entry with its loop parts, filled in for a board an older server sent without them. */
+function withLegacyFlow(board: InstalledBoardInfo): InstalledBoardInfo {
+  const legacy = board.flow ? undefined : LEGACY_FLOWS[board.id];
+  if (!legacy) return board;
+  const flow: BoardFlow = Object.fromEntries(
+    Object.entries(legacy).filter(([, phase]) => board.phases.some(candidate => candidate.id === phase)),
+  );
+  return { ...board, flow };
+}
+
+/** A request Factory refused, keeping its error code (such as `revision_mismatch`) and, when it lists them, each conflict. */
+export class FactoryRequestError extends MastraClientError {
+  readonly code: string | undefined;
+  readonly conflicts: string[];
+
+  constructor(status: number, statusText: string, message: string, body?: unknown) {
+    super(status, statusText, message, body);
+    this.name = 'FactoryRequestError';
+    const refusal = body as { error?: unknown; conflicts?: unknown } | undefined;
+    this.code = typeof refusal?.error === 'string' ? refusal.error : undefined;
+    this.conflicts = Array.isArray(refusal?.conflicts)
+      ? refusal.conflicts.filter((conflict): conflict is string => typeof conflict === 'string')
+      : [];
+  }
+
+  /** The server's own reasons when it lists them, its message otherwise. */
+  get reasons(): string {
+    return this.conflicts.length > 0 ? this.conflicts.join(' ') : this.message;
+  }
+}
+
+/** A failure with no answer from Factory, status 0, keeping what threw as its cause. */
+function unanswered(message: string, cause: Error): FactoryRequestError {
+  return Object.assign(new FactoryRequestError(0, '', message), { cause });
+}
+
+/**
+ * Factory answers failures with `{ message }` or `{ error }`; that text, not the raw body, becomes the error's message.
+ * A request Factory never answered, or answered with something unreadable, fails as a {@link FactoryRequestError}
+ * too, so a caller reads one error. A cancellation stays one, so React Query can tell it from a failure.
+ */
+export function toFactoryRequestError(error: unknown): unknown {
+  if (error instanceof MastraClientError) {
+    const body = error.body as { message?: unknown; error?: unknown } | undefined;
+    const said = [body?.message, body?.error].find((text): text is string => typeof text === 'string' && text !== '');
+    const message = said ?? `Request failed (${error.status})`;
+    return new FactoryRequestError(error.status, error.statusText, message, error.body);
+  }
+  if (error instanceof TypeError) return unanswered('Factory could not be reached.', error);
+  if (error instanceof SyntaxError) return unanswered("Factory's answer could not be read.", error);
+  return error;
+}
+
 /**
  * One Factory project's board: its cards, phases, moves, decisions and run queue.
  * Every host (Factory itself, Platform) serves the same routes, under its own `basePath`.
@@ -104,16 +256,11 @@ export class Factory extends BaseResource {
     this.project = `/projects/${encodeURIComponent(factoryProjectId)}`;
   }
 
-  /** Factory answers failures with `{ message }` or `{ error }`; that text, not the raw body, is the error's message. */
   public override async request<T>(...args: Parameters<BaseResource['request']>): Promise<T> {
     try {
       return await super.request<T>(...args);
     } catch (error) {
-      if (!(error instanceof MastraClientError)) throw error;
-      const body = error.body as { message?: unknown; error?: unknown } | undefined;
-      const said = typeof body?.message === 'string' ? body.message : body?.error;
-      const message = typeof said === 'string' && said ? said : `Request failed (${error.status})`;
-      throw new MastraClientError(error.status, error.statusText, message, error.body);
+      throw toFactoryRequestError(error);
     }
   }
 
@@ -245,5 +392,166 @@ export class Factory extends BaseResource {
   /** The project's automated runs waiting for a run slot, oldest first, and the runs holding one. */
   runQueue({ signal }: Read = {}): Promise<RunQueueResponse> {
     return this.request(`${this.project}/run-queue`, { signal });
+  }
+
+  /** Audit events of the project, newest first; `before` takes the previous page's `nextCursor`. */
+  async auditEvents(
+    options: { actorIds?: string[]; before?: string; limit?: number } = {},
+    { signal }: Read = {},
+  ): Promise<WireAuditPage> {
+    const query = new URLSearchParams();
+    if (options.actorIds?.length) query.set('actorIds', options.actorIds.join(','));
+    if (options.before) query.set('before', options.before);
+    if (options.limit) query.set('limit', String(options.limit));
+    const page: unknown = await this.request(`${this.project}/audit${query.size > 0 ? `?${query}` : ''}`, { signal });
+    if (!isWireAuditPage(page)) throw new Error('Factory sent an audit page that is not a WireAuditPage');
+    return page;
+  }
+
+  /** Which sessions are running or parked, and which cards they hold. */
+  sessionActivity({ signal }: Read = {}): Promise<SessionActivityResponse> {
+    return this.request(`${this.project}/session-activity`, { signal });
+  }
+
+  /** The boards the project has installed, with each board's phases. */
+  async boardCatalog({ signal }: Read = {}): Promise<BoardCatalogResponse> {
+    const catalog = await this.request<BoardCatalogResponse>(`${this.project}/boards`, { signal });
+    return { ...catalog, boards: catalog.boards.map(withLegacyFlow) };
+  }
+
+  /** One board's stored definition, with the revision to send back when saving it. */
+  board(boardKey: string, { signal }: Read = {}): Promise<StoredBoardResponse> {
+    return this.request(`${this.project}/boards/${encodeURIComponent(boardKey)}`, { signal });
+  }
+
+  /** Replaces a board's definition; refuses with `revision_mismatch` when someone saved it first. */
+  replaceBoard(boardKey: string, body: ReplaceBoardBody): Promise<StoredBoardResponse> {
+    return this.request(`${this.project}/boards/${encodeURIComponent(boardKey)}`, { method: 'PATCH', body });
+  }
+
+  /** The project's intake routes in the order they are tried, and whether the caller may change them. */
+  intakeRoutes({ signal }: Read = {}): Promise<IntakeRouteListResponse> {
+    return this.request(`${this.project}/intake-routes`, { signal });
+  }
+
+  /** Adds a board to the project. */
+  createBoard(body: CreateBoardBody): Promise<StoredBoardResponse> {
+    return this.request(`${this.project}/boards`, { method: 'POST', body });
+  }
+
+  /** Resets a built-in or app board to its code definition. */
+  resetBoard(boardKey: string, expectedRevision: number): Promise<StoredBoardResponse> {
+    return this.request(`${this.project}/boards/${encodeURIComponent(boardKey)}/reset`, {
+      method: 'POST',
+      body: { expectedRevision },
+    });
+  }
+
+  /** Deletes a board; refuses with `revision_mismatch` when someone saved it first. */
+  async deleteBoard(boardKey: string, expectedRevision: number): Promise<void> {
+    await this.request(`${this.project}/boards/${encodeURIComponent(boardKey)}?expectedRevision=${expectedRevision}`, {
+      method: 'DELETE',
+    });
+  }
+
+  createIntakeRoute(body: IntakeRouteInput): Promise<IntakeRouteResponse> {
+    return this.request(`${this.project}/intake-routes`, { method: 'POST', body });
+  }
+
+  updateIntakeRoute(routeId: string, body: IntakeRoutePatch): Promise<IntakeRouteResponse> {
+    return this.request(`${this.project}/intake-routes/${encodeURIComponent(routeId)}`, { method: 'PATCH', body });
+  }
+
+  async deleteIntakeRoute(routeId: string, expectedRevision: number): Promise<void> {
+    await this.request(
+      `${this.project}/intake-routes/${encodeURIComponent(routeId)}?expectedRevision=${expectedRevision}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  /** Puts a board's rules (or, without `boardKey`, the whole project's) in a new order. */
+  reorderIntakeRoutes(body: IntakeRouteReorderBody): Promise<IntakeRouteListResponse> {
+    return this.request(`${this.project}/intake-routes/reorder`, { method: 'POST', body });
+  }
+
+  /** Untouched cards the current rules would now file on a different board. */
+  reroutePreview({ signal }: Read = {}): Promise<IntakeRerouteResponse> {
+    return this.request(`${this.project}/intake-routes/reroute`, { signal });
+  }
+
+  applyReroute(): Promise<IntakeRerouteApplyResponse> {
+    return this.request(`${this.project}/intake-routes/reroute`, { method: 'POST' });
+  }
+
+  /** The order intake asks the project's boards, and which evaluator files new items. */
+  intakeOrder({ signal }: Read = {}): Promise<IntakeOrderResponse> {
+    return this.request(`${this.project}/intake-order`, { signal });
+  }
+
+  setIntakeOrder(body: IntakeOrderBody): Promise<IntakeOrderResponse> {
+    return this.request(`${this.project}/intake-order`, { method: 'PUT', body });
+  }
+
+  /** Items no board took, newest first; `cursor` takes the previous page's `nextCursor`. */
+  notRouted(
+    options: { limit?: number; cursor?: string } = {},
+    { signal }: Read = {},
+  ): Promise<IntakeNotRoutedResponse> {
+    const query = new URLSearchParams();
+    if (options.limit) query.set('limit', String(options.limit));
+    if (options.cursor) query.set('cursor', options.cursor);
+    return this.request(`${this.project}/intake/not-routed${query.size > 0 ? `?${query}` : ''}`, { signal });
+  }
+
+  /** Runs a Not routed item through today's rules again. */
+  routeAgain(decisionId: string): Promise<IntakeRouteAgainResponse> {
+    return this.request(`${this.project}/intake/not-routed/${encodeURIComponent(decisionId)}/route-again`, {
+      method: 'POST',
+    });
+  }
+
+  /** Items a rule matched but whose board or phase could not take them. */
+  skipped({ signal }: Read = {}): Promise<IntakeSkippedResponse> {
+    return this.request(`${this.project}/intake/skipped`, { signal });
+  }
+
+  /** What the saved (or the sent, unsaved) rules and order would do with the project's recent items. */
+  intakeDryRun(body: IntakeDryRunBody, { signal }: Read = {}): Promise<IntakeDryRunResponse> {
+    return this.request(`${this.project}/intake/dry-run`, { method: 'POST', body, signal });
+  }
+
+  /** Where one item, by URL or id, would land under the saved (or the sent) rules. */
+  intakeTest(body: IntakeTestBody, { signal }: Read = {}): Promise<IntakeTestResponse> {
+    return this.request(`${this.project}/intake/test`, { method: 'POST', body, signal });
+  }
+
+  /** The skills catalog with this project's edits, and whether the caller may edit them. */
+  skills({ signal }: Read = {}): Promise<FactorySkillsResponse> {
+    return this.request(`/skills?projectId=${encodeURIComponent(this.factoryProjectId)}`, { signal });
+  }
+
+  /** Creates a skill for this project. */
+  async createSkill(body: { name: string; content: string }): Promise<FactorySkillInfo> {
+    const { skill } = await this.request<FactorySkillWriteResponse>(`${this.project}/skills`, { method: 'POST', body });
+    if (!skill) throw new Error('Factory did not return the created skill');
+    return skill;
+  }
+
+  /** Saves this project's edit of a skill, or updates a skill it created. */
+  async saveSkill(name: string, content: string): Promise<FactorySkillInfo | undefined> {
+    const { skill } = await this.request<FactorySkillWriteResponse>(
+      `${this.project}/skills/${encodeURIComponent(name)}`,
+      { method: 'PUT', body: { content } },
+    );
+    return skill ?? undefined;
+  }
+
+  /** Reverts this project's edit of a skill, or deletes a skill it created. */
+  async revertSkill(name: string): Promise<FactorySkillInfo | undefined> {
+    const { skill } = await this.request<FactorySkillWriteResponse>(
+      `${this.project}/skills/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    );
+    return skill ?? undefined;
   }
 }

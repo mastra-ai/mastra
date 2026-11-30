@@ -1,11 +1,11 @@
+import { defaultModelPack, legacyModelPackSet, withDefaultModel } from '@internal/factory-contract';
+import type { ModelPack, ModelPackSet } from '@internal/factory-contract';
 import { isThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import { FactoryStorageDomain } from '@mastra/core/storage';
 import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
 
 import { DEFAULT_THINKING_LEVEL } from '../../../default-thinking-level.js';
-import { defaultModelPack, legacyModelPackSet, withDefaultModel } from '../../../model-packs.js';
-import type { ModelPack, ModelPackSet } from '../../../model-packs.js';
 import { stampNewProjectIntake } from '../boards/base.js';
 import { FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA } from '../boards/schemas.js';
 
@@ -356,6 +356,16 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
     const row = await ops.findOne<FactoryProjectDbRow>('factory_projects', { org_id: orgId, id });
     if (!row) return null;
     return { autoRunEnabled: Boolean(row.auto_run_enabled), selfReviewEnabled: Boolean(row.self_review_enabled) };
+  }
+
+  /** The oldest project with this exact name, for hosts that key a project by name. */
+  async findByName({ orgId, name }: { orgId: string; name: string }): Promise<FactoryProject | null> {
+    const [row] = await this.#db.findMany<FactoryProjectDbRow>(
+      'factory_projects',
+      { org_id: orgId, name },
+      { orderBy: [['created_at', 'asc']], limit: 1 },
+    );
+    return row ? toFactoryProject(row) : null;
   }
 
   async getById({ id }: { id: string }): Promise<FactoryProject | null> {
