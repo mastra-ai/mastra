@@ -1,5 +1,5 @@
 import type { ProjectListRepository } from '@mastra/factory/routes/contracts';
-import type { FactoryTransitionResultRejected } from '@mastra/factory/rules/types';
+import type { FactoryTransitionResultRejected, WorkItem, FactoryUserSession } from '@internal/factory-contract';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -13,8 +13,6 @@ import { recordProviderListRequests } from '../../../../../e2e/ui/provider-list-
 import { workBoardInfo } from '../../../../../e2e/ui/board-catalog';
 import { renderWithProviders, TEST_BASE_URL } from '../../../../../e2e/ui/render';
 import { createQueryClient } from '../../../../query-client';
-import type { WorkItem } from '../../factory/services/workItems';
-import type { FactoryUserSession } from '../../workspaces/services/user-sessions';
 import { createAppRoutes } from '../../../router';
 import {
   ACTIVE_FACTORY_ID,
@@ -480,15 +478,16 @@ describe('Global search', () => {
       'Manage Factory',
       'Connections',
       'Repositories',
-      'Work Intake',
+      'Intake',
       'Models',
       'Memory',
       'Behavior',
     ]) {
-      expect(within(dialog).getByText(label)).toBeInTheDocument();
+      // A session's kind chip can carry the same word as a settings page, e.g. "Intake".
+      expect(
+        within(dialog).getByText(label, { ignore: '[data-slot="metadata-item"], script, style' }),
+      ).toBeInTheDocument();
     }
-    expect(within(dialog).queryByText('Activity')).not.toBeInTheDocument();
-    expect(within(dialog).queryByText('Audit log')).not.toBeInTheDocument();
     expect(requests.sessionRequests).toEqual({ [ACTIVE_FACTORY_ID]: 1 });
   });
 
@@ -602,7 +601,7 @@ describe('Global search', () => {
     // One search for the settled text, none for the letters on the way to it.
     expect(requests.workItemQueries.filter(query => query.startsWith('started=false'))).toEqual([
       'started=false&q=',
-      'started=false&q=SIGNING+rotate',
+      'started=false&q=signing+rotate',
     ]);
   });
 

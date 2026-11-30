@@ -93,6 +93,7 @@ export async function processWorkflowLoop(
     perStep,
     state,
     outputOptions,
+    guardedOnlySnapshotId,
   }: ProcessorArgs,
   {
     pubsub,
@@ -200,6 +201,7 @@ export async function processWorkflowLoop(
     perStep,
     state: currentState,
     outputOptions,
+    guardedOnlySnapshotId,
   };
   const loopEndData = {
     parentWorkflow,
@@ -216,6 +218,7 @@ export async function processWorkflowLoop(
     perStep,
     state: currentState,
     outputOptions,
+    guardedOnlySnapshotId,
   };
 
   if (step.loopType === 'dountil') {
@@ -289,6 +292,7 @@ async function advanceForEach(
     perStep,
     state,
     outputOptions,
+    guardedOnlySnapshotId,
     forEachIndex,
   }: ProcessorArgs,
   {
@@ -347,12 +351,22 @@ async function advanceForEach(
       suspendMeta.resumeLabels = collectedResumeLabels;
     }
 
+    // Concurrent per-item writes can drop each other's entries from the stored foreachOutput, so
+    // each suspended item's record comes from the merged output, where every item has its own slot.
+    const foreachOutput = [...(currentResult?.suspendPayload?.__workflow_meta?.foreachOutput ?? [])];
+    currentResult.output.forEach((iterResult: any, i: number) => {
+      if (iterResult?.status !== 'suspended') return;
+      const { payload: _payload, ...iterationRecord } = iterResult;
+      foreachOutput[i] = iterationRecord;
+    });
+
     const aggregatedSuspendPayload = {
       ...firstSuspendedIterationPayload,
       __workflow_meta: {
         ...currentResult?.suspendPayload?.__workflow_meta,
         ...(firstSuspendedIterationPayload?.__workflow_meta as Record<string, unknown> | undefined),
         ...suspendMeta,
+        foreachOutput,
       },
     };
 
@@ -387,6 +401,7 @@ async function advanceForEach(
         actor,
         state: currentState,
         outputOptions,
+        guardedOnlySnapshotId,
       },
     });
   };
@@ -417,6 +432,7 @@ async function advanceForEach(
           actor,
           state: currentState,
           outputOptions,
+          guardedOnlySnapshotId,
         },
       });
       return;
@@ -453,6 +469,7 @@ async function advanceForEach(
           perStep,
           state: currentState,
           outputOptions,
+          guardedOnlySnapshotId,
         },
       });
       return;
@@ -548,6 +565,7 @@ async function advanceForEach(
               perStep,
               state: currentState,
               outputOptions,
+              guardedOnlySnapshotId,
             },
           });
         } catch {
@@ -685,6 +703,7 @@ async function advanceForEach(
             perStep,
             state: currentState,
             outputOptions,
+            guardedOnlySnapshotId,
           },
         });
       }
@@ -774,6 +793,7 @@ async function advanceForEach(
         perStep,
         state: currentState,
         outputOptions,
+        guardedOnlySnapshotId,
       },
     });
 
@@ -831,6 +851,7 @@ async function advanceForEach(
           perStep,
           state: currentState,
           outputOptions,
+          guardedOnlySnapshotId,
         },
       });
     }
@@ -882,6 +903,7 @@ async function advanceForEach(
       perStep,
       state: currentState,
       outputOptions,
+      guardedOnlySnapshotId,
     },
   });
 }

@@ -3,23 +3,24 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../../chat/context/RouterSessionHost';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
-import type { WorkspaceChangePatches } from '../../../../../api/types';
+import type { WorkspaceChangePatches, FactoryUserSession } from '@internal/factory-contract';
 import { queryKeys } from '../../../../../api/keys';
 import { ChatPageLayout } from '../../../chat/components/ChatPageLayout';
-import { ChatTranscriptContext } from '../../../chat/context/ChatTranscriptContext';
-import type { ChatTranscriptApi } from '../../../chat/context/ChatTranscriptContext';
-import { initialTranscript } from '../../../chat/services/transcript';
-import type { FactoryUserSession } from '../../../workspaces/services/user-sessions';
+import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import type { ChatTranscriptApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
+import { initialTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { WorkspaceFilesProvider } from '../../context/WorkspaceFilesProvider';
 import { WorkspaceFilesToggle } from '../WorkspaceFilesToggle';
 import { WorkspacePanelDock } from '../WorkspacePanelDock';
 
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
 const WORKSPACE = 'session-1';
+const CHANGES_ROW = /^(Show changes|Changes(,|$))/;
 
 const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
 const originalResizeObserver = globalThis.ResizeObserver;
@@ -157,20 +158,22 @@ function renderPanel({ busy = false }: { busy?: boolean } = {}) {
 
   const { client } = renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/factory-1/workspaces/${WORKSPACE}/threads/thread-1`]}>
-      <Routes>
-        <Route
-          path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId"
-          element={
-            <ChatTranscriptContext.Provider value={transcriptApi(busy)}>
-              <SidebarProvider storageKey="workspace-files-test">
-                <WorkspaceFilesProvider>
-                  <SessionFrame />
-                </WorkspaceFilesProvider>
-              </SidebarProvider>
-            </ChatTranscriptContext.Provider>
-          }
-        />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route
+            path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId"
+            element={
+              <ChatTranscriptContext.Provider value={transcriptApi(busy)}>
+                <SidebarProvider storageKey="workspace-files-test">
+                  <WorkspaceFilesProvider>
+                    <SessionFrame />
+                  </WorkspaceFilesProvider>
+                </SidebarProvider>
+              </ChatTranscriptContext.Provider>
+            }
+          />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>,
   );
 
@@ -208,18 +211,20 @@ describe('WorkspaceFiles on a user session route', () => {
     );
     renderWithProviders(
       <MemoryRouter initialEntries={[`/factories/factory-1/user/threads/${sessionId}`]}>
-        <Routes>
-          <Route
-            path="/factories/:factoryId/user/threads/:threadId"
-            element={
-              <SidebarProvider storageKey="workspace-files-test">
-                <WorkspaceFilesProvider>
-                  <SessionFrame />
-                </WorkspaceFilesProvider>
-              </SidebarProvider>
-            }
-          />
-        </Routes>
+        <RouterSessionHost>
+          <Routes>
+            <Route
+              path="/factories/:factoryId/user/threads/:threadId"
+              element={
+                <SidebarProvider storageKey="workspace-files-test">
+                  <WorkspaceFilesProvider>
+                    <SessionFrame />
+                  </WorkspaceFilesProvider>
+                </SidebarProvider>
+              }
+            />
+          </Routes>
+        </RouterSessionHost>
       </MemoryRouter>,
     );
 
@@ -243,7 +248,7 @@ describe('WorkspaceFiles', () => {
       await act(() => client.invalidateQueries({ queryKey: queryKeys.userSession(WORKSPACE) }));
       await waitForMutationsIdle(client);
 
-      expect(screen.getByRole('button', { name: /^Changes(,|$)/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: CHANGES_ROW })).toBeEnabled();
       expect(screen.getByText('factory/issue-1')).toBeInTheDocument();
     });
 
@@ -256,7 +261,7 @@ describe('WorkspaceFiles', () => {
       const toggle = screen.getByRole('button', { name: 'Session panel' });
       expect(card).not.toHaveAttribute('inert');
       expect(toggle).toHaveAttribute('aria-pressed', 'true');
-      await waitFor(() => expect(screen.getByRole('button', { name: /^Changes/ })).toBeEnabled());
+      await waitFor(() => expect(screen.getByRole('button', { name: CHANGES_ROW })).toBeEnabled());
 
       toggle.focus();
       await user.tab();
@@ -272,7 +277,7 @@ describe('WorkspaceFiles', () => {
       const user = userEvent.setup();
       const { client, changesRequests } = renderPanel();
 
-      await waitFor(() => expect(screen.getByRole('button', { name: /^Changes/ })).toBeEnabled());
+      await waitFor(() => expect(screen.getByRole('button', { name: CHANGES_ROW })).toBeEnabled());
       await waitForMutationsIdle(client);
       expect(changesRequests).toEqual([]);
 
@@ -292,7 +297,7 @@ describe('WorkspaceFiles', () => {
       expect(changesRequests).toEqual([WORKSPACE]);
     });
 
-    it('shows the branch change counts in the overview once the viewer has been to Changes', async () => {
+    it('lists the branch changes in the overview once the viewer asks for them', async () => {
       stubContainerWidth(1200);
       const user = userEvent.setup();
       const { client } = renderPanel();
@@ -309,10 +314,11 @@ describe('WorkspaceFiles', () => {
       );
 
       await waitForMutationsIdle(client);
-      await user.click(await screen.findByRole('button', { name: /^Changes(,|$)/ }));
-      await user.click(screen.getByRole('button', { name: 'Back to overview' }));
+      await user.click(await screen.findByRole('button', { name: 'Show changes' }));
 
-      await waitFor(() => expect(screen.getByRole('region', { name: 'Workspace' })).toHaveTextContent(/\+3\s*−2/));
+      expect(await screen.findByRole('button', { name: 'Changes, 1 file' })).toHaveTextContent('AppSidebar.tsx');
+      expect(screen.getByRole('region', { name: 'Workspace' })).toHaveTextContent(/\+3\s*−2/);
+      expect(screen.queryByRole('button', { name: 'Back to overview' })).not.toBeInTheDocument();
     });
   });
 
@@ -323,7 +329,8 @@ describe('WorkspaceFiles', () => {
       const { client } = renderPanel();
 
       await waitForMutationsIdle(client);
-      await user.click(await screen.findByRole('button', { name: /^Changes(,|$)/ }));
+      await user.click(await screen.findByRole('button', { name: 'Show changes' }));
+      await user.click(await screen.findByRole('button', { name: 'Changes, 0 files' }));
       await waitForMutationsIdle(client);
       expect(screen.getByRole('button', { name: 'Back to overview' })).toBeInTheDocument();
 
@@ -335,7 +342,7 @@ describe('WorkspaceFiles', () => {
       await user.click(screen.getByRole('button', { name: 'Session panel' }));
 
       const popover = await screen.findByRole('dialog');
-      expect(await within(popover).findByRole('button', { name: /^Changes(,|$)/ })).toBeInTheDocument();
+      expect(await within(popover).findByRole('button', { name: CHANGES_ROW })).toBeInTheDocument();
     });
 
     it('unfolds the same card when the chat widens again, still on the view it showed', async () => {
@@ -344,7 +351,8 @@ describe('WorkspaceFiles', () => {
       const { client } = renderPanel();
 
       await waitForMutationsIdle(client);
-      await user.click(await screen.findByRole('button', { name: /^Changes(,|$)/ }));
+      await user.click(await screen.findByRole('button', { name: 'Show changes' }));
+      await user.click(await screen.findByRole('button', { name: 'Changes, 0 files' }));
       await user.click(screen.getByRole('tab', { name: 'Files' }));
 
       resizeChat(900);
@@ -386,7 +394,7 @@ describe('WorkspaceFiles', () => {
       await user.click(screen.getByRole('button', { name: 'Session panel' }));
 
       const popover = await screen.findByRole('dialog');
-      expect(await within(popover).findByRole('button', { name: /^Changes(,|$)/ })).toBeInTheDocument();
+      expect(await within(popover).findByRole('button', { name: CHANGES_ROW })).toBeInTheDocument();
       expect(screen.getByTestId('workspace-files-card')).toHaveAttribute('inert');
     });
   });
@@ -398,12 +406,12 @@ describe('WorkspaceFiles', () => {
       const { changesRequests } = renderPanel();
 
       expect(screen.queryByTestId('workspace-viewer-panel')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /^Changes(,|$)/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: CHANGES_ROW })).not.toBeInTheDocument();
       expect(changesRequests).toEqual([]);
 
       await user.click(screen.getByRole('button', { name: 'Session panel' }));
 
-      expect(await screen.findByRole('button', { name: /^Changes(,|$)/ })).toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: CHANGES_ROW })).toBeInTheDocument();
     });
   });
 });

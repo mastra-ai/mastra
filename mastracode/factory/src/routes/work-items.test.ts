@@ -1,16 +1,19 @@
 import { gunzipSync } from 'node:zlib';
 
+import type { FactoryRuleActor } from '@internal/factory-contract';
 import { RequestContext } from '@mastra/core/request-context';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ── Mocks ────────────────────────────────────────────────────────────────
 
+import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { boardRegistryOf, createBoardRegistry, defineBoard } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { createTriageWorkRegistry } from '../boards/test-utils.js';
+import { createTestBoard, createTriageWorkRegistry, triageWorkBoard } from '../boards/test-utils.js';
+import type { FeedMove } from '../feed-events.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
-import type { FactoryRuleActor } from '../rules/types.js';
+import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { AuditEmitter, AuditRecorder } from '../storage/domains/audit/domain.js';
 import {
   FACTORY_PULL_REQUEST_RECONCILIATION_KEY,
@@ -20,6 +23,22 @@ import type { FactoryDeferredDecisionRecord, WorkItemUpdateConflictError } from 
 
 let auditRecorded: Array<Record<string, any>> = [];
 let auditFailure: Error | undefined;
+/** Work the build seat was handed (see acceptsWork): production syncs acceptance labels from here. */
+let acceptedHook: Array<{ workItemId: string }> = [];
+/** Committed stage changes: production reports them and ends the left phase's goal from here. */
+let committedHook: Array<{ workItemId: string; fromStage?: string; toStage: string }> = [];
+/** Every input the routes hand the board engine, in order. */
+let engineInputs: FactoryTransitionRequest[] = [];
+const deletedCards: string[] = [];
+/** Whether the routes' board engine takes moves on to settle later, as an engine with `submitMove` does. */
+let submitsMoves = false;
+let announcesMoves = true;
+let settlingFails = false;
+/** When set, a submitted move settles only once this does: a test holds it to look at the gap after the 202. */
+let settlingHeld: Promise<void> | undefined;
+const SUBMITTED_INPUT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+/** What the routes told the project's open boards about moves answered `202`. */
+const announcedMoves: Array<{ scope: { orgId: string; factoryProjectId: string }; move: FeedMove }> = [];
 
 const auditRecorder: AuditRecorder = {
   async record(input) {
@@ -97,12 +116,49 @@ function buildApp(
       // No intake rules to read: the route list, as before intake order.
       intakeEvaluator: 'route-list',
       queueHealth: seed.queueHealth,
-      transitionService: new FactoryTransitionService({
-        configVersion: 'factory-config-v1',
-        storage: seed.workItems,
-        boards: boardRegistry,
-        audit: auditRecorder,
-      }),
+      // Absent when a test turns it off: a host that wired no way to tell the board.
+      get announceMove() {
+        if (!announcesMoves) return undefined;
+        return (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) =>
+          void announcedMoves.push({ scope, move });
+      },
+      boardEngine: {
+        cardDeleted: async card => void deletedCards.push(card.workItemId),
+        // Absent unless a test turns it on: the default engine has no `submitMove`.
+        get submitMove() {
+          if (!submitsMoves) return undefined;
+          return async (input: FactoryTransitionRequest) => {
+            const card = await seed.workItems.get({ orgId: input.orgId, id: input.workItemId });
+            // The check an engine can make right away; the rest of the move settles later.
+            if (card?.revision !== input.expectedRevision) return { answered: await this.requestMove(input) };
+            if (settlingFails) {
+              return { inputId: SUBMITTED_INPUT_ID, settled: Promise.reject(new Error('The board run is gone.')) };
+            }
+            const held = settlingHeld;
+            if (held) return { inputId: SUBMITTED_INPUT_ID, settled: held.then(() => this.requestMove(input)) };
+            return { inputId: SUBMITTED_INPUT_ID, settled: this.requestMove(input) };
+          };
+        },
+        requestMove(input: FactoryTransitionRequest) {
+          engineInputs.push(input);
+          return new DispatcherBoardEngine({
+            workItems: seed.workItems,
+            boards: boardRegistry,
+            transitionService: new FactoryTransitionService({
+              configVersion: 'factory-config-v1',
+              storage: seed.workItems,
+              boards: boardRegistry,
+              audit: auditRecorder,
+              onAccepted: async args => {
+                acceptedHook.push({ workItemId: args.workItemId });
+              },
+              onTransitionCommitted: async args => {
+                committedHook.push({ workItemId: args.workItemId, fromStage: args.fromStage, toStage: args.toStage });
+              },
+            }),
+          }).requestMove(input);
+        },
+      },
       startCoordinator,
       sessionRepository,
       liveSessions: { parked: () => undefined, parkedIn: () => [] },
@@ -154,6 +210,8 @@ beforeEach(async () => {
   seed = await createFactoryStorageForTests();
   auditRecorded = [];
   auditFailure = undefined;
+  acceptedHook = [];
+  committedHook = [];
   await seedProject();
 });
 
@@ -213,10 +271,13 @@ describe('installed board catalog', () => {
           name: 'Preparing',
           title: 'Preparing',
           kind: 'working',
+          agentId: 'code-agent',
           nextPhases: ['shipped'],
           context: 'release-preparer',
           role: 'release-preparer',
           autoStart: false,
+          // A board that lists no outcomes offers one per next phase.
+          outcomes: [{ key: 'shipped', label: 'Shipped', to: 'shipped' }],
           transitions: [{ outcome: null, to: 'shipped' }],
         },
         { id: 'shipped', name: 'Shipped', title: 'Shipped', kind: 'terminal', nextPhases: [], transitions: [] },
@@ -866,6 +927,115 @@ describe('POST /web/factory/projects/:id/work-items/:workItemId/transition', () 
     );
   });
 
+  describe('with a board engine that settles moves later', () => {
+    beforeEach(() => {
+      submitsMoves = true;
+      announcedMoves.length = 0;
+    });
+    afterEach(() => {
+      submitsMoves = false;
+      announcesMoves = true;
+      settlingFails = false;
+      settlingHeld = undefined;
+    });
+
+    it('answers 202 with an input id, and tells the board when the move landed', async () => {
+      const item = await createItem();
+      const res = await transition(item);
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ inputId: SUBMITTED_INPUT_ID });
+
+      await vi.waitFor(() => expect(announcedMoves).toHaveLength(1));
+      expect(announcedMoves[0]).toEqual({
+        scope: { orgId: 'org1', factoryProjectId: PROJECT_ID },
+        move: { inputId: SUBMITTED_INPUT_ID, status: 'accepted' },
+      });
+      expect((await listItems())[0]?.stages).toEqual(['planning']);
+    });
+
+    it('answers 202 while the move is still settling, and tells the board only once it has', async () => {
+      let settle = () => {};
+      settlingHeld = new Promise<void>(resolve => {
+        settle = resolve;
+      });
+      const item = await createItem();
+      const res = await transition(item);
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ inputId: SUBMITTED_INPUT_ID });
+      // The route answered with the move not made yet, and nothing told.
+      expect(announcedMoves).toEqual([]);
+      expect((await listItems())[0]?.stages).toEqual(['intake']);
+
+      settle();
+      await vi.waitFor(() => expect(announcedMoves).toHaveLength(1));
+      expect(announcedMoves[0]?.move).toEqual({ inputId: SUBMITTED_INPUT_ID, status: 'accepted' });
+      expect((await listItems())[0]?.stages).toEqual(['planning']);
+    });
+
+    it('answers a move its first checks refuse on the spot, as before', async () => {
+      const item = await createItem();
+      const res = await transition({ id: item.id, revision: item.revision + 5 });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ result: { status: 'rejected', code: 'stale' } });
+      expect(announcedMoves).toEqual([]);
+      expect((await listItems())[0]?.stages).toEqual(['intake']);
+    });
+
+    it('tells the board of a refusal that came after the 202, under its input id', async () => {
+      const item = await createItem();
+      const res = await transition(item, { stage: 'missing' });
+      expect(res.status).toBe(202);
+      const { inputId } = await res.json();
+
+      await vi.waitFor(() => expect(announcedMoves).toHaveLength(1));
+      expect(announcedMoves[0]?.move).toEqual({
+        inputId,
+        status: 'rejected',
+        code: 'invalid_transition',
+        reason: expect.stringContaining('does not allow moving from intake to missing'),
+      });
+      expect((await listItems())[0]?.stages).toEqual(['intake']);
+    });
+
+    it('tells the board the move failed when it broke after the 202', async () => {
+      settlingFails = true;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const item = await createItem();
+      const res = await transition(item);
+      expect(res.status).toBe(202);
+
+      await vi.waitFor(() => expect(announcedMoves).toHaveLength(1));
+      expect(announcedMoves[0]?.move).toEqual({
+        inputId: SUBMITTED_INPUT_ID,
+        status: 'rejected',
+        code: 'failed',
+        reason: 'Factory could not move the card. Try again.',
+      });
+      expect((await listItems())[0]?.stages).toEqual(['intake']);
+      warn.mockRestore();
+    });
+
+    it('answers the whole move, as before, when nothing can tell the board how it ended', async () => {
+      announcesMoves = false;
+      const item = await createItem();
+      const res = await transition(item);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ result: { status: 'accepted', stage: 'planning' } });
+      expect((await listItems())[0]?.stages).toEqual(['planning']);
+    });
+  });
+
+  it("hands the card's placement and the person's move to the board engine", async () => {
+    engineInputs = [];
+    const item = await createItem();
+    const res = await transition(item);
+    expect(res.status).toBe(200);
+    expect(engineInputs.map(input => [input.workItemId, input.stage, input.ingress.type])).toEqual([
+      [item.id, 'intake', expect.any(String)],
+      [item.id, 'planning', 'human'],
+    ]);
+  });
+
   it('stamps the browser request onto the row a move leaves behind', async () => {
     const item = await createItem();
     auditRecorded = [];
@@ -958,6 +1128,286 @@ describe('POST /web/factory/projects/:id/work-items/:workItemId/transition', () 
     const res = await transition(item, { board: 'review' });
     expect(res.status).toBe(422);
     expect(await res.json()).toMatchObject({ result: { status: 'rejected', code: 'invalid_transition' } });
+  });
+});
+
+describe('POST transition moving a card to another board', () => {
+  // On live projects, Work cards that belong on another board (e.g. OSS Features) had no manual
+  // path off their board: the transition endpoint rejected any `board` other than the card's.
+
+  // A board sharing a phase name with Work: on another board, a same-named phase is a new phase.
+  const previewBoard = defineBoard({
+    id: 'preview',
+    title: 'Preview',
+    initialPhase: 'inbox',
+    phases: {
+      inbox: { title: 'Inbox', kind: 'resting', nextPhases: ['triage'] },
+      triage: {
+        title: 'Triage',
+        kind: 'working',
+        runner: { context: 'triage', skill: 'preview-triage' },
+        next: 'done',
+      },
+      done: { title: 'Done', kind: 'terminal' },
+    },
+  });
+  const registry = () => boardRegistryOf([triageWorkBoard, createTestBoard(), previewBoard]);
+
+  async function createItem(overrides: Record<string, unknown> = {}) {
+    const res = await buildApp(orgUser, undefined, undefined, registry()).request(
+      `/web/factory/projects/${PROJECT_ID}/work-items`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(createBody(overrides)),
+      },
+    );
+    return (await res.json()).workItem;
+  }
+
+  const move = (item: { id: string; revision: number }, overrides: Record<string, unknown> = {}) =>
+    buildApp(orgUser, undefined, undefined, registry()).request(
+      `/web/factory/projects/${PROJECT_ID}/work-items/${item.id}/transition`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          board: 'release',
+          stage: 'queued',
+          expectedRevision: item.revision,
+          requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1',
+          cause: 'move_to_board',
+          ...overrides,
+        }),
+      },
+    );
+
+  it("a person moves a Work card to another board's phase, keeping its id, sessions and history", async () => {
+    const created = await createItem();
+    // A triage session from an earlier run stays on the card; only its board placement changes.
+    await seed.workItems.update({ orgId: 'org1', id: created.id, userId: 'u1', patch: { sessions: run } });
+    const item = (await seed.workItems.get({ orgId: 'org1', id: created.id }))!;
+    auditRecorded = [];
+
+    const res = await move(item);
+
+    expect(res.status).toBe(200);
+    const { result } = await res.json();
+    expect(result).toMatchObject({ status: 'accepted', itemId: created.id, stage: 'queued' });
+    const stored = (await seed.workItems.get({ orgId: 'org1', id: created.id }))!;
+    expect(stored.board).toBe('release');
+    expect(stored.stages).toEqual(['queued']);
+    expect(stored.sessions).toEqual(item.sessions);
+    expect(stored.sessions.execute).toMatchObject(run.execute);
+    expect(stored.stageHistory.map(entry => [entry.stage, entry.exitedAt !== undefined])).toEqual([
+      ['intake', true],
+      ['queued', false],
+    ]);
+    expect(auditRecorded).toContainEqual(
+      expect.objectContaining({
+        action: 'factory.work_item.stage_moved',
+        actorType: 'human',
+        actorId: 'u1',
+        metadata: expect.objectContaining({ ingressType: 'human', fromBoard: 'work', toBoard: 'release' }),
+      }),
+    );
+  });
+
+  it('holds a busy card, then supersedes the run the old board proposed once it moves', async () => {
+    const item = await createItem();
+    const triaged = await move(item, { board: 'work', stage: 'triage' });
+    expect(triaged.status).toBe(200);
+    const { result } = await triaged.json();
+
+    // The triage run is still queued: moving the card away would strand it mid-flight.
+    const busy = await move(
+      { id: item.id, revision: result.revision },
+      { requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab2' },
+    );
+    expect(busy.status).toBe(422);
+    expect(await busy.json()).toMatchObject({ result: { status: 'rejected', code: 'card_busy' } });
+
+    // A dispatcher parks the run for a person's approval; the proposal is not a live run.
+    const ownerId = 'dispatcher-1';
+    const now = new Date();
+    const [claimed] = await seed.workItems.claimDeferredDecisions({
+      ownerId,
+      now,
+      leaseExpiresAt: new Date(now.getTime() + 60_000),
+      limit: 10,
+    });
+    await seed.workItems.proposeDeferredDecision(
+      { id: claimed!.id, orgId: claimed!.orgId, factoryProjectId: claimed!.factoryProjectId, ownerId },
+      now,
+    );
+
+    const moved = await move(
+      { id: item.id, revision: result.revision },
+      { requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab5' },
+    );
+
+    expect(moved.status).toBe(200);
+    // The old board's proposed run means nothing on the new board.
+    const proposals = await seed.workItems.listDeferredDecisions('org1', PROJECT_ID, { statuses: ['proposed'] });
+    expect(proposals).toHaveLength(0);
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.board).toBe('release');
+  });
+
+  it('returns typed stale on a lost revision race without moving the card', async () => {
+    const item = await createItem();
+    const res = await move({ id: item.id, revision: item.revision + 5 });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ result: { status: 'rejected', code: 'stale' } });
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.board).not.toBe('release');
+  });
+
+  it('refuses a board that is not installed and a phase the target board does not declare', async () => {
+    const item = await createItem();
+
+    const unknownBoard = await move(item, { board: 'oss-features' });
+    expect(unknownBoard.status).toBe(422);
+    expect(await unknownBoard.json()).toMatchObject({
+      result: { status: 'rejected', code: 'invalid_transition', reason: 'Board "oss-features" is not installed.' },
+    });
+
+    const unknownPhase = await move(item, { stage: 'missing', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab3' });
+    expect(unknownPhase.status).toBe(422);
+    expect(await unknownPhase.json()).toMatchObject({
+      result: { status: 'rejected', code: 'invalid_transition', reason: expect.stringContaining('no phase missing') },
+    });
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.board).not.toBe('release');
+  });
+
+  it("refuses the target board's terminal phase: a card finishes on its own board", async () => {
+    const item = await createItem();
+    const res = await move(item, { stage: 'shipped' });
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ result: { status: 'rejected', code: 'invalid_transition' } });
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.board).not.toBe('release');
+  });
+
+  it('refuses to move a finished card off its board', async () => {
+    const item = await createItem();
+    const canceled = await move(item, { board: 'work', stage: 'canceled' });
+    expect(canceled.status).toBe(200);
+    const { result } = await canceled.json();
+
+    const res = await move(
+      { id: item.id, revision: result.revision },
+      { requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab4' },
+    );
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ result: { status: 'rejected', code: 'invalid_transition' } });
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.stages).toEqual(['canceled']);
+  });
+
+  it('enters a same-named phase on the other board as a new phase: its runner queues and the move is audited', async () => {
+    const item = await createItem();
+    const triaged = await move(item, { board: 'work', stage: 'triage' });
+    expect(triaged.status).toBe(200);
+    const { result } = await triaged.json();
+    await finishQueuedRunsForTests(seed.workItems);
+    auditRecorded = [];
+
+    const res = await move(
+      { id: item.id, revision: result.revision },
+      { board: 'preview', stage: 'triage', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab6' },
+    );
+
+    expect(res.status).toBe(200);
+    const moved = (await res.json()).result;
+    expect(moved.status).toBe('accepted');
+    // Preview's Triage is not Work's Triage: entering it starts Preview's own runner, and the
+    // card's notice names both boards — the phase names alone would hide the move.
+    expect(moved.decisions).toContainEqual(
+      expect.objectContaining({
+        type: 'invokeSkill',
+        skillName: 'preview-triage',
+        startsAfterOwnMove: true,
+        precedingMessage:
+          'This work was moved from the triage stage on the Work board to the triage stage on the Preview board.',
+      }),
+    );
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.board).toBe('preview');
+    // Leaving Work's triage for Preview's is a stage change: the old phase's goal must end.
+    await vi.waitFor(() =>
+      expect(committedHook).toContainEqual({ workItemId: item.id, fromStage: 'triage', toStage: 'triage' }),
+    );
+    expect(auditRecorded).toContainEqual(
+      expect.objectContaining({
+        action: 'factory.work_item.stage_moved',
+        metadata: expect.objectContaining({ fromBoard: 'work', toBoard: 'preview' }),
+      }),
+    );
+  });
+
+  it('holds a busy card even when the destination phase shares its name', async () => {
+    const item = await createItem();
+    const triaged = await move(item, { board: 'work', stage: 'triage' });
+    expect(triaged.status).toBe(200);
+    const { result } = await triaged.json();
+
+    // The triage run is still queued: the same-named phase on another board is no exception.
+    const res = await move(
+      { id: item.id, revision: result.revision },
+      { board: 'preview', stage: 'triage', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab7' },
+    );
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ result: { status: 'rejected', code: 'card_busy' } });
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.board).toBe('work');
+  });
+
+  it('queues the destination runner even when the move names run_start as its cause', async () => {
+    // A run-start cause marks the card's own agent landing it where its run already is; crossing
+    // boards is never that, so the destination phase's runner still queues.
+    const item = await createItem();
+    const res = await move(item, { board: 'preview', stage: 'triage', cause: 'run_start' });
+    expect(res.status).toBe(200);
+    const { result } = await res.json();
+    expect(result.status).toBe('accepted');
+    expect(result.decisions).toContainEqual(
+      expect.objectContaining({ type: 'invokeSkill', skillName: 'preview-triage', startsAfterOwnMove: true }),
+    );
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.board).toBe('preview');
+  });
+
+  it("accepts the work when a person hands the card to the destination board's build seat", async () => {
+    const created = await createItem();
+    const toPreview = await move(created, { board: 'preview', stage: 'inbox' });
+    expect(toPreview.status).toBe(200);
+    const parked = (await seed.workItems.get({ orgId: 'org1', id: created.id }))!;
+    expect(acceptedHook).toEqual([]);
+    // The move's own notice is delivered before the next move, as a running dispatcher would.
+    await finishQueuedRunsForTests(seed.workItems);
+
+    // Inbox is a resting phase Work does not have; handing the card to Work's builder accepts it.
+    const toBuild = await move(
+      { id: created.id, revision: parked.revision },
+      { board: 'work', stage: 'planning', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab9' },
+    );
+    expect(toBuild.status).toBe(200);
+    const stored = (await seed.workItems.get({ orgId: 'org1', id: created.id }))!;
+    expect(stored.board).toBe('work');
+    // The move is the approval: the acceptance hook (production: GitHub labels) fires for the card.
+    await vi.waitFor(() => expect(acceptedHook).toEqual([{ workItemId: created.id }]));
+  });
+
+  it('holds a busy card whatever cause the request names', async () => {
+    const item = await createItem();
+    const triaged = await move(item, { board: 'work', stage: 'triage' });
+    expect(triaged.status).toBe(200);
+    const { result } = await triaged.json();
+
+    const res = await move(
+      { id: item.id, revision: result.revision },
+      { cause: 'run_start', requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab8' },
+    );
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ result: { status: 'rejected', code: 'card_busy' } });
+    expect((await seed.workItems.get({ orgId: 'org1', id: item.id }))?.board).toBe('work');
   });
 });
 
@@ -1195,13 +1645,18 @@ describe('DELETE /web/factory/work-items/:id', () => {
   it('removes the item for the org', async () => {
     const created = await json('POST', `/web/factory/projects/${PROJECT_ID}/work-items`, createBody());
     const { workItem } = await created.json();
+    deletedCards.length = 0;
     const res = await json('DELETE', `/web/factory/work-items/${workItem.id}`);
     expect((await res.json()).ok).toBe(true);
     expect(await listItems()).toHaveLength(0);
+    // The board engine hears of the delete, to let go of what it kept for the card.
+    expect(deletedCards).toEqual([workItem.id]);
   });
 
   it('404s for unknown or cross-org items', async () => {
+    deletedCards.length = 0;
     expect((await json('DELETE', `/web/factory/work-items/00000000-0000-4000-8000-000000000099`)).status).toBe(404);
+    expect(deletedCards).toEqual([]);
   });
 });
 

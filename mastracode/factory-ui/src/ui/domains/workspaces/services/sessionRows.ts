@@ -1,14 +1,14 @@
-import type { SessionRowStatus } from '@mastra/factory/session/session-row-status';
-import { SLACK_SESSION_BRANCH_PREFIX } from '@mastra/factory/work-item-branch';
-import { isSettledChangeRequest } from '@mastra/factory/work-items/change-requests';
-import type { CardChangeRequest, PullRequestStatus } from '@mastra/factory/work-items/change-requests';
+import { isSettledChangeRequest, SLACK_SESSION_BRANCH_PREFIX, cardLink } from '@internal/factory-contract';
+import type {
+  CardChangeRequest,
+  PullRequestStatus,
+  SessionRowStatus,
+  WorkItemBoardSource as WorkItemSource,
+} from '@internal/factory-contract';
 
 import type { SessionRowWire, SessionRowsResponse } from '../../../../api/types';
 import type { SessionPullRequestTarget } from '../../../../hooks/useSessionPullRequestSubscriptions';
-import { externalLinkLabel } from '../../factory/boardItems';
-import { CHANGE_REQUEST_TERMS, changeRequestStatus } from '../../factory/changeRequestState';
-import { cardLink } from '../../factory/services/workItems';
-import type { WorkItemSource } from '../../factory/services/workItems';
+import { CARD_SOURCES, CHANGE_REQUEST_TERMS, changeRequestStatus } from '@mastra/playground-ui/domains/factory';
 import type { FactoryProject } from './github';
 import { getFactorySessionSource, getSessionOwnerDetails, getUserSessionLabel } from './sessionPresentation';
 import type { SessionOwnerDetails, SessionSource, SessionViewerProfile } from './sessionPresentation';
@@ -111,7 +111,7 @@ function factorySessionName(session: SessionRowSession, card: SessionRowCard | u
 function sessionExternalLinkLabel(source: WorkItemSource): string {
   if (source === 'github-pr') return 'Open pull request';
   if (source === 'gitlab-pr') return 'Open merge request';
-  return externalLinkLabel(source);
+  return CARD_SOURCES[source].linkLabel;
 }
 
 function sessionExternalLinks(

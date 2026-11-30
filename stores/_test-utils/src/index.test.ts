@@ -1,12 +1,26 @@
 import { MockStore } from '@mastra/core/storage';
 import type { ObservabilityStorage } from '@mastra/core/storage';
+import { describe, expect, it } from 'vitest';
 import { createMastraStorageCompositionTests } from './composite-tests';
-import { createKnowledgePageStoreTests } from './domains/knowledge';
+import {
+  createKnowledgeImporterHostTests,
+  createKnowledgeHostedImporterHostTests,
+  createKnowledgeImportersStorageTests,
+  createKnowledgePageStoreTests,
+} from './domains/knowledge';
 import { createObservabilityVNextTests } from './domains/observability-vnext';
 import { createTestSuite } from './factory';
 
 // Test InMemoryStore (MockStore)
 createTestSuite(new MockStore(), { scopedTraceDeletion: true });
+
+describe('Pending agent signals on InMemoryStore', () => {
+  it('are supported and not shared across processes', async () => {
+    const memory = await new MockStore().getStore('memory');
+    expect(memory?.supportsPendingSignals).toBe(true);
+    expect(memory?.pendingSignalsSharedAcrossProcesses).toBe(false);
+  });
+});
 
 // Test MastraStorage composition with InMemoryStore backing
 createMastraStorageCompositionTests();
@@ -27,3 +41,14 @@ createObservabilityVNextTests({
 
 // The shared Knowledge schema-4 page-store contract against the in-memory reference store.
 createKnowledgePageStoreTests(async () => (await new MockStore().getStore('knowledge'))!);
+
+// The shared importer bookkeeping contract (r347 O2) against the in-memory reference store. One
+// process, so the reader is the same store and transactions are serialized.
+createKnowledgeImportersStorageTests(async () => {
+  const store = (await new MockStore().getStore('knowledge'))!;
+  return { store, reader: store, concurrentTransactions: false, cleanup: async () => {} };
+});
+
+// The local importer host (r347 O3) through Knowledge, on a fresh in-memory store per test.
+createKnowledgeImporterHostTests(async () => ({ storage: new MockStore(), cleanup: async () => {} }));
+createKnowledgeHostedImporterHostTests(async () => ({ storage: new MockStore(), cleanup: async () => {} }));

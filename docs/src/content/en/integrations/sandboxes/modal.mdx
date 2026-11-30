@@ -94,6 +94,13 @@ Get your credentials from the [Modal dashboard](https://modal.com/settings/token
     defaultValue: '300000 (5 minutes)',
   },
   {
+    name: 'idleTimeoutMs',
+    type: 'number',
+    description:
+      'Idle window in milliseconds. Modal terminates the sandbox after this long without activity, and a running command counts as activity. Must be a positive whole number of seconds (a multiple of 1000). `timeoutMs` still caps the total lifetime.',
+    isOptional: true,
+  },
+  {
     name: 'env',
     type: 'Record<string, string>',
     description: 'Environment variables baked into the sandbox at create time.',
@@ -217,6 +224,8 @@ await sandbox._stop()
 await sandbox._start()
 ```
 
+`clone({ idleTimeoutMinutes })` sets `idleTimeoutMs` on the clone, capped at Modal's 24-hour maximum. A template `timeoutMs` stays the clone's hard lifetime and is raised to the idle window when shorter; without one, the clone gets Modal's 24-hour maximum lifetime and the idle timeout normally ends it. The hard lifetime still ends a command that runs past it. `idleTimeoutMinutes: 0` turns the idle timeout off. A clone that reconnects to a running sandbox with the same `id` keeps the timeouts that sandbox was created with.
+
 ## Volumes and persistent files
 
 Mount [Modal Volumes](https://modal.com/docs/guide/volumes) with the `volumes` option, then use `ModalFilesystem` to expose a mounted path to the agent's workspace file tools. Files written under the mount persist across sandbox restarts.
@@ -255,7 +264,7 @@ await sandbox.reloadVolumes()
 
 :::note
 
-Keep the working directory outside every Volume mount (for example `/workspace`). Modal can't reload a Volume that is the current working directory, so `ModalSandbox` throws if `workingDirectory` is at or inside a mount path.
+Keep the working directory outside every Volume mount (for example `/workspace`). Modal can't reload a Volume that's the current working directory, so `ModalSandbox` throws if `workingDirectory` is at or inside a mount path.
 
 :::
 
