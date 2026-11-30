@@ -808,4 +808,98 @@ describe('temporal workflow runtime helper module', () => {
     // Only ids that a pre-fix run could have read as a deadline need the replay-safe branch.
     expect(patched).not.toHaveBeenCalled();
   });
+
+  // Regression for #31056: sleeps dropped their custom id and left no step record, so the live
+  // `mastra.status` query showed nothing while a Timer ran and the result had no sleep step.
+  describe('sleep step records', () => {
+    // Parks the workflow on its next Timer until the returned release is called.
+    function holdNextTimer() {
+      let release!: () => void;
+      const reached = vi.fn();
+      sleep.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            reached();
+            release = resolve;
+          }),
+      );
+      return { reached, release: () => release() };
+    }
+
+    const status = () => signalHandlers.get('mastra.status')?.() as { status: string; steps: Record<string, unknown> };
+
+    it.each([
+      ['a literal sleep', (w: any) => w.sleep(5_000, { id: 'delay' }), {}],
+      ['an activity-derived sleep', (w: any) => w.sleep('getDelay', { id: 'delay' }), { getDelay: async () => 5_000 }],
+      ['a literal sleepUntil', (w: any) => w.sleepUntil(Date.now() + 60_000, { id: 'delay' }), {}],
+      [
+        'an activity-derived sleepUntil',
+        (w: any) => w.sleepUntil({ fn: 'lookupDeadline' }, { id: 'delay' }),
+        { lookupDeadline: async () => new Date(Date.now() + 60_000).toISOString() },
+      ],
+    ])('reports %s as waiting under its custom id, then as succeeded', async (_label, addTimer, activities) => {
+      proxyActivities.mockReturnValue(activities);
+      const timer = holdNextTimer();
+
+      const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+      const workflow = addTimer(createWorkflow('parent')).commit();
+      const run = workflow({ inputData: { value: 42 } });
+
+      await vi.waitFor(() => expect(timer.reached).toHaveBeenCalledOnce());
+      expect(status()).toMatchObject({
+        status: 'running',
+        steps: {
+          delay: {
+            __temporalStepResult: true,
+            status: 'waiting',
+            payload: { value: 42 },
+            startedAt: expect.any(Number),
+          },
+        },
+      });
+      expect(Object.keys(status().steps)).toEqual(['delay']);
+
+      timer.release();
+      const result = await run;
+
+      expect(result.result).toEqual({ value: 42 });
+      expect(Object.keys(result.steps)).toEqual(['delay']);
+      expect(result.steps.delay).toEqual({
+        __temporalStepResult: true,
+        status: 'success',
+        payload: { value: 42 },
+        output: { value: 42 },
+        startedAt: expect.any(Number),
+        endedAt: expect.any(Number),
+      });
+      const { startedAt, endedAt } = result.steps.delay as { startedAt: number; endedAt: number };
+      expect(endedAt).toBeGreaterThanOrEqual(startedAt);
+    });
+
+    it('keeps generated ids for sleeps without a nonempty custom id, numbered as before', async () => {
+      proxyActivities.mockReturnValue({});
+
+      const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+      const workflow = createWorkflow('parent')
+        .sleep(1)
+        .sleep(2, { id: 'custom-sleep' })
+        .sleepUntil(4070908800000, { id: '' })
+        .sleepUntil(4070908800000, { id: 'custom-deadline' })
+        .sleep(3)
+        .commit();
+      const result = await workflow({ inputData: { value: 1 } });
+
+      expect(Object.keys(result.steps)).toEqual([
+        'sleep_0',
+        'custom-sleep',
+        'sleepUntil_2',
+        'custom-deadline',
+        'sleep_4',
+      ]);
+      for (const step of Object.values(result.steps)) {
+        expect(step).toEqual(succeeded({ value: 1 }));
+      }
+      expect(sleep.mock.calls.map(([duration]) => duration).slice(0, 2)).toEqual([1, 2]);
+    });
+  });
 });
