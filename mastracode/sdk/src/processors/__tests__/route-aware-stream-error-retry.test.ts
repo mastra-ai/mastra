@@ -17,7 +17,13 @@ function rateLimitedRequest(sessionModelId: string, state: Record<string, unknow
     threadId: 'thread-1',
     getState: () => state,
   });
-  return { error: Object.assign(new Error('Rate limited'), { statusCode: 429 }), retryCount: 0, requestContext };
+  return {
+    error: Object.assign(new Error('Rate limited'), { statusCode: 429 }),
+    retryCount: 0,
+    stepNumber: 0,
+    state: {},
+    requestContext,
+  };
 }
 
 function subscriptions(...ids: string[]): CredentialStore {
@@ -95,17 +101,39 @@ describe('RouteAwareStreamErrorRetryProcessor on a rate limit', () => {
 
   it('waits out the limit once on the last subscription, after rotation went through the others', async () => {
     const store = subscriptions('work', 'home');
-    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
+    const retry = retrying(store);
     const rotation = new AccountRotationProcessor({ credentialStore: store, maxProcessorRetries: 5 });
-    expect(await rotation.processAPIError({ ...args, state: {}, stepNumber: 0 } as never)).toEqual({ retry: true });
+    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
 
-    expect(await retrying(store).processAPIError(args as never)).toEqual({ retry: true });
+    expect(await retry.processAPIError(args as never)).toBeUndefined();
+    expect(await rotation.processAPIError({ ...args, state: {} } as never)).toEqual({ retry: true });
+
+    // Core counts rotation's switch as a retry before the last subscription fails.
+    expect(await retry.processAPIError({ ...args, retryCount: 1 } as never)).toEqual({ retry: true });
+    expect(await retry.processAPIError({ ...args, retryCount: 2 } as never)).toBeUndefined();
   });
 
   it('waits out the limit once on the only subscription', async () => {
     const args = rateLimitedRequest('anthropic/claude-fable-5', {});
 
     expect(await retrying(subscriptions('work')).processAPIError(args as never)).toEqual({ retry: true });
+  });
+
+  it('waits out a limit again on a later model step of the same request', async () => {
+    const retry = retrying(subscriptions('work'));
+    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
+    expect(await retry.processAPIError(args as never)).toEqual({ retry: true });
+
+    expect(await retry.processAPIError({ ...args, stepNumber: 1 } as never)).toEqual({ retry: true });
+  });
+
+  it('does not wait on a limit when the step already spent its retry on another error', async () => {
+    const retry = retrying(subscriptions('work'));
+    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
+    const outage = Object.assign(new Error('Bad gateway'), { statusCode: 502 });
+    expect(await retry.processAPIError({ ...args, error: outage } as never)).toEqual({ retry: true });
+
+    expect(await retry.processAPIError({ ...args, retryCount: 1 } as never)).toBeUndefined();
   });
 
   it('waits out the limit once when the route pins one subscription', async () => {

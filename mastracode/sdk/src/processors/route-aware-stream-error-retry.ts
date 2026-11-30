@@ -26,11 +26,20 @@ export class RouteAwareStreamErrorRetryProcessor extends StreamErrorRetryProcess
   }
 
   override async processAPIError(args: ProcessAPIErrorArgs): Promise<ProcessAPIErrorResult | void> {
-    if (classifyProviderError(args.error) === 'rate_limited') {
+    const rateLimited = classifyProviderError(args.error) === 'rate_limited';
+    if (rateLimited) {
       const store = resolveCredentialStore(args.requestContext) ?? this.#credentialStore;
       if (requestHasUntriedAccount(args, store) || routeCanHop(args)) return;
     }
-    return super.processAPIError(args);
+
+    // Core's retry count also holds rotation's switches, which would leave the
+    // last subscription no wait at all. A rate limit is judged on the retries
+    // this processor made itself; like core's count, they belong to one model step.
+    const { state, stepNumber } = args;
+    const own = state.retryStep === stepNumber && typeof state.retries === 'number' ? state.retries : 0;
+    const result = await super.processAPIError(rateLimited ? { ...args, retryCount: own } : args);
+    if (result?.retry) Object.assign(state, { retryStep: stepNumber, retries: own + 1 });
+    return result;
   }
 }
 

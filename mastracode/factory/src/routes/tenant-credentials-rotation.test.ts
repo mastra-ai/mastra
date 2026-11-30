@@ -167,7 +167,7 @@ describe('a member with two Claude subscriptions whose first one is rate-limited
     expect(new Set(tokensSent)).toEqual(new Set(['Bearer home-token 200']));
   });
 
-  it('reports the rate limit once every subscription is spent', async () => {
+  it('waits out the limit once on the last subscription, then reports it', async () => {
     await seed.credentials.addAccount(TENANT, 'anthropic', subscription('work-token'));
     await seed.credentials.addAccount(TENANT, 'anthropic', subscription('home-token'));
     mock.on({ model: /claude/ }, RATE_LIMITED);
@@ -176,6 +176,6 @@ describe('a member with two Claude subscriptions whose first one is rate-limited
     await send('Review the diff.');
 
     expect(errors).toHaveLength(1);
-    expect(tokensSent).toEqual(['Bearer work-token 429', 'Bearer home-token 429']);
+    expect(tokensSent).toEqual(['Bearer work-token 429', 'Bearer home-token 429', 'Bearer home-token 429']);
   });
 });
