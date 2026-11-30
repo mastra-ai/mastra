@@ -4,6 +4,7 @@ import type { KnowledgeImportersStorage } from '../../storage/domains/knowledge/
 import {
   checkKnowledgeSequenceLightItem,
   KnowledgeSequenceOrderByChangeError,
+  KnowledgeSequenceNotFoundError,
   KnowledgeSequencePageItemError,
   KnowledgeSequenceSchemaInvalidError,
   KnowledgeSequenceTooManyChildrenError,
@@ -155,27 +156,34 @@ export async function applyKnowledgeImportSequenceOps(
       }
       removes.push({ externalId, writtenBy });
     }
-    if (upserts.length > 0) {
-      const results = await sequences.upsertItems({
-        sequenceId: pageId,
-        items: upserts.map(item => toInput(item, writtenBy)),
-        refusals: 'report',
-      });
-      results.forEach((written, i) => {
-        if (written.status === 'refused') return refuse(sequence, upserts[i]!.externalId);
-        if (written.status === 'created' || written.status === 'updated') {
-          result.items[written.status]++;
-          result.applied = true;
-        } else result.items.unchanged++;
-      });
-    }
-    if (removes.length > 0) {
-      for (const removed of await sequences.removeItems({ sequenceId: pageId, items: removes })) {
-        if (removed.status === 'removed') {
-          result.items.removed++;
-          result.applied = true;
-        } else result.items.unchanged++;
+    try {
+      if (upserts.length > 0) {
+        const results = await sequences.upsertItems({
+          sequenceId: pageId,
+          items: upserts.map(item => toInput(item, writtenBy)),
+          refusals: 'report',
+        });
+        results.forEach((written, i) => {
+          if (written.status === 'refused') return refuse(sequence, upserts[i]!.externalId);
+          if (written.status === 'created' || written.status === 'updated') {
+            result.items[written.status]++;
+            result.applied = true;
+          } else result.items.unchanged++;
+        });
       }
+      if (removes.length > 0) {
+        for (const removed of await sequences.removeItems({ sequenceId: pageId, items: removes })) {
+          if (removed.status === 'removed') {
+            result.items.removed++;
+            result.applied = true;
+          } else result.items.unchanged++;
+        }
+      }
+    } catch (error) {
+      // Bulk writers check the sequence's live page before writing, unlike getSequence.
+      if (!(error instanceof KnowledgeSequenceNotFoundError)) throw error;
+      for (const item of upserts) refuse(sequence, item.externalId);
+      for (const item of removes) refuse(sequence, item.externalId);
     }
   }
   return result;
