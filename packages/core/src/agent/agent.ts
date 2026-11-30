@@ -14182,7 +14182,14 @@ export class Agent<
     //    snapshot.
     this.executionEngine.assertRecoveryActive();
     const releaseLocalRecovery = this.executionEngine.claimLocalRecovery(this.id, this.name, runId);
-    const { controller: abortController } = createRunAbortController(options?.abortSignal);
+    const { controller: abortController, detach: detachExternalAbort } = createRunAbortController(options?.abortSignal);
+    // Every exit from a recovery attempt releases the claim and the forwarding
+    // listener installed on the caller's signal, on success and on setup errors
+    // alike, so the caller's composite signal does not accumulate listeners.
+    const releaseRecovery = () => {
+      detachExternalAbort();
+      releaseLocalRecovery();
+    };
 
     let executionFence: ExecutionFence | undefined;
     let recoveryState: RehydratedRecoveryState;
@@ -14230,7 +14237,7 @@ export class Agent<
       if (executionFence && settlement !== 'superseded' && this.executionEngine.shouldReportRecoveryFailure(error)) {
         await this.#reportRecoveryFailure(runId, error, executionFence.generation);
       }
-      releaseLocalRecovery();
+      releaseRecovery();
       throw error;
     }
     const { requestContext, threadId, resourceId, messageList, recoverAgentSpan, recoverModelSpan, registryEntry } =
@@ -14307,7 +14314,7 @@ export class Agent<
       if (settlement !== 'superseded' && this.executionEngine.shouldReportRecoveryFailure(error)) {
         await this.#reportRecoveryFailure(runId, error, executionFence.generation);
       }
-      releaseLocalRecovery();
+      releaseRecovery();
       throw error;
     }
 
@@ -14325,7 +14332,7 @@ export class Agent<
       scheduleAutoCleanup,
       executionFence,
     }).catch(error => {
-      releaseLocalRecovery();
+      releaseRecovery();
       throw error;
     });
     const { output, cleanup: createdStreamCleanup, ready } = stream;
@@ -14415,7 +14422,7 @@ export class Agent<
           }
           throw executionError;
         })
-        .finally(releaseLocalRecovery),
+        .finally(releaseRecovery),
     );
     const trackedRecoverEntry = getRunRegistryEntry(runId, this.#mastra);
     if (trackedRecoverEntry) {
@@ -15044,241 +15051,249 @@ export class Agent<
     // to thread it into the model call + abort short-circuits. If the caller
     // also supplied an external signal, forward its abort to the internal
     // controller so either source can cancel the run.
-    const { controller: abortController } = createRunAbortController(options?.abortSignal);
-    if (agentThreadStreamRuntime.isRunAborted(runId, this.getPubSub())) {
-      abortController.abort();
-    }
-    this.installAbortWithTotalTimeout(registryEntry, abortController, executionFence);
-
-    // Share the scope before either registry copies the entry.
-    const readLocalRequest = createLocalRequestReader(runId, registryEntry, this.#mastra);
-
-    // 2. Register non-serializable state (both local and global registries)
-    registryEntry.agentId = this.id;
-    this.executionRunRegistry.registerWithMessageList(runId, registryEntry, messageList, { threadId, resourceId });
-    const globalRegistryEntry = { ...registryEntry, messageList };
-    globalRunRegistry.set(runId, globalRegistryEntry);
-    await this.attachStreamPublisher(runId, { threadId, resourceId });
-    const segment = methodType === 'stream' ? this.#beginSegment(runId) : undefined;
-
-    // Assigned once the stream is created below. Declared here so the shared
-    // performCleanup() closure can unsubscribe the pubsub reader (via
-    // streamCleanup) from both the auto-cleanup timer and the explicit
-    // cleanup() path — mirroring observe().
-    let streamCleanup: (() => void) | undefined;
-
-    // Stream segments and generate registry entries have distinct release guards.
-    // Neither may tear down state registered by a newer execution.
-    const releaseRunState = () => {
-      if (segment !== undefined) {
-        if (!this.#releaseSegment(runId, segment, registryEntry)) return;
-      } else if (this.executionRunRegistry.get(runId) === registryEntry) {
-        this.executionRunRegistry.cleanup(runId);
+    const { controller: abortController, detach: detachExternalAbort } = createRunAbortController(options?.abortSignal);
+    // Until the workflow promise owns the listener, this method's own exit path must detach it.
+    let workflowExecutionOwnsDetach = false;
+    try {
+      if (agentThreadStreamRuntime.isRunAborted(runId, this.getPubSub())) {
+        abortController.abort();
       }
-      if (getRunRegistryEntry(runId, this.#mastra) === globalRegistryEntry) {
-        globalRunRegistry.delete(runId);
-        if (
-          !this.#unverifiedReaderFences.has(executionFence) &&
-          (globalRegistryEntry.executionFence?.ownsRunTopics() ?? true)
-        )
-          this.clearPubsubTopic(runId, globalRegistryEntry);
-      }
-    };
+      this.installAbortWithTotalTimeout(registryEntry, abortController, executionFence);
 
-    const runCleanup = createRunCleanup({
-      scheduleTimer: cleanup => this.scheduleReaderCleanup(executionFence, cleanup),
-      release: () => {
-        agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
-        streamCleanup?.();
-        releaseRunState();
-      },
-      // Generate's timer releases state without disposing its draining reader.
-      ...(methodType === 'generate' ? { releaseOnTimer: releaseRunState } : {}),
-    });
-    const performCleanup = runCleanup.run;
-    // Schedule automatic registry cleanup after stream ends
-    const scheduleAutoCleanup = runCleanup.schedule;
+      // Share the scope before either registry copies the entry.
+      const readLocalRequest = createLocalRequestReader(runId, registryEntry, this.#mastra);
 
-    // Generate closes at suspension; stream defaults to staying open for a
-    // same-reader resume. The same value gates stream's continuation.
-    const closeOnSuspend = methodType === 'generate' || (options?.closeOnSuspend ?? false);
-    const closeOnPersistedSuspend =
-      methodType === 'stream' && closeOnSuspend && this.executionEngine.suspendPersistedOnReturn;
+      // 2. Register non-serializable state (both local and global registries)
+      registryEntry.agentId = this.id;
+      this.executionRunRegistry.registerWithMessageList(runId, registryEntry, messageList, { threadId, resourceId });
+      const globalRegistryEntry = { ...registryEntry, messageList };
+      globalRunRegistry.set(runId, globalRegistryEntry);
+      await this.attachStreamPublisher(runId, { threadId, resourceId });
+      const segment = methodType === 'stream' ? this.#beginSegment(runId) : undefined;
 
-    // 3. Create the durable agent stream (subscribes to pubsub)
-    const {
-      output,
-      cleanup: createdStreamCleanup,
-      detach: detachStream,
-      waitForEventDelivery,
-      ready,
-    } = createDurableAgentStream<TOutput>({
-      pubsub: this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub,
-      runId,
-      minGeneration: executionFence.generation,
-      onTerminalEvent: this.owningReaderTerminal(runId, executionFence),
-      readLocalRequest,
-      messageId,
-      model: {
-        modelId: workflowInput.modelConfig.modelId,
-        provider: workflowInput.modelConfig.provider,
-        version: 'v3',
-      },
-      threadId,
-      resourceId,
-      onChunk: options?.onChunk,
-      experimentalTransform: options?.experimentalTransform,
-      onStepFinish: options?.onStepFinish,
-      onFinish: options?.onFinish,
-      onStreamFinished: scheduleAutoCleanup,
-      onError: async error => {
-        await options?.onError?.(error);
-        scheduleAutoCleanup();
-      },
-      onSuspended: options?.onSuspended,
-      onAbort: async data => {
-        try {
-          await (options?.onAbort as ((event: any) => void | Promise<void>) | undefined)?.(data);
-        } finally {
-          scheduleAutoCleanup();
+      // Assigned once the stream is created below. Declared here so the shared
+      // performCleanup() closure can unsubscribe the pubsub reader (via
+      // streamCleanup) from both the auto-cleanup timer and the explicit
+      // cleanup() path — mirroring observe().
+      let streamCleanup: (() => void) | undefined;
+
+      // Stream segments and generate registry entries have distinct release guards.
+      // Neither may tear down state registered by a newer execution.
+      const releaseRunState = () => {
+        if (segment !== undefined) {
+          if (!this.#releaseSegment(runId, segment, registryEntry)) return;
+        } else if (this.executionRunRegistry.get(runId) === registryEntry) {
+          this.executionRunRegistry.cleanup(runId);
         }
-      },
-      // onIterationComplete is NOT forwarded here — the dowhile predicate
-      // now calls it in-process from globalRunRegistry and honors its return
-      // value ({ continue, feedback }). The pubsub ITERATION_COMPLETE event
-      // still fires for external observability subscribers.
-      // When the engine reports the persisted suspension, the stream is closed
-      // after executeWorkflow() returns (below) rather than on the SUSPENDED
-      // event, which is published before the snapshot is saved.
-      closeOnSuspend: closeOnSuspend && !closeOnPersistedSuspend,
-      ...(methodType === 'stream' ? { hideSignals: options?.hideSignals } : {}),
-      structuredOutput: registryEntry.structuredOutput as any,
-      outputProcessors: registryEntry.outputProcessors,
-      processorStates: registryEntry.processorStates,
-      agent: registryEntry.agent,
-      requestContext: registryEntry.requestContext,
-      returnScorerData: workflowInput.options.returnScorerData,
-      tracingContext: registryEntry.agentSpan ? { currentSpan: registryEntry.agentSpan } : undefined,
-      messageList,
-      messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
-    });
-    streamCleanup = createdStreamCleanup;
+        if (getRunRegistryEntry(runId, this.#mastra) === globalRegistryEntry) {
+          globalRunRegistry.delete(runId);
+          if (
+            !this.#unverifiedReaderFences.has(executionFence) &&
+            (globalRegistryEntry.executionFence?.ownsRunTopics() ?? true)
+          )
+            this.clearPubsubTopic(runId, globalRegistryEntry);
+        }
+      };
 
-    // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.
-    const threadRegistration = agentThreadStreamRuntime.registerRun(
-      this as unknown as Agent<any, any, any, any>,
-      output,
-      options as AgentExecutionOptions<TOutput>,
-      this.getPubSub(),
-      {
-        continuation: methodType === 'stream' && !closeOnSuspend ? 'across-suspension' : undefined,
-        generation: executionFence.generation,
-        ownershipLost: () => executionFence.isLost(),
-        stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
-      },
-    );
+      const runCleanup = createRunCleanup({
+        scheduleTimer: cleanup => this.scheduleReaderCleanup(executionFence, cleanup),
+        release: () => {
+          agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
+          streamCleanup?.();
+          releaseRunState();
+        },
+        // Generate's timer releases state without disposing its draining reader.
+        ...(methodType === 'generate' ? { releaseOnTimer: releaseRunState } : {}),
+      });
+      const performCleanup = runCleanup.run;
+      // Schedule automatic registry cleanup after stream ends
+      const scheduleAutoCleanup = runCleanup.schedule;
 
-    // Wait for the stream subscription to prevent publishing before it is ready.
-    const workflowExecution = executionFence.run(() =>
-      Promise.all([ready, threadRegistration])
-        .then(async () => {
-          if (await this.redeliverDeadlineError(registryEntry, executionFence)) return;
-          // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
-          // Only initial generate()/stream() emits 'start'; resume() does not.
-          await emitChunkEvent(
-            fencePubSub(this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub, executionFence),
-            runId,
-            {
-              type: 'start',
-              runId,
-              from: ChunkFrom.AGENT,
-              payload: { id: workflowInput.agentId, messageId },
-            },
-          );
-          if (this.__getGoalConfig()) {
-            await beginGoalActivity({
-              mastra: this.#mastra,
-              agentId: workflowInput.agentId,
-              threadId,
-              runId,
-              requestContext: getRunRegistryEntry(runId, this.#mastra)?.requestContext,
-            });
-          }
-          let result: { status?: string } | void;
+      // Generate closes at suspension; stream defaults to staying open for a
+      // same-reader resume. The same value gates stream's continuation.
+      const closeOnSuspend = methodType === 'generate' || (options?.closeOnSuspend ?? false);
+      const closeOnPersistedSuspend =
+        methodType === 'stream' && closeOnSuspend && this.executionEngine.suspendPersistedOnReturn;
+
+      // 3. Create the durable agent stream (subscribes to pubsub)
+      const {
+        output,
+        cleanup: createdStreamCleanup,
+        detach: detachStream,
+        waitForEventDelivery,
+        ready,
+      } = createDurableAgentStream<TOutput>({
+        pubsub: this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub,
+        runId,
+        minGeneration: executionFence.generation,
+        onTerminalEvent: this.owningReaderTerminal(runId, executionFence),
+        readLocalRequest,
+        messageId,
+        model: {
+          modelId: workflowInput.modelConfig.modelId,
+          provider: workflowInput.modelConfig.provider,
+          version: 'v3',
+        },
+        threadId,
+        resourceId,
+        onChunk: options?.onChunk,
+        experimentalTransform: options?.experimentalTransform,
+        onStepFinish: options?.onStepFinish,
+        onFinish: options?.onFinish,
+        onStreamFinished: scheduleAutoCleanup,
+        onError: async error => {
+          await options?.onError?.(error);
+          scheduleAutoCleanup();
+        },
+        onSuspended: options?.onSuspended,
+        onAbort: async data => {
           try {
-            await this.#persistInitialInput(runId, workflowInput);
-            result = await this.executeWorkflow(runId, workflowInput);
-          } catch (error) {
-            await this.#discardRestartableStart(runId, workflowInput.agentId);
-            throw error;
+            await (options?.onAbort as ((event: any) => void | Promise<void>) | undefined)?.(data);
           } finally {
-            // Past this point the workflow owns the row; a later failure must not delete it.
-            this.#restartableStarts.delete(runId);
-            await stopGoalActivity({ agentId: workflowInput.agentId, runId });
+            scheduleAutoCleanup();
           }
-          if (closeOnPersistedSuspend && result?.status === 'suspended') {
-            // The workflow result is the persisted suspension boundary. Deliver
-            // buffered events (including onSuspended) before closing the stream.
-            await this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub.flush();
-            await waitForEventDelivery();
-            detachStream();
-          }
-          if (methodType === 'generate') return result;
-        })
-        .catch(error =>
-          this.settleExecution(runId, executionFence, {
-            error: this.executionEngine.workflowExecutionError(error, 'Workflow execution failed'),
-          }),
-        ),
-    );
-    const trackedEntry = getRunRegistryEntry(runId, this.#mastra);
-    if (trackedEntry) {
-      trackedEntry.workflowExecution = workflowExecution;
-    }
+        },
+        // onIterationComplete is NOT forwarded here — the dowhile predicate
+        // now calls it in-process from globalRunRegistry and honors its return
+        // value ({ continue, feedback }). The pubsub ITERATION_COMPLETE event
+        // still fires for external observability subscribers.
+        // When the engine reports the persisted suspension, the stream is closed
+        // after executeWorkflow() returns (below) rather than on the SUSPENDED
+        // event, which is published before the snapshot is saved.
+        closeOnSuspend: closeOnSuspend && !closeOnPersistedSuspend,
+        ...(methodType === 'stream' ? { hideSignals: options?.hideSignals } : {}),
+        structuredOutput: registryEntry.structuredOutput as any,
+        outputProcessors: registryEntry.outputProcessors,
+        processorStates: registryEntry.processorStates,
+        agent: registryEntry.agent,
+        requestContext: registryEntry.requestContext,
+        returnScorerData: workflowInput.options.returnScorerData,
+        tracingContext: registryEntry.agentSpan ? { currentSpan: registryEntry.agentSpan } : undefined,
+        messageList,
+        messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
+      });
+      streamCleanup = createdStreamCleanup;
 
-    await threadRegistration;
+      // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.
+      const threadRegistration = agentThreadStreamRuntime.registerRun(
+        this as unknown as Agent<any, any, any, any>,
+        output,
+        options as AgentExecutionOptions<TOutput>,
+        this.getPubSub(),
+        {
+          continuation: methodType === 'stream' && !closeOnSuspend ? 'across-suspension' : undefined,
+          generation: executionFence.generation,
+          ownershipLost: () => executionFence.isLost(),
+          stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
+        },
+      );
 
-    // 5. Cleanup function — routes through the shared performCleanup() so the
-    // explicit call and the auto-cleanup timer release the same resources.
-    // A cleanup() that arrives before the output settles waits for the run's
-    // terminal event, including an error event still being published in the
-    // background. Tearing down the reader first would drop it, leaving the
-    // output unsettled and the thread busy forever (#25974).
-    const cleanup = () => {
-      if (methodType === 'generate' || runCleanup.done || output.status !== 'running') return performCleanup();
-      void Promise.race([workflowExecution, executionFence.whenSettled])
-        .then(() => this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub.flush())
-        .then(() => waitForEventDelivery())
-        .catch(() => {})
-        .finally(performCleanup);
-    };
-
-    const abort = async (reason?: unknown) => {
-      if (!abortController.signal.aborted) {
-        abortController.abort(reason);
+      // Wait for the stream subscription to prevent publishing before it is ready.
+      const workflowExecution = executionFence.run(() =>
+        Promise.all([ready, threadRegistration])
+          .then(async () => {
+            if (await this.redeliverDeadlineError(registryEntry, executionFence)) return;
+            // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
+            // Only initial generate()/stream() emits 'start'; resume() does not.
+            await emitChunkEvent(
+              fencePubSub(this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub, executionFence),
+              runId,
+              {
+                type: 'start',
+                runId,
+                from: ChunkFrom.AGENT,
+                payload: { id: workflowInput.agentId, messageId },
+              },
+            );
+            if (this.__getGoalConfig()) {
+              await beginGoalActivity({
+                mastra: this.#mastra,
+                agentId: workflowInput.agentId,
+                threadId,
+                runId,
+                requestContext: getRunRegistryEntry(runId, this.#mastra)?.requestContext,
+              });
+            }
+            let result: { status?: string } | void;
+            try {
+              await this.#persistInitialInput(runId, workflowInput);
+              result = await this.executeWorkflow(runId, workflowInput);
+            } catch (error) {
+              await this.#discardRestartableStart(runId, workflowInput.agentId);
+              throw error;
+            } finally {
+              // Past this point the workflow owns the row; a later failure must not delete it.
+              this.#restartableStarts.delete(runId);
+              await stopGoalActivity({ agentId: workflowInput.agentId, runId });
+            }
+            if (closeOnPersistedSuspend && result?.status === 'suspended') {
+              // The workflow result is the persisted suspension boundary. Deliver
+              // buffered events (including onSuspended) before closing the stream.
+              await this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub.flush();
+              await waitForEventDelivery();
+              detachStream();
+            }
+            if (methodType === 'generate') return result;
+          })
+          .catch(error =>
+            this.settleExecution(runId, executionFence, {
+              error: this.executionEngine.workflowExecutionError(error, 'Workflow execution failed'),
+            }),
+          )
+          .finally(detachExternalAbort),
+      );
+      workflowExecutionOwnsDetach = true;
+      const trackedEntry = getRunRegistryEntry(runId, this.#mastra);
+      if (trackedEntry) {
+        trackedEntry.workflowExecution = workflowExecution;
       }
-      // Also stop the run wherever it is actually executing — see
-      // `requestRemoteAbort`. The local controller above only reaches steps
-      // running in this process.
-      await this.requestRemoteAbort(runId);
-      // A run parked on a suspension has no steps left to stop; release it so
-      // it is no longer listed as suspended.
-      if (agentThreadStreamRuntime.isRunParked(runId, this.getPubSub())) this.abortRunStream(runId);
-    };
 
-    return {
-      output,
-      get fullStream() {
-        return output.fullStream as ReadableStream<any>;
-      },
-      runId,
-      threadId,
-      resourceId,
-      traceId: output.traceId,
-      spanId: output.spanId,
-      cleanup,
-      abort,
-    };
+      await threadRegistration;
+
+      // 5. Cleanup function — routes through the shared performCleanup() so the
+      // explicit call and the auto-cleanup timer release the same resources.
+      // A cleanup() that arrives before the output settles waits for the run's
+      // terminal event, including an error event still being published in the
+      // background. Tearing down the reader first would drop it, leaving the
+      // output unsettled and the thread busy forever (#25974).
+      const cleanup = () => {
+        if (methodType === 'generate' || runCleanup.done || output.status !== 'running') return performCleanup();
+        void Promise.race([workflowExecution, executionFence.whenSettled])
+          .then(() => this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub.flush())
+          .then(() => waitForEventDelivery())
+          .catch(() => {})
+          .finally(performCleanup);
+      };
+
+      const abort = async (reason?: unknown) => {
+        if (!abortController.signal.aborted) {
+          abortController.abort(reason);
+        }
+        // Also stop the run wherever it is actually executing — see
+        // `requestRemoteAbort`. The local controller above only reaches steps
+        // running in this process.
+        await this.requestRemoteAbort(runId);
+        // A run parked on a suspension has no steps left to stop; release it so
+        // it is no longer listed as suspended.
+        if (agentThreadStreamRuntime.isRunParked(runId, this.getPubSub())) this.abortRunStream(runId);
+      };
+
+      return {
+        output,
+        get fullStream() {
+          return output.fullStream as ReadableStream<any>;
+        },
+        runId,
+        threadId,
+        resourceId,
+        traceId: output.traceId,
+        spanId: output.spanId,
+        cleanup,
+        abort,
+      };
+    } finally {
+      if (!workflowExecutionOwnsDetach) detachExternalAbort();
+    }
   }
 
   async #generateDurable(
