@@ -78,7 +78,28 @@ describe('QueuedEnvironmentBuilds', () => {
     await builds.handle(check.task);
     expect(settled).toEqual([{ outcome: 'started', buildId: 'b1', status: 'ready' }]);
     await Promise.resolve();
-    expect(enqueued[2]).toEqual({ task: { kind: 'start', projectId: 'p1', trigger: 'settings' } });
+    expect(enqueued[2]).toEqual({ task: { kind: 'start', projectId: 'p1', trigger: 'settings', afterBuild: true } });
+  });
+
+  it('goes quiet after a build settles and the save behind it changed nothing', async () => {
+    const { builds, enqueued } = setup();
+    checkEnvironmentBuild.mockResolvedValueOnce({ outcome: 'started', buildId: 'b1', status: 'ready' });
+    await builds.handle({
+      kind: 'check',
+      projectId: 'p1',
+      buildId: 'b1',
+      heads: { r: 'sha' },
+      startedAt: '2026-11-30T00:00:00Z',
+    });
+    await vi.waitFor(() => expect(enqueued).toHaveLength(1));
+    runEnvironmentBuild.mockResolvedValueOnce({
+      outcome: 'skipped',
+      reason: 'unchanged',
+      buildId: 'b1',
+      heads: { r: 'sha' },
+    });
+    await builds.handle(enqueued[0]!.task);
+    expect(enqueued).toHaveLength(1);
   });
 
   it('gives up on a build that outlives the wait', async () => {
