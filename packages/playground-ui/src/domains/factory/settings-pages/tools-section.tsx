@@ -194,11 +194,7 @@ function ConnectionList({
           toggle={
             selection && (
               <Switch
-                aria-label={
-                  connection.accountLabel
-                    ? `Select ${connection.providerName} (${connection.accountLabel})`
-                    : `Select ${connection.providerName}`
-                }
+                aria-label={`Select ${switchName(connection, connections)}`}
                 checked={selection.enabledIds.includes(connection.id)}
                 disabled={selection.disabled}
                 onCheckedChange={enabled => selection.onToggle(connection.id, enabled)}
@@ -366,4 +362,13 @@ function ProviderLogo({ connection }: { connection: SettingsToolConnection }) {
       )}
     </SettingsItemIcon>
   );
+}
+
+type NamedConnection = { id: string; providerName: string; accountLabel: string | null };
+
+/** A connection's switch name: provider and account, plus the connection id when that still repeats. */
+function switchName(connection: NamedConnection, all: NamedConnection[]): string {
+  const base = (c: NamedConnection) => (c.accountLabel ? `${c.providerName} (${c.accountLabel})` : c.providerName);
+  const name = base(connection);
+  return all.filter(other => base(other) === name).length > 1 ? `${name} – ${connection.id}` : name;
 }

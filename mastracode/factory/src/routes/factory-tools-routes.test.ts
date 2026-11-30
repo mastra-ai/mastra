@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { factoryToolsRoutes } from './factory-tools-routes.js';
@@ -26,7 +26,7 @@ async function setup() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ connectConnectionIds: ids }),
     });
-  return { app, path, put, setAdmin: (value: boolean) => (admin = value) };
+  return { app, path, put, seed, setAdmin: (value: boolean) => (admin = value) };
 }
 
 describe('factoryToolsRoutes', () => {
@@ -49,7 +49,8 @@ describe('factoryToolsRoutes', () => {
   });
 
   it('answers 404 for a malformed project id on GET and PUT', async () => {
-    const { app } = await setup();
+    const { app, seed } = await setup();
+    const get = vi.spyOn(seed.projects, 'get');
     const path = '/web/factory/projects/not-a-uuid/tools';
     expect((await app.request(path)).status).toBe(404);
     const put = await app.request(path, {
@@ -58,5 +59,6 @@ describe('factoryToolsRoutes', () => {
       body: JSON.stringify({ connectConnectionIds: ['conn_a'] }),
     });
     expect(put.status).toBe(404);
+    expect(get).not.toHaveBeenCalled();
   });
 });

@@ -13,6 +13,8 @@ const routes = [
 ];
 ```
 
+Preferences are keyed by organization and user only. To keep them apart per project, supply a separate `preferences` store for each project.
+
 - `userPreferencesRoutes({ auth, preferences })` stores each user's Factory preferences (such as notifications) per organization and user, over the new `UserPreferencesStorage` domain.
 - `ProviderRoutes` serves the provider list, API keys and the Mastra Gateway connect without the rest of `ConfigRoutes`, which now mounts it. A `ModelCatalog` with `gatewayServedByHost: true` lists no Mastra Gateway provider and doesn't fetch Gateway models, for hosts that show Gateway themselves.
 - `factoryToolsRoutes({ auth, projects })` reads and saves a Factory project's selected Connect connections (`FactoryProject.connectConnectionIds`); only admins can change them. Applying the selection to session runs is up to the host.
