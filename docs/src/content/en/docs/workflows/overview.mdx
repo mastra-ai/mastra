@@ -616,6 +616,8 @@ When a restart takes over a run whose lease lapsed, it logs a warning and double
 
 Use `restart()` to restart an active workflow run from the last active step. This will resume execution from the last active step, and the workflow will continue from there.
 
+On evented workflows, `restart()` is deprecated and logs a warning, because the pubsub redelivers the events of an interrupted run.
+
 ```typescript
 const run = await workflow.createRun()
 
