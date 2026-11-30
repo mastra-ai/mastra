@@ -72,10 +72,13 @@ export const releaseChecklist = createSkill({
   references: {
     'changelog-format.md': '# Changelog Format\nUse Keep a Changelog...',
   },
+  scripts: {
+    'tag-release.sh': '#!/bin/sh\ngit tag "v$1" && git push --tags',
+  },
 })
 ```
 
-The `references` field bundles supporting documents that the agent can read with the `skill_read` tool, like `references/` files in a filesystem skill. Visit [`createSkill()` reference](/reference/agents/createSkill) for the full API.
+The `references`, `scripts`, and `assets` fields bundle files that the agent can read with the `skill_read` tool, like the `references/`, `scripts/`, and `assets/` directories of a filesystem skill. Visit [`createSkill()` reference](/reference/agents/createSkill) for the full API.
 
 ## Filesystem path skills
 

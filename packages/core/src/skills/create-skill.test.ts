@@ -20,6 +20,8 @@ describe('createSkill', () => {
     expect(skill.scripts).toEqual([]);
     expect(skill.assets).toEqual([]);
     expect(skill.__referenceContents).toEqual({});
+    expect(skill.__scriptContents).toEqual({});
+    expect(skill.__assetContents).toEqual({});
   });
 
   it('includes reference keys and contents', () => {
@@ -69,6 +71,31 @@ describe('createSkill', () => {
         instructions: 'Instructions.',
       }),
     ).toThrow(expected);
+  });
+
+  it('lists bundled scripts and assets', () => {
+    const skill = createSkill({
+      name: 'release',
+      description: 'Publishes a release.',
+      instructions: 'Publish.',
+      scripts: { 'publish.sh': 'pnpm publish' },
+      assets: { 'brand/logo.png': new Uint8Array([1, 2, 3]) },
+    });
+
+    expect(skill.scripts).toEqual(['publish.sh']);
+    expect(skill.assets).toEqual(['brand/logo.png']);
+  });
+
+  it.each([
+    ['an absolute path', { references: { '/etc/passwd': 'x' } }, 'references: "/etc/passwd"'],
+    ['a parent-directory segment', { scripts: { '../escape.sh': 'x' } }, 'scripts: "../escape.sh"'],
+    ['an empty segment', { assets: { 'a//b.png': 'x' } }, 'assets: "a//b.png"'],
+    ['a trailing slash', { references: { 'dir/': 'x' } }, 'references: "dir/"'],
+    ['a backslash parent segment', { scripts: { '..\\escape.sh': 'x' } }, 'scripts: "..\\escape.sh"'],
+  ] as const)('rejects a bundled file key with %s', (_title, files, expected) => {
+    expect(() => createSkill({ name: 'bad-files', description: 'Bad files.', instructions: 'x', ...files })).toThrow(
+      expected,
+    );
   });
 });
 
