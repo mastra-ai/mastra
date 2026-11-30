@@ -175,9 +175,12 @@ async function configPins(
     const scope = scopeOf.get(pin.address);
     return scope && pin.path.length > 0 ? [{ scopeId: scope.id, path: pin.path }] : [];
   });
-  const found = run.storage.getPagesAtPaths
-    ? await run.storage.getPagesAtPaths({ lookups, read: run.read })
-    : await Promise.all(lookups.map(lookup => run.storage.getPageByPath({ ...lookup, read: run.read })));
+  const found =
+    lookups.length === 0
+      ? []
+      : run.storage.getPagesAtPaths
+        ? await run.storage.getPagesAtPaths({ lookups, read: run.read })
+        : await Promise.all(lookups.map(lookup => run.storage.getPageByPath({ ...lookup, read: run.read })));
   let next = 0;
   const pages = new Map<string, KnowledgePage>();
   const listings = new Map<string, PinnedListing>();
@@ -209,7 +212,12 @@ async function rankedStoredPins(
   if (tiers.length === 0) return { pins: [], total: 0 };
   if (run.storage.listPinsByTier && want <= MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
     const ranked = await run.storage.listPinsByTier({ ...base, tiers, limit: want, count: true });
-    return { pins: ranked.pins, total: ranked.total ?? 0 };
+    // A store that lists without a total still gets one, from a count over every principal.
+    const total =
+      ranked.total ??
+      (await run.storage.listPins({ ...base, audience: run.principals, limit: 1, count: true })).total ??
+      0;
+    return { pins: ranked.pins, total };
   }
   const pins: KnowledgeListedPin[] = [];
   const seen = new Set<string>();

@@ -139,4 +139,18 @@ describe('pinned context store reads', () => {
     expect(pinReads(fallback.calls)).toBeGreaterThan(pinReads(batched.calls));
     expect(fallback.prompt).toBe(batched.prompt);
   });
+
+  it('counts pins with one listPins when a store lists tiers without a total', async () => {
+    const batched = await turn(true);
+    const listPinsByTier = wrapper.listPinsByTier as (input: unknown) => Promise<{ pins: unknown[]; total?: number }>;
+    hidden.set('listPinsByTier', listPinsByTier);
+    wrapper.listPinsByTier = async function (this: unknown, input: unknown) {
+      const { pins } = await listPinsByTier.call(this, input);
+      return { pins };
+    };
+    const untotalled = await turn(true);
+    expect(untotalled.calls.listPinsByTier).toBe(1);
+    expect(untotalled.calls.listPins).toBe(1);
+    expect(untotalled.prompt).toBe(batched.prompt);
+  });
 });
