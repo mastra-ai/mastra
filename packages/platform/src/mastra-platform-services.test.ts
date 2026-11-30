@@ -23,7 +23,7 @@ type Connection = {
 
 /**
  * A stand-in for the Platform services a project token reaches directly: Mastra Connect (`/v2`),
- * Memory (`/v1/memory`), Knowledge (`/v1/knowledge`) and the workspace proxy (`/v1/railway`). Each
+ * Memory (`/v1/memory`), Knowledge (`/v1/knowledge`) and the workspace proxy (`/v1/e2b`). Each
  * rejects a request without the project token, and Connect enforces end-user ownership the way the
  * real service does: an end user's connection is only visible, launchable and removable under a
  * matching `x-mastra-resource-id`.
@@ -44,7 +44,7 @@ function platformServices() {
   ]);
   const threads = new Map<string, { id: string; resourceId: string; title: string }>();
   const messages = new Map<string, unknown[]>();
-  const sandboxes = new Map<string, { environmentId: string; provider?: 'railway' | 'e2b' }>();
+  const sandboxes = new Map<string, { environmentId: string }>();
   const filesystems = new Map([
     ['fs_ready', { status: 'ready', bucketName: 'production-docs', error: null }],
     ['fs_new', { status: 'provisioning', bucketName: null, error: null }],
@@ -162,7 +162,7 @@ function platformServices() {
       return send(200, {
         id: m[2],
         environmentId: sandboxes.get(m[2]!)!.environmentId,
-        provider: sandboxes.get(m[2]!)!.provider ?? 'railway',
+        provider: 'e2b',
         status: 'ready',
       });
     }
@@ -175,7 +175,7 @@ function platformServices() {
     }
 
     // —— Workspace proxy: a bucket's objects, addressed by bucket name ——
-    if ((m = path.match(/^\/v1\/railway\/projects\/([^/]+)\/fs\/([^/]+)\/(.*)$/))) {
+    if ((m = path.match(/^\/v1\/e2b\/projects\/([^/]+)\/fs\/([^/]+)\/(.*)$/))) {
       if (m[1] !== PROJECT_ID) return send(404, { error: 'project not found' });
       const bucket = decodeURIComponent(m[2]!);
       if (![...filesystems.values()].some(f => f.bucketName === bucket)) return send(404, { error: 'no bucket' });
@@ -210,10 +210,9 @@ function platformServices() {
       }
     }
 
-    // —— Workspace proxy: run a command and answer with its output, through the provider running the sandbox ——
-    if ((m = path.match(/^\/v1\/(railway|e2b)\/projects\/([^/]+)\/sandbox\/([^/]+)\/exec$/)) && method === 'POST') {
-      const sandbox = sandboxes.get(m[3]!);
-      if (m[2] !== PROJECT_ID || (sandbox?.provider ?? 'railway') !== m[1]) {
+    // —— Workspace proxy: run a command and answer with its output ——
+    if ((m = path.match(/^\/v1\/e2b\/projects\/([^/]+)\/sandbox\/([^/]+)\/exec$/)) && method === 'POST') {
+      if (m[1] !== PROJECT_ID || !sandboxes.has(m[2]!)) {
         return send(404, { error: { type: 'not_found', message: 'sandbox not found' } });
       }
       // Like the providers, a command that outlives its timeout reports `timedOut` with no exit code.
@@ -236,7 +235,7 @@ function platformServices() {
     }
 
     // —— Workspace proxy ——
-    if ((m = path.match(/^\/v1\/railway\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec-lease)?$/))) {
+    if ((m = path.match(/^\/v1\/e2b\/projects\/([^/]+)\/sandbox(?:\/([^/]+))?(\/exec-lease)?$/))) {
       if (m[1] !== PROJECT_ID) return send(404, { error: { type: 'not_found', message: 'project not found' } });
       const [, , sandboxId, lease] = m;
       if (!sandboxId && method === 'POST') {
@@ -252,12 +251,12 @@ function platformServices() {
       }
       if (sandboxId && lease && method === 'POST') {
         return send(200, {
-          provider: 'railway',
+          provider: 'e2b',
           sandboxId,
-          providerResourceId: `rw_${sandboxId}`,
+          providerResourceId: `e2b_${sandboxId}`,
           jwt: `lease-${sandboxId}`,
-          wsEndpoint: 'wss://shell.example/ws/exec',
-          subprotocol: 'railway-shell',
+          wsEndpoint: 'https://e2b.example',
+          subprotocol: '',
           expiresAt: '2030-01-01T00:00:00.000Z',
         });
       }
@@ -284,41 +283,20 @@ function platformServices() {
   };
 }
 
-type ExecSocketFactory = NonNullable<PlatformSandboxOptions['webSocketFactory']>;
+type E2BExecRunner = NonNullable<PlatformSandboxOptions['e2bExecRunner']>;
 
 /**
- * The provider's shell endpoint: runs `echo` commands sent in the exec init frame and reports the
- * exit code. The lease's endpoint and token are recorded so the test can see which sandbox it hit.
+ * E2B, which the SDK reaches with the lease the proxy mints: runs `echo` commands and records each
+ * lease's token, so the test can see which sandbox it hit.
  */
-function providerShell() {
-  const opened: { endpoint: string; subprotocols: string[] }[] = [];
-  const factory: ExecSocketFactory = (endpoint, subprotocols) => {
-    opened.push({ endpoint, subprotocols });
-    const socket: ReturnType<ExecSocketFactory> = {
-      binaryType: 'blob',
-      onopen: null,
-      onmessage: null,
-      onclose: null,
-      onerror: null,
-      send(data: string) {
-        const frame = JSON.parse(data) as { type: string; data?: { command?: string } };
-        if (frame.type !== 'init_exec') return;
-        const output = frame.data?.command?.match(/echo (.*)$/)?.[1]?.replace(/'/g, '') ?? '';
-        const bytes = new TextEncoder().encode(`${output}\n`);
-        const framed = new Uint8Array(bytes.length + 1);
-        framed[0] = 1;
-        framed.set(bytes, 1);
-        queueMicrotask(() => {
-          socket.onmessage?.({ data: framed.buffer });
-          socket.onmessage?.({ data: JSON.stringify({ type: 'exit', data: { exit_code: 0 } }) });
-        });
-      },
-      close() {},
-    };
-    queueMicrotask(() => socket.onopen?.({}));
-    return socket;
+function e2b() {
+  const leases: string[] = [];
+  const run: E2BExecRunner = async (lease, { command }) => {
+    leases.push(lease.jwt);
+    const output = command.match(/echo (.*)$/)?.[1]?.replace(/'/g, '') ?? '';
+    return { exitCode: 0, stdout: `${output}\n`, stderr: '', truncated: false, timedOut: false };
   };
-  return { factory, opened };
+  return { run, leases };
 }
 
 describe('MastraPlatform services', () => {
@@ -340,6 +318,7 @@ describe('MastraPlatform services', () => {
   beforeEach(() => {
     vi.stubEnv('MASTRA_INTEGRATIONS_API_URL', baseUrl);
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', baseUrl);
+    // Sandboxes run on E2B whatever this process's own provider setting says.
     vi.stubEnv('SANDBOX_PROVIDER', 'railway');
   });
 
@@ -439,48 +418,43 @@ describe('MastraPlatform services', () => {
 
   describe('sandboxes', () => {
     it('starts a sandbox in the environment and runs commands in it', async () => {
-      const shell = providerShell();
-      const sandbox = await platform().createSandbox({ environmentId: 'env_1', webSocketFactory: shell.factory });
+      const provider = e2b();
+      const sandbox = await platform().createSandbox({ environmentId: 'env_1', e2bExecRunner: provider.run });
 
       expect(sandbox.status).toBe('running');
       expect(services.sandboxes.get(sandbox.sandboxId!)).toEqual({ environmentId: 'env_1' });
 
       const result = await sandbox.executeCommand('echo', ['hello']);
       expect(result).toMatchObject({ success: true, exitCode: 0, stdout: 'hello\n' });
-      expect(shell.opened).toEqual([
-        { endpoint: 'wss://shell.example/ws/exec', subprotocols: ['railway-shell', `lease-${sandbox.sandboxId}`] },
-      ]);
+      expect(provider.leases).toEqual([`lease-${sandbox.sandboxId}`]);
     });
 
     it('reattaches to an existing sandbox by id', async () => {
       const first = await platform().createSandbox({ environmentId: 'env_1' });
       const sandboxCount = services.sandboxes.size;
 
-      const shell = providerShell();
-      const again = await platform().createSandbox({ sandboxId: first.sandboxId, webSocketFactory: shell.factory });
+      const provider = e2b();
+      const again = await platform().createSandbox({ sandboxId: first.sandboxId, e2bExecRunner: provider.run });
 
       expect(again.sandboxId).toBe(first.sandboxId);
       expect(services.sandboxes.size).toBe(sandboxCount);
       expect((await again.executeCommand('echo', ['back'])).stdout).toBe('back\n');
     });
 
-    it('reconnects to a saved sandbox through the provider that runs it', async () => {
+    it('reconnects to a saved sandbox', async () => {
       const first = await platform().createSandbox({ environmentId: 'env_1' });
       const sandboxCount = services.sandboxes.size;
-      // This process would otherwise reach sandboxes through E2B, which doesn't run this one.
-      vi.stubEnv('SANDBOX_PROVIDER', 'e2b');
 
-      const shell = providerShell();
-      const again = await platform().getSandbox(first.sandboxId!, { webSocketFactory: shell.factory });
+      const provider = e2b();
+      const again = await platform().getSandbox(first.sandboxId!, { e2bExecRunner: provider.run });
 
       expect(again.sandboxId).toBe(first.sandboxId);
       expect(services.sandboxes.size).toBe(sandboxCount);
       expect((await again.executeCommand('echo', ['back'])).stdout).toBe('back\n');
     });
 
-    it('runs a command through the Platform with the provider that runs the sandbox', async () => {
-      // This process would reach sandboxes through Railway, which doesn't run this one.
-      services.sandboxes.set('sbx_e2b', { environmentId: 'env_1', provider: 'e2b' });
+    it('runs a command through the Platform', async () => {
+      services.sandboxes.set('sbx_e2b', { environmentId: 'env_1' });
       const dir = mkdtempSync(join(tmpdir(), 'platform-exec-'));
 
       const result = await platform().sandboxes.exec('sbx_e2b', 'echo "$GREETING from $(basename "$PWD")"; exit 3', {
@@ -505,9 +479,7 @@ describe('MastraPlatform services', () => {
 
     it('fails rather than starting a new sandbox when the saved one is gone', async () => {
       const sandboxCount = services.sandboxes.size;
-      await expect(
-        platform().getSandbox('sbx_gone', { sandboxProvider: 'railway', environmentId: 'env_1' }),
-      ).rejects.toThrow();
+      await expect(platform().getSandbox('sbx_gone', { environmentId: 'env_1' })).rejects.toThrow();
       expect(services.sandboxes.size).toBe(sandboxCount);
     });
   });
