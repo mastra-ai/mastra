@@ -5,15 +5,13 @@ import type { KnowledgePage, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeSequenceLightItem,
   checkKnowledgeSequenceDeclaration,
-  checkKnowledgeSequenceItemInput,
   checkKnowledgeSequenceReadLimit,
   decodeKnowledgeSequenceCursor,
   encodeKnowledgeSequenceCursor,
-  isStaleKnowledgeSequenceEdit,
-  knowledgeSequenceItemContent,
-  knowledgeSequenceItemPosition,
   knowledgeSequenceItemSearchText,
   knowledgeSequenceTypeFilter,
+  planKnowledgeSequenceItemRemoves,
+  planKnowledgeSequenceItemUpserts,
   knowledgeSequenceTypeMatches,
   knowledgeSequenceMarkPositions,
   KnowledgeSequenceNotFoundError,
@@ -22,18 +20,16 @@ import {
   MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
   refuseKnowledgeSequencePagePosition,
   KnowledgeSequenceOrderByChangeError,
-  KnowledgeSequenceParentNestedError,
-  KnowledgeSequenceParentNotFoundError,
   KnowledgeSequencePurgeRefusedError,
   KnowledgeSequencesStorage,
   sameKnowledgeSequenceDeclaration,
-  sameKnowledgeSequenceItem,
 } from './sequences';
 import type {
   KnowledgeSequenceRecord,
   MarkKnowledgeSequenceInput,
   KnowledgeSequenceItemsPage,
   KnowledgeSequenceItemRecord,
+  KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequencePurgeResult,
@@ -260,117 +256,67 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       .sort(compare);
   }
 
-  async #position(input: UpsertKnowledgeSequenceItemInput, stored: KnowledgeSequenceItemRecord | undefined) {
-    return knowledgeSequenceItemPosition(input, stored, {
-      neighbour: async (externalId, side) => {
-        const items = this.#positioned(input.sequenceId, input.externalId);
-        const at = items.findIndex(item => item.externalId === externalId);
-        if (at < 0) return null;
-        return { position: items[at]!.position!, next: items[side === 'after' ? at + 1 : at - 1]?.position ?? null };
-      },
-      last: async () => this.#positioned(input.sequenceId, input.externalId).at(-1)?.position ?? null,
-      taken: async position =>
-        this.#positioned(input.sequenceId, input.externalId).some(item => item.position === position),
-    });
-  }
-
   async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
     return pageIds.filter(id => this.#s.sequences.has(id));
   }
 
-  /** Refuses a parent that isn't an item of this sequence, is itself under one, or an item with items under it. */
-  #checkParent(sequenceId: string, externalId: string, externalParentId: string | null): void {
-    if (!externalParentId) return;
-    const parent = this.#s.items.get(keyOf(sequenceId, externalParentId));
-    if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    if (parent.externalParentId) throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-    for (const item of this.#s.items.values()) {
-      if (item.sequenceId === sequenceId && item.externalParentId === externalId) {
-        throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-      }
-    }
-  }
-
-  upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    return this.#serialized(() => this.#upsertItem(input));
-  }
-
-  async #upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    const sequence = this.#liveSequence(input.sequenceId);
-    checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-    checkKnowledgeSequenceItemInput(input, sequence);
-    const { orderBy } = sequence;
-    const key = keyOf(input.sequenceId, input.externalId);
-    const stored = this.#s.items.get(key);
-    const position = orderBy === 'position' ? await this.#position(input, stored) : null;
-    const fields = {
-      occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
-      position,
-      editedAt: input.editedAt ? new Date(input.editedAt) : null,
-      author: input.author ? { ...input.author } : null,
-      ...copy(knowledgeSequenceItemContent(input)),
-      writtenBy: input.writtenBy,
-      pageId: null,
-    };
-    if (!stored) {
-      this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
-      const item: KnowledgeSequenceItemRecord = {
-        id: createKnowledgeUlid(),
-        sequenceId: input.sequenceId,
-        externalId: input.externalId,
-        writtenAt: new Date(),
-        deletedAt: null,
-        version: 1,
-        ...fields,
-      };
-      this.#s.items.set(key, item);
-      return { status: 'created', item: copy(item) };
-    }
-    if (stored.deletedAt && !input.restore) return { status: 'ignored', reason: 'deleted', item: copy(stored) };
-    if (!stored.deletedAt) {
-      if (sameKnowledgeSequenceItem(stored, input, position)) return { status: 'unchanged', item: copy(stored) };
-      if (isStaleKnowledgeSequenceEdit(stored, input))
-        return { status: 'ignored', reason: 'stale', item: copy(stored) };
-    }
-    this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
-    const item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };
-    this.#s.items.set(key, item);
-    return { status: 'updated', item: copy(item) };
-  }
-
-  removeItem(input: {
+  upsertItems(input: {
     sequenceId: string;
-    externalId: string;
-    writtenBy: string;
-    deletedAt?: Date;
-  }): Promise<KnowledgeSequenceItemRemoveResult> {
-    return this.#serialized(async () => this.#removeItem(input));
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+  }): Promise<KnowledgeSequenceItemUpsertResult[]> {
+    if (input.items.length === 0) return Promise.resolve([]);
+    return this.#serialized(async () => {
+      const sequence = this.#liveSequence(input.sequenceId);
+      const { sequenceId } = input;
+      const all = () => [...this.#s.items.values()].filter(item => item.sequenceId === sequenceId);
+      const positioned = (skip: string) => this.#positioned(sequenceId, skip);
+      const { results, writes } = await planKnowledgeSequenceItemUpserts(sequence, input.items, {
+        items: async ids => ids.flatMap(id => this.#s.items.get(keyOf(sequenceId, id)) ?? []).map(copy),
+        children: async ids =>
+          all().filter(item => item.externalParentId !== null && ids.includes(item.externalParentId)),
+        holders: async positions =>
+          all().flatMap(item =>
+            item.position !== null && positions.includes(item.position)
+              ? [{ position: item.position, externalId: item.externalId }]
+              : [],
+          ),
+        last: async () => positioned('').at(-1)?.position ?? null,
+        next: async (position, side, skip) => {
+          const keys = positioned(skip).map(item => item.position!);
+          return (side === 'after' ? keys.find(key => key > position) : keys.findLast(key => key < position)) ?? null;
+        },
+      });
+      for (const { item } of writes) this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
+      return results;
+    });
   }
 
-  #removeItem(input: {
+  removeItems(input: {
     sequenceId: string;
-    externalId: string;
-    writtenBy: string;
-    deletedAt?: Date;
-  }): KnowledgeSequenceItemRemoveResult {
-    this.#liveSequence(input.sequenceId);
-    checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-    const key = keyOf(input.sequenceId, input.externalId);
-    const stored = this.#s.items.get(key);
-    if (!stored) return { status: 'missing' };
-    if (stored.deletedAt) return { status: 'unchanged', item: copy(stored) };
-    const item = {
-      ...stored,
-      title: null,
-      body: null,
-      links: [],
-      properties: null,
-      deletedAt: input.deletedAt ?? new Date(),
-      writtenBy: input.writtenBy,
-      version: stored.version + 1,
-    };
-    this.#s.items.set(key, item);
-    return { status: 'removed', item: copy(item) };
+    items: KnowledgeSequenceItemRemoveInput[];
+  }): Promise<KnowledgeSequenceItemRemoveResult[]> {
+    if (input.items.length === 0) return Promise.resolve([]);
+    return this.#serialized(async () => {
+      this.#liveSequence(input.sequenceId);
+      const stored = input.items.flatMap(
+        ({ externalId }) => this.#s.items.get(keyOf(input.sequenceId, externalId)) ?? [],
+      );
+      const { results, writes } = planKnowledgeSequenceItemRemoves(input.sequenceId, input.items, stored.map(copy));
+      for (const item of writes) this.#s.items.set(keyOf(input.sequenceId, item.externalId), item);
+      return results;
+    });
+  }
+
+  async getItemsByExternalId(input: {
+    sequenceId: string;
+    externalIds: string[];
+  }): Promise<Map<string, KnowledgeSequenceItemRecord>> {
+    const found = new Map<string, KnowledgeSequenceItemRecord>();
+    for (const externalId of input.externalIds) {
+      const item = this.#s.items.get(keyOf(input.sequenceId, externalId));
+      if (item) found.set(externalId, copy(item));
+    }
+    return found;
   }
 
   async getItem(input: {

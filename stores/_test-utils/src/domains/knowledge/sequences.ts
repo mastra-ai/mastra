@@ -634,6 +634,228 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       ).rejects.toBeInstanceOf(TypeError);
     });
 
+    describe('bulk item writes', () => {
+      const body = (externalId: string, minute: number, extra: Record<string, unknown> = {}) => ({
+        externalId,
+        occurredAt: at(minute),
+        body: `message ${externalId}`,
+        writtenBy: importer,
+        ...extra,
+      });
+
+      it('applies upserts in order as single upserts would, with results in input order', async () => {
+        const { page, sequences, item } = await setup();
+        await item('kept', 0);
+        await item('edited', 1, { editedAt: at(1) });
+        await item('gone', 2);
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'gone', writtenBy: importer });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          items: [
+            body('new', 3),
+            body('kept', 0),
+            body('edited', 1, { body: 'edited', editedAt: at(5) }),
+            body('edited', 1, { body: 'older', editedAt: at(4) }),
+            body('gone', 2),
+            body('new', 3, { body: 'new, again' }),
+          ],
+        });
+        expect(results.map(result => result.status)).toEqual([
+          'created',
+          'unchanged',
+          'updated',
+          'ignored',
+          'ignored',
+          'updated',
+        ]);
+        expect(results[3]).toMatchObject({ reason: 'stale', item: { body: 'edited', version: 2 } });
+        expect(results[4]).toMatchObject({ reason: 'deleted' });
+        expect(results[5]).toMatchObject({ item: { id: results[0]!.item.id, body: 'new, again', version: 2 } });
+        const stored = await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['new', 'edited'] });
+        expect(stored.get('new')).toEqual(results[5]!.item);
+        expect(stored.get('edited')).toEqual(results[2]!.item);
+      });
+
+      it('takes a parent written earlier in the same call, and writes nothing when any item is refused', async () => {
+        const { page, sequences } = await setup();
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          items: [body('root', 0), body('reply', 1, { externalParentId: 'root' })],
+        });
+        expect(results.map(result => result.status)).toEqual(['created', 'created']);
+        await expect(
+          sequences.upsertItems({
+            sequenceId: page.id,
+            items: [body('fine', 2), body('orphan', 3, { externalParentId: 'nope' })],
+          }),
+        ).rejects.toBeInstanceOf(KnowledgeSequenceParentNotFoundError);
+        await expect(
+          sequences.upsertItems({
+            sequenceId: page.id,
+            items: [body('fine', 2), body('deeper', 3, { externalParentId: 'reply' })],
+          }),
+        ).rejects.toBeInstanceOf(KnowledgeSequenceParentNestedError);
+        await expect(
+          sequences.upsertItems({ sequenceId: page.id, items: [body('fine', 2), body('page:x', 3)] }),
+        ).rejects.toBeInstanceOf(KnowledgeSequencePageItemError);
+        const read = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10, order: 'asc' });
+        expect(read.items.map(i => i.externalId)).toEqual(['root', 'reply']);
+      });
+
+      it('refuses an item gaining a parent while an earlier item in the call is under it', async () => {
+        const { page, sequences } = await setup();
+        await sequences.upsertItems({ sequenceId: page.id, items: [body('a', 0), body('b', 1), body('c', 2)] });
+        await expect(
+          sequences.upsertItems({
+            sequenceId: page.id,
+            items: [body('c', 2, { externalParentId: 'b' }), body('b', 1, { externalParentId: 'a' })],
+          }),
+        ).rejects.toBeInstanceOf(KnowledgeSequenceParentNestedError);
+        // Once the stored reply moves away from `b`, `b` may go under `a` in the same call.
+        await sequences.upsertItems({ sequenceId: page.id, items: [body('c', 2, { externalParentId: 'b' })] });
+        const moved = await sequences.upsertItems({
+          sequenceId: page.id,
+          items: [body('c', 2, { externalParentId: 'a' }), body('b', 1, { externalParentId: 'a' })],
+        });
+        expect(moved.map(result => result.status)).toEqual(['updated', 'updated']);
+      });
+
+      it('places position items against the items written before them in the same call', async () => {
+        const { store, scope, sequences } = await setup();
+        const list = await store.createPage({ parentId: scope.id, key: 'steps', name: 'Steps', provenance: host });
+        await sequences.markSequence({ pageId: list.id, orderBy: 'position' });
+        await sequences.upsertItem({
+          sequenceId: list.id,
+          externalId: 'z',
+          title: 'z',
+          position: 'z',
+          writtenBy: importer,
+        });
+        const put = (externalId: string, extra: Record<string, unknown> = {}) => ({
+          externalId,
+          title: externalId,
+          writtenBy: importer,
+          ...extra,
+        });
+        await sequences.upsertItems({
+          sequenceId: list.id,
+          items: [
+            put('a'),
+            put('c'),
+            put('b', { after: 'a' }),
+            put('start', { before: 'a' }),
+            put('m', { position: 'm' }),
+            put('n', { after: 'm' }),
+          ],
+        });
+        const ids = async () =>
+          (await sequences.listItems({ sequenceId: list.id, read: 'all', limit: 100 })).items.map(i => i.externalId);
+        expect(await ids()).toEqual(['m', 'n', 'z', 'start', 'a', 'b', 'c']);
+        await expect(
+          sequences.upsertItems({
+            sequenceId: list.id,
+            items: [put('q', { position: 'q' }), put('r', { position: 'q' })],
+          }),
+        ).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
+        // A key freed earlier in the call can be taken by a later item.
+        await sequences.upsertItems({
+          sequenceId: list.id,
+          items: [put('m', { position: 'k' }), put('mm', { position: 'm' })],
+        });
+        expect((await ids()).slice(0, 3)).toEqual(['m', 'mm', 'n']);
+      });
+
+      it('removes in order, reports missing and unchanged, and refuses a page item whole', async () => {
+        const { page, sequences, item } = await setup();
+        await item('1', 0);
+        await item('2', 1);
+        const results = await sequences.removeItems({
+          sequenceId: page.id,
+          items: [
+            { externalId: '1', writtenBy: importer },
+            { externalId: '1', writtenBy: importer },
+            { externalId: 'nope', writtenBy: importer },
+          ],
+        });
+        expect(results.map(result => result.status)).toEqual(['removed', 'unchanged', 'missing']);
+        expect(results[0]).toMatchObject({ item: { body: null, version: 2 } });
+        await expect(
+          sequences.removeItems({
+            sequenceId: page.id,
+            items: [
+              { externalId: '2', writtenBy: importer },
+              { externalId: 'page:x', writtenBy: importer },
+            ],
+          }),
+        ).rejects.toBeInstanceOf(KnowledgeSequencePageItemError);
+        expect(
+          (await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['2'] })).get('2'),
+        ).toMatchObject({
+          deletedAt: null,
+        });
+      });
+
+      it('reads stored items by external id, deleted ones included, and leaves unknown ids out', async () => {
+        const { page, sequences, item } = await setup();
+        await item('live', 0);
+        await item('dead', 1);
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'dead', writtenBy: importer });
+        const found = await sequences.getItemsByExternalId({
+          sequenceId: page.id,
+          externalIds: ['live', 'dead', 'unknown'],
+        });
+        expect([...found.keys()].sort()).toEqual(['dead', 'live']);
+        expect(found.get('dead')!.deletedAt).toBeInstanceOf(Date);
+        expect(await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: [] })).toEqual(new Map());
+      });
+
+      it('writes and removes a call larger than any store chunk, in one transaction', async () => {
+        const { store, page, sequences } = await setup();
+        const ids = Array.from({ length: 205 }, (_, i) => `m${String(i).padStart(3, '0')}`);
+        const created = await sequences.upsertItems({
+          sequenceId: page.id,
+          items: ids.map((id, i) => body(id, i % 60, { properties: { n: i } })),
+        });
+        expect(created.every(result => result.status === 'created')).toBe(true);
+        expect(created.map(result => result.item.externalId)).toEqual(ids);
+        const replay = await sequences.upsertItems({
+          sequenceId: page.id,
+          items: ids.map((id, i) => body(id, i % 60, { properties: { n: i } })),
+        });
+        expect(replay.every(result => result.status === 'unchanged')).toBe(true);
+        const stored = await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ids });
+        expect(stored.size).toBe(205);
+        await expect(
+          store.transaction(async tx => {
+            await sequencesOf(tx).removeItems({
+              sequenceId: page.id,
+              items: ids.map(externalId => ({ externalId, writtenBy: importer })),
+            });
+            throw new Error('roll back');
+          }),
+        ).rejects.toThrow('roll back');
+        const removed = await sequences.removeItems({
+          sequenceId: page.id,
+          items: ids.map(externalId => ({ externalId, writtenBy: importer })),
+        });
+        expect(removed.every(result => result.status === 'removed')).toBe(true);
+        const read = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
+        expect(read.items).toEqual([]);
+      });
+
+      it('refuses a call on a page that is not a live sequence', async () => {
+        const { store, scope, sequences } = await setup();
+        const plain = await store.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
+        await expect(sequences.upsertItems({ sequenceId: plain.id, items: [body('1', 0)] })).rejects.toBeInstanceOf(
+          KnowledgeSequenceNotFoundError,
+        );
+        await expect(
+          sequences.removeItems({ sequenceId: plain.id, items: [{ externalId: '1', writtenBy: importer }] }),
+        ).rejects.toBeInstanceOf(KnowledgeSequenceNotFoundError);
+        expect(await sequences.upsertItems({ sequenceId: plain.id, items: [] })).toEqual([]);
+      });
+    });
+
     describe('position order', () => {
       async function positioned() {
         const base = await setup();
