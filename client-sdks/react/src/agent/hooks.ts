@@ -444,11 +444,13 @@ export const useChat = ({
     lastHydration.current = { agentId, resourceId, threadId, initialMessages: hydratedMessages, formattedMessages };
 
     if (sameThread) {
+      const latestRunId = liveRunId.current;
       setMessages(current =>
         mergeHistoryIntoConversation({
           conversation: current,
           history: formattedMessages,
           previousHistory: previous.formattedMessages,
+          latestRunId,
         }),
       );
       setTasks(liveTasks.current ?? extractLatestTasksFromMessages(formattedMessages));
@@ -805,12 +807,15 @@ export const useChat = ({
                     return;
                   }
                   const previousHistory = lastHydration.current?.formattedMessages ?? [];
+                  // The run the page follows now: history's active run, adopted above, or the one it followed last.
+                  const latestRunId = liveRunId.current;
                   setMessages(current =>
                     mergeHistoryIntoConversation({
                       conversation: current,
                       history,
                       previousHistory,
                       activeRunId: isReconnect ? interruptedRunId : undefined,
+                      latestRunId,
                     }),
                   );
                   setSubscriptionHistory({
