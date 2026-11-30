@@ -271,6 +271,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
       name: project.name,
       type: 'project' as const,
       metadata: {
+        projectId: project.id,
         workspaceId: workspace.linearWorkspaceId,
         workspaceName: workspace.linearWorkspaceName,
         workspaceUrlKey: workspace.urlKey,
@@ -283,6 +284,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
       name: team.name,
       type: 'team' as const,
       metadata: {
+        teamId: team.id,
         workspaceId: workspace.linearWorkspaceId,
         workspaceName: workspace.linearWorkspaceName,
         workspaceUrlKey: workspace.urlKey,
