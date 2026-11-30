@@ -1,1 +1,1 @@
-export { rankBySearch, scoreSearch, searchTerms } from './search-score';
+export { filterBySearch, rankBySearch, scoreSearch, searchTerms } from './search-score';

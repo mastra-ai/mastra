@@ -106,9 +106,26 @@ export function scoreSearch(text: string, query: string, keywords: readonly stri
     total += score;
   }
 
-  const position = Number.isFinite(firstIndex) ? firstIndex / (firstIndex + 20) : 1;
+  const average = total / terms.length;
+  // Ties break on the item's own text; an item found only through keywords keeps its given order.
+  if (!Number.isFinite(firstIndex)) return average;
+  const position = firstIndex / (firstIndex + 20);
   const length = prepared.folded.length / (prepared.folded.length + 100);
-  return total / terms.length - POSITION_PENALTY * position - LENGTH_PENALTY * length;
+  return average - POSITION_PENALTY * position - LENGTH_PENALTY * length;
+}
+
+/**
+ * The items that answer `query`, in the order given: the same matching as {@link rankBySearch}, for a
+ * list the user sorts (by name, by date) where the best match must not move ahead of that order.
+ */
+export function filterBySearch<T>(
+  items: readonly T[],
+  query: string,
+  toText: (item: T) => string,
+  toKeywords?: (item: T) => readonly string[],
+): T[] {
+  if (searchTerms(query).length === 0) return [...items];
+  return items.filter(item => scoreSearch(toText(item), query, toKeywords?.(item)) > 0);
 }
 
 /**
