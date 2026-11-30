@@ -28,7 +28,7 @@ export interface ThreadRowProps {
 
 function RowMarker({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <span role="img" aria-label={label} title={label} className="flex shrink-0 text-subtle-foreground">
+    <span role="img" aria-label={label} title={label} className="flex shrink-0 text-placeholder">
       {children}
     </span>
   );
@@ -86,7 +86,7 @@ export function ThreadRow({
             </Icon>
           </RowMarker>
         ) : null}
-        <Txt as="span" variant="caption" tone="muted" className="shrink-0 tabular-nums">
+        <Txt as="span" variant="caption" tone="muted" font="mono" className="shrink-0">
           {updated}
         </Txt>
       </Link>

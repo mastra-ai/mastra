@@ -26,7 +26,7 @@ export function DetailsCardRoot({ onClose, isLoading, children }: DetailsCardPro
       )}
     >
       <div className="flex min-h-10 items-center justify-between border-b border-surface-rim pr-2 pl-4">
-        <Txt as="h2" variant="label" tone="ink">
+        <Txt as="h2" variant="subheading" tone="ink">
           Details
         </Txt>
         {onClose ? (

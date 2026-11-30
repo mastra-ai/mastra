@@ -28,7 +28,7 @@ export function AgentTabLink({
   const content = (
     <>
       <Icon size="xs">{icon}</Icon>
-      <Txt as="span" variant="caption" className="text-inherit">
+      <Txt as="span" variant="label">
         {label}
       </Txt>
     </>
