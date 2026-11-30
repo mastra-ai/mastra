@@ -175,4 +175,27 @@ describe('runScheduleTick', () => {
     }
     expect((await root.forTenant('acme').getSchedule('daily'))!.tenantId).toBe('acme');
   });
+
+  it('never moves a row to another tenant through a patch', async () => {
+    const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    const a = root.forTenant('org_a:p1');
+    const b = root.forTenant('org_b:p2');
+    await add(a, { id: 'daily', nextFireAt: NOW });
+    const patch = { tenantId: 'org_b:p2', cron: '5 * * * *' } as Parameters<typeof a.updateSchedule>[1];
+
+    expect((await a.updateSchedule('daily', patch)).tenantId).toBe('org_a:p1');
+    expect(await b.listSchedules()).toEqual([]);
+    await b.dangerouslyClearAll();
+    expect((await a.getSchedule('daily'))!.cron).toBe('5 * * * *');
+  });
+
+  it('returns only its own rows on a tenant view, even when asked for unscoped rows', async () => {
+    const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(root, { id: 'root', nextFireAt: NOW });
+    await add(root.forTenant('t'), { id: 'mine', nextFireAt: NOW });
+
+    const due = await root.forTenant('t').listDueSchedules(NOW, 10, { unscoped: true });
+    expect(due.map(s => s.id)).toEqual(['mine']);
+    expect((await root.listDueSchedules(NOW, 10, { unscoped: true })).map(s => s.id)).toEqual(['root']);
+  });
 });

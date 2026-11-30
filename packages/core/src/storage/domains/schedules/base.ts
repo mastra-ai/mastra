@@ -311,6 +311,7 @@ export abstract class SchedulesStorage extends StorageDomain {
    * returns due rows of every tenant (see {@link SchedulesStorage.forTenant}).
    * `options.unscoped` keeps only rows without a tenant, filtered before
    * `limit`, so tenant rows can never fill a batch meant for unscoped ones.
+   * A tenant's view ignores `unscoped` and returns only that tenant's rows.
    */
   abstract listDueSchedules(now: number, limit?: number, options?: { unscoped?: boolean }): Promise<Schedule[]>;
 

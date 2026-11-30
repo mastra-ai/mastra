@@ -1,4 +1,6 @@
+import { TABLE_SCHEDULES } from '@mastra/core/storage';
 import { runScheduleTick } from '@mastra/core/workflows';
+import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SchedulesPG } from '.';
 
@@ -106,5 +108,82 @@ describe('SchedulesPG tenants', () => {
 
     expect(await x.getSchedule('daily')).toBeNull();
     expect(await y.getSchedule('daily')).not.toBeNull();
+  });
+
+  const fire = (store: ReturnType<SchedulesPG['forTenant']>, id: string, at: number) =>
+    store.recordTrigger({
+      id,
+      scheduleId: 'daily',
+      runId: null,
+      scheduledFireAt: at,
+      actualFireAt: at,
+      outcome: 'skipped',
+      triggerKind: 'schedule-fire',
+    });
+
+  it('lets independent tenants record the same explicit trigger id', async () => {
+    const p = root.forTenant('trig_p');
+    const q = root.forTenant('trig_q');
+    await fire(p, 'occurrence-1', NOW);
+    await fire(q, 'occurrence-1', NOW);
+    expect((await p.listTriggers('daily')).map(t => t.id)).toEqual(['occurrence-1']);
+    expect((await q.listTriggers('daily')).map(t => t.id)).toEqual(['occurrence-1']);
+    await expect(fire(p, 'occurrence-1', NOW)).rejects.toThrow();
+  });
+
+  it("refuses to prune from a tenant view, leaving other tenants' history", async () => {
+    const old = root.forTenant('prune_old');
+    const other = root.forTenant('prune_other');
+    await fire(old, 'old-1', 1);
+    await fire(other, 'other-1', 1);
+    await expect(old.prune({ triggers: { maxAge: 1000 } })).rejects.toThrow(/root store/);
+    expect(await other.listTriggers('daily')).toHaveLength(1);
+  });
+
+  it('returns only its own rows on a tenant view, even when asked for unscoped rows', async () => {
+    const u = root.forTenant('unscoped_u');
+    await create(u, 'due');
+    const due = await u.listDueSchedules(NOW + 1, 100, { unscoped: true });
+    expect(due.map(s => [s.tenantId, s.id])).toEqual([['unscoped_u', 'due']]);
+  });
+});
+
+describe('SchedulesPG upgrade', () => {
+  it('adds tenant columns to tables made before tenants, and never lets an old root id block a tenant', async () => {
+    const schema = `sched_up_${Date.now()}`;
+    const db = new Pool({ connectionString });
+    const none = (sql: string, values?: unknown[]) => db.query(sql, values);
+    // A schedules table as an older release created it: no tenant columns, and
+    // a root id that looks like any tenant key a store might choose.
+    await none(`CREATE SCHEMA "${schema}"`);
+    await none(`CREATE TABLE "${schema}"."${TABLE_SCHEDULES}" (
+      id text PRIMARY KEY, target jsonb NOT NULL, cron text NOT NULL, timezone text, status text NOT NULL,
+      next_fire_at bigint NOT NULL, last_fire_at bigint, last_run_id text, created_at bigint NOT NULL,
+      updated_at bigint NOT NULL, metadata jsonb, owner_type text, owner_id text)`);
+    await none(
+      `INSERT INTO "${schema}"."${TABLE_SCHEDULES}" (id, target, cron, status, next_fire_at, created_at, updated_at)
+       VALUES ($1, '{"type":"workflow","workflowId":"wf"}', '0 * * * *', 'active', $2, $2, $2)`,
+      ['\u001fk/daily', NOW],
+    );
+    const store = new SchedulesPG({ connectionString, schemaName: schema });
+    try {
+      await store.init();
+      const k = store.forTenant('k');
+      await k.createSchedule({
+        id: 'daily',
+        target: { type: 'workflow', workflowId: 'wf' },
+        cron: '0 * * * *',
+        status: 'active',
+        nextFireAt: NOW + 3_600_000,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      expect((await store.getSchedule('\u001fk/daily'))!.tenantId).toBeUndefined();
+      expect((await k.getSchedule('daily'))!.tenantId).toBe('k');
+      expect((await store.listDueSchedules(NOW + 1, 10, { unscoped: true })).map(s => s.id)).toEqual(['\u001fk/daily']);
+    } finally {
+      await none(`DROP SCHEMA "${schema}" CASCADE`);
+      await db.end();
+    }
   });
 });

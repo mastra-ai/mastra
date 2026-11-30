@@ -54,30 +54,25 @@ function toNumber(val: unknown): number {
 }
 
 /**
- * A tenant's rows are keyed `<TENANT_KEY_MARK><encoded tenantId>/<id>` so ids
- * only need to be unique per tenant. Encoding keeps the first `/` the
- * separator, so tenant `a` with id `b/x` and tenant `a/b` with id `x` get
- * different keys, and the mark (refused at the start of an unscoped id) keeps
- * a root id like `a/daily` from ever matching a tenant key. Every by-id query
- * also matches `tenant_id`, so a key alone never reaches another tenant.
+ * Root rows keep the public id as their `id`, exactly as before tenants. A
+ * tenant's row gets a random `id` and keeps its public id in `local_id`, unique
+ * per tenant, so tenant ids never collide with root ids (including ids saved
+ * before this release) or with another tenant's.
  */
-const TENANT_KEY_MARK = '\u001f';
-
-function tenantPrefix(tenantId: string): string {
-  return `${TENANT_KEY_MARK}${encodeURIComponent(tenantId)}/`;
+function publicId(row: Record<string, any>): string {
+  return String(row.local_id ?? row.id);
 }
 
-function storedId(tenantId: string | undefined, id: string): string {
-  return tenantId === undefined ? id : `${tenantPrefix(tenantId)}${id}`;
-}
-
-function localId(row: Record<string, any>, column: string): string {
-  const id = String(row[column]);
-  const tenantId = row.tenant_id;
-  if (tenantId == null) return id;
-  const prefix = tenantPrefix(String(tenantId));
-  return id.startsWith(prefix) ? id.slice(prefix.length) : id;
-}
+/**
+ * Columns this store owns, so tables gain them even when an older
+ * `@mastra/core` (whose schemas predate tenants) is installed.
+ */
+const TENANT_COLUMNS = {
+  tenant_id: { type: 'text', nullable: true },
+  local_id: { type: 'text', nullable: true },
+} as const;
+const SCHEDULES_SCHEMA = { ...TABLE_SCHEMAS[TABLE_SCHEDULES], ...TENANT_COLUMNS };
+const TRIGGERS_SCHEMA = { ...TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS], ...TENANT_COLUMNS };
 
 function rowToSchedule(row: Record<string, any>): Schedule {
   const target = parseJson<ScheduleTarget>(row.target);
@@ -85,7 +80,7 @@ function rowToSchedule(row: Record<string, any>): Schedule {
     throw new Error(`Schedule row ${row.id} has invalid target`);
   }
   const schedule: Schedule = {
-    id: localId(row, 'id'),
+    id: publicId(row),
     target: normalizeScheduleTarget(target),
     cron: String(row.cron),
     status: String(row.status) as ScheduleStatus,
@@ -108,8 +103,8 @@ function rowToSchedule(row: Record<string, any>): Schedule {
 
 function rowToTrigger(row: Record<string, any>): ScheduleTrigger {
   const trigger: ScheduleTrigger = {
-    id: row.id != null ? String(row.id) : undefined,
-    scheduleId: localId(row, 'schedule_id'),
+    id: row.id != null ? publicId(row) : undefined,
+    scheduleId: String(row.schedule_id),
     runId: row.run_id != null ? String(row.run_id) : null,
     scheduledFireAt: toNumber(row.scheduled_fire_at),
     actualFireAt: toNumber(row.actual_fire_at),
@@ -170,8 +165,17 @@ export class SchedulesPG extends SchedulesStorage {
     return view;
   }
 
-  #id(id: string): string {
-    return storedId(this.#tenantId, id);
+  /** Matches the row with this public id in this view; `$n` values are pushed onto `params`. */
+  #byId(id: string, params: unknown[]): string {
+    params.push(id);
+    const idParam = `$${params.length}`;
+    if (this.#tenantId === undefined) return `id = ${idParam} AND tenant_id IS NULL`;
+    return `local_id = ${idParam} AND ${this.#tenantCondition(params)}`;
+  }
+
+  /** `id` and `local_id` for a new row with this public id. */
+  #keys(id: string): { id: string; local_id: string | null } {
+    return this.#tenantId === undefined ? { id, local_id: null } : { id: crypto.randomUUID(), local_id: id };
   }
 
   /** `tenant_id` match for this view; `$n` is pushed onto `params`. */
@@ -182,24 +186,20 @@ export class SchedulesPG extends SchedulesStorage {
   }
 
   async init(): Promise<void> {
-    await this.#db.createTable({
-      tableName: TABLE_SCHEDULES,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
-    });
+    await this.#db.createTable({ tableName: TABLE_SCHEDULES, schema: SCHEDULES_SCHEMA });
     await this.#db.alterTable({
       tableName: TABLE_SCHEDULES,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
-      ifNotExists: ['run_at', 'end_at', 'tenant_id'],
+      schema: SCHEDULES_SCHEMA,
+      ifNotExists: ['run_at', 'end_at', 'tenant_id', 'local_id'],
     });
-    await this.#db.createTable({
-      tableName: TABLE_SCHEDULE_TRIGGERS,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
-    });
+    await this.#db.createTable({ tableName: TABLE_SCHEDULE_TRIGGERS, schema: TRIGGERS_SCHEMA });
     await this.#db.alterTable({
       tableName: TABLE_SCHEDULE_TRIGGERS,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
-      ifNotExists: ['tenant_id'],
+      schema: TRIGGERS_SCHEMA,
+      ifNotExists: ['tenant_id', 'local_id'],
     });
+    // Required (not a default index): it is what keeps a tenant's ids unique.
+    for (const def of SchedulesPG.getTenantKeyIndexDefs()) await this.#db.createIndex(def);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
   }
@@ -234,6 +234,8 @@ export class SchedulesPG extends SchedulesStorage {
    * `triggers` policy's `maxAge`, batched. Schedule definitions are never pruned.
    */
   async prune(policies: Record<string, TableRetentionPolicy>, options?: PruneOptions): Promise<PruneResult[]> {
+    // Retention runs table-wide; a tenant's view must not delete other tenants' history.
+    if (this.#tenantId !== undefined) throw new Error('Prune schedule history from the root store, not a tenant view');
     await this.ensureRetentionIndexes(policies);
     const targets = resolveTargets({
       policies,
@@ -265,6 +267,18 @@ export class SchedulesPG extends SchedulesStorage {
         columns: ['schedule_id', 'actual_fire_at DESC'],
       },
     ];
+  }
+
+  /**
+   * Unique `(tenant_id, local_id)` on both tables: one public id per tenant.
+   * Unprefixed (index names are already per schema) so a long schema name can
+   * never push this required index past Postgres' 63-character limit.
+   */
+  static getTenantKeyIndexDefs(): CreateIndexOptions[] {
+    return [
+      { name: 'mastra_schedules_tenant_key', table: TABLE_SCHEDULES },
+      { name: 'mastra_schedule_triggers_tenant_key', table: TABLE_SCHEDULE_TRIGGERS },
+    ].map(def => ({ ...def, columns: ['tenant_id', 'local_id'], unique: true }));
   }
 
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
@@ -306,7 +320,7 @@ export class SchedulesPG extends SchedulesStorage {
     statements.push(
       generateTableSQL({
         tableName: TABLE_SCHEDULES,
-        schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
+        schema: SCHEDULES_SCHEMA,
         schemaName,
         includeAllConstraints: true,
       }),
@@ -314,13 +328,13 @@ export class SchedulesPG extends SchedulesStorage {
     statements.push(
       generateTableSQL({
         tableName: TABLE_SCHEDULE_TRIGGERS,
-        schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
+        schema: TRIGGERS_SCHEMA,
         schemaName,
         includeAllConstraints: true,
       }),
     );
 
-    for (const idx of SchedulesPG.getDefaultIndexDefs(schemaPrefix)) {
+    for (const idx of [...SchedulesPG.getTenantKeyIndexDefs(), ...SchedulesPG.getDefaultIndexDefs(schemaPrefix)]) {
       statements.push(generateIndexSQL(idx, schemaName));
     }
 
@@ -346,9 +360,6 @@ export class SchedulesPG extends SchedulesStorage {
   }
 
   async createSchedule(schedule: Schedule): Promise<Schedule> {
-    if (this.#tenantId === undefined && schedule.id.startsWith(TENANT_KEY_MARK)) {
-      throw new Error(`Schedule id "${schedule.id}" may not start with a control character`);
-    }
     const existing = await this.#getSchedule(this.#client, schedule.id);
     if (existing) {
       throw new Error(`Schedule with id "${schedule.id}" already exists`);
@@ -356,7 +367,7 @@ export class SchedulesPG extends SchedulesStorage {
     await this.#db.insert({
       tableName: TABLE_SCHEDULES,
       record: {
-        id: this.#id(schedule.id),
+        ...this.#keys(schedule.id),
         target: schedule.target,
         cron: schedule.cron,
         timezone: schedule.timezone ?? null,
@@ -387,9 +398,9 @@ export class SchedulesPG extends SchedulesStorage {
    * lagging read replica cannot yield stale or missing rows mid-update.
    */
   async #getSchedule(client: DbClient, id: string): Promise<Schedule | null> {
-    const params: unknown[] = [this.#id(id)];
+    const params: unknown[] = [];
     const row = await client.oneOrNone<Record<string, any>>(
-      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1 AND ${this.#tenantCondition(params)}`,
+      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE ${this.#byId(id, params)}`,
       params,
     );
     return row ? rowToSchedule(row) : null;
@@ -485,10 +496,8 @@ export class SchedulesPG extends SchedulesStorage {
       return existing;
     }
 
-    params.push(this.#id(id));
-    const idParam = params.length;
     await this.#client.none(
-      `UPDATE ${this.#table(TABLE_SCHEDULES)} SET ${setClauses.join(', ')} WHERE id = $${idParam} AND ${this.#tenantCondition(params)}`,
+      `UPDATE ${this.#table(TABLE_SCHEDULES)} SET ${setClauses.join(', ')} WHERE ${this.#byId(id, params)}`,
       params,
     );
 
@@ -510,31 +519,27 @@ export class SchedulesPG extends SchedulesStorage {
       lastFireAt,
       lastRunId,
       Date.now(),
-      this.#id(id),
       expectedNextFireAt,
       'active',
       newStatus ?? null,
     ];
     const result = await this.#client.query(
       `UPDATE ${this.#table(TABLE_SCHEDULES)}
-       SET next_fire_at = $1, last_fire_at = $2, last_run_id = $3, updated_at = $4, status = COALESCE($8, status)
-       WHERE id = $5 AND next_fire_at = $6 AND status = $7 AND ${this.#tenantCondition(params)}`,
+       SET next_fire_at = $1, last_fire_at = $2, last_run_id = $3, updated_at = $4, status = COALESCE($7, status)
+       WHERE next_fire_at = $5 AND status = $6 AND ${this.#byId(id, params)}`,
       params,
     );
     return (result.rowCount ?? 0) > 0;
   }
 
   async deleteSchedule(id: string): Promise<void> {
-    const triggerParams: unknown[] = [this.#id(id)];
+    const triggerParams: unknown[] = [id];
     await this.#client.none(
       `DELETE FROM ${this.#table(TABLE_SCHEDULE_TRIGGERS)} WHERE schedule_id = $1 AND ${this.#tenantCondition(triggerParams)}`,
       triggerParams,
     );
-    const params: unknown[] = [this.#id(id)];
-    await this.#client.none(
-      `DELETE FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1 AND ${this.#tenantCondition(params)}`,
-      params,
-    );
+    const params: unknown[] = [];
+    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULES)} WHERE ${this.#byId(id, params)}`, params);
   }
 
   async recordTrigger(trigger: ScheduleTrigger): Promise<void> {
@@ -542,8 +547,8 @@ export class SchedulesPG extends SchedulesStorage {
     await this.#db.insert({
       tableName: TABLE_SCHEDULE_TRIGGERS,
       record: {
-        id,
-        schedule_id: this.#id(trigger.scheduleId),
+        ...this.#keys(id),
+        schedule_id: trigger.scheduleId,
         run_id: trigger.runId,
         scheduled_fire_at: trigger.scheduledFireAt,
         actual_fire_at: trigger.actualFireAt,
@@ -561,7 +566,7 @@ export class SchedulesPG extends SchedulesStorage {
     const params: unknown[] = [];
     const conditions: string[] = [this.#tenantCondition(params)];
 
-    params.push(this.#id(scheduleId));
+    params.push(scheduleId);
     conditions.push(`schedule_id = $${params.length}`);
 
     if (opts?.fromActualFireAt != null) {

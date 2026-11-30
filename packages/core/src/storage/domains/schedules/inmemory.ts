@@ -94,9 +94,9 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
   async listDueSchedules(now: number, limit?: number, options?: { unscoped?: boolean }): Promise<Schedule[]> {
     const due: Schedule[] = [];
     for (const row of this.db.schedules.values()) {
-      if (options?.unscoped && row.tenantId !== undefined) continue;
-      // A store without a tenant claims for every tenant; a tenant's view sees its own.
-      if (this.#tenantId !== undefined && !this.#mine(row)) continue;
+      // A store without a tenant claims for every tenant (or only unscoped rows
+      // when asked); a tenant's view only ever sees its own rows.
+      if (this.#tenantId !== undefined ? !this.#mine(row) : options?.unscoped && row.tenantId !== undefined) continue;
       if (row.status === 'active' && row.nextFireAt <= now) {
         due.push(row);
       }
@@ -118,6 +118,9 @@ export class InMemorySchedulesStorage extends SchedulesStorage {
       metadata: patch.metadata !== undefined ? patch.metadata : existing.metadata,
       updatedAt: Date.now(),
     };
+    // A patch never moves a row between tenants; the key and the row's tenant stay in step.
+    if (existing.tenantId === undefined) delete updated.tenantId;
+    else updated.tenantId = existing.tenantId;
     const stored = clone(updated);
     this.db.schedules.set(this.#key(id), stored);
     return cloneRow(stored);

@@ -85,6 +85,10 @@ function rowToTrigger(row: Record<string, any>): ScheduleTrigger {
   return trigger;
 }
 
+const TENANT_COLUMN = { tenant_id: { type: 'text', nullable: true } } as const;
+const SCHEDULES_SCHEMA = { ...TABLE_SCHEMAS[TABLE_SCHEDULES], ...TENANT_COLUMN };
+const TRIGGERS_SCHEMA = { ...TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS], ...TENANT_COLUMN };
+
 export class SchedulesLibSQL extends SchedulesStorage {
   /**
    * The fire/run history (`schedule_triggers`, one row per fire) is the growth
@@ -111,15 +115,17 @@ export class SchedulesLibSQL extends SchedulesStorage {
   }
 
   async init(): Promise<void> {
+    // tenant_id is defined here, not taken from core, so tables gain it even
+    // when an older @mastra/core (whose schemas predate tenants) is installed.
     await this.#migrateLegacyTriggersTable();
 
     await this.#db.createTable({
       tableName: TABLE_SCHEDULES,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
+      schema: SCHEDULES_SCHEMA,
     });
     await this.#db.createTable({
       tableName: TABLE_SCHEDULE_TRIGGERS,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
+      schema: TRIGGERS_SCHEMA,
     });
     // Columns added after the first release. Another process sharing the
     // database may add one between our check and ALTER; that is fine.
@@ -131,7 +137,11 @@ export class SchedulesLibSQL extends SchedulesStorage {
     ];
     for (const [tableName, column] of added) {
       try {
-        await this.#db.alterTable({ tableName, schema: TABLE_SCHEMAS[tableName], ifNotExists: [column] });
+        await this.#db.alterTable({
+          tableName,
+          schema: tableName === TABLE_SCHEDULES ? SCHEDULES_SCHEMA : TRIGGERS_SCHEMA,
+          ifNotExists: [column],
+        });
       } catch (error) {
         if (!(await this.#db.hasColumn(tableName, column))) throw error;
       }
@@ -142,7 +152,7 @@ export class SchedulesLibSQL extends SchedulesStorage {
     try {
       await this.#db.alterTable({
         tableName: TABLE_SCHEDULES,
-        schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
+        schema: SCHEDULES_SCHEMA,
         ifNotExists: ['owner_type', 'owner_id'],
       });
     } catch (error) {

@@ -15,4 +15,6 @@ await project.createSchedule(schedule);
 await runScheduleTick({ store: schedules, now: Date.now(), dispatch: fire => queue.enqueue(fire.runId, fire) });
 ```
 
-`listDueSchedules(now, limit, { unscoped: true })` returns only rows without a tenant, filtered before the limit; the in-process `Scheduler` uses it, so due tenant rows never crowd unscoped ones out of its batch. In Postgres, tenant keys carry a leading marker, so a tenant can reuse an id that an unscoped schedule holds with a `/` (unscoped ids may not start with that control character).
+`listDueSchedules(now, limit, { unscoped: true })` returns only rows without a tenant, filtered before the limit; the in-process `Scheduler` uses it, so due tenant rows never crowd unscoped ones out of its batch. On a tenant view the option is ignored and only that tenant's rows come back.
+
+In Postgres, existing rows are untouched. Tenant rows get a generated key and keep their public id in a new `local_id` column, unique per tenant, for both schedules and triggers, so tenants can reuse each other's ids and existing ids never block a tenant. The store defines `tenant_id` and `local_id` itself, so they are added on startup even with an older `@mastra/core`. `prune()` runs from the root store; a tenant view refuses it. A patch never changes a row's tenant.
