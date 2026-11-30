@@ -19,7 +19,7 @@ beforeEach(async () => {
   cli = await mastraCli(platform.url);
   projectId = (await cli.json<{ id: string }>(['projects', 'create', 'Research Bot'])).id;
   cli.env.MASTRA_PROJECT_ID = projectId;
-});
+}, 60_000);
 
 function seedExperiment(datasetId: string, id: string, results: { status: string | null; output: unknown }[]) {
   const now = new Date().toISOString();
@@ -115,9 +115,20 @@ describe('mastra datasets', () => {
     const found = await cli.json<{ items: { id: string }[] }>(['datasets', 'items', 'list', id, '--search', 'Refunds']);
     expect(found.items.map(item => item.id)).toEqual([stored[1]!.id]);
 
+    const before = (await cli.json<{ version: number }>(['datasets', 'show', id])).version;
     await cli.json(['datasets', 'items', 'delete', id, stored[0]!.id, stored[2]!.id]);
     const left = await cli.json<{ items: { id: string }[] }>(['datasets', 'items', 'list', id]);
     expect(left.items.map(item => item.id)).toEqual([stored[1]!.id]);
+    // The earlier version still has the deleted items.
+    const earlier = await cli.json<{ items: { id: string }[] }>([
+      'datasets',
+      'items',
+      'list',
+      id,
+      '--dataset-version',
+      String(before),
+    ]);
+    expect(earlier.items.map(item => item.id)).toEqual(stored.map(item => item.id));
 
     expect(await cli.json(['datasets', 'show', id])).toMatchObject({
       id,

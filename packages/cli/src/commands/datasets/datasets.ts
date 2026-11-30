@@ -77,19 +77,20 @@ export function registerDatasetsCommand(program: Command) {
     .command('list <datasetId>')
     .description("List a dataset's items")
     .option('--search <text>', 'Only items whose input contains this text')
-    .option('--version <version>', 'Items as they were at this dataset version', Number)
+    // Not --version: the root program owns that flag and would print the CLI's version instead.
+    .option('--dataset-version <version>', 'Items as they were at this dataset version', Number)
     .option('--page <page>', 'Page to show, from 1', '1')
     .option('--limit <count>', 'Rows per page', '20')
     .action(
       wrapAction(async (datasetId: string, _opts, command: Command) => {
-        const opts = options<Paging & { search?: string; version?: number }>(command);
+        const opts = options<Paging & { search?: string; datasetVersion?: number }>(command);
         const dataset = await (await projectClient(opts)).datasets.get({ id: datasetId });
         const { page, perPage } = pageArgs(opts);
         const result = await dataset.listItems({
           page,
           perPage,
           ...(opts.search ? { search: opts.search } : {}),
-          ...(opts.version !== undefined ? { version: opts.version } : {}),
+          ...(opts.datasetVersion !== undefined ? { version: opts.datasetVersion } : {}),
         });
         if (Array.isArray(result)) throw new Error('Expected a page of items');
         const rows = result.items.map(item => ({

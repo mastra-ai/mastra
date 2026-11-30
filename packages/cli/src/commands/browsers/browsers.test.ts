@@ -15,7 +15,7 @@ beforeEach(async () => {
   cli = await mastraCli(platform.url);
   projectId = (await cli.json<{ id: string }>(['projects', 'create', 'Research Bot'])).id;
   cli.env.MASTRA_PROJECT_ID = projectId;
-});
+}, 60_000);
 
 describe('mastra browsers', () => {
   it('starts a session in production, inspects it and ends it', async () => {

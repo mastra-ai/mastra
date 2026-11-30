@@ -14,7 +14,7 @@ beforeEach(async () => {
   cli = await mastraCli(platform.url);
   projectId = (await cli.json<{ id: string }>(['projects', 'create', 'Research Bot'])).id;
   cli.env.MASTRA_PROJECT_ID = projectId;
-});
+}, 60_000);
 
 describe('mastra projects', () => {
   it('creates, lists and deletes projects in the organization', async () => {

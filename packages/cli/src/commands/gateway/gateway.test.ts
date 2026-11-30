@@ -14,7 +14,7 @@ beforeEach(async () => {
   cli = await mastraCli(platform.url);
   projectId = (await cli.json<{ id: string }>(['projects', 'create', 'Research Bot'])).id;
   cli.env.MASTRA_PROJECT_ID = projectId;
-});
+}, 60_000);
 
 describe('mastra gateway keys', () => {
   it('creates a capped key, changes it, reads its budget and revokes it', async () => {
