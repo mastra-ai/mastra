@@ -1720,22 +1720,24 @@ describe('Scorer Utils', () => {
         }
       });
 
-      it('should give the same score in any order when expected steps differ only in tool args', () => {
-        const call = (q: string, status: string): ToolCallStep => ({
+      it('should compare tool results field by field when their toJSON depends on the key', () => {
+        // toJSON gets '' for a field value and the field name when the whole step is serialized
+        const result = (value: string) => ({ toJSON: (key: string) => (key === '' ? value : 'same') });
+        const call = (q: number, toolResult: Record<string, unknown>): ToolCallStep => ({
           stepType: 'tool_call',
-          name: 'search',
+          name: 'fetch',
           toolArgs: { q },
-          toolResult: { status },
+          toolResult,
         });
-        const actual: Trajectory = { steps: [call('cats', 'ok'), call('dogs', 'ok'), call('dogs', 'empty')] };
-        const anyOk: ExpectedStep = { stepType: 'tool_call', name: 'search', toolResult: { status: 'ok' } };
-        const cats: ExpectedStep = { stepType: 'tool_call', name: 'search', toolArgs: { q: 'cats' } };
-        const dogs: ExpectedStep = { stepType: 'tool_call', name: 'search', toolArgs: { q: 'dogs' } };
+        const actual: Trajectory = { steps: [call(1, result('A')), call(1, result('B')), call(2, result('B'))] };
+        const anyQ1: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolArgs: { q: 1 } };
+        const resultA: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolResult: result('A') };
+        const resultB: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolResult: result('B') };
 
         for (const steps of [
-          [anyOk, cats, dogs],
-          [cats, anyOk, dogs],
-          [dogs, cats, anyOk],
+          [anyQ1, resultA, resultB],
+          [anyQ1, resultB, resultA],
+          [resultB, anyQ1, resultA],
         ]) {
           expect(compareTrajectories(actual, { steps }, { ordering: 'unordered' }).score).toBe(1);
         }
