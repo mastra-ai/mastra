@@ -133,7 +133,7 @@ export class PlatformAlertRules {
    * holds the incident; dropped when the rules turn its filing down or file no card. Held in memory and bounded,
    * a lost entry just means the incident stays open on the card until its next event.
    */
-  readonly #earlyResolves = new Map<string, { resolvedAt: string; event: PlatformAlertEvent }>();
+  readonly #earlyResolves = new Map<string, { resolvedAt: string; event: PlatformAlertEvent; failures?: number }>();
 
   constructor(private readonly options: PlatformAlertRulesOptions) {
     this.#rules = options.rules ?? defaultPlatformAlertRules;
@@ -223,12 +223,25 @@ export class PlatformAlertRules {
     if (fresh) await nonFatal('binding runs to the alert thread', card.id, () => this.options.onThreadAttached!(fresh));
   }
 
-  /** Applies a resolve held while this incident's card was being filed, now that the card holds the incident. */
+  /**
+   * Applies a resolve held while this incident's card was being filed, now that the card holds the
+   * incident. A rule error throws, so the delivery that got here is retried; each retry is its own
+   * rule evaluation, since the failed one is stored. A rule that rejects the resolve drops it.
+   */
   async #applyHeldResolve(input: PlatformAlertRulesIngress, card: Card): Promise<void> {
-    const held = this.#earlyResolves.get(`${input.orgId}:${input.event.incident.id}`);
+    const key = `${input.orgId}:${input.event.incident.id}`;
+    const held = this.#earlyResolves.get(key);
     if (!held || held.event.eventId === input.event.eventId) return;
     const known = readState(card)?.incidents[input.event.incident.id];
-    if (known?.openedAt && !known.resolvedAt) await this.ingest({ ...input, event: held.event });
+    if (!known?.openedAt || known.resolvedAt) return;
+    const result = await this.ingest({ ...input, event: held.event }, 1, false, undefined, held.failures);
+    if (result.status !== 'rejected') return;
+    if (result.code !== 'rule_error') {
+      this.#earlyResolves.delete(key);
+      return;
+    }
+    held.failures = (held.failures ?? 0) + 1;
+    throw new Error(`Mastra Alerts rules failed on the held resolve for incident ${input.event.incident.id}.`);
   }
 
   #view(card: Card, boards: BoardRegistry): AlertCardView | null {
@@ -255,6 +268,8 @@ export class PlatformAlertRules {
     merging = false,
     /** A resolve the creation being merged had applied, so the merge doesn't lose it. */
     carriedResolve?: string,
+    /** Earlier failed evaluations of a held resolve; a retry is evaluated under its own ingress. */
+    retry = 0,
   ): Promise<PlatformAlertIngestResult> {
     const { event } = input;
     // A Factory project only takes its own organization's alerts.
@@ -293,7 +308,7 @@ export class PlatformAlertRules {
       return { status: 'remembered' };
     }
 
-    const ingressId = `platform-alert:${event.eventId}${merging ? ':merge' : ''}`;
+    const ingressId = `platform-alert:${event.eventId}${merging ? ':merge' : ''}${retry ? `:retry-${retry}` : ''}`;
     const actor = { type: 'human' as const, id: input.userId };
     const name = eventName(plan, event);
     const card = plan.kind === 'update' ? latest?.card : undefined;
@@ -412,7 +427,7 @@ export class PlatformAlertRules {
       if (attempt >= MAX_STALE_RULE_ATTEMPTS) {
         throw new Error(`Mastra Alerts rule evaluation for ${ingressId} kept losing revision races.`);
       }
-      return this.ingest(input, attempt + 1, merging, carriedResolve);
+      return this.ingest(input, attempt + 1, merging, carriedResolve, retry);
     }
     if (committed.status === 'missing') return { status: 'missing' };
     if (committed.status === 'replayed') {
