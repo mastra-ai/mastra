@@ -1719,6 +1719,27 @@ describe('Scorer Utils', () => {
           expect(result.missingSteps).toEqual([]);
         }
       });
+
+      it('should give the same score in any order when expected steps differ only in tool args', () => {
+        const call = (q: string, status: string): ToolCallStep => ({
+          stepType: 'tool_call',
+          name: 'search',
+          toolArgs: { q },
+          toolResult: { status },
+        });
+        const actual: Trajectory = { steps: [call('cats', 'ok'), call('dogs', 'ok'), call('dogs', 'empty')] };
+        const anyOk: ExpectedStep = { stepType: 'tool_call', name: 'search', toolResult: { status: 'ok' } };
+        const cats: ExpectedStep = { stepType: 'tool_call', name: 'search', toolArgs: { q: 'cats' } };
+        const dogs: ExpectedStep = { stepType: 'tool_call', name: 'search', toolArgs: { q: 'dogs' } };
+
+        for (const steps of [
+          [anyOk, cats, dogs],
+          [cats, anyOk, dogs],
+          [dogs, cats, anyOk],
+        ]) {
+          expect(compareTrajectories(actual, { steps }, { ordering: 'unordered' }).score).toBe(1);
+        }
+      });
     });
 
     describe('ExpectedStep matching', () => {

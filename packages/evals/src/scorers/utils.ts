@@ -1405,44 +1405,57 @@ function compareUnorderedPresence(
   // A loose expected step can take the only actual step a specific one matches. For each expected step
   // still unmatched, move earlier ones to other actual steps they match when that frees one (augmenting
   // paths), so the most expected steps match and their order does not change the score.
-  // Equal expected steps match the same actual steps, so they share one list
-  const matchesByExpected = new Map<string, number[]>();
-  const matchesOf = (i: number): number[] => {
-    let key = String(i);
-    try {
-      key = serialize(expected.steps[i]) ?? key;
-    } catch {}
-    let found = matchesByExpected.get(key);
-    if (!found) {
-      found = actual.steps.flatMap((step, j) => (matches(step, i) ? [j] : []));
-      matchesByExpected.set(key, found);
+  // Expected steps with the same name, type, and compared field values match the same actual steps,
+  // so they share one list of matches and one search
+  const groups: string[] = [];
+  const groupOf = (i: number): string => {
+    if (groups[i] === undefined) {
+      const step = expected.steps[i]!;
+      const fields = step.stepType ? (COMPARABLE_FIELDS_BY_TYPE[step.stepType] ?? []) : [];
+      try {
+        const values = fields.map(field =>
+          (step as any)[field] === undefined ? 0 : [serialize((step as any)[field])],
+        );
+        groups[i] = JSON.stringify([step.name, step.stepType, ...values]);
+      } catch {
+        groups[i] = `#${i}`;
+      }
     }
-    return found;
+    return groups[i];
   };
-  const reassign = (i: number, tried: Set<number>): boolean => {
-    const free = matchesOf(i).find(j => expectedByActual[j] === -1);
+  const matchesByGroup = new Map<string, number[]>();
+  const reassign = (i: number, tried: Set<number>, searched: Set<string>): boolean => {
+    const group = groupOf(i);
+    if (searched.has(group)) return false;
+    searched.add(group);
+    let candidates = matchesByGroup.get(group);
+    if (!candidates) {
+      candidates = actual.steps.flatMap((step, j) => (matches(step, i) ? [j] : []));
+      matchesByGroup.set(group, candidates);
+    }
+    const free = candidates.find(j => expectedByActual[j] === -1);
     if (free !== undefined) {
       expectedByActual[free] = i;
       return true;
     }
-    for (const j of matchesOf(i)) {
+    for (const j of candidates) {
       if (tried.has(j)) continue;
       tried.add(j);
-      if (reassign(expectedByActual[j]!, tried)) {
+      if (reassign(expectedByActual[j]!, tried, searched)) {
         expectedByActual[j] = i;
         return true;
       }
     }
     return false;
   };
-  // A failed search changes no pairing, so the actual steps it tried cannot help until a search succeeds
+  // A failed search changes no pairing, so what it tried cannot help until a search succeeds
   let tried = new Set<number>();
+  let searched = new Set<string>();
   for (let i = 0; i < expected.steps.length; i++) {
-    if (expectedByActual.includes(i)) continue;
-    // Every step on a reassignment path has this name, so the path must end at a free actual step with it
-    const name = expected.steps[i]!.name;
-    if (!actual.steps.some((step, j) => expectedByActual[j] === -1 && step.name === name)) continue;
-    if (reassign(i, tried)) tried = new Set();
+    if (!expectedByActual.includes(i) && reassign(i, tried, searched)) {
+      tried = new Set();
+      searched = new Set();
+    }
   }
   const matchedSteps = expectedByActual.filter(i => i !== -1).length;
 
