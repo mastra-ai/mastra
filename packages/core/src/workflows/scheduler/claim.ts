@@ -25,7 +25,9 @@ export async function claimScheduleFire({
 }): Promise<ClaimedScheduleFire | undefined> {
   const { nextFireAt, completed } = computeNextFire(schedule, now);
   const runId = `sched_${schedule.id}_${schedule.nextFireAt}`;
-  const claimed = await store.updateScheduleNextFire(
+  // A tenant's row is only addressable through that tenant's view.
+  const owner = schedule.tenantId === undefined ? store : store.forTenant(schedule.tenantId);
+  const claimed = await owner.updateScheduleNextFire(
     schedule.id,
     schedule.nextFireAt,
     nextFireAt,
@@ -36,32 +38,51 @@ export async function claimScheduleFire({
   return claimed ? { schedule, runId, actualFireAt: now } : undefined;
 }
 
+export interface DueScheduleFire {
+  schedule: Schedule;
+  /** Deterministic per occurrence; use it to name or dedupe the dispatched work. */
+  runId: string;
+  scheduledFireAt: number;
+}
+
 /**
- * One scheduler tick without a timer: list due schedules and claim each.
- * Hosts that drive ticks from outside the process (a cron job calling an
- * HTTP route) use this in place of `Scheduler`'s loop. Rows whose claim
- * throws are reported through `onError` and skipped.
+ * One scheduler tick without a timer. Lists due schedules (of every tenant,
+ * on a store without one), hands each occurrence to `dispatch`, and only then
+ * advances the row. A failed dispatch leaves the row due for the next tick; a
+ * crash after dispatch re-dispatches the same `runId` next tick, so `dispatch`
+ * must be idempotent on it (e.g. a named queue task). Hosts that drive ticks
+ * from outside the process (a cron job calling an HTTP route) call this.
+ * Returns the occurrences this tick dispatched and advanced.
  */
-export async function claimDueSchedules({
+export async function runScheduleTick({
   store,
   now,
   limit,
+  dispatch,
   onError,
 }: {
   store: SchedulesStorage;
   now: number;
   limit?: number;
+  dispatch: (fire: DueScheduleFire) => Promise<void>;
   onError?: (error: unknown, schedule: Schedule) => void;
-}): Promise<ClaimedScheduleFire[]> {
+}): Promise<DueScheduleFire[]> {
   const due = await store.listDueSchedules(now, limit);
-  const claimed: ClaimedScheduleFire[] = [];
+  const fired: DueScheduleFire[] = [];
   for (const schedule of due) {
     try {
-      const fire = await claimScheduleFire({ store, schedule, now });
-      if (fire) claimed.push(fire);
+      const fire = {
+        schedule,
+        runId: `sched_${schedule.id}_${schedule.nextFireAt}`,
+        scheduledFireAt: schedule.nextFireAt,
+      };
+      // Validate the cron before dispatching so a broken row isn't fired every tick.
+      computeNextFire(schedule, now);
+      await dispatch(fire);
+      if (await claimScheduleFire({ store, schedule, now })) fired.push(fire);
     } catch (error) {
       onError?.(error, schedule);
     }
   }
-  return claimed;
+  return fired;
 }

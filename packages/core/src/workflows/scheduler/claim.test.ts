@@ -1,67 +1,109 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
+import type { SchedulesStorage } from '../../storage/domains/schedules/base';
 import { InMemorySchedulesStorage } from '../../storage/domains/schedules/inmemory';
-import { claimDueSchedules } from './claim';
+import { runScheduleTick } from './claim';
+import type { DueScheduleFire } from './claim';
 
 const NOW = Date.UTC(2026, 10, 30, 12, 0, 0);
 
-async function storeWith(...schedules: { id: string; nextFireAt: number; status?: 'active' | 'paused' }[]) {
-  const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
-  for (const s of schedules) {
-    await store.createSchedule({
-      id: s.id,
-      target: { type: 'workflow', workflowId: 'wf' },
-      cron: '0 * * * *',
-      status: s.status ?? 'active',
-      nextFireAt: s.nextFireAt,
-      createdAt: NOW,
-      updatedAt: NOW,
-    });
-  }
-  return store;
+async function add(
+  store: SchedulesStorage,
+  s: { id: string; nextFireAt: number; status?: 'active' | 'paused'; cron?: string },
+) {
+  await store.createSchedule({
+    id: s.id,
+    target: { type: 'workflow', workflowId: 'wf' },
+    cron: s.cron ?? '0 * * * *',
+    status: s.status ?? 'active',
+    nextFireAt: s.nextFireAt,
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
 }
 
-describe('claimDueSchedules', () => {
-  it('claims due active schedules and advances them to the next fire', async () => {
-    const store = await storeWith(
-      { id: 'due', nextFireAt: NOW - 1000 },
-      { id: 'later', nextFireAt: NOW + 60_000 },
-      { id: 'paused', nextFireAt: NOW - 1000, status: 'paused' },
-    );
+function recorder() {
+  const fires: DueScheduleFire[] = [];
+  return { fires, dispatch: async (fire: DueScheduleFire) => void fires.push(fire) };
+}
 
-    const claimed = await claimDueSchedules({ store, now: NOW });
+describe('runScheduleTick', () => {
+  it('dispatches due active schedules and advances them to the next fire', async () => {
+    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(store, { id: 'due', nextFireAt: NOW - 1000 });
+    await add(store, { id: 'later', nextFireAt: NOW + 60_000 });
+    await add(store, { id: 'paused', nextFireAt: NOW - 1000, status: 'paused' });
+    const { fires, dispatch } = recorder();
 
-    expect(claimed.map(c => c.schedule.id)).toEqual(['due']);
-    expect(claimed[0]!.runId).toBe(`sched_due_${NOW - 1000}`);
+    const fired = await runScheduleTick({ store, now: NOW, dispatch });
+
+    expect(fires.map(f => f.schedule.id)).toEqual(['due']);
+    expect(fired.map(f => f.runId)).toEqual([`sched_due_${NOW - 1000}`]);
     const row = await store.getSchedule('due');
     expect(row!.nextFireAt).toBe(Date.UTC(2026, 10, 30, 13, 0, 0));
-    expect(row!.lastRunId).toBe(`sched_due_${NOW - 1000}`);
   });
 
-  it('gives an occurrence to exactly one of two concurrent ticks', async () => {
-    const store = await storeWith({ id: 'due', nextFireAt: NOW - 1000 });
-
-    const [a, b] = await Promise.all([claimDueSchedules({ store, now: NOW }), claimDueSchedules({ store, now: NOW })]);
-
-    expect(a.length + b.length).toBe(1);
-  });
-
-  it('reports a schedule whose cron cannot be read and keeps claiming the rest', async () => {
-    const store = await storeWith({ id: 'ok', nextFireAt: NOW - 2000 });
-    await store.createSchedule({
-      id: 'broken',
-      target: { type: 'workflow', workflowId: 'wf' },
-      cron: 'not a cron',
-      status: 'active',
-      nextFireAt: NOW - 1000,
-      createdAt: NOW,
-      updatedAt: NOW,
-    });
+  it('leaves a schedule due when its dispatch fails', async () => {
+    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(store, { id: 'due', nextFireAt: NOW - 1000 });
     const errors: string[] = [];
 
-    const claimed = await claimDueSchedules({ store, now: NOW, onError: (_e, s) => errors.push(s.id) });
+    await runScheduleTick({
+      store,
+      now: NOW,
+      dispatch: async () => {
+        throw new Error('queue down');
+      },
+      onError: (_e, s) => errors.push(s.id),
+    });
 
-    expect(claimed.map(c => c.schedule.id)).toEqual(['ok']);
+    expect(errors).toEqual(['due']);
+    expect((await store.getSchedule('due'))!.nextFireAt).toBe(NOW - 1000);
+  });
+
+  it('advances an occurrence once across concurrent ticks, with the same run id', async () => {
+    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(store, { id: 'due', nextFireAt: NOW - 1000 });
+    const { fires, dispatch } = recorder();
+
+    const [a, b] = await Promise.all([
+      runScheduleTick({ store, now: NOW, dispatch }),
+      runScheduleTick({ store, now: NOW, dispatch }),
+    ]);
+
+    expect(a.length + b.length).toBe(1);
+    expect(new Set(fires.map(f => f.runId)).size).toBe(1);
+  });
+
+  it('reports a schedule whose cron cannot be read without dispatching it', async () => {
+    const store = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    await add(store, { id: 'ok', nextFireAt: NOW - 2000 });
+    await add(store, { id: 'broken', nextFireAt: NOW - 1000, cron: 'not a cron' });
+    const errors: string[] = [];
+    const { fires, dispatch } = recorder();
+
+    await runScheduleTick({ store, now: NOW, dispatch, onError: (_e, s) => errors.push(s.id) });
+
+    expect(fires.map(f => f.schedule.id)).toEqual(['ok']);
     expect(errors).toEqual(['broken']);
+  });
+
+  it('claims every tenant from the root store and keeps tenants apart', async () => {
+    const root = new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    const a = root.forTenant('org_a:p1');
+    const b = root.forTenant('org_b:p2');
+    await add(a, { id: 'daily', nextFireAt: NOW - 1000 });
+    await add(b, { id: 'daily', nextFireAt: NOW - 1000, cron: '30 * * * *' });
+    const { fires, dispatch } = recorder();
+
+    await runScheduleTick({ store: root, now: NOW, dispatch });
+
+    expect(fires.map(f => f.schedule.tenantId).sort()).toEqual(['org_a:p1', 'org_b:p2']);
+    expect((await a.getSchedule('daily'))!.nextFireAt).toBe(Date.UTC(2026, 10, 30, 13, 0, 0));
+    expect((await b.getSchedule('daily'))!.nextFireAt).toBe(Date.UTC(2026, 10, 30, 12, 30, 0));
+    expect(await root.getSchedule('daily')).toBeNull();
+    expect(await root.listSchedules()).toEqual([]);
+    await b.deleteSchedule('daily');
+    expect(await a.getSchedule('daily')).not.toBeNull();
   });
 });
