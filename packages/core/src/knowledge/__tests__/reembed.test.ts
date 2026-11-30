@@ -157,7 +157,7 @@ describe('Knowledge reembed()', () => {
 
     const result = await knowledge.reembed();
 
-    expect(result.embedded).toEqual({ pages: 6, notes: 1 });
+    expect(result.embedded).toEqual({ pages: 6, notes: 1, items: 0 });
     expect(result.failed).toEqual([]);
     expect(result.nextCursor).toBeUndefined();
     expect(vector.ids()).toHaveLength(7);
@@ -194,7 +194,7 @@ describe('Knowledge reembed()', () => {
     const result = await knowledge.reembed({ scope: 'org:globex' });
     const [globex] = await pageIds('org:globex');
 
-    expect(result.embedded).toEqual({ pages: 1, notes: 0 });
+    expect(result.embedded).toEqual({ pages: 1, notes: 0, items: 0 });
     expect(vector.ids()).toEqual([`page:${globex!.id}`]);
   });
 
@@ -290,7 +290,7 @@ describe('Knowledge reembed()', () => {
     expect(result.failed).toEqual([
       { kind: 'note', id: notes[0]!.id, error: expect.stringContaining('input refused') },
     ]);
-    expect(result.embedded).toEqual({ pages: 5, notes: 0 });
+    expect(result.embedded).toEqual({ pages: 5, notes: 0, items: 0 });
     expect(result.nextCursor).toBeUndefined();
   });
 
@@ -311,7 +311,7 @@ describe('Knowledge reembed()', () => {
 
     const result = await knowledge.reembed();
 
-    expect(result.embedded).toEqual({ pages: 6, notes: 3 });
+    expect(result.embedded).toEqual({ pages: 6, notes: 3, items: 0 });
     expect(vector.ids()).toEqual(expect.arrayContaining(noteIds.map(id => `note:${id}`)));
   });
 
@@ -474,6 +474,79 @@ describe('Knowledge reembed()', () => {
     expect([...vector.indexes].filter(([, index]) => index.rows.size > 0).map(([, index]) => index.dimension)).toEqual([
       8,
     ]);
+  });
+
+  describe('sequence items', () => {
+    /** A timeline sequence on `org:acme/feed` with `count` items written before any embedder. */
+    const seedSequence = async (count: number, text = (n: number) => `Message ${n}`) => {
+      await plain.upsertPage({ scope: 'org:acme', path: 'feed', name: 'Feed', body: '' });
+      const store = (await storage.getStore('knowledge'))!;
+      const [scope] = await store.getScopesByAddress(['org:acme']);
+      const page = (await store.getPageByPath({ scopeId: scope!.id, path: ['feed'], read: 'all' }))!;
+      await store.sequences!.markSequence({ pageId: page.id, orderBy: 'timeline' });
+      await store.sequences!.upsertItems({
+        sequenceId: page.id,
+        items: Array.from({ length: count }, (_, i) => ({
+          externalId: `m${i}`,
+          occurredAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+          body: text(i),
+        })),
+      });
+      const ids: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const listing = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100, cursor });
+        ids.push(...listing.items.map(item => `item:${page.id}/${item.id}`));
+        cursor = listing.nextCursor ?? undefined;
+      } while (cursor);
+      return { page, ids: ids.sort() };
+    };
+    const itemVectors = () => vector.ids().filter(id => id.startsWith('item:'));
+
+    it("embeds a sequence page's items written before an embedder was configured", async () => {
+      const { ids } = await seedSequence(3);
+      expect(itemVectors()).toEqual([]);
+
+      const result = await knowledge.reembed({ scope: 'org:acme' });
+
+      expect(result.embedded).toMatchObject({ items: 3 });
+      expect(result.failed).toEqual([]);
+      expect(itemVectors()).toEqual(ids);
+    });
+
+    it('walks every listing page of a long sequence, and a rerun rewrites the same ids', async () => {
+      const { ids } = await seedSequence(230);
+      const result = await knowledge.reembed({ scope: 'org:acme' });
+      expect(result.embedded.items).toBe(230);
+      expect(itemVectors()).toEqual(ids);
+
+      await knowledge.reembed({ scope: 'org:acme' });
+      expect(itemVectors()).toEqual(ids);
+    });
+
+    it('resumes inside a sequence after a 429, and every item ends up embedded', async () => {
+      const { ids } = await seedSequence(150);
+      // The fixture embeds one value per call: let the pages through, then rate limit mid-sequence.
+      state.rateLimitAfter = 120;
+      const first = await knowledge.reembed({ scope: 'org:acme' });
+      expect(first.rateLimited).toBe(true);
+      expect(first.nextCursor).toBeDefined();
+
+      state.rateLimitAfter = undefined;
+      let cursor = first.nextCursor;
+      while (cursor) cursor = (await knowledge.reembed({ scope: 'org:acme', cursor })).nextCursor;
+      expect(itemVectors()).toEqual(ids);
+    });
+
+    it('lists the items of a batch whose embed fails and carries on', async () => {
+      await seedSequence(2, n => (n === 0 ? 'refuse me' : `Message ${n}`));
+      state.reject = 'refuse';
+      const result = await knowledge.reembed({ scope: 'org:acme' });
+      expect(result.failed.filter(f => f.kind === 'item')).toHaveLength(2);
+      expect(result.embedded.items).toBe(0);
+      // The pages were still embedded.
+      expect(result.embedded.pages).toBe(6);
+    });
   });
 
   it('rejects a limit out of range and a cursor it did not issue', async () => {
