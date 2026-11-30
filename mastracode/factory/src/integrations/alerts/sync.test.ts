@@ -49,12 +49,14 @@ function setup(
   const floors: Record<string, string | undefined> = {};
   const creates: Record<string, boolean> = {};
   const queue = [...results];
+  const reads: Array<string | undefined> = [];
   let bindings: AlertBinding[] = bound ?? [
     { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01') },
   ];
   const sync = createAlertSync({
     organizationId: async () => 'org-1',
     listEvents: async after => {
+      reads.push(after);
       const from = after ? log.findIndex(e => e.streamId === after) + 1 : 0;
       return { events: log.slice(from, from + 2), nextCursor: from + 2 < log.length ? 'more' : null };
     },
@@ -89,6 +91,7 @@ function setup(
     floors,
     creates,
     cursor: () => cursor,
+    reads,
     bind: (next: AlertBinding[]) => void (bindings = next),
   };
 }
@@ -224,18 +227,53 @@ describe('createAlertSync', () => {
     expect(floors['fp-2:i1:alert.opened']).toBe('info');
   });
 
-  it("drops an unbound project's place, so binding it again starts from the open incidents", async () => {
-    const { sync, append, ingested, cursor, bind } = setup();
+  it("keeps an unbound project's place, so binding it again resumes instead of scanning the log again", async () => {
+    const { sync, append, ingested, cursor, bind, reads } = setup();
     append('i1');
     await sync();
     bind([]);
     await sync();
-    expect(cursor()).toEqual({ projects: {} });
+    expect(cursor()).toEqual({ projects: { 'fp-1': { after: '1-0' } } });
     append('i1', 'alert.resolved');
     append('i2');
     bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    reads.length = 0;
     await sync();
-    expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i2:alert.opened']);
+    expect(reads[0]).toBe('1-0');
+    expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.resolved', 'fp-1:i2:alert.opened']);
+  });
+
+  it('drops the place of a project that no longer exists', async () => {
+    const { sync, append, cursor, bind } = setup([], {
+      bound: [{ factoryProjectId: 'fp-gone', labels: null, createdAt: new Date('2026-11-01') }],
+    });
+    append('i1');
+    bind([]);
+    await sync();
+    expect(cursor()).toEqual({});
+  });
+
+  it("scans a newly bound project's log a few pages per sync before feeding it", async () => {
+    const { sync, append, ingested, cursor, reads } = setup([], { maxScanPages: 2 });
+    for (const id of ['i1', 'i2', 'i3', 'i4', 'i5']) append(id);
+    append('i2', 'alert.resolved');
+    append('i4', 'alert.resolved');
+    append('i6');
+    // Eight events at two per page: four pages, two per sync.
+    await sync();
+    expect(reads).toHaveLength(2);
+    expect(ingested).toEqual([]);
+    expect(cursor().projects?.['fp-1']).toEqual({ after: null, scan: { through: '4-0', open: ['i1', 'i2', 'i3', 'i4'] } });
+    reads.length = 0;
+    await sync();
+    expect(reads.slice(0, 2)).toEqual(['4-0', '6-0']);
+    expect(ingested).toEqual([
+      'fp-1:i1:alert.opened',
+      'fp-1:i3:alert.opened',
+      'fp-1:i5:alert.opened',
+      'fp-1:i6:alert.opened',
+    ]);
+    expect(cursor().projects?.['fp-1']).toEqual({ after: '8-0' });
   });
 
   it("claims the thread reply only where the Factory's Slack app can post", async () => {
