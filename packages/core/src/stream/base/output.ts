@@ -1891,16 +1891,20 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   const earlierTextBeforeProcessing = earlierStepMessage
                     ? resolveMessageText(earlierStepMessage)
                     : undefined;
-                  // An unsplit multi-step response holds every step's text, so a processor edit is reconciled
-                  // across all buffered steps rather than only the last one.
-                  const wholeStepPartBoundaries =
-                    !separatedIteration && stepMessage && self.#bufferedSteps.length > 1
-                      ? findStepPartBoundaries(stepMessage, self.#bufferedSteps)
-                      : undefined;
-                  const wholeTextBeforeProcessing =
+                  // When one unsplit response holds every step's text, a processor edit is reconciled across all
+                  // buffered steps. If the response id rotated mid-run (signal, completion retry, resume), earlier
+                  // steps live in an earlier message, so only the last step is updated.
+                  const wholeTextCandidate =
                     !separatedIteration && stepMessage && self.#bufferedSteps.length > 1
                       ? joinTextParts(stepMessage)
                       : undefined;
+                  const holdsEveryStep =
+                    wholeTextCandidate !== undefined &&
+                    wholeTextCandidate === self.#bufferedSteps.map(step => step.text).join('');
+                  const wholeStepPartBoundaries = holdsEveryStep
+                    ? findStepPartBoundaries(stepMessage!, self.#bufferedSteps)
+                    : undefined;
+                  const wholeTextBeforeProcessing = holdsEveryStep ? wholeTextCandidate : undefined;
                   const processorStepMessageId = separatedIteration?.currentMessageId ?? stepMessage?.id;
                   const processorStepMessage = processorStepMessageId
                     ? self.messageList.get.response.db().find(message => message.id === processorStepMessageId)

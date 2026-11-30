@@ -167,6 +167,47 @@ describe('processOutputResult receives the whole response', () => {
     return stream.getFullOutput();
   }
 
+  it('keeps earlier step text in another message when a processor edits the latest response', async () => {
+    let scorerCalls = 0;
+    const scorer = {
+      id: 'fail-then-pass',
+      name: 'fail-then-pass',
+      run: async () => (scorerCalls++ === 0 ? { score: 0, reason: 'not yet' } : { score: 1, reason: 'done' }),
+    };
+    const agent = new Agent({
+      id: 'retried',
+      name: 'retried',
+      instructions: 'x',
+      model: scripted([
+        [...text('t1', 'Attempt one.'), finish('stop')],
+        [...text('t2', 'Done.'), finish('stop')],
+      ]),
+      outputProcessors: [
+        {
+          id: 'signer',
+          processOutputResult: async ({ messages }) =>
+            messages.map(message =>
+              message.role !== 'assistant'
+                ? message
+                : {
+                    ...message,
+                    content: {
+                      ...message.content,
+                      parts: message.content.parts.map(part =>
+                        part.type === 'text' && part.text === 'Done.' ? { ...part, text: 'Done. Signed.' } : part,
+                      ),
+                    },
+                  },
+            ),
+        },
+      ],
+    });
+    const stream = await agent.stream('hi', { maxSteps: 4, isTaskComplete: { scorers: [scorer as any] } });
+    const output = await stream.getFullOutput();
+
+    expect(output.steps.map(step => step.text)).toEqual(['Attempt one.', 'Done. Signed.']);
+  });
+
   it('drops every step text when a processor removes a multi-step response', async () => {
     const output = await runMultiStepWith({
       id: 'remover',
