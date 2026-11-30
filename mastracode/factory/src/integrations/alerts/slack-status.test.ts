@@ -577,6 +577,20 @@ describe('AlertSlackStatus', () => {
     expect(await record()).toMatchObject({ stage: 'filed', recoveredAt: '17:05 UTC' });
   });
 
+  it('shows a recovery that came before the thread was linked, after an escalation and another fire during flapping', async () => {
+    const { ingest, calls, record } = await setup();
+    await ingest(alert('alert.opened', 'i1'));
+    await ingest(alert('alert.opened', 'i2', T0 + MIN), T0 + MIN);
+    const raised = alert('alert.severity_raised', 'i2', T0 + MIN + 30_000);
+    await ingest({ ...raised, eventId: 'i2:raised', incident: { ...raised.incident, severity: 'critical' } }, T0 + MIN + 30_000);
+    await ingest(alert('alert.opened', 'i3', T0 + 2 * MIN), T0 + 2 * MIN);
+    await ingest(alert('alert.resolved', 'i3', T0 + 3 * MIN), T0 + 3 * MIN);
+    await ingest(alert('alert.thread_linked', 'i3', T0 + 6 * MIN), T0 + 6 * MIN);
+    expect(calls[0]!.text).toContain('recovered at 17:03 UTC');
+    expect(calls.find(call => call.call === 'react')).toMatchObject({ emoji: 'white_check_mark' });
+    expect(await record()).toMatchObject({ recoveredAt: '17:03 UTC' });
+  });
+
   it('keeps a mention and a status change that land on the card at the same time', async () => {
     const { linked, card, seeded, status, record } = await setup();
     await linked();
