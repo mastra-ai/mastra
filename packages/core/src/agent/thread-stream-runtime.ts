@@ -548,6 +548,8 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   createSubscriberStream?: () => ReadableStream<unknown>;
   /** Settles once every stream-part broadcast publish for this run completed. */
   broadcastFinished?: Promise<void>;
+  /** The sanitized error part the run's broadcast carried last, if any. */
+  failurePart?: () => unknown;
   /** Present only while the broadcast may accept resumed execution segments. */
   continuation?: AgentThreadRunContinuation<OUTPUT>;
 };
@@ -923,6 +925,11 @@ type AgentThreadStreamRuntimeEvent =
       status?: string;
       /** Remains non-authoritative even if retention evicts the recovery registration. */
       superseded?: boolean;
+      /**
+       * The sanitized error part a failed run ended with. It outlives the run's unsaved output, which is trimmed soon
+       * after the run ends, so a subscriber that reopens later still learns why the run failed.
+       */
+      failure?: unknown;
     }
   | { type: 'run-suspended'; runId: string; streamId?: string }
   | { type: 'run-discarded'; runId: string; streamId: string }
@@ -3928,6 +3935,8 @@ export class AgentThreadStreamRuntime {
     let published = 0;
     const readers = new Set<{ index: number }>();
     let startPart: unknown;
+    // The last error part broadcast: why the run failed, kept with its outcome.
+    let failurePart: unknown;
     const waiters = new Set<() => void>();
     let started = false;
     let done = false;
@@ -3999,6 +4008,7 @@ export class AgentThreadStreamRuntime {
       parts.push(part);
       if ((part as { type?: string } | null | undefined)?.type === 'start') startPart = part;
       const partType = (part as { type?: string } | null | undefined)?.type;
+      if (partType === 'error') failurePart = part;
       const deliveredSignalId = userMessageSignalId(part);
       if (deliveredSignalId) {
         await runtime.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
@@ -4256,6 +4266,7 @@ export class AgentThreadStreamRuntime {
       },
       didPublishTerminal: () => publishedTerminal,
       broadcastFinished,
+      failurePart: () => failurePart,
     };
   }
 
@@ -5177,6 +5188,7 @@ export class AgentThreadStreamRuntime {
       createSubscriberStream: broadcast.createSubscriberStream,
       suspensions: state.suspensionMetadataByRunId.get(output.runId),
       broadcastFinished: broadcast.broadcastFinished,
+      failurePart: broadcast.failurePart,
       continuation:
         registrationOptions?.continuation === 'across-suspension'
           ? {
@@ -5611,6 +5623,7 @@ export class AgentThreadStreamRuntime {
           persisted,
           status: record.output.status,
           superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
+          ...(record.output.status === 'failed' && record.failurePart?.() ? { failure: record.failurePart() } : {}),
         })
           .then(() =>
             record.output.status === 'success'
@@ -6652,7 +6665,12 @@ export class AgentThreadStreamRuntime {
     const topic = this.#threadTopic(key);
     const seenStreamIds = new Set<string>();
     const pendingRuns: AgentThreadRunRecord<any>[] = [];
-    const statuses: Array<{ chunk: ThreadRunStatusChunk; streamId: string }> = [];
+    /** Outcomes to yield, a failed one after the error part its run ended with when the run itself won't replay. */
+    const statuses: Array<{ chunk: ThreadRunStatusChunk; streamId: string; failure?: unknown }> = [];
+    /** The error part a failed run ended with, kept to say why with its outcome unless the run replayed it. */
+    const failurePartsByStreamId = new Map<string, unknown>();
+    /** Runs whose own replay yielded their error part. */
+    const failureYieldedStreamIds = new Set<string>();
     const settledRunIds = new Map<string, string>();
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
@@ -6688,7 +6706,13 @@ export class AgentThreadStreamRuntime {
     };
 
     const enqueueStatus = (runId: string, streamId: string, status: ThreadRunStatusChunk['payload']['status']) => {
-      if (supersededStreamIds.has(streamId) || isAnsweredHalf(runId, streamId) || settledRunIds.has(runId)) return;
+      // The failure goes with this outcome or not at all: nothing keeps it past here.
+      const failure = status === 'failed' ? failurePartsByStreamId.get(streamId) : undefined;
+      failurePartsByStreamId.delete(streamId);
+      if (supersededStreamIds.has(streamId) || isAnsweredHalf(runId, streamId) || settledRunIds.has(runId)) {
+        failureYieldedStreamIds.delete(streamId);
+        return;
+      }
       if (status === 'suspended') {
         if (reportedSuspensions.has(streamId)) return;
         reportedSuspensions.add(streamId);
@@ -6702,6 +6726,7 @@ export class AgentThreadStreamRuntime {
       statuses.push({
         streamId,
         chunk: { type: 'thread-run-status', runId, from: ChunkFrom.AGENT, payload: { status } },
+        ...(failure ? { failure: { ...(failure as object), runId } } : {}),
       });
       wake();
     };
@@ -7304,6 +7329,16 @@ export class AgentThreadStreamRuntime {
         stopRemoteRunLeaseWatch(eventStreamId);
         remoteRunSuspensionPrompts.delete(eventStreamId);
         const deferredRecord = deferredRunsByStreamId.get(eventStreamId);
+        // Why a failed run failed goes with its outcome, even when its unsaved parts don't replay: a subscriber that
+        // reopens after it can say so, as the live stream would have.
+        // The run's output may be trimmed already (soon after it ends): its outcome then carries the error part.
+        const failure =
+          data.type === 'run-completed'
+            ? (remoteRuns
+                .get(eventStreamId)
+                ?.parts.findLast(part => (part as { type?: unknown } | undefined)?.type === 'error') ?? data.failure)
+            : undefined;
+        if (failure && options.withRunStatus) failurePartsByStreamId.set(eventStreamId, failure);
         if (options.withInitialHistory && data.type === 'run-completed' && data.status === 'success') {
           // Judge by publish time, not delivery time: backends such as Redis
           // Streams deliver the backlog after subscribe() returns.
@@ -7685,9 +7720,11 @@ export class AgentThreadStreamRuntime {
                 continue;
               }
               statuses.splice(i, 1);
+              const failureYielded = failureYieldedStreamIds.delete(status.streamId);
               if (supersededStreamIds.has(status.streamId)) continue;
               if (status.chunk.payload.status === 'suspended' && isAnsweredHalf(status.chunk.runId, status.streamId))
                 continue;
+              if (status.failure && !failureYielded) yield status.failure as ChunkType<OUTPUT>;
               yield status.chunk;
             }
             yield* takePresentations();
@@ -7785,6 +7822,7 @@ export class AgentThreadStreamRuntime {
                   }
                   if (!isPrompt) heldStart = undefined;
                   else parkedPromptRunIds.add(run.runId);
+                  if (typedPart?.type === 'error' && options.withRunStatus) failureYieldedStreamIds.add(run.streamId);
                   yield partWithRunId;
                 } else if (typedPart?.type === 'start' && historyFilter && !storedStreamIds.has(run.streamId)) {
                   heldStart = partWithRunId;
