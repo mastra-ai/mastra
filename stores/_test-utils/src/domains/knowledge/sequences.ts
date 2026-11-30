@@ -720,6 +720,74 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(moved.map(result => result.status)).toEqual(['updated', 'updated']);
       });
 
+      it('places anchored items in one call exactly where one call per item puts them', async () => {
+        const { store, scope, sequences } = await setup();
+        const lists = await Promise.all(
+          ['bulk', 'single'].map(async key => {
+            const list = await store.createPage({ parentId: scope.id, key, name: key, provenance: host });
+            await sequences.markSequence({ pageId: list.id, orderBy: 'position' });
+            for (const [externalId, position] of [
+              ['a', 'c'],
+              ['b', 'h'],
+              ['c', 'p'],
+            ] as const) {
+              await sequences.upsertItem({
+                sequenceId: list.id,
+                externalId,
+                title: externalId,
+                position,
+                writtenBy: importer,
+              });
+            }
+            return list.id;
+          }),
+        );
+        const put = (externalId: string, extra: Record<string, unknown>) => ({
+          externalId,
+          title: externalId,
+          writtenBy: importer,
+          ...extra,
+        });
+        const batch = [
+          put('x1', { after: 'a' }),
+          put('x2', { after: 'x1' }),
+          put('x3', { before: 'x2' }),
+          put('y1', { before: 'c' }),
+          put('y2', { before: 'y1' }),
+          // A stored item moved next to its stored neighbour: the neighbour read leaves it out.
+          put('a', { after: 'b' }),
+          put('b', { before: 'a' }),
+          // An anchor the call placed at an explicit key, between stored keys no read has covered.
+          put('z1', { position: 'm' }),
+          put('z2', { after: 'z1' }),
+          put('z3', { before: 'z1' }),
+          put('end', { after: 'c' }),
+        ];
+        await sequences.upsertItems({ sequenceId: lists[0]!, items: batch });
+        for (const item of batch) await sequences.upsertItem({ sequenceId: lists[1]!, ...item });
+        const order = async (sequenceId: string) =>
+          (await sequences.listItems({ sequenceId, read: 'all', limit: 100 })).items.map(item => [
+            item.externalId,
+            item.position,
+          ]);
+        const bulk = await order(lists[0]!);
+        expect(bulk).toEqual(await order(lists[1]!));
+        expect(bulk.map(([externalId]) => externalId)).toEqual([
+          'x1',
+          'x3',
+          'x2',
+          'b',
+          'a',
+          'y2',
+          'y1',
+          'z3',
+          'z1',
+          'z2',
+          'c',
+          'end',
+        ]);
+      });
+
       it('places position items against the items written before them in the same call', async () => {
         const { store, scope, sequences } = await setup();
         const list = await store.createPage({ parentId: scope.id, key: 'steps', name: 'Steps', provenance: host });

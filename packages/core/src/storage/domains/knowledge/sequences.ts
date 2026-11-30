@@ -1130,8 +1130,23 @@ export interface KnowledgeSequenceItemReads {
   holders(positions: string[]): Promise<Array<{ position: string; externalId: string }>>;
   /** The highest stored position, or null. */
   last(): Promise<string | null>;
-  /** The nearest stored position past `position` on `side` (`after`: greater, `before`: less), `skip`'s left out, or null. */
-  next(position: string, side: 'after' | 'before', skip: string): Promise<string | null>;
+  /**
+   * For each request, the two nearest stored positions past `position` on `side` (`after`: greater,
+   * ascending; `before`: less, descending), with their holders; fewer when there are fewer. In request order.
+   */
+  nearest(requests: KnowledgeSequenceNearestRequest[]): Promise<KnowledgeSequenceHolder[][]>;
+}
+
+/** A position to look past, for {@link KnowledgeSequenceItemReads.nearest}. */
+export interface KnowledgeSequenceNearestRequest {
+  position: string;
+  side: 'after' | 'before';
+}
+
+/** A stored position and the item holding it. */
+export interface KnowledgeSequenceHolder {
+  position: string;
+  externalId: string;
 }
 
 /** An item a call writes: its final record (`searchText` aside), and whether it was stored before the call. */
@@ -1156,7 +1171,7 @@ export function copyKnowledgeSequenceItem(item: KnowledgeSequenceItemRecord): Kn
 
 /**
  * Plans {@link KnowledgeSequencesStorage.upsertItems} for a store: checks every item, reads what the
- * call needs in a fixed number of batched reads (plus one per `after` / `before` placement), applies
+ * call needs in a fixed number of batched reads (anchors on stored items in one grouped read), applies
  * the items in order over what it read, and returns each result and the rows to write. The store
  * writes the rows, one per `externalId`, in chunks. Throws on the first refusal, before anything is
  * written. Every store runs this, so the item rules live in one place.
@@ -1198,6 +1213,45 @@ export async function planKnowledgeSequenceItemUpserts(
   }
   let storedLast: Promise<string | null> | undefined;
 
+  // Stored neighbours past anchor keys. One grouped read covers every anchor stored before the call;
+  // an anchor the call itself placed lands inside a gap already read, so it needs no read of its own.
+  const gaps: Array<KnowledgeSequenceNearestRequest & { rows: KnowledgeSequenceHolder[] }> = [];
+  const readGaps = async (requests: KnowledgeSequenceNearestRequest[]) => {
+    const rows = requests.length > 0 ? await reads.nearest(requests) : [];
+    requests.forEach((request, i) => gaps.push({ ...request, rows: rows[i] ?? [] }));
+  };
+  if (positioned) {
+    const anchored = new Map<string, KnowledgeSequenceNearestRequest>();
+    for (const input of items) {
+      for (const [side, anchor] of [
+        ['after', input.after],
+        ['before', input.before],
+      ] as const) {
+        const position = anchor === undefined ? null : (now.get(anchor)?.position ?? null);
+        if (position !== null) anchored.set(`${side}:${position}`, { position, side });
+      }
+    }
+    await readGaps([...anchored.values()]);
+  }
+  // The rows past `at` are the rows past a read key `k` when no stored key lies between them.
+  const covering = (at: string, side: 'after' | 'before') =>
+    gaps.find(gap => {
+      if (gap.side !== side) return false;
+      const first = gap.rows[0]?.position;
+      return side === 'after'
+        ? gap.position <= at && (first === undefined || at < first)
+        : gap.position >= at && (first === undefined || at > first);
+    });
+  const storedNext = async (at: string, side: 'after' | 'before', skip: string) => {
+    let gap = covering(at, side);
+    if (!gap) {
+      await readGaps([{ position: at, side }]);
+      gap = gaps[gaps.length - 1]!;
+    }
+    // Two rows answer any one skipped holder; positions are unique within a sequence.
+    return gap.rows.find(row => row.externalId !== skip)?.position ?? null;
+  };
+
   const holds = (externalId: string, position: string) => now.get(externalId)?.position === position;
   const taken = (position: string, self: string) => {
     for (const [externalId, item] of now) if (externalId !== self && item.position === position) return true;
@@ -1216,7 +1270,7 @@ export async function planKnowledgeSequenceItemUpserts(
         const at = anchor.position;
         // The nearest key past the anchor, stored or written by the call; a stored key the call moved
         // away from only narrows the gap, so the new key still lands next to the anchor.
-        const keys = [await reads.next(at, side, input.externalId), ...written(input.externalId)].filter(
+        const keys = [await storedNext(at, side, input.externalId), ...written(input.externalId)].filter(
           (key): key is string => key !== null && (side === 'after' ? key > at : key < at),
         );
         const next = keys.length === 0 ? null : keys.reduce((a, b) => ((side === 'after' ? b < a : b > a) ? b : a));

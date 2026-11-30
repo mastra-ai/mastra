@@ -139,6 +139,11 @@ const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
 ] as const;
 
 /** Rows per chunk, so a chunk binds no more than SQLite's oldest 999-parameter limit. */
+/** Anchor lookups per grouped read: three parameters each, and well under SQLite's 500-member compound select. */
+export const LIBSQL_SEQUENCE_NEAREST_CHUNK = 100;
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 export const LIBSQL_SEQUENCE_ITEM_CHUNK = Math.floor(999 / LIBSQL_SEQUENCE_ITEM_COLUMNS.length);
 
 /** The results with each item's last written state replaced by its row as stored. */
@@ -523,15 +528,30 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
           ).rows[0];
           return row?.position == null ? null : String(row.position);
         },
-        next: async (position, side, skip) => {
-          const [op, agg] = side === 'after' ? ['>', 'MIN'] : ['<', 'MAX'];
-          const row = (
-            await tx.execute({
-              sql: `SELECT ${agg}(position) AS position FROM "${T.items}" WHERE sequenceId = ? AND externalId != ? AND position ${op} ?`,
-              args: [sequenceId, skip, position],
-            })
-          ).rows[0];
-          return row?.position == null ? null : String(row.position);
+        nearest: async requests => {
+          const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
+          for (let start = 0; start < requests.length; start += LIBSQL_SEQUENCE_NEAREST_CHUNK) {
+            const chunk = requests.slice(start, start + LIBSQL_SEQUENCE_NEAREST_CHUNK);
+            const sql = chunk
+              .map(({ side }) => {
+                const [op, order] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
+                return `SELECT * FROM (SELECT ? AS i, position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position ${op} ? ORDER BY position ${order} LIMIT 2)`;
+              })
+              .join(' UNION ALL ');
+            const args = chunk.flatMap(({ position }, i) => [start + i, sequenceId, position]);
+            const rows = (await tx.execute({ sql, args })).rows;
+            // UNION ALL keeps no order across members; re-sort each request's rows nearest first.
+            for (const row of rows) {
+              nearest[Number(row.i)]!.push({ position: String(row.position), externalId: String(row.externalId) });
+            }
+            for (let i = start; i < start + chunk.length; i++) {
+              const side = requests[i]!.side;
+              nearest[i]!.sort((a, b) =>
+                side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
+              );
+            }
+          }
+          return nearest;
         },
       });
       return storedResults(

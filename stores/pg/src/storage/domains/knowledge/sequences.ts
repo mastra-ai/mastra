@@ -519,16 +519,25 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
               [sequenceId],
             )
           )?.position ?? null,
-        next: async (position, side, skip) => {
-          const [op, agg] = side === 'after' ? ['>', 'MIN'] : ['<', 'MAX'];
-          return (
-            (
-              await tx.oneOrNone(
-                `SELECT ${agg}("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalId" <> $2 AND "position" ${op} $3`,
-                [sequenceId, skip, position],
-              )
-            )?.position ?? null
+        nearest: async requests => {
+          const rows = await tx.any(
+            `SELECT r.i, x."position", x."externalId"
+               FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS r("position", side, i)
+               CROSS JOIN LATERAL (
+                 SELECT "position", "externalId" FROM ${this.#t.items}
+                  WHERE "sequenceId" = $1
+                    AND ((r.side = 'after' AND "position" > r."position") OR (r.side = 'before' AND "position" < r."position"))
+                  ORDER BY CASE WHEN r.side = 'after' THEN "position" END ASC,
+                           CASE WHEN r.side = 'before' THEN "position" END DESC
+                  LIMIT 2
+               ) x
+              ORDER BY r.i`,
+            [sequenceId, requests.map(request => request.position), requests.map(request => request.side)],
           );
+          const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
+          for (const row of rows)
+            nearest[Number(row.i) - 1]!.push({ position: row.position, externalId: row.externalId });
+          return nearest;
         },
       });
       const stored = await this.#write(

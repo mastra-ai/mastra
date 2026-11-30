@@ -113,3 +113,51 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(statements).toBe(formula(200));
   });
 });
+
+describe('PostgreSQL bulk sequence item writes on a position sequence', () => {
+  async function positioned(key: string) {
+    const page = await store.createPage({ parentId: scopeId, key, name: key, provenance });
+    await store.sequences!.markSequence({ pageId: page.id, orderBy: 'position' });
+    return page.id;
+  }
+  const step = (n: number, label: string, place: (i: number) => object) =>
+    Array.from({ length: n }, (_, i) => ({
+      externalId: `${label}-${i}`,
+      body: `step ${i}`,
+      writtenBy: 'notion',
+      ...place(i),
+    }));
+
+  it('places 200 items at explicit keys in the formula plus one holders read', async () => {
+    const sequenceId = await positioned('explicit');
+    const key = (i: number) => `a${String(i).padStart(4, '0')}1`;
+    const statements = await statementsFor(() =>
+      store.sequences!.upsertItems({ sequenceId, items: step(200, 'x', i => ({ position: key(i) })) }),
+    );
+    expect(statements).toBe(formula(200) + 1);
+  });
+
+  it('places 200 appended items in the formula plus one last-position read', async () => {
+    const sequenceId = await positioned('append');
+    const statements = await statementsFor(() =>
+      store.sequences!.upsertItems({ sequenceId, items: step(200, 'p', () => ({})) }),
+    );
+    expect(statements).toBe(formula(200) + 1);
+  });
+
+  it('places 200 items after anchors with one grouped neighbour read, however they chain', async () => {
+    const sequenceId = await positioned('anchors');
+    await store.sequences!.upsertItems({ sequenceId, items: step(3, 'base', () => ({})) });
+    // Each after the one before it in the call, and every tenth after a stored item.
+    const items = step(200, 'a', i => ({ after: i % 10 === 0 ? `base-${(i / 10) % 3}` : `a-${i - 1}` }));
+    const statements = await statementsFor(() => store.sequences!.upsertItems({ sequenceId, items }));
+    // The item read also fetches the 3 stored anchors (203 ids); then one grouped neighbour read for them all.
+    expect(statements).toBe(1 + Math.ceil(203 / PG_SEQUENCE_ITEM_CHUNK) + Math.ceil(200 / PG_SEQUENCE_ITEM_CHUNK) + 1);
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 100 });
+    const order = read.items.map(item => item.externalId);
+    // base-0, then a-0..a-9 chained, then the chains anchored on base-0 again (a-30.., a-60..) land right after it.
+    expect(order[0]).toBe('base-0');
+    expect(order.indexOf('a-1')).toBe(order.indexOf('a-0') + 1);
+    expect(new Set(read.items.map(item => item.position)).size).toBe(read.items.length);
+  });
+});

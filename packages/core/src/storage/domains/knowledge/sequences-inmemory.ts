@@ -281,9 +281,16 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
               : [],
           ),
         last: async () => positioned('').at(-1)?.position ?? null,
-        next: async (position, side, skip) => {
-          const keys = positioned(skip).map(item => item.position!);
-          return (side === 'after' ? keys.find(key => key > position) : keys.findLast(key => key < position)) ?? null;
+        nearest: async requests => {
+          const held = positioned('').map(item => ({ position: item.position!, externalId: item.externalId }));
+          return requests.map(({ position, side }) =>
+            side === 'after'
+              ? held.filter(row => row.position > position).slice(0, 2)
+              : held
+                  .filter(row => row.position < position)
+                  .slice(-2)
+                  .reverse(),
+          );
         },
       });
       for (const { item } of writes) this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
