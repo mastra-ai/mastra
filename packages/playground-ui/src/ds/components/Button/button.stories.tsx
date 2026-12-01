@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Fragment, useState } from 'react';
+import { expect } from 'storybook/test';
 import { Input } from '../Input';
+import { Spinner } from '../Spinner';
 import { TooltipProvider } from '../Tooltip';
 import { Txt } from '../Txt';
 import type { ButtonVariant } from './Button';
@@ -55,6 +57,20 @@ const meta: Meta<typeof Button> = {
 export default meta;
 type Story = StoryObj<typeof Button>;
 
+// Every spinner in the story sits on its button's vertical center. The spinner turns, but turning keeps its center,
+// so the turned box still says where it sits.
+async function expectSpinnersCentered({ canvasElement }: { canvasElement: HTMLElement }) {
+  const spinners = Array.from(canvasElement.querySelectorAll('.spinner'));
+  await expect(spinners.length).toBeGreaterThan(0);
+  for (const spinner of spinners) {
+    const button = spinner.closest('button, a');
+    if (!button) throw new Error('Spinner outside a button');
+    const s = spinner.getBoundingClientRect();
+    const b = button.getBoundingClientRect();
+    await expect(Math.abs(s.top + s.height / 2 - (b.top + b.height / 2))).toBeLessThanOrEqual(0.5);
+  }
+}
+
 export const Default: Story = {
   args: {
     children: 'Button',
@@ -107,6 +123,7 @@ export const Loading: Story = {
       },
     },
   },
+  play: expectSpinnersCentered,
   render: () => (
     <div className="grid grid-cols-[8rem_repeat(6,max-content)] items-center gap-3">
       <span />
@@ -149,6 +166,7 @@ export const Loading: Story = {
 };
 
 export const LoadingSizes: Story = {
+  play: expectSpinnersCentered,
   render: () => (
     <div className="flex flex-col gap-4">
       {(['sm', 'md', 'lg'] as const).map(size => (
@@ -164,6 +182,31 @@ export const LoadingSizes: Story = {
           </Button>
           <Button size={`icon-${size}`} tooltip="Add item" loading>
             <IconPlusMedium />
+          </Button>
+        </div>
+      ))}
+    </div>
+  ),
+};
+
+// Apps that draw their own loader pass a Spinner as the icon. Prefer `loading`, but the spinner still sits centered.
+export const SpinnerAsIcon: Story = {
+  play: expectSpinnersCentered,
+  render: () => (
+    <div className="flex flex-col gap-4">
+      {(['sm', 'md', 'lg'] as const).map(size => (
+        <div key={size} className="flex items-center gap-4">
+          <Button size={size} variant="primary" icon={<Spinner />} disabled aria-busy>
+            Setting up
+          </Button>
+          <Button size={size} icon={<Spinner size="sm" />}>
+            Setting up
+          </Button>
+          <Button size={size} variant="ghost" iconEnd={<Spinner />}>
+            Setting up
+          </Button>
+          <Button size={`icon-${size}`} tooltip="Setting up" aria-busy>
+            <Spinner />
           </Button>
         </div>
       ))}
