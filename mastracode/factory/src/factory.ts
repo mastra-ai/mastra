@@ -64,6 +64,7 @@ import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
 import type { BoardWriter } from './boards/board-writes.js';
 import { isDefinedBoard } from './boards/define-board.js';
@@ -71,6 +72,7 @@ import {
   boardForWorkItem,
   boundChangeRequestNumber,
   createBoardRegistry,
+  FACTORY_AGENT_ID,
   isTerminalWorkItem,
   REVIEW_CONTEXT,
 } from './boards/index.js';
@@ -519,6 +521,16 @@ export interface MastraFactoryConfig {
   includeDefaultBoards?: boolean;
 
   /**
+   * Stores new runs of Factory's own workflows (the board engine's `factory-board` workflow and the
+   * environment build workflow) in workflow storage version 2, a run header plus per-step entries,
+   * so each write sends only what changed. Runs already stored keep the version they started on.
+   * Needs a storage adapter that supports it (`@mastra/pg`, `@mastra/libsql`). Default: `false`.
+   *
+   * @experimental
+   */
+  experimentalWorkflowStorageV2?: boolean;
+
+  /**
    * Platform-specific overrides.
    */
   platform?: {
@@ -568,6 +580,8 @@ const CONTROLLER_ID = 'code';
 const SWEEP_INTERVAL_MS = 60_000;
 /** How long shutdown waits for a sweep going to finish. */
 const SWEEP_DRAIN_MS = 10_000;
+/** How often an engine that adopts cards walks every open card again, past the walk at boot. */
+const ADOPTION_INTERVAL_MS = 5 * 60_000;
 
 /**
  * Providers whose sandbox a session's agent may recreate itself. Each needs
@@ -763,6 +777,13 @@ export class MastraFactory {
     if (!hostScopes.resolved) throw new Error(`MastraFactory: 'scopes': ${hostScopes.reason}`);
     if (config.includeDefaultBoards !== undefined) warnIncludeDefaultBoards();
     this.#boards = createBoardRegistry({ boards: config.boards });
+    // The dispatcher fails every run such a phase queues (`unsupported_agent`): refuse the board before a card enters it.
+    const strays = findUnknownAgentPhases(this.#boards, FACTORY_AGENTS).map(
+      ({ boardId, phaseId, agentId }) => `board '${boardId}' phase '${phaseId}' runs on agent '${agentId}'`,
+    );
+    if (strays.length > 0) {
+      throw new Error(`MastraFactory: ${strays.join(', ')}, but Factory runs only '${FACTORY_AGENT_ID}'.`);
+    }
     warnDefinedBoards(this.#boards);
     if ('rules' in config) {
       throw new Error(
@@ -813,7 +834,7 @@ export class MastraFactory {
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
    * project must have it, while a board for `'all'` projects may only run the app's skills. Each write is audited
    * as `factory.board.created` or `factory.board.updated` by `system:factory`. Refusals throw a
-   * `BoardWriteError` (`invalid_board`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
+   * `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
    * still has an open card in the project, `project_not_found`). Projects are written one at a
    * time and the call stops at the first one that refuses: the projects before it keep the board,
@@ -1647,12 +1668,16 @@ export class MastraFactory {
             : {}),
         })
       : undefined;
+    const workflowStorageVersion = this.#config.experimentalWorkflowStorageV2 ? 2 : 1;
+    let boardEngineEra: string | undefined;
     const boardEngine = transitionService
       ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
           transitionService,
           workItems: workItemsStorage,
           boards,
+          workflowStorageVersion,
           audit: auditDomain,
+          era: () => boardEngineEra,
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
           runs: {
             inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
@@ -1685,17 +1710,24 @@ export class MastraFactory {
           },
         })
       : undefined;
+    // An engine that adopts cards keeps records of them; a boot that switches between such an engine
+    // and one that keeps none starts a new era, and the records of the one before no longer count.
+    if (boardEngine) boardEngineEra = await workItemsStorage.enterBoardEngineEra(boardEngine.adopt !== undefined);
     this.#boardEngineWorkflows = boardEngine?.workflows;
     this.#boardEngine = boardEngine;
     if (boardEngine?.adopt && storage.isDomainReady('projects')) {
-      this.#adoptOpenCards = signal =>
-        adoptOpenCards({
+      this.#adoptOpenCards = async signal => {
+        // A process booted since may have started another era. Every walk takes up the deployment's
+        // current one, so replicas booted in different eras stop taking each other's cards on.
+        boardEngineEra = (await workItemsStorage.readBoardEngineEra()) ?? boardEngineEra;
+        return adoptOpenCards({
           engine: boardEngine,
           projects: factoryProjectsStorage,
           workItems: workItemsStorage,
           boards,
           signal,
         });
+      };
     }
     // Set once the API routes mount with the live controller; tools and processors read parked runs through it.
     let liveSessions: LiveSessions | undefined;
@@ -1751,6 +1783,7 @@ export class MastraFactory {
           },
           {
             getMastra: () => this.#prepared?.base.controller.getMastra(),
+            storageVersion: workflowStorageVersion,
             // Only sessions whose command was refused for the build hear how it ended.
             notifySession: createEnvironmentBuildNotifier({
               reporting: factoryReporting,
@@ -3027,6 +3060,8 @@ export class MastraFactory {
     this.#dispatcher?.start();
     this.#sessionUnloader?.start();
     this.#startSweeps();
+    // After the dispatcher starts, so the walk reads its runs and queued decisions as they are; a
+    // card it moves meanwhile is checked again inside the card's run, which reads the card afresh.
     this.#startAdoption();
     this.#startMetrics();
     // Outside the Mastra logger, which production runs at WARN. Under
@@ -3070,25 +3105,39 @@ export class MastraFactory {
     };
   }
 
-  /** In the background, cards filed under another engine before this boot get board runs. */
+  /**
+   * In the background, cards filed under another engine get board runs: at boot, then every few
+   * minutes, which takes on the cards processes on an engine that keeps no records moved or filed
+   * meanwhile (the replicas a rolling deploy onto this engine hasn't replaced yet).
+   */
   #startAdoption(): void {
     const adopt = this.#adoptOpenCards;
     this.#adoptOpenCards = undefined;
     if (!adopt) return;
     const stopped = new AbortController();
-    const adopting = adopt(stopped.signal)
-      .then(({ adopted, skipped, failed }) => {
-        if (adopted > 0 || failed > 0) {
-          console.info(
-            `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
-          );
-        }
-      })
-      .catch(error =>
-        console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
-      );
-    // Shutdown adopts no further card, and waits for the ones being adopted.
+    let adopting: Promise<void> | undefined;
+    const walk = () => {
+      // A walk slower than the interval isn't stacked up behind by the next.
+      if (adopting || stopped.signal.aborted) return;
+      adopting = adopt(stopped.signal)
+        .then(({ adopted, skipped, failed }) => {
+          if (adopted > 0 || failed > 0) {
+            console.info(
+              `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
+            );
+          }
+        })
+        .catch(error =>
+          console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
+        )
+        .finally(() => (adopting = undefined));
+    };
+    walk();
+    const timer = setInterval(walk, ADOPTION_INTERVAL_MS);
+    timer.unref();
+    // Shutdown starts no walk and adopts no further card, and waits for the ones being adopted.
     this.#stopAdoption = async () => {
+      clearInterval(timer);
       stopped.abort();
       await adopting;
     };

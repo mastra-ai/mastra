@@ -5711,6 +5711,7 @@ export type PostAgentsAgentIdRunsRunIdAbort_PathParams = {
 
 export type PostAgentsAgentIdRunsRunIdAbort_Response = {
   aborted: boolean;
+  reason?: 'finished' | undefined;
 };
 
 export type PostAgentsAgentIdRunsRunIdAbort_Request = Simplify<
@@ -20656,6 +20657,15 @@ export type GetToolProvidersProviderIdConnections_Response = {
     label?: (string | null) | undefined;
     /** Owner of the connection (when known) */
     authorId?: string | undefined;
+    /** Resolved owner identity, present when the auth provider can look the owner up */
+    author?:
+      | {
+          id: string;
+          name?: string | undefined;
+          email?: string | undefined;
+          avatarUrl?: string | undefined;
+        }
+      | undefined;
     /** Persisted scope from tool_provider_connections. Missing for rows that predate the scope field. */
     scope?: ('shared' | 'per-author' | 'caller-supplied') | undefined;
   }[];

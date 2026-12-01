@@ -1,5 +1,21 @@
 # mastracode
 
+## 0.51.0-alpha.19
+
+### Patch Changes
+
+- Updated dependencies [[`5daedd3`](https://github.com/mastra-ai/mastra/commit/5daedd3a49ed075d6341e0f54fa7cabfd549b6e2)]:
+  - @mastra/core@1.87.0-alpha.18
+  - @mastra/code-sdk@1.22.0-alpha.18
+
+## 0.51.0-alpha.18
+
+### Patch Changes
+
+- Updated dependencies [[`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b)]:
+  - @mastra/core@1.87.0-alpha.17
+  - @mastra/code-sdk@1.22.0-alpha.17
+
 ## 0.51.0-alpha.17
 
 ### Patch Changes

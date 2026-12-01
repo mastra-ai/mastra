@@ -544,6 +544,23 @@ describe('MastraFactory constructor', () => {
     });
   });
 
+  it('refuses a board whose phase runs on an agent other than the code agent', () => {
+    const triageBoard = defineBoard({
+      id: 'triage',
+      name: 'Triage',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sorting'] },
+        sorting: { name: 'Sorting', kind: 'working', runner: { agentId: 'support-agent' }, nextPhases: ['inbox'] },
+      },
+    });
+
+    // Factory would queue that phase's run and never start it.
+    expect(() => new MastraFactory({ secretEncryption, storage: fakeStorage(), boards: [triageBoard] })).toThrow(
+      "MastraFactory: board 'triage' phase 'sorting' runs on agent 'support-agent', but Factory runs only 'code-agent'.",
+    );
+  });
+
   it('accepts and ignores the retired includeDefaultBoards, warning once per process', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const retired = (message: unknown) => String(message).includes('MastraFactory({ includeDefaultBoards })');

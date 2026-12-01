@@ -10,6 +10,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { compileBoardDefinition } from '../boards/define-board.js';
 import { ownReviewBoard, ProjectBoardCache } from '../boards/project-boards.js';
+import type { ProjectAgents } from '../boards/project-boards.js';
 import { createBoardRegistry } from '../boards/registry.js';
 import type { InstalledBoard } from '../boards/registry.js';
 import { reviewBoard } from '../boards/review.js';
@@ -25,6 +26,7 @@ import { QueueHealthStorage } from '../storage/domains/queue-health/base.js';
 import { SourceControlStorage } from '../storage/domains/source-control/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { BoardRoutes } from './boards.js';
+import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { ProjectRoutes } from './projects.js';
 import type { RouteAuth } from './route.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
@@ -99,7 +101,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
   function replica(
     domains: Client,
     orgId: string,
-    options: { auth?: RouteAuth; clock?: { now: number }; release?: InstalledBoard | null } = {},
+    options: {
+      auth?: RouteAuth;
+      clock?: { now: number };
+      release?: InstalledBoard | null;
+      /** The agents each project has, as a host that runs them resolves them. */
+      agents?: ProjectAgents['list'];
+    } = {},
   ) {
     const clock = options.clock ?? { now: 0 };
     const codeRegistry = createBoardRegistry({
@@ -114,6 +122,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       // As MastraFactory wires it: a project still using the retired Review board keeps it.
       reviewBoardInUse: scope => domains.workItems.reviewBoardInUse(scope),
       releaseReviewCards: (ops, scope) => domains.workItems.releaseReviewCards(ops, scope, { open: 'move' }),
+      ...(options.agents ? { projectAgents: { list: options.agents } } : {}),
       recheckMs: RECHECK_MS,
       now: () => clock.now,
       warn: () => {},
@@ -869,6 +878,46 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect(catalog?.phases.find((phase: { id: string }) => phase.id === 'build')?.outcomes).toEqual([
       { key: 'ship', label: 'Ready to ship', to: 'done' },
     ]);
+  });
+
+  it("lists a project's agents, and stores a board only in a project that has the agent it names", async () => {
+    const { a, orgId, scope, base } = await setup();
+    const other = await a.projects.create({ orgId, userId: ADMIN, input: { name: 'Globex' } });
+    const otherBase = `/web/factory/projects/${other.id}/boards`;
+    const host = replica(a, orgId, {
+      agents: async project =>
+        project.factoryProjectId === scope.factoryProjectId ? [{ id: 'support-agent', name: 'Support' }] : [],
+    });
+    const supportBugs = {
+      ...bugsBoard,
+      phases: bugsBoard.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'support-agent' } } : phase,
+      ),
+    };
+
+    const refused = await host.send('POST', otherBase, supportBugs);
+    expect(refused.status).toBe(422);
+    expect(refused.body).toEqual({
+      error: 'unknown_agent',
+      message: "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.",
+    });
+    expect((await host.send('GET', otherBase)).body.agents).toEqual([{ id: 'code-agent', name: 'Code agent' }]);
+
+    expect((await host.send('POST', base, supportBugs)).status).toBe(201);
+    const catalog = (await host.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);
+    expect(catalog.agents).toEqual([
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'support-agent', name: 'Support' },
+    ]);
+    const fixing = (await catalogBoard(host.send, base, 'bugs'))!.phases.find(
+      (phase: { id: string }) => phase.id === 'fixing',
+    );
+    expect(fixing).toMatchObject({ agentId: 'support-agent', context: 'work' });
+    expect((await getBoard(host.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      agentId: 'support-agent',
+    });
   });
 
   it('refuses a runner skill that does not exist, and warns about a review skill outside review', async () => {

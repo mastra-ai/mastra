@@ -3033,6 +3033,44 @@ describe('Agent Routes Authorization', () => {
       expect(abort).not.toHaveBeenCalled();
     });
 
+    describe('a durable run whose rows are gone', () => {
+      it('reports the terminal marker once its shared record confirms it finished', async () => {
+        const abort = vi.spyOn(mockDurableAgent, '__abortRunAcknowledged');
+        vi.spyOn(mockDurableAgent, '__getRunRecord').mockResolvedValue({
+          resourceId: 'user-a',
+          status: 'finished',
+        } as any);
+
+        await expect(
+          ABORT_AGENT_RUN_ROUTE.handler({
+            mastra,
+            agentId: 'test-durable-agent',
+            runId: 'finished-durable-run',
+            requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+          }),
+        ).resolves.toEqual({ aborted: false, reason: 'finished' });
+        expect(abort).not.toHaveBeenCalled();
+      });
+
+      it('stays a bare false when the shared record is still running', async () => {
+        const abort = vi.spyOn(mockDurableAgent, '__abortRunAcknowledged');
+        vi.spyOn(mockDurableAgent, '__getRunRecord').mockResolvedValue({
+          resourceId: 'user-a',
+          status: 'running',
+        } as any);
+
+        await expect(
+          ABORT_AGENT_RUN_ROUTE.handler({
+            mastra,
+            agentId: 'test-durable-agent',
+            runId: 'still-running-durable-run',
+            requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+          }),
+        ).resolves.toEqual({ aborted: false });
+        expect(abort).not.toHaveBeenCalled();
+      });
+    });
+
     describe('native Agent with a durable execution engine', () => {
       let nativeAgent: Agent<any, any, any, any>;
 
@@ -5735,6 +5773,111 @@ describe('Agent Routes Authorization', () => {
       expect(abortThreadStream).not.toHaveBeenCalled();
     });
 
+    it('reports the terminal marker for a finished run on the aborted thread', async () => {
+      await mockMemory.createThread({ threadId: 'abort-finished-thread', resourceId: 'user-a', title: 'Abort Thread' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-finished-thread' });
+      const acrossProcesses = vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockResolvedValue({
+        resourceId: 'user-a',
+        threadId: 'abort-finished-thread',
+        status: 'finished',
+      } as any);
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'finished-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
+      expect(acrossProcesses).toHaveBeenCalledWith({
+        resourceId: 'user-a',
+        threadId: 'abort-finished-thread',
+        expectedRunId: 'finished-thread-run',
+      });
+    });
+
+    it('reports the terminal marker for a finished run with no owning resource', async () => {
+      await mockMemory.createThread({ threadId: 'abort-shared-thread', resourceId: 'user-a', title: 'Abort Thread' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-shared-thread' });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockResolvedValue({
+        threadId: 'abort-shared-thread',
+        status: 'finished',
+      } as any);
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'shared-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
+    });
+
+    it.each([
+      ['another thread', { resourceId: 'user-a', threadId: 'another-thread', status: 'finished' }],
+      ['another resource', { resourceId: 'user-b', threadId: 'abort-mismatch-thread', status: 'finished' }],
+      ['a run that has not finished', { resourceId: 'user-a', threadId: 'abort-mismatch-thread', status: 'running' }],
+      ['a suspended run', { resourceId: 'user-a', threadId: 'abort-mismatch-thread', status: 'suspended' }],
+      ['no record at all', undefined],
+    ])('stays a bare false when the record belongs to %s', async (_case, record) => {
+      await mockMemory.createThread({ threadId: 'abort-mismatch-thread', resourceId: 'user-a', title: 'Abort Thread' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-mismatch-thread' });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockResolvedValue(record as any);
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'mismatched-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false });
+    });
+
+    it('stays a bare false when the thread-route probe cannot read the record cache', async () => {
+      await mockMemory.createThread({
+        threadId: 'abort-unreadable-thread',
+        resourceId: 'user-a',
+        title: 'Abort Thread',
+      });
+      const requestContext = createContextWithReservedKeys({
+        resourceId: 'user-a',
+        threadId: 'abort-unreadable-thread',
+      });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockRejectedValue(new Error('cache down'));
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'unreadable-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false });
+    });
+
+    it('stays a bare false without an expected run to probe', async () => {
+      await mockMemory.createThread({ threadId: 'abort-no-run-thread', resourceId: 'user-a', title: 'Abort Thread' });
+      const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-no-run-thread' });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      const record = vi.spyOn(mockAgent, '__getRunRecord').mockResolvedValue({
+        resourceId: 'user-a',
+        threadId: 'abort-no-run-thread',
+        status: 'finished',
+      } as any);
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({ mastra, agentId: 'test-agent', requestContext } as any),
+      ).resolves.toEqual({ aborted: false });
+      expect(record).not.toHaveBeenCalled();
+    });
+
     it.each(
       (['cancel', 'abort'] as const).flatMap(operation =>
         (['owned', 'unscoped', 'missing', 'no-memory'] as const).flatMap(scope =>
@@ -6363,7 +6506,7 @@ describe('plain Agent resumable streams', () => {
       expect(abort).not.toHaveBeenCalled();
     });
 
-    it('reports false without aborting when the run already finished', async () => {
+    it('reports the terminal marker when the run already finished', async () => {
       const { agent, mastra, abort } = setup();
       vi.spyOn(agent, '__getRunRecord').mockResolvedValue({ resourceId: 'user-a', status: 'finished' } as any);
 
@@ -6374,8 +6517,46 @@ describe('plain Agent resumable streams', () => {
           runId: 'done-run',
           requestContext: new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'user-a']]),
         }),
-      ).resolves.toEqual({ aborted: false });
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
       expect(abort).not.toHaveBeenCalled();
+    });
+
+    it('reports the terminal marker when a run finishes while its abort is unacknowledged', async () => {
+      const { agent, mastra, abort } = setup();
+      const record = vi
+        .spyOn(agent, '__getRunRecord')
+        .mockResolvedValueOnce({ resourceId: 'user-a', status: 'running' } as any)
+        .mockResolvedValueOnce({ resourceId: 'user-a', status: 'finished' } as any);
+      abort.mockResolvedValue(false);
+
+      await expect(
+        ABORT_AGENT_RUN_ROUTE.handler({
+          mastra,
+          agentId: 'plain-agent',
+          runId: 'racing-run',
+          requestContext: new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'user-a']]),
+        }),
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
+      expect(abort).toHaveBeenCalledWith('racing-run');
+      expect(record).toHaveBeenCalledTimes(2);
+    });
+
+    it('stays a bare false when the terminal probe cannot read the record cache', async () => {
+      const { agent, mastra, abort } = setup();
+      vi.spyOn(agent, '__getRunRecord')
+        .mockResolvedValueOnce({ resourceId: 'user-a', status: 'running' } as any)
+        .mockRejectedValueOnce(new Error('cache down'));
+      abort.mockResolvedValue(false);
+
+      await expect(
+        ABORT_AGENT_RUN_ROUTE.handler({
+          mastra,
+          agentId: 'plain-agent',
+          runId: 'unreadable-probe-run',
+          requestContext: new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'user-a']]),
+        }),
+      ).resolves.toEqual({ aborted: false });
+      expect(abort).toHaveBeenCalledWith('unreadable-probe-run');
     });
 
     it('reports false when the executing server does not confirm the abort', async () => {

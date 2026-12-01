@@ -191,11 +191,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/ai21',
-          label: 'AI21 Labs',
-        },
-        {
-          type: 'doc',
           id: 'providers/aigrow',
           label: 'AIGROW',
         },
@@ -263,6 +258,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/amd',
           label: 'AMD',
+        },
+        {
+          type: 'doc',
+          id: 'providers/amd-tokenlab',
+          label: 'AMD Token Lab',
         },
         {
           type: 'doc',
@@ -388,11 +388,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/chutes',
           label: 'Chutes',
-        },
-        {
-          type: 'doc',
-          id: 'providers/clarifai',
-          label: 'Clarifai',
         },
         {
           type: 'doc',
@@ -741,11 +736,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/jad-ai',
-          label: 'Jad AI',
-        },
-        {
-          type: 'doc',
           id: 'providers/jalapeno',
           label: 'Jalapeno Cloud',
         },
@@ -838,11 +828,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/llmgateway-providers',
           label: 'LLM Gateway',
-        },
-        {
-          type: 'doc',
-          id: 'providers/llmtech',
-          label: 'LLM Tech',
         },
         {
           type: 'doc',

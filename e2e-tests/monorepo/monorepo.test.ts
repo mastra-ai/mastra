@@ -410,7 +410,7 @@ export const environmentRoute = registerApiRoute('/environment', {
               // Ignore punycode warning
               return;
             }
-            if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+            if (errMsg && errMsg.includes('using in-memory storage')) {
               // Ignore in-memory storage fallback warning (no storage configured in fixture)
               return;
             }
@@ -891,7 +891,7 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
             // Ignore punycode warning
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             // Ignore in-memory storage fallback warning (no storage configured in fixture)
             return;
           }
@@ -1016,6 +1016,19 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
 
       expect(bundleFiles.length).toBeGreaterThan(0);
       expect(output).not.toMatch(/['"]lodash\/kebabCase(\.js)?['"]/);
+    });
+
+    it('should retain the custom-route request retention through production bundling (#31937)', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+
+      // `@mastra/server/*` is inlined into the built output (the deployer does not externalize it),
+      // and the production Rollup tree-shaking passes previously dropped the write-only request
+      // retention, so a client disconnect stopped reaching custom-route handlers after a build.
+      // The fix makes the retention observable on the replacement body; if that property is
+      // missing from the built output, the retention was tree-shaken away again (#31937).
+      expect(output).toContain('__mastraRetainedRequest');
     });
 
     it('should keep deprecated externals out of optimized dependency bundles', async () => {
@@ -1600,7 +1613,7 @@ export const mastra = new Mastra({
           if (errMsg && errMsg.includes('punycode')) {
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             return;
           }
 

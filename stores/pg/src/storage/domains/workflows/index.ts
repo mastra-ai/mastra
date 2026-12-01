@@ -62,7 +62,7 @@ import type { StepResult, WorkflowRunState, WorkflowRunStatus } from '@mastra/co
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
-import { buildConstraintName } from '../../db/constraint-utils';
+import { buildConstraintName, normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import {
   assertRunFence,
   DB_NOW_MS,
@@ -478,7 +478,7 @@ export class WorkflowsPG extends WorkflowsStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_workflow_snapshot_name_createdat_idx`,
         table: TABLE_WORKFLOW_SNAPSHOT,
@@ -506,7 +506,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         table: TABLE_WORKFLOW_RUN_ENTRIES,
         columns: ['workflow_name', 'run_id', 'kind', 'step_id', 'seq'],
       },
-    ];
+    ]);
   }
 
   /**
