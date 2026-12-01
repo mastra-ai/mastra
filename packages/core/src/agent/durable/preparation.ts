@@ -25,7 +25,6 @@ import type {
 import type { ProcessorState } from '../../processors/runner';
 import { RequestContext, MASTRA_SCOPES_KEY, MASTRA_VERSIONS_KEY, mergeVersionOverrides } from '../../request-context';
 import type { VersionOverrides } from '../../request-context';
-import { getRequestContextInputValues } from '../../request-context/input-source';
 import { getToolDefinitionsForTracing } from '../../stream/aisdk/v5/compat/prepare-tools';
 import { sendsNativeResponseFormat } from '../../stream/aisdk/v5/execute';
 import { asJsonSchema } from '../../stream/base/schema';
@@ -49,7 +48,7 @@ import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
-import { throwAgentRequestContextValidationError } from '../request-context-validation';
+import { validateAgentRequestContext } from '../request-context-validation';
 import { openAgentRunSpan } from '../run-span';
 import type { AgentRunSpanSource } from '../run-span';
 import { SaveQueueManager } from '../save-queue';
@@ -308,17 +307,12 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // 2a. Validate the request context against the agent's requestContextSchema,
   // mirroring Agent.stream()/generate(). Without this, schema violations are
   // silently ignored on the durable path.
-  if (typedAgent.requestContextSchema) {
-    const contextValues = getRequestContextInputValues(requestContext);
-    const validation = await typedAgent.requestContextSchema['~standard'].validate(contextValues);
-    if (validation.issues) {
-      throwAgentRequestContextValidationError({
-        issues: validation.issues,
-        agentId: publicAgentId,
-        agentName: publicAgentName,
-      });
-    }
-  }
+  await validateAgentRequestContext({
+    schema: typedAgent.requestContextSchema,
+    requestContext,
+    agentId: publicAgentId,
+    agentName: publicAgentName,
+  });
 
   // 2a. Merge the wrapped agent's defaultOptions under the per-request options,
   // mirroring the non-durable Agent.stream()/generate() paths. Without this the
