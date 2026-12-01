@@ -178,6 +178,27 @@ describe('describeRunError', () => {
     });
   });
 
+  it('offers a way past a provider rate limit beyond waiting for it to reset', () => {
+    // The exact Anthropic 429 from the issue: the request would exceed the account's own allowance.
+    const description = describeRunError({
+      name: 'AI_APICallError',
+      message: "This request would exceed your account's rate limit. Please try again later.",
+      statusCode: 429,
+      requestBodyValues: { model: 'claude-opus-4-5' },
+    });
+
+    expect(description).toMatchObject({
+      title: 'Provider rate limit reached',
+      recoveries: ['continue', 'credentials', 'model', 'new_session'],
+    });
+    // Waiting for the limit to reset stays on offer, alongside shrinking the request when the provider says it is the cause.
+    expect(description.message).toMatch(/continue once it resets/i);
+    expect(description.message).toMatch(/reduce the context/i);
+    expect(description.message).toMatch(/start a new session/i);
+    // The sentence alone doesn't prove permanence, so the copy must not call the request permanently too large.
+    expect(description.message).not.toMatch(/permanent|oversized|too large/i);
+  });
+
   it('keeps a rejected parameter terminal even when its name mentions a timeout', () => {
     const description = describeRunError({
       name: 'AI_APICallError',
