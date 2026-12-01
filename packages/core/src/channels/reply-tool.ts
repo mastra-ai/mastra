@@ -109,12 +109,11 @@ interface ReplyStream {
 }
 
 function replyStreams(requestContext: RequestContext): Map<string, ReplyStream> {
-  let streams = requestContext.get(STREAMS_KEY);
+  const stored = requestContext.get(STREAMS_KEY);
   // A request context rebuilt on another process carries this Map serialized as `{}`.
-  if (!(streams instanceof Map)) {
-    streams = new Map();
-    requestContext.set(STREAMS_KEY, streams);
-  }
+  if (stored instanceof Map) return stored as Map<string, ReplyStream>;
+  const streams = new Map<string, ReplyStream>();
+  requestContext.set(STREAMS_KEY, streams);
   return streams;
 }
 
