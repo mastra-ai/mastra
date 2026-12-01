@@ -3,11 +3,10 @@ import type { SidebarLink } from '../nav/sidebar-nav-link';
 import { SidebarNavList } from '../nav/sidebar-nav-list';
 import { SidebarNavSection } from '../nav/sidebar-nav-section';
 import { SidebarNavSeparator } from '../nav/sidebar-nav-separator';
-import { SidebarCustomizableLink } from './sidebar-customizable-link';
 import { sidebarGroupLinks } from './sidebar-layout';
 import type { SidebarLayoutGroup } from './sidebar-layout';
 import { SidebarMoreLinks } from './sidebar-more-links';
-import type { SidebarLinkPlacement } from './sidebar-visibility';
+import { SidebarSectionLink } from './sidebar-section-link';
 import { getSidebarLinkKey } from './sidebar-visibility';
 
 export function SidebarLayoutSection({
@@ -16,7 +15,7 @@ export function SidebarLayoutSection({
   headerId,
   className,
   isActive,
-  onPlacementChange,
+  withMoreRow,
   onCustomize,
 }: {
   group: SidebarLayoutGroup;
@@ -24,7 +23,8 @@ export function SidebarLayoutSection({
   headerId?: string;
   className?: string;
   isActive?: (link: SidebarLink, activeCandidates: SidebarLink[]) => boolean;
-  onPlacementChange: (id: string, placement: SidebarLinkPlacement) => void;
+  /** The sidebar's way into Customize sidebar, so one group always has More even with nothing folded. */
+  withMoreRow: boolean;
   onCustomize: (returnFocusTo: HTMLElement | null) => void;
 }) {
   const { activeCandidates, linkIsActive, inline, more, hasMoreRow } = sidebarGroupLinks({ group, isActive });
@@ -45,18 +45,15 @@ export function SidebarLayoutSection({
         </SidebarNavHeader>
       ) : null}
       <SidebarNavList>
-        {inline.map(({ id, link, placement }) => (
-          <SidebarCustomizableLink
+        {inline.map(({ link }) => (
+          <SidebarSectionLink
             key={getSidebarLinkKey(link)}
             link={link}
             activeCandidates={activeCandidates}
             isActive={isActive}
-            placement={placement}
-            onPlacementChange={next => onPlacementChange(id, next)}
-            onCustomize={onCustomize}
           />
         ))}
-        {hasMoreRow ? (
+        {hasMoreRow || withMoreRow ? (
           <SidebarMoreLinks links={more.map(({ link }) => link)} isActive={linkIsActive} onCustomize={onCustomize} />
         ) : null}
       </SidebarNavList>

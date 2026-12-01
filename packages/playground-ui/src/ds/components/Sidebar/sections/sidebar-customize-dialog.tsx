@@ -77,19 +77,23 @@ export function SidebarCustomizeDialog({
       moveLink({ layout: current, groups: applySidebarLayout(sections, current), id, toGroup, index }),
     );
 
+  // Up from a group's first row lands at the end of the group above; down from its last, at the start of the one below.
   const movesFor = (groupIndex: number) => (index: number) => {
     const group = groups[groupIndex];
+    const above = groups[groupIndex - 1];
+    const below = groups[groupIndex + 1];
     const id = group?.links[index]?.id ?? '';
     const key = group?.key ?? '';
-    return {
-      up: index > 0 ? () => move({ id, toGroup: key, index: index - 1 }) : undefined,
-      down: group && index < group.links.length - 1 ? () => move({ id, toGroup: key, index: index + 1 }) : undefined,
-      toGroups: groups.flatMap((other, otherIndex) =>
-        other.key === key
-          ? []
-          : [{ label: labelOf(otherIndex), move: () => move({ id, toGroup: other.key, index: other.links.length }) }],
-      ),
-    };
+    const last = (group?.links.length ?? 0) - 1;
+    const up =
+      index > 0
+        ? () => move({ id, toGroup: key, index: index - 1 })
+        : above && (() => move({ id, toGroup: above.key, index: above.links.length }));
+    const down =
+      index < last
+        ? () => move({ id, toGroup: key, index: index + 1 })
+        : below && (() => move({ id, toGroup: below.key, index: 0 }));
+    return { up: up || undefined, down: down || undefined };
   };
 
   function addNewGroup() {
@@ -108,7 +112,7 @@ export function SidebarCustomizeDialog({
             automatically in this browser.
           </DialogDescription>
         </DialogHeader>
-        <DialogBody className="space-y-4">
+        <DialogBody className="gap-3">
           <DragDropContext onDragEnd={dropLink}>
             {groups.map((group, index) => (
               <SidebarCustomizeGroup

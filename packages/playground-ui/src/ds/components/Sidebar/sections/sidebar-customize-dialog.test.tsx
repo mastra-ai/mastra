@@ -42,11 +42,6 @@ async function openCustomize() {
   return screen.findByRole('dialog', { name: 'Customize sidebar' });
 }
 
-async function chooseGroupAction(dialog: HTMLElement, group: string, action: string) {
-  fireEvent.click(within(dialog).getByRole('button', { name: `${group} actions` }));
-  fireEvent.click(await screen.findByRole('menuitem', { name: action }));
-}
-
 /** The sidebar's links in order; the open dialog makes the sidebar inert, so hidden ones count. */
 function sidebarLinks() {
   return within(screen.getByRole('navigation', { name: 'Main', hidden: true }))
@@ -78,33 +73,34 @@ describe('Customize sidebar', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add group' }));
     const name = await within(dialog).findByRole('textbox', { name: 'Group name' });
     fireEvent.change(name, { target: { value: 'Daily' } });
-    await chooseGroupAction(dialog, 'Daily', 'Move up');
-    await chooseGroupAction(dialog, 'Daily', 'Move up');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Daily up' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Daily up' }));
 
     expect(
       within(dialog)
         .getAllByRole('region')
         .map(region => region.getAttribute('aria-label')),
     ).toEqual(['Daily', 'Top', 'Configure']);
-    await chooseGroupAction(dialog, 'Daily', 'Delete group');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete Daily' }));
     await waitFor(() => expect(within(dialog).queryByRole('region', { name: 'Daily' })).toBeNull());
   });
 
-  it('moves a link to another group and up within it from its menu, without dragging', async () => {
+  it('moves a link with its chevrons, across into the next group at the end of its own', async () => {
     renderSidebar();
     const dialog = await openCustomize();
+    const down = () => within(dialog).getByRole('button', { name: 'Move Chat down' });
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Chat to…' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to Configure' }));
-    await waitFor(() => expect(sidebarLinks()).toEqual(['Agents', 'Prompts', 'Chat']));
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Chat to…' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move up' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Chat to…' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move up' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Chat to…' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move up' }));
+    expect(within(dialog).getByRole('button', { name: 'Move Chat up' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(down());
+    await waitFor(() => expect(sidebarLinks().slice(0, 2)).toEqual(['Agents', 'Chat']));
+    fireEvent.click(down());
     await waitFor(() => expect(sidebarLinks()).toEqual(['Agents', 'Chat', 'Prompts']));
+    expect(within(within(dialog).getByRole('region', { name: 'Configure' })).getByText('Chat')).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Chat up' }));
+    await waitFor(() =>
+      expect(within(within(dialog).getByRole('region', { name: 'Top' })).getByText('Chat')).toBeTruthy(),
+    );
   });
 
   it('puts every link back where it started on Reset', async () => {

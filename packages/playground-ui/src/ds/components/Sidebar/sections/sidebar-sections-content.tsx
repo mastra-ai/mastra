@@ -4,7 +4,6 @@ import {
   applySidebarLayout,
   emptySidebarLayout,
   serializeSidebarLayout,
-  setLinkPlacement,
   sidebarGroupLinks,
   storedSidebarLayoutSchema,
 } from './sidebar-layout';
@@ -21,7 +20,7 @@ export function SidebarSectionsContent({
   const baseId = useId();
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const customizeReturnFocusRef = useRef<HTMLElement | null>(null);
-  const customizeFallbackRef = useRef<() => HTMLElement | null>(() => null);
+  const navRef = useRef<HTMLElement | null>(null);
   const [layout, setLayout] = useLocalStorageState({
     initialKey: visibilityStorageKey,
     defaultValue: emptySidebarLayout,
@@ -37,19 +36,19 @@ export function SidebarSectionsContent({
     const emptyByDesign = group.links.length === 0 && !group.custom && linkCounts.get(group.key) === 0;
     return emptyByDesign || inline.length > 0 || hasMoreRow;
   });
+  // More is the only way into Customize sidebar, so with no group folding anything the last group still has it.
+  const anyMoreRow = groups.some(group => sidebarGroupLinks({ group, isActive }).hasMoreRow);
 
   function openCustomize(returnFocusTo: HTMLElement | null) {
     customizeReturnFocusRef.current = returnFocusTo;
-    // The link opened from may be hidden while the dialog is open; its group's More row takes the focus back then.
-    const group = returnFocusTo?.closest('section');
-    customizeFallbackRef.current = () =>
-      group?.querySelector<HTMLElement>('button[aria-label="More"]') ?? group?.querySelector<HTMLElement>('a') ?? null;
+    navRef.current = returnFocusTo?.closest('nav') ?? null;
     setCustomizeOpen(true);
   }
 
   function changeCustomizeOpen(open: boolean) {
+    // Hiding links can move the More row that opened the dialog to another group; focus the one that's there now.
     if (!open && !customizeReturnFocusRef.current?.isConnected) {
-      customizeReturnFocusRef.current = customizeFallbackRef.current();
+      customizeReturnFocusRef.current = navRef.current?.querySelector<HTMLElement>('button[aria-label="More"]') ?? null;
     }
     setCustomizeOpen(open);
   }
@@ -64,9 +63,7 @@ export function SidebarSectionsContent({
           headerId={group.title ? `${baseId}-${group.key}` : undefined}
           className={className}
           isActive={isActive}
-          onPlacementChange={(id, placement) =>
-            setLayout(current => setLinkPlacement({ layout: current, id, placement }))
-          }
+          withMoreRow={!anyMoreRow && index === groups.length - 1}
           onCustomize={openCustomize}
         />
       ))}

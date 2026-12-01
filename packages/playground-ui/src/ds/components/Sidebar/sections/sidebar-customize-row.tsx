@@ -3,18 +3,16 @@ import type { SidebarLayoutLink } from './sidebar-layout';
 import { isSidebarLinkPlacement, sidebarLinkPlacementLabels, sidebarLinkPlacements } from './sidebar-visibility';
 import type { SidebarLinkPlacement } from './sidebar-visibility';
 import { Button } from '@/ds/components/Button';
-import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { Txt } from '@/ds/components/Txt';
-import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
+import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
+import { IconChevronTopMedium } from '@/ds/icons/central/IconChevronTopMedium';
 import { IconDotGrid2x3 } from '@/ds/icons/central/IconDotGrid2x3';
 
-/** Where a row can go without dragging, so a keyboard can move it between groups too. */
+/** Moves without dragging. Past a group's first or last row they cross into the next group, so a keyboard can too. */
 export type SidebarCustomizeRowMoves = {
   up?: () => void;
   down?: () => void;
-  /** The other groups, by label. */
-  toGroups: { label: string; move: () => void }[];
 };
 
 /** One link in Customize sidebar: a grip to drag it, where it shows, and moves that don't need a drag. */
@@ -32,7 +30,7 @@ export function SidebarCustomizeRow({
   const { link, placement } = item;
   return (
     // On a narrow screen the controls wrap under the name rather than squeezing it out.
-    <div className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1">
       <span
         {...dragHandleProps}
         aria-label={`Move ${link.name}`}
@@ -46,7 +44,7 @@ export function SidebarCustomizeRow({
       <Txt as="span" variant="body-sm" className="min-w-24 flex-1 truncate">
         {link.name}
       </Txt>
-      <span className="ml-auto flex shrink-0 items-center gap-1">
+      <span className="ml-auto flex shrink-0 items-center gap-0.5">
         <Select
           value={placement}
           onValueChange={next => {
@@ -70,29 +68,27 @@ export function SidebarCustomizeRow({
           </SelectContent>
         </Select>
         {moves ? (
-          <DropdownMenu>
-            <DropdownMenu.Trigger
-              render={
-                <Button variant="ghost" size="icon-sm" aria-label={`Move ${link.name} to…`}>
-                  <IconDotGrid1x3Horizontal />
-                </Button>
-              }
-            />
-            <DropdownMenu.Content align="end">
-              <DropdownMenu.Item disabled={!moves.up} onClick={moves.up}>
-                Move up
-              </DropdownMenu.Item>
-              <DropdownMenu.Item disabled={!moves.down} onClick={moves.down}>
-                Move down
-              </DropdownMenu.Item>
-              {moves.toGroups.length > 0 ? <DropdownMenu.Separator /> : null}
-              {moves.toGroups.map(group => (
-                <DropdownMenu.Item key={group.label} onClick={group.move}>
-                  Move to {group.label}
-                </DropdownMenu.Item>
-              ))}
-            </DropdownMenu.Content>
-          </DropdownMenu>
+          // Set apart from the placement select, whose own chevron would otherwise read as a third move button.
+          <span className="ml-1.5 flex items-center gap-0.5">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Move ${link.name} up`}
+              disabled={!moves.up}
+              onClick={moves.up}
+            >
+              <IconChevronTopMedium />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Move ${link.name} down`}
+              disabled={!moves.down}
+              onClick={moves.down}
+            >
+              <IconChevronDownMedium />
+            </Button>
+          </span>
         ) : null}
       </span>
     </div>

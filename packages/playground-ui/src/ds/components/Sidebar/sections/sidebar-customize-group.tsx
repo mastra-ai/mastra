@@ -5,10 +5,11 @@ import type { SidebarCustomizeRowMoves } from './sidebar-customize-row';
 import type { SidebarLayoutGroup } from './sidebar-layout';
 import type { SidebarLinkPlacement } from './sidebar-visibility';
 import { Button } from '@/ds/components/Button';
-import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Input } from '@/ds/components/Input';
 import { Txt } from '@/ds/components/Txt';
-import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
+import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
+import { IconChevronTopMedium } from '@/ds/icons/central/IconChevronTopMedium';
+import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { SettingsContainer } from '@/ds/new/settings';
 
 /** A group in Customize sidebar: its name, its actions, and its links in an inset card that links drop into. */
@@ -55,7 +56,7 @@ export function SidebarCustomizeGroup({
   };
 
   return (
-    <section aria-label={label} className="space-y-2">
+    <section aria-label={label} className="space-y-1.5">
       <div className="flex min-h-8 items-center gap-2">
         {group.custom ? (
           <Input
@@ -74,40 +75,49 @@ export function SidebarCustomizeGroup({
             {label}
           </Txt>
         )}
-        <DropdownMenu>
-          <DropdownMenu.Trigger
-            render={
-              <Button variant="ghost" size="icon-sm" aria-label={`${label} actions`} className="ml-auto">
-                <IconDotGrid1x3Horizontal />
-              </Button>
-            }
-          />
-          <DropdownMenu.Content align="end">
-            <DropdownMenu.Item disabled={isFirst} onClick={() => onMove(-1)}>
-              Move up
-            </DropdownMenu.Item>
-            <DropdownMenu.Item disabled={isLast} onClick={() => onMove(1)}>
-              Move down
-            </DropdownMenu.Item>
-            {group.custom ? (
-              <DropdownMenu.Item variant="destructive" onClick={onRemove}>
-                Delete group
-              </DropdownMenu.Item>
-            ) : null}
-          </DropdownMenu.Content>
-        </DropdownMenu>
+        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Move ${label} up`}
+            disabled={isFirst}
+            onClick={() => onMove(-1)}
+          >
+            <IconChevronTopMedium />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Move ${label} down`}
+            disabled={isLast}
+            onClick={() => onMove(1)}
+          >
+            <IconChevronDownMedium />
+          </Button>
+          {group.custom ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`Delete ${label}`}
+              tooltip="Delete group"
+              onClick={onRemove}
+            >
+              <IconCrossMedium />
+            </Button>
+          ) : null}
+        </span>
       </div>
-      <SettingsContainer>
+      <SettingsContainer className="*:py-1!">
         <Droppable droppableId={group.key} renderClone={renderClone}>
           {(provided: DroppableProvided, snapshot: DroppableStateSnapshot) => (
-            <div ref={provided.innerRef} {...provided.droppableProps} className="flex min-h-9 flex-col">
+            <div ref={provided.innerRef} {...provided.droppableProps} className="flex min-h-8 flex-col">
               {group.links.map((item, index) => (
                 <Draggable key={item.id} draggableId={item.id} index={index}>
                   {draggable => (
                     <div
                       ref={draggable.innerRef}
                       {...draggable.draggableProps}
-                      className="border-separator py-1 not-first:border-t"
+                      className="border-separator py-0.5 not-first:border-t"
                     >
                       <SidebarCustomizeRow
                         item={item}
@@ -121,7 +131,7 @@ export function SidebarCustomizeGroup({
               ))}
               {provided.placeholder}
               {group.links.length === 0 && !snapshot.isDraggingOver ? (
-                <Txt as="p" variant="body-sm" tone="muted" className="flex min-h-9 items-center">
+                <Txt as="p" variant="body-sm" tone="muted" className="flex min-h-8 items-center">
                   Drag links here.
                 </Txt>
               ) : null}
