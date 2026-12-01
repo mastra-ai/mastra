@@ -91,7 +91,13 @@ const agent = await platform.createAgent({
     name: 'environments',
     type: 'PlatformEnvironments',
     description:
-      "The project's environments: `list()` and `create({ name, type, branch?, region? })`, where `type` is `'production'`, `'staging'`, or `'preview'`.",
+      "The project's environments. `list()`, `get(environmentId)`, `create({ name, type, branch?, region? })` where `type` is `'production'`, `'staging'`, or `'preview'`, and `update(environmentId, input)`. `setVars(environmentId, vars)` and `unsetVars(environmentId, names)` change some environment variables and keep the rest. `delete(environmentId, { immediate? })` returns `undoUntil`, the deadline for `restore(environmentId)`, unless `immediate` removes it at once. `restart(environmentId)` restarts the current deploy, so it fails on an environment that was never deployed. `listDeploys()`, `getDeploy()`, `deployLogs()`, and `cancelDeploy()` take the environment ID and, except `listDeploys()`, a deploy ID.",
+  },
+  {
+    name: 'gateway',
+    type: 'PlatformGateway',
+    description:
+      "The project's Mastra Gateway keys and usage. `listKeys()`, `createKey({ label, region?, allowedModels?, spendLimit?, ... })` which returns the key's secret once, `updateKey(keyId, { label?, spendLimit?, expectedRevision? })`, `revokeKey(keyId)`, and `keyBudget(keyId)`, which is `null` for a key without a spend limit. `listModels({ region? })` lists the models a key can use, and `usage({ from, to, groupBy?, view? })` reports the project's requests, or its attempts with `view: 'attempts'`.",
   },
   {
     name: 'memoryInstances',
@@ -119,7 +125,19 @@ const agent = await platform.createAgent({
     name: 'sandboxes',
     type: 'PlatformSandboxes',
     description:
-      "The platform's records of the project's sandboxes: `list(environmentId)` and `get(sandboxId)`. Use `createSandbox()` or `getSandbox()` to run commands.",
+      "The platform's records of the project's sandboxes: `list(environmentId)` and `get(sandboxId)`. `exec(sandboxId, command, { cwd?, env?, timeoutSeconds? })` runs one shell command through the platform and resolves with its `exitCode`, `stdout`, `stderr`, and `timedOut`. Use `createSandbox()` or `getSandbox()` for a sandbox an agent works in.",
+  },
+  {
+    name: 'browsers',
+    type: 'PlatformBrowsers',
+    description:
+      "The project's hosted browser sessions. `capabilities()`, `create({ environmentId, ... })`, `list(environmentId)`, `get(sessionId)`, and `end(sessionId)`. `cdpUrl(sessionId)` and `liveView(sessionId, { readOnly? })` return short-lived URLs that grant control of the browser, so treat them as secrets. `activity()`, `recordings()`, and `usage(environmentId, { days? })` report what sessions did. To give an agent a browser, use `createBrowser()`.",
+  },
+  {
+    name: 'datasets',
+    type: 'PlatformDatasets',
+    description:
+      "The project's datasets and experiments, with the methods of `mastra.datasets`: `create()`, `get()`, `list()`, `delete()`, `getExperiment()`, `deleteExperiment()`, and `compareExperiments()`. The datasets it returns have the methods of core's `Dataset`, so code written for `mastra.datasets` works with `project.datasets`.",
   },
 ]}
 />
@@ -220,6 +238,22 @@ Starts a sandbox and resolves once it's running. Returns a [`PlatformSandbox`](/
 ### `getSandbox(sandboxId, options?)`
 
 Reconnects to a sandbox started earlier and returns it as a [`PlatformSandbox`](/reference/workspace/platform-sandbox). Throws when the sandbox no longer exists, instead of starting a new one.
+
+### `createBrowser(options?)`
+
+Returns a `PlatformBrowser` for an agent's `browser` option. It makes no request: browsers start in the project when the agent first uses one. By default each thread gets its own browser. With `scope: 'shared'`, every thread drives one browser. `options.environmentId` falls back to `MASTRA_ENVIRONMENT_ID`, and `options.session` sets `idleTimeoutSeconds`, `maxDurationSeconds`, `stealth`, and `recording` for every browser it starts.
+
+```typescript
+import { Agent } from '@mastra/core/agent'
+
+const agent = new Agent({
+  id: 'researcher',
+  name: 'Researcher',
+  instructions: 'Look things up on the web.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  browser: platform.createBrowser({ environmentId: 'env_123' }),
+})
+```
 
 ### `getFilesystem(filesystemId, options?)`
 
