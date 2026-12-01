@@ -119,7 +119,7 @@ import {
   resolveOmRoleModel,
   saveSettings,
 } from './onboarding/settings.js';
-import { getToolCategory } from './permissions.js';
+import { createDefaultRules, getToolCategory } from './permissions.js';
 import { PluginManager } from './plugins/manager.js';
 import { PluginSignalLane } from './plugins/signal-lane.js';
 import type { PluginProcessorEntries } from './plugins/types.js';
@@ -1115,8 +1115,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     // holding is judged by its own saved rules. Without saved rules it uses the
     // initial rules, as core does for a thread it opens.
     if (session.thread.getId() !== threadId) {
-      baseState.permissionRules = (metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined) ??
-        config?.initialState?.permissionRules ?? { categories: {}, tools: {} };
+      baseState.permissionRules =
+        (metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined) ?? initialPermissionRules;
     }
     let notificationState = baseState;
     const getNotificationState = () => ({ ...notificationState });
@@ -1781,7 +1781,13 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // Build initial state with global preferences. OM knobs are skipped when the
   // host persists memory settings elsewhere (`disableSettingsOmSeed`) so the
   // machine-local settings.json never leaks into server sessions.
-  const globalInitialState: Partial<MastraCodeState> = {};
+  const defaultPermissionRules = createDefaultRules();
+  const configuredPermissionRules = config?.initialState?.permissionRules;
+  const initialPermissionRules: MastraCodeState['permissionRules'] = {
+    categories: { ...defaultPermissionRules.categories, ...configuredPermissionRules?.categories },
+    tools: { ...defaultPermissionRules.tools, ...configuredPermissionRules?.tools },
+  };
+  const globalInitialState: Partial<MastraCodeState> = { permissionRules: initialPermissionRules };
   if (!config?.disableSettingsOmSeed) {
     if (observerModelSelection === 'auto') {
       globalInitialState.observerModelSelection = 'auto';
@@ -1918,6 +1924,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       yolo: true,
       ...globalInitialState,
       ...config?.initialState,
+      permissionRules: initialPermissionRules,
       // configDir must always win over initialState spreads to stay in sync
       // with MCP/hooks/storage which were already initialized with this value.
       configDir,

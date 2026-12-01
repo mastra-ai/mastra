@@ -420,6 +420,10 @@ vi.mock('../onboarding/settings.js', () => ({
 }));
 
 vi.mock('../permissions.js', () => ({
+  createDefaultRules: vi.fn(() => ({
+    categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' },
+    tools: {},
+  })),
   getToolCategory: vi.fn(),
 }));
 
@@ -2640,6 +2644,36 @@ describe('createMastraCode', () => {
     );
     const hasGithub = agentConfigs.some(config => config?.signals?.some(signal => signal.id === 'github-signals'));
     expect(hasGithub).toBe(false);
+  });
+
+  it('uses Mastra Code permission defaults when a woken thread has no saved rules', async () => {
+    controllerGetCurrentThreadIdMock.mockReturnValue('active-thread');
+    controllerStateMock = {
+      permissionRules: { categories: { edit: 'allow' }, tools: {} },
+    };
+    controllerThreadMetadataMock = {};
+    const { createMastraCode } = await import('../index.js');
+    await createMastraCode();
+    const codeAgentConfig = agentConstructorMock.mock.calls
+      .map(call => call[0] as Record<string, any>)
+      .find(config => config.notifications);
+    const decide = codeAgentConfig?.notifications?.deliveryPolicy?.decide;
+
+    const decision = await decide({
+      record: {
+        priority: 'medium',
+        source: 'github',
+        resourceId: 'project-resource',
+        threadId: 'notification-thread',
+      },
+      threadState: 'idle',
+      now: new Date('2026-09-15T00:00:00.000Z'),
+    });
+
+    expect(decision.streamOptions.requestContext.get('controller').getState().permissionRules).toEqual({
+      categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' },
+      tools: {},
+    });
   });
 
   it('binds deferred-notification model, state, and fallback persistence to the target thread', async () => {

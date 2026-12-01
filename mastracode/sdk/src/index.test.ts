@@ -191,7 +191,13 @@ vi.mock('./onboarding/settings.js', () => ({
   toCustomProviderModelId: vi.fn(),
 }));
 
-vi.mock('./permissions.js', () => ({ getToolCategory: vi.fn() }));
+vi.mock('./permissions.js', () => ({
+  createDefaultRules: vi.fn(() => ({
+    categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' },
+    tools: {},
+  })),
+  getToolCategory: vi.fn(),
+}));
 
 vi.mock('./providers/claude-max.js', () => ({
   setAuthStorage: vi.fn(),
@@ -468,6 +474,23 @@ describe('createAuthStorage', () => {
 describe('settings.json OM seeding', () => {
   beforeEach(() => {
     controllerInitialStates.length = 0;
+  });
+
+  it('seeds Mastra Code permission defaults while preserving caller overrides', async () => {
+    const { createMastraCode } = await import('./index.js');
+
+    await createMastraCode({
+      cwd: '/tmp/project-permission-defaults',
+      initialState: {
+        permissionRules: { categories: { execute: 'allow' }, tools: { write_file: 'deny' } },
+      },
+    });
+
+    expect(controllerInitialStates).toHaveLength(1);
+    expect(controllerInitialStates[0]!.permissionRules).toEqual({
+      categories: { read: 'allow', edit: 'ask', execute: 'allow', mcp: 'ask' },
+      tools: { write_file: 'deny' },
+    });
   });
 
   it('seeds OM knobs from settings.json by default', async () => {
