@@ -562,9 +562,8 @@ export class LinearIntegration implements FactoryIntegration {
     url.searchParams.set('client_id', this.#clientId);
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('response_type', 'code');
-    // `comments:create` lets the agent's linear_create_comment tool post
-    // comments; everything else the integration does is read-only.
-    url.searchParams.set('scope', 'read,comments:create');
+    // Linear's issue-specific scope allows updates without broad write access.
+    url.searchParams.set('scope', 'read,comments:create,issues:create');
     url.searchParams.set('state', state);
     url.searchParams.set('prompt', 'consent');
     return url.toString();
