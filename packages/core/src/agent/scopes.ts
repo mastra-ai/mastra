@@ -128,6 +128,31 @@ export function restoreRunAgentScopes(requestContext: RequestContext<any>): void
 }
 
 /**
+ * Reads the scope set Core persisted with a suspended run. `undefined` marks a run suspended before
+ * the scopes upgrade; a recorded set, `[]` included, is authoritative.
+ *
+ * A malformed set is corrupted persisted state, a system fault rather than a caller error, so the
+ * error carries no `details.status` and server handlers surface it as HTTP 500. It is never coerced
+ * to "no scopes": that would drop the run's scopes and falsely reject re-supplied ones as additions.
+ */
+export function readPersistedRunScopes(
+  scopes: unknown,
+  malformed: { text: string; details: Record<string, string> },
+): string[] | undefined {
+  if (scopes === undefined) return undefined;
+  if (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string')) {
+    throw new MastraError({
+      id: 'AGENT_SCOPES_INVALID',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.SYSTEM,
+      text: malformed.text,
+      details: malformed.details,
+    });
+  }
+  return scopes;
+}
+
+/**
  * True when Mastra has a registered server that does not mark itself as reserving agent scopes.
  * Such a server (released before agent scopes) passes a request body's `scopes` option and
  * `requestContext.mastra__scopes` through to the agent.
