@@ -5711,6 +5711,7 @@ export type PostAgentsAgentIdRunsRunIdAbort_PathParams = {
 
 export type PostAgentsAgentIdRunsRunIdAbort_Response = {
   aborted: boolean;
+  reason?: 'finished' | undefined;
 };
 
 export type PostAgentsAgentIdRunsRunIdAbort_Request = Simplify<
