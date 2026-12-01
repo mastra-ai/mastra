@@ -282,6 +282,14 @@ function specsFor(chat: Chat): Promise<ChatToolSpecs> {
   return specs;
 }
 
+/**
+ * The SDK posts a string body as plain text, so the markdown agents write (links, bold) would show raw. Post it as
+ * markdown, which each adapter converts to its platform's format.
+ */
+function asMarkdownBody(input: Record<string, unknown>): Record<string, unknown> {
+  return typeof input.message === 'string' ? { ...input, message: { markdown: input.message } } : input;
+}
+
 /** Which id each tool targets, and whether it reads or posts there. */
 const CHAT_TOOLS = {
   fetchMessages: { target: 'threadId', post: false },
@@ -337,7 +345,7 @@ export async function createChannelTools(options: CreateChannelToolsOptions = {}
         const scope = await resolve(context);
         await check(scope, input as Record<string, unknown>);
         const spec = (await specsFor(scope.chat))[name]!;
-        return spec.execute(input);
+        return spec.execute(asMarkdownBody(input as Record<string, unknown>));
       },
     });
   };

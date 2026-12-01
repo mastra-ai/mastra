@@ -74,6 +74,17 @@ describe('createChannelTools', () => {
     expect(adapter.postMessage).toHaveBeenCalledWith('test:C1:1700000000.000200', expect.anything());
   });
 
+  it('posts a string body as markdown, so links and bold render', async () => {
+    const { adapter, run } = await setup();
+    const text = '**Board:** [#32082](https://github.com/mastra-ai/mastra/pull/32082)';
+
+    await run('postMessage', { threadId: OWN_THREAD, message: text });
+    expect(adapter.postMessage).toHaveBeenLastCalledWith(OWN_THREAD, expect.objectContaining({ markdown: text }));
+
+    await run('postMessage', { threadId: OWN_THREAD, message: { raw: 'as is' } });
+    expect(adapter.postMessage).toHaveBeenLastCalledWith(OWN_THREAD, expect.objectContaining({ raw: 'as is' }));
+  });
+
   it('refuses a channel outside the allowed set', async () => {
     const { adapter, run } = await setup();
 
