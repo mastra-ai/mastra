@@ -1959,19 +1959,29 @@ export class WorkflowEventProcessor extends EventProcessor {
 
     // Decide before the suspension is announced: a caller that hears of it can resume the run at
     // once and set it running again. A stored suspension sets the run suspended before this event
-    // is published, so a row still running here, stored only as bookkeeping, holds no suspension
-    // stored since the run last started. A time-travelled run may hold one stored before that,
-    // under a header its caller set running, so it keeps its row. Only the record this execution
-    // stored is deleted, identified by the id its events carry. On storage v1 a resumed run carries
-    // none; a nested run started fresh after its parent resumed carries its own even though it
-    // inherits the parent's resume. On storage v2 every run is stored while it runs, so a resumed run
-    // that suspends again and declines that snapshot carries one too, and its leftover running row
-    // is deleted; that row held no suspension it could be resumed from.
+    // is published, so a row still running here, stored only for the guards, holds no suspension
+    // stored since the run last started. A run that was itself restarted, resumed or time-travelled
+    // may hold one stored before that, under a header its caller set running, so it keeps its row.
+    // A nested run started fresh after its parent resumed carries the parent's resume, whose target
+    // is not one of its own steps; on a store with step guards its row exists only for the guards.
+    // On storage v1 a resumed run writes no running record when it starts, so a running bookkeeping
+    // record carrying this execution's id was written fresh by it, whatever resume its events
+    // inherited (a nested run started after its parent resumed, possibly reusing a step id of the
+    // resumed workflow). Storage v2 stores every run while it runs, resumed ones included.
+    // Only the record this execution stored is deleted, identified by the id its events carry.
     const runStorage = this.#runStorage(args.workflowId, runId);
     let cleanupSnapshotId: string | undefined;
     if (guardedOnlySnapshotId !== undefined && !restart) {
       try {
-        const header = timeTravel ? undefined : await runStorage.loadHeader();
+        const inheritedResume =
+          !!parentWorkflow &&
+          !timeTravel &&
+          !!resumeSteps?.length &&
+          !workflow?.stepGraph.some(entry => getStepIds(entry).includes(resumeSteps[0]!));
+        const cleansUp =
+          (!timeTravel && (!resumeSteps?.length || currentStorageVersion() === 1)) ||
+          (inheritedResume && this.#guardsSteps(await this.mastra.getStorage()?.getStore('workflows')));
+        const header = cleansUp ? await runStorage.loadHeader() : undefined;
         // Never delete a resumable snapshot.
         if (
           header?.guardedOnlySnapshot === true &&
