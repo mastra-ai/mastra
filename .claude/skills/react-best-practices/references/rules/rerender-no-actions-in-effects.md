@@ -89,21 +89,19 @@ Use a route `action`, not a `loader`, for a write. Loaders run on GET navigation
 **Correct (an effect that survives mount, cleanup, mount):**
 
 ```tsx
-function SessionEvents({ sessionId }: { sessionId: string }) {
-  const queryClient = useQueryClient();
+function useSessionEvents(sessionId: string, onEvent: (event: MessageEvent<string>) => void) {
+  const handleEvent = useEffectEvent(onEvent);
 
   useEffect(() => {
     const source = new EventSource(`/api/sessions/${sessionId}/events`);
-    source.onmessage = () => void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
+    source.onmessage = event => handleEvent(event);
 
     return () => source.close();
-  }, [sessionId, queryClient]);
-
-  return null;
+  }, [sessionId]);
 }
 ```
 
-The effect opens a connection and its cleanup closes it. StrictMode opens, closes, and opens again, and ends with one live connection. No ref guard is needed because nothing breaks when it runs twice.
+The effect opens a connection and its cleanup closes it. StrictMode opens, closes, and opens again, and ends with one live connection. No ref guard is needed because nothing breaks when it runs twice. The Effect Event reads the latest `onEvent` without reconnecting when the caller passes a new function (`rerender-useeffect-function-calls`).
 
 ## Review Smells
 
