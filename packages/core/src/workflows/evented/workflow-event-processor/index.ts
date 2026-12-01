@@ -1266,10 +1266,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     // back to the resourceId carried on the event, which is how schedule-fired
     // runs — that have no pre-existing snapshot — get attributed.
     const runStorage = this.#runStorage(workflow.id, runId);
-    const resourceId = (await runStorage.loadResourceId()) ?? eventResourceId;
     // The process that started the run saved its resume tracing context with the run record. This
     // worker may have no live span for the run, so a suspend here can only save what it carries over.
-    const header = await runStorage.loadHeader();
+    // Both read the same row and nothing is written between them, so they don't wait on each other.
+    const [storedResourceId, header] = await Promise.all([runStorage.loadResourceId(), runStorage.loadHeader()]);
+    const resourceId = storedResourceId ?? eventResourceId;
     const tracingContext = header?.tracingContext;
 
     // Check shouldPersistSnapshot option - default to true if not specified
