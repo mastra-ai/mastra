@@ -1646,7 +1646,7 @@ describe('Agent Routes Authorization', () => {
       ];
 
       it.each(routeCases)(
-        'rejects a lone %s surrogate in %s on the %s route before the ownership lookup',
+        '%s route rejects a lone %s surrogate in %s before the ownership lookup',
         async (routeName, kind, field) => {
           const surrogate = kind === 'high' ? loneHigh : loneLow;
           const malformed = `${field}${surrogate}-x`;
