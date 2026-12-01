@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
-import { useDebounce } from 'use-debounce';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 
 import { highlight } from '../CodeEditor/highlight';
 import type { HighlightResult } from '../CodeEditor/highlight';
@@ -8,40 +7,56 @@ export interface Highlighted extends HighlightResult {
   lang: string;
 }
 
-const HIGHLIGHT_SAMPLE_INTERVAL_MS = 75;
-
-/** Tokens land a pass behind the code, so the value may still describe the previous code. */
+/**
+ * Tokens land a pass behind the code, so the value may still describe the previous code.
+ *
+ * At most one pass runs at a time. Code that arrives while a pass runs is picked up when it
+ * finishes, so a stream is highlighted as fast as passes complete, never once per delta.
+ */
 export function useHighlight(code: string, lang: string | undefined): Highlighted | null {
   const [highlighted, setHighlighted] = useState<Highlighted | null>(null);
   // Read by the next pass so a streaming block re-parses only its new tail.
   const latest = useRef<Highlighted | null>(null);
-  // maxWait equal to the delay turns the debounce into a throttle.
-  const [sampledCode, sampler] = useDebounce(code, HIGHLIGHT_SAMPLE_INTERVAL_MS, {
-    leading: true,
-    maxWait: HIGHLIGHT_SAMPLE_INTERVAL_MS,
+  const passRunning = useRef(false);
+  const mounted = useRef(false);
+
+  const currentInput = useEffectEvent(() => ({ code, lang }));
+
+  const runPasses = useEffectEvent(async () => {
+    passRunning.current = true;
+    try {
+      let input = currentInput();
+      while (mounted.current && input.lang) {
+        const previous = latest.current?.lang === input.lang ? latest.current : undefined;
+        if (previous?.code === input.code) return;
+
+        const result = await highlight(input.code, input.lang, previous).catch(() => null);
+        if (!mounted.current) return;
+        if (result?.tokens.length) {
+          latest.current = { ...result, lang: input.lang };
+          setHighlighted(latest.current);
+        }
+
+        const next = currentInput();
+        if (next.code === input.code && next.lang === input.lang) return;
+        input = next;
+      }
+    } finally {
+      passRunning.current = false;
+    }
   });
 
-  // With `leading`, use-debounce's pending timer still calls setState after unmount.
-  useEffect(() => () => sampler.cancel(), [sampler]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
-    if (!lang) return;
-
-    let cancelled = false;
-    const previous = latest.current?.lang === lang ? latest.current : undefined;
-
-    void highlight(sampledCode, lang, previous)
-      .then(result => {
-        if (cancelled || !result?.tokens.length) return;
-        latest.current = { ...result, lang };
-        setHighlighted(latest.current);
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
-  }, [sampledCode, lang]);
+    if (!lang || passRunning.current) return;
+    void runPasses();
+  }, [code, lang]);
 
   return lang ? highlighted : null;
 }
