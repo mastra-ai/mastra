@@ -27,6 +27,7 @@ import {
   boardFlow,
   boardForWorkItem,
   cardBoardFlow,
+  FACTORY_AGENT_ID,
   hasPullRequest,
   isPullRequestCard,
   isTerminalWorkItem,
@@ -1333,6 +1334,14 @@ export class FactoryDecisionDispatcher {
     try {
       const decision = validateFactoryRuleDecision(record.decision, record.causalChain.length);
       if (decision.type === 'reject') throw new Error('Deferred Factory decisions cannot reject.');
+      // Only a board another host stored can queue it. Refused before the approval gate: an
+      // approval would start nothing either.
+      if (decision.type === 'invokeSkill' && decision.agentId !== undefined && decision.agentId !== FACTORY_AGENT_ID) {
+        throw new FactoryDispatchError(
+          'unsupported_agent',
+          `This phase runs on agent '${decision.agentId}', and Factory runs only '${FACTORY_AGENT_ID}'.`,
+        );
+      }
       if (await this.#needsApproval(record, decision)) {
         const proposed = await this.#storage.proposeDeferredDecision(leaseIdentity(record, this.#ownerId), new Date());
         if (!proposed) throw new Error('Factory decision lease was lost before approval could be requested.');

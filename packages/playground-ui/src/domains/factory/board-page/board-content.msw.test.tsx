@@ -8,10 +8,12 @@ import type {
   IntakeRouteListResponse,
   RunQueueResponse,
   SessionActivityResponse,
+  StoredBoardResponse,
   WireAuditPage,
   WorkItemFilterOptionsResponse,
 } from '@mastra/client-js';
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
@@ -81,14 +83,15 @@ const navigation: BoardNavigation = {
   replaceSearchParams: () => {},
 };
 
-function serveBoard() {
+function serveBoard(board: InstalledBoardInfo = definition, agents?: BoardCatalogResponse['agents']) {
   server.use(
     http.get(`${API}/boards/work/phases`, () =>
       HttpResponse.json({
-        phases: [
-          { phase: 'backlog', total: 1, cards: [{ id: 'w1', version: 'v1' }] },
-          { phase: 'build', total: 0, cards: [] },
-        ],
+        phases: board.phases.map(phase =>
+          phase.id === 'backlog'
+            ? { phase: phase.id, total: 1, cards: [{ id: 'w1', version: 'v1' }] }
+            : { phase: phase.id, total: 0, cards: [] },
+        ),
         related: [],
         relatedTotal: 0,
         boardTotal: 1,
@@ -96,7 +99,25 @@ function serveBoard() {
         workItems: [card],
       } satisfies BoardPhasesResponse),
     ),
-    http.get(`${API}/boards`, () => HttpResponse.json({ boards: [definition] } satisfies BoardCatalogResponse)),
+    http.get(`${API}/boards`, () =>
+      HttpResponse.json({ boards: [board], ...(agents ? { agents } : {}) } satisfies BoardCatalogResponse),
+    ),
+    // The phase card reads the stored board to switch how the phase starts.
+    http.get(`${API}/boards/work`, () =>
+      HttpResponse.json({
+        board: {
+          key: board.id,
+          name: board.title,
+          description: null,
+          phases: board.phases.map(phase => ({ key: phase.id, name: phase.title, kind: phase.kind })),
+          revision: 1,
+          source: 'stored',
+          editable: true,
+          problems: [],
+        },
+        canEdit: true,
+      } satisfies StoredBoardResponse),
+    ),
     http.get(`${API}/intake-routes`, () =>
       HttpResponse.json({ intakeRoutes: [], canEdit: true } satisfies IntakeRouteListResponse),
     ),
@@ -140,6 +161,57 @@ describe('BoardContent', () => {
       expect(await screen.findByText('Fix the login redirect')).toBeTruthy();
       expect(screen.getAllByText('Backlog').length).toBeGreaterThan(0);
       expect(screen.getAllByText('Build').length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('when the host runs some phases on its own agents', () => {
+    const agents: BoardCatalogResponse['agents'] = [
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'support-agent', name: 'Support' },
+      { id: 'billing-agent' },
+    ];
+    const working = { kind: 'working', nextPhases: [], transitions: [] } as const;
+    const board: InstalledBoardInfo = {
+      ...definition,
+      phases: [
+        { id: 'backlog', name: 'Backlog', title: 'Backlog', kind: 'resting', nextPhases: ['triage'], transitions: [] },
+        { id: 'triage', name: 'Triage', title: 'Triage', ...working, agentId: 'support-agent' },
+        { id: 'refund', name: 'Refund', title: 'Refund', ...working, agentId: 'billing-agent', skill: 'refund-order' },
+        { id: 'build', name: 'Build', title: 'Build', ...working, agentId: 'code-agent', skill: 'factory-build' },
+      ],
+    };
+
+    /** The steps of the phase card that hovering the phase's header opens. */
+    async function phaseCard(phase: string, header: string) {
+      serveBoard(board, agents);
+      renderWithProviders(
+        <BoardNavigationProvider value={navigation}>
+          <BoardContent factoryProjectId={FP} kind="work" definition={board} host={host} />
+        </BoardNavigationProvider>,
+      );
+      await userEvent.setup().hover(await screen.findByRole('link', { name: header }));
+      return within(await screen.findByRole('list', { name: `${phase}, step by step` }));
+    }
+
+    it('names the agent that works a phase, even one that runs no skill', async () => {
+      const card = await phaseCard('Triage', 'Triage runs on Support. Started by hand.');
+
+      expect(card.getByText('Support')).toBeTruthy();
+      expect(card.queryByText('Waits for someone')).toBeNull();
+    });
+
+    it('names an agent the host gave no name by its id, with the skill it runs', async () => {
+      const card = await phaseCard('Refund', 'Refund runs refund-order on billing-agent. Started by hand.');
+
+      expect(card.getByText('billing-agent')).toBeTruthy();
+      expect(card.getByText('refund-order')).toBeTruthy();
+    });
+
+    it('names no agent on a phase the default agent works', async () => {
+      const card = await phaseCard('Build', 'Build runs factory-build. Started by hand.');
+
+      expect(card.getByText('factory-build')).toBeTruthy();
+      expect(card.queryByText('code-agent')).toBeNull();
     });
   });
 });
