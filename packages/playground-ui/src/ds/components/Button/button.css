@@ -10,8 +10,11 @@
 }
 
 /* A spinner in a button's icon slot is sized to the label, not to the icon it stands in for. Labels are 13px at every
- * rung, so one size fits them all: the small Spinner as ProgressStatus shows it. It sits centred in the icon's box. */
+ * rung, so one size and stroke fit them all, whatever `size` the Spinner was given: the small Spinner as ProgressStatus
+ * shows it. It sits centred in the icon's box. */
 :is(button, a) > :is([data-slot='icon'], [data-slot='button-icon'], [data-slot='button-icon-end']) > .spinner {
+  --spinner-stroke: 2.8;
+
   width: var(--spacing-icon-sm);
   height: var(--spacing-icon-sm);
 }
