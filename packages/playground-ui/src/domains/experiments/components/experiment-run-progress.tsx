@@ -5,7 +5,7 @@ import { QUEUED_MESSAGE, RUNNING_MESSAGES } from './experiment-run-messages';
 import { useNow } from '@/domains/experiments/hooks/use-now';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Metadata } from '@/ds/components/Metadata';
-import { RotatingText } from '@/ds/components/RotatingText';
+import { ProgressStatus } from '@/ds/components/ProgressStatus';
 import { Spinner } from '@/ds/components/Spinner';
 import { formatDuration } from '@/utils/duration';
 
@@ -33,7 +33,7 @@ export function ExperimentRunProgress({ experiment }: ExperimentRunProgressProps
       titleSlot={isQueued ? 'Experiment queued' : 'Experiment in progress'}
       descriptionSlot={
         <span className="flex flex-col items-center gap-1">
-          <span>{isQueued ? QUEUED_MESSAGE : <RotatingText messages={RUNNING_MESSAGES} />}</span>
+          <ProgressStatus messages={isQueued ? QUEUED_MESSAGE : RUNNING_MESSAGES} order="shuffle" icon={false} />
           <Metadata className="justify-center tabular-nums">
             <Metadata.Item>
               {finishedCount} / {totalItems} {noun} finished
