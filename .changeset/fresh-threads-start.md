@@ -8,3 +8,5 @@
 ```ts
 const session = await controller.createSession({ createInitialThread: false, resumeLatestThread: false });
 ```
+
+`@mastra/code-sdk` now needs `@mastra/core` `>=1.87.0-alpha.19`, the first Core release with `resumeLatestThread`. With an older Core, `createMastraCode({ resumeLatestThread: false })` would still resume the latest thread.
