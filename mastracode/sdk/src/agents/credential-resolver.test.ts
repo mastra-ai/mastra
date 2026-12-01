@@ -238,6 +238,78 @@ describe('credential store provider registry', () => {
     expect(resolveTenantFromRequestContext(child)).toEqual(tenant);
   });
 
+  function deferred<T>() {
+    let settle!: { resolve: (value: T) => void; reject: (error: unknown) => void };
+    const promise = new Promise<T>((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    return { promise, ...settle };
+  }
+
+  it('gives each overlapping preparation of one context a usable tenant, whichever finishes first', async () => {
+    const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'user' as const };
+    const store = fakeStore({});
+    const lookups: Array<ReturnType<typeof deferred<typeof tenant>>> = [];
+    setCredentialStoreProvider(
+      () => store,
+      async () => {
+        const lookup = deferred<typeof tenant>();
+        lookups.push(lookup);
+        return lookup.promise;
+      },
+    );
+    const readStore = withCredentialTenantPreparation(({ requestContext }) => resolveCredentialStore(requestContext));
+
+    for (const finishOrder of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      const ctx = new RequestContext();
+      lookups.length = 0;
+      const reads = [readStore({ requestContext: ctx }), readStore({ requestContext: ctx })];
+      await vi.waitFor(() => expect(lookups).toHaveLength(2));
+      for (const index of finishOrder) {
+        lookups[index]!.resolve(tenant);
+        await reads[index];
+      }
+      await expect(Promise.all(reads)).resolves.toEqual([store, store]);
+      expect(resolveTenantFromRequestContext(ctx)).toEqual(tenant);
+    }
+  });
+
+  it('keeps a newer successful preparation when an older overlapping one fails afterwards', async () => {
+    const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'user' as const };
+    const store = fakeStore({});
+    const lookups: Array<ReturnType<typeof deferred<typeof tenant | undefined>>> = [];
+    setCredentialStoreProvider(
+      () => store,
+      async () => {
+        const lookup = deferred<typeof tenant | undefined>();
+        lookups.push(lookup);
+        return lookup.promise;
+      },
+    );
+    const readStore = withCredentialTenantPreparation(({ requestContext }) => resolveCredentialStore(requestContext));
+    const ctx = new RequestContext();
+    const older = readStore({ requestContext: ctx });
+    const newer = readStore({ requestContext: ctx });
+    await vi.waitFor(() => expect(lookups).toHaveLength(2));
+
+    lookups[1]!.resolve(tenant);
+    await expect(newer).resolves.toBe(store);
+    lookups[0]!.reject(new Error('database unavailable'));
+    await expect(older).rejects.toThrow('database unavailable');
+    expect(resolveCredentialStore(ctx)).toBe(store);
+
+    // A preparation that starts after the success is newer, so its failure still revokes it.
+    const latest = readStore({ requestContext: ctx });
+    await vi.waitFor(() => expect(lookups).toHaveLength(3));
+    expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
+    lookups[2]!.resolve(undefined);
+    await expect(latest).rejects.toThrow('could not be resolved');
+    expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
+  });
+
   it('fails closed when required host policy is absent, even with a valid principal', async () => {
     const provider = vi.fn(() => fakeStore({}));
     setCredentialStoreProvider(provider, async () => undefined);
