@@ -2,4 +2,4 @@
 "@mastra/core": patch
 ---
 
-Channel post tools (postMessage, postChannelMessage, sendDirectMessage) now post a plain string body as markdown, so links and bold written by an agent render instead of showing raw.
+Channel posting tools (`postMessage`, `postChannelMessage`, and `sendDirectMessage`) now tell agents to pass `{ markdown: "..." }` to render links and emphasis. Plain strings and `{ raw: ... }` bodies keep their existing behavior.

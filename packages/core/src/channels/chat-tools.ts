@@ -282,14 +282,6 @@ function specsFor(chat: Chat): Promise<ChatToolSpecs> {
   return specs;
 }
 
-/**
- * The SDK posts a string body as plain text, so the markdown agents write (links, bold) would show raw. Post it as
- * markdown, which each adapter converts to its platform's format.
- */
-function asMarkdownBody(input: Record<string, unknown>): Record<string, unknown> {
-  return typeof input.message === 'string' ? { ...input, message: { markdown: input.message } } : input;
-}
-
 /** Which id each tool targets, and whether it reads or posts there. */
 const CHAT_TOOLS = {
   fetchMessages: { target: 'threadId', post: false },
@@ -337,15 +329,19 @@ export async function createChannelTools(options: CreateChannelToolsOptions = {}
   ) => {
     const template = templates[name];
     if (!template) return;
+    const formatHint =
+      name === 'sendDirectMessage' || CHAT_TOOLS[name].post
+        ? ' For styled posts (such as links or bold text), pass message as { markdown: "..." }. Use a string for plain text.'
+        : '';
     tools[name] = createTool({
       id: name,
-      description: name === 'sendDirectMessage' ? template.description : `${template.description}${note}`,
+      description: `${template.description}${formatHint}${name === 'sendDirectMessage' ? '' : note}`,
       inputSchema: template.inputSchema,
       execute: async (input: unknown, context) => {
         const scope = await resolve(context);
         await check(scope, input as Record<string, unknown>);
         const spec = (await specsFor(scope.chat))[name]!;
-        return spec.execute(asMarkdownBody(input as Record<string, unknown>));
+        return spec.execute(input as Record<string, unknown>);
       },
     });
   };

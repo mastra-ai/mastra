@@ -53,7 +53,7 @@ async function setup(options: ChannelToolsOptions = {}, adapter = createAdapter(
   await agent.getChannels()!.initialize(mastra);
   const tools = (await createChannelTools(options)) as Record<
     string,
-    { execute: (input: unknown, ctx: unknown) => Promise<unknown> }
+    { description: string; execute: (input: unknown, ctx: unknown) => Promise<unknown> }
   >;
   // A run started by a message in OWN_THREAD.
   const requestContext = new RequestContext();
@@ -74,15 +74,14 @@ describe('createChannelTools', () => {
     expect(adapter.postMessage).toHaveBeenCalledWith('test:C1:1700000000.000200', expect.anything());
   });
 
-  it('posts a string body as markdown, so links and bold render', async () => {
-    const { adapter, run } = await setup();
-    const text = '**Board:** [#32082](https://github.com/mastra-ai/mastra/pull/32082)';
+  it('guides agents to use Markdown objects for styled posts and strings for plain text', async () => {
+    const { tools } = await setup({ directMessages: 'anyone' });
 
-    await run('postMessage', { threadId: OWN_THREAD, message: text });
-    expect(adapter.postMessage).toHaveBeenLastCalledWith(OWN_THREAD, expect.objectContaining({ markdown: text }));
-
-    await run('postMessage', { threadId: OWN_THREAD, message: { raw: 'as is' } });
-    expect(adapter.postMessage).toHaveBeenLastCalledWith(OWN_THREAD, expect.objectContaining({ raw: 'as is' }));
+    for (const name of ['postMessage', 'postChannelMessage', 'sendDirectMessage']) {
+      expect(tools[name]?.description).toContain('{ markdown:');
+      expect(tools[name]?.description).toContain('plain text');
+    }
+    expect(tools.fetchMessages?.description).not.toContain('{ markdown:');
   });
 
   it('refuses a channel outside the allowed set', async () => {
