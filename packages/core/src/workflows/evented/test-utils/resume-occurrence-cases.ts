@@ -1120,6 +1120,58 @@ export function describeResumeOccurrenceCases({
       20_000,
     );
 
+    // The same two levels up: the hand-back from `middle` to `top` completes `top`'s step under the
+    // guard too, so that step must read as running again as well, or `top` stays suspended.
+    it('continues every ancestor after a child nested two levels deep is resumed directly', async () => {
+      let topAfterRuns = 0;
+      const innerAsk = createStep({
+        id: 'inner-ask',
+        inputSchema: Num,
+        outputSchema: Num,
+        resumeSchema: Approval,
+        execute: async ({ inputData, resumeData, suspend }) => (resumeData ? { n: inputData.n + 1 } : suspend({})),
+      });
+      const child = createWorkflow({ id: `deep-child-${randomUUID()}`, inputSchema: Num, outputSchema: Num })
+        .then(innerAsk)
+        .commit();
+      const middle = createWorkflow({ id: `deep-middle-${randomUUID()}`, inputSchema: Num, outputSchema: Num })
+        .then(child)
+        .commit();
+      const top = createWorkflow({ id: `deep-top-${randomUUID()}`, inputSchema: Num, outputSchema: Num })
+        .then(middle)
+        .then(
+          createStep({
+            id: 'top-after',
+            inputSchema: Num,
+            outputSchema: Num,
+            execute: async ({ inputData }) => {
+              topAfterRuns++;
+              return { n: inputData.n + 1 };
+            },
+          }),
+        )
+        .commit();
+      await withHost({ [child.id]: child, [middle.id]: middle, [top.id]: top }, async () => {
+        const run = await top.createRun();
+        expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
+        const middleRunId = (await storedSteps(top.id, run.runId))?.[middle.id]?.suspendPayload?.__workflow_meta
+          ?.runId as string;
+        const childRunId = (await storedSteps(middle.id, middleRunId))?.[child.id]?.suspendPayload?.__workflow_meta
+          ?.runId as string;
+        expect(childRunId).toEqual(expect.any(String));
+        const childRun = await child.createRun({ runId: childRunId });
+        expect(await childRun.resume({ step: 'inner-ask', resumeData: { ok: true } })).toMatchObject({
+          status: 'success',
+        });
+        await expect
+          .poll(async () => (await top.getWorkflowRunById(run.runId))?.status, { timeout: 10_000 })
+          .toBe('success');
+        await drainHandlers();
+        expect((await storedSteps(top.id, run.runId))?.[middle.id]).toMatchObject({ status: 'success' });
+        expect(topAfterRuns).toBe(1);
+      });
+    }, 20_000);
+
     // T10. An evented agent resumed after a tool approval. With one step allowed the agent's loop
     // ends in the resumed iteration, so its finishing step still carries the resume. Delivered
     // twice while its output processor runs, both copies continued the run without the guards, and

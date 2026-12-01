@@ -1344,22 +1344,28 @@ export class WorkflowEventProcessor extends EventProcessor {
       coverNestedRun(parentWorkflow.runId, runId);
     }
 
-    // A child resumed directly leaves the parent's step suspended. Its hand-back completes the
-    // step under the stamp kept there, which the guard only accepts on a running record. This is a
-    // write to the parent's run, so it does not depend on whether this run stores its own. It comes
-    // before that write, which marks the resume as applied, so a redelivery cannot skip it.
+    // A child resumed directly leaves the step of every ancestor that runs it suspended. Each
+    // hand-back up the chain completes its step under the stamp kept there, which the guard only
+    // accepts on a running record. These are writes to the ancestors' runs, so they do not depend
+    // on whether this run stores its own. They come before that write, which marks the resume as
+    // applied, so a redelivery cannot skip them. A foreach level is skipped: its hand-back merges.
     if (guardsSteps && parentWorkflow && resumeSteps?.length && !restart) {
-      const parentIsForeach =
-        this.#resolveLiveParentWorkflow(parentWorkflow)?.stepGraph[parentWorkflow.executionPath[0]!]?.type ===
-        'foreach';
-      const parentStorage = this.#runStorage(parentWorkflow.workflowId, parentWorkflow.runId);
-      const existing = parentIsForeach ? undefined : (await parentStorage.loadStep(workflowId))?.context?.[workflowId];
-      if (existing?.status === 'suspended') {
-        await parentStorage.writeStepResult({
-          stepId: workflowId,
-          result: { ...existing, status: 'running' },
-          requestContext: withoutAuthToken(requestContext),
-        });
+      for (
+        let parent: ParentWorkflow | undefined = parentWorkflow, stepId = workflowId;
+        parent;
+        stepId = parent.workflowId, parent = parent.parentWorkflow
+      ) {
+        const parentIsForeach =
+          this.#resolveLiveParentWorkflow(parent)?.stepGraph[parent.executionPath[0]!]?.type === 'foreach';
+        const parentStorage = this.#runStorage(parent.workflowId, parent.runId);
+        const existing = parentIsForeach ? undefined : (await parentStorage.loadStep(stepId))?.context?.[stepId];
+        if (existing?.status === 'suspended') {
+          await parentStorage.writeStepResult({
+            stepId,
+            result: { ...existing, status: 'running' },
+            requestContext: withoutAuthToken(requestContext),
+          });
+        }
       }
     }
 
