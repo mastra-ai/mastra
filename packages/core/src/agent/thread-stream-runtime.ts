@@ -618,6 +618,8 @@ type PendingIdleSignal<OUTPUT = unknown> = {
   streamOptions?: AgentExecutionOptions<OUTPUT>;
   queueOwnerId?: string;
   cancelled?: boolean;
+  /** Queued with `queueSignal`: it waits for the thread to be idle, so a run in flight elsewhere must not take it. */
+  queued?: boolean;
 };
 
 type PendingContinuation<OUTPUT = unknown> = {
@@ -1001,6 +1003,11 @@ type AgentThreadStreamRuntimeEvent =
       preRun?: boolean;
       /** The sender stored the signal for the run itself, so the run's holder must not store it again. */
       stored?: boolean;
+      /**
+       * Queued input (`queueSignal`, `queueMessage`): the run's holder queues it for after that run instead of
+       * joining it. Absent from senders before this field, whose forwards join the run as before.
+       */
+      queued?: boolean;
     }
   | {
       type: 'idle-signal-enqueued';
@@ -2333,6 +2340,18 @@ export class AgentThreadStreamRuntime {
         // address when a run here answers to it (a caller run ID may look like an encoded owner).
         const runId = answersTo(data.runId) ? data.runId : forwardedSignalRunId(data.runId);
         if (!answersTo(runId)) {
+          return;
+        }
+        // Queued input waits for the run in flight here, as `queueSignal` on this process would. A run that already
+        // ended takes it below for the thread's next turn.
+        const live = data.queued ? state.threadRunsById.get(runId) : undefined;
+        if (live && state.activeThreadRunIds.get(key) === runId && this.#isThreadBlockingRun(state, live)) {
+          const signal = createSignal(data.signal);
+          subscription.admittedSignalIds.add(signal.id);
+          this.queueSignal(live.agent, signal, { runId }, pubsub);
+          if (this.#pendingUserMessageChunk(runId, signal, 'pending')) {
+            this.#publish(pubsub, key, { type: 'user-message-admitted', signalId: signal.id, admittedRunId: runId });
+          }
           return;
         }
         // A storage-backed run that ended here, last on the thread, keeps a late signal for the thread's next turn.
@@ -7010,7 +7029,12 @@ export class AgentThreadStreamRuntime {
       }
       // Only now is a held forward tracked, so the count never dips while the message moves to it.
       this.#notifyThreadEvents(state);
-      if (ownerRunId && this.#mayStoreForRunHeldElsewhere(state, pendingIdle.agent, forwardedSignalRunId(ownerRunId))) {
+      // A run claims every pending row of its thread, so queued input travels as an event its holder queues.
+      if (
+        ownerRunId &&
+        !pendingIdle.queued &&
+        this.#mayStoreForRunHeldElsewhere(state, pendingIdle.agent, forwardedSignalRunId(ownerRunId))
+      ) {
         // A run that closed first takes nothing, as an owner whose run ended drops a forward; a held user message
         // is queued again here once the lease stops naming that run.
         const stored = await this.#forwardSignal(
@@ -7042,6 +7066,7 @@ export class AgentThreadStreamRuntime {
           runId: ownerRunId,
           signal: this.#serializeSignal(pendingIdle.signal),
           sourceId: this.#getSourceId(),
+          ...(pendingIdle.queued ? { queued: true } : {}),
         }).catch(() => {});
       }
       const drained = await this.#drainPendingIdleSignals(
@@ -9088,6 +9113,7 @@ export class AgentThreadStreamRuntime {
         threadId,
         streamOptions: queuedStreamOptions,
         queueOwnerId: target.queueOwnerId,
+        queued: true,
       });
       state.pendingIdleSignalsByThread.set(key, idleQueue);
       const control = this.#ensureThreadControlSubscription(state, pubsub, key);
@@ -9721,7 +9747,12 @@ export class AgentThreadStreamRuntime {
         // Await the publish so that callers using `accepted` resolution as their
         // "safe to exit" boundary (e.g. a serverless Lambda holding the request open
         // via waitUntil) don't tear down before the enqueue lands on the broker.
-        if (winnerRunId && this.#mayStoreForRunHeldElsewhere(state, agent, forwardedSignalRunId(winnerRunId))) {
+        // A run claims every pending row of its thread, so queued input travels as an event its holder queues.
+        if (
+          winnerRunId &&
+          !waitForIdle &&
+          this.#mayStoreForRunHeldElsewhere(state, agent, forwardedSignalRunId(winnerRunId))
+        ) {
           if (!(await this.#forwardSignal(state, pubsub, reservedKey, agent, winnerRunId, signal))) {
             return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
           }
@@ -9731,6 +9762,7 @@ export class AgentThreadStreamRuntime {
             runId: winnerRunId,
             signal: this.#serializeSignal(signal),
             sourceId: this.#getSourceId(),
+            ...(waitForIdle ? { queued: true } : {}),
           }).catch(() => {});
         }
         return { action: 'deliver' as const, runId: winnerRunId ?? reservedRunId };
