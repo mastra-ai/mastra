@@ -122,6 +122,9 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Fac
   if (provider === 'local' && !isPersistentFileUrl(localUrl)) {
     throw new Error('DATABASE_PROVIDER=local requires a persistent file: URL in MASTRA_STORAGE_URL.');
   }
+  if (!provider && localUrl.startsWith('file:') && !isPersistentFileUrl(localUrl)) {
+    throw new Error('MASTRA_STORAGE_URL must name a persistent database.');
+  }
   return createLibSQLStorage(localUrl, 'MASTRA_STORAGE_URL');
 }
 

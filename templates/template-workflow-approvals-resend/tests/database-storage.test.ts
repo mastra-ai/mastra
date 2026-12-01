@@ -46,8 +46,12 @@ test('configuration errors name variables and never echo credential values', () 
     ],
     [{ TURSO_AUTH_TOKEN: tursoToken }, /Missing database variables: TURSO_DATABASE_URL/, [tursoToken]],
     [{ TURSO_DATABASE_URL: turso.TURSO_DATABASE_URL }, /Missing database variables: TURSO_AUTH_TOKEN/, []],
-    ...['file::memory:', 'file:%3Amemory%3A', 'file:temp.db?mode=memory', 'file:%3Amemory%3A%3Fcache=shared'].map(
-      url => [{ DATABASE_PROVIDER: 'local', MASTRA_STORAGE_URL: url }, /persistent file/, []] as const,
+    ...['file::memory:', 'file:%3Amemory%3A', 'file:temp.db?mode=memory', 'file:%3Amemory%3A%3Fcache=shared'].flatMap(
+      url =>
+        [
+          [{ DATABASE_PROVIDER: 'local', MASTRA_STORAGE_URL: url }, /persistent file/, []],
+          [{ MASTRA_STORAGE_URL: url }, /persistent database/, []],
+        ] as const,
     ),
     [{ DATABASE_PROVIDER: 'neon' }, /Missing database variables: DATABASE_URL/, []],
     [{ DATABASE_URL: invalidDatabaseUrl }, /Invalid database variables: DATABASE_URL/, [invalidDatabaseUrl]],
