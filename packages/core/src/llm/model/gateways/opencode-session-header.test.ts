@@ -76,6 +76,37 @@ describe('applyOpencodeSessionHeader', () => {
       'x-opencode-session': 'conversation-123',
     });
   });
+
+  it.each(['x-opencode-session', 'X-OpenCode-Session'])(
+    'treats an empty %s value as absent and derives the fallback',
+    name => {
+      const result = applyOpencodeSessionHeader('opencode-go', { [name]: '' });
+
+      expect(result?.['x-opencode-session']).toMatch(UUID_RE);
+      const sessionKeys = Object.keys(result ?? {}).filter(key => key.toLowerCase() === 'x-opencode-session');
+      expect(sessionKeys).toEqual(['x-opencode-session']);
+    },
+  );
+
+  it('reuses the thread id when the only session value is empty', () => {
+    const result = applyOpencodeSessionHeader('opencode-go', {
+      'X-OpenCode-Session': '',
+      'x-thread-id': 'conversation-123',
+    });
+
+    expect(result).toEqual({ 'x-thread-id': 'conversation-123', 'x-opencode-session': 'conversation-123' });
+  });
+
+  it('keeps a non-empty session value found behind an empty casing variant', () => {
+    const result = applyOpencodeSessionHeader('opencode-go', {
+      'x-opencode-session': '',
+      'X-OpenCode-Session': 'explicit-session',
+      'x-thread-id': 'conversation-123',
+    });
+
+    expect(Object.keys(result ?? {})).toEqual(['X-OpenCode-Session', 'x-thread-id']);
+    expect(result?.['X-OpenCode-Session']).toBe('explicit-session');
+  });
 });
 
 describe('applyOpencodeCallTimeSessionHeader', () => {
@@ -158,5 +189,38 @@ describe('applyOpencodeCallTimeSessionHeader', () => {
     applyOpencodeCallTimeSessionHeader('opencode-go', undefined, callHeaders);
 
     expect(callHeaders).toEqual({ 'x-thread-id': 'thread-A' });
+  });
+
+  it('drops an empty per-call session so a model-config session is not shadowed', () => {
+    const callHeaders = { 'x-opencode-session': '', 'x-thread-id': 'thread-A' };
+    const result = applyOpencodeCallTimeSessionHeader(
+      'opencode-go',
+      { 'X-OpenCode-Session': 'explicit-model' },
+      callHeaders,
+    );
+
+    expect(Object.keys(result ?? {})).toEqual(['x-thread-id']);
+    expect(result?.['x-thread-id']).toBe('thread-A');
+  });
+
+  it('drops an empty-only per-call session when no thread or model session applies', () => {
+    const result = applyOpencodeCallTimeSessionHeader('opencode-go', undefined, {
+      'x-opencode-session': '',
+      'x-custom': 'value',
+    });
+
+    expect(Object.keys(result ?? {})).toEqual(['x-custom']);
+  });
+
+  it('keeps a non-empty session value found behind an undefined casing variant', () => {
+    const callHeaders = {
+      'x-opencode-session': undefined,
+      'X-OpenCode-Session': 'explicit-call',
+      'x-thread-id': 'thread-A',
+    };
+    const result = applyOpencodeCallTimeSessionHeader('opencode-go', undefined, callHeaders);
+
+    expect(Object.keys(result ?? {})).toEqual(['X-OpenCode-Session', 'x-thread-id']);
+    expect(result?.['X-OpenCode-Session']).toBe('explicit-call');
   });
 });

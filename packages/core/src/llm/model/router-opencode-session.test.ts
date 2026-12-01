@@ -163,4 +163,31 @@ describe('opencode-go call-time session header (custom URL)', () => {
 
     expect(requests[0]!.headers.get(SESSION_HEADER)).toBe('model-thread');
   });
+
+  it.each(METHODS)('%s replaces an empty model-config session with a generated UUID', async method => {
+    const router = makeRouter({ 'X-OpenCode-Session': '' });
+
+    await invoke(method, router);
+
+    const session = requests[0]!.headers.get(SESSION_HEADER);
+    expect(session).toMatch(UUID_RE);
+  });
+
+  it.each(METHODS)('%s drops an empty-only call-time session so the resolved session applies', async method => {
+    const router = makeRouter();
+
+    await invoke(method, router, { [SESSION_HEADER]: '' });
+
+    expect(requests[0]!.headers.get(SESSION_HEADER)).toMatch(UUID_RE);
+  });
+
+  it.each(METHODS)('%s does not let an empty call-time session shadow the model-config session', async method => {
+    const router = makeRouter({ 'X-OpenCode-Session': 'explicit-model' });
+
+    await invoke(method, router, { [SESSION_HEADER]: '', [THREAD_HEADER]: 'thread-A' });
+
+    const session = requests[0]!.headers.get(SESSION_HEADER);
+    expect(session).toBe('explicit-model');
+    expect(requests[0]!.headers.get(THREAD_HEADER)).toBe('thread-A');
+  });
 });
