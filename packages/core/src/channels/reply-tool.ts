@@ -241,7 +241,9 @@ export class ChannelReplyStreamProcessor implements Processor {
     } else if (part.type === 'tool-result' && answer.calls.has(part.payload.toolCallId)) {
       answer.replied = true;
     } else if (part.type === 'tool-error' && answer.calls.has(part.payload.toolCallId)) {
-      if (replyStreams(requestContext).has(part.payload.toolCallId)) answer.replied = true;
+      // A stream registers at the call's start but posts only once text shows; `close()` says whether it did.
+      const stream = replyStreams(requestContext).get(part.payload.toolCallId);
+      if (stream && (await stream.close())) answer.replied = true;
     } else if (part.type === 'tool-call-approval' || part.type === 'tool-call-suspended') {
       answer.held = true;
     } else if (RUN_END.has(part.type)) {
