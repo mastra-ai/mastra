@@ -275,18 +275,14 @@ export async function listProviders({
     let source: ProviderInfo['source'] = 'none';
     let orgKey: boolean | undefined;
     let userCredential: ProviderInfo['userCredential'];
-    let userCredentialExpired = false;
     let orgCredential: ProviderInfo['orgCredential'];
-    let orgCredentialExpired = false;
     if (tenantCredentials) {
       const userRec = tenantCredentials.find(r => r.scope === 'user' && r.provider === authProviderId);
       const orgRec = tenantCredentials.find(r => r.scope === 'org' && r.provider === authProviderId);
       // Any shared org credential (API key or org-wide OAuth) counts.
       orgKey = orgRec !== undefined;
       userCredential = userRec?.credential.type;
-      userCredentialExpired = userRec?.refreshFailedAt !== undefined;
       orgCredential = orgRec?.credential.type;
-      orgCredentialExpired = orgRec?.refreshFailedAt !== undefined;
       if (userRec?.credential.type === 'oauth') {
         source = 'oauth-user';
       } else if (userRec?.credential.type === 'api_key') {
@@ -323,6 +319,13 @@ export async function listProviders({
           id: account.id,
           ...(account.label ? { label: account.label } : {}),
         }));
+    // A scope's sign-in reads as expired only once none of its subscriptions can serve a request.
+    const signInExpiredAt = (scope: StoredCredentialScope) => {
+      const held = accounts.filter(account => account.scope === scope);
+      return held.length > 0 && held.every(account => account.expired);
+    };
+    const userCredentialExpired = signInExpiredAt('user');
+    const orgCredentialExpired = signInExpiredAt('org');
     const flowKind = WEB_OAUTH_PROVIDERS[model.provider]?.flow;
     seen.set(model.provider, {
       provider: model.provider,

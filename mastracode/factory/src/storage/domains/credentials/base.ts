@@ -49,7 +49,10 @@ export interface CredentialRecord {
   scope: CredentialScope;
   credential: AuthCredential;
   updatedAt: Date;
-  /** When the last OAuth token refresh failed; cleared by the next successful refresh or a new sign-in. */
+  /**
+   * When the first subscription's last OAuth token refresh failed; cleared by its next successful
+   * refresh or sign-in. Later subscriptions carry their own on `CredentialAccount`.
+   */
   refreshFailedAt?: Date;
 }
 

@@ -697,6 +697,23 @@ describe('provider key routes with a tenant', () => {
       expect((await listedAnthropic()).accounts).toEqual([{ id: expect.any(String), scope: 'user', expired: true }]);
     });
 
+    it('does not show as expired while another subscription still serves requests', async () => {
+      await seed.credentials.addAccount(tenant, 'anthropic', {
+        type: 'oauth',
+        access: 'a-second',
+        refresh: 'r-second',
+        expires: Date.now() + 3_600_000,
+      });
+
+      const listed = await listedAnthropic();
+
+      expect(listed).not.toHaveProperty('userCredentialExpired');
+      expect(listed.accounts).toEqual([
+        { id: expect.any(String), scope: 'user', expired: true },
+        { id: expect.any(String), scope: 'user' },
+      ]);
+    });
+
     it('stops showing as expired once the user signs in again', async () => {
       await seed.credentials.setCredential(tenant, 'anthropic', {
         type: 'oauth',
