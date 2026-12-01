@@ -2899,13 +2899,7 @@ export const ABORT_AGENT_RUN_ROUTE = createRoute({
         permission: MastraFGAPermissions.MEMORY_WRITE,
       });
       if (!durable) {
-        if (!run) {
-          // The run may have finished and its record expired; report the terminal
-          // marker so clients stop retrying an abort that cannot succeed.
-          const finished = await finishedAbortResponse({ mastra, agent, runId, requestContext });
-          if (finished) return finished;
-          throw new HTTPException(404, { message: 'Run not found' });
-        }
+        if (!run) throw new HTTPException(404, { message: 'Run not found' });
         if (run.status === 'finished') return { aborted: false, reason: 'finished' as const };
         // The run may execute on another server: only report it aborted once
         // the executing process confirms.

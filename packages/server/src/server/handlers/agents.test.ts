@@ -5821,6 +5821,8 @@ describe('Agent Routes Authorization', () => {
       ['another thread', { resourceId: 'user-a', threadId: 'another-thread', status: 'finished' }],
       ['another resource', { resourceId: 'user-b', threadId: 'abort-mismatch-thread', status: 'finished' }],
       ['a run that has not finished', { resourceId: 'user-a', threadId: 'abort-mismatch-thread', status: 'running' }],
+      ['a suspended run', { resourceId: 'user-a', threadId: 'abort-mismatch-thread', status: 'suspended' }],
+      ['no record at all', undefined],
     ])('stays a bare false when the record belongs to %s', async (_case, record) => {
       await mockMemory.createThread({ threadId: 'abort-mismatch-thread', resourceId: 'user-a', title: 'Abort Thread' });
       const requestContext = createContextWithReservedKeys({ resourceId: 'user-a', threadId: 'abort-mismatch-thread' });
@@ -5833,6 +5835,29 @@ describe('Agent Routes Authorization', () => {
           agentId: 'test-agent',
           requestContext,
           expectedRunId: 'mismatched-thread-run',
+        } as any),
+      ).resolves.toEqual({ aborted: false });
+    });
+
+    it('stays a bare false when the thread-route probe cannot read the record cache', async () => {
+      await mockMemory.createThread({
+        threadId: 'abort-unreadable-thread',
+        resourceId: 'user-a',
+        title: 'Abort Thread',
+      });
+      const requestContext = createContextWithReservedKeys({
+        resourceId: 'user-a',
+        threadId: 'abort-unreadable-thread',
+      });
+      vi.spyOn(mockAgent, '__abortThreadStreamAcrossProcesses').mockResolvedValue(false);
+      vi.spyOn(mockAgent, '__getRunRecord').mockRejectedValue(new Error('cache down'));
+
+      await expect(
+        ABORT_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext,
+          expectedRunId: 'unreadable-thread-run',
         } as any),
       ).resolves.toEqual({ aborted: false });
     });
@@ -6514,39 +6539,6 @@ describe('plain Agent resumable streams', () => {
       ).resolves.toEqual({ aborted: false, reason: 'finished' });
       expect(abort).toHaveBeenCalledWith('racing-run');
       expect(record).toHaveBeenCalledTimes(2);
-    });
-
-    it('reports the terminal marker when a finished record appears after the run expired', async () => {
-      const { agent, mastra, abort } = setup();
-      vi.spyOn(agent, '__getRunRecord')
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce({ resourceId: 'user-a', status: 'finished' } as any);
-
-      await expect(
-        ABORT_AGENT_RUN_ROUTE.handler({
-          mastra,
-          agentId: 'plain-agent',
-          runId: 'expired-finished-run',
-          requestContext: new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'user-a']]),
-        }),
-      ).resolves.toEqual({ aborted: false, reason: 'finished' });
-      expect(abort).not.toHaveBeenCalled();
-    });
-
-    it('refuses a finished run owned by another resource instead of reporting it', async () => {
-      const { agent, mastra } = setup();
-      vi.spyOn(agent, '__getRunRecord')
-        .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce({ resourceId: 'user-a', status: 'finished' } as any);
-
-      await expect(
-        ABORT_AGENT_RUN_ROUTE.handler({
-          mastra,
-          agentId: 'plain-agent',
-          runId: 'expired-foreign-run',
-          requestContext: new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'user-b']]),
-        }),
-      ).rejects.toMatchObject({ status: 403 });
     });
 
     it('stays a bare false when the terminal probe cannot read the record cache', async () => {
