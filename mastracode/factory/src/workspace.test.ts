@@ -4196,6 +4196,14 @@ describe('FactorySkillSource layering', () => {
       );
       expect(String(await following.readFile(at('references', 'style.md')))).toBe('App style.');
       expect(String(await following.readFile(at('SKILL.md')))).toBe(content);
+
+      // A file the copy serves from the original drops out of listings once the original deletes it.
+      await fs.rm(path.join(dir, 'assets', 'logo.png'));
+      expect(await source.readdir(at())).toEqual([
+        { name: 'scripts', type: 'directory' },
+        { name: 'SKILL.md', type: 'file' },
+      ]);
+      expect(await source.exists(at('assets', 'logo.png'))).toBe(false);
     });
 
     it('serves a created skill whose name a stray file in the app skills folder uses', async () => {

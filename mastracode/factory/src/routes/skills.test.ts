@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -708,7 +708,7 @@ describe('project skill edit routes', () => {
           created?: { updatedBy: string; updatedAt: string };
           originalChanged?: boolean;
           files?: Record<string, string>;
-          binaryFiles?: Record<string, number>;
+          readOnlyFiles?: Record<string, number>;
           ownFiles?: boolean;
         }[];
       };
@@ -806,7 +806,7 @@ describe('project skill edit routes', () => {
 
       expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
         files: { 'references/style.md': 'Short sentences.' },
-        binaryFiles: { 'assets/logo.png': 6 },
+        readOnlyFiles: { 'assets/logo.png': 6 },
       });
       expect((await skill(ADMIN, projectA.id, 'deploy-notes')).ownFiles).toBeUndefined();
 
@@ -824,7 +824,7 @@ describe('project skill edit routes', () => {
       expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
         content: '# Ours',
         files: { 'scripts/tag.sh': 'git tag' },
-        binaryFiles: { 'assets/logo.png': 6 },
+        readOnlyFiles: { 'assets/logo.png': 6 },
         ownFiles: true,
       });
       // A SKILL.md-only save keeps the copy.
@@ -835,6 +835,57 @@ describe('project skill edit routes', () => {
       const reverted = await skill(ADMIN, projectA.id, 'deploy-notes');
       expect(reverted.files).toEqual({ 'references/style.md': 'Changed again.' });
       expect(reverted.ownFiles).toBeUndefined();
+    });
+
+    it('keeps an app skill’s files outside the skill folders read-only, so its other files can still be edited', async () => {
+      const { projectA, save, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'references'));
+      writeFileSync(join(dir, 'LICENSE.txt'), 'MIT');
+      writeFileSync(join(dir, 'references', 'style.md'), 'Short sentences.');
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+
+      const listed = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(listed.files).toEqual({ 'references/style.md': 'Short sentences.' });
+      expect(listed.readOnlyFiles).toEqual({ 'LICENSE.txt': 3 });
+
+      const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, {
+        'references/style.md': 'Shorter sentences.',
+      });
+      expect(response.status).toBe(200);
+      expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
+        files: { 'references/style.md': 'Shorter sentences.' },
+        readOnlyFiles: { 'LICENSE.txt': 3 },
+        ownFiles: true,
+      });
+    });
+
+    it('refuses a saved file inside a read-only file of the original, which the copy keeps', async () => {
+      const { projectA, save, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'assets'));
+      writeFileSync(join(dir, 'assets', 'blob'), Buffer.from([0x00, 0xff]));
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+
+      const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob/readme.md': 'x' });
+      expect(response.status).toBe(400);
+      expect((await skill(ADMIN, projectA.id, 'deploy-notes')).edited).toBeUndefined();
+    });
+
+    it('lists the other skills when a file of one app skill can’t be read', async () => {
+      const { projectA, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'references'));
+      writeFileSync(join(dir, 'references', 'style.md'), 'Short sentences.');
+      symlinkSync(join(dir, 'missing.md'), join(dir, 'references', 'broken.md'));
+
+      expect((await skill(ADMIN, projectA.id, 'deploy-notes')).files).toEqual({
+        'references/style.md': 'Short sentences.',
+      });
+      expect(await skill(ADMIN, projectA.id, 'factory-plan')).toMatchObject({ origin: 'bundled' });
     });
 
     it('creates a skill with an all-digit name when the SKILL.md quotes it, as the settings editor writes it', async () => {

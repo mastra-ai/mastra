@@ -1325,7 +1325,7 @@ export const MAX_SKILL_FILES = 50;
 export const MAX_SKILL_FILES_LENGTH = 1_000_000;
 
 /** A created skill's file path: relative, inside `references/`, `scripts/`, or `assets/`. */
-const skillFilePathSchema = z
+export const skillFilePathSchema = z
   .string()
   .max(512)
   .refine(

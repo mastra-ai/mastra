@@ -23,8 +23,11 @@ export interface FactorySkillInfo {
   created?: { updatedBy: string; updatedAt: string };
   /** The skill's text files besides SKILL.md, by skill-relative path (`references/…`, `scripts/…`, `assets/…`). */
   files?: Record<string, string>;
-  /** The skill's binary files by skill-relative path, with their size in bytes. Agents can read them; they can't be edited. */
-  binaryFiles?: Record<string, number>;
+  /**
+   * Files agents can read but the project can't edit, by skill-relative path, with their size in bytes: binary
+   * files, files outside `references/`, `scripts/`, and `assets/`, and files too long to edit.
+   */
+  readOnlyFiles?: Record<string, number>;
   /** True when the project's edit has its own copy of the files, so changes to the original's files don't show up until reverted. */
   ownFiles?: boolean;
 }

@@ -351,7 +351,18 @@ export class FactorySkillSource implements SkillSource {
     if (!override) return undefined;
     const served = await this.#servedByLayer(skillName);
     if (override.created ? served : !override.files || !served) return undefined;
-    return { override, inner: rest.join('/') };
+    return { override: await this.#withoutMissingOriginals(skillName, override), inner: rest.join('/') };
+  }
+
+  /** Drops files an edit serves from the original once the original no longer has them, so listings match reads. */
+  async #withoutMissingOriginals(skillName: string, override: FactorySkillOverride): Promise<FactorySkillOverride> {
+    if (!override.files || override.created) return override;
+    const files: Record<string, string | null> = {};
+    for (const [filePath, content] of Object.entries(override.files)) {
+      const relative = path.join(skillName, ...filePath.split('/'));
+      if (content !== null || (await (await this.#layerFor(relative)).exists(relative))) files[filePath] = content;
+    }
+    return { ...override, files };
   }
 
   async exists(skillPath: string): Promise<boolean> {

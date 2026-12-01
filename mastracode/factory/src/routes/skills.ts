@@ -23,9 +23,17 @@ import { FACTORY_ROUTE_CONTRACTS, skillCreateBodySchema, skillOverrideSaveReques
 import type { RouteDependencies } from './route.js';
 import { loose, Route } from './route.js';
 
-/** The original's binary files, which an edit's copy of the files keeps serving from the original. */
-function keepBinaryFiles(original: FactorySkillOriginal): Record<string, null> {
-  return Object.fromEntries(Object.keys(original.binaryFiles).map(filePath => [filePath, null]));
+/** The original's read-only files, which an edit's copy of the files keeps serving from the original. */
+function keepReadOnlyFiles(original: FactorySkillOriginal): Record<string, null> {
+  return Object.fromEntries(Object.keys(original.readOnlyFiles).map(filePath => [filePath, null]));
+}
+
+/** A saved file whose path is inside a kept read-only file, or the folder of one, which the copy can't hold. */
+function readOnlyClash(original: FactorySkillOriginal, files: Record<string, string>): string | undefined {
+  const kept = Object.keys(original.readOnlyFiles);
+  return Object.keys(files).find(filePath =>
+    kept.some(other => other.startsWith(`${filePath}/`) || filePath.startsWith(`${other}/`)),
+  );
 }
 
 const MAX_SESSION_ID_LENGTH = 512;
@@ -281,14 +289,24 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
         );
       }
       const { files } = request.data;
+      const clash = original && files ? readOnlyClash(original, files) : undefined;
+      if (clash) {
+        return c.json(
+          {
+            error: 'invalid_skill',
+            message: `"${clash}" can't be both a file and a folder: the original has a file it can't edit there.`,
+          },
+          400,
+        );
+      }
       const write = { ...scope, content: request.data.content, updatedBy: access.userId };
       // A created skill is only updated while it exists, so a save racing a delete doesn't bring it back.
       const saved = original
         ? await overrides!.storage.upsert({
             ...write,
             baseHash: hashSkillContent(original.raw),
-            // An edit's copy keeps serving the original's binary files, which the project can't edit.
-            ...(files ? { files: { ...keepBinaryFiles(original), ...files } } : {}),
+            // An edit's copy keeps serving the original's read-only files, which the project can't edit.
+            ...(files ? { files: { ...keepReadOnlyFiles(original), ...files } } : {}),
           })
         : await overrides!.storage.updateCreated({ ...write, files });
       if (!saved) return c.json({ error: 'not_found', message: `Skill "${name}" not found.` }, 404);

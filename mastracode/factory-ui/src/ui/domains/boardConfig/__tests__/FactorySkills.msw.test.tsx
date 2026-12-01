@@ -648,7 +648,7 @@ describe("a skill's page", () => {
         {
           ...changelogLint,
           files: { 'references/rules.md': 'Keep a changelog.' },
-          binaryFiles: { 'assets/logo.png': 2048 },
+          readOnlyFiles: { 'assets/logo.png': 2048 },
         },
       ],
     });
@@ -657,7 +657,9 @@ describe("a skill's page", () => {
     const files = await screen.findByRole('region', { name: 'Files' });
     expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('references/rules.md');
     expect(within(files).getByText('assets/logo.png')).toBeInTheDocument();
-    expect(within(files).getByText(/Binary file, 2\.0 KB\./)).toBeInTheDocument();
+    expect(
+      within(files).getByText(/2\.0 KB\. Agents can read this file, but it can't be edited here\./),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/uses its own copy of the skill's files/)).not.toBeInTheDocument();
 
     // A description-only save leaves the files following the original.

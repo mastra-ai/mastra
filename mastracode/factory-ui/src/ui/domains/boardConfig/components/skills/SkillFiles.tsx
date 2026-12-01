@@ -8,20 +8,20 @@ import { Suspense } from 'react';
 import { newSkillFilePath } from './skillFileDraft';
 import type { SkillFile } from './skillFileDraft';
 
-/** The files a skill bundles next to its SKILL.md, which agents read with the skill. Binary files are listed only. */
+/** The files a skill bundles next to its SKILL.md, which agents read with the skill. Read-only files are listed with their size. */
 export function SkillFiles({
   files,
-  binaryFiles = {},
+  readOnlyFiles = {},
   readOnly,
   onChange,
 }: {
   files: SkillFile[];
-  binaryFiles?: Record<string, number>;
+  readOnlyFiles?: Record<string, number>;
   readOnly: boolean;
   onChange: (files: SkillFile[]) => void;
 }) {
-  const binaryPaths = Object.keys(binaryFiles).sort();
-  if (readOnly && files.length === 0 && binaryPaths.length === 0) return null;
+  const readOnlyPaths = Object.keys(readOnlyFiles).sort();
+  if (readOnly && files.length === 0 && readOnlyPaths.length === 0) return null;
   const update = (index: number, change: Partial<SkillFile>) =>
     onChange(files.map((file, i) => (i === index ? { ...file, ...change } : file)));
 
@@ -57,13 +57,13 @@ export function SkillFiles({
           onRemove={() => onChange(files.filter((_, i) => i !== index))}
         />
       ))}
-      {binaryPaths.map(filePath => (
+      {readOnlyPaths.map(filePath => (
         <div key={filePath} className="flex flex-wrap items-baseline gap-x-2">
           <Txt variant="body" font="mono" className="min-w-0 break-all">
             {filePath}
           </Txt>
           <Txt variant="caption" tone="muted">
-            Binary file, {formatBytes(binaryFiles[filePath])}. Agents can read it; it can't be edited here.
+            {formatBytes(readOnlyFiles[filePath])}. Agents can read this file, but it can't be edited here.
           </Txt>
         </div>
       ))}

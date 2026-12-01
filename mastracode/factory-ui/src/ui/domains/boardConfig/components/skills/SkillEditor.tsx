@@ -186,7 +186,7 @@ export function SkillEditor({
           </>
         }
       >
-        <SkillFiles files={files} binaryFiles={skill.binaryFiles} readOnly={!canEdit} onChange={setFiles} />
+        <SkillFiles files={files} readOnlyFiles={skill.readOnlyFiles} readOnly={!canEdit} onChange={setFiles} />
       </SharedSkillEditor>
 
       <DiscardChangesDialog

@@ -35,9 +35,9 @@ A skill can bundle text files that agents read when they use the skill, such as 
 
 Use `/` for nested folders, such as `references/languages/typescript.md`. A skill holds up to 50 files and 1,000,000 characters across them. Files are saved with the skill's instructions.
 
-The **Files** section lists every skill's files, including built-in skills and skills from files. Binary files, such as images, are listed with their size. Agents can read them, but you can't edit them in the UI.
+The **Files** section lists every skill's files, including built-in skills and skills from files. Some files are listed with only their size: binary files such as images, files outside `references/`, `scripts/`, and `assets/` (such as a `LICENSE` file), and files over 200,000 characters. Agents can read them, but you can't edit them in the UI.
 
-Editing only the instructions of a built-in skill or a skill from files keeps its original files. Once you save a change to its files, the project keeps its own copy of them, and the skill's page says so. Changes to the original's files then don't reach the project until you select **Revert to original**, which also reverts the instructions. Binary files keep coming from the original.
+Editing only the instructions of a built-in skill or a skill from files keeps its original files. Once you save a change to its files, the project keeps its own copy of them, and the skill's page says so. Changes to the original's files then don't reach the project until you select **Revert to original**, which also reverts the instructions. Files you can't edit keep coming from the original.
 
 ## Add a skill file
 

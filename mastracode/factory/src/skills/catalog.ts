@@ -17,6 +17,7 @@ import { validateSkillContent } from '@mastra/core/skills';
 import type { SkillSource } from '@mastra/core/workspace';
 
 import type { ProjectSkillNames } from '../boards/project-boards.js';
+import { MAX_SKILL_OVERRIDE_LENGTH, skillFilePathSchema } from '../routes/contracts.js';
 import type { StoredBoardScope } from '../storage/domains/boards/base.js';
 import type { SkillOverrideRecord, SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
 import {
@@ -50,8 +51,11 @@ export interface FactorySkillInfo {
   created?: { updatedBy: string; updatedAt: string };
   /** The skill's text files besides SKILL.md, by skill-relative path (`references/…`, `scripts/…`, `assets/…`). */
   files?: Record<string, string>;
-  /** The skill's binary files by skill-relative path, with their size in bytes. They can be read but not edited. */
-  binaryFiles?: Record<string, number>;
+  /**
+   * Files agents can read but the project can't edit, by skill-relative path, with their size in bytes: binary
+   * files, files outside `references/`, `scripts/`, and `assets/`, and files too long to edit.
+   */
+  readOnlyFiles?: Record<string, number>;
   /**
    * True when the project's edit has its own copy of the files, so changes to the original's files don't show up
    * until the edit is reverted.
@@ -65,10 +69,10 @@ export interface FactorySkillInfo {
 export interface FactorySkillOriginal {
   raw: string;
   origin: FactorySkillOrigin;
-  /** Text files besides SKILL.md by skill-relative path. */
+  /** Text files besides SKILL.md the project can edit, by skill-relative path. */
   files: Record<string, string>;
-  /** Binary files by skill-relative path, with their size in bytes. */
-  binaryFiles: Record<string, number>;
+  /** Files the project can only read, by skill-relative path, with their size in bytes. */
+  readOnlyFiles: Record<string, number>;
 }
 
 /** Text when the bytes decode as UTF-8 without NUL bytes, else `null`. */
@@ -82,29 +86,50 @@ function asText(content: string | Buffer): string | null {
   }
 }
 
-/** Reads every file of a skill folder besides SKILL.md, split into text and binary files. */
+/** As deep as the runtime looks for a skill's files. */
+const MAX_SKILL_FILE_DEPTH = 20;
+
+/**
+ * Reads every file of a skill folder besides SKILL.md: the text files the project can edit, and the size of the
+ * rest. Only files the edit API accepts are read in full. A file or folder that can't be read is left out, as it is
+ * for agents.
+ */
 async function readSkillFiles(
   source: SkillSource,
   skillDir: string,
-): Promise<Pick<FactorySkillOriginal, 'files' | 'binaryFiles'>> {
+): Promise<Pick<FactorySkillOriginal, 'files' | 'readOnlyFiles'>> {
   const files: Record<string, string> = {};
-  const binaryFiles: Record<string, number> = {};
-  const walk = async (inner: string, depth: number): Promise<void> => {
-    if (depth > 20) return;
-    for (const entry of await source.readdir(join(skillDir, inner))) {
-      const filePath = inner === '' ? entry.name : `${inner}/${entry.name}`;
-      if (entry.type === 'directory') {
-        await walk(filePath, depth + 1);
-      } else if (filePath !== 'SKILL.md') {
-        const content = await source.readFile(join(skillDir, filePath));
-        const text = asText(content);
-        if (text === null) binaryFiles[filePath] = content.length;
-        else files[filePath] = text;
+  const readOnlyFiles: Record<string, number> = {};
+  const readFile = async (filePath: string): Promise<void> => {
+    const fullPath = join(skillDir, filePath);
+    const { size } = await source.stat(fullPath);
+    // A UTF-8 file has at least one byte per character, so only files that could fit an edit are read.
+    if (skillFilePathSchema.safeParse(filePath).success && size <= MAX_SKILL_OVERRIDE_LENGTH * 4) {
+      const content = await source.readFile(fullPath);
+      const text = asText(content);
+      if (text !== null && text.length <= MAX_SKILL_OVERRIDE_LENGTH) {
+        files[filePath] = text;
+        return;
       }
+    }
+    readOnlyFiles[filePath] = size;
+  };
+  const walk = async (inner: string, depth: number): Promise<void> => {
+    if (depth > MAX_SKILL_FILE_DEPTH) return;
+    let entries;
+    try {
+      entries = await source.readdir(join(skillDir, inner));
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const filePath = inner === '' ? entry.name : `${inner}/${entry.name}`;
+      if (entry.type === 'directory') await walk(filePath, depth + 1);
+      else if (filePath !== 'SKILL.md') await readFile(filePath).catch(() => {});
     }
   };
   await walk('', 0);
-  return { files, binaryFiles };
+  return { files, readOnlyFiles };
 }
 
 /** Fingerprint of an original SKILL.md, stored with an edit so the catalog can tell when the original moved on. */
@@ -210,22 +235,27 @@ export function originalSkillInfo(
   };
 }
 
-function originalFiles({ files, binaryFiles }: FactorySkillOriginal): Pick<FactorySkillInfo, 'files' | 'binaryFiles'> {
-  return { files, ...(Object.keys(binaryFiles).length > 0 ? { binaryFiles } : {}) };
+function originalFiles({
+  files,
+  readOnlyFiles,
+}: FactorySkillOriginal): Pick<FactorySkillInfo, 'files' | 'readOnlyFiles'> {
+  return { files, ...(Object.keys(readOnlyFiles).length > 0 ? { readOnlyFiles } : {}) };
 }
 
-/** An edit's own copy of the files; a binary file it keeps is listed while the original still has it. */
+/** An edit's own copy of the files; a read-only file it keeps is listed while the original still has it. */
 function editFiles(
   own: NonNullable<SkillOverrideRecord['files']>,
   original: FactorySkillOriginal,
-): Pick<FactorySkillInfo, 'files' | 'binaryFiles' | 'ownFiles'> {
+): Pick<FactorySkillInfo, 'files' | 'readOnlyFiles' | 'ownFiles'> {
   const files: Record<string, string> = {};
-  const binaryFiles: Record<string, number> = {};
+  const readOnlyFiles: Record<string, number> = {};
   for (const [filePath, content] of Object.entries(own)) {
     if (content !== null) files[filePath] = content;
-    else if (Object.hasOwn(original.binaryFiles, filePath)) binaryFiles[filePath] = original.binaryFiles[filePath]!;
+    else if (Object.hasOwn(original.readOnlyFiles, filePath)) {
+      readOnlyFiles[filePath] = original.readOnlyFiles[filePath]!;
+    }
   }
-  return { files, ...(Object.keys(binaryFiles).length > 0 ? { binaryFiles } : {}), ownFiles: true };
+  return { files, ...(Object.keys(readOnlyFiles).length > 0 ? { readOnlyFiles } : {}), ownFiles: true };
 }
 
 /**
