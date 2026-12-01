@@ -168,6 +168,17 @@ describe('search words', () => {
     expect(() => knowledgeSearchWords(`${emoji}\u{1F600}`)).toThrow(/at most 128 characters; one word has 129/);
   });
 
+  it('counts the word as typed, before lowercasing lengthens it', () => {
+    const dotted = '\u0130'.repeat(128);
+    expect(knowledgeSearchWords(dotted)).toEqual([dotted.toLowerCase()]);
+    expect(() => knowledgeSearchWords(`${dotted}\u0130`)).toThrow(/one word has 129$/);
+  });
+
+  it('keeps splitting, lowercasing and deduplicating as before', () => {
+    expect(knowledgeSearchWords('  Refund  refund POLICY\tpolicy\nrefunds ')).toEqual(['refund', 'policy', 'refunds']);
+    expect(knowledgeSearchWords('   ')).toEqual([]);
+  });
+
   it('checks only the words a search uses', () => {
     const words = Array.from({ length: 16 }, (_, i) => `w${i}`);
     expect(knowledgeSearchWords([...words, 'x'.repeat(200)].join(' '))).toEqual(words);
