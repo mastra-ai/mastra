@@ -916,7 +916,7 @@ An agent id is 1–64 letters, digits, hyphens and underscores, starting with a 
 
 ### Model packs on a phase
 
-A model pack is a named list of models a run tries in order, made in the project's Settings › Models. A working phase's `runner.modelPackId` names the pack its runs use, by the pack's id. A phase that names none runs on the default pack.
+A model pack is a named list of models a run tries in order, made in the project's Settings › Models. A working phase's `runner.modelPackId` names the pack the code agent runs it on, by the pack's id. A phase that names none runs on the default pack.
 
 A phase can name a pack only when the project's work-item runs share one pack set, which is the case when its model scope is `factory` or `hybrid`. Under the `user` scope each run uses its owner's own packs, so there is no pack a phase could name for everyone:
 
@@ -932,7 +932,7 @@ Factory reads the pack of the phase the card sits in each time a run resolves it
 
 When a pack a phase names is deleted, the phase's runs use the default pack, and the catalog's `problems` names the phase. Renaming a pack changes nothing, since the phase stores its id. The catalog lists the packs a phase may name in `modelPacks`, each with its `id` and `name`, and the default one in `defaultModelPackId`. It never lists a pack's models.
 
-A host that serves boards from Factory storage reads each project's pack set through the `projectModelPacks` option of its `ProjectBoardCache`. `projectModelPacksOf()` reads it from Factory's project storage, as `MastraFactory` does. Without the option, a phase names no pack, and the catalog has no `modelPacks`, so the Factory UI shows no pack row. When a phase names another agent, the `invokeSkill` decision carries the phase's `modelPackId` for the host that runs it.
+A host that serves boards from Factory storage reads each project's pack set through the `projectModelPacks` option of its `ProjectBoardCache`. `projectModelPacksOf()` reads it from Factory's project storage, as `MastraFactory` does. Without the option, a phase names no pack, and the catalog has no `modelPacks`, so the Factory UI shows no pack row.
 
 ```typescript
 import { projectModelPacksOf } from '@mastra/factory/boards/board-model-packs';

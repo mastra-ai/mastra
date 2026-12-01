@@ -805,12 +805,6 @@ interface FactoryInvokeSkillDecisionBase extends FactoryCommitDecisionBase {
    * another. Absent on a run for the code agent.
    */
   agentId?: string;
-  /**
-   * The model pack the phase names (`runner.modelPackId`), on a run for another agent: the host
-   * that runs it resolves the pack. Absent on a run for the code agent, which Factory routes on
-   * the pack of the phase the card sits in when the run resolves its model.
-   */
-  modelPackId?: string;
   arguments?: string;
   precedingMessage?: string;
   cancelInFlight?: boolean;

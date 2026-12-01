@@ -100,9 +100,10 @@ export interface BoardPhaseRunner {
    */
   readonly agentId?: string;
   /**
-   * The model pack the phase's runs route on, by its id in the pack set the project's work-item
-   * runs use. A reference: the pack's models stay in the set. Omitted, or naming a pack that left
-   * the set, means the set's default pack. A pack or a model a person picked for the session wins.
+   * The model pack the code agent runs the phase on, by its id in the pack set the project's
+   * work-item runs use. A reference: the pack's models stay in the set. Omitted, or naming a pack
+   * that left the set, means the set's default pack. A pack or a model a person picked for the
+   * session wins.
    */
   readonly modelPackId?: string;
   /**
