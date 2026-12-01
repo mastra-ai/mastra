@@ -114,7 +114,7 @@ function toCriterionInputs(criteria: RubricCriterion[]): RubricCriterionInput[] 
 /**
  * Grade every configured criterion from the judge's analysis. Judge entries are matched by
  * criterion text, or by position when the judge returned one entry per criterion and the entry at
- * that position names no configured criterion, so one entry never grades two criteria. A criterion the
+ * that position names no configured criterion. Each judge entry grades at most one criterion. A criterion the
  * judge left out counts as not satisfied, and `required` always comes from the configured rubric,
  * so text in the graded output cannot shrink or soften the rubric by steering the judge.
  */
@@ -124,11 +124,13 @@ function gradeRubric(rubric: RubricCriterion[], judged: RubricAnalysisCriterion[
     criterion.replace(/^\s*(?:\d+[.)]\s*)?(?:\[(?:required|optional)\]\s*)?/i, '').trim();
   const byPosition = judged.length === rubric.length;
   const configured = new Set(rubric.map(c => text(c.description)));
+  const used = new Set<number>();
 
   return rubric.map((c, i) => {
-    const match =
-      judged.find(j => text(j.criterion) === text(c.description)) ??
-      (byPosition && !configured.has(text(judged[i]!.criterion)) ? judged[i] : undefined);
+    let at = judged.findIndex((j, k) => !used.has(k) && text(j.criterion) === text(c.description));
+    if (at === -1 && byPosition && !configured.has(text(judged[i]!.criterion))) at = i;
+    if (at !== -1) used.add(at);
+    const match = at === -1 ? undefined : judged[at];
 
     return {
       criterion: c.description,

@@ -196,6 +196,26 @@ describe('Rubric Scorer (LLM)', () => {
       expect(result.score).toBe(0);
     });
 
+    it('grades two criteria with the same description from their own judge entries', async () => {
+      const scorer = createRubricScorer({
+        model: mockJudge({
+          criteria: [
+            { criterion: 'Mentions the temperature', satisfied: true, required: true, reasoning: '72F' },
+            { criterion: 'Mentions the temperature', satisfied: false, required: true, reasoning: 'no unit' },
+          ],
+          overallAssessment: 'ok',
+        }),
+        criteria: [
+          { id: 'first', description: 'Mentions the temperature' },
+          { id: 'second', description: 'Mentions the temperature' },
+        ],
+      });
+
+      const result = await scorer.run(run('It is 72.'));
+
+      expect(result.score).toBe(0);
+    });
+
     it('takes required from the configured rubric, not from the judge', async () => {
       const scorer = createRubricScorer({
         model: mockJudge({
