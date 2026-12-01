@@ -1,0 +1,78 @@
+import type { UpdateModelParams } from '@mastra/client-js';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it } from 'vitest';
+import { AgentMetadataModelSwitcher } from '../agent-metadata-model-switcher';
+import { buildBuilderSettings } from '@/domains/agent-builder/hooks/__tests__/fixtures/builder-settings';
+import { gatewayModels } from '@/domains/llm/__tests__/fixtures/models';
+import { server } from '@/test/msw-server';
+import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+
+const modelTrigger = () => screen.findByRole('button', { name: /^Model:/ });
+
+function renderSwitcher({ fail = false } = {}) {
+  server.use(
+    http.get(`${TEST_BASE_URL}/api/agents/providers`, () => HttpResponse.json(gatewayModels)),
+    http.get(`${TEST_BASE_URL}/api/editor/builder/models/available`, () => HttpResponse.json(gatewayModels)),
+    http.get(`${TEST_BASE_URL}/api/editor/builder/settings`, () =>
+      HttpResponse.json(buildBuilderSettings({ enabled: false, modelPolicy: { active: false } })),
+    ),
+  );
+  const saved: UpdateModelParams[] = [];
+  let resets = 0;
+  renderWithProviders(
+    <AgentMetadataModelSwitcher
+      defaultProvider="openai"
+      defaultModel="gpt-5-mini"
+      updateModel={async params => {
+        saved.push(params);
+        if (fail) throw new Error('Save failed');
+        return { message: 'Model updated' };
+      }}
+      resetModel={async () => {
+        resets += 1;
+        return { message: 'Model reset' };
+      }}
+    />,
+  );
+  return { saved, resets: () => resets };
+}
+
+async function pick(modelId: string) {
+  fireEvent.click(await modelTrigger());
+  fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: modelId } });
+  const options = await screen.findAllByRole('option');
+  const option = options.find(candidate => candidate.getAttribute('title') === modelId);
+  if (!option) throw new Error(`No ${modelId} option`);
+  fireEvent.click(option);
+}
+
+describe('AgentMetadataModelSwitcher', () => {
+  it('saves a picked model with its provider in one step', async () => {
+    const { saved } = renderSwitcher();
+    await waitFor(async () => expect((await modelTrigger()).title).toBe('openai/gpt-5-mini'));
+
+    await pick('anthropic/claude-haiku-5.5');
+
+    await waitFor(() => expect(saved).toEqual([{ provider: 'mastra', modelId: 'anthropic/claude-haiku-5.5' }]));
+    expect((await modelTrigger()).title).toBe('mastra/anthropic/claude-haiku-5.5');
+  });
+
+  it('goes back to the saved model when the save fails', async () => {
+    renderSwitcher({ fail: true });
+    await waitFor(async () => expect((await modelTrigger()).title).toBe('openai/gpt-5-mini'));
+
+    await pick('anthropic/claude-haiku-5.5');
+
+    await waitFor(async () => expect((await modelTrigger()).title).toBe('openai/gpt-5-mini'));
+  });
+
+  it('resets to the original model from the list', async () => {
+    const { resets } = renderSwitcher();
+    await waitFor(async () => expect((await modelTrigger()).title).toBe('openai/gpt-5-mini'));
+    fireEvent.click(await modelTrigger());
+    fireEvent.click(await screen.findByRole('option', { name: 'Reset to the original model' }));
+
+    await waitFor(() => expect(resets()).toBe(1));
+  });
+});
