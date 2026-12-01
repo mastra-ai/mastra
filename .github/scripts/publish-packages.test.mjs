@@ -284,9 +284,7 @@ test('--move-latest points latest at every version once all are published, and a
   assert.match(first.output, /Moved latest for 3 package\(s\); 1 were already there/);
 
   const failed = registry.state.distTagPuts.length;
-  const rerun = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
-    NPM_DIST_TAG_TOKEN: 'dist-tag-token',
-  });
+  const rerun = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest']);
   assert.equal(rerun.status, 1, rerun.output);
   assert.equal(registry.state.distTagPuts.length, failed);
   assert.match(rerun.output, /nothing to publish/);

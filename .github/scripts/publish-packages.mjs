@@ -31,9 +31,10 @@
 // pre-latest) points `latest` at every package's version once all of them are
 // on npm, so nobody installs a half-published release from latest. npm has no
 // all-or-nothing tag move, so it runs one `npm dist-tag add` per package and
-// skips packages already there: a re-run finishes a partial move. dist-tag
-// needs a token (npm OIDC only covers publish); NPM_DIST_TAG_TOKEN is handed
-// to `npm dist-tag` alone, so the publishes stay on OIDC.
+// skips packages already there: a re-run finishes a partial move. It
+// authenticates like the publishes, through OIDC trusted publishing: that
+// needs npm 11.21.0+ and "Allow npm dist-tag" on each package's trusted
+// publisher.
 //
 // Usage:
 //   node publish-packages.mjs [--tag <dist-tag>] [--concurrency <n>] [--registry <url>]
@@ -159,8 +160,6 @@ async function latestVersion(registry, name) {
 }
 
 async function moveLatest(packages, options, registry) {
-  const env = { ...process.env };
-  if (process.env.NPM_DIST_TAG_TOKEN) env.NODE_AUTH_TOKEN = process.env.NPM_DIST_TAG_TOKEN;
   const results = await mapConcurrent([...packages.values()], options.concurrency, async pkg => {
     const latest = await latestVersion(registry, pkg.name);
     if (latest === pkg.version) return 'already';
@@ -170,11 +169,14 @@ async function moveLatest(packages, options, registry) {
       return 'moved';
     }
     try {
-      await promisify(execFile)(
-        'npm',
-        ['dist-tag', 'add', `${pkg.name}@${pkg.version}`, 'latest', '--registry', registry],
-        { env },
-      );
+      await promisify(execFile)('npm', [
+        'dist-tag',
+        'add',
+        `${pkg.name}@${pkg.version}`,
+        'latest',
+        '--registry',
+        registry,
+      ]);
       console.log(`latest: ${change}`);
       return 'moved';
     } catch (error) {

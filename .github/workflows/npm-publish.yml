@@ -320,7 +320,6 @@ jobs:
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'
-          NPM_DIST_TAG_TOKEN: ${{ env.RELEASE_BRANCH == 'true' && secrets.NPM_DIST_TAG_TOKEN || '' }}
 
       - name: Get CLI version
         id: cli-version
