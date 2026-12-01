@@ -121,7 +121,7 @@ function toCriterionInputs(criteria: RubricCriterion[]): RubricCriterionInput[] 
 function gradeRubric(rubric: RubricCriterion[], judged: RubricAnalysisCriterion[]): RubricAnalysisCriterion[] {
   // The prompt renders criteria as "1. [required] text" and judges often echo that prefix back.
   const text = (criterion: string) =>
-    criterion.replace(/^\s*(?:\d+[.)]\s*)?(?:\[(?:required|optional)\]\s*)?/i, '').trim();
+    criterion.replace(/^\s*(?:\d+[.)]\s+)?(?:\[(?:required|optional)\]\s*)?/i, '').trim();
   const byPosition = judged.length === rubric.length;
   const configured = new Set(rubric.map(c => text(c.description)));
   const used = new Set<number>();

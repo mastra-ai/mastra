@@ -216,6 +216,26 @@ describe('Rubric Scorer (LLM)', () => {
       expect(result.score).toBe(0);
     });
 
+    it('keeps criteria apart when one description starts with a decimal number', async () => {
+      const scorer = createRubricScorer({
+        model: mockJudge({
+          criteria: [
+            { criterion: '1% maximum error rate', satisfied: true, required: false, reasoning: 'under 1%' },
+            { criterion: '0.1% maximum error rate', satisfied: false, required: true, reasoning: 'over 0.1%' },
+          ],
+          overallAssessment: 'ok',
+        }),
+        criteria: [
+          { description: '0.1% maximum error rate' },
+          { description: '1% maximum error rate', required: false },
+        ],
+      });
+
+      const result = await scorer.run(run('The error rate is 0.5%.'));
+
+      expect(result.score).toBe(0);
+    });
+
     it('takes required from the configured rubric, not from the judge', async () => {
       const scorer = createRubricScorer({
         model: mockJudge({
