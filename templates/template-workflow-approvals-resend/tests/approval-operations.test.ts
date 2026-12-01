@@ -322,6 +322,38 @@ test('a stalled final reopen reaches operator attention and cannot resume late',
   assert.equal(await fixture.storage.ops.count!(OUTCOMES, { approvalId: request.id }), 0);
 });
 
+test('worker shutdown waits for a pending native reopen without waiting for workflow execution', async t => {
+  const fixture = await httpFixture(t);
+  const { request, links } = await fixture.pending('shutdown-during-reopen');
+  await fixture.browser(links.approve);
+  const workflow = fixture.runtime.mastra.getWorkflowById(request.workflowId);
+  let release!: () => void;
+  const paused = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const reopen = t.mock.method(workflow, 'createRun', async () => {
+    await paused;
+    throw new Error('Synthetic reopen failure');
+  });
+  const worker = fixture.runtime.recoveryWorker;
+  await fixture.runtime.mastra.startWorkers(RECOVERY_WORKER_NAME);
+  let stopped = false;
+  try {
+    await until(async () => reopen.mock.callCount(), Boolean);
+    await worker.reconcile();
+    const stop = worker.stop({ drainTimeout: 2_000 }).then(() => {
+      stopped = true;
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(stopped, false);
+    release();
+    await stop;
+  } finally {
+    release();
+  }
+  assert.equal(stopped, true);
+});
+
 test('a second coordinator reconciles late native success without another resume', async t => {
   const fixture = await httpFixture(t);
   const { request, links } = await fixture.pending('late-resume');

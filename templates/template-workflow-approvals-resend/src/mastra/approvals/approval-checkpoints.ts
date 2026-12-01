@@ -158,7 +158,7 @@ export class ApprovalCheckpoints {
     stillOwnsClaim?: () => Promise<boolean>,
   ): Promise<CheckpointState> {
     if (typeof reference !== 'string' || reference !== checkpoint.approvalId) return 'incompatible';
-    const handoff = await recoveryIO('read', async signal => {
+    const handoff = await recoveryIO('handoff', async signal => {
       const before = await this.read(checkpoint);
       if (before !== 'suspended') return { state: before };
       signal?.throwIfAborted();
