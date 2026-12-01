@@ -1,6 +1,6 @@
 # Contribute to this template
 
-Make changes under `templates/template-workflow-approvals-resend` in the [Mastra fork](https://github.com/drantunes/mastra). Follow the [Mastra contribution guidelines](https://github.com/mastra-ai/mastra/blob/main/CONTRIBUTING.md).
+Make changes under `templates/template-workflow-approvals-resend` in the [Mastra monorepo](https://github.com/mastra-ai/mastra). Follow the [Mastra contribution guidelines](https://github.com/mastra-ai/mastra/blob/main/CONTRIBUTING.md).
 
 ## Run the checks
 

@@ -61,4 +61,4 @@ Set `DATABASE_PROVIDER=turso` in the Deploy form and select **Create project**. 
 
 ## About Mastra templates
 
-This template is being developed in the [Mastra fork](https://github.com/drantunes/mastra) to show how to add email review to a suspended workflow. [Contributing](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/CONTRIBUTING.md)
+This template lives in the [Mastra monorepo](https://github.com/mastra-ai/mastra) and shows how to add email review to a suspended workflow. [Contributing](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/CONTRIBUTING.md)
