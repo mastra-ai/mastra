@@ -1582,7 +1582,9 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     projectSlug = resolution.projectSlug;
     // Deploys never rename a project: warn when the local name differs, and
     // show the project under its platform name.
-    projectName = (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig })) ?? projectName;
+    projectName =
+      (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, configFile: opts.config })) ??
+      projectName;
   } else {
     projectName = resolution.projectName;
 

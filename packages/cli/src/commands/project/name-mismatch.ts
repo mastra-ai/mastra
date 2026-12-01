@@ -8,12 +8,19 @@ import { fetchProjects } from '../env/platform-api.js';
  * when they match. Deploys never rename a project, so the local name has no
  * effect; renaming takes `mastra project rename`.
  */
-export function projectNameMismatchWarning(localName: string | undefined, platformName: string): string | null {
+export function projectNameMismatchWarning(
+  localName: string | undefined,
+  platformName: string,
+  target: { projectId: string; configFile?: string },
+): string | null {
   if (!localName || localName === platformName) return null;
+  // Name the project, and the config the deploy read, so the command renames
+  // this project and updates that config, wherever it's run from.
+  const selectors = `--project ${target.projectId}${target.configFile ? ` --config ${target.configFile}` : ''}`;
   return (
     `This directory's project config names the project "${localName}", but on the platform it's "${platformName}". ` +
     `Deploys don't rename projects, so this deploy keeps "${platformName}". ` +
-    `To rename it, run: mastra project rename "${localName}"`
+    `To rename it, run from this directory: mastra project rename "${localName}" ${selectors}`
   );
 }
 
@@ -28,6 +35,8 @@ export async function warnOnProjectNameMismatch(input: {
   orgId: string;
   projectId: string;
   projectConfig: { projectId?: string; projectName?: string } | null;
+  /** The `--config` file the deploy read, if not the default. */
+  configFile?: string;
   fetchProjectList?: (token: string, orgId: string) => Promise<Project[]>;
 }): Promise<string | undefined> {
   const { projectConfig } = input;
@@ -42,7 +51,10 @@ export async function warnOnProjectNameMismatch(input: {
   }
   if (!platformName) return undefined;
 
-  const warning = projectNameMismatchWarning(projectConfig.projectName, platformName);
+  const warning = projectNameMismatchWarning(projectConfig.projectName, platformName, {
+    projectId: input.projectId,
+    configFile: input.configFile,
+  });
   if (warning) p.log.warn(warning);
   return platformName;
 }

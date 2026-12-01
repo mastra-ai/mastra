@@ -32,7 +32,11 @@ function json(res: ServerResponse, status: number, body: unknown) {
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
-  if (req.method === 'GET' && req.url === '/v1/projects') return json(res, 200, { projects });
+  if (req.method === 'GET' && req.url === '/v1/projects') {
+    // Projects are listed per organization, as the platform does.
+    const org = req.headers['x-organization-id'];
+    return json(res, 200, { projects: projects.filter(p => p.organizationId === org) });
+  }
   const match = req.url?.match(/^\/v1\/projects\/([^/]+)$/);
   if (req.method === 'PATCH' && match) {
     const chunks: Buffer[] = [];
@@ -67,10 +71,12 @@ beforeEach(async () => {
   projects = [
     { id: 'proj-1', name: 'old-name', slug: 'old-name', organizationId: 'org-1' },
     { id: 'proj-2', name: 'other', slug: 'other', organizationId: 'org-1' },
+    { id: 'proj-3', name: 'elsewhere', slug: 'elsewhere', organizationId: 'org-2' },
   ];
   patches = [];
   rejectWith = null;
   delete process.env.MASTRA_PROJECT_ID;
+  delete process.env.MASTRA_ORG_ID;
   dir = await mkdtemp(join(tmpdir(), 'mastra-rename-'));
   process.chdir(dir);
 });
@@ -148,5 +154,32 @@ describe('mastra project rename', () => {
   it('rejects an empty name before calling the platform', async () => {
     await expect(projectRenameAction('   ')).rejects.toThrow('Pass the new project name');
     expect(patches).toEqual([]);
+  });
+
+  it("fails, renaming nothing, when the --config file doesn't link a project", async () => {
+    // A linked default config must not be renamed in its place.
+    await linkProject({ projectId: 'proj-1', projectName: 'old-name', organizationId: 'org-1' });
+
+    await expect(projectRenameAction('renamed', { config: 'stagin.json' })).rejects.toThrow(
+      'No linked project in stagin.json',
+    );
+    expect(patches).toEqual([]);
+  });
+
+  it("uses the linked config's organization, not the current one", async () => {
+    await linkProject({ projectId: 'proj-3', projectName: 'elsewhere', organizationId: 'org-2' });
+
+    await projectRenameAction('renamed');
+
+    expect(patches).toEqual([{ id: 'proj-3', body: { name: 'renamed' }, org: 'org-2' }]);
+  });
+
+  it('prefers MASTRA_ORG_ID over the linked config', async () => {
+    await linkProject({ projectId: 'proj-1', projectName: 'old-name', organizationId: 'org-2' });
+    process.env.MASTRA_ORG_ID = 'org-1';
+
+    await projectRenameAction('renamed');
+
+    expect(patches).toEqual([{ id: 'proj-1', body: { name: 'renamed' }, org: 'org-1' }]);
   });
 });

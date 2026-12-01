@@ -441,7 +441,8 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
   // Deploys never rename a project: warn when the local name differs, and
   // show the project under its platform name.
   const projectName =
-    (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig })) ?? resolved.projectName;
+    (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, configFile: opts.config })) ??
+    resolved.projectName;
 
   // Step 5: Confirmation
   const isAlreadyLinked = projectConfig?.projectId === projectId && projectConfig?.organizationId === orgId;

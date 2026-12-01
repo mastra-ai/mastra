@@ -5,16 +5,25 @@ import { projectNameMismatchWarning, warnOnProjectNameMismatch } from './name-mi
 const projects = [{ id: 'proj-1', name: 'platform-name', slug: 'platform-name', organizationId: 'org-1' }];
 
 describe('projectNameMismatchWarning', () => {
-  it('points to the rename command when the names differ', () => {
-    const warning = projectNameMismatchWarning('local-name', 'platform-name');
+  it('points to a rename command that targets this project', () => {
+    const warning = projectNameMismatchWarning('local-name', 'platform-name', { projectId: 'proj-1' });
     expect(warning).toContain('"local-name"');
     expect(warning).toContain('"platform-name"');
-    expect(warning).toContain('mastra project rename "local-name"');
+    expect(warning).toContain('mastra project rename "local-name" --project proj-1');
+    expect(warning).not.toContain('--config');
+  });
+
+  it('names the config file the deploy read, so the rename updates it', () => {
+    const warning = projectNameMismatchWarning('local-name', 'platform-name', {
+      projectId: 'proj-1',
+      configFile: '.mastra-project-staging.json',
+    });
+    expect(warning).toContain('--project proj-1 --config .mastra-project-staging.json');
   });
 
   it('is null when the names match or there is no local name', () => {
-    expect(projectNameMismatchWarning('same', 'same')).toBeNull();
-    expect(projectNameMismatchWarning(undefined, 'same')).toBeNull();
+    expect(projectNameMismatchWarning('same', 'same', { projectId: 'proj-1' })).toBeNull();
+    expect(projectNameMismatchWarning(undefined, 'same', { projectId: 'proj-1' })).toBeNull();
   });
 });
 
@@ -33,7 +42,7 @@ describe('warnOnProjectNameMismatch', () => {
     });
 
     expect(name).toBe('platform-name');
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('mastra project rename "local-name"'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('mastra project rename "local-name" --project proj-1'));
   });
 
   it('says nothing when the names match', async () => {

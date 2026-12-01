@@ -24,11 +24,26 @@ export async function projectRenameAction(newName: string, opts: ProjectRenameOp
   const dir = process.cwd();
   const linked = await loadProjectConfig(dir, opts.config);
 
+  // An explicit --config names the project to rename. If it doesn't link one
+  // (missing or mistyped path), stop rather than rename some other project.
+  if (opts.config && !opts.project && !linked?.projectId) {
+    throw new Error(
+      `No linked project in ${opts.config}. Check the path, or pass --project <name|slug|id> to choose the project.`,
+    );
+  }
+
+  // Project: --project, then an explicit --config, then MASTRA_PROJECT_ID,
+  // then .mastra-project.json. When it comes from the linked config, so does
+  // the organization (after MASTRA_ORG_ID), as `mastra deploy` does.
+  const fromConfig =
+    !opts.project && Boolean(linked?.projectId) && (Boolean(opts.config) || !process.env.MASTRA_PROJECT_ID);
+
   const token = await getToken();
-  const { orgId } = await resolveCurrentOrg(token);
-  // An explicit --config names the project file to use, so its project wins
-  // over MASTRA_PROJECT_ID; --project still wins over both.
-  const project = await resolveProject(token, orgId, opts.project ?? (opts.config ? linked?.projectId : undefined));
+  const orgId =
+    process.env.MASTRA_ORG_ID ||
+    (fromConfig ? linked?.organizationId : undefined) ||
+    (await resolveCurrentOrg(token)).orgId;
+  const project = await resolveProject(token, orgId, opts.project ?? (fromConfig ? linked?.projectId : undefined));
 
   if (project.name === name) {
     p.log.info(`Project is already named "${name}".`);
@@ -39,7 +54,8 @@ export async function projectRenameAction(newName: string, opts: ProjectRenameOp
     );
   }
 
-  // Keep the local link in step, so the next deploy doesn't warn about a mismatch.
+  // Keep the config that links this project in step (the --config file when
+  // given), so the next deploy doesn't warn about a mismatch.
   if (linked?.projectId === project.id && linked.projectName !== name) {
     await saveProjectConfig(dir, { ...linked, projectName: name }, opts.config);
   }
