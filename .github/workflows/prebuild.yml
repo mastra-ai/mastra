@@ -248,15 +248,13 @@ jobs:
       # Reads the PR's labels (full-tests).
       issues: read
     steps:
-      # A pull request checks out its merge commit, whose first parent is the base branch,
-      # so two commits hold the whole diff. Stacked PRs diff against main's merge-base and
-      # need full history (partial clone: name-only diffs need trees, not blob contents).
+      # Two commits: a pull request checks out its merge commit, whose first parent is the
+      # base branch. Compute affected test files fetches more history only for stacked PRs.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          fetch-depth: ${{ (github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != '0.x') && 0 || 2 }}
-          filter: ${{ (github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != '0.x') && 'blob:none' || '' }}
+          fetch-depth: 2
 
       # Read before any step runs: keep the checkout above as the first step, and this step without if:.
       - name: Speed up checkout with the StarSling git mirror
@@ -290,6 +288,7 @@ jobs:
           BASE_SHA: ${{ needs.changes.outputs.base_sha }}
           HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
           FULL_SUITE: ${{ needs.changes.outputs.full_suite }}
+          BASE_REF: ${{ github.base_ref }}
           AFFECTED_TESTS_CACHE: ${{ runner.temp }}/affected-graph.json
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
@@ -315,10 +314,15 @@ jobs:
             fi
           fi
           export FULL_TESTS_LABEL
-          if [ "$(git rev-parse --is-shallow-repository)" = true ] && git rev-parse --verify --quiet HEAD^2 > /dev/null; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && { [ "$BASE_REF" = main ] || [ "$BASE_REF" = 0.x ]; }; then
+            # HEAD is the merge commit, so diffing its first parent gives the PR's changes.
             DIFF_BASE=$(git rev-parse HEAD^1)
             DIFF_HEAD=$(git rev-parse HEAD)
             export DIFF_BASE DIFF_HEAD
+          elif [ "$FULL_SUITE" != true ]; then
+            # Stacked PRs diff against main's merge-base. Partial clone: name-only diffs
+            # need trees, not blob contents.
+            git fetch --quiet --no-tags --filter=blob:none --unshallow origin
           fi
           node .github/scripts/select-affected-tests.cjs
 
