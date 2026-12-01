@@ -766,11 +766,22 @@ describe('project skill edit routes', () => {
       ['absolute', { '/references/a.md': 'x' }],
       ['naming a folder', { 'references/': 'x' }],
       ['both a file and a folder', { 'references/a': 'x', 'references/a/b.md': 'y' }],
+      ['both a file and a folder further up', { 'references/a': 'x', 'references/a/b/c.md': 'y' }],
     ])('rejects files with a path %s', async (_case, files) => {
       const { projectA, create, list } = await setup();
       const response = await create(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes'), files);
       expect(response.status).toBe(400);
       expect((await list(ADMIN, projectA.id)).skills.map(s => s.name)).not.toContain('release-notes');
+    });
+
+    // Comparing every path with every other one would hold the shared server for seconds on a body this size.
+    it('turns down a request with far too many files without slowing the server', async () => {
+      const { projectA, create } = await setup();
+      const files = Object.fromEntries(Array.from({ length: 40_000 }, (_, i) => [`references/note-${i}.md`, '']));
+      const started = performance.now();
+      const response = await create(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes'), files);
+      expect(response.status).toBe(400);
+      expect(performance.now() - started).toBeLessThan(2_000);
     });
 
     it('refuses files on an edit of an app skill, which keeps the original’s', async () => {

@@ -1346,7 +1346,9 @@ const skillFilesSchema = z
   .superRefine((files, context) => {
     const paths = Object.keys(files);
     if (paths.length > MAX_SKILL_FILES) {
+      // Stop here: the request is refused anyway, and the checks below shouldn't scale with an oversized body.
       context.addIssue({ code: 'custom', message: `A skill can hold at most ${MAX_SKILL_FILES} files` });
+      return;
     }
     const length = Object.values(files).reduce((total, content) => total + content.length, 0);
     if (length > MAX_SKILL_FILES_LENGTH) {
@@ -1355,10 +1357,17 @@ const skillFilesSchema = z
         message: `A skill's files can total at most ${MAX_SKILL_FILES_LENGTH} characters`,
       });
     }
+    const filePaths = new Set(paths);
+    const clashes = new Set<string>();
     for (const filePath of paths) {
-      if (paths.some(other => other.startsWith(`${filePath}/`))) {
-        context.addIssue({ code: 'custom', message: `"${filePath}" is both a file and a folder`, path: [filePath] });
+      const segments = filePath.split('/');
+      for (let depth = 1; depth < segments.length; depth++) {
+        const folder = segments.slice(0, depth).join('/');
+        if (filePaths.has(folder)) clashes.add(folder);
       }
+    }
+    for (const filePath of clashes) {
+      context.addIssue({ code: 'custom', message: `"${filePath}" is both a file and a folder`, path: [filePath] });
     }
   });
 
