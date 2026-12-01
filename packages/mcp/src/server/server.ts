@@ -17,7 +17,12 @@ import type {
 } from '@mastra/core/mcp';
 import { EntityType, SpanType, getOrCreateSpan } from '@mastra/core/observability';
 import type { Span, TracingContext } from '@mastra/core/observability';
-import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '@mastra/core/request-context';
+import {
+  MASTRA_AUTH_TOKEN_KEY,
+  MASTRA_RESOURCE_ID_KEY,
+  MASTRA_THREAD_ID_KEY,
+  RequestContext,
+} from '@mastra/core/request-context';
 import { isStandardSchemaWithJSON, standardSchemaToJSONSchema, toStandardSchema } from '@mastra/core/schema';
 import type { StandardSchemaWithJSON } from '@mastra/core/schema';
 import { createTool, getValidationIssuePaths, isValidationError, validateToolInput } from '@mastra/core/tools';
@@ -538,18 +543,34 @@ export class MCPServer extends MCPServerBase {
           description: `Ask agent '${agent.name}' a question. Agent description: ${description}`,
           inputSchema: {
             type: 'object' as const,
-            properties: { message: { type: 'string', description: 'The question or input for the agent.' } },
+            properties: {
+              message: { type: 'string', description: 'The question or input for the agent.' },
+              threadId: { type: 'string', description: 'Continue an existing conversation. Omit to start one.' },
+              resourceId: {
+                type: 'string',
+                description: 'The resource (typically the end user) the conversation belongs to.',
+              },
+            },
             required: ['message'],
             additionalProperties: false,
           },
           mcp: { toolType: 'agent' },
           execute: async (inputData, context) => {
-            const { message } = inputData as { message: string };
-            return agent.generate(message, {
+            const { message, threadId, resourceId } = inputData as {
+              message: string;
+              threadId?: string;
+              resourceId?: string;
+            };
+            const memory = this.agentMemoryIdentity(context?.requestContext, threadId, resourceId);
+            const result = await agent.generate(message, {
               requestContext: context?.requestContext,
               tracingContext: context?.tracingContext,
               abortSignal: context?.abortSignal,
+              memory,
             });
+            // The thread the run actually used, so a rebuilt conversation reads back the same one.
+            const usedThread = result.messages.find(entry => entry.threadId)?.threadId ?? memory?.thread;
+            return usedThread ? { ...result, threadId: usedThread } : result;
           },
         }),
       );
@@ -592,6 +613,31 @@ export class MCPServer extends MCPServerBase {
 
     this.logger.info(`${Object.keys(converted).length} tools registered`);
     return converted;
+  }
+
+  /**
+   * The memory identity for one generated agent tool call.
+   *
+   * Reserved request-context ids win over the caller's arguments, matching core: the deployment's
+   * auth sets them from the authenticated identity, so a request body cannot route memory to another
+   * user's thread. The ids only select a conversation, they are not authentication, and core still
+   * checks the thread belongs to the resource.
+   *
+   * No identity at all keeps the call stateless, as it always was. A resource with no thread mints
+   * one, which the result returns so the caller can continue it. A thread with no resource is passed
+   * through so core rejects it, rather than silently dropping the caller's request for memory.
+   */
+  private agentMemoryIdentity(
+    requestContext: RequestContext | undefined,
+    threadId: string | undefined,
+    resourceId: string | undefined,
+  ): { thread: string; resource?: string } | undefined {
+    const trustedThread = requestContext?.get(MASTRA_THREAD_ID_KEY);
+    const trustedResource = requestContext?.get(MASTRA_RESOURCE_ID_KEY);
+    const thread = typeof trustedThread === 'string' && trustedThread ? trustedThread : threadId;
+    const resource = typeof trustedResource === 'string' && trustedResource ? trustedResource : resourceId;
+    if (!thread && !resource) return undefined;
+    return { thread: thread ?? randomUUID(), ...(resource ? { resource } : {}) };
   }
 
   /**
