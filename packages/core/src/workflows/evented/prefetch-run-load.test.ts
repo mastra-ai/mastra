@@ -1,0 +1,105 @@
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { stopDurableExecutionParticipants } from '../../agent/durable/evented-execution';
+import { ExecutionFence, MASTRA_DURABLE_EXECUTIONS_KEY } from '../../agent/durable/execution-fence';
+import type { Event } from '../../events/types';
+import { Mastra } from '../../mastra';
+import { sharedBroker } from '../../mastra/test-utils/shared-broker';
+import { InMemoryStore } from '../../storage/mock';
+import { WorkflowEventProcessor } from './workflow-event-processor';
+
+// A fenced step message's delivery verifies the run's ownership (a store read) before it
+// dispatches. The dispatch's run load reads the same store and doesn't depend on the verify, so it
+// starts alongside it, and a delivery that loses the run drops the load.
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+async function fencedStepDelivery() {
+  const pubsub = sharedBroker({ leases: true }).connect();
+  onTestFinished(() => pubsub.close());
+  const storage = new InMemoryStore();
+  const mastra = new Mastra({ storage, pubsub, logger: false });
+  onTestFinished(() => stopDurableExecutionParticipants(mastra));
+  const workflowsStore = (await storage.getStore('workflows'))!;
+  const coordinator = await ExecutionFence.claim({
+    workflowsStore,
+    leaseProvider: pubsub,
+    agentId: 'agent',
+    runId: 'run',
+    mode: 'acquire',
+  });
+  coordinator.stopHeartbeat();
+
+  // Ownership reads wait until the test lets them through.
+  const ownershipReads = Promise.withResolvers<void>();
+  onTestFinished(() => ownershipReads.resolve());
+  const getRunOwnership = workflowsStore.getRunOwnership.bind(workflowsStore);
+  vi.spyOn(workflowsStore, 'getRunOwnership').mockImplementation(async args => {
+    await ownershipReads.promise;
+    return getRunOwnership(args);
+  });
+
+  const event: Event = {
+    id: 'step-end',
+    type: 'workflow.step.end',
+    runId: 'run',
+    createdAt: new Date(),
+    data: {
+      workflowId: 'durable-agentic-loop',
+      runId: 'run',
+      executionPath: [0],
+      resumeSteps: [],
+      stepResults: {},
+      activeStepsPath: {},
+      prevResult: { status: 'success', output: {} },
+      requestContext: { [MASTRA_DURABLE_EXECUTIONS_KEY]: { run: coordinator.claim } },
+    },
+  };
+  return { mastra, workflowsStore, coordinator, event, releaseOwnershipReads: () => ownershipReads.resolve() };
+}
+
+it('loads the run of a fenced step message while its ownership is still being verified', async () => {
+  const { mastra, event, releaseOwnershipReads } = await fencedStepDelivery();
+  const processor = new WorkflowEventProcessor({ mastra });
+  const loadData = vi.spyOn(processor, 'loadData');
+
+  const delivery = processor.handle(event);
+  await vi.waitFor(() => expect(loadData).toHaveBeenCalledWith({ workflowId: 'durable-agentic-loop', runId: 'run' }));
+
+  releaseOwnershipReads();
+  await delivery;
+  // The dispatch took the load that was already on its way instead of reading again.
+  expect(loadData).toHaveBeenCalledTimes(1);
+});
+
+it('drops the run load of a delivery that lost the run without an unhandled rejection', async () => {
+  const { mastra, workflowsStore, coordinator, event, releaseOwnershipReads } = await fencedStepDelivery();
+  const processor = new WorkflowEventProcessor({ mastra });
+  const loadData = vi.spyOn(processor, 'loadData').mockRejectedValue(new Error('connection reset'));
+  const unhandled = vi.fn();
+  process.on('unhandledRejection', unhandled);
+  onTestFinished(() => {
+    process.off('unhandledRejection', unhandled);
+  });
+
+  const delivery = processor.handle(event);
+  await vi.waitFor(() => expect(loadData).toHaveBeenCalledTimes(1));
+  // Another execution takes the run while this delivery verifies it.
+  const successor = await workflowsStore.claimRunOwnership({
+    runId: 'run',
+    ownerId: 'successor',
+    leaseMs: 60_000,
+    force: true,
+    expectedGeneration: coordinator.generation,
+  });
+  expect(successor.acquired).toBe(true);
+  releaseOwnershipReads();
+
+  // Superseded: acknowledged without dispatching.
+  expect(await delivery).toEqual({ ok: true });
+  // A rejection nobody handled is reported after the macrotask that rejected it.
+  await new Promise(resolve => setImmediate(resolve));
+  expect(unhandled).not.toHaveBeenCalled();
+  expect(loadData).toHaveBeenCalledTimes(1);
+});

@@ -278,6 +278,12 @@ export class WorkflowEventProcessor extends EventProcessor {
   // Delivery keys the processor gave up on without publishing a compensating terminal for their run. Keyed like
   // deliveryAttempts so a redelivery of the same event still sees it, and evicted with its TERMINAL_SENTINEL entry.
   #abandonedUnpublished = new Set<string>();
+  // A fenced step message's run load, started while its delivery verifies ownership (see #prefetchRun).
+  // Taken once by the delivery's dispatch; handle() drops whatever is left.
+  #prefetchedRuns = new WeakMap<
+    Event,
+    { control: ControlAtDispatch; run: Promise<WorkflowRunState | null | undefined> }
+  >();
   // Runs whose workflow.start this processor handled. Their abort controller and
   // parent link belong to the start path and live until cleanupRun; for other
   // runs, the step path drops both once its last step releases the run.
@@ -5510,6 +5516,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
     try {
       if (await retrySettledDurableExecution(this.mastra, event)) return { ok: true };
+      this.#prefetchRun(event);
       const execute = async () => {
         const result = await this.#handle(event);
         if (result.ok) {
@@ -5531,7 +5538,35 @@ export class WorkflowEventProcessor extends EventProcessor {
         return { ok: true };
       this.mastra.getLogger()?.warn('WorkflowEventProcessor.handle: durable execution delivery failed', { error });
       return { ok: false, retry: true };
+    } finally {
+      this.#prefetchedRuns.delete(event);
     }
+  }
+
+  /**
+   * Starts a step message's run load before its delivery verifies the run's ownership, so the two
+   * overlap; the dispatch takes the load instead of reading again. The load only reads, and it
+   * starts after the event was published, so it sees every write made before the publish.
+   */
+  #prefetchRun(event: Event): void {
+    if (!STEP_MESSAGES.has(event.type) || !event.data?.workflowId) return;
+    const eventKey = this.#deliveryKey(event);
+    // These deliveries don't dispatch, or check the stored run first.
+    const priorAttempts = Math.max(this.deliveryAttempts.get(eventKey) ?? 0, (event.deliveryAttempt ?? 1) - 1);
+    if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS || this.pendingFailures.has(eventKey)) return;
+    // Taken before the load starts, as the dispatch would: see isControlSubscriptionReady.
+    const control = this.#controlAtDispatch(event.type);
+    const storageVersion = storageVersionOf(event.data);
+    const run = runInStorageScope(storageVersion, () => this.#loadRun(event.type, event.data, storageVersion));
+    // A delivery that never dispatches drops the load, failed or not.
+    run.catch(() => {});
+    this.#prefetchedRuns.set(event, { control, run });
+  }
+
+  #controlAtDispatch(type: string): ControlAtDispatch {
+    return type === 'workflow.step.run'
+      ? { ready: this.isControlSubscriptionReady(), missedAborts: this.missedControlAborts }
+      : {};
   }
 
   /**
@@ -5574,6 +5609,8 @@ export class WorkflowEventProcessor extends EventProcessor {
     // from the delivery count and survives eviction.
     try {
       if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS) {
+        // Its dispatch must read the run after the checks below, not before them.
+        this.#prefetchedRuns.delete(event);
         if ((event.type === 'workflow.step.run' || event.type === 'workflow.step.end') && baseWorkflowData.workflowId) {
           const workflowsStore = await this.mastra.getStorage()?.getStore('workflows');
           if (workflowsStore?.supportsWorkflowStepGuards()) {
@@ -5867,13 +5904,13 @@ export class WorkflowEventProcessor extends EventProcessor {
     const { type } = event;
     let { data } = event;
 
+    // Only the delivery's first dispatch takes the prefetched load; any later one reads again.
+    const prefetched = this.#prefetchedRuns.get(event);
+    this.#prefetchedRuns.delete(event);
     // Taken before the state load below: see isControlSubscriptionReady.
-    const control: ControlAtDispatch =
-      type === 'workflow.step.run'
-        ? { ready: this.isControlSubscriptionReady(), missedAborts: this.missedControlAborts }
-        : {};
+    const control = prefetched?.control ?? this.#controlAtDispatch(type);
 
-    const currentState = await this.#loadRun(type, data, storageVersion);
+    const currentState = await (prefetched?.run ?? this.#loadRun(type, data, storageVersion));
     if (type === 'workflow.step.run') control.storedRun = currentState ?? null;
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
