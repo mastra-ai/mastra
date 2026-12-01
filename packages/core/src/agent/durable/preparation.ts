@@ -37,7 +37,13 @@ import { warnUnsharedAgentSignals } from '../../workflows/evented/setup-warning'
 import type { Workspace } from '../../workspace';
 import type { Agent } from '../agent';
 import type { AgentExecutionOptions, AgentExecutionOptionsBase, DelegationConfig } from '../agent.types';
-import { convertInstructionsToString, getInitialSignalEchoes, resolveVersionContext } from '../helpers';
+import {
+  addSystemMessage,
+  convertInstructionsToString,
+  getInitialSignalEchoes,
+  resolveVersionContext,
+} from '../helpers';
+import { getMcpServerGuidance } from '../mcp-guidance';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
@@ -107,6 +113,7 @@ interface DurablePreparationAgent {
   }>;
   getMemory(opts: { requestContext: RequestContext }): Promise<MastraMemory | undefined>;
   getWorkspace(opts: { requestContext: RequestContext }): Promise<Workspace | undefined>;
+  listTools(opts: { requestContext: RequestContext; resolveWebSearch: false }): Promise<ToolsInput>;
   listScorers(opts: {
     requestContext: RequestContext;
   }): Promise<Record<string, { scorer: unknown; sampling?: unknown }> | undefined>;
@@ -400,17 +407,17 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // Add agent instructions. Per-call `options.instructions` overrides the
   // agent's default instructions to mirror non-durable Agent.stream() behavior.
   const instructions = execOptions?.instructions || (await typedAgent.getInstructions({ requestContext }));
-  if (instructions) {
-    if (typeof instructions === 'string') {
-      messageList.addSystem(instructions);
-    } else if (Array.isArray(instructions)) {
-      for (const inst of instructions) {
-        messageList.addSystem(inst);
-      }
-    } else {
-      messageList.addSystem(instructions);
-    }
-  }
+  addSystemMessage(messageList, instructions);
+  addSystemMessage(
+    messageList,
+    await getMcpServerGuidance({
+      agent: typedAgent,
+      requestContext,
+      toolsets: execOptions?.toolsets,
+      clientTools: execOptions?.clientTools,
+    }),
+    'mcp-guidance',
+  );
   const workspace = await typedAgent.getWorkspace({ requestContext });
 
   // Durable preparation runs processInput processors below, but workspace
@@ -438,18 +445,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
 
   // Per-call `options.system` is appended as an additional system message after
   // context. Mirrors the non-durable Agent.stream() prepare-memory-step path.
-  if (execOptions?.system) {
-    const sys = execOptions.system;
-    if (typeof sys === 'string') {
-      messageList.addSystem(sys);
-    } else if (Array.isArray(sys)) {
-      for (const s of sys) {
-        messageList.addSystem(s);
-      }
-    } else {
-      messageList.addSystem(sys);
-    }
-  }
+  addSystemMessage(messageList, execOptions?.system, 'user-provided');
 
   // Add user messages
   messageList.add(messages, 'input');

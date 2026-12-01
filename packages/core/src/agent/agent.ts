@@ -160,13 +160,7 @@ import {
   markAgentWorkflowTool,
   markApprovalExempt,
 } from '../tools/toolchecks';
-import type {
-  CoreTool,
-  MastraToolInvocationOptions,
-  McpMetadata,
-  ToolHooks,
-  ToolPayloadTransformPolicy,
-} from '../tools/types';
+import type { CoreTool, MastraToolInvocationOptions, ToolHooks, ToolPayloadTransformPolicy } from '../tools/types';
 import { validateToolInput } from '../tools/validation';
 import type { DynamicArgument } from '../types';
 import type { ToolOptions } from '../utils';
@@ -299,7 +293,7 @@ import {
   TRANSIENT_RECOVERY_RETRY_DELAY_MS,
   applyReservedMemoryContextKeys,
 } from './helpers';
-import { buildMcpServerGuidance } from './mcp-guidance';
+import { getMcpServerGuidance } from './mcp-guidance';
 import type { MessageInput, MessageListInput, UIMessageWithMetadata, MastraDBMessage } from './message-list';
 import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
@@ -3697,33 +3691,6 @@ export class Agent<
     }
 
     return this.#instructions;
-  }
-
-  private async getMcpServerGuidance({
-    requestContext,
-    toolsets,
-    clientTools,
-  }: {
-    requestContext: RequestContext;
-    toolsets?: ToolsetsInput;
-    clientTools?: ToolsInput;
-  }): Promise<string | undefined> {
-    const tools: Array<{ mcpMetadata?: McpMetadata } | undefined> = [];
-
-    const assignedTools = await this.listTools({ requestContext, resolveWebSearch: false });
-    tools.push(...(Object.values(assignedTools || {}) as { mcpMetadata?: McpMetadata }[]));
-
-    for (const toolset of Object.values(toolsets || {})) {
-      tools.push(...(Object.values(toolset || {}) as { mcpMetadata?: McpMetadata }[]));
-    }
-
-    tools.push(...(Object.values(clientTools || {}) as { mcpMetadata?: McpMetadata }[]));
-
-    if (tools.length === 0) {
-      return undefined;
-    }
-
-    return buildMcpServerGuidance(tools);
   }
 
   /**
@@ -9075,7 +9042,8 @@ export class Agent<
       options = { ...options, outputProcessors: keptOutputProcessors };
     }
     const instructions = options.instructions || (await this.getInstructions({ requestContext }));
-    const mcpServerGuidance = await this.getMcpServerGuidance({
+    const mcpServerGuidance = await getMcpServerGuidance({
+      agent: this,
       requestContext,
       toolsets: options.toolsets,
       clientTools: options.clientTools,
