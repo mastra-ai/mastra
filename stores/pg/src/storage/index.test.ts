@@ -13,13 +13,16 @@ import { Pool } from 'pg';
 import { afterAll, describe, it, expect, vi } from 'vitest';
 import { z } from 'zod/v4';
 
+import { PoolAdapter } from './client';
+import { PgDB, generateIndexSQL } from './db';
+import { buildConstraintName } from './db/constraint-utils';
 import { DatasetsPG } from './domains/datasets';
 import { ExperimentsPG } from './domains/experiments';
 import { MemoryPG } from './domains/memory';
 import { ScoresPG } from './domains/scores';
 import { WorkflowsPG } from './domains/workflows';
 import { pgTests, TEST_CONFIG, connectionString } from './test-utils';
-import { PostgresStore } from '.';
+import { PostgresStore, exportSchemas } from '.';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -1020,6 +1023,214 @@ describe('PostgresStore.init() — concurrency & disableInit (issue #18282)', ()
       await dropSchema(schemaName);
       await store.close();
       await pool.end();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Generated default index names for long schema names (#31238)
+//
+// A generated default index name is `${schemaPrefix}${base}`. For a long valid
+// schema name the combined name exceeds PostgreSQL's 63-byte identifier limit,
+// and `parseSqlIdentifier` rejects it: `createIndex()` throws, the domain loop
+// logs "Failed to create index ..." and carries on, so the index is silently
+// missing; `exportSchemas()` throws outright. The generated names must be
+// normalized (hash-on-truncation) at the definition source so runtime creation
+// and exported DDL agree, while every currently valid name stays byte-identical.
+// ---------------------------------------------------------------------------
+
+// Exact BYTE lengths (the limit is 63 bytes, not characters).
+const SCORES_INDEX_SUFFIX = 'mastra_scores_trace_id_span_id_created_at_idx'; // 45 bytes
+const WORKFLOW_SNAPSHOT_INDEX_BASE = 'mastra_workflow_snapshot_name_createdat_idx'; // 43 bytes
+const schemaOfLength = (encoded: Buffer, length: number) => encoded.subarray(0, length).toString('utf8');
+
+// 17 and 18 byte schema names: the smallest ones that overflow for scores (45+17+1=63
+// and 45+18+1=64 — the 63rd byte is still accepted, 64 is not).
+const LONG_SCHEMA_17 = schemaOfLength(Buffer.from(`s${'x'.repeat(20)}`), 17);
+const LONG_SCHEMA_18 = schemaOfLength(Buffer.from(`s${'y'.repeat(30)}`), 18);
+// The reporter's scale, and PostgreSQL's hard limit.
+const LONG_SCHEMA_20 = schemaOfLength(Buffer.from(`reporter_${'z'.repeat(30)}`), 20);
+const LONG_SCHEMA_63 = schemaOfLength(Buffer.from(`s${'m'.repeat(80)}`), 63);
+
+const expectedNormalized = (fullName: string) => buildConstraintName({ baseName: fullName, hashWhenTruncated: true });
+
+/** Generated default index names actually present in `pg_indexes`, with validity. */
+const generatedIndexes = async (schemaName: string) => {
+  const pool = createTestPool();
+  try {
+    const { rows } = await pool.query<{ indexname: string; valid: boolean }>(
+      `SELECT c.relname AS indexname, i.indisvalid AS valid
+         FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indexrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1`,
+      [schemaName],
+    );
+    return rows;
+  } finally {
+    await pool.end();
+  }
+};
+
+describe('[#31238] schema-prefixed default index names', () => {
+  const created: string[] = [];
+
+  afterAll(async () => {
+    const pool = createTestPool();
+    try {
+      for (const schema of created) await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  const runUnique = (prefix: string) => {
+    const name = `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+    created.push(name);
+    return name;
+  };
+
+  /** Run-unique schema name of exactly `bytes` UTF-8 bytes. */
+  const runUniqueOfLength = (prefix: string, bytes: number) =>
+    runUnique(`${prefix}${'n'.repeat(Math.max(0, bytes - prefix.length - 1))}`).slice(0, bytes);
+
+  it('scores default index exists at 17 bytes (63-byte name is still valid)', async () => {
+    const schemaName = runUniqueOfLength('xx31238_', 17);
+    const fullName = `${schemaName}_${SCORES_INDEX_SUFFIX}`;
+    expect(Buffer.byteLength(fullName, 'utf8')).toBe(63);
+
+    const pool = createTestPool();
+    const scores = new ScoresPG({ pool, schemaName });
+    try {
+      await scores.init();
+      const indexes = await generatedIndexes(schemaName);
+      expect(indexes).toContainEqual({ indexname: fullName, valid: true });
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it.each([
+    ['18 bytes', LONG_SCHEMA_18],
+    ['20 bytes (reporter scale)', LONG_SCHEMA_20],
+    ['63 bytes (PostgreSQL max)', LONG_SCHEMA_63],
+  ])('scores default index exists at %s', async (_label, schemaName) => {
+    const fullName = `${schemaName}_${SCORES_INDEX_SUFFIX}`;
+    expect(Buffer.byteLength(fullName, 'utf8')).toBeGreaterThan(63);
+
+    const pool = createTestPool();
+    const scores = new ScoresPG({ pool, schemaName });
+    try {
+      await scores.init();
+      const indexes = await generatedIndexes(schemaName);
+      const expected = expectedNormalized(fullName);
+      expect(expected).toBe(ScoresPG.getDefaultIndexDefs(`${schemaName}_`)[0]!.name);
+      expect(indexes).toContainEqual({ indexname: expected, valid: true });
+      // The raw over-long name can never be created, so it must not be the one in the catalog.
+      expect(indexes.map(i => i.indexname)).not.toContain(fullName);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('leaves a valid mixed-case schema name byte-identical', async () => {
+    // Mixed case in the schema name, with the prefixed default name still under the byte limit.
+    const schemaName = runUniqueOfLength('Mx31238_', 16);
+    const fullName = `${schemaName}_${SCORES_INDEX_SUFFIX}`;
+    expect(fullName).toMatch(/[A-Z]/);
+    expect(Buffer.byteLength(fullName, 'utf8')).toBeLessThanOrEqual(63);
+
+    const pool = createTestPool();
+    const scores = new ScoresPG({ pool, schemaName });
+    try {
+      await scores.init();
+      const indexes = await generatedIndexes(schemaName);
+      expect(indexes).toContainEqual({ indexname: fullName, valid: true });
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('creates and exports the same generated names for a 20-byte schema, warm re-init is idempotent (#31238)', async () => {
+    const schemaName = runUnique('xx31238_store');
+    const store = new PostgresStore({ ...TEST_CONFIG, id: `pg-31238-${schemaName}`, schemaName });
+    const scoresName = expectedNormalized(`${schemaName}_${SCORES_INDEX_SUFFIX}`);
+    const snapshotName = expectedNormalized(`${schemaName}_${WORKFLOW_SNAPSHOT_INDEX_BASE}`);
+
+    try {
+      await store.init();
+      const first = await generatedIndexes(schemaName);
+      expect(first).toContainEqual({ indexname: scoresName, valid: true });
+      expect(first).toContainEqual({ indexname: snapshotName, valid: true });
+
+      // A warm re-init must not duplicate or drop anything.
+      await store.close();
+      const reopened = new PostgresStore({ ...TEST_CONFIG, id: `pg-31238-${schemaName}-reinit`, schemaName });
+      try {
+        await reopened.init();
+        const second = await generatedIndexes(schemaName);
+        expect(second).toEqual(first);
+      } finally {
+        await reopened.close();
+      }
+
+      // Runtime definitions and exported DDL must agree.
+      const ddl = exportSchemas(schemaName);
+      expect(ddl).toContain(scoresName);
+      expect(ddl).toContain(snapshotName);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('exportSchemas does not throw and includes generated indexes for long schema names', () => {
+    for (const schemaName of [LONG_SCHEMA_17, LONG_SCHEMA_18, LONG_SCHEMA_20, LONG_SCHEMA_63]) {
+      const ddl = exportSchemas(schemaName);
+      expect(ddl).toContain(expectedNormalized(`${schemaName}_${SCORES_INDEX_SUFFIX}`));
+      expect(ddl).toContain(expectedNormalized(`${schemaName}_${WORKFLOW_SNAPSHOT_INDEX_BASE}`));
+    }
+  });
+
+  it('still rejects an oversized custom index name (#31238: unchanged policy)', async () => {
+    const db = new PgDB({
+      client: new PoolAdapter(new Pool({ connectionString })),
+      schemaName: 'public',
+    });
+    const pool = (db as unknown as { client: { $pool: Pool } }).client.$pool;
+
+    try {
+      // Custom names are never truncated: creation still fails fast on the raw name.
+      await expect(db.createIndex({ name: 'c'.repeat(64), table: TABLE_THREADS, columns: ['id'] })).rejects.toThrow(
+        /Invalid index name/,
+      );
+
+      // Exported DDL keeps the same policy, so a bad name is caught before it reaches a database.
+      expect(() => generateIndexSQL({ name: 'c'.repeat(64), table: TABLE_THREADS, columns: ['id'] })).toThrow(
+        /Invalid index name/,
+      );
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('normalizes the 43-byte workflow snapshot index for a 20-byte schema and keeps names distinct', async () => {
+    const schemaName = runUnique('xx31238_wf');
+    const store = new PostgresStore({ ...TEST_CONFIG, id: `pg-31238-wf-${schemaName}`, schemaName });
+
+    try {
+      await store.init();
+      const indexes = await generatedIndexes(schemaName);
+      const names = new Set(indexes.map(i => i.indexname));
+
+      const snapshotName = expectedNormalized(`${schemaName}_${WORKFLOW_SNAPSHOT_INDEX_BASE}`);
+      expect(names.has(snapshotName)).toBe(true);
+
+      // Both workflow snapshot indexes share the same long prefix; normalization must not collapse them.
+      const snapshotPrefixNames = [...names].filter(name => name.includes('mastra_workflow_snapshot'));
+      expect(new Set(snapshotPrefixNames).size).toBe(snapshotPrefixNames.length);
+      expect(snapshotPrefixNames.length).toBeGreaterThan(1);
+    } finally {
+      await store.close();
     }
   });
 });

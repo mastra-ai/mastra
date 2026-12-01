@@ -11,6 +11,7 @@ import type {
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { getSchemaName, getTableName, parseJsonResilient } from '../utils';
 
 function rowToDefinition(row: Record<string, unknown>): WorkflowDefinition {
@@ -77,13 +78,13 @@ export class WorkflowDefinitionsPG extends WorkflowDefinitionsStorage {
 
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
     const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_workflow_definitions_status`,
         table: TABLE_WORKFLOW_DEFINITIONS,
         columns: ['status'],
       },
-    ];
+    ]);
   }
 
   async createDefaultIndexes(): Promise<void> {
