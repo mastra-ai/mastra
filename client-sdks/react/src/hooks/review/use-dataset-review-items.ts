@@ -35,14 +35,12 @@ const loadScoresByItemId = async (
   // Repeated trials store one score per attempt; keep the newest, whatever order the store returns them in.
   const scoresByItemId: ScoresByItemId = {};
   for (const [itemId, rows] of Object.entries(rowsByItemId)) {
-    const latestByScorer: Record<string, (typeof rows)[number]> = {};
+    const latestByScorer = new Map<string, (typeof rows)[number]>();
     for (const row of rows) {
-      const latest = latestByScorer[row.scorerId];
-      if (!latest || Date.parse(row.createdAt) > Date.parse(latest.createdAt)) latestByScorer[row.scorerId] = row;
+      const latest = latestByScorer.get(row.scorerId);
+      if (!latest || Date.parse(row.createdAt) > Date.parse(latest.createdAt)) latestByScorer.set(row.scorerId, row);
     }
-    scoresByItemId[itemId] = Object.fromEntries(
-      Object.entries(latestByScorer).map(([scorerId, row]) => [scorerId, row.score]),
-    );
+    scoresByItemId[itemId] = Object.fromEntries([...latestByScorer].map(([scorerId, row]) => [scorerId, row.score]));
   }
   return scoresByItemId;
 };

@@ -239,6 +239,20 @@ describe('useReviewItems', () => {
       expect(result.current.data![0].scores).toEqual({ accuracy: 0.9 });
     });
 
+    it('shows the score of a scorer named like a built-in object property', async () => {
+      setupHandlers();
+      server.use(
+        http.get(`${BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () =>
+          HttpResponse.json(scoresResponse([scoreRow('constructor', 0.7)])),
+        ),
+      );
+
+      const { result } = renderHook(() => useReviewItems({ experimentId: EXPERIMENT_ID }), { wrapper: makeWrapper() });
+
+      await waitFor(() => expect(result.current.data).toHaveLength(1));
+      expect(result.current.data![0].scores).toEqual({ constructor: 0.7 });
+    });
+
     it('does not load the scores of experiments with nothing in the queue', async () => {
       servePagedResults({
         [EXPERIMENT_ID]: manyResults(1, [0]),
