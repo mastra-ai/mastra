@@ -403,7 +403,7 @@ overrides:
   # Vanta 2026-11-10: CVE-2026-118773 (glob >=9.0.0 <=14.0.1, fixed only in 14.0.2). Cross-major, approved.
   # Parents (rimraf 5, archiver-utils, @npmcli/*, unified-engine, @wdio/config, @fastify/static, @sentry/bundler-plugins,
   # react-docgen plugin) only use the promise/sync API, which 14.x keeps. Replaces the old glob@<=10.5.0 floor.
-  glob@<14.0.2: 14.0.4
+  glob@<14.0.6: 14.0.6
   body-parser@<2.4.0: 2.4.0
   inngest: ^4.26.1
   fast-xml-parser@<5.5.7: ^5.12.0
