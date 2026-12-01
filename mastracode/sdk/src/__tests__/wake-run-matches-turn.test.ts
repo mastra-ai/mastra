@@ -96,6 +96,13 @@ async function start(modeId: string) {
 const toolNames = (request: ChatRequest) => (request.tools ?? []).map(tool => tool.function.name);
 const systemText = (request: ChatRequest) =>
   request.messages.filter(message => message.role === 'system').map(message => message.content);
+// Other model calls (a thread title, say) can land between the turn and the
+// wake, so each request is found by the user message that ends it.
+const endingWith = (requests: ChatRequest[], matches: (content: string) => boolean) =>
+  requests.find(request => {
+    const last = request.messages.at(-1);
+    return last?.role === 'user' && typeof last.content === 'string' && matches(last.content);
+  });
 
 describe.each(['build', 'plan'])('a wake run in %s mode', modeId => {
   it('sends the same tools, in the same order, and the same system text as a normal turn', async () => {
@@ -103,17 +110,18 @@ describe.each(['build', 'plan'])('a wake run in %s mode', modeId => {
 
     await session.sendMessage({ content: 'Hello.' });
     await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
-    expect(requests).toHaveLength(1);
-    const [turn] = requests;
+    const turn = endingWith(requests, content => content === 'Hello.');
+    expect(turn).toBeDefined();
 
     const sent = await agent.sendNotificationSignal(
       { source: 'inbox', kind: 'task', priority: 'high', summary: 'Wake up.' },
       { resourceId: session.identity.getResourceId(), threadId: session.thread.getId()! },
     );
     expect(sent.decision).toMatchObject({ action: 'deliver' });
-    await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 10_000 });
+    const isWake = (content: string) => content.startsWith('<notification');
+    await vi.waitFor(() => expect(endingWith(requests, isWake)).toBeDefined(), { timeout: 10_000 });
     await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
-    const wake = requests[1]!;
+    const wake = endingWith(requests, isWake)!;
 
     // A normal turn carries the controller tools and the mode's own instructions.
     expect(toolNames(turn!)).toContain('ask_user');
