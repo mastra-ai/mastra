@@ -1,5 +1,18 @@
 # @mastra/factory
 
+## 0.32.0-alpha.18
+
+### Patch Changes
+
+- `BoardRoutes` now accepts a project lookup with only `ensureReady` and `get`, like the other board route classes, so a host can scope it to one project. ([#32077](https://github.com/mastra-ai/mastra/pull/32077))
+
+- Reuse a Platform Connect connection listing for longer when it has no active connection. Previously every listing was reused for the configured `cacheTtlMs` (30 seconds by default), so an integration with no active connection kept re-asking the platform on each poll interval. A listing with no `active` connection is now idle: it is reused for at least five minutes, and a longer configured `cacheTtlMs` extends that reuse. A listing that has an active connection keeps its ordinary reuse (the configured `cacheTtlMs`, 30 seconds by default). `invalidateConnections()` and `fresh` reads still bypass the cache immediately, and a connection made outside the Factory is still discovered without a restart within that idle reuse window. ([#32062](https://github.com/mastra-ai/mastra/pull/32062))
+
+- Updated dependencies [[`5daedd3`](https://github.com/mastra-ai/mastra/commit/5daedd3a49ed075d6341e0f54fa7cabfd549b6e2), [`929e93c`](https://github.com/mastra-ai/mastra/commit/929e93c85e0ef0f2560811f2be3c96e623d8423a)]:
+  - @mastra/core@1.87.0-alpha.18
+  - @mastra/auth-workos@1.7.1-alpha.1
+  - @mastra/code-sdk@1.22.0-alpha.18
+
 ## 0.32.0-alpha.17
 
 ### Minor Changes
