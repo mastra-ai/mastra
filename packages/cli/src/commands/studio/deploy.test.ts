@@ -11,6 +11,12 @@ let archiveInstance:
     }
   | undefined;
 
+// The project-name check looks the project up on the platform; keep these
+// deploy tests off the network. It's covered in project/name-mismatch.test.ts.
+vi.mock('../project/name-mismatch.js', () => ({
+  warnOnProjectNameMismatch: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock('../../utils/detect-project-type.js', () => ({
   detectProjectType: vi.fn().mockResolvedValue(undefined),
 }));

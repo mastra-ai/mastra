@@ -45,6 +45,7 @@ import {
 } from '../deploy-preflight.js';
 import { fetchEnvironments, fetchProjects, createEnvironment } from '../env/platform-api.js';
 import type { Environment } from '../env/platform-api.js';
+import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
 import { createServerProject } from '../server/platform-api.js';
 import type { ServerProjectRegion } from '../server/platform-api.js';
 import { getDeployEnvFiles, loadDeployEnvFromDotenv, readEnvVars, getMastraVersion } from '../studio/deploy.js';
@@ -1579,6 +1580,9 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     projectId = resolution.projectId;
     projectName = resolution.projectName;
     projectSlug = resolution.projectSlug;
+    // Deploys never rename a project: warn when the local name differs, and
+    // show the project under its platform name.
+    projectName = (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig })) ?? projectName;
   } else {
     projectName = resolution.projectName;
 

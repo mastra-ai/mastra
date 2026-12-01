@@ -21,6 +21,7 @@ import { fetchOrgs } from '../auth/api.js';
 import { MASTRA_STUDIO_URL, MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import { getToken, getCurrentOrgId } from '../auth/credentials.js';
 import { preflightBuildOutput, printPreflightIssues } from '../deploy-preflight.js';
+import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
 import { fetchProjects, createProject, uploadDeploy, pollDeploy } from './platform-api.js';
 import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from './project-config.js';
 
@@ -462,6 +463,9 @@ async function runStudioDeploy(dir: string | undefined, opts: StudioDeployOption
     projectId = resolution.projectId;
     projectName = resolution.projectName;
     projectSlug = resolution.projectSlug;
+    // Deploys never rename a project: warn when the local name differs, and
+    // show the project under its platform name.
+    projectName = (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig })) ?? projectName;
 
     const isAlreadyLinked = projectConfig?.projectId === projectId && projectConfig?.organizationId === orgId;
 
