@@ -593,6 +593,34 @@ describe("a skill's page", () => {
     await waitForMutationsIdle(client);
   });
 
+  it('follows files saved elsewhere once its own file edits are undone', async () => {
+    const { client } = openAt(`${SKILLS_PAGE}/release-notes`, {
+      catalog: [...skills, { ...releaseNotes, files: { 'references/style.md': 'Short sentences.' } }],
+    });
+    const user = userEvent.setup();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    const path = within(files).getByRole('textbox', { name: 'File path' });
+    await user.type(path, 'x{Backspace}');
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+
+    server.use(
+      http.get(SKILLS_URL, () =>
+        HttpResponse.json({
+          skills: [...skills, { ...releaseNotes, files: { 'scripts/tag.sh': 'git tag' } }],
+          canEdit: true,
+        } satisfies FactorySkillsResponse),
+      ),
+    );
+    await client.refetchQueries();
+
+    await waitFor(() =>
+      expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('scripts/tag.sh'),
+    );
+    expect(within(files).getAllByRole('textbox', { name: 'File path' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
   it('keeps Save disabled, saying why, while a file path agents cannot use', async () => {
     openAt(`${SKILLS_PAGE}/release-notes`, { catalog: [...skills, { ...releaseNotes, files: {} }] });
     const user = userEvent.setup();

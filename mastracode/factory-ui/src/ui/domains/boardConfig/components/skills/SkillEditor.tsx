@@ -37,6 +37,9 @@ export function SkillEditor({
   const [editedFiles, setEditedFiles] = useState<SkillFile[]>();
   const files = editedFiles ?? savedFiles;
   const filesChanged = hasFiles && !sameSkillFiles(files, savedFiles);
+  // Like the text fields: files edited back to the saved ones stop being a draft, unless a save is in flight.
+  const setFiles = (next: SkillFile[]) =>
+    setEditedFiles(!pending && sameSkillFiles(next, savedFiles) ? undefined : next);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const changed = canEdit && (edits.changed || filesChanged);
@@ -170,7 +173,7 @@ export function SkillEditor({
           </>
         }
       >
-        {hasFiles && <SkillFiles files={files} readOnly={!canEdit} onChange={setEditedFiles} />}
+        {hasFiles && <SkillFiles files={files} readOnly={!canEdit} onChange={setFiles} />}
       </SharedSkillEditor>
 
       <DiscardChangesDialog
