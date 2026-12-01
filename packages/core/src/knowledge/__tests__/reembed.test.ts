@@ -490,6 +490,7 @@ describe('Knowledge reembed()', () => {
           externalId: `m${i}`,
           occurredAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
           body: text(i),
+          resolvedSchema: null,
         })),
       });
       const ids: string[] = [];
