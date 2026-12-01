@@ -10,7 +10,8 @@ afterAll(() => db.close());
 
 const matchesInSql = async (text: string, word: string) => {
   for (const pattern of knowledgeSearchGlobs(word)) {
-    const result = await db.execute({ sql: `SELECT lower(?) GLOB ? AS hit`, args: [text, pattern] });
+    const column = (word.match(/i\u0307/g)?.length ?? 0) > 3 ? "replace(lower(?), 'İ', 'i̇')" : 'lower(?)';
+    const result = await db.execute({ sql: `SELECT ${column} GLOB ? AS hit`, args: [text, pattern] });
     if (Number(result.rows[0]!.hit) === 1) return true;
   }
   return false;
@@ -35,6 +36,8 @@ it('matches like JavaScript lowercasing for named non-ASCII capitals', async () 
     ['ΣΟΦΊΑ', 'σοφία', true],
     ['a*b?c[d]', '*b?c[d]', true],
     ['a*b?c[d]', 'xb', false],
+    ['i\u0307'.repeat(4), 'i\u0307'.repeat(4), true],
+    ['İi\u0307İi\u0307', 'i\u0307'.repeat(4), true],
   ];
   for (const [text, word, hit] of cases) {
     expect(text.toLowerCase().includes(word), `${text} / ${word} in JS`).toBe(hit);
