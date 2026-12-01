@@ -57,8 +57,8 @@ const meta: Meta<typeof Button> = {
 export default meta;
 type Story = StoryObj<typeof Button>;
 
-// Every spinner in the story sits on its button's vertical center. The spinner turns, but turning keeps its center,
-// so the turned box still says where it sits.
+// Every spinner in the story sits on its button's vertical center, at the label's size (16px) at every rung. The
+// spinner turns, but turning keeps its center, so the turned box still says where it sits.
 async function expectSpinnersCentered({ canvasElement }: { canvasElement: HTMLElement }) {
   const spinners = Array.from(canvasElement.querySelectorAll('.spinner'));
   await expect(spinners.length).toBeGreaterThan(0);
@@ -68,6 +68,7 @@ async function expectSpinnersCentered({ canvasElement }: { canvasElement: HTMLEl
     const s = spinner.getBoundingClientRect();
     const b = button.getBoundingClientRect();
     await expect(Math.abs(s.top + s.height / 2 - (b.top + b.height / 2))).toBeLessThanOrEqual(0.5);
+    await expect(spinner.clientWidth).toBe(16);
   }
 }
 
