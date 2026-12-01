@@ -1561,26 +1561,31 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     },
     inputProcessors: async ({ requestContext }) => {
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
+      // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
       // The lane also runs outside requests, where a throw drops every processor: without a workspace,
       // leave the catalog to the Agent's default processor.
-      const workspace = await Promise.resolve()
-        .then(() => baseCodeAgent.getWorkspace({ requestContext }))
-        .catch(() => undefined);
-      const skills = mastraCodeSkillsProcessor({ workspace, requestContext });
-      const resolveProcessors = (configured: InputProcessor[]) => [
-        ...(skills ? [skills] : []),
-        ...configured,
-        ...mastraCodeInputProcessors,
-        // Input-lane notice ONLY (no processAPIError — see the class doc): the
-        // runner walks input processors first in runProcessAPIError, so an
-        // input-lane processAPIError would rotate before transient retries run.
-        new AccountStartNoticeProcessor({ credentialStore: authStorage }),
-        ...readPluginProcessors().input.map(entry => entry.value),
-        ...(pluginSignalLane?.getInputProcessors() ?? []),
-      ];
+      const resolveProcessors = async (configured: InputProcessor[]) => {
+        const rest = [
+          ...configured,
+          ...mastraCodeInputProcessors,
+          // Input-lane notice ONLY (no processAPIError — see the class doc): the
+          // runner walks input processors first in runProcessAPIError, so an
+          // input-lane processAPIError would rotate before transient retries run.
+          new AccountStartNoticeProcessor({ credentialStore: authStorage }),
+          ...readPluginProcessors().input.map(entry => entry.value),
+          ...(pluginSignalLane?.getInputProcessors() ?? []),
+        ];
+        const providesSkills = (p: (typeof rest)[number]) =>
+          p.id === 'skills-processor' || ('providesSkillDiscovery' in p && p.providesSkillDiscovery === 'on-demand');
+        if (rest.some(providesSkills)) return rest;
+        const workspace = await Promise.resolve()
+          .then(() => baseCodeAgent.getWorkspace({ requestContext }))
+          .catch(() => undefined);
+        const skills = mastraCodeSkillsProcessor({ workspace, requestContext });
+        return skills ? [skills, ...rest] : rest;
+      };
       if (typeof config?.inputProcessors !== 'function') return resolveProcessors([]);
-      const configured = config.inputProcessors({ requestContext });
-      return configured instanceof Promise ? configured.then(resolveProcessors) : resolveProcessors(configured);
+      return resolveProcessors(await config.inputProcessors({ requestContext }));
     },
     // Like the input lane, plugin processors sit last — after the layers they
     // customize, before the channel and memory layers the Agent appends.
