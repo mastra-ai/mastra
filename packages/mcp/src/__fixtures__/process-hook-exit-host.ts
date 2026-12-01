@@ -58,6 +58,10 @@ if (mode === 'before-exit') {
     { wait: 5000 },
   );
   console.log('host: READY');
+  // Keep the loop referenced until a signal arrives. An empty loop emits `beforeExit` first, which
+  // dispatches the teardown with the host's (unset) exit code 0 and would let the test pass or fail
+  // on a race rather than on the signal.
+  setInterval(() => {}, 1000);
 } else if (mode === 'reentrant-release') {
   // A host that refuses the SIGTERM removal once and, from the release-error reporter, restores
   // `process.off` and synchronously registers a second client. That reentrant registration
