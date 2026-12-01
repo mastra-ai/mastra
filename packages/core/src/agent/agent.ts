@@ -100,11 +100,9 @@ import type {
   Span,
 } from '../observability';
 import {
-  EntityType,
   InternalSpans,
   SpanType,
   executeWithContext,
-  getOrCreateSpan,
   createObservabilityContext,
   resolveCurrentSpan,
   resolveObservabilityContext,
@@ -309,6 +307,7 @@ import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { throwAgentRequestContextValidationError } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
+import { openAgentRunSpan } from './run-span';
 import { SaveQueueManager } from './save-queue';
 import type { AgentScopesConfig, AgentScopesSnapshot, ResolvedAgentScopes } from './scopes';
 import {
@@ -9269,34 +9268,25 @@ export class Agent<
     const spanInput = isResume ? buildResumeSpanInput(resumeContext.resumeData, suspendedToolInfo) : options.messages;
     const startingSignal = isResume ? undefined : signalSpanAttributes(options.messages);
 
-    const agentSpan = getOrCreateSpan({
-      type: SpanType.AGENT_RUN,
-      outcome: null,
-      name: `agent run: '${this.id}'${isResume ? ' (resumed)' : ''}`,
-      entityType: EntityType.AGENT,
-      entityId: this.id,
-      entityName: this.name,
+    const agentSpan = openAgentRunSpan({
+      agent: this,
+      entity: this,
+      runId,
+      kind: isResume ? 'resumed' : undefined,
       input: spanInput,
       attributes: {
         conversationId: threadFromArgs?.id,
         instructions: convertInstructionsToString(instructions),
         ...modelSpanAttributes(resolvedModel),
         ...(startingSignal ? { signal: startingSignal } : {}),
-        // @deprecated — use entityVersionId (top-level span context field) instead.
-        // Kept for backward compatibility during migration.
-        ...(this.toRawConfig()?.resolvedVersionId
-          ? { resolvedVersionId: this.toRawConfig()!.resolvedVersionId as string }
-          : {}),
       },
+      legacyVersionAttribute: true,
       metadata: {
-        runId,
         resourceId,
         threadId: threadFromArgs?.id,
         ...(isResume ? { resumed: true, resumedFromSpanId: persistedTracingContext?.spanId } : {}),
-        ...(this.toRawConfig()?.resolvedVersionId
-          ? { entityVersionId: this.toRawConfig()!.resolvedVersionId as string }
-          : {}),
       },
+      // The plain path has always read this instance's own options rather than `getTracingPolicy()`.
       tracingPolicy: this.#options?.tracingPolicy,
       tracingOptions: options.tracingOptions,
       tracingContext: options.tracingContext,
@@ -13081,18 +13071,14 @@ export class Agent<
       }
       try {
         const persistedHead = persistedModelList?.find(entry => entry.enabled);
-        const rawConfig =
-          typeof (wrapped as any).toRawConfig === 'function' ? (wrapped as any).toRawConfig() : undefined;
-        const resolvedVersionId = rawConfig?.resolvedVersionId as string | undefined;
         const agentTracingPolicy =
           typeof wrapped.getTracingPolicy === 'function' ? wrapped.getTracingPolicy() : undefined;
-        recoverAgentSpan = getOrCreateSpan({
-          type: SpanType.AGENT_RUN,
-          outcome: null,
-          name: `agent run: '${wrapped.id}' (recovered)`,
-          entityType: EntityType.AGENT,
-          entityId: wrapped.id,
-          entityName: wrapped.name,
+        recoverAgentSpan = openAgentRunSpan({
+          agent: wrapped,
+          entity: wrapped,
+          runId,
+          kind: 'recovered',
+          tracingPolicy: agentTracingPolicy,
           // The persisted list is the run's shape: the recovered step tries its
           // first enabled entry first, as the live model rebound to that id, or
           // rebuilt from the serialized config when the resolver no longer returns it.
@@ -13100,12 +13086,9 @@ export class Agent<
             modelList?.find(entry => entry.id === persistedHead?.id)?.model ?? persistedHead?.config ?? model,
           ),
           metadata: {
-            runId,
             recovered: true,
             ...(origAgentSpanData?.id ? { recoveredFromSpanId: origAgentSpanData.id } : {}),
-            ...(resolvedVersionId ? { entityVersionId: resolvedVersionId } : {}),
           },
-          tracingPolicy: agentTracingPolicy,
           resumeFrom: getResumeTracingContext(origAgentSpanData),
           requestContext,
           mastra: this.#mastra,
@@ -14893,33 +14876,26 @@ export class Agent<
     if (origTraceId && this.#mastra?.observability) {
       try {
         const ag = this.agentForExecution as Agent<string, any, any>;
-        // Match non-durable Agent.stream() resume-span shape.
-        const rawConfig = typeof (ag as any).toRawConfig === 'function' ? (ag as any).toRawConfig() : undefined;
-        const resolvedVersionId = rawConfig?.resolvedVersionId as string | undefined;
         const agentTracingPolicy = typeof ag.getTracingPolicy === 'function' ? ag.getTracingPolicy() : undefined;
         const suspendedToolCallId = resolvedOptions.toolCallId ?? suspendedToolCallIds[0];
-        const resumeAgentSpan = getOrCreateSpan({
-          type: SpanType.AGENT_RUN,
-          outcome: null,
-          name: `agent run: '${ag.id}' (resumed)`,
-          entityType: EntityType.AGENT,
-          entityId: ag.id,
-          entityName: ag.name,
+        const resumeAgentSpan = openAgentRunSpan({
+          agent: ag,
+          entity: ag,
+          runId,
+          kind: 'resumed',
+          tracingPolicy: agentTracingPolicy,
           input: buildResumeSpanInput(resumeData, {
             toolCallId: suspendedToolCallId,
             toolName: initialToolCalls.find(call => call.payload.toolCallId === suspendedToolCallId)?.payload.toolName,
           }),
           attributes: { conversationId: memoryInfo?.threadId, ...modelSpanAttributes(resumeModel) },
           metadata: {
-            runId,
             resourceId: memoryInfo?.resourceId,
             threadId: memoryInfo?.threadId,
             resumed: true,
             ...(origSpanId ? { resumedFromSpanId: origSpanId } : {}),
-            ...(resolvedVersionId ? { entityVersionId: resolvedVersionId } : {}),
           },
           resumeFrom: getWorkflowResumeTracingContext(entry.agentSpan),
-          tracingPolicy: agentTracingPolicy,
           tracingOptions: { ...resumeTracingOptions, traceId: origTraceId },
           samplingDecision: entry.agentSpan?.isValid,
           requestContext: resolvedOptions.requestContext,
