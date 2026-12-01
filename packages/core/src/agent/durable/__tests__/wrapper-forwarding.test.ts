@@ -58,6 +58,7 @@ const RUNS_ON_WRAPPER = new Set([
   'emitError',
   'executeWorkflow',
   'executionEngine',
+  'executionRunRegistry',
   'fenceRunPubSub',
   'filterUiMessagesByThread',
   'formatMessagePartsForTitle',

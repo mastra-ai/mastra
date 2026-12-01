@@ -235,11 +235,11 @@ import { createRunCleanup } from './durable/run-cleanup';
 import { recordRunSavedMessages } from './durable/run-message-refs';
 import {
   getRunRegistryEntry,
-  ExtendedRunRegistry,
   globalRunRegistry,
   markResumeInFlight,
   deleteRunRegistryEntry,
 } from './durable/run-registry';
+import type { ExtendedRunRegistry } from './durable/run-registry';
 import { DurableRunRuntime } from './durable/run-runtime';
 import { carrySegmentSpans, openedSegment } from './durable/segment-spans';
 import type { SegmentSpanData } from './durable/segment-spans';
@@ -1124,22 +1124,6 @@ export class Agent<
   readonly #options?: AgentCreateOptions;
   #executionEnginePolicy: ExecutionEnginePolicy;
   readonly #executionPolicyWarnings = new Set<string>();
-  readonly #recoveryAttempts = new Map<string, Promise<unknown>>();
-
-  #hasRecoveryAttempt(runId: string): boolean {
-    return this.#recoveryAttempts.has(runId);
-  }
-
-  #startRecoveryAttempt<T>(runId: string, recover: () => Promise<T>): Promise<T> {
-    // Defer execution until the map is populated, including synchronous re-entrant callers.
-    const attempt = Promise.resolve().then(recover);
-    this.#recoveryAttempts.set(runId, attempt);
-    const removeAttempt = () => {
-      if (this.#recoveryAttempts.get(runId) === attempt) this.#recoveryAttempts.delete(runId);
-    };
-    void attempt.then(removeAttempt, removeAttempt);
-    return attempt;
-  }
 
   /**
    * Logger for the persistence-policy guardrail warnings. The durable
@@ -2104,7 +2088,7 @@ export class Agent<
    * @internal
    */
   __getRunOwner(runId: string): AgentRunOwner | undefined {
-    return this.#engine().getRunOwner(runId, this.executionRunRegistry);
+    return this.#engine().getRunOwner(runId, this.#runtime?.registry);
   }
 
   /**
@@ -10675,7 +10659,7 @@ export class Agent<
     if (aborted && runId && !options.localOnly) {
       const engine = this.#engine();
       if (engine.abortsRemoteExecutors) {
-        engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
+        engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
         void this.requestRemoteAbort(runId);
       }
     }
@@ -10713,7 +10697,7 @@ export class Agent<
     void this.requestRemoteAbort(runId);
     return (
       this.#engine().abortsRemoteExecutors &&
-      (this.executionRunRegistry.has(runId) ||
+      (this.#runtime?.registry.has(runId) ||
         getRunRegistryEntry(runId, this.#mastra) !== undefined ||
         agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()))
     );
@@ -10731,7 +10715,7 @@ export class Agent<
     });
     if (aborted && parked) void this.#deleteAbortedSuspendedRun(runId, closing);
     const engine = this.#engine();
-    const heldController = engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
+    const heldController = engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
     return aborted || (engine.confirmsLocalAbort(this.logger) && heldController);
   }
 
@@ -10769,7 +10753,7 @@ export class Agent<
       closeStoredRun: () => (parkedCancel = this.#cancelAndCloseParkedRun(runId)).then(() => undefined),
     });
     if (held) {
-      engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
+      engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
       void this.requestRemoteAbort(runId);
       // The runtime closes only a storage-backed parked run, through `closeStoredRun`.
       if (parkedCancel ? await parkedCancel : await engine.cancelParkedRun(runId)) {
@@ -10789,7 +10773,7 @@ export class Agent<
       if (canceled) await releaseRemoteAbortListener(runId, this.#mastra);
       return acknowledged || canceled;
     } finally {
-      engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
+      engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
     }
   }
 
@@ -12631,15 +12615,12 @@ export class Agent<
     });
   }
 
-  protected readonly executionRunRegistry = new ExtendedRunRegistry();
-
   #runtime?: DurableRunRuntime;
 
   /** The durable runs this agent drives. Creating it resolves nothing, so it never freezes the execution policy. */
   get #durableRuntime(): DurableRunRuntime {
     return (this.#runtime ??= new DurableRunRuntime({
       agent: this,
-      registry: this.executionRunRegistry,
       getMastra: () => this.#mastra,
       engine: () => this.executionEngine,
       streamBus: () => this.#executionStreamBus,
@@ -12652,6 +12633,11 @@ export class Agent<
         deleteRunSnapshots: runId => this.deleteRunSnapshots(runId),
       },
     }));
+  }
+
+  /** The local run registry of the durable runs this agent drives. @internal */
+  protected get executionRunRegistry(): ExtendedRunRegistry {
+    return this.#durableRuntime.registry;
   }
 
   /**
@@ -12692,7 +12678,10 @@ export class Agent<
       executionFence.throwIfLost();
       registryEntry.messageList = messageList;
       registryEntry.agentId = this.id;
-      this.executionRunRegistry.registerWithMessageList(runId, registryEntry, messageList, { threadId, resourceId });
+      this.#durableRuntime.registry.registerWithMessageList(runId, registryEntry, messageList, {
+        threadId,
+        resourceId,
+      });
       globalRunRegistry.set(runId, registryEntry);
       await this.#durableRuntime.attachStreamPublisher(runId, { threadId, resourceId });
 
@@ -12829,8 +12818,8 @@ export class Agent<
         agentThreadStreamRuntime.closeRunContinuation(streamOutput, this.getPubSub());
       }
       streamCleanup?.();
-      if (this.executionRunRegistry.get(runId) === registryEntry) {
-        this.executionRunRegistry.cleanup(runId);
+      if (this.#durableRuntime.registry.get(runId) === registryEntry) {
+        this.#durableRuntime.registry.cleanup(runId);
       }
       if (getRunRegistryEntry(runId, this.#mastra) === registryEntry) {
         globalRunRegistry.delete(runId);
@@ -13496,8 +13485,8 @@ export class Agent<
     const cleanupOwnedRegistryState = () => {
       // A warm resume reuses the registry entry but replaces its execution fence.
       if (registryEntry.executionFence !== executionFence) return;
-      if (this.executionRunRegistry.get(runId) === registryEntry) {
-        this.executionRunRegistry.cleanup(runId);
+      if (this.#durableRuntime.registry.get(runId) === registryEntry) {
+        this.#durableRuntime.registry.cleanup(runId);
       }
       if (getRunRegistryEntry(runId, this.#mastra) === registryEntry) {
         globalRunRegistry.delete(runId);
@@ -14041,7 +14030,7 @@ export class Agent<
 
     // 2. Register non-serializable state (both local and global registries)
     registryEntry.agentId = this.id;
-    this.executionRunRegistry.registerWithMessageList(runId, registryEntry, messageList, { threadId, resourceId });
+    this.#durableRuntime.registry.registerWithMessageList(runId, registryEntry, messageList, { threadId, resourceId });
     const globalRegistryEntry = { ...registryEntry, messageList };
     globalRunRegistry.set(runId, globalRegistryEntry);
     await this.#durableRuntime.attachStreamPublisher(runId, { threadId, resourceId });
@@ -14058,8 +14047,8 @@ export class Agent<
     const releaseRunState = () => {
       if (segment !== undefined) {
         if (!this.#durableRuntime.releaseSegment(runId, segment, registryEntry)) return;
-      } else if (this.executionRunRegistry.get(runId) === registryEntry) {
-        this.executionRunRegistry.cleanup(runId);
+      } else if (this.#durableRuntime.registry.get(runId) === registryEntry) {
+        this.#durableRuntime.registry.cleanup(runId);
       }
       if (getRunRegistryEntry(runId, this.#mastra) === globalRegistryEntry) {
         globalRunRegistry.delete(runId);
@@ -14413,7 +14402,7 @@ export class Agent<
     options: DurableAgentResumeOptions<TOutput> | undefined,
     releaseResumeMarker: () => void,
   ): Promise<DurableAgentStreamResult<TOutput>> {
-    let entry = this.executionRunRegistry.get(runId);
+    let entry = this.#durableRuntime.registry.get(runId);
     // Scopes persisted with a run rebuilt from storage. They are the suspended run's set even when
     // the caller passes its own request context.
     let rehydratedScopes: unknown;
@@ -14574,13 +14563,13 @@ export class Agent<
         // override wins.
         modelSettings: options?.modelSettings ?? (workflowInput.options?.modelSettings as any),
       } as AgentExecutionOptions<TOutput>);
-      entry = this.executionRunRegistry.get(runId);
+      entry = this.#durableRuntime.registry.get(runId);
     }
     if (!entry) {
       throw new Error(`Failed to rehydrate registry entry for run ${runId}. Cannot resume.`);
     }
 
-    const memoryInfo = this.executionRunRegistry.getMemoryInfo(runId);
+    const memoryInfo = this.#durableRuntime.registry.getMemoryInfo(runId);
     const registeredMemory = memoryInfo?.threadId
       ? ({
           ...options?.memory,
@@ -15038,7 +15027,7 @@ export class Agent<
       // configured default can't override the original run-level request.
       returnScorerData: options?.returnScorerData ?? entry.returnScorerData ?? resolvedOptions.returnScorerData,
       tracingContext: resumeSegmentSpan ? { currentSpan: resumeSegmentSpan } : undefined,
-      messageList: globalEntry?.messageList ?? this.executionRunRegistry.getMessageList(runId),
+      messageList: globalEntry?.messageList ?? this.#durableRuntime.registry.getMessageList(runId),
       messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
     });
     streamCleanup = createdStreamCleanup;
@@ -15327,11 +15316,11 @@ export class Agent<
       DEFAULT_RESTART_CONCURRENCY,
       async ({ targetRunId, index }) => {
         if (this.#mastra?.__shuttingDown) return;
-        if (this.#hasRecoveryAttempt(targetRunId)) {
+        if (this.#durableRuntime.hasRecoveryAttempt(targetRunId)) {
           outcomes[index] = timeoutOutcome(targetRunId);
           return;
         }
-        const attempt = this.#startRecoveryAttempt(
+        const attempt = this.#durableRuntime.startRecoveryAttempt(
           targetRunId,
           async (): Promise<DurableAgentRecoveredRun | undefined> => {
             if (this.#mastra?.__shuttingDown) return;
@@ -15616,14 +15605,14 @@ export class Agent<
     },
   ): Promise<Omit<DurableAgentStreamResult<TOutput>, 'runId'> & { runId: string; detach: () => void }> {
     const pubsub = this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub;
-    let memoryInfo = this.executionRunRegistry.getMemoryInfo(runId);
+    let memoryInfo = this.#durableRuntime.registry.getMemoryInfo(runId);
 
     let terminalCompleted = false;
     let abortPending = false;
     let cleanupRequested = false;
     let streamCleanup: (() => void) | undefined;
 
-    const localEntry = this.executionRunRegistry.get(runId);
+    const localEntry = this.#durableRuntime.registry.get(runId);
     const observedEntry = localEntry ?? getRunRegistryEntry(runId, this.#mastra);
     const observedFence = observedEntry?.executionFence;
     const runCleanup = createRunCleanup({
@@ -15639,11 +15628,11 @@ export class Agent<
             !observedFence.ownsRunTopics() ||
             getRunRegistryEntry(runId, this.#mastra)?.executionFence !== observedFence ||
             (localEntry &&
-              (this.executionRunRegistry.get(runId) !== localEntry || localEntry.executionFence !== observedFence)))
+              (this.#durableRuntime.registry.get(runId) !== localEntry || localEntry.executionFence !== observedFence)))
         ) {
           return;
         }
-        this.executionRunRegistry.cleanup(runId);
+        this.#durableRuntime.registry.cleanup(runId);
         deleteRunRegistryEntry(runId, this.#mastra);
         this.#durableRuntime.clearPubsubTopic(runId, observedEntry);
       },
@@ -15668,7 +15657,7 @@ export class Agent<
     let streamAgent: Agent<any, any, any, any> = observedEntry?.agent ?? this.agentForExecution;
     let returnScorerData = observedEntry?.returnScorerData;
     let requestContext = observedEntry?.requestContext;
-    let messageList = observedEntry?.messageList ?? this.executionRunRegistry.getMessageList(runId);
+    let messageList = observedEntry?.messageList ?? this.#durableRuntime.registry.getMessageList(runId);
     // Worker entries can carry runtime dependencies without the caller's live transcript.
     const liveEntry = messageList ? observedEntry : undefined;
     if (liveEntry?.agentId !== undefined && liveEntry.agentId !== this.id) {
@@ -15911,7 +15900,7 @@ export class Agent<
     // exists precisely to watch runs this process did not start.
     const abort = async (reason?: unknown) => {
       abortPending = !terminalCompleted;
-      const controller = (getRunRegistryEntry(runId, this.#mastra) ?? this.executionRunRegistry.get(runId))
+      const controller = (getRunRegistryEntry(runId, this.#mastra) ?? this.#durableRuntime.registry.get(runId))
         ?.abortController;
       if (controller && !controller.signal.aborted) {
         controller.abort(reason);
@@ -16061,7 +16050,7 @@ export class Agent<
     });
 
     preparation.registryEntry.agentId = this.id;
-    this.executionRunRegistry.registerWithMessageList(
+    this.#durableRuntime.registry.registerWithMessageList(
       preparation.runId,
       preparation.registryEntry,
       preparation.messageList,

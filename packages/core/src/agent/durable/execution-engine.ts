@@ -118,8 +118,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return true;
   }
 
-  abortLocalExecution(runId: string, registry: ExtendedRunRegistry, mastra: Mastra | undefined): boolean {
-    const controller = (registry.get(runId) ?? getRunRegistryEntry(runId, mastra))?.abortController;
+  abortLocalExecution(runId: string, registry: ExtendedRunRegistry | undefined, mastra: Mastra | undefined): boolean {
+    const controller = (registry?.get(runId) ?? getRunRegistryEntry(runId, mastra))?.abortController;
     if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
     return !!controller;
   }
@@ -130,8 +130,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /** Runs are tracked by the run registry until auto-cleanup clears their replay history. */
-  getRunOwner(runId: string, registry: ExtendedRunRegistry): AgentRunOwner | undefined {
-    if (!registry.has(runId)) return undefined;
+  getRunOwner(runId: string, registry: ExtendedRunRegistry | undefined): AgentRunOwner | undefined {
+    if (!registry?.has(runId)) return undefined;
     return { ...registry.getMemoryInfo(runId) };
   }
 

@@ -35,8 +35,7 @@ import {
 } from './execution-fence';
 import { getExecutionStreamOwner } from './execution-stream-publisher';
 import { persistDurableRunInput } from './persist-run-input';
-import { endRunSpansWithError, getRunRegistryEntry } from './run-registry';
-import type { ExtendedRunRegistry } from './run-registry';
+import { ExtendedRunRegistry, endRunSpansWithError, getRunRegistryEntry } from './run-registry';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
@@ -55,8 +54,6 @@ export type DurableRunAgent = Pick<
 
 export interface DurableRunRuntimeOptions {
   agent: DurableRunAgent;
-  /** The agent's local run registry. */
-  registry: ExtendedRunRegistry;
   getMastra: () => Mastra | undefined;
   engine: () => DefaultAgentExecutionEngine;
   streamBus: () => AgentStreamBus;
@@ -89,7 +86,8 @@ export interface DurableRunHooks {
  */
 export class DurableRunRuntime {
   readonly #agent: DurableRunAgent;
-  readonly #registry: ExtendedRunRegistry;
+  /** The agent's local run registry. */
+  readonly registry = new ExtendedRunRegistry();
   readonly #options: DurableRunRuntimeOptions;
   readonly #hooks: DurableRunHooks;
   /** The stream segment that currently owns each run's shared state. */
@@ -98,12 +96,27 @@ export class DurableRunRuntime {
   readonly #unverifiedReaderFences = new WeakSet<ExecutionFence>();
   /** Canceled parked runs whose abort terminal this process already published. */
   readonly #canceledRunTerminals = new Set<string>();
+  readonly #recoveryAttempts = new Map<string, Promise<unknown>>();
 
   constructor(options: DurableRunRuntimeOptions) {
     this.#options = options;
     this.#agent = options.agent;
-    this.#registry = options.registry;
     this.#hooks = options.hooks;
+  }
+
+  hasRecoveryAttempt(runId: string): boolean {
+    return this.#recoveryAttempts.has(runId);
+  }
+
+  startRecoveryAttempt<T>(runId: string, recover: () => Promise<T>): Promise<T> {
+    // Defer execution until the map is populated, including synchronous re-entrant callers.
+    const attempt = Promise.resolve().then(recover);
+    this.#recoveryAttempts.set(runId, attempt);
+    const removeAttempt = () => {
+      if (this.#recoveryAttempts.get(runId) === attempt) this.#recoveryAttempts.delete(runId);
+    };
+    void attempt.then(removeAttempt, removeAttempt);
+    return attempt;
   }
 
   get #mastra() {
@@ -364,7 +377,7 @@ export class DurableRunRuntime {
   releaseSegment(runId: string, segment: symbol, entry: RunRegistryEntry): boolean {
     if (this.#segmentOwner.get(runId) !== segment) return false;
     this.#segmentOwner.delete(runId);
-    if (this.#registry.get(runId) === entry) this.#registry.cleanup(runId);
+    if (this.registry.get(runId) === entry) this.registry.cleanup(runId);
     return true;
   }
 
@@ -548,7 +561,7 @@ export class DurableRunRuntime {
         }
         if (!terminal) {
           if (hasHistory || ownership?.live) return false;
-          if (getRunRegistryEntry(runId, this.#mastra) || this.#registry.get(runId)) return false;
+          if (getRunRegistryEntry(runId, this.#mastra) || this.registry.get(runId)) return false;
           if (await resolveLeaseProvider(pubsub).getLeaseOwner(executionLeaseKey(this.#agent.id, runId))) {
             return false;
           }
