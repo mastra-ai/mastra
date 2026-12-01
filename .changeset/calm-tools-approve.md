@@ -1,10 +1,5 @@
 ---
-'@mastra/core': minor
-'@mastra/code-sdk': patch
+'@mastra/core': patch
 ---
 
-Changed AgentController tool approval defaults so ordinary tools run without pausing, while tools that declare `requireApproval` or whose `needsApprovalFn` returns `true` require approval. Explicit Session tool and category policies can still allow, require approval, or deny calls, and Session grants can allow matching calls.
-
-Mastra Code now seeds its existing category defaults into new and restored thread state, so read tools run by default while edit, execute, and MCP tools continue to require approval. Explicit category and tool overrides are preserved.
-
-Integrations that relied on AgentController asking for approval for every unconfigured tool must now configure `ask` policies for the relevant tools or categories.
+Fixed AgentController tool approval resolution so explicit Session tool and category policies, grants, and YOLO mode are applied consistently to approval-required calls while preserving the existing ask-by-default behavior for unconfigured tools. Parked approval reconciliation now retries failed dispatches and stops when the active thread changes during suspended-run discovery.

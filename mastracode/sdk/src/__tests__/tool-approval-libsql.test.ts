@@ -68,7 +68,6 @@ describe('tool approval with LibSQLStore via AgentController', () => {
       id: 'readFile',
       description: 'Read a file',
       inputSchema: z.object({ path: z.string() }),
-      requireApproval: true,
       execute: async input => mockExecute(input),
     });
 

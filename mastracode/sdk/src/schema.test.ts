@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import { MODEL_ROUTE_MAX_ENTRIES, MODEL_ROUTE_MAX_FIELD_LENGTH } from './constants.js';
-import { resolveApproval, SessionGrants } from './permissions.js';
 import { stateSchema } from './schema.js';
 
 describe('stateSchema', () => {
@@ -43,24 +42,6 @@ describe('stateSchema', () => {
     const parsed = stateSchema.parse({ modeId: 'build' });
 
     expect(parsed.modeId).toBe('build');
-  });
-
-  it('applies secure tool category defaults to empty persisted permission rules', () => {
-    const parsed = stateSchema.parse({
-      permissionRules: { categories: {}, tools: { execute_command: 'allow' } },
-    });
-
-    expect(parsed.permissionRules).toEqual({
-      categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' },
-      tools: { execute_command: 'allow' },
-    });
-
-    const grants = new SessionGrants();
-    expect(resolveApproval('view', parsed.permissionRules, grants)).toBe('allow');
-    expect(resolveApproval('write_file', parsed.permissionRules, grants)).toBe('ask');
-    expect(resolveApproval('schedule_run', parsed.permissionRules, grants)).toBe('ask');
-    expect(resolveApproval('execute_command', parsed.permissionRules, grants)).toBe('allow');
-    expect(resolveApproval('server__external_tool', parsed.permissionRules, grants)).toBe('ask');
   });
 
   it('rejects model routes beyond the execution cap', () => {

@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { DEFAULT_CONFIG_DIR, MODEL_ROUTE_MAX_ENTRIES, MODEL_ROUTE_MAX_FIELD_LENGTH } from './constants.js';
 import { pendingModelFallbackSchema } from './model-fallback.js';
 import type { PendingModelFallback } from './model-fallback.js';
-import { DEFAULT_POLICIES } from './permissions.js';
 import { THINKING_LEVEL_VALUES } from './thinking.js';
 import type { ThinkingLevelSetting } from './thinking.js';
 
@@ -122,6 +121,8 @@ export interface MastraCodeState {
   }>;
   sandboxAllowedPaths: string[];
   pluginSkillPaths: string[];
+  /** The same skill folders as pluginSkillPaths, with the plugin each belongs to. */
+  pluginSkillRoots: Array<{ pluginId: string; path: string }>;
   pluginCommandPaths: string[];
   pluginInstructions: string[];
   activePlan: {
@@ -235,13 +236,10 @@ export const stateSchema = z
     // Permission rules — per-category and per-tool approval policies
     permissionRules: z
       .object({
-        categories: z
-          .record(z.string(), z.enum(['allow', 'ask', 'deny']))
-          .transform(categories => ({ ...DEFAULT_POLICIES, ...categories }))
-          .default(DEFAULT_POLICIES),
+        categories: z.record(z.string(), z.enum(['allow', 'ask', 'deny'])).default({}),
         tools: z.record(z.string(), z.enum(['allow', 'ask', 'deny'])).default({}),
       })
-      .default({ categories: DEFAULT_POLICIES, tools: {} }),
+      .default({ categories: {}, tools: {} }),
     // Smart editing mode — use AST-based analysis for code edits
     smartEditing: z.boolean().default(true),
     // Notification mode — alert when TUI needs user attention
@@ -262,6 +260,7 @@ export const stateSchema = z
     mastracodePendingModelFallback: pendingModelFallbackSchema.nullish(),
     // Asset directories contributed by active plugins.
     pluginSkillPaths: z.array(z.string()).default([]),
+    pluginSkillRoots: z.array(z.object({ pluginId: z.string(), path: z.string() })).default([]),
     pluginCommandPaths: z.array(z.string()).default([]),
     pluginInstructions: z.array(z.string()).default([]),
     // Active plan (set when a plan is approved in Plan mode)

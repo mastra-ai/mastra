@@ -75,6 +75,7 @@ import {
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
 import { createPlanMode } from './agents/modes/plan.js';
+import { pluginSkillRootsOf } from './agents/plugin-skill-roots.js';
 import {
   createGitRefReminderReader,
   createGitRefReminderReaderAsync,
@@ -88,7 +89,7 @@ import { attachOMThreadStatePersistence, restoreOMThreadStateForCurrentThread } 
 import { createDynamicTools, createToolHooks } from './agents/tools.js';
 import type { PostToolObserver, ToolLike } from './agents/tools.js';
 
-import { getDynamicWorkspace, getGoalJudgeTools } from './agents/workspace.js';
+import { getDynamicWorkspace, getGoalJudgeTools, mastraCodeSkillsProcessor } from './agents/workspace.js';
 import {
   AccountRotationProcessor,
   AccountStartNoticeProcessor,
@@ -119,7 +120,7 @@ import {
   resolveOmRoleModel,
   saveSettings,
 } from './onboarding/settings.js';
-import { createDefaultRules, getToolCategory } from './permissions.js';
+import { getToolCategory } from './permissions.js';
 import { PluginManager } from './plugins/manager.js';
 import { PluginSignalLane } from './plugins/signal-lane.js';
 import type { PluginProcessorEntries } from './plugins/types.js';
@@ -419,6 +420,8 @@ export interface MastraCodeConfig {
   }) => readonly ModelFallback[] | Promise<readonly ModelFallback[]>;
   /** Create a thread during local boot when no existing thread matches. Default: true */
   createInitialThread?: boolean;
+  /** Bind the latest thread for this project during local boot. Set false to start a new conversation. Default: true */
+  resumeLatestThread?: boolean;
   /** Trusted host instructions resolved outside mutable session state. */
   hostInstructions?:
     | string
@@ -439,6 +442,12 @@ export interface MastraCodeConfig {
   mcpServers?: Record<string, McpServerConfig>;
   /** Disable MCP server discovery. Default: false */
   disableMcp?: boolean;
+  /**
+   * Let MCP clients install their own exit and signal handlers. Default: true.
+   * Set false when the host handles SIGINT/SIGTERM and disconnects `mcpManager` itself;
+   * otherwise those handlers race the host's shutdown and can end the process first.
+   */
+  mcpProcessHooks?: boolean;
   /** Disable hooks. Default: false */
   disableHooks?: boolean;
   /** Skip loading cwd/.env into the process environment. Useful for multi-session hosts. */
@@ -952,7 +961,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // MCP
   const mcpManager = config?.disableMcp
     ? undefined
-    : createMcpManager(project.rootPath, configDir, config?.mcpServers, globalSettings.mcp);
+    : createMcpManager(project.rootPath, configDir, config?.mcpServers, globalSettings.mcp, {
+        registerProcessHooks: config?.mcpProcessHooks,
+      });
 
   // Hooks
   const hookManager = config?.disableHooks
@@ -1112,14 +1123,11 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       if (value !== undefined) (baseState as Record<string, unknown>)[key] = value;
     }
     // Permission rules belong to each thread. A woken thread the session isn't
-    // holding is judged by its own saved rules, with current defaults filling
-    // categories and tool policies missing from legacy metadata.
+    // holding is judged by its own saved rules. Without saved rules it uses the
+    // initial rules, as core does for a thread it opens.
     if (session.thread.getId() !== threadId) {
-      const persistedPermissionRules = metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined;
-      baseState.permissionRules = {
-        categories: { ...initialPermissionRules.categories, ...persistedPermissionRules?.categories },
-        tools: { ...initialPermissionRules.tools, ...persistedPermissionRules?.tools },
-      };
+      baseState.permissionRules = (metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined) ??
+        config?.initialState?.permissionRules ?? { categories: {}, tools: {} };
     }
     let notificationState = baseState;
     const getNotificationState = () => ({ ...notificationState });
@@ -1175,9 +1183,27 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     requestContext.set('controller', agentControllerContext);
     await config?.prepareWakeRequestContext?.({ requestContext, resourceId, threadId });
 
+    // A wake must send the model the same tools and system text as a normal
+    // turn (`buildAgentMessageStreamOptions` in core). Any difference rewrites
+    // the cached prompt prefix for the wake and again for the next turn.
+    const toolsets = await session.machinery.buildToolsets(requestContext);
+    const activeTools = session.machinery.resolveModeActiveTools(modeId, requestContext);
+    const modeInstructions = modes.find(mode => mode.id === modeId)?.instructions;
+    let instructions: string | undefined;
+    if (modeInstructions) {
+      // Mastra Code's agent instructions are one string (`getDynamicInstructions`).
+      const agentInstructions = await controller.getCurrentAgent(session).getInstructions({ requestContext });
+      if (typeof agentInstructions === 'string') {
+        instructions = [agentInstructions, modeInstructions].filter(Boolean).join('\n');
+      }
+    }
+
     return {
       memory: { thread: threadId, resource: resourceId },
       requestContext,
+      toolsets,
+      ...(activeTools !== undefined && { activeTools }),
+      ...(instructions && { instructions }),
       maxSteps: 1000,
       savePerStep: false,
       // Same policy as a turn the controller starts: only calls the thread's
@@ -1561,20 +1587,33 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // per-request from the active workspace (mirrors `judge`).
       tools: getGoalJudgeTools,
     },
-    inputProcessors: ({ requestContext }) => {
-      const resolveProcessors = (configured: InputProcessor[]) => [
-        ...configured,
-        ...mastraCodeInputProcessors,
-        // Input-lane notice ONLY (no processAPIError — see the class doc): the
-        // runner walks input processors first in runProcessAPIError, so an
-        // input-lane processAPIError would rotate before transient retries run.
-        new AccountStartNoticeProcessor({ credentialStore: authStorage }),
-        ...readPluginProcessors().input.map(entry => entry.value),
-        ...(pluginSignalLane?.getInputProcessors() ?? []),
-      ];
+    inputProcessors: async ({ requestContext }) => {
+      // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
+      // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
+      // The lane also runs outside requests, where a throw drops every processor: without a workspace,
+      // leave the catalog to the Agent's default processor.
+      const resolveProcessors = async (configured: InputProcessor[]) => {
+        const rest = [
+          ...configured,
+          ...mastraCodeInputProcessors,
+          // Input-lane notice ONLY (no processAPIError — see the class doc): the
+          // runner walks input processors first in runProcessAPIError, so an
+          // input-lane processAPIError would rotate before transient retries run.
+          new AccountStartNoticeProcessor({ credentialStore: authStorage }),
+          ...readPluginProcessors().input.map(entry => entry.value),
+          ...(pluginSignalLane?.getInputProcessors() ?? []),
+        ];
+        const providesSkills = (p: (typeof rest)[number]) =>
+          p.id === 'skills-processor' || ('providesSkillDiscovery' in p && p.providesSkillDiscovery === 'on-demand');
+        if (rest.some(providesSkills)) return rest;
+        const workspace = await Promise.resolve()
+          .then(() => baseCodeAgent.getWorkspace({ requestContext }))
+          .catch(() => undefined);
+        const skills = mastraCodeSkillsProcessor({ workspace, requestContext });
+        return skills ? [skills, ...rest] : rest;
+      };
       if (typeof config?.inputProcessors !== 'function') return resolveProcessors([]);
-      const configured = config.inputProcessors({ requestContext });
-      return configured instanceof Promise ? configured.then(resolveProcessors) : resolveProcessors(configured);
+      return resolveProcessors(await config.inputProcessors({ requestContext }));
     },
     // Like the input lane, plugin processors sit last — after the layers they
     // customize, before the channel and memory layers the Agent appends.
@@ -1784,13 +1823,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // Build initial state with global preferences. OM knobs are skipped when the
   // host persists memory settings elsewhere (`disableSettingsOmSeed`) so the
   // machine-local settings.json never leaks into server sessions.
-  const defaultPermissionRules = createDefaultRules();
-  const configuredPermissionRules = config?.initialState?.permissionRules;
-  const initialPermissionRules: MastraCodeState['permissionRules'] = {
-    categories: { ...defaultPermissionRules.categories, ...configuredPermissionRules?.categories },
-    tools: { ...defaultPermissionRules.tools, ...configuredPermissionRules?.tools },
-  };
-  const globalInitialState: Partial<MastraCodeState> = { permissionRules: initialPermissionRules };
+  const globalInitialState: Partial<MastraCodeState> = {};
   if (!config?.disableSettingsOmSeed) {
     if (observerModelSelection === 'auto') {
       globalInitialState.observerModelSelection = 'auto';
@@ -1918,6 +1951,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       projectName: project.name,
       gitBranch: project.gitBranch,
       pluginSkillPaths: loadedPlugins.flatMap(plugin => (plugin.status === 'active' ? (plugin.skillPaths ?? []) : [])),
+      pluginSkillRoots: pluginSkillRootsOf(loadedPlugins),
       pluginCommandPaths: loadedPlugins.flatMap(plugin =>
         plugin.status === 'active' ? (plugin.commandPaths ?? []) : [],
       ),
@@ -1927,7 +1961,6 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       yolo: true,
       ...globalInitialState,
       ...config?.initialState,
-      permissionRules: initialPermissionRules,
       // configDir must always win over initialState spreads to stay in sync
       // with MCP/hooks/storage which were already initialized with this value.
       configDir,
@@ -2249,6 +2282,7 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
     id: sessionId,
     ownerId,
     createInitialThread: config?.createInitialThread,
+    resumeLatestThread: config?.resumeLatestThread,
   });
   await wireSessionConcerns(base, session);
   // Knowledge is opt-in: only touch Knowledge storage when a runtime is configured, and never let

@@ -105,7 +105,7 @@ describe('AgentController: tool suspension and resumption', () => {
     await session.sendMessage({ content: 'Hello' });
 
     expect(streamSpy).toHaveBeenCalled();
-    const [, streamOptions] = streamSpy.mock.calls[0] as unknown as [unknown, { modelSettings?: unknown }];
+    const [, streamOptions] = streamSpy.mock.calls[0] as [any, any];
     expect(streamOptions.modelSettings).toBeUndefined();
   });
 
@@ -462,7 +462,7 @@ describe('AgentController: tool suspension and resumption', () => {
       storage,
       maxSteps: 100,
       modes: [{ id: 'default', name: 'Default', default: true, agent: registeredAgent }],
-      initialState: { yolo: false } as any,
+      initialState: { yolo: true } as any,
     });
 
     await controller.init();
@@ -478,6 +478,5 @@ describe('AgentController: tool suspension and resumption', () => {
     expect(resumeOptions.streamOptions.maxSteps).toBe(100);
     expect(resumeOptions.streamOptions.savePerStep).toBe(false);
     expect(resumeOptions.streamOptions.modelSettings).toBeUndefined();
-    expect(await resumeOptions.streamOptions.requireToolApproval({ toolName: 'execute_command' })).toBe(false);
   });
 });

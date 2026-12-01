@@ -88,11 +88,20 @@ describe('AgentController tool approval defaults', () => {
     expect(env.executed).toEqual(['lookup']);
   }, 30_000);
 
-  it('allows a tool without an approval requirement', async () => {
+  it('asks for approval when the tool has no explicit policy', async () => {
     const env = await runSessionTool(false);
 
+    await vi.waitFor(() =>
+      expect(env.events.some(event => event.type === 'tool_approval_required' && event.toolCallId === 'call-1')).toBe(
+        true,
+      ),
+    );
+    expect(env.executed).toEqual([]);
+
+    expect(env.session.respondToToolApproval({ toolCallId: 'call-1', decision: 'approve' })).toEqual({
+      accepted: true,
+    });
     await env.sent;
     expect(env.executed).toEqual(['lookup']);
-    expect(env.events.some(event => event.type === 'tool_approval_required')).toBe(false);
   }, 30_000);
 });

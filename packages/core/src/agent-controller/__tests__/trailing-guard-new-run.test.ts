@@ -118,7 +118,7 @@ describe('Trailing guard does not swallow new-run null-runId chunks', () => {
       ['run-b', secondContext],
     ]);
 
-    vi.spyOn(session, 'resolveRequiredToolApproval').mockReturnValue('allow');
+    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('allow');
     const approveToolCall = vi.spyOn(session, 'approveToolCall').mockResolvedValue();
 
     await processSubscribedChunks(

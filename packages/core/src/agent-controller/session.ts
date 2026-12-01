@@ -4906,10 +4906,8 @@ export class Session<TState = unknown> {
   /**
    * Resolve the effective approval policy for a tool: explicit per-tool deny
    * wins, then session-wide yolo, then an explicit per-tool policy, then a
-   * grant, then the tool's category grant/policy, falling back to "allow".
-   * The tool runtime separately applies the tool's own `requireApproval` or
-   * `needsApprovalFn` declaration. Pure session state plus the injected category
-   * resolver.
+   * grant, then the tool's category grant/policy, falling back to "ask". Pure
+   * session state plus the injected category resolver.
    *
    * `scope` names the thread whose rules and grants apply. Pass a thread id to
    * read that thread's grants against the session's current rules, or a run's
@@ -4920,16 +4918,6 @@ export class Session<TState = unknown> {
    * by every other thread in the session.
    */
   resolveToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
-    return this.#resolveExplicitToolApproval(toolName, scope) ?? 'allow';
-  }
-
-  /**
-   * Resolve a call that the tool runtime has already determined requires approval.
-   * The tool's own declaration supplies the default "ask" policy, while explicit
-   * Session rules and grants can still approve or deny the call.
-   * @internal
-   */
-  resolveRequiredToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
     return this.#resolveExplicitToolApproval(toolName, scope) ?? 'ask';
   }
 
@@ -5138,7 +5126,7 @@ export class Session<TState = unknown> {
     for (const gate of this.approval.list()) {
       if (gate.threadId !== undefined && gate.threadId !== threadId) continue;
       handled.add(address(gate.runId, gate.toolCallId));
-      const policy = this.resolveRequiredToolApproval(gate.toolName, threadId);
+      const policy = this.resolveToolApproval(gate.toolName, threadId);
       if (policy === 'ask') continue;
       if (this.run.isAbortRequested()) continue;
       this.approval.respond({
@@ -5168,7 +5156,7 @@ export class Session<TState = unknown> {
         if (!call.requiresApproval || !toolCallId || !toolName) continue;
         const key = address(run.runId, toolCallId);
         if (handled.has(key) || this.#answeredParkedApprovals.has(key)) continue;
-        const policy = this.resolveRequiredToolApproval(toolName, threadId);
+        const policy = this.resolveToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
         handled.add(key);
         const identity = {
@@ -6809,7 +6797,7 @@ export class Session<TState = unknown> {
             const ownedCalls = runScope?.get(SOURCE_APPROVAL_CALLS_KEY) ?? new Set<string>();
             ownedCalls.add(next.toolCallId);
             runScope?.set(SOURCE_APPROVAL_CALLS_KEY, ownedCalls);
-            const policy = this.resolveRequiredToolApproval(chunk.payload.toolName, requestContext);
+            const policy = this.resolveToolApproval(chunk.payload.toolName, requestContext);
             const decision: Promise<ApprovalGateResolution> =
               policy === 'ask'
                 ? this.approval.arm({ ...next, toolName: chunk.payload.toolName })

@@ -87,9 +87,5 @@ describe('AgentController notification signals', () => {
         }),
       }),
     );
-
-    expect(session.resolveToolApproval('execute_command')).toBe('allow');
-    const [, signalOptions] = agent.sendNotificationSignal.mock.calls[0] as [unknown, any];
-    expect(await signalOptions.ifIdle.streamOptions.requireToolApproval({ toolName: 'execute_command' })).toBe(false);
   });
 });
