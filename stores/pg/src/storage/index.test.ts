@@ -1105,9 +1105,13 @@ describe('[#31238] schema-prefixed default index names', () => {
    * exact-length cases stay unique across runs and clean up the schema they actually created.
    */
   const runUniqueOfLength = (prefix: string, bytes: number) => {
-    const suffix = Math.random().toString(36).slice(2, 10); // 8 ASCII chars
-    const head = `${prefix}${'n'.repeat(bytes)}`.slice(0, bytes - suffix.length - 1);
-    const name = `${head}_${suffix}`;
+    // Keep the caller's seed at the front (so a digit-leading prefix stays digit-leading) and fit
+    // the run-unique suffix inside the requested byte length. Padding to `bytes` first and slicing
+    // the suffix off instead made the name deterministic and registered a schema teardown never
+    // dropped.
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const seed = prefix.slice(0, bytes);
+    const name = `${seed.padEnd(Math.max(seed.length, bytes - suffix.length - 1), 'n')}_${suffix}`;
     created.push(name);
     return name;
   };
@@ -1123,6 +1127,32 @@ describe('[#31238] schema-prefixed default index names', () => {
       await scores.init();
       const indexes = await generatedIndexes(schemaName);
       expect(indexes).toContainEqual({ indexname: fullName, valid: true });
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('scores default index exists for a 17-byte digit-leading schema name', async () => {
+    const schemaName = runUniqueOfLength('1', 17);
+    expect(/^[0-9]/.test(schemaName)).toBe(true);
+    // schemaNamePrefix prepends `_` to a digit-leading name, so the generated prefix is one byte
+    // longer than the schema name and 17 bytes already overflows the 63-byte limit.
+    const prefix = `${schemaNamePrefix(schemaName)}_`;
+    expect(prefix).toBe(`_${schemaName}_`);
+    const fullName = `${prefix}${SCORES_INDEX_SUFFIX}`;
+    expect(Buffer.byteLength(fullName, 'utf8')).toBeGreaterThan(63);
+
+    const pool = createTestPool();
+    const scores = new ScoresPG({ pool, schemaName });
+    try {
+      await scores.init();
+      const expected = expectedNormalized(fullName);
+      const indexes = await generatedIndexes(schemaName);
+      // Assert the catalog, not the implementation's own output: the raw 64-byte name cannot exist
+      // and the hash-normalized form is what the domain actually created.
+      expect(indexes.map(i => i.indexname)).toContain(expected);
+      expect(indexes.map(i => i.indexname)).not.toContain(fullName);
+      expect(indexes).toContainEqual({ indexname: expected, valid: true });
     } finally {
       await pool.end();
     }
