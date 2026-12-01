@@ -1917,6 +1917,32 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         expect((await loadRun(id))!.steps).toEqual({ a: ok(1), b: running() });
       });
 
+      it('merges the request context as the append and a header update after it would', async () => {
+        // A key set to undefined is where a patched merge could differ from the store's own.
+        const requestContext = { tenant: undefined, extra: 'x' };
+        const [patched, separate] = [runId(), runId()];
+        for (const id of [patched, separate]) {
+          await checkpoint(id, makeSnapshot(id, { requestContext: { user: 'u', tenant: 't' } }));
+        }
+
+        await appendStep(patched, 'b', { requestContext, headerPatch: { ...claim, expectedStatus: 'running' } });
+        await appendStep(separate, 'b', { requestContext });
+        await store.updateWorkflowRunHeader({
+          workflowName,
+          runId: separate,
+          opts: { ...claim, expectedStatus: 'running' },
+        });
+
+        const claimed = async (id: string) => {
+          const { requestContext, status, activePaths, activeStepsPath } = (await store.loadWorkflowRunHeader({
+            workflowName,
+            runId: id,
+          }))!.header;
+          return { requestContext, status, activePaths, activeStepsPath };
+        };
+        expect(await claimed(patched)).toEqual(await claimed(separate));
+      });
+
       it('appends the step but leaves the header when the status does not match, returning the stored one', async () => {
         const id = runId();
         await checkpoint(id, makeSnapshot(id, { status: 'canceled', context: { a: ok(1) } }));

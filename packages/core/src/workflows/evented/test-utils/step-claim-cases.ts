@@ -38,6 +38,8 @@ async function writesFor(storage: MastraStorage, steps: number) {
     'mergeWorkflowRunStepResult',
   ] as const;
   const spies = methods.map(method => vi.spyOn(store, method));
+  // `vi.spyOn` hands back the spy already installed, typed for this method alone.
+  const appends = vi.spyOn(store, 'appendWorkflowRunEntries');
   const mastra = new Mastra({ logger: false, storage, workflows: { wf: workflow }, pubsub: new EventEmitterPubSub() });
   await mastra.startWorkers();
   try {
@@ -45,7 +47,7 @@ async function writesFor(storage: MastraStorage, steps: number) {
     const result = await run.start({ inputData: { n: 0 } });
     expect(result.status).toBe('success');
     expect(result.result).toEqual({ n: steps });
-    const claims = spies[0]!.mock.calls.filter(([args]) => args.headerPatch);
+    const claims = appends.mock.calls.filter(([args]) => args.headerPatch);
     return {
       ...Object.fromEntries(methods.map((method, i) => [method, spies[i]!.mock.calls.length])),
       claimsInAppend: claims.length,

@@ -1520,10 +1520,14 @@ export class WorkflowsPG extends WorkflowsStorage {
       const { expectedStatus, ...patch } = headerPatch;
       if (matchesExpectedWorkflowStatus(run!.header.status, expectedStatus)) {
         const stored = run!.header;
+        // Through JSON, as the SQL `||` merge sees it: a key set to `undefined` keeps the stored value.
         const merged =
           mergedContext === undefined
             ? stored
-            : { ...stored, requestContext: { ...objectOrEmpty(stored.requestContext), ...mergedContext } };
+            : {
+                ...stored,
+                requestContext: { ...objectOrEmpty(stored.requestContext), ...JSON.parse(toPgJson(mergedContext)) },
+              };
         patched = { ...merged, ...patch };
       }
     }
