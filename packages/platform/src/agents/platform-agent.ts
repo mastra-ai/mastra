@@ -396,12 +396,17 @@ export class PlatformAgent extends Agent<string> {
       if (from < reply.length) messageList.add(reply.slice(from), 'response');
     };
     const { onChunk } = options;
-    // A failed run arrives as an error chunk and then fails the stream too; report it once.
+    // A failed run arrives as an error chunk and then fails the stream too; report it once. The
+    // run's own error is what callers see, so an onError that throws is logged, not passed on.
     let failed = false;
     const onError = async (error: unknown) => {
       if (failed) return;
       failed = true;
-      await options.onError?.({ error: getErrorFromUnknown(error) });
+      try {
+        await options.onError?.({ error: getErrorFromUnknown(error) });
+      } catch (callbackError) {
+        this.logger.error('onError callback failed', callbackError);
+      }
     };
     const chunks = new ReadableStream<ChunkType<any>>({
       start(controller) {
@@ -430,9 +435,7 @@ export class PlatformAgent extends Agent<string> {
           .then(
             () => controller.close(),
             async error => {
-              // The run's own error is what callers see; a rejecting onError must neither leave
-              // generate() hanging nor escape as an unhandled rejection.
-              await onError(error).catch(() => {});
+              await onError(error);
               controller.error(error);
             },
           );
@@ -450,6 +453,7 @@ export class PlatformAgent extends Agent<string> {
       messageId: crypto.randomUUID(),
       options: {
         runId,
+        logger: this.logger,
         // Without the schema, `object` resolves to `undefined` before the Platform's object arrives.
         structuredOutput: options.structuredOutput && {
           ...options.structuredOutput,

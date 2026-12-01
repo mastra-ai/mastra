@@ -21,14 +21,20 @@ describe('mastra projects', () => {
     const listed = await cli.json<{ id: string; slug: string }[]>(['projects', 'list']);
     expect(listed).toContainEqual(expect.objectContaining({ id: projectId, slug: 'research-bot' }));
 
-    await cli.json(['projects', 'delete', projectId]);
+    // Deleting a project takes everything in it, so it needs --yes when nobody can confirm.
+    const unconfirmed = await cli.run(['projects', 'delete', projectId]);
+    expect(unconfirmed.exitCode).toBe(1);
+    expect(unconfirmed.stderr.trim()).toBe('Error: Pass --yes to delete project research-bot and everything in it.');
+    expect(platform.projects.has(projectId)).toBe(true);
+
+    await cli.json(['projects', 'delete', projectId, '--yes']);
     expect(platform.projects.has(projectId)).toBe(false);
 
     const other = await cli.json<{ id: string }>(['projects', 'create', 'Scratch Pad']);
-    await cli.json(['projects', 'delete', 'scratch-pad']);
+    await cli.json(['projects', 'delete', 'scratch-pad', '-y']);
     expect(platform.projects.has(other.id)).toBe(false);
 
-    const missing = await cli.run(['projects', 'delete', 'no-such-project']);
+    const missing = await cli.run(['projects', 'delete', 'no-such-project', '--yes']);
     expect(missing.exitCode).toBe(1);
     expect(missing.stderr.trim()).toBe('Error: Project not found: no-such-project');
   }, 120_000);

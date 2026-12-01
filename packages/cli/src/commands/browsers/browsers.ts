@@ -108,7 +108,18 @@ export function registerBrowsersCommand(program: Command) {
     .action(
       wrapAction(async (sessionId: string, _opts, command: Command) => {
         const opts = options<{ interactive?: boolean }>(command);
-        const view = await (await projectClient(opts)).browsers.liveView(sessionId, { readOnly: !opts.interactive });
+        const view = await (
+          await projectClient(opts)
+        ).browsers
+          .liveView(sessionId, { readOnly: !opts.interactive })
+          .catch((error: unknown) => {
+            if (!opts.interactive && (error as { code?: string }).code === 'capability_unsupported') {
+              throw new Error(
+                "This browser's live view always lets the viewer click and type. Pass --interactive to get its URL.",
+              );
+            }
+            throw error;
+          });
         print(opts, view, () => [view.url, pc.dim(SECRET_URL)].join('\n'));
       }),
     );

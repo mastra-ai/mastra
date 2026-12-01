@@ -25,3 +25,4 @@ Fixed several `MastraPlatform` and `MastraProject` edge cases:
 - `dataset.listItems({ version, orderBy })` keeps the order asked for, and `datasets.list({ filters: { targetIds: [] } })` filters nothing out, as in core.
 - `gateway.updateKey(keyId, { expectedRevision: '' })` sends the empty revision instead of the current one.
 - `PlatformDataset`'s `startExperiment`, `startExperimentAsync`, and `runExperimentItem` accept the same arguments as `Dataset`'s, so calls type-check before they throw.
+- A managed agent run that fails now rejects with the run's error even when your `onError` throws, and its failure is logged to the agent's logger (as with a local agent) instead of a separate console logger.
