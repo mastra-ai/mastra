@@ -29,26 +29,9 @@
     "glm-5.3-flash"
   ],
   "reasoning": {
-    "glm-5.2-fast": [
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
-      }
-    ],
     "mimo-v2.6-flash": [
       {
         "type": "toggle"
-      }
-    ],
-    "mimo-v2.6-pro-ultraspeed": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
       }
     ],
     "mimo-v2.6-pro": [
@@ -56,13 +39,10 @@
         "type": "toggle"
       }
     ],
-    "deepseek-v4-pro": [
-      {
-        "type": "toggle"
-      },
+    "glm-5.2": [
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["none", "high", "max"]
       }
     ],
     "deepseek-v4.1-flash": [
@@ -74,10 +54,15 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.2": [
+    "mimo-v2.6-pro-ultraspeed": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["high", "max"]
       }
     ],
     "deepseek-v4-flash": [
@@ -92,6 +77,21 @@
     "qwen3.8-max": [
       {
         "type": "toggle"
+      }
+    ],
+    "deepseek-v4-pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "glm-5.2-fast": [
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
       }
     ]
   }

@@ -86,7 +86,7 @@ The `extract` parameter accepts the following fields:
     name: 'nodes',
     type: 'number',
     isOptional: true,
-    description: 'Number of title nodes to extract',
+    description: 'Number of chunks from the start of each document used to generate title candidates. Defaults to 5.',
   },
   {
     name: 'nodeTemplate',
@@ -229,7 +229,7 @@ const chunks = await doc.chunk({
   extract: {
     // Title extraction with custom settings
     title: {
-      nodes: 2, // Extract 2 title nodes
+      nodes: 2, // Generate title candidates from the first 2 chunks of each document
       nodeTemplate: 'Generate a title for this: {context}',
       combineTemplate: 'Combine these titles: {context}',
     },

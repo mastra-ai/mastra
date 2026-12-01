@@ -7,7 +7,7 @@ description: "Browse Standard Compute model IDs, capabilities, context windows, 
 
 # <img src="https://models.dev/logos/standardcompute.svg" alt="Standard Compute logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Standard Compute
 
-Access 40 Standard Compute models through Mastra's model router. Authentication is handled automatically using the `STANDARDCOMPUTE_API_KEY` environment variable.
+Access 36 Standard Compute models through Mastra's model router. Authentication is handled automatically using the `STANDARDCOMPUTE_API_KEY` environment variable.
 
 Learn more in the [Standard Compute documentation](https://docs.standardcompute.com/models).
 
@@ -190,30 +190,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.42
   },
   {
-    "model": "standardcompute/google/gemini-2.5-flash",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 50000,
-    "inputCost": 0.3,
-    "outputCost": 2.5
-  },
-  {
-    "model": "standardcompute/google/gemini-2.5-pro",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 50000,
-    "inputCost": 1.25,
-    "outputCost": 10
-  },
-  {
     "model": "standardcompute/google/gemini-3.1-pro-preview",
     "imageInput": true,
     "audioInput": true,
@@ -389,7 +365,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 32768,
+    "maxOutput": 131072,
     "inputCost": 0.425,
     "outputCost": 2.55
   },
@@ -440,30 +416,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 30000,
     "inputCost": 1.25,
     "outputCost": 2.5
-  },
-  {
-    "model": "standardcompute/xiaomi/mimo-v2.5",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 50000,
-    "inputCost": 0.14,
-    "outputCost": 0.28
-  },
-  {
-    "model": "standardcompute/xiaomi/mimo-v2.5-pro",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 50000,
-    "inputCost": 0.435,
-    "outputCost": 0.87
   },
   {
     "model": "standardcompute/xiaomi/mimo-v2.6-flash",

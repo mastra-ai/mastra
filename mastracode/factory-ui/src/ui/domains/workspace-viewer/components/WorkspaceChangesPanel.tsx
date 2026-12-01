@@ -1,8 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
 
-import { queryKeys } from '../../../../api/keys';
-import type { WorkspaceChangesScope } from '../../../../api/types';
+import { factoryWebKeys } from '@mastra/react/hooks/factory';
+import type { WorkspaceChangesScope } from '@internal/factory-contract';
 import { setDiffLayout, useDiffLayout } from '../hooks/useDiffLayout';
 import { ChangesBody } from './changes/ChangesBody';
 import type { StackedDiffsHandle } from './changes/diffs/StackedDiffs';
@@ -52,7 +52,7 @@ export function WorkspaceChangesPanel({
             layout={diffLayout}
             onLayoutChange={setDiffLayout}
             onRefresh={() =>
-              void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceChanges(workspacePath) })
+              void queryClient.invalidateQueries({ queryKey: factoryWebKeys.workspaceChanges(workspacePath) })
             }
           />
         </span>

@@ -43,13 +43,13 @@
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "grok-4.7": [
+    "grok-4.6": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "grok-4.6": [
+    "grok-4.7": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]

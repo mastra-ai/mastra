@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { Agent } from '../agent';
 import {
   abandonDurableAgentExecutions,
@@ -99,6 +101,7 @@ import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
 import { assertDrainTimeout } from '../worker/drain-timeout';
+import { ORCHESTRATION_GROUP } from '../worker/workers/orchestration-worker';
 import type { AnyWorkflow, Workflow } from '../workflows';
 import { normalizeWorkflowBuilderDefinition } from '../workflows/builder';
 import type { WorkflowBuilderDefinitionInput } from '../workflows/builder';
@@ -117,7 +120,12 @@ import {
   nestedRunRecoveryAction,
   nestedRunStatusOf,
 } from '../workflows/nested-run-recovery';
-import { renewWorkflowLease, repeatAfterSettled, WORKFLOW_RUN_LEASE_TTL_MS } from '../workflows/run-ownership';
+import {
+  renewWorkflowLease,
+  repeatAfterSettled,
+  runFenceConflictOf,
+  WORKFLOW_RUN_LEASE_TTL_MS,
+} from '../workflows/run-ownership';
 import { computeScheduleDefinitionHash } from '../workflows/scheduler';
 import type { WorkflowScheduleConfig, SchedulerConfig, Scheduler } from '../workflows/scheduler';
 import { computeNextFire, toEpochMs } from '../workflows/scheduler/cron';
@@ -501,6 +509,11 @@ export interface Config<
 
   /**
    * Pub/sub system for event-driven communication between components.
+   *
+   * The default delivers inside this process. Evented workflows and evented
+   * agents that run on several processes need a pubsub that redelivers
+   * unacknowledged events and a workflows store with step guards.
+   * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
    * @default EventEmitterPubSub
    */
   pubsub?: PubSub;
@@ -1038,10 +1051,7 @@ function isRecoveryRestartable(workflow: AnyWorkflow): boolean {
  * });
  * ```
  *
- * @see For documentation bundled with your installed package, locate
- * `@mastra/core/package.json` with your project's resolver or package-manager
- * tooling, then read `dist/docs/SKILL.md` from that package root and follow its
- * reference links. Use package-manager tools for virtual or archived packages.
+ * @see Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types.
  *
  * @see [Mastra documentation](https://mastra.ai/reference/core/mastra-class)
  * if packaged docs are unavailable.
@@ -1074,6 +1084,7 @@ export class Mastra<
   #loggerExplicit = false;
   #workflows: TWorkflows;
   #harnesses: Record<string, Harness<any>> = {};
+  #ownedAgentController?: AgentController<any>;
   #hiddenWorkflowKeys = new Set<string>();
   #observability: ObservabilityEntrypoint;
   #observabilityExplicit = false;
@@ -1196,6 +1207,7 @@ export class Mastra<
    * `startWorkers()` path will pick it up.
    */
   #workersStarted = false;
+  #durableAgentsInitialized = false;
   /**
    * Set when something has signalled that the scheduler is needed at runtime
    * (e.g. an agent schedule was registered via `__ensureScheduleRuntimeReady()`).
@@ -1988,9 +2000,9 @@ export class Mastra<
 
         this.#storageFallbackWarningPending = false;
         this.#logger?.warn(
-          'No `storage` configured on Mastra — falling back to an in-memory store. ' +
-            'In-memory storage is not durable: all data is lost on restart, and it is not safe for production. ' +
-            'Configure a persistent storage adapter (e.g. @mastra/libsql, @mastra/pg, @mastra/cloudflare). See https://mastra.ai/docs/storage',
+          'No `storage` configured on Mastra, using in-memory storage. Data is lost on restart. ' +
+            'Fine for local development; for production see https://mastra.ai/docs/storage. ' +
+            'To opt in and hide this warning, pass `storage: new InMemoryStore()` (import from `@mastra/core/storage`).',
         );
       });
     }
@@ -3006,6 +3018,7 @@ export class Mastra<
    * ```
    */
   public getAgentControllerById(id: string): AgentController<any> | undefined {
+    if (this.#ownedAgentController?.id === id) return this.#ownedAgentController;
     return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.#harnesses[id];
   }
 
@@ -3015,6 +3028,11 @@ export class Mastra<
    */
   public listAgentControllers(): Record<string, AgentController<any>> {
     return this.#harnesses;
+  }
+
+  /** Make the standalone controller discoverable for worker restoration without owning its lifecycle. @internal */
+  __setStandaloneAgentController(controller: AgentController<any>): void {
+    this.#ownedAgentController = controller;
   }
 
   /**
@@ -3285,6 +3303,10 @@ export class Mastra<
     });
 
     mastraAgent.__registerExecutionEnginePolicy?.(this.#durable);
+    // Pull workers can consume events before startup finishes, once the initial registration pass has run.
+    if (this.#durableAgentsInitialized && mastraAgent.__getExecutionEnginePolicy() === 'evented') {
+      mastraAgent.__initializeDurableExecution();
+    }
     agents[agentKey] = mastraAgent;
     if (toolLoopInput) {
       let registrations = this.#toolLoopRegistrations.get(toolLoopInput);
@@ -5026,6 +5048,14 @@ export class Mastra<
     try {
       await run.restart();
     } catch (error) {
+      // Another process took the run over while this restart drove it; that process finishes it.
+      if (runFenceConflictOf(error)?.runId === runId) {
+        this.#logger.debug('Stopped restarting workflow run another process took over', {
+          workflow: workflow.id,
+          runId,
+        });
+        return;
+      }
       if (!(error instanceof MastraError && error.id === 'WORKFLOW_RESTART_RUN_OWNED')) {
         throw error;
       }
@@ -7996,6 +8026,7 @@ export class Mastra<
     for (const agent of Object.values(this.#agents ?? {})) {
       if (hasDurableExecution(agent) && !isDurableAgentLike(agent)) agent.__initializeDurableExecution();
     }
+    this.#durableAgentsInitialized = true;
   }
 
   /**
@@ -8151,6 +8182,12 @@ export class Mastra<
     }
 
     for (const worker of targets) {
+      // A sequential repeated `startWorkers()` must not reinitialize a worker
+      // that is already running: `SchedulerWorker.init()` replaces its
+      // scheduler with a fresh, never-started instance, so `stopWorkers()`
+      // would stop the replacement and orphan the original tick loop (#31010).
+      // Guard before `init()`, matching the lazy startup path.
+      if (worker.isRunning) continue;
       await worker.init(deps);
       await worker.start();
     }
@@ -8219,11 +8256,13 @@ export class Mastra<
         void delivery.finally(() => this.#inFlightPushEvents.delete(delivery));
       };
       const cb: EventCallback = (event, ack, nack) => {
-        // In cross-process push environments (e.g. UnixSocketPubSub),
-        // every subscriber receives every event — including events for
-        // internal workflows registered on a different process. Skip
-        // events whose workflow exists in neither the internal nor the
-        // public registry so only the owning process handles them.
+        // On a push transport shared with other processes (e.g. Mastra Code
+        // sessions on a UnixSocketPubSub), each event broadcast on
+        // `workflows` goes to one process in the orchestration group, the
+        // same as the OrchestrationWorker's pull group. Events for internal
+        // workflows stay local (the pubsub proxy publishes them
+        // `localOnly`), but skip any that still arrive for a workflow this
+        // process registers in neither the internal nor the public registry.
         // Without this guard the WEP would publish workflow.fail,
         // propagating through workflows-finish and erroneously
         // terminating the correct process's run.
@@ -8285,7 +8324,7 @@ export class Mastra<
           .catch(err => this.#logger?.error?.('Unhandled error in workflow event push subscription', err));
         track(inFlight);
       };
-      await this.#pubsub.subscribe('workflows', cb);
+      await this.#pubsub.subscribe('workflows', cb, { group: ORCHESTRATION_GROUP });
       this.#pushSubscription = { topic: 'workflows', cb };
     }
   }
