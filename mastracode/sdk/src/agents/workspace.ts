@@ -19,8 +19,8 @@ import {
   formatMastraCodeSkillLocation,
   formatPluginSkillLocation,
   pluginSkillRootLabels,
-  type PluginSkillRoot,
 } from './plugin-skill-roots.js';
+import type { PluginSkillRoot } from './plugin-skill-roots.js';
 import { createMastraCodeWorkspaceTools, GOAL_JUDGE_READONLY_TOOLS } from './tool-availability.js';
 
 // =============================================================================
