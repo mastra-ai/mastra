@@ -34,7 +34,7 @@ import { applyToolPayloadTransformToChunk } from '../../shared/tool-payload-tran
 import type { OuterLLMRun } from '../../types';
 import { deserializeToolError, getSubAgentErrorResult } from '../errors';
 import { llmIterationOutputSchema, toolCallOutputSchema } from '../schema';
-import type { EarlyToolResultStream, ToolResultEmission } from './early-tool-result-stream';
+import type { EarlyToolResultStream, ToolCallOutput, ToolResultEmission } from './early-tool-result-stream';
 
 export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = undefined>(
   { models, _internal, ...rest }: OuterLLMRun<Tools, OUTPUT>,
@@ -290,9 +290,10 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
    * here, before the commit, keeps the "processToolResult before the result is added to
    * the message list" guarantee on both paths.
    */
-  async function emitToolResult(toolCall: any, llmExecutionResult: any): Promise<ToolResultEmission> {
-    const stepNumber = (llmExecutionResult?.output?.steps?.length ?? 0) as number;
-    const steps = (llmExecutionResult?.output?.steps ?? []) as Array<StepResult<ToolSet>>;
+  async function emitToolResult(toolCall: ToolCallOutput, llmExecutionResult: unknown): Promise<ToolResultEmission> {
+    const steps = ((llmExecutionResult as { output?: { steps?: Array<StepResult<ToolSet>> } } | undefined)?.output
+      ?.steps ?? []) as Array<StepResult<ToolSet>>;
+    const stepNumber = steps.length;
     // Compute modelOutput before emitting the chunk so consumers (e.g. harness)
     // can access it on the chunk's providerMetadata.mastra.modelOutput.
     // getProviderMetadataWithModelOutput already returns the fully-merged providerMetadata.

@@ -2,7 +2,7 @@
  * Ported from validation harness case T31 (parallel-tools).
  * Source: 23f640a. Staggered streaming belongs to COR-1344; recovery to COR-1449.
  * Result ordering within a parallel step is recorded, not asserted by the source.
- * Durable and evented stream a parallel step's results in the order the tools
+ * Every engine streams a parallel step's successful results in the order the tools
  * finish, so each tool finishes `n * STAGGER_MS` after it starts: completion
  * order is then fixed on any bus instead of depending on scheduler or delivery
  * timing.

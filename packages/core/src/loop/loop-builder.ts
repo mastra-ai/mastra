@@ -35,6 +35,7 @@ import type { LoopRun } from './types';
 import { createBackgroundTaskCheckStep } from './workflows/agentic-execution/background-task-check-step';
 import { EagerToolExecutionCoordinator } from './workflows/agentic-execution/eager-tool-execution';
 import { EarlyToolResultStream } from './workflows/agentic-execution/early-tool-result-stream';
+import type { ToolCallOutput } from './workflows/agentic-execution/early-tool-result-stream';
 import { createGoalStep } from './workflows/agentic-execution/goal-step';
 import { createIsTaskCompleteStep } from './workflows/agentic-execution/is-task-complete-step';
 import { createLLMExecutionStep } from './workflows/agentic-execution/llm-execution-step';
@@ -298,8 +299,10 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
       ...toolCallStep,
       execute: async params => {
         const output = await toolCallStep.execute(params);
+        // Sequential batches leave every result to the mapping step; skip the step-result read.
+        if (!earlyToolResults.enabled) return output;
         const llmExecutionResult = await params.getStepResultAsync(llmExecutionStep as any);
-        const emission = earlyToolResults.settle(output as any, llmExecutionResult);
+        const emission = earlyToolResults.settle(output as ToolCallOutput | undefined, llmExecutionResult);
         if (!emission) return output;
         // The marker is saved with this item's output in a suspend snapshot, and a resumed run
         // skips the call on the marker alone. Set it only once the result is committed, so a

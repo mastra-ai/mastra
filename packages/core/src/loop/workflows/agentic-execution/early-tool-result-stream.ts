@@ -1,18 +1,13 @@
+import type { z } from 'zod/v4';
 import type { TripWire } from '../../../agent/trip-wire';
+import type { toolCallOutputSchema } from '../schema';
 
-type ToolCallOutput = {
-  toolCallId: string;
-  result?: unknown;
-  error?: unknown;
-  aborted?: boolean;
-  providerExecuted?: boolean;
-  approval?: { approved?: boolean };
-};
+export type ToolCallOutput = z.infer<typeof toolCallOutputSchema>;
 
 export type ToolResultEmission = { ok: true } | { ok: false; tripwire: TripWire };
 
 /** Streams, processes and commits one successful tool result. */
-export type ToolResultEmitter = (toolCall: any, llmExecutionResult: any) => Promise<ToolResultEmission>;
+export type ToolResultEmitter = (toolCall: ToolCallOutput, llmExecutionResult: unknown) => Promise<ToolResultEmission>;
 
 /**
  * Streams the result of each parallel tool call as soon as that call finishes (#21902),
@@ -36,6 +31,11 @@ export class EarlyToolResultStream {
   }
 
   /** Start a new step's tool-call batch. Early emission only applies to batches that run in parallel. */
+  /** Whether this batch streams results early; when false the foreach leaves results to the mapping step. */
+  get enabled() {
+    return this.#enabled;
+  }
+
   begin(parallel: boolean) {
     this.#enabled = parallel;
     this.#emissions.clear();
