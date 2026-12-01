@@ -224,4 +224,25 @@ describe('Agent signals: queueSignal across processes', () => {
     expect(stream).not.toHaveBeenCalled();
     finishNew();
   });
+
+  it('rejects a queued signal a local claimed owner fails to forward to another process’s run', async () => {
+    const pubsub = new ControlledLeasePubSub();
+    const runtime = new AgentThreadStreamRuntime();
+    const agent = { id: 'queue-claimed-publish', stream: vi.fn() } as unknown as Agent<any, any, any, any>;
+    const claim = await runtime.claimThreadOwnership(agent, { resourceId, threadId }, pubsub);
+    pubsub.owners.set(key, 'remote-run');
+    pubsub.denyLeaseAcquisition = true;
+    pubsub.rejectPublishedTypes.add('signal-enqueued');
+
+    const queued = runtime.queueSignal(
+      agent,
+      { type: 'user-message', contents: 'lost on the broker' },
+      { resourceId, threadId, ifIdle: { streamOptions: {} } },
+      pubsub,
+    );
+
+    await expect(queued.accepted).rejects.toThrow('signal-enqueued');
+    expect(agent.stream).not.toHaveBeenCalled();
+    claim.unsubscribe();
+  });
 });

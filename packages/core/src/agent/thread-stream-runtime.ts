@@ -3645,13 +3645,24 @@ export class AgentThreadStreamRuntime {
               releaseMessageIdentity(error);
               return { runId: ownerRunId, error, blocked: true };
             }
+          } else if (waitForIdle) {
+            // Queued input keeps no stored copy, so a lost publish must not report it delivered.
+            await this.#publishAndWait(pubsub, key, {
+              type: 'signal-enqueued',
+              runId: ownerRunId,
+              signal: this.#serializeSignal(signal),
+              sourceId: this.#getSourceId(),
+              queued: true,
+            }).catch(error => {
+              releaseMessageIdentity(getErrorFromUnknown(error));
+              throw error;
+            });
           } else {
             this.#publish(pubsub, key, {
               type: 'signal-enqueued',
               runId: ownerRunId,
               signal: this.#serializeSignal(signal),
               sourceId: this.#getSourceId(),
-              ...(waitForIdle ? { queued: true } : {}),
             });
           }
           // Another live lease owner took the wake, so this attempt delivered it
