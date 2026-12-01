@@ -1,5 +1,37 @@
 # @mastra/factory
 
+## 0.32.0-alpha.16
+
+### Patch Changes
+
+- Updated dependencies [[`95ac6b8`](https://github.com/mastra-ai/mastra/commit/95ac6b8544b9dc660911f6dae0612c98ffb2d549)]:
+  - @mastra/core@1.87.0-alpha.16
+  - @mastra/code-sdk@1.22.0-alpha.16
+
+## 0.32.0-alpha.15
+
+### Patch Changes
+
+- When a session's sandbox is created from the environment build, the agent sees the commit each repository's setup ran at, and a warning when the session's checkout is at a newer commit, since build output and installed dependencies may then be out of date. ([#32014](https://github.com/mastra-ai/mastra/pull/32014))
+
+- Fixed a GitHub event whose rule returns an idempotency key an earlier event already used stalling that repository's event polling. The decision already queued under that key is kept and the event commits. ([#32016](https://github.com/mastra-ai/mastra/pull/32016))
+
+- A failure caused by a session whose environment has no finished build yet now names `EnvironmentNotBuiltError` in the failure reason shown on the card. ([#32018](https://github.com/mastra-ai/mastra/pull/32018))
+
+- A repository that the environment build can't clone no longer fails the whole build. The other repositories build as usual. The repository that failed shows as failed on the repositories page with git's error, the agent is told why it's missing, and sessions don't try to clone it themselves. ([#31989](https://github.com/mastra-ai/mastra/pull/31989))
+
+- A sandbox template build that the provider still reports as pending or building after the 30-minute build wait no longer blocks later rebuilds. The next scheduled, push or manual trigger treats it as failed and starts a new build. ([#32017](https://github.com/mastra-ai/mastra/pull/32017))
+
+- Fixed Factory brokered GitHub reviews to use the configured reviewer PAT in review sessions, matching the gh CLI identity. ([#32001](https://github.com/mastra-ai/mastra/pull/32001))
+
+  Fixes #31723.
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`33c9cbd`](https://github.com/mastra-ai/mastra/commit/33c9cbd8c26335bd7d08a6dd7aaad80ce602ea6c), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+  - @mastra/platform-workspace@1.15.0-alpha.3
+  - @mastra/code-sdk@1.22.0-alpha.15
+  - @mastra/mcp@2.12.0-alpha.2
+
 ## 0.32.0-alpha.14
 
 ### Minor Changes

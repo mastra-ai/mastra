@@ -91,6 +91,7 @@ import {
   linkedGithubProjectRepositoryIds,
   linkedGithubSlugsByOrg,
 } from './integrations/github/issue-intake.js';
+import { getGithubPatStrict } from './integrations/github/pat.js';
 import {
   recordFactoryPullRequestProvenance,
   resolveFactoryPullRequestParentWorkItemId,
@@ -163,6 +164,7 @@ import {
   registerTenantCredentialResolver,
 } from './routes/tenant-credentials.js';
 import {
+  findSessionRunBinding,
   readFactorySessionScope,
   resolveFactorySessionAddress,
   restorePromptCheckoutTrust,
@@ -270,7 +272,12 @@ import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-wat
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
-import { createWorkspaceFactory, FACTORY_PLANS_DIR, FactoryWorkspaceRegistry } from './workspace.js';
+import {
+  createWorkspaceFactory,
+  FACTORY_PLANS_DIR,
+  FactoryWorkspaceRegistry,
+  isActiveReviewBinding,
+} from './workspace.js';
 import type { FactorySandboxStart } from './workspace.js';
 
 type BuildApiRoutesDeps = Pick<FactoryApiRoutesDeps, 'controller' | 'authStorage'>;
@@ -2261,6 +2268,31 @@ export class MastraFactory {
                             sourceControl,
                             target,
                           }),
+                        // Only GitHub separates the reviewer's identity from the
+                        // App's. A review session signs its verdict with the
+                        // configured reviewer PAT (a plain token, never a
+                        // Connect/acting-user write) so a separate account — not
+                        // the App that authored the pull request — posts the
+                        // approval; outside an active review session, or without
+                        // a token, the App keeps posting.
+                        reviewConnection: async ({ providerId, orgId }) => {
+                          if (providerId !== 'github' || !githubIntegration) return undefined;
+                          // A lookup that throws aborts the review rather than
+                          // re-publish it as the App.
+                          const binding = await findSessionRunBinding(requestContext, workItemsStorage);
+                          if (!isActiveReviewBinding(binding, orgId)) return undefined;
+                          // Strict read: a settings failure rejects rather than
+                          // reading as "no PAT configured", so a review is never
+                          // published as the App on a credential lookup that
+                          // failed. Only a successful read with neither token
+                          // falls back to the App.
+                          const token = await getGithubPatStrict(
+                            () => githubIntegration.integrationStorage,
+                            orgId,
+                            'reviewer',
+                          );
+                          return token ? { type: 'oauth', accessToken: token } : undefined;
+                        },
                       },
                     }
                   : {}),

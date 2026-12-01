@@ -488,6 +488,57 @@ describe('PlatformGithubIntegration', () => {
     }
   });
 
+  it('authors an OAuth review straight to GitHub as that user, without Connect or an acting user', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      json(
+        {
+          id: 55,
+          html_url: 'https://github.com/acme/app/pull/34#pullrequestreview-55',
+          body: 'LGTM',
+          state: 'APPROVED',
+          commit_id: 'abc123',
+          submitted_at: '2026-07-03T00:00:00Z',
+          user: { login: 'separate-reviewer', avatar_url: null, html_url: 'https://github.com/separate-reviewer' },
+        },
+        201,
+      ),
+    );
+    const integration = createIntegration(fetchImpl);
+
+    await expect(
+      integration.versionControl.createReview({
+        connection: { type: 'oauth', accessToken: 'ghp_reviewer' },
+        sourceId: 'acme/app',
+        pullRequestId: '34',
+        commitId: 'abc123',
+        event: 'approve',
+        body: 'LGTM',
+      }),
+    ).resolves.toEqual({
+      id: '55',
+      url: 'https://github.com/acme/app/pull/34#pullrequestreview-55',
+      author: 'separate-reviewer',
+      body: 'LGTM',
+      state: 'approved',
+      commitId: 'abc123',
+      submittedAt: '2026-07-03T00:00:00Z',
+    });
+
+    // One call, to GitHub — never the Platform Connect proxy under the App identity.
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(String(url)).toBe('https://api.github.com/repos/acme/app/pulls/34/reviews');
+    expect(init?.method).toBe('POST');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.authorization).toBe('token ghp_reviewer');
+    expect(headers).not.toHaveProperty('x-acting-user-id');
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      body: 'LGTM',
+      commit_id: 'abc123',
+      event: 'APPROVE',
+    });
+  });
+
   it('publishes commit checks through the platform check-run route', async () => {
     const head = 'cd1e5903851234567890abcdef1234567890abcd';
     const fetchImpl = vi
