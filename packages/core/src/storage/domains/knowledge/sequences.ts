@@ -865,6 +865,8 @@ export async function planKnowledgeSequenceItemUpserts(
   // What each item looks like now: stored, then as the call has written it so far.
   const now = new Map((await reads.items([...wanted])).map(item => [item.externalId, item]));
   const before = new Set(now.keys());
+  // Which item held each stored key before the call, among those it read.
+  const storedAt = new Map([...now.values()].flatMap(item => (item.position ? [[item.position, item.externalId]] : [])));
   const gaining = [
     ...new Set(
       items.filter(input => input.externalParentId && now.has(input.externalId)).map(input => input.externalId),
@@ -910,17 +912,29 @@ export async function planKnowledgeSequenceItemUpserts(
         ? gap.position <= at && (first === undefined || at < first)
         : gap.position >= at && (first === undefined || at > first);
     });
-  const storedNext = async (at: string, side: 'after' | 'before', skip: string) => {
-    let gap = covering(at, side);
-    if (!gap) {
-      await readGaps([{ position: at, side }]);
-      gap = gaps[gaps.length - 1]!;
-    }
-    // Two rows answer any one skipped holder; positions are unique within a sequence.
-    return gap.rows.find(row => row.externalId !== skip)?.position ?? null;
-  };
-
   const holds = (externalId: string, position: string) => now.get(externalId)?.position === position;
+  // The nearest stored key past `at` still held by its stored item: a key the call moved away from
+  // is free now, so placement reads past it, as a call per item would.
+  const storedNext = async (at: string, side: 'after' | 'before', skip: string) => {
+    for (let from = at; ; ) {
+      let gap = covering(from, side);
+      if (!gap) {
+        await readGaps([{ position: from, side }]);
+        gap = gaps[gaps.length - 1]!;
+      }
+      const live = gap.rows.find(
+        row => row.externalId !== skip && (!now.has(row.externalId) || holds(row.externalId, row.position)),
+      );
+      if (live) return live.position;
+      // Fewer than two rows means nothing lies further out.
+      if (gap.rows.length < 2) return null;
+      from = gap.rows[gap.rows.length - 1]!.position;
+    }
+  };
+  const vacated = (position: string) => {
+    const holder = storedAt.get(position);
+    return holder !== undefined && !holds(holder, position);
+  };
   const taken = (position: string, self: string) => {
     for (const [externalId, item] of now) if (externalId !== self && item.position === position) return true;
     // A stored holder the call has read since governs by what it looks like now.
@@ -936,8 +950,7 @@ export async function planKnowledgeSequenceItemUpserts(
         const anchor = externalId === input.externalId ? undefined : now.get(externalId);
         if (!anchor?.position) return null;
         const at = anchor.position;
-        // The nearest key past the anchor, stored or written by the call; a stored key the call moved
-        // away from only narrows the gap, so the new key still lands next to the anchor.
+        // The nearest key past the anchor, stored and still held, or written by the call.
         const keys = [await storedNext(at, side, input.externalId), ...written(input.externalId)].filter(
           (key): key is string => key !== null && (side === 'after' ? key > at : key < at),
         );
@@ -945,7 +958,10 @@ export async function planKnowledgeSequenceItemUpserts(
         return { position: at, next };
       },
       last: async () => {
-        const keys = [await (storedLast ??= reads.last()), ...written(input.externalId)].filter(
+        let tail = await (storedLast ??= reads.last());
+        // The stored tail moved earlier in the call: the last key still held is further in.
+        if (tail !== null && vacated(tail)) tail = await storedNext(tail, 'before', '');
+        const keys = [tail, ...written(input.externalId)].filter(
           (key): key is string => key !== null,
         );
         return keys.length === 0 ? null : keys.reduce((a, b) => (b > a ? b : a));
