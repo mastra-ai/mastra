@@ -105,7 +105,9 @@ describe('agent version tags', () => {
     llm = new LLMock({ port: 0 });
     await llm.start();
     process.env.OPENAI_BASE_URL = `${llm.url.replace(/\/+$/, '')}/v1`;
-    process.env.OPENAI_API_KEY = 'aimock-test-key';
+    // The model router caches clients by API key, so a key shared with another suite in the
+    // same worker would send this suite's calls to that suite's (stopped) mock.
+    process.env.OPENAI_API_KEY = 'aimock-agent-version-tags-key';
 
     dir = await mkdtemp(join(tmpdir(), 'agent-version-tags-'));
     storage = new LibSQLStore({ id: 'agent-version-tags', url: `file:${join(dir, 'mastra.db')}` });

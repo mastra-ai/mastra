@@ -139,7 +139,9 @@ describe('running an agent by version tag', () => {
     llm = new LLMock({ port: 0 });
     await llm.start();
     process.env.OPENAI_BASE_URL = `${llm.url.replace(/\/+$/, '')}/v1`;
-    process.env.OPENAI_API_KEY = 'aimock-test-key';
+    // The model router caches clients by API key, so a key shared with another suite in the
+    // same worker would send this suite's calls to that suite's (stopped) mock.
+    process.env.OPENAI_API_KEY = 'aimock-run-version-tags-key';
 
     dir = await mkdtemp(join(tmpdir(), 'run-version-tags-'));
     const mastra = new Mastra({

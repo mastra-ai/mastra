@@ -70,6 +70,33 @@ export interface AgentDataSource {
   requestContextSchema?: AgentFormValues['variables'];
 }
 
+/**
+ * A string that changes only when a field the edit form reads changes. A stored agent also carries
+ * fields the form doesn't hold (metadata such as version tags, timestamps, version pointers), and a
+ * change to one of those must not be treated as new form data.
+ */
+export function getAgentFormDataKey(dataSource: AgentDataSource): string {
+  // Listed by name so a field added to AgentDataSource has to be added here too.
+  const formData: Record<keyof AgentDataSource, unknown> = {
+    name: dataSource.name ?? '',
+    description: dataSource.description ?? '',
+    instructions: dataSource.instructions ?? null,
+    model: dataSource.model ?? null,
+    modelList: dataSource.modelList ?? null,
+    tools: dataSource.tools ?? null,
+    integrationTools: dataSource.integrationTools ?? null,
+    workflows: dataSource.workflows ?? null,
+    agents: dataSource.agents ?? null,
+    scorers: dataSource.scorers ?? null,
+    memory: dataSource.memory ?? null,
+    mcpClients: dataSource.mcpClients ?? null,
+    skills: dataSource.skills,
+    workspace: dataSource.workspace,
+    requestContextSchema: dataSource.requestContextSchema,
+  };
+  return JSON.stringify(formData);
+}
+
 export function computeAgentInitialValues(dataSource: AgentDataSource): Partial<AgentFormValues> {
   const toolsRecord = normalizeToolsToRecord(dataSource.tools as Parameters<typeof normalizeToolsToRecord>[0]);
 
