@@ -4,7 +4,7 @@
 Mastra Engineering
 January 2026
 
-This catalog is an index for React performance and quality guidance used by agents and LLMs. It contains 27 rules across 9 categories, prioritized by impact. The canonical guidance — detailed explanations, incorrect vs. correct examples, review smells, and impact metrics — lives in `references/rules/*.md`.
+This catalog is an index for React performance and quality guidance used by agents and LLMs. It contains 28 rules across 9 categories, prioritized by impact. The canonical guidance — detailed explanations, incorrect vs. correct examples, review smells, and impact metrics — lives in `references/rules/*.md`.
 
 ## How to Use This Catalog
 
@@ -18,7 +18,7 @@ This catalog is an index for React performance and quality guidance used by agen
 | -------- | ------------------------- | ----------------------------- | ---------- |
 | 1        | Eliminating Waterfalls    | CRITICAL                      | 1          |
 | 2        | Bundle Size Optimization  | CRITICAL                      | 2          |
-| 3        | Client-Side Data Fetching | MEDIUM-HIGH                   | 1          |
+| 3        | Client-Side Data Fetching | MEDIUM-HIGH                   | 2          |
 | 4        | Re-render Optimization    | MEDIUM                        | 6          |
 | 5        | Rendering Performance     | MEDIUM                        | 2          |
 | 6        | JavaScript Performance    | LOW-MEDIUM                    | 3          |
@@ -32,7 +32,7 @@ This catalog is an index for React performance and quality guidance used by agen
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Eliminating Waterfalls    | Waterfalls are the #1 performance killer. Each sequential await adds full network latency. Eliminating them yields the largest gains.                                                          |
 | Bundle Size Optimization  | Reducing initial bundle size improves Time to Interactive and Largest Contentful Paint.                                                                                                        |
-| Client-Side Data Fetching | Automatic deduplication and efficient data fetching patterns reduce redundant network requests.                                                                                                |
+| Client-Side Data Fetching | Automatic deduplication and efficient data fetching patterns reduce redundant network requests. Writes fire from the event that caused them, never from an effect.                             |
 | Re-render Optimization    | Reducing unnecessary re-renders minimizes wasted computation and improves UI responsiveness.                                                                                                   |
 | Rendering Performance     | Optimizing the rendering process reduces the work the browser needs to do.                                                                                                                     |
 | JavaScript Performance    | Micro-optimizations for hot paths can add up to meaningful improvements.                                                                                                                       |
@@ -57,9 +57,10 @@ This catalog is an index for React performance and quality guidance used by agen
 
 ### 3. Client-Side Data Fetching
 
-| Rule                    | Title                                          | Impact      | Summary                                                                           | Canonical file                              |
-| ----------------------- | ---------------------------------------------- | ----------- | --------------------------------------------------------------------------------- | ------------------------------------------- |
-| `client-request-dedupe` | Use TanStack Query for Automatic Deduplication | MEDIUM-HIGH | Use TanStack Query for dedupe, caching, revalidation, and typed dependent params. | `references/rules/client-request-dedupe.md` |
+| Rule                           | Title                                               | Impact      | Summary                                                                                                                                                | Canonical file                                     |
+| ------------------------------ | --------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `client-request-dedupe`        | Use TanStack Query for Automatic Deduplication      | MEDIUM-HIGH | Use TanStack Query for dedupe, caching, revalidation, and typed dependent params.                                                                      | `references/rules/client-request-dedupe.md`        |
+| `client-no-actions-in-effects` | Fire User Actions from Handlers, Never from Effects | HIGH        | Fire writes from the event handler or a route `action`, never from `useEffect`; effects survive mount, cleanup, mount with no `useRef` run-once guard. | `references/rules/client-no-actions-in-effects.md` |
 
 ### 4. Re-render Optimization
 

@@ -7,7 +7,7 @@ description: React performance optimization guidelines from Mastra Engineering. 
 
 ## Overview
 
-Routing and priority guide for React performance and quality, containing 27 rules across 9 categories. Rule files hold the detailed explanations, examples, review smells, and impact metrics.
+Routing and priority guide for React performance and quality, containing 28 rules across 9 categories. Rule files hold the detailed explanations, examples, review smells, and impact metrics.
 
 ## When to Apply
 
@@ -54,6 +54,7 @@ Rules are prioritized by impact:
 
 - Use Tanstack Query for automatic request deduplication (`client-request-dedupe`)
 - Dependent query params are the value or `undefined`, never `| null` or a fake fallback; narrow at the caller so hooks stay strict, or guard with `skipToken` when the hook must accept an optional param (`client-request-dedupe`)
+- Fire user actions (a create mutation, a POST) from the event handler or a route `action`, never from `useEffect`; effects must survive StrictMode's mount, cleanup, mount with no `useRef` "already ran" guard (`client-no-actions-in-effects`)
 
 **Re-render Optimization:**
 
@@ -117,7 +118,7 @@ grep -l "Tanstack" references/rules/
 
 - `async-*` - Waterfall elimination (1 rule)
 - `bundle-*` - Bundle size optimization (2 rules)
-- `client-*` - Client-side data fetching (1 rule)
+- `client-*` - Client-side data fetching and mutations (2 rules)
 - `rerender-*` - Re-render optimization (6 rules)
 - `rendering-*` - DOM rendering performance (2 rules)
 - `js-*` - JavaScript micro-optimizations (3 rules)
