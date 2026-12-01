@@ -54,7 +54,7 @@ npx create-mastra@latest my-mastra-project --template https://github.com/mastra-
 To use a template that lives in a folder of a GitHub repository, pass the folder in degit format, `<owner>/<repository>[/<path>][#<ref>]`. Without `#<ref>`, the CLI uses `main`, then `master`:
 
 ```bash npm2yarn
-npx create-mastra@latest my-mastra-project --template sanity-io/context/examples/my-template#main
+npx create-mastra@latest my-mastra-project --template mastra-ai/mastra/templates/template-agent-harness#main
 ```
 
 The folder must be a standalone Mastra project with its own `package.json` and `src/mastra/index.ts`. Its dependencies can't use `workspace:`, `catalog:`, `link:`, or `file:` specifiers. GitHub folder URLs (`https://github.com/<owner>/<repository>/tree/...`) aren't supported.
