@@ -1,5 +1,181 @@
 # @mastra/pg
 
+## 1.39.0-alpha.7
+
+### Patch Changes
+
+- Pinned Knowledge context now costs fewer store calls per agent turn. Stored pins across every `pinnedContextPriority` tier come back from one `listPinsByTier` call with their total, instead of one `listPins` call per tier plus a count. Config pins resolve every page path, across scopes, in one `getPagesAtPaths` call instead of one `getPageByPath` per pin. PostgreSQL and LibSQL answer each in one statement. Stores without the new optional methods keep the previous reads and deliver the same pins. ([#31953](https://github.com/mastra-ai/mastra/pull/31953))
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+
+## 1.39.0-alpha.6
+
+### Minor Changes
+
+- Schedules can run in hosts that serve many tenants from one database and drive ticks from outside the process. ([#31911](https://github.com/mastra-ai/mastra/pull/31911))
+
+  - `runScheduleTick({ store, now, dispatch, onError })` runs one tick without a timer for tenant schedules: it dispatches each due occurrence, then advances the row, so a failed dispatch leaves the schedule due for the next tick. `dispatch` receives a deterministic `runId` to dedupe on. Schedules without a tenant are left to the in-process `Scheduler`, so an occurrence is never fired by both. `onError` is required: a dispatch that keeps failing fails on every tick, and this is where it gets reported.
+  - `SchedulesStorage.forTenant(tenantId)` returns a view limited to one tenant's schedules and triggers; ids only need to be unique per tenant. A store without a tenant claims due schedules of every tenant. Schedules and triggers carry an optional `tenantId`. Implemented for in-memory, Postgres and LibSQL (`@mastra/libsql`); other stores throw.
+
+  ```ts
+  const project = schedules.forTenant('org_1:project_1');
+  await project.createSchedule(schedule);
+
+  await runScheduleTick({
+    store: schedules,
+    now: Date.now(),
+    dispatch: fire => queue.enqueue(fire.runId, fire),
+    onError: (error, schedule) => logger.error('Schedule dispatch failed', { scheduleId: schedule.id, error }),
+  });
+  ```
+
+  `listDueSchedules(now, limit, { unscoped: true })` returns only rows without a tenant, filtered before the limit; the in-process `Scheduler` uses it, so due tenant rows never crowd unscoped ones out of its batch. `{ tenants: true }` is the opposite, rows with a tenant only, and is what `runScheduleTick` uses. On a tenant view both are ignored and only that tenant's rows come back.
+
+  In Postgres, existing rows are untouched. Tenant rows get a generated key and keep their public id in a new `tenant_key` column, unique per tenant, for both schedules and triggers, so tenants can reuse each other's ids and existing ids never block a tenant. The store defines `tenant_id` and `tenant_key` itself, so they are added on startup even with an older `@mastra/core`. `prune()` runs from the root store; a tenant view refuses it. A patch never changes a row's tenant.
+
+### Patch Changes
+
+- Updated dependencies [[`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/core@1.87.0-alpha.14
+
+## 1.39.0-alpha.5
+
+### Minor Changes
+
+- Added pending agent signals to `PostgresStore`. Its memory store now sets `supportsPendingSignals`: a signal sent to a thread is kept in the messages table under the reserved thread ID `mastra-queue:pending:<threadId>` until the thread's run takes it, then under `mastra-queue:taken:<threadId>`, and becomes a normal message of the thread when that run saves it. Every process that shares the database sees the same rows. Message reads by thread or resource, `updateMessages`, `deleteMessages` and thread cloning never act on a queued signal. Thread IDs that start with `mastra-queue:` are rejected. ([#31481](https://github.com/mastra-ai/mastra/pull/31481))
+
+  ```ts
+  const storage = new PostgresStore({ id: 'my-store', connectionString: process.env.DATABASE_URL });
+  const memory = await storage.getStore('memory');
+  memory?.supportsPendingSignals; // true
+  ```
+
+  **Schema changes:** `init()` adds one nullable column, `signalRunId`, to the threads table, on new and existing databases. `exportSchemas()` includes it. Message reads and saves don't use this column. `init()` does nothing on a store created with `disableInit` or while the environment variable `MASTRA_DISABLE_STORAGE_INIT` is `true`: before this version sends or claims pending signals, run `init()` once on a store created without `disableInit` and without that variable set to `true`, or apply the same column with your own migration.
+
+  **Transactions of existing methods:** `saveMessages`, `updateMessages`, `deleteMessages`, `deleteThread` and `updateThreadResourceId` now:
+
+  - run at READ COMMITTED, whatever `default_transaction_isolation` is set to;
+  - lock the thread rows they touch for the whole transaction, so concurrent writes to one thread run one after another (`updateThreadResourceId` already did);
+  - send one extra statement per call to take that lock (except `updateThreadResourceId`).
+
+  This also fixes a deadlock between `updateThreadResourceId` and a `saveMessages` that re-saves a message of the same thread or moves it to another thread. Retention pruning takes no thread lock: it can still deadlock with the end of a run that holds signals on the rows it deletes, and Postgres then cancels one of the two.
+
+  Requires `@mastra/core` 1.87.0 or later.
+
+### Patch Changes
+
+- The experimental Knowledge storage method `lockPages` now returns the id and version of each page row it locked (the default, for stores whose transactions exclude every other writer, returns none). A store that still returns nothing keeps working: the importer reads its rows again under the lock. On PostgreSQL an importer flush that only writes pages already in place reads its rows once when the lock finds every page it read at the version it read, and the target page is read once when its chain is unchanged under the lock. A flush that creates, moves or removes a page, or reads notes, reads again under the lock as before. A PostgreSQL rerun of 5, 20 or 40 pages already in place takes 28 statements by parent and 29 by path, down from 32 and 34. ([#31869](https://github.com/mastra-ai/mastra/pull/31869))
+
+- Added `key` to Knowledge `movePage` and to batched `move` writes, so a move can also rename a page's key. The new key is checked like a created page's key and must be free among the new siblings. Descendants keep their own keys, so their key paths follow the page. Stores that support it report `supportsPageRekey`; `@mastra/pg`, `@mastra/libsql` and the in-memory store do. ([#31869](https://github.com/mastra-ai/mastra/pull/31869))
+
+  ```ts
+  await storage.movePage({ id: guideId, expectedVersion: 1, parentId: docsId, key: 'tutorial', provenance });
+  // docs/guide/step now resolves at docs/tutorial/step
+  ```
+
+- Fixed an evented workflow run's suspend cleanup deleting a record it did not write. A run whose `shouldPersistSnapshot` declines its suspended snapshot deletes the temporary record it stored while running. It used to delete whatever was stored under the run ID, so a cancellation that landed while the run was suspending, or a newer execution that stored the same run ID, was lost. The record is now deleted only while it is still running and is still the one this execution stored, checked atomically with the delete. Storage adapters can opt in to the new optional `expectedStatus` and `expectedGuardedOnlySnapshotId` guards on `deleteWorkflowRunById` by returning `true` from `supportsGuardedRunDeletes()` (in-memory, Postgres and LibSQL do); `deleteWorkflowRunById` still resolves to `void`. On other adapters the record is kept. ([#31036](https://github.com/mastra-ai/mastra/pull/31036))
+
+  ```ts
+  // Inside a custom WorkflowsStorage adapter
+  supportsGuardedRunDeletes(): boolean {
+    return true;
+  }
+
+  // Deletes the run only while it is stored as running and carries the given id
+  await store.deleteWorkflowRunById({
+    runId,
+    workflowName,
+    expectedStatus: 'running',
+    expectedGuardedOnlySnapshotId: guardedOnlySnapshotId,
+  });
+  ```
+
+- Updated dependencies [[`4a1c226`](https://github.com/mastra-ai/mastra/commit/4a1c226ac44fc30cba440b4a89d8b53be496723c), [`144991c`](https://github.com/mastra-ai/mastra/commit/144991c6ddf6789723787e638e12151ee26ede60), [`d2ed103`](https://github.com/mastra-ai/mastra/commit/d2ed10388e77221980b625c18ab6e545f38506a8), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f7bac35`](https://github.com/mastra-ai/mastra/commit/f7bac35ff57636ded41b43f7c73518f0c2672a82), [`42faaae`](https://github.com/mastra-ai/mastra/commit/42faaaecd840fc713abb3fbce82ec7162d6c11be), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`2c554a7`](https://github.com/mastra-ai/mastra/commit/2c554a705f5f6a08ee53baae6d580b72e130a5ae), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f41e8cc`](https://github.com/mastra-ai/mastra/commit/f41e8cc42c94c9544b7f89da2d88834a6d91124f), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`df86ee5`](https://github.com/mastra-ai/mastra/commit/df86ee5ed1c05315b3173b0d78a0ab6792fb1af9), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`b9ffc8f`](https://github.com/mastra-ai/mastra/commit/b9ffc8fc080a0295efa5c0f0769f7046c61a3a4c), [`74968b7`](https://github.com/mastra-ai/mastra/commit/74968b7bd46eddfc04288f64bb93de4bc57617a6), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`d060e09`](https://github.com/mastra-ai/mastra/commit/d060e09cb1f457f4528dab752d6725adcf1a2c9a)]:
+  - @mastra/core@1.87.0-alpha.13
+
+## 1.39.0-alpha.4
+
+### Patch Changes
+
+- Added batch reads to Knowledge storage, so code that reads many pages at once can do it in one query instead of one per page. Each returns exactly what the matching single-page read returns, row for row. They are optional: stores that don't implement them keep working, and callers fall back to the single reads. ([#31852](https://github.com/mastra-ai/mastra/pull/31852))
+
+  - `getPageChains({ ids, read })`: each page and its parents, like `getPageParents`, for many pages.
+  - `getPagesByPaths({ scopeId, paths, read })`: the page at each path, like `getPageByPath`, in input order.
+  - `getLastChildPositions({ parentIds })`: the position a new child of each parent goes after.
+  - `listNotesByPages({ pageIds, read })`: every note on each page, like `listNotes`.
+  - `importers.getNodesByPages(pageIds)`: the imported node of each page, like `getNodeByPage`.
+  - `findPagesByNames({ names, read, scopeId?, limit? })`: the pages with each name, like `findPagesByName`.
+  - `getPageSubtrees({ rootIds, limit })`: the live pages under each page, or `null` for a page with more than `limit` under it.
+
+  Check for a method before calling it, and fall back to the single read:
+
+  ```ts
+  const ids = [docsId, guideId];
+  const chains = storage.getPageChains
+    ? await storage.getPageChains({ ids, read: 'all' })
+    : Object.fromEntries(
+        await Promise.all(ids.map(async id => [id, await storage.getPageParents({ parentId: id, read: 'all' })])),
+      );
+  ```
+
+  `@mastra/pg` and `@mastra/libsql` implement all seven, each in one query, with two exceptions: LibSQL's notes read adds one query each for stamps and mentions, and `getPageSubtrees` reads a root again on its own when the combined read reaches its row cap.
+
+- Added batch writes to Knowledge storage, so code that writes many pages at once can do it in a few statements instead of several per page. The result is the same as making the single writes one by one in input order: the same pages, notes, links and versions, and activity in the same order. ([#31852](https://github.com/mastra-ai/mastra/pull/31852))
+
+  - `applyPageWrites({ writes })`: creates, updates, moves and deletes pages, adds and removes notes, and replaces page links. The caller passes the scope, depth, position and expected version each write would work out for itself. If any write finds another version, nothing is applied.
+  - `importers.writeNodes({ deletes, saves })`: deletes and saves imported nodes together. When one node is saved twice, the last save wins.
+
+  A batch refuses, before it writes, writes that can't keep input order: two creates, two moves or two deletes of one page; a create, update or move of a page the batch deletes; a create that takes a key a move in the batch frees; and two writes of one note. Make those as single writes in a transaction instead.
+
+  Check for the method before calling it. This example stops when the store has none; to support such stores, make the single writes (`createPage`, `updatePage`, ...) in one transaction there instead:
+
+  ```ts
+  if (!storage.applyPageWrites) {
+    throw new Error('This store has no batch writes');
+  }
+  await storage.applyPageWrites({
+    writes: [
+      {
+        op: 'create',
+        id: guideId,
+        scopeId,
+        parentId: docsId,
+        key: 'guide',
+        name: 'Guide',
+        position,
+        depth: 2,
+        provenance,
+      },
+      { op: 'update', id: docsId, scopeId, expectedVersion: 3, body: 'See [[Guide]].', provenance },
+    ],
+  });
+  ```
+
+  Both are optional: stores that don't implement them keep working. `@mastra/pg` and `@mastra/libsql` implement both. A batch of 5 or 20 new pages, each updated, noted and linked, takes 8 statements on PostgreSQL and 9 on LibSQL.
+
+- Importer flushes now read and write in batches on stores that support it (PostgreSQL, LibSQL, in-memory). The importer reads and locks the rows a flush needs in a few queries, works out every item against that copy, then saves all page, note and node changes in one batch instead of one query per change. Moves and removes are batched too, and so are the link-index repairs and the run's change records. On PostgreSQL a flush of 5, 20 or 40 new or edited pages now takes under 60 statements, against about 950 for 20 pages before. The pages, nodes, notes, links and activity it leaves are the same as saving item by item. ([#31852](https://github.com/mastra-ai/mastra/pull/31852))
+
+  Settling is batched as well. After each save the importer moves pages whose parent has arrived and rewrites links that now resolve; it now does this for the whole slice in one batch instead of page by page. A slice makes at most 50 moves and leaves the rest for the next one. On PostgreSQL a slice takes about 50 statements plus one a move, against about 480 for 5 pages before.
+
+  When a flush or a settle slice can't be batched, it is saved item by item. The flush receipt then has a `fallback` reason, the run's counts add `fallbacks`, and the host logs a warning. Stores without the batch methods (MySQL, MongoDB, older adapters) are unchanged. For a flush to batch, a Knowledge store must implement `getPageChains()`, `getPagesByPaths()`, `getLastChildPositions()`, `listNotesByPages()`, `getPageSubtrees()`, `findPagesByNames()` and `applyPageWrites()`, and its importer store `getNodes()`, `getNodesByPages()` and `writeNodes()`. With any missing, the flush saves item by item.
+
+  Separately, importer stores can save a run's change records in one query with the optional `recordRunChanges()` method. The host uses it whenever it is there, batched flush or not:
+
+  ```ts
+  await importers.recordRunChanges?.([
+    { runId, sourceId: 'docs/intro', pageId: introId, change: 'created', title: 'Intro', path: 'docs/intro' },
+    { runId, sourceId: 'docs/setup', pageId: setupId, change: 'updated', title: 'Setup', path: 'docs/setup' },
+  ]);
+  ```
+
+- Fixed newly created PostgreSQL resource metadata being stored as a JSON string scalar instead of a JSONB object. ([#31853](https://github.com/mastra-ai/mastra/pull/31853))
+
+  `saveResource`, and `updateResource` when the resource does not exist yet, passed already-serialized metadata into the shared insert, which serialized it a second time. The double-encoded value hid metadata from PostgreSQL's `->>` and `@>` operators. New rows now store metadata as a real JSONB object. Existing rows are not migrated.
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+
 ## 1.39.0-alpha.3
 
 ### Patch Changes

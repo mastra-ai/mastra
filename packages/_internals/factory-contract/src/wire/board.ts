@@ -4,6 +4,7 @@
  * The server's route contracts (routes/contracts.ts) use these schemas as their responses.
  */
 import { z } from 'zod';
+import { SESSION_ROW_STATUSES } from '../session/session-row-query.js';
 
 const countSchema = z.number().int().nonnegative();
 
@@ -105,6 +106,40 @@ export const workItemActivityResponseSchema = z.object({
   doneAt: z.array(z.string()),
 });
 
+/** What a card is doing, as its board's engine last recorded it. */
+export const CARD_RUN_STATES = [
+  'resting',
+  'awaiting_start',
+  'running',
+  'probing',
+  'awaiting_approval',
+  'needs_attention',
+  'terminal',
+] as const;
+
+export const cardRunStateSchema = z.object({
+  state: z.enum(CARD_RUN_STATES),
+  /** The phase the state was recorded in. */
+  phase: z.string().optional(),
+  /** Runs that ended in this phase without reporting how it ended. */
+  probes: countSchema.optional(),
+  /** The outcome the last phase ended with. */
+  lastOutcome: z.string().optional(),
+  /** Why the card needs attention, in a fixed wording. */
+  reason: z.string().optional(),
+  /** The last failed attempt at the phase's run. */
+  attempts: countSchema.optional(),
+  /** The code of the failure that left the card needing attention. */
+  failure: z.string().optional(),
+  /** When a running or probing card is looked at again (epoch ms). */
+  deadlineAt: countSchema.optional(),
+});
+
+export const workItemRunStateResponseSchema = z.object({
+  /** Absent on a board engine that keeps no record, and for a card it hasn't recorded yet. */
+  runState: cardRunStateSchema.optional(),
+});
+
 export const BOARD_PHASES_SORTS = ['recent', 'recent-mine', 'created-newest', 'created-oldest'] as const;
 
 /**
@@ -191,6 +226,8 @@ export type WorkItemListResponse = z.infer<typeof workItemListResponseSchema>;
 export type WorkItemStartersResponse = z.infer<typeof workItemStartersResponseSchema>;
 export type WorkItemActivityResponse = z.infer<typeof workItemActivityResponseSchema>;
 export type WorkItemSessionRepositoryResponse = z.infer<typeof workItemSessionRepositoryResponseSchema>;
+export type CardRunState = z.infer<typeof cardRunStateSchema>;
+export type WorkItemRunStateResponse = z.infer<typeof workItemRunStateResponseSchema>;
 
 /** The filters a board view picks values for; each is sent once per picked value. */
 export const BOARD_PHASES_FILTERS = [
@@ -221,3 +258,16 @@ export interface BoardPhasesRequest {
   /** A card to answer for apart from the listing: its body, and where each phase holding it places it. */
   item?: string;
 }
+
+export const sessionActivityResponseSchema = z.object({
+  runningSessionIds: z.array(z.string()),
+  /** Sessions of a card, or of the reader, whose run waits on a person's answer. */
+  parkedSessionIds: z.array(z.string()),
+  /** The status of each card's sidebar row, by card id, for the cards neither idle nor done. */
+  cardStatuses: z.record(z.string(), z.enum(SESSION_ROW_STATUSES)),
+  /** Cards one of whose sessions is running or parked on a person: no rival run may start on them. */
+  sessionHeldCardIds: z.array(z.string()),
+  /** Cards in `cardStatuses` working, and waiting on a person. */
+  cards: z.object({ working: countSchema, waiting: countSchema }),
+});
+export type SessionActivityResponse = z.infer<typeof sessionActivityResponseSchema>;

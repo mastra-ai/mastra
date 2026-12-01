@@ -1,5 +1,23 @@
 # @mastra/e2b
 
+## 0.18.2-alpha.2
+
+### Patch Changes
+
+- Fixed multi-repository templates failing the whole build when one repository can't be cloned. With `continueOnSetupFailure: true`, a repository whose clone, fetch or checkout fails twice (for example, no access) now writes git's error to `.mastra-sandbox/clone-failed/<repo>`, skips its setup commands, and the build continues with the other repositories. A failed clone, fetch or checkout is tried once more after a few seconds, so a network blip doesn't fail the repository. The next build of a new commit tries the clone again. ([#31989](https://github.com/mastra-ai/mastra/pull/31989))
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+
+## 0.18.2-alpha.1
+
+### Patch Changes
+
+- Fixed sandbox mounts being lost after `stop()`. Stopping a sandbox now keeps its mount registrations and marks them to be mounted again, so the next `start()` remounts them instead of starting with an empty mount list and no way to reach the filesystems. A filesystem registered while the sandbox is stopping stays registered, a mount that `stop()` detached while it was still in flight stays registered for the next `start()` instead of reporting itself as mounted, and a direct `mount()` at a path that already has a registration replaces the filesystem that was registered there. Two overlapping `mount()` calls for one path are resolved in favour of the newest one: the older call no longer issues its mount command after the newer one has succeeded, and an older automatic remount no longer writes its result over the mount a newer direct `mount()` just created. `unmount()` on a stopped sandbox now forgets the registration (so the next `start()` does not remount a filesystem the caller removed) instead of throwing. ([#31850](https://github.com/mastra-ai/mastra/pull/31850))
+
+- Updated dependencies [[`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/core@1.87.0-alpha.11
+
 ## 0.18.2-alpha.0
 
 ### Patch Changes

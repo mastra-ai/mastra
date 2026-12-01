@@ -315,7 +315,7 @@ function parseActivationTTLConfig(
   return parsed;
 }
 
-import { addRelativeTimeToObservations } from './date-utils';
+import { addObservationDateGaps, buildObservationDateHints } from './date-utils';
 import { omDebug, omError } from './debug';
 import {
   buildExtractedValueContextSections,
@@ -433,6 +433,7 @@ type InvocationModelResolution<TModel> = {
 export class ObservationalMemory {
   private storage: MemoryStorage;
   private tokenCounter: TokenCounter;
+  private readonly liveDateHints: boolean;
   readonly scope: 'resource' | 'thread';
   /** Whether retrieval-mode observation groups are enabled. */
   readonly retrieval: boolean;
@@ -623,6 +624,7 @@ export class ObservationalMemory {
 
     this.shouldObscureThreadIds = config.obscureThreadIds || false;
     this.storage = config.storage;
+    this.liveDateHints = config.liveDateHints ?? true;
     this.scope = config.scope ?? 'thread';
     this.retrieval = Boolean(config.retrieval);
     this.retrievalScope = typeof config.retrieval === 'object' ? (config.retrieval.scope ?? 'resource') : 'resource';
@@ -1324,6 +1326,12 @@ export class ObservationalMemory {
         throw new Error(`observation.bufferTokens must be > 0, got ${this.observationConfig.bufferTokens}`);
       }
       if (this.observationConfig.bufferTokens >= observationThreshold) {
+        if (observationThreshold < 2) {
+          throw new Error(
+            `observation.messageTokens must be at least 2 when async buffering is enabled, got ${observationThreshold}. ` +
+              `Set observation: { bufferTokens: false } to use a smaller messageTokens.`,
+          );
+        }
         throw new Error(
           `observation.bufferTokens (${this.observationConfig.bufferTokens}) must be less than messageTokens (${observationThreshold})`,
         );
@@ -2129,15 +2137,15 @@ export class ObservationalMemory {
     timeZone?: string,
   ): string[] {
     // Optimize observations to save tokens unless retrieval mode needs durable group metadata preserved.
-    let optimized = retrieval
+    const optimized = retrieval
       ? (renderObservationGroupsForReflection(observations, { includeReflectionKind: true }) ??
         optimizeObservationsForContext(observations))
       : optimizeObservationsForContext(observations);
 
-    // Add relative time annotations to date headers if currentDate is provided
-    if (currentDate) {
-      optimized = addRelativeTimeToObservations(optimized, currentDate, timeZone);
-    }
+    // Relative dates change at record-local midnight; keep them outside the stable observation chunks.
+    const dateHints =
+      this.liveDateHints && currentDate ? buildObservationDateHints(optimized, currentDate, timeZone) : undefined;
+    const stableObservations = currentDate ? addObservationDateGaps(optimized) : optimized;
 
     const messages = [
       `${getObservationContextPrompt(this.scope)}\n\n${OBSERVATION_CONTEXT_INSTRUCTIONS}${retrieval ? `\n\n${getRetrievalInstructions(this.retrievalScope, this.retrievalInstructions, this.retrievalSearch, this.storage.supportsObservationalMemoryHistorySearch === true)}` : ''}`,
@@ -2150,9 +2158,14 @@ export class ObservationalMemory {
       );
     }
 
-    const observationChunks = this.splitObservationContextChunks(optimized);
-    if (observationChunks.length > 0) {
-      messages.push('<observations>', ...observationChunks, '</observations>');
+    // Each chunk is a closed block of its own, so the log ends on its newest chunk rather than a shared closing
+    // tag. An append then only adds messages after it, and a prompt-cache prefix ending there is still valid.
+    const observationChunks = this.splitObservationContextChunks(stableObservations);
+    for (const chunk of observationChunks) {
+      messages.push(`<observations>\n${chunk}\n</observations>`);
+    }
+    if (observationChunks.length > 0 && dateHints) {
+      messages.push(dateHints);
     }
 
     // Dynamically inject current-task from thread metadata (not stored in observations)
@@ -3906,18 +3919,19 @@ ${formattedMessages}
       // before any await, so an activation reset can't slip between them, and its queued
       // storage reset lands after this op's queued write.
       let chunkRecorded = false;
+      const bufferedBoundary = Math.max(currentTokens, newTokens);
       const recordBufferedChunk = async () => {
         if (chunkRecorded) return;
         chunkRecorded = true;
         const ownsBoundary = BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
-        if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, newTokens, boundaryOwner);
+        if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, bufferedBoundary, boundaryOwner);
         await runOMCommit(lockKey, () =>
-          this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? newTokens : undefined),
+          this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? bufferedBoundary : undefined),
         ).catch(() => {});
         flagCleared = true;
         const stillOwnsBoundary =
           ownsBoundary && BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
-        setBufferingState(false, stillOwnsBoundary ? newTokens : undefined);
+        setBufferingState(false, stillOwnsBoundary ? bufferedBoundary : undefined);
 
         // Update lastBufferedAtTime in-memory cache so subsequent buffer() calls filter correctly
         const maxTimestamp = this.getMaxMessageTimestamp(candidateMessages);

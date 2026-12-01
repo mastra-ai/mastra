@@ -275,7 +275,7 @@ Renames a thread.
 
 ### `deleteThread(threadId)`
 
-Deletes a thread. If it's the active thread, the session unbinds.
+Deletes a thread. If it's the active thread, its run is asked to stop first, with a wait of up to five seconds, and the session unbinds.
 
 ### `listMessages(threadId, limit?)`
 

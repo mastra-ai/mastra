@@ -569,11 +569,10 @@ describe('TracePanel', () => {
   });
 
   describe('when the trace has no spans', () => {
-    it('says so in place of the main column', async () => {
+    it('says so in place of the spans', async () => {
       render(<Panel spans={[]} />);
 
       expect(await screen.findByText('No spans found for this trace.')).toBeTruthy();
-      expect(screen.queryByRole('searchbox', { name: 'Search spans' })).toBeNull();
     });
   });
 });

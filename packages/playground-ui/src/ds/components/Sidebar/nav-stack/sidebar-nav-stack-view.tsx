@@ -78,11 +78,10 @@ export function SidebarNavStackView({
         type="button"
         aria-label={`${backLabel}: ${title}`}
         onClick={handleBack}
-        className={cn(navItemClasses(), 'mb-2 grid grid-cols-[2rem_1fr_2rem] px-1')}
+        className={cn(navItemClasses(), 'mb-2')}
       >
-        <IconArrowLeft className="justify-self-center" aria-hidden="true" />
-        <span className="min-w-0 truncate text-center">{title}</span>
-        <span aria-hidden="true" />
+        <IconArrowLeft aria-hidden="true" />
+        <span className="min-w-0 truncate">{title}</span>
       </button>
       {children}
     </Tabs.Panel>

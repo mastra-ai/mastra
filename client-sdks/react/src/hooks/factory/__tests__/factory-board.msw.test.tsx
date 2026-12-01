@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { BoardPhasesRequest } from '@mastra/client-js';
+import type { BoardPhasesRequest, WireAuditPage } from '@mastra/client-js';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -12,6 +12,7 @@ import { TEST_BASE_URL } from '../../../test/render';
 import { FactoryBasePathProvider } from '../context';
 import { factoryKeys } from '../keys';
 import { moveAnswered } from '../submitted-moves';
+import { useCardSessions, useRecentAuditEvents } from '../use-board-activity';
 import { useRunQueue } from '../use-factory-decisions';
 import { useBoardPhasesQuery, useTransitionWorkItemMutation } from '../use-work-items';
 
@@ -36,6 +37,22 @@ const wireCard = (stage: string, revision = 1) => ({
 });
 
 const request: BoardPhasesRequest = { board: 'work', sort: 'recent', q: '', filters: {}, windows: {} };
+
+const auditPage = (page: number): WireAuditPage => ({
+  events: [
+    {
+      id: `e-${page}`,
+      actorId: 'u1',
+      actorType: 'human',
+      action: 'factory.work_item.stage_moved',
+      targets: [{ type: 'work_item', id: 'w1', name: 'Fix it' }],
+      metadata: {},
+      occurredAt: '2026-11-27T00:00:00.000Z',
+    },
+  ],
+  actors: { u1: { id: 'u1', name: 'Ada Lovelace' } },
+  nextCursor: `c${page}`,
+});
 
 function phasesAnswer(stage: string, version: string, withBodies: boolean) {
   return {
@@ -182,5 +199,63 @@ describe('Factory board hooks', () => {
       const { result } = renderHook(() => useRunQueue(FP), { wrapper });
       await waitFor(() => expect(result.current.data).toEqual({ pending: [], running: [] }));
     });
+  });
+});
+
+describe('when the board reads who is working on its cards', () => {
+  it('marks the cards whose sessions run or wait, and holds them', async () => {
+    server.use(
+      http.get(`${API}/session-activity`, () =>
+        HttpResponse.json({
+          runningSessionIds: ['s1'],
+          parkedSessionIds: ['s2'],
+          cardStatuses: { w1: 'working', w2: 'waiting', w3: 'done' },
+          sessionHeldCardIds: ['w1', 'w2'],
+          cards: { working: 1, waiting: 1 },
+        }),
+      ),
+    );
+    const { result } = renderHook(() => useCardSessions('fp-1'), { wrapper: setup().wrapper });
+    await waitFor(() => expect(result.current.current).toBe(true));
+    expect([...result.current.statuses]).toEqual([
+      ['w1', 'working'],
+      ['w2', 'ready'],
+    ]);
+    expect([...result.current.held]).toEqual(['w1', 'w2']);
+  });
+
+  it('reads recent audit events page by page, up to three pages', async () => {
+    const asked: string[] = [];
+    server.use(
+      http.get(`${API}/audit`, ({ request }) => {
+        const before = new URL(request.url).searchParams.get('before');
+        asked.push(before ?? '');
+        return HttpResponse.json(auditPage(asked.length));
+      }),
+    );
+    const { result } = renderHook(() => useRecentAuditEvents('fp-1', 'board', 200, ['u1']), {
+      wrapper: setup().wrapper,
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(asked).toEqual(['', 'c1', 'c2']);
+    expect(result.current.data?.events).toHaveLength(3);
+  });
+
+  it('reads 200 events for a caller that asks for 200, even after another read only 10', async () => {
+    const limits: string[] = [];
+    server.use(
+      http.get(`${API}/audit`, ({ request }) => {
+        const limit = new URL(request.url).searchParams.get('limit') ?? '';
+        limits.push(limit);
+        return HttpResponse.json({ ...auditPage(limits.length), nextCursor: undefined });
+      }),
+    );
+    const { wrapper } = setup();
+    const few = renderHook(() => useRecentAuditEvents('fp-1', 'board', 10, ['u1']), { wrapper });
+    await waitFor(() => expect(few.result.current.isSuccess).toBe(true));
+
+    const many = renderHook(() => useRecentAuditEvents('fp-1', 'board', 200, ['u1']), { wrapper });
+    await waitFor(() => expect(limits).toEqual(['10', '200']));
+    await waitFor(() => expect(many.result.current.data?.events[0]?.id).toBe('e-2'));
   });
 });

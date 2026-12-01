@@ -33,24 +33,6 @@
     "Qwen3.8-27B"
   ],
   "reasoning": {
-    "DeepSeek-V4-Flash-0731-Fast": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "Kimi-K3": [
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
-      }
-    ],
-    "GLM-5.2": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "GLM-5.3-Flash": [
       {
         "type": "effort",
@@ -69,16 +51,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "Qwen3.8-27B": [
+    "Kimi-K3": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "high", "max"]
       }
     ],
     "DeepSeek-V4-Flash-0423": [
@@ -93,10 +69,34 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "DeepSeek-V4-Flash-0731-Fast": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "Qwen3.8-27B": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "GLM-5.2": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "Kimi-K3.1-Pro": [
       {
         "type": "effort",
         "values": ["none", "high", "max"]
+      }
+    ],
+    "GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

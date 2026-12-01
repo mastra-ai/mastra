@@ -168,7 +168,7 @@ const FABLE_FALLBACK_MODEL = 'claude-opus-4-8';
  * capped and ends with `reason:"complete"` after a few steps — the agent stops
  * mid-task even though it promised to continue. See {@link buildSharedRunOptions}.
  */
-const CONTROLLER_MAX_STEPS = 1000;
+const DEFAULT_CONTROLLER_MAX_STEPS = 1000;
 
 /**
  * Returns Anthropic `providerOptions` that enable a server-side fallback to
@@ -987,6 +987,8 @@ export class AgentController<TState = {}> {
       this.#sessionDeletionPromises.set(session, deletion.tolerantPromise!);
       session.abort({ localOnly: true });
       try {
+        // Unbinding supersedes the abort's deferred teardown, so let it finish first.
+        await session.abortSettled();
         await session.thread.clearAndReleaseLock();
       } finally {
         // Notify inside the finally: even when lock release fails the session
@@ -1210,6 +1212,7 @@ export class AgentController<TState = {}> {
         ...(this.config.observability ? { observability: this.config.observability } : {}),
         ...(gateways ? { gateways } : {}),
       });
+      this.#internalMastra.__setStandaloneAgentController(this);
       await this.#internalMastra.getStorage()!.init();
     } else if (this.#externalMastra) {
       // Registered on a parent Mastra: don't build an internal Mastra, but make
@@ -2445,7 +2448,7 @@ export class AgentController<TState = {}> {
     const channelAutoApprove =
       this.#channels?.__isAutoApproveResource(context?.resourceId ?? session.identity.getResourceId()) === true;
     const shared: SharedRunOptions = {
-      maxSteps: CONTROLLER_MAX_STEPS,
+      maxSteps: this.config.maxSteps ?? DEFAULT_CONTROLLER_MAX_STEPS,
       savePerStep: false,
       // Evaluated per call, so a tool the session already allows runs without
       // pausing for an approval the session would answer itself. `deny` still
@@ -3057,6 +3060,7 @@ export class AgentController<TState = {}> {
     // The AgentController owns no session; per-session teardown (thread-subscription
     // cleanup) is the caller's responsibility via `session.thread.*`. Here we
     // only tear down AgentController-shared resources.
+    this.#internalMastra?.__unregisterHooks();
     await this.stopIntervals();
   }
 
