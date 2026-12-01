@@ -8261,6 +8261,8 @@ export class Mastra<
       // would stop the replacement and orphan the original tick loop (#31010).
       // Guard before `init()`, matching the lazy startup path.
       if (worker.isRunning) continue;
+      // A start still loading when shutdown({ drain: 'step' }) stopped intake must not subscribe again.
+      if (this.#workflowIntakeStopped && worker.name === 'orchestration') continue;
       await worker.init(deps);
       await worker.start();
     }
@@ -8581,11 +8583,13 @@ export class Mastra<
     await Promise.all(
       this.#workers
         .filter(worker => worker.name === 'orchestration' && worker.isRunning)
-        .map(worker =>
-          worker
-            .stop({ drainTimeout })
-            .catch(error => this.#logger?.error('Failed to stop taking workflow events during shutdown', { error })),
-        ),
+        .map(async worker => {
+          try {
+            await worker.stop({ drainTimeout });
+          } catch (error) {
+            this.#logger?.error('Failed to stop taking workflow events during shutdown', { error });
+          }
+        }),
     );
   }
 

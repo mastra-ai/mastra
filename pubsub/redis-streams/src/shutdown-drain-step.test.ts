@@ -94,6 +94,9 @@ describe("shutdown({ drain: 'step' }) during a rolling deploy", () => {
     // waits for its run to finish elsewhere.
     await old.mastra.__ensureExecutionWorkersStarted();
     expect(takesWorkflowEvents()).toBe(false);
+    // A boot that was still starting workers when the instance was told to shut down.
+    await old.mastra.startWorkers();
+    expect(takesWorkflowEvents()).toBe(false);
 
     two.resolve();
     await expect(result).resolves.toMatchObject({ status: 'success' });
