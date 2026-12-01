@@ -1461,6 +1461,8 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
     const refContents = await Promise.all(
       references.map(async refPath => {
         const fullPath = this.#joinPath(skillPath, 'references', refPath);
+        // Loader-backed files are read only when the agent opens them, never at load time.
+        if (this.#source.isDeferred?.(fullPath)) return null;
         try {
           const rawContent = await this.#source.readFile(fullPath);
           return typeof rawContent === 'string' ? rawContent : rawContent.toString('utf-8');
@@ -1555,6 +1557,7 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
     await Promise.all(
       skill.references.map(async refPath => {
         const fullPath = this.#joinPath(skill.path, 'references', refPath);
+        if (this.#source.isDeferred?.(fullPath)) return;
         try {
           const rawContent = await this.#source.readFile(fullPath);
           const content = typeof rawContent === 'string' ? rawContent : rawContent.toString('utf-8');
@@ -1659,6 +1662,7 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
       byRank.push(...skillsByPath.values());
       search: for (const skill of byRank) {
         for (const refPath of skill.references) {
+          if (this.#source.isDeferred?.(this.#joinPath(skill.path, 'references', refPath))) continue;
           const content = await this.#readReference(skill.path, `references/${refPath}`);
           if (!content) continue;
           const lower = content.toLowerCase();
@@ -1694,6 +1698,7 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
       if (!includeReferences) continue;
       for (const refPath of skill.references) {
         if (results.length >= topK) break;
+        if (this.#source.isDeferred?.(this.#joinPath(skill.path, 'references', refPath))) continue;
         const content = await this.#readReference(skill.path, `references/${refPath}`);
         if (content) {
           results.push({

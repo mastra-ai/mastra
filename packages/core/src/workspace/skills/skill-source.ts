@@ -72,4 +72,11 @@ export interface SkillSource {
    * Sources without aliases or symlinks can return the input path unchanged.
    */
   realpath?(path: string): Promise<string>;
+
+  /**
+   * Whether reading this file runs a loader instead of returning content the
+   * source already holds. Search indexing skips such files so the loader only
+   * runs when the file is actually read.
+   */
+  isDeferred?(path: string): boolean;
 }

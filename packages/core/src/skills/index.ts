@@ -30,6 +30,7 @@ export { InlineSkillSource } from './inline-skill-source';
 export type {
   InlineSkillInput,
   InlineSkill,
+  SkillFileLoader,
   SkillInput,
   AgentSkillsInput,
   AgentSkillsResolver,

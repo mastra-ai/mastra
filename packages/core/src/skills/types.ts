@@ -14,6 +14,14 @@ import type { Skill, SkillMetadata, SkillFormat, WorkspaceSkills } from '../work
 // =============================================================================
 
 /**
+ * Loads a bundled skill file's content when the agent reads it.
+ *
+ * The loader runs on every read and its result is not cached; memoize inside
+ * the loader if the content is expensive to produce.
+ */
+export type SkillFileLoader<T> = () => T | Promise<T>;
+
+/**
  * Input for `createSkill()` — a code-defined skill with no filesystem dependency.
  */
 export interface InlineSkillInput {
@@ -34,6 +42,8 @@ export interface InlineSkillInput {
   /**
    * Optional bundled reference files, keyed by relative path.
    * These are served in-memory via skill_read without touching the filesystem.
+   * A value can be a {@link SkillFileLoader} that runs only when the agent reads
+   * the file. Loader-backed references are not included in skill search.
    *
    * @example
    * ```typescript
@@ -43,7 +53,28 @@ export interface InlineSkillInput {
    * }
    * ```
    */
-  references?: Record<string, string>;
+  references?: Record<string, string | SkillFileLoader<string>>;
+  /**
+   * Optional bundled script files, keyed by path relative to `scripts/`.
+   * Served in-memory via skill_read as `scripts/<path>`. A value can be a
+   * {@link SkillFileLoader} that runs only when the agent reads the file.
+   */
+  scripts?: Record<string, string | SkillFileLoader<string>>;
+  /**
+   * Optional bundled asset files, keyed by path relative to `assets/`.
+   * Values can be text or binary content; supported images and PDFs are
+   * returned to the model as media by skill_read. A value can be a
+   * {@link SkillFileLoader} that runs only when the agent reads the file.
+   *
+   * @example
+   * ```typescript
+   * assets: {
+   *   'logo.png': () => readFile('./logo.png'),
+   *   'guide.pdf': async () => (await db.files.get('brand-guide')).bytes,
+   * }
+   * ```
+   */
+  assets?: Record<string, string | Uint8Array | SkillFileLoader<string | Uint8Array>>;
 }
 
 /**
@@ -53,8 +84,12 @@ export interface InlineSkillInput {
 export interface InlineSkill extends Skill {
   /** Marker to distinguish inline skills from filesystem-discovered skills */
   readonly __inline: true;
-  /** Bundled reference file contents (keyed by relative path) */
-  readonly __referenceContents: Record<string, string>;
+  /** Bundled reference file contents (keyed by path relative to `references/`) */
+  readonly __referenceContents: Record<string, string | SkillFileLoader<string>>;
+  /** Bundled script file contents (keyed by path relative to `scripts/`); absent on skills from earlier versions */
+  readonly __scriptContents?: Record<string, string | SkillFileLoader<string>>;
+  /** Bundled asset file contents (keyed by path relative to `assets/`); absent on skills from earlier versions */
+  readonly __assetContents?: Record<string, string | Uint8Array | SkillFileLoader<string | Uint8Array>>;
 }
 
 // =============================================================================

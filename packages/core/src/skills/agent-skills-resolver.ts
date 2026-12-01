@@ -57,6 +57,10 @@ class CompositeSkillSource implements SkillSource {
     const source = this.#route(path);
     return source.realpath ? source.realpath(path) : path;
   }
+
+  isDeferred(path: string): boolean {
+    return this.#route(path).isDeferred?.(path) ?? false;
+  }
 }
 
 // =============================================================================

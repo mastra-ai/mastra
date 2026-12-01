@@ -1,7 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
+import { Workspace } from '../workspace/workspace';
 import { mergeWorkspaceSkills, resolveAgentSkills } from './agent-skills-resolver';
 import { createSkill } from './create-skill';
+import { InlineSkillSource } from './inline-skill-source';
 
 describe('resolveAgentSkills', () => {
   it('creates WorkspaceSkills from inline skills', async () => {
@@ -155,6 +157,74 @@ describe('resolveAgentSkills', () => {
     expect(results[0]?.skillName).toBe('incident-response');
     expect(results[0]?.source).toBe('references/runbook.md');
     expect(results[0]?.scoreDetails?.bm25).toBeDefined();
+  });
+
+  it('runs file loaders only when a file is read, never while listing or searching', async () => {
+    const guide = vi.fn(async () => 'Brand voice: confident and plain.');
+    const logo = vi.fn(async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    const ws = resolveAgentSkills([
+      createSkill({
+        name: 'brand',
+        description: 'Use when producing on-brand material.',
+        instructions: 'Follow the brand guide.',
+        references: { 'guide.md': guide, 'palette.md': 'Primary colour is teal.' },
+        assets: { 'logo.png': logo },
+      }),
+    ]);
+
+    expect((await ws.list()).map(s => s.name)).toEqual(['brand']);
+    expect(await ws.listReferences('brand')).toEqual(expect.arrayContaining(['guide.md', 'palette.md']));
+    expect(await ws.listAssets('brand')).toEqual(['logo.png']);
+    // Inline references are still indexed; loader-backed ones are left out of search.
+    expect((await ws.search('teal'))[0]?.source).toBe('references/palette.md');
+    expect(await ws.search('confident')).toEqual([]);
+    expect(guide).not.toHaveBeenCalled();
+    expect(logo).not.toHaveBeenCalled();
+
+    expect(await ws.getReference('brand', 'references/guide.md')).toBe('Brand voice: confident and plain.');
+    expect([...((await ws.getAsset('brand', 'assets/logo.png')) ?? [])]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(guide).toHaveBeenCalledTimes(1);
+    expect(logo).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not run file loaders when searching without a search engine', async () => {
+    const guide = vi.fn(async () => 'Brand voice: confident and plain.');
+    const workspace = new Workspace({
+      skillSource: new InlineSkillSource([
+        createSkill({
+          name: 'brand',
+          description: 'Use when producing on-brand material.',
+          instructions: 'Follow the brand guide.',
+          references: { 'guide.md': guide, 'palette.md': 'Primary colour is teal.' },
+        }),
+      ]),
+      skills: ['inline/brand'],
+    });
+
+    expect((await workspace.skills!.search('teal'))[0]?.source).toBe('references/palette.md');
+    expect(await workspace.skills!.search('confident')).toEqual([]);
+    expect((await workspace.skills!.search('')).map(result => result.source)).toEqual([
+      'SKILL.md',
+      'references/palette.md',
+    ]);
+    expect(guide).not.toHaveBeenCalled();
+  });
+
+  it('treats a failing file loader as a missing file', async () => {
+    const ws = resolveAgentSkills([
+      createSkill({
+        name: 'brand',
+        description: 'Use when producing on-brand material.',
+        instructions: 'Follow the brand guide.',
+        assets: {
+          'logo.png': async () => {
+            throw new Error('storage offline');
+          },
+        },
+      }),
+    ]);
+
+    expect(await ws.getAsset('brand', 'assets/logo.png')).toBeNull();
   });
 
   it('handles empty skills array', async () => {

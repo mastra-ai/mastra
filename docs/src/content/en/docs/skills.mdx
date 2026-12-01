@@ -72,10 +72,13 @@ export const releaseChecklist = createSkill({
   references: {
     'changelog-format.md': '# Changelog Format\nUse Keep a Changelog...',
   },
+  scripts: {
+    'tag-release.sh': '#!/bin/sh\ngit tag "v$1" && git push origin "refs/tags/v$1"',
+  },
 })
 ```
 
-The `references` field bundles supporting documents that the agent can read with the `skill_read` tool, like `references/` files in a filesystem skill. Visit [`createSkill()` reference](/reference/agents/createSkill) for the full API.
+The `references`, `scripts`, and `assets` fields bundle files that the agent can read with the `skill_read` tool, like the `references/`, `scripts/`, and `assets/` directories of a filesystem skill. Inline skills keep string and binary values in memory. For large or binary files, pass a function that returns the content instead, and Mastra calls it only when the agent reads that file. Visit the [`createSkill()` reference](/reference/agents/createSkill#load-files-on-demand) for details and the full API.
 
 ## Filesystem path skills
 

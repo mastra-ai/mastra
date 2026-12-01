@@ -74,7 +74,9 @@ describe('deployed Factory skills', () => {
         name: 'release-notes',
         description: 'Draft release notes',
         instructions: 'Code release notes.',
-        references: { 'style.md': 'Use short bullets.' },
+        references: { 'style.md': 'Use short bullets.', 'examples/minor.md': 'A minor release.' },
+        scripts: { 'changelog.sh': 'git log --oneline' },
+        assets: { 'template.md': '## Highlights' },
       }),
       createSkill({ name: 'factory-plan', description: 'Our plan', instructions: 'Our planning rules.' }),
     ];
@@ -90,8 +92,16 @@ describe('deployed Factory skills', () => {
 
     await expect(workspace.skills?.get('release-notes')).resolves.toMatchObject({
       instructions: 'Code release notes.',
-      references: ['style.md'],
+      references: expect.arrayContaining(['style.md', 'examples/minor.md']),
+      scripts: ['changelog.sh'],
+      assets: ['template.md'],
     });
+    await expect(workspace.skills?.getScript('release-notes', 'scripts/changelog.sh')).resolves.toBe(
+      'git log --oneline',
+    );
+    await expect(workspace.skills?.getReference('release-notes', 'references/examples/minor.md')).resolves.toBe(
+      'A minor release.',
+    );
     await expect(workspace.skills?.get('factory-plan')).resolves.toMatchObject({ instructions: 'Our planning rules.' });
     // The code skill owns its directory: the folder copy's files never mix in.
     expect(await source.exists(path.join(mount, 'release-notes', 'references', 'folder-only.md'))).toBe(false);
@@ -102,6 +112,35 @@ describe('deployed Factory skills', () => {
     expect((await source.readdir(repoSkills)).map(entry => entry.name)).not.toContain('release-notes');
     // Review-only skills stay hidden outside review sessions, code skills included.
     expect((await source.readdir(mount)).map(entry => entry.name)).not.toContain('factory-review');
+  });
+
+  it('runs MastraFactory({ skills }) file loaders only when a file is read', async () => {
+    consumerRoot = await mkdtemp(path.join(tmpdir(), 'factory-code-skill-loaders-'));
+    const guide = vi.fn(async () => 'Brand voice: confident and plain.');
+    const source = new FactorySkillSource(
+      new LocalSkillSource({ basePath: consumerRoot }),
+      [],
+      undefined,
+      async () => false,
+      [
+        createSkill({
+          name: 'brand',
+          description: 'Use when producing on-brand material.',
+          instructions: 'Follow the brand guide.',
+          references: { 'guide.md': guide },
+        }),
+      ],
+    );
+    const mount = path.resolve(path.parse(consumerRoot).root, '__mastracode_factory_skills__');
+    const workspace = new Workspace({ skillSource: source, skills: [mount] });
+
+    await expect(workspace.skills?.get('brand')).resolves.toMatchObject({ references: ['guide.md'] });
+    expect(guide).not.toHaveBeenCalled();
+
+    await expect(workspace.skills?.getReference('brand', 'references/guide.md')).resolves.toBe(
+      'Brand voice: confident and plain.',
+    );
+    expect(guide).toHaveBeenCalledTimes(1);
   });
 
   it('keeps development candidates ahead of build output in their existing order', async () => {
