@@ -32,7 +32,7 @@ export function PromptsScene({ id }: SceneProps) {
         vectorEffect="non-scaling-stroke"
       />
       <path
-        d="M-23,-8.8Q-23,-11 -21,-12L-2,-21.5Q0,-22.5 2,-21.5L33.4,-5.8Q35.4,-4.8 35.4,-2.6L35.4,15.5Q35.4,17.7 33.4,18.7L14.3,28.2Q12.4,29.2 10.4,28.2L-21,12.5Q-23,11.5 -23,9.3Z"
+        d="M4,-20.5Q4,-20.6 4,-20.7L4,-20.7Q4,-20.8 4,-20.8L4,-20.9Q4,-20.9 4,-21L4,-21Q4.1,-21.1 4.1,-21.2L4.1,-21.2Q4.1,-21.3 4.1,-21.4L4.1,-21.4Q4.2,-21.5 4.2,-21.6L4.2,-21.6Q4.3,-21.7 4.3,-21.8L4.3,-21.8Q4.4,-21.9 4.4,-21.9L4.4,-21.9Q4.5,-22 4.5,-22.1L4.5,-22.1Q4.6,-22.1 4.6,-22.2L4.6,-22.2Q4.7,-22.3 4.8,-22.3L4.8,-22.3Q4.8,-22.4 4.9,-22.4L4.9,-22.4Q5,-22.4 5,-22.5L5,-22.5Q5.1,-22.5 5.1,-22.5L5.1,-22.5Q5.2,-22.5 5.3,-22.5L5.3,-22.5Q5.3,-22.5 5.4,-22.5L5.4,-22.5Q5.4,-22.5 5.5,-22.5L5.5,-22.5Q5.5,-22.4 7.1,-21.6L7.5,-21.5Q9.1,-20.7 9.1,-20.6L9.1,-20.6Q9.2,-20.6 9.2,-20.6L9.2,-20.6Q9.3,-20.5 9.3,-20.5L9.3,-20.4Q9.3,-20.4 9.4,-20.3L9.4,-20.3Q9.4,-20.3 9.4,-20.2L9.4,-20.2Q9.4,-20.1 9.4,-20L9.4,-20Q9.5,-19.9 9.5,-19.9L9.5,-19.9Q9.5,-19.8 9.5,-19.7L9.5,-19.7Q9.5,-19.6 9.4,-19.5L9.4,-19.5Q9.4,-19.4 9.4,-19.3L9.4,-19.3Q9.4,-19.2 9.4,-19.1L9.4,-19.1Q9.3,-19 9.3,-18.9L9.3,-18.9Q9.3,-18.8 9.2,-18.8L9.2,-18.7Q9.2,-18.7 9.1,-18.6L9.1,-18.6Q9.1,-18.5 9,-18.4L9,-18.4Q9,-18.3 8.9,-18.3L8.9,-18.3Q8.9,-18.2 8.8,-18.1L8.8,-18.1Q8.7,-18.1 8.7,-18L8.7,-18Q8.6,-18 8.6,-18L8.5,-17.9Q8.5,-17.9 8.4,-17.9L8.4,-17.9Q8.4,-17.9 8.3,-17.8L8.3,-17.8Q8.2,-17.8 8.2,-17.8L8.2,-17.8Q8.1,-17.8 8.1,-17.8L8.1,-17.8Q8,-17.9 8,-17.9L7.9,-17.9Q7.9,-17.9 6.3,-18.7L6,-18.9Q4.4,-19.7 4.3,-19.7L4.3,-19.7Q4.3,-19.7 4.2,-19.8L4.2,-19.8Q4.2,-19.8 4.1,-19.9L4.1,-19.9Q4.1,-19.9 4.1,-20L4.1,-20Q4.1,-20.1 4,-20.1L4,-20.2Q4,-20.2 4,-20.3L4,-20.3Q4,-20.4 4,-20.5Z"
         fill="var(--face)"
         stroke="var(--line)"
         strokeWidth="1"
@@ -41,7 +41,7 @@ export function PromptsScene({ id }: SceneProps) {
         vectorEffect="non-scaling-stroke"
       />
       <path
-        d="M-11.5,6.9Q-11.5,8.5 -10.1,9.2L-0.5,14Q0.9,14.7 0.9,13.1L0.9,8.8Q0.9,7.2 -0.5,6.5L-10.1,1.7Q-11.5,1 -11.5,2.6Z"
+        d="M7.5,-18.8L7.5,-19L7.5,-19.2L7.6,-19.4L7.6,-19.6L7.7,-19.7L7.8,-19.9L7.9,-20.1L8,-20.2L8.1,-20.4L8.2,-20.5L8.4,-20.6L8.5,-20.7L8.6,-20.7L8.7,-20.7L8.9,-20.7L9,-20.7L9.1,-20.7L9.2,-20.6L9.3,-20.5L9.3,-20.4L9.4,-20.3L9.4,-20.1L9.5,-19.9L9.5,-19.8L9.5,-19.6L9.4,-19.4L9.4,-19.2L9.3,-19L9.3,-18.8L9.2,-18.7L9.1,-18.5L9,-18.3L8.9,-18.2L8.7,-18.1L8.6,-18L8.5,-17.9L8.4,-17.9L8.2,-17.8L8.1,-17.8L8,-17.9L7.9,-17.9L7.8,-18L7.7,-18.1L7.6,-18.2L7.6,-18.3L7.5,-18.5L7.5,-18.6Z"
         fill="var(--face)"
         stroke="var(--line)"
         strokeWidth="1"
@@ -50,9 +50,167 @@ export function PromptsScene({ id }: SceneProps) {
         vectorEffect="non-scaling-stroke"
       />
       <path
-        d="M-8.8,6.1L-1.8,9.6"
+        d="M27,-9Q27,-9.1 27,-9.2L27,-9.2Q27,-9.3 27,-9.3L27,-9.4Q27,-9.4 27,-9.5L27,-9.6Q27,-9.6 27.1,-9.7L27.1,-9.7Q27.1,-9.8 27.1,-9.9L27.1,-9.9Q27.2,-10 27.2,-10.1L27.2,-10.1Q27.2,-10.2 27.3,-10.3L27.3,-10.3Q27.3,-10.4 27.4,-10.4L27.4,-10.4Q27.4,-10.5 27.5,-10.6L27.5,-10.6Q27.6,-10.6 27.6,-10.7L27.6,-10.7Q27.7,-10.8 27.7,-10.8L27.8,-10.8Q27.8,-10.9 27.9,-10.9L27.9,-10.9Q27.9,-10.9 28,-11L28,-11Q28.1,-11 28.1,-11L28.1,-11Q28.2,-11 28.2,-11L28.3,-11Q28.3,-11 28.4,-11L28.4,-11Q28.4,-11 28.5,-11L28.5,-11Q28.5,-11 30.1,-10.1L30.5,-10Q32.1,-9.2 32.1,-9.1L32.1,-9.1Q32.2,-9.1 32.2,-9.1L32.2,-9.1Q32.2,-9 32.3,-9L32.3,-9Q32.3,-8.9 32.3,-8.8L32.3,-8.8Q32.4,-8.8 32.4,-8.7L32.4,-8.7Q32.4,-8.6 32.4,-8.5L32.4,-8.5Q32.4,-8.5 32.4,-8.4L32.4,-8.4Q32.4,-8.3 32.4,-8.2L32.4,-8.2Q32.4,-8.1 32.4,-8L32.4,-8Q32.4,-7.9 32.4,-7.8L32.4,-7.8Q32.4,-7.7 32.3,-7.6L32.3,-7.6Q32.3,-7.5 32.3,-7.4L32.3,-7.4Q32.2,-7.3 32.2,-7.3L32.2,-7.2Q32.2,-7.2 32.1,-7.1L32.1,-7.1Q32.1,-7 32,-6.9L32,-6.9Q32,-6.8 31.9,-6.8L31.9,-6.8Q31.8,-6.7 31.8,-6.7L31.8,-6.6Q31.7,-6.6 31.7,-6.5L31.7,-6.5Q31.6,-6.5 31.5,-6.5L31.5,-6.5Q31.5,-6.4 31.4,-6.4L31.4,-6.4Q31.3,-6.4 31.3,-6.4L31.3,-6.4Q31.2,-6.3 31.2,-6.3L31.2,-6.3Q31.1,-6.3 31,-6.3L31,-6.4Q31,-6.4 30.9,-6.4L30.9,-6.4Q30.9,-6.4 29.3,-7.2L28.9,-7.4Q27.3,-8.2 27.3,-8.2L27.3,-8.2Q27.2,-8.2 27.2,-8.3L27.2,-8.3Q27.2,-8.3 27.1,-8.4L27.1,-8.4Q27.1,-8.5 27.1,-8.5L27.1,-8.5Q27,-8.6 27,-8.7L27,-8.7Q27,-8.7 27,-8.8L27,-8.8Q27,-8.9 27,-9Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M30.5,-7.3L30.5,-7.5L30.5,-7.7L30.6,-7.9L30.6,-8.1L30.7,-8.2L30.8,-8.4L30.9,-8.6L31,-8.7L31.1,-8.9L31.2,-9L31.3,-9.1L31.5,-9.2L31.6,-9.2L31.7,-9.2L31.8,-9.3L32,-9.2L32.1,-9.2L32.2,-9.1L32.2,-9L32.3,-8.9L32.4,-8.8L32.4,-8.6L32.4,-8.5L32.4,-8.3L32.4,-8.1L32.4,-7.9L32.4,-7.7L32.3,-7.5L32.2,-7.3L32.2,-7.2L32.1,-7L32,-6.8L31.8,-6.7L31.7,-6.6L31.6,-6.5L31.5,-6.4L31.3,-6.4L31.2,-6.3L31.1,-6.3L31,-6.4L30.9,-6.4L30.8,-6.5L30.7,-6.6L30.6,-6.7L30.6,-6.8L30.5,-7L30.5,-7.1Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-2,0.9A2 1 0 0 1 2,0.9L2,2.7A2 1 0 0 1 -2,2.7Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <ellipse
+        cx="0"
+        cy="0.9"
+        rx="2"
+        ry="1"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-19.7,9.7A2 1 0 0 1 -15.7,9.7L-15.7,11.5A2 1 0 0 1 -19.7,11.5Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <ellipse
+        cx="-17.7"
+        cy="9.7"
+        rx="2"
+        ry="1"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M28.1,15.9A2 1 0 0 1 32.1,15.9L32.1,17.7A2 1 0 0 1 28.1,17.7Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <ellipse
+        cx="30.1"
+        cy="15.9"
+        rx="2"
+        ry="1"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M10.4,24.8A2 1 0 0 1 14.4,24.8L14.4,26.5A2 1 0 0 1 10.4,26.5Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <ellipse
+        cx="12.4"
+        cy="24.8"
+        rx="2"
+        ry="1"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-23,-8.8Q-23,-11 -21,-12L-2,-21.5Q0,-22.5 2,-21.5L33.4,-5.8Q35.4,-4.8 35.4,-2.6L35.4,13.7Q35.4,15.9 33.4,16.9L14.3,26.4Q12.4,27.4 10.4,26.4L-21,10.7Q-23,9.7 -23,7.5Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-21.6,-7.1L11,9.2"
         fill="none"
         stroke="var(--detail)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M33.9,-0.9L13.8,9.2"
+        fill="none"
+        stroke="var(--detail)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-11.9,8.5Q-11.9,10.1 -10.5,10.9L-0.1,16.1Q1.3,16.8 1.3,15.2L1.3,9.6Q1.3,8 -0.1,7.3L-10.5,2.1Q-11.9,1.4 -11.9,3Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-10.6,7.6Q-10.6,9.2 -9.2,9.9L-1.4,13.8Q0,14.5 0,12.9L0,10.6Q0,9 -1.4,8.3L-9.2,4.4Q-10.6,3.7 -10.6,5.3Z"
+        fill="var(--hole)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-8.8,7.3L-2.7,10.4"
+        fill="none"
+        stroke="var(--detail)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <circle cx="-11.1" cy="6.2" r="0.45" fill="var(--line)" />
+      <circle cx="0.5" cy="12" r="0.45" fill="var(--line)" />
+      <path
+        d="M-7.9,-0.3Q-7.9,-0.9 -7.5,-1.1L-7.4,-1.1Q-7.1,-1.3 -6.5,-1L-4.1,0.2Q-3.5,0.5 -3.5,1.1L-3.5,3.6Q-3.5,4.2 -3.9,4.4L-4,4.4Q-4.3,4.6 -4.9,4.3L-7.3,3.1Q-7.9,2.8 -7.9,2.2Z"
+        fill="var(--face)"
+        stroke="var(--line)"
         strokeWidth="1"
         strokeLinejoin="round"
         strokeLinecap="round"

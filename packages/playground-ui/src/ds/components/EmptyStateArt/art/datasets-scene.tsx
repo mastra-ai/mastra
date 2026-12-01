@@ -23,7 +23,19 @@ export function DatasetsScene({ id }: SceneProps) {
         />
       </g>
       <path
-        d="M-21.2,1.6Q-21.2,-0.6 -19.2,-1.6L-2,-10.3Q0,-11.3 2,-10.3L38.7,8.1Q40.7,9.1 40.7,11.3L40.7,18.1Q40.7,20.3 38.7,21.3L21.4,30Q19.4,30.9 17.5,30L-19.2,11.6Q-21.2,10.6 -21.2,8.4Z"
+        d="M-0.9,1.6A1.8 0.9 0 0 1 2.7,1.6L2.7,3.1A1.8 0.9 0 0 1 -0.9,3.1Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <ellipse
+        cx="0.9"
+        cy="1.6"
+        rx="1.8"
+        ry="0.9"
         fill="var(--face)"
         stroke="var(--line)"
         strokeWidth="1"
@@ -32,7 +44,7 @@ export function DatasetsScene({ id }: SceneProps) {
         vectorEffect="non-scaling-stroke"
       />
       <path
-        d="M-5.3,13.2Q-5.3,14.8 -3.9,15.5L2.1,18.5Q3.5,19.2 3.5,17.6L3.5,16.5Q3.5,14.9 2.1,14.1L-3.9,11.2Q-5.3,10.4 -5.3,12Z"
+        d="M-16.8,9.6A1.8 0.9 0 0 1 -13.2,9.6L-13.2,11.1A1.8 0.9 0 0 1 -16.8,11.1Z"
         fill="var(--face)"
         stroke="var(--line)"
         strokeWidth="1"
@@ -40,6 +52,107 @@ export function DatasetsScene({ id }: SceneProps) {
         strokeLinecap="round"
         vectorEffect="non-scaling-stroke"
       />
+      <ellipse
+        cx="-15"
+        cy="9.6"
+        rx="1.8"
+        ry="0.9"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M32.7,18.4A1.8 0.9 0 0 1 36.3,18.4L36.3,19.9A1.8 0.9 0 0 1 32.7,19.9Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <ellipse
+        cx="34.5"
+        cy="18.4"
+        rx="1.8"
+        ry="0.9"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M16.8,26.3A1.8 0.9 0 0 1 20.4,26.3L20.4,27.8A1.8 0.9 0 0 1 16.8,27.8Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <ellipse
+        cx="18.6"
+        cy="26.3"
+        rx="1.8"
+        ry="0.9"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-21.2,1.6Q-21.2,-0.6 -19.2,-1.6L-2,-10.3Q0,-11.3 2,-10.3L38.7,8.1Q40.7,9.1 40.7,11.3L40.7,16.6Q40.7,18.8 38.7,19.8L21.4,28.5Q19.4,29.4 17.5,28.5L-19.2,10.1Q-21.2,9.1 -21.2,6.9Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-19.8,2.8L18,21.7"
+        fill="none"
+        stroke="var(--detail)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M39.2,12.5L20.9,21.7"
+        fill="none"
+        stroke="var(--detail)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-6.2,13.3Q-6.2,14.9 -4.8,15.6L3,19.5Q4.4,20.2 4.4,18.6L4.4,17.8Q4.4,16.2 3,15.5L-4.8,11.6Q-6.2,10.9 -6.2,12.5Z"
+        fill="var(--face)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <path
+        d="M-5.1,13.5Q-5.1,14.4 -3.7,15.1L1.9,17.9Q3.4,18.6 3.4,17.7L3.4,17.6Q3.4,16.6 1.9,15.9L-3.7,13.1Q-5.1,12.4 -5.1,13.3Z"
+        fill="var(--hole)"
+        stroke="var(--line)"
+        strokeWidth="1"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+      <circle cx="-5.6" cy="13.2" r="0.4" fill="var(--line)" />
+      <circle cx="3.8" cy="17.9" r="0.4" fill="var(--line)" />
       <path
         d="M1.4,-8.8Q0,-9.5 -1.4,-8.8L-16.2,-1.4Q-17.7,-0.6 -16.2,0.1L18,17.2Q19.4,17.9 20.9,17.2L35.7,9.8Q37.1,9.1 35.7,8.4Z"
         fill="var(--hole)"
