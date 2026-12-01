@@ -6,6 +6,8 @@ import { MastraClient } from '@mastra/client-js';
 import { Agent } from '@mastra/core/agent';
 import { FGADeniedError } from '@mastra/core/auth/ee';
 import type { IFGAProvider } from '@mastra/core/auth/ee';
+import { noopLogger } from '@mastra/core/logger';
+import type { IMastraLogger } from '@mastra/core/logger';
 import { Mastra } from '@mastra/core/mastra';
 import type { ProcessInputStepArgs } from '@mastra/core/processors';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
@@ -329,6 +331,25 @@ describe('MastraPlatform managed agents', () => {
       }),
     ).rejects.toThrow('Chunk handler broke');
   }, 10_000);
+
+  it("rejects with the run's error, not onError's, when onError throws on a failed run", async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const logged: unknown[][] = [];
+    agent.__setLogger({ ...noopLogger, error: (...args: unknown[]) => void logged.push(args) } as IMastraLogger);
+
+    await expect(
+      agent.generate('Fail please', {
+        resourceId: 'user-5',
+        onError: () => {
+          throw new Error('Error handler broke');
+        },
+      }),
+    ).rejects.toThrow('The model is down');
+    // The run's failure goes to the agent's logger, as with a local agent, not to the console.
+    expect(logged.map(([message]) => message)).toEqual(
+      expect.arrayContaining(['onError callback failed', 'Error consuming stream']),
+    );
+  });
 
   it('refuses requireToolApproval instead of running tools unapproved', async () => {
     const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
