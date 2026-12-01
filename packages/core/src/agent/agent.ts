@@ -14438,8 +14438,10 @@ export class Agent<
       // Assigned once the recovered stream is created below so the shared
       // performCleanup() closure can unsubscribe the pubsub reader (via
       // streamCleanup) from both the auto-cleanup timer and the explicit
-      // cleanup() path — mirroring observe().
+      // cleanup() path — mirroring observe(). Both stay unset when setup fails:
+      // setup tears its stream down itself, yet its onError can still arm the timer.
       let streamCleanup: (() => void) | undefined;
+      let recoveredOutput: MastraModelOutput<TOutput> | undefined;
       const cleanupOwnedRegistryState = () => {
         // A warm resume reuses the registry entry but replaces its execution fence.
         if (registryEntry.executionFence !== executionFence) return;
@@ -14464,7 +14466,7 @@ export class Agent<
       const runCleanup = createRunCleanup({
         scheduleTimer: cleanup => this.scheduleReaderCleanup(executionFence, cleanup),
         release: () => {
-          agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
+          if (recoveredOutput) agentThreadStreamRuntime.closeRunContinuation(recoveredOutput, this.getPubSub());
           streamCleanup?.();
           cleanupOwnedRegistryState();
         },
@@ -14504,6 +14506,7 @@ export class Agent<
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
       streamCleanup = createdStreamCleanup;
+      recoveredOutput = output;
       const recoveryPubsub = this.fenceRunPubSub(executionFence, abortController);
 
       // 5. Re-drive the workflow from the persisted snapshot in the background

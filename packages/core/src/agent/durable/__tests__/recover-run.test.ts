@@ -294,6 +294,67 @@ describe('DurableAgent.recover(runId)', () => {
     expect(previousWarn).not.toHaveBeenCalledWith(warning, { error });
   });
 
+  // The recovered stream's onError arms the reader cleanup timer while recover() is still
+  // setting up; that cleanup used to read recover()'s not-yet-initialized output and throw. (#30558)
+  it('calls onError once and raises nothing else when the recovered stream cannot subscribe (#30558)', async () => {
+    const subscribeError = new Error('subscribe failed');
+    class FailingStreamSubscribePubSub extends EventEmitterPubSub {
+      #failed = false;
+      #fail(topic: string) {
+        if (this.#failed || !topic.startsWith(AGENT_STREAM_TOPIC(''))) return false;
+        this.#failed = true;
+        return true;
+      }
+      override async subscribe(...args: Parameters<EventEmitterPubSub['subscribe']>) {
+        if (this.#fail(args[0])) throw subscribeError;
+        return super.subscribe(...args);
+      }
+      override async subscribeWithReplay(...args: Parameters<EventEmitterPubSub['subscribeWithReplay']>) {
+        if (this.#fail(args[0])) throw subscribeError;
+        return super.subscribeWithReplay(...args);
+      }
+      override async subscribeFromOffset(...args: Parameters<EventEmitterPubSub['subscribeFromOffset']>) {
+        if (this.#fail(args[0])) throw subscribeError;
+        return super.subscribeFromOffset(...args);
+      }
+    }
+    const pubsub = new FailingStreamSubscribePubSub();
+    const store = new InMemoryStore();
+    const defaultOnError = vi.fn();
+    const baseAgent = new Agent({
+      id: 'subscribe-failure-recovery',
+      name: 'subscribe-failure-recovery',
+      instructions: 'x',
+      model: makeMockModel(),
+      defaultOptions: { onError: defaultOnError },
+    });
+    const agent = createDurableAgent({ agent: baseAgent, pubsub, cache: false, cleanupTimeoutMs: 1 });
+    void new Mastra({ agents: { [baseAgent.id]: agent as any }, storage: store, pubsub, logger: noopLogger });
+    const runId = 'run-subscribe-failure-recovery';
+    await seed(store, runId, 'running', baseAgent.id);
+    stubWorkflow(agent, 'success');
+
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on('uncaughtException', onUncaught);
+    process.on('unhandledRejection', onUncaught);
+    try {
+      const onError = vi.fn();
+      await expect(agent.recover(runId, { onError })).rejects.toBe(subscribeError);
+      // Give the 1ms reader cleanup timer time to fire.
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith({ error: subscribeError });
+      expect(defaultOnError).toHaveBeenCalledTimes(1);
+      expect(defaultOnError).toHaveBeenCalledWith({ error: subscribeError });
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      process.off('unhandledRejection', onUncaught);
+    }
+  });
+
   it('restores the agent tools so the recovered model step is offered them (#25890)', async () => {
     const lookup = createTool({ id: 'lookup', description: 'lookup', execute: async () => ({ ok: true }) });
     const baseAgent = new Agent({
