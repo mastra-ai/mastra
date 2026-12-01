@@ -15,3 +15,5 @@ createTool({
 ```
 
 The value returned to tool callers and output handlers is still the transformed output (`{ count: number }`), which is what the runtime already produced. `execute` returning the already-transformed shape is now a type error, matching the runtime behaviour that rejects it during output validation.
+
+Such tools also work unchanged when passed to `createStep`, the evented `createStep`, and `Workflow.tool`; the resulting step outputs the transformed type.
