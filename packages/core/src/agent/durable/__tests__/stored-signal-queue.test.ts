@@ -232,6 +232,41 @@ class LeaseTakenElsewherePubSub extends EventEmitterPubSub {
   }
 }
 
+/** A pubsub recording the last owner that acquired each lease; broker-like when it reaches other processes. */
+class LeaseOwnerRecordingPubSub extends EventEmitterPubSub {
+  readonly owners = new Map<string, string>();
+
+  constructor(private readonly acrossProcesses: boolean) {
+    super();
+  }
+
+  override get deliversAcrossProcesses(): boolean {
+    return this.acrossProcesses;
+  }
+  override get redeliversUnacked(): boolean {
+    return this.acrossProcesses;
+  }
+
+  override async acquireLease(key: string, owner: string, ttlMs: number) {
+    const answer = await super.acquireLease(key, owner, ttlMs);
+    if (answer.acquired) this.owners.set(key, owner);
+    return answer;
+  }
+
+  override async transferLease(key: string, fromOwner: string, toOwner: string, ttlMs: number) {
+    const answer = await super.transferLease(key, fromOwner, toOwner, ttlMs);
+    if (answer.acquired) this.owners.set(key, toOwner);
+    return answer;
+  }
+
+  /** The key and last owner of a thread's lease. */
+  threadLeaseOf(threadId: string): [string, string] {
+    const entry = [...this.owners].find(([key]) => key.includes(threadId) && !key.includes('thread-claim'));
+    if (!entry) throw new Error(`no lease of ${threadId} was taken`);
+    return entry;
+  }
+}
+
 /** A broker-like pubsub whose first release of a thread's lease waits for the test, as a slow lease provider's does. */
 class HeldReleasePubSub extends BrokerLikePubSub {
   /** The thread whose lease release is held. */
@@ -1635,6 +1670,40 @@ describe('signals a run consumed and memory never saved', () => {
       await memoryStore.claimPendingSignals({ threadId: scope.threadId, runId: 'next-run', consumedIds: [] }),
     ).toEqual([]);
   });
+
+  // COR-1676: the stream's end releases the thread lease before the worker settles the run. The worker's ownership
+  // check on the run's last event then takes the lease back, so a send in that window is refused the lease and goes to
+  // the ended run, which is still the thread's signal run: the insert is accepted and nothing ever drains it.
+  it.each([
+    ['a pubsub inside the process', false],
+    ['a pubsub that reaches other processes', true],
+  ] as const)(
+    'starts the next turn with a message sent before an ended run is settled, while it holds its lease again (%s)',
+    async (_case, acrossProcesses) => {
+      const pubsub = new LeaseOwnerRecordingPubSub(acrossProcesses);
+      const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+        pubsub,
+        memoryStore: acrossProcesses ? new SharedObservedMemory() : new ObservedMemory(),
+      });
+      const { stream, done } = await start();
+      const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+      toolGate.release();
+      await done;
+      // The settle of the run has not reached storage or the lease yet: the run is still the signal run, and its
+      // worker holds the lease again.
+      await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+      expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+
+      const sent = agent.sendSignal({ type: 'user', contents: 'SENT_BEFORE_SETTLE' }, scope);
+      await sent.accepted;
+      // The settle lands: it closes the run's signals and releases the lease it held.
+      await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+      await pubsub.releaseLease(key, endedOwner);
+
+      await vi.waitFor(() => expect(prompts).toHaveLength(3));
+      expect(occurrences(prompts[2], 'SENT_BEFORE_SETTLE')).toBe(1);
+    },
+  );
 
   it.each([
     // The process that started the run settles it from the workflow's result.
