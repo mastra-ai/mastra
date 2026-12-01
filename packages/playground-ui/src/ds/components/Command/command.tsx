@@ -29,16 +29,6 @@ const shownRows = (state: CommandState) => {
 /** Whether cmdk filters and ranks this list, rather than its host. */
 const CommandRankedContext = React.createContext(true);
 
-/**
- * How many times the search has been cleared, and the call that counts a clear. cmdk does not rank an
- * empty search, so rows a search moved would keep their ranked places once it is cleared: the list
- * keys its rows by this count to remount them, in source order, on each clear.
- */
-const CommandSearchClearsContext = React.createContext<{ clears: number; countClear: () => void }>({
-  clears: 0,
-  countClear: () => {},
-});
-
 /** The rows a user can select, in the order the list shows them. */
 const SELECTABLE_ROWS = '[cmdk-list] [cmdk-item]:not([aria-disabled="true"]):not([aria-hidden="true"])';
 
@@ -103,8 +93,6 @@ const Command = React.forwardRef<
   const rootRef = React.useRef<HTMLDivElement>(null);
   // The selected row, held here unless the host holds it, so a re-rank can select the best match.
   const [ownValue, setOwnValue] = React.useState(defaultValue ?? '');
-  const [searchClears, setSearchClears] = React.useState(0);
-  const countClear = () => setSearchClears(clears => clears + 1);
   const select = (next: string) => {
     setOwnValue(next);
     onValueChange?.(next);
@@ -122,11 +110,7 @@ const Command = React.forwardRef<
       onValueChange={select}
       {...props}
     >
-      <CommandRankedContext.Provider value={ranked}>
-        <CommandSearchClearsContext.Provider value={{ clears: searchClears, countClear }}>
-          {children}
-        </CommandSearchClearsContext.Provider>
-      </CommandRankedContext.Provider>
+      <CommandRankedContext.Provider value={ranked}>{children}</CommandRankedContext.Provider>
       {ranked && <CommandRankSync rowsRoot={rootRef} onSelect={select} />}
     </CommandPrimitive>
   );
@@ -263,14 +247,7 @@ type CommandInputProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.
 };
 
 const CommandInput = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Input>, CommandInputProps>(
-  ({ className, rightSlot, wrapperClassName, onValueChange, ...props }, ref) => {
-    const ranked = React.useContext(CommandRankedContext);
-    const { countClear } = React.useContext(CommandSearchClearsContext);
-    const changeSearch = (search: string) => {
-      // A list its host filters keeps the host's order, so clearing it needs no remount.
-      if (ranked && search === '') countClear();
-      onValueChange?.(search);
-    };
+  ({ className, rightSlot, wrapperClassName, ...props }, ref) => {
     return (
       <div
         data-slot="command-input-wrapper"
@@ -287,7 +264,6 @@ const CommandInput = React.forwardRef<React.ElementRef<typeof CommandPrimitive.I
             transitions.colors,
             className,
           )}
-          onValueChange={changeSearch}
           {...props}
           {...passwordManagerOptOutProps}
         />
@@ -301,6 +277,31 @@ const CommandInput = React.forwardRef<React.ElementRef<typeof CommandPrimitive.I
   },
 );
 CommandInput.displayName = CommandPrimitive.Input.displayName;
+
+/** A counter of the times a search went from some text to none, fed each search cmdk's store reports. */
+function createSearchClearCounter() {
+  let clears = 0;
+  let searching = false;
+  return (search: string) => {
+    if (searching && search === '') clears += 1;
+    searching = search !== '';
+    return clears;
+  };
+}
+
+/**
+ * How many times the search has been cleared, typed away or reset by a host that controls the input.
+ * cmdk does not rank an empty search, so rows a search moved would keep their ranked places; the list
+ * keys its rows by this count to remount them, in source order, on each clear. Rows never remount when
+ * a search starts: cmdk would sort them before their groups re-register. A list its host filters keeps
+ * the host's order, so it never remounts.
+ */
+function useSearchClears(): number {
+  const ranked = React.useContext(CommandRankedContext);
+  const [countClears] = React.useState(createSearchClearCounter);
+  const clears = useCommandState(state => countClears(state.search));
+  return ranked ? clears : 0;
+}
 
 type CommandListProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
   scrollArea?: boolean;
@@ -323,9 +324,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
     ref,
   ) => {
     const animateHeight = React.useContext(CommandDialogVariantContext) === 'inset';
-    // Remounting rows while a search is running makes cmdk sort before it has re-registered their
-    // groups, so the rows remount only when the search clears, when cmdk does not sort.
-    const { clears } = React.useContext(CommandSearchClearsContext);
+    const clears = useSearchClears();
     const list = (
       <CommandPrimitive.List
         className={cn(

@@ -383,4 +383,27 @@ describe('Command', () => {
     fireEvent.change(input, { target: { value: '' } });
     await waitFor(() => expect(mounts).toEqual(['Settings', 'Settings']));
   });
+
+  it('puts rows back in source order when a host clears a controlled search', async () => {
+    function ControlledSearch({ search }: { search: string }) {
+      return (
+        <Command>
+          <CommandInput placeholder="Search commands" value={search} />
+          <CommandList>
+            <CommandItem value="mothership">mothership</CommandItem>
+            <CommandItem value="shipyard">shipyard</CommandItem>
+            <CommandItem value="other">other</CommandItem>
+          </CommandList>
+        </Command>
+      );
+    }
+    const rows = () => screen.getAllByRole('option').map(option => option.textContent);
+    const { rerender } = render(<ControlledSearch search="" />);
+
+    rerender(<ControlledSearch search="ship" />);
+    await waitFor(() => expect(rows()).toEqual(['shipyard', 'mothership']));
+
+    rerender(<ControlledSearch search="" />);
+    await waitFor(() => expect(rows()).toEqual(['mothership', 'shipyard', 'other']));
+  });
 });
