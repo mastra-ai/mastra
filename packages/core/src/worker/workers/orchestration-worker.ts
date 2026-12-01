@@ -1,4 +1,5 @@
 import type { Event } from '../../events/types';
+import type { Mastra } from '../../mastra';
 import { WorkflowEventProcessor } from '../../workflows/evented/workflow-event-processor';
 import { HttpRemoteStrategy } from '../strategies/http-remote-strategy';
 import { PullTransport } from '../transport/pull-transport';
@@ -17,6 +18,24 @@ export interface OrchestrationWorkerConfig {
    * being handled, for PubSub backends that support it. Defaults to 10000.
    */
   leaseRenewIntervalMs?: number;
+  /**
+   * Picks the Mastra instance that handles an event, for a worker that serves
+   * many instances from one stream (e.g. one per tenant). `release` runs once the
+   * event is handled. Returning `undefined` drops the event: no instance can run it.
+   * A rejection redelivers it. Without this, every event runs on the worker's own Mastra.
+   */
+  resolveMastra?: (event: Event) => Promise<ResolvedMastra | undefined>;
+}
+
+interface ResolvedProcessor {
+  processor: WorkflowEventProcessor;
+  mastra?: Mastra;
+  release?: ResolvedMastra['release'];
+}
+
+export interface ResolvedMastra {
+  mastra: Mastra;
+  release?: () => void | Promise<void>;
 }
 
 /**
@@ -35,6 +54,9 @@ export class OrchestrationWorker extends MastraWorker {
   #config: OrchestrationWorkerConfig;
   #transport?: WorkerTransport;
   #processor?: WorkflowEventProcessor;
+  // A processor holds per-run state (abort controllers, delivery budgets), so each
+  // resolved instance keeps one across events.
+  #processors = new WeakMap<Mastra, WorkflowEventProcessor>();
   #strategy?: StepExecutionStrategy;
   #running = false;
   #releaseConsumer?: () => void;
@@ -51,8 +73,8 @@ export class OrchestrationWorker extends MastraWorker {
   async init(deps: WorkerDeps): Promise<void> {
     await super.init(deps);
 
-    if (!deps.mastra) {
-      throw new Error('OrchestrationWorker requires Mastra instance');
+    if (!deps.mastra && !this.#config.resolveMastra) {
+      throw new Error('OrchestrationWorker requires Mastra instance or resolveMastra');
     }
 
     // OrchestrationWorker drives a pull subscription on the workflow topic.
@@ -78,10 +100,30 @@ export class OrchestrationWorker extends MastraWorker {
       });
     }
 
-    this.#processor = new WorkflowEventProcessor({
-      mastra: deps.mastra,
-      stepExecutionStrategy: this.#strategy,
-    });
+    if (deps.mastra) this.#processor = this.#processorFor(deps.mastra);
+  }
+
+  #processorFor(mastra: Mastra): WorkflowEventProcessor {
+    let processor = this.#processors.get(mastra);
+    if (!processor) {
+      processor = new WorkflowEventProcessor({ mastra, stepExecutionStrategy: this.#strategy });
+      this.#processors.set(mastra, processor);
+    }
+    return processor;
+  }
+
+  async #resolveProcessor(event: Event): Promise<ResolvedProcessor | undefined> {
+    const resolve = this.#config.resolveMastra;
+    if (!resolve) {
+      if (!this.#processor) throw new Error('OrchestrationWorker not initialized');
+      return { processor: this.#processor, mastra: this.deps?.mastra };
+    }
+    const resolved = await resolve(event);
+    // Agents added after construction only register their durable loop when it's initialized.
+    resolved?.mastra.__initializeDurableAgents();
+    return (
+      resolved && { processor: this.#processorFor(resolved.mastra), mastra: resolved.mastra, release: resolved.release }
+    );
   }
 
   async start(): Promise<void> {
@@ -127,8 +169,26 @@ export class OrchestrationWorker extends MastraWorker {
     nack?: () => Promise<void>,
     extend?: () => Promise<void>,
   ): Promise<void> {
-    if (!this.#processor) {
-      throw new Error('OrchestrationWorker not initialized');
+    const logger = this.deps?.logger;
+    const fields = eventFields(event);
+    const receivedAt = Date.now();
+    if ((event.deliveryAttempt ?? 1) > 1) {
+      logger?.warn('OrchestrationWorker: redelivered event', fields);
+    } else {
+      logger?.debug('OrchestrationWorker: received event', fields);
+    }
+    let resolved: ResolvedProcessor | undefined;
+    try {
+      resolved = await this.#resolveProcessor(event);
+    } catch (e) {
+      logger?.error('OrchestrationWorker: error resolving Mastra for event', { ...fields, error: e });
+      await nack?.().catch(error => this.deps?.logger?.error('OrchestrationWorker: error nacking event', { error }));
+      return;
+    }
+    if (!resolved) {
+      logger?.warn('OrchestrationWorker: no Mastra resolved for event, dropping it', fields);
+      await ack?.().catch(error => this.deps?.logger?.error('OrchestrationWorker: error acking event', { error }));
+      return;
     }
 
     // The local processor is used (rather than mastra.handleWorkflowEvent)
@@ -144,15 +204,27 @@ export class OrchestrationWorker extends MastraWorker {
           });
         }, this.#config.leaseRenewIntervalMs ?? DEFAULT_LEASE_RENEW_INTERVAL_MS)
       : undefined;
+    const resolveMs = Date.now() - receivedAt;
     let result: Awaited<ReturnType<WorkflowEventProcessor['handle']>>;
     try {
       // A sibling Mastra instance in this process may be executing the run;
       // it then processes the event while this delivery's lease is renewed.
-      result = await (this.deps?.mastra?.__delegateWorkflowEvent(event) ?? this.#processor.handle(event));
+      result = await (resolved.mastra?.__delegateWorkflowEvent(event) ?? resolved.processor.handle(event));
+    } catch (e) {
+      // A throw is unexpected (handle reports failures as results), so redeliver rather than lose the step.
+      logger?.error('OrchestrationWorker: event handler threw', { ...fields, error: e });
+      result = { ok: false, retry: true };
     } finally {
       if (heartbeat) clearInterval(heartbeat);
+      try {
+        await resolved.release?.();
+      } catch (e) {
+        this.deps?.logger?.error('OrchestrationWorker: error releasing resolved Mastra', { error: e });
+      }
     }
+    const handled = { ...fields, resolveMs, durationMs: Date.now() - receivedAt };
     if (result.ok) {
+      logger?.debug('OrchestrationWorker: handled event', handled);
       try {
         await ack?.();
       } catch (e) {
@@ -161,11 +233,7 @@ export class OrchestrationWorker extends MastraWorker {
       return;
     }
 
-    this.deps?.logger?.error('OrchestrationWorker: error processing event', {
-      type: event.type,
-      runId: event.runId,
-      retry: result.retry,
-    });
+    logger?.error('OrchestrationWorker: error processing event', { ...handled, retry: result.retry });
     // Only ask the transport to redeliver on retryable failures. On terminal
     // failures (e.g. WorkflowEventProcessor exhausted its delivery budget and
     // already published workflow.fail) we ack so the poisoned event drops out
@@ -188,4 +256,15 @@ export class OrchestrationWorker extends MastraWorker {
       }
     }
   }
+}
+
+/** What identifies one delivery of an event in the worker's logs. */
+function eventFields(event: Event) {
+  return {
+    type: event.type,
+    runId: event.runId,
+    eventId: event.id,
+    deliveryAttempt: event.deliveryAttempt,
+    stepIndex: event.stepIndex,
+  };
 }

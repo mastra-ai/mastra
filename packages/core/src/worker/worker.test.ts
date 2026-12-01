@@ -157,6 +157,107 @@ describe('OrchestrationWorker', () => {
 
     expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), { group: 'my-group' });
   });
+
+  describe('resolveMastra', () => {
+    const event = (id: string) => ({ id, type: 'workflow.step.run', runId: 'r1', data: {}, createdAt: new Date() });
+    const instance = () =>
+      ({
+        getWorkflow: vi.fn(),
+        getLogger: vi.fn(),
+        __initializeDurableAgents: vi.fn(),
+        __delegateWorkflowEvent: vi.fn(),
+      }) as any;
+
+    async function startWith(resolveMastra: ConstructorParameters<typeof OrchestrationWorker>[0]['resolveMastra']) {
+      const { WorkflowEventProcessor } = await import('../workflows/evented/workflow-event-processor');
+      const handled: unknown[] = [];
+      const handleSpy = vi
+        .spyOn(WorkflowEventProcessor.prototype, 'handle')
+        .mockImplementation(async function (this: any) {
+          handled.push(this);
+          return { ok: true };
+        });
+      worker = new OrchestrationWorker({ resolveMastra });
+      await worker.init(deps);
+      await worker.start();
+      const route = deps._pubsub.subscribe.mock.calls[0]![1];
+      return { route, handled, restore: () => handleSpy.mockRestore() };
+    }
+
+    it('starts without its own Mastra', async () => {
+      const { restore } = await startWith(async () => undefined);
+      expect(worker.isRunning).toBe(true);
+      restore();
+    });
+
+    it('runs each event on the resolved instance, keeping one processor per instance, then releases', async () => {
+      const a = instance();
+      const b = instance();
+      const release = vi.fn();
+      const { route, handled, restore } = await startWith(async e =>
+        e.id === 'b' ? { mastra: b, release } : { mastra: a, release },
+      );
+      const ack = vi.fn().mockResolvedValue(undefined);
+      await route(event('a1'), ack, vi.fn());
+      await route(event('a2'), ack, vi.fn());
+      await route(event('b'), ack, vi.fn());
+
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(3));
+      expect(handled[0]).toBe(handled[1]);
+      expect(handled[2]).not.toBe(handled[0]);
+      expect(release).toHaveBeenCalledTimes(3);
+      expect(ack).toHaveBeenCalledTimes(3);
+      restore();
+    });
+
+    it('initializes the durable agents of the resolved instance before each event', async () => {
+      const a = instance();
+      const { route, restore } = await startWith(async () => ({ mastra: a }));
+      const ack = vi.fn().mockResolvedValue(undefined);
+      await route(event('a1'), ack, vi.fn());
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1));
+      expect(a.__initializeDurableAgents).toHaveBeenCalledTimes(1);
+      restore();
+    });
+
+    it('drops an event no instance can run', async () => {
+      const { route, handled, restore } = await startWith(async () => undefined);
+      const ack = vi.fn().mockResolvedValue(undefined);
+      const nack = vi.fn().mockResolvedValue(undefined);
+      await route(event('x'), ack, nack);
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1));
+      expect(handled).toHaveLength(0);
+      expect(nack).not.toHaveBeenCalled();
+      restore();
+    });
+
+    it('redelivers an event whose instance fails to resolve', async () => {
+      const { route, handled, restore } = await startWith(async () => {
+        throw new Error('tenant store down');
+      });
+      const ack = vi.fn().mockResolvedValue(undefined);
+      const nack = vi.fn().mockResolvedValue(undefined);
+      await route(event('x'), ack, nack);
+      await vi.waitFor(() => expect(nack).toHaveBeenCalledTimes(1));
+      expect(handled).toHaveLength(0);
+      expect(ack).not.toHaveBeenCalled();
+      restore();
+    });
+
+    it('redelivers an event whose handler throws, and still releases', async () => {
+      const release = vi.fn();
+      const { route, restore } = await startWith(async () => ({ mastra: instance(), release }));
+      const { WorkflowEventProcessor } = await import('../workflows/evented/workflow-event-processor');
+      vi.spyOn(WorkflowEventProcessor.prototype, 'handle').mockRejectedValue(new Error('boom'));
+      const ack = vi.fn().mockResolvedValue(undefined);
+      const nack = vi.fn().mockResolvedValue(undefined);
+      await route(event('x'), ack, nack);
+      await vi.waitFor(() => expect(nack).toHaveBeenCalledTimes(1));
+      expect(ack).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(1);
+      restore();
+    });
+  });
 });
 
 describe('SchedulerWorker', () => {
