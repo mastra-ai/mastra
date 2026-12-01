@@ -2275,7 +2275,6 @@ export const UPDATE_THREAD_ROUTE = createRoute({
       const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
       const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
       validateBody({ threadId: effectiveThreadId });
-      assertNoReservedThreadBranchMetadata(metadata);
 
       // Gateway proxy: update thread via gateway API
       const agent = await getAgentFromContext({ mastra, agentId, requestContext });
@@ -2284,6 +2283,7 @@ export const UPDATE_THREAD_ROUTE = createRoute({
         if (gwClient) {
           // Validate ownership before mutating
           const existing = await gwClient.getThread(effectiveThreadId!);
+          assertNoReservedThreadBranchMetadata(metadata, existing?.thread.metadata);
           if (existing) {
             await enforceThreadAccess({
               mastra,
@@ -2324,6 +2324,9 @@ export const UPDATE_THREAD_ROUTE = createRoute({
         effectiveResourceId,
         permission: MastraFGAPermissions.MEMORY_WRITE,
       });
+
+      // Metadata read back from this thread may carry reserved keys; only changing one is refused.
+      assertNoReservedThreadBranchMetadata(metadata, thread.metadata);
 
       const updatedThread = {
         ...thread,
