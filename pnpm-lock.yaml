@@ -883,8 +883,8 @@ importers:
         specifier: 12.2.0
         version: 12.2.0
       '@workos/authkit-session':
-        specifier: ^0.7.1
-        version: 0.7.1(@workos-inc/node@12.2.0)(typescript@7.0.2)
+        specifier: ^0.9.1
+        version: 0.9.1(@workos-inc/node@12.2.0)(typescript@7.0.2)
       hono:
         specifier: 4.13.18
         version: 4.13.18
@@ -22579,11 +22579,11 @@ packages:
     resolution: {integrity: sha512-uWzWtPieLqn+juXcIm8YQxh0qokZg0dnjzGm5AHeemiG6VeqzGYc6nlqQ2zw/OI80aYuaPo/ZOURACyQuqYgnA==}
     engines: {node: '>=22.11.0'}
 
-  '@workos/authkit-session@0.7.1':
-    resolution: {integrity: sha512-3C8anDS67ITE6tvtlTo0sjOzNRhRXvzRHmrQ11kPBAKdLyxIspTBt+BzU/r2vUHJgCAeMlc2wNwqytkAexQhfw==}
+  '@workos/authkit-session@0.9.1':
+    resolution: {integrity: sha512-kBAUC2/3aMDnPVmJjIG/DR5StG+U8NHNFp16KvJH+o7leS8fPFD4e7uINtuacYUk0N92EUrKf+po++rv0iu9Sg==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
-      '@workos-inc/node': ^8.0.0 || ^9.0.0 || ^10.0.0
+      '@workos-inc/node': ^8.0.0 || ^9.0.0 || ^10.0.0 || ^11.0.0 || ^12.0.0
 
   '@xterm/headless@6.0.0':
     resolution: {integrity: sha512-5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==}
@@ -46678,7 +46678,7 @@ snapshots:
 
   '@workos-inc/node@12.2.0': {}
 
-  '@workos/authkit-session@0.7.1(@workos-inc/node@12.2.0)(typescript@7.0.2)':
+  '@workos/authkit-session@0.9.1(@workos-inc/node@12.2.0)(typescript@7.0.2)':
     dependencies:
       '@workos-inc/node': 12.2.0
       iron-webcrypto: 2.0.0
