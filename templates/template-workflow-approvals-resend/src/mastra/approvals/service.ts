@@ -419,7 +419,14 @@ export class ApprovalService {
   }
 
   private emit(approvalId: string, event: string, fields: Partial<ApprovalEvent> = {}): void {
-    emitApprovalEvent(this.log, { ...fields, approvalId, event, at: this.time() });
+    if (!this.log) return;
+    let at: number | undefined;
+    try {
+      at = this.time();
+    } catch {
+      // Diagnostics must not change a committed approval result.
+    }
+    emitApprovalEvent(this.log, { ...fields, approvalId, event, at });
   }
 
   /** Trusted local-only intervention. Recording never invokes a provider or native workflow operation. */
