@@ -249,7 +249,7 @@ class WaitUntilDeployer extends Deployer {
           expect(res.status, await res.clone().text()).toBe(200);
 
           let title = '';
-          for (let i = 0; i < 50 && title !== 'E2E Title'; i++) {
+          for (let i = 0; i < 50 && (title !== 'E2E Title' || !serverOutput.includes('e2e-wait-until:settled')); i++) {
             await new Promise(resolve => setTimeout(resolve, 200));
             const threadRes = await fetch(
               `http://localhost:${port}/api/memory/threads/${thread.thread}?agentId=title-agent`,
