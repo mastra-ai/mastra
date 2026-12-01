@@ -5,8 +5,8 @@ import type { User } from '@workos-inc/node';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { workosSdkMock } from './_types/workos-sdk-mock';
-import { MastraAuthWorkos } from './index';
 import { WebSessionStorage } from './session-storage';
+import { MastraAuthWorkos } from './index';
 
 // One shared mock for the WorkOS SDK, registered identically by every test file
 // in this package. The package runs with `isolate: false`, so the first file to
@@ -756,7 +756,12 @@ describe('MastraAuthWorkos', () => {
       const makeAccessToken = (claims: Record<string, unknown>) =>
         `${encodeSegment({ alg: 'RS256', typ: 'JWT' })}.${encodeSegment(claims)}.signature`;
 
-      const oldAccessToken = makeAccessToken({ sid: 'session-old', sub: 'user_01H', auth_time: 1700000000, exp: 1700003600 });
+      const oldAccessToken = makeAccessToken({
+        sid: 'session-old',
+        sub: 'user_01H',
+        auth_time: 1700000000,
+        exp: 1700003600,
+      });
       const newAccessToken = makeAccessToken({
         sid: 'session-new',
         sub: 'user_01H',
