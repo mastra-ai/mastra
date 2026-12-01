@@ -43,7 +43,7 @@ The agent reads bundled files with the `skill_read` tool using paths like `refer
 
 :::note
 
-The skill holds every bundled file in memory for as long as it exists. Keep large or binary files in a [filesystem skill](/docs/skills#filesystem-path-skills), which the agent reads from disk only when it opens a file. To load skills from a database, return them from an async [`skills` resolver](/docs/skills#dynamic-skills), which runs per request.
+The skill holds every bundled file in memory for as long as it exists. A [filesystem skill](/docs/skills#filesystem-path-skills) reads its `scripts/` and `assets/` files from disk only when the agent opens them, so keep large scripts and binary files there. It reads `references/` when the skill loads, to index them for search. To load skills from a database, return them from an async [`skills` resolver](/docs/skills#dynamic-skills), which runs per request.
 
 :::
 
