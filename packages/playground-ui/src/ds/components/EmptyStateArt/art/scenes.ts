@@ -21,6 +21,7 @@ import { ModelsScene } from './models-scene';
 import { NoChargesScene } from './no-charges-scene';
 import { NotAMemberScene } from './not-a-member-scene';
 import { ProjectsScene } from './projects-scene';
+import { PromptsScene } from './prompts-scene';
 import { RateLimitedScene } from './rate-limited-scene';
 import { RequestsScene } from './requests-scene';
 import { SandboxesScene } from './sandboxes-scene';
@@ -68,7 +69,8 @@ export type EmptyStateArtName =
   | 'locked'
   | 'rate-limited'
   | 'server-error'
-  | 'not-a-member';
+  | 'not-a-member'
+  | 'prompts';
 
 export const sceneByName: Record<EmptyStateArtName, Scene> = {
   knowledge: { Scene: KnowledgeScene, viewBox: '-39.4 -83.5 94.4 134.8', width: 105.7, height: 151, hue: 'purple' },
@@ -129,4 +131,5 @@ export const sceneByName: Record<EmptyStateArtName, Scene> = {
     height: 80.4,
     hue: 'orange',
   },
+  prompts: { Scene: PromptsScene, viewBox: '-45.5 -12.6 91.6 59.2', width: 102.6, height: 66.3, hue: 'pink' },
 };
