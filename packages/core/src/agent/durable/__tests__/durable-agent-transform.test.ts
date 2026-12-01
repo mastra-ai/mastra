@@ -175,6 +175,32 @@ describe('DurableAgent tool payload transform', () => {
     expect(registryEntry.toolPayloadTransform?.targets).toEqual(['display']);
   });
 
+  it('accepts the deprecated per-call `toolPayloadProjection` option like the non-durable agent', async () => {
+    const tool = createTool({
+      id: 'tool',
+      description: 't',
+      inputSchema: z.object({}),
+      execute: async () => 'ok',
+    });
+
+    const baseAgent = new Agent({
+      id: 'transform-legacy-agent',
+      name: 'Transform Legacy Agent',
+      instructions: 'noop',
+      model: createToolCallThenTextModel('tool', {}, 'done') as any,
+      tools: { tool },
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+
+    const projectToolPayload = () => 'x';
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
+      toolPayloadProjection: { targets: ['display'], projectToolPayload },
+    } as any);
+
+    expect(workflowInput.options.transform).toEqual({ targets: ['display'] });
+    expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(projectToolPayload);
+  });
+
   it('omits transform from workflow input when no policy is configured anywhere', async () => {
     const tool = createTool({
       id: 'tool',
