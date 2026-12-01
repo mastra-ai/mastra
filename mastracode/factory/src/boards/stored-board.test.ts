@@ -126,6 +126,26 @@ describe('boards authored through the API', () => {
     expect(board.initialPhase).toBe('inbox');
   });
 
+  it('keep the agent a phase names through save and reload, and leave code-agent phases unchanged', () => {
+    const agentId = '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f';
+    const stored = (runner: StoredPhaseInput['runner']) =>
+      boardDefinitionOf(
+        compileStoredBoard(storedBoardInputSchema.parse({ key: 'bugs', name: 'Bugs', phases: phases({ runner }) })),
+      ).phases[1]?.runner;
+
+    expect(stored({ context: 'work', agentId })).toEqual({ context: 'work', agentId });
+    // The default agent stays implicit, whether the board left it out or named it.
+    expect(stored({ context: 'work' })).toEqual({ context: 'work' });
+    expect(stored({ context: 'work', agentId: 'code-agent' })).toEqual({ context: 'work' });
+    expect(
+      storedBoardInputSchema.safeParse({
+        key: 'bugs',
+        name: 'Bugs',
+        phases: phases({ runner: { agentId: 'not an id' } }),
+      }).error?.issues[0]?.message,
+    ).toBe('Phase "doing" runner.agentId must be an agent id.');
+  });
+
   it('accept a valid board', () => {
     const input = { key: 'bugs', name: 'Bugs', description: null, phases: phases({ nextPhases: null }) };
     expect(storedBoardInputSchema.parse(input)).toEqual(input);
@@ -145,7 +165,7 @@ describe('boards authored through the API', () => {
       storedBoardInputSchema.safeParse({
         key: 'bugs',
         name: 'Bugs',
-        phases: phases({ runner: { agentId: 'x' } as never }),
+        phases: phases({ runner: { unknown: 'x' } as never }),
       }).success,
     ).toBe(false);
   });

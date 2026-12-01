@@ -45,6 +45,19 @@ await result.accepted
 
 The model receives `<user name="Jane" sentFrom="slack">Use the latest customer note too.</user>`.
 
+### Tell the agent the user's time zone
+
+Put the user's IANA time zone in `attributes.timeZone`:
+
+```typescript
+const result = agent.sendMessage(
+  { contents: 'Remind me after lunch.', attributes: { timeZone: 'Europe/Paris' } },
+  { resourceId: 'user_123', threadId: 'thread_456' },
+)
+```
+
+The model sees the attribute on the user's message, as `<user timeZone="Europe/Paris">`. A [`TimeSignalProvider`](/reference/signals/time-signal-provider#zones-from-user-messages) on the agent also reads it and adds a line with the time there to its `<current-time>` tag. The provider also reads `metadata.timeZone`. That keeps the zone off the user's message, but the `<current-time>` tag still shows the zone and its time.
+
 ## Queue a follow-up
 
 Use [`queueMessage()`](/reference/agents/agent#queuemessagemessage-options) when the current answer should finish before the agent sees the next message:

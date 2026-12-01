@@ -2,16 +2,19 @@ import type { ReactNode } from 'react';
 import { Txt } from '@/ds/components/Txt';
 
 export interface DocumentEditorHeaderProps {
+  /** Text, or `DocumentEditor.TitleInput` to edit the name in place. */
   title: ReactNode;
+  /** Text, or `DocumentEditor.DescriptionInput` to edit it in place. */
   description?: ReactNode;
   badge?: ReactNode;
 }
 
 export function DocumentEditorHeader({ title, description, badge }: DocumentEditorHeaderProps) {
   return (
-    <div>
-      <span className="flex items-center gap-2">
-        <Txt as="h2" variant="heading" tone="ink">
+    // The gap keeps the outlines of an editable title and description from overlapping.
+    <div className="flex flex-col gap-1.5">
+      <span className="flex min-w-0 items-center gap-2">
+        <Txt as="h2" variant="heading" tone="ink" className="min-w-0 flex-1">
           {title}
         </Txt>
         {badge}

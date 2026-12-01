@@ -136,6 +136,12 @@ export interface FactoryBoardEngine {
    */
   sweep?(now: number, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<void>;
   /**
+   * Takes on a card that has no record with this engine yet (it was filed under another engine),
+   * in the state it is in now, for an engine that keeps what a card is doing. Answers whether it
+   * took the card on: a card it already holds is left as it is.
+   */
+  adopt?(card: CardAddress): Promise<boolean>;
+  /**
    * What the card is doing as the engine last recorded it, for an engine that keeps that. Nothing
    * for a card it has no record of.
    */
@@ -185,6 +191,11 @@ export interface FactoryCardRuns {
    * that person may not drive, it stops none.
    */
   stop(card: CardAddress, by?: { userId: string }): Promise<boolean>;
+  /**
+   * Whether a session of the card holds a run parked on a person's answer (an approval, a
+   * question), as stored: it still holds it after the process that ran it is gone.
+   */
+  parked?(card: CardAddress & { role: string }): Promise<boolean>;
 }
 
 export type FactoryBoardEngineFactory = (context: FactoryBoardEngineContext) => FactoryBoardEngine;

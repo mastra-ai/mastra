@@ -2,7 +2,7 @@ import { storedBoardFields, storedPhaseInputSchema, storedBoardDefinitionSchema 
 
 import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
-import { BoardDefinitionError, compileBoardDefinition, declarationOf } from './define-board.js';
+import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_AGENT_ID } from './define-board.js';
 import type { AnyBoardConfig, BoardPhase, BoardPhaseDefinition } from './define-board.js';
 import type { InstalledBoard } from './registry.js';
 
@@ -287,6 +287,23 @@ export function boardDefinitionOf(board: InstalledBoard): StoredBoardInput {
   };
 }
 
+/** `board` as it is stored: with the default agent implicit, the form {@link boardDefinitionOf} gives. */
+export function withImplicitDefaultAgent(board: StoredBoardInput): StoredBoardInput {
+  return {
+    ...board,
+    phases: board.phases.map(phase =>
+      phase.runner
+        ? { ...phase, runner: withoutUndefined({ ...phase.runner, agentId: implicitDefault(phase.runner.agentId) }) }
+        : phase,
+    ),
+  };
+}
+
+/** The default agent stays implicit, so boards that never named one read back unchanged. */
+function implicitDefault(agentId: string | undefined): string | undefined {
+  return agentId === FACTORY_AGENT_ID ? undefined : agentId;
+}
+
 function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
   return withoutUndefined({
     key,
@@ -297,6 +314,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
     ...(phase.kind === 'working'
       ? {
           runner: withoutUndefined({
+            agentId: implicitDefault(phase.runner.agentId),
             skill: phase.runner.skill,
             context: phase.runner.context,
             instructions: phase.runner.instructions,

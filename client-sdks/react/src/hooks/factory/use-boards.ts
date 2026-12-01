@@ -29,6 +29,15 @@ export function useBoardCatalog(factoryProjectId: string | undefined): UseQueryR
   return useQuery({ ...boardCatalogQueryOptions(factory), select: data => data.boards });
 }
 
+/**
+ * The agents a phase may name, the default one first, from the catalog `useBoardCatalog` reads.
+ * Undefined from a server older than phase agents.
+ */
+export function useBoardAgents(factoryProjectId: string | undefined): UseQueryResult<BoardCatalogResponse['agents']> {
+  const factory = useFactory(factoryProjectId);
+  return useQuery({ ...boardCatalogQueryOptions(factory), select: data => data.agents });
+}
+
 /** The read behind `useBoardQuery`, also used to load a board ahead of a page. */
 export function storedBoardQueryOptions(
   factory: Factory | undefined,

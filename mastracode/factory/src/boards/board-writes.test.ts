@@ -14,10 +14,14 @@ import type { StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { BoardAgent } from './board-agents.js';
 import { BoardWriteError, BoardWrites } from './board-writes.js';
 import type { BoardWriter } from './board-writes.js';
+import { defineBoard } from './define-board.js';
 import { ProjectBoardCache } from './project-boards.js';
+import type { ProjectAgents } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
+import type { InstalledBoard } from './registry.js';
 import { boardDefinitionOf } from './stored-board.js';
 import { workBoard } from './work.js';
 
@@ -45,7 +49,7 @@ async function refusal(write: () => Promise<unknown>): Promise<BoardWriteError> 
 }
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on %s', backend => {
-  async function setup() {
+  async function setup(host: { agents?: ProjectAgents['list']; codeBoards?: readonly InstalledBoard[] } = {}) {
     let url = ':memory:';
     if (backend === 'libsql') {
       const dir = mkdtempSync(join(tmpdir(), 'factory-board-writes-'));
@@ -67,10 +71,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     const project = await projects.create({ orgId, userId: 'admin', input: { name: 'Acme' } });
     const scope = { orgId, factoryProjectId: project.id };
     const boards = new ProjectBoardCache({
-      codeRegistry: createBoardRegistry(),
+      codeRegistry: createBoardRegistry({ boards: host.codeBoards ?? [] }),
       storage,
       projects,
       projectSkills: projectSkillNamesOf(skillOverrides),
+      ...(host.agents ? { projectAgents: { list: host.agents } } : {}),
       recheckMs: 0,
       warn: () => {},
     });
@@ -80,6 +85,126 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     const served = async (key: string) => (await boards.describe(scope)).registry.get(key);
     return { storage, workItems, skillOverrides, scope, boards, writes, writer, audits, served };
   }
+
+  const supportBugs = {
+    ...bugs,
+    phases: bugs.phases.map(phase =>
+      phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'support-agent' } } : phase,
+    ),
+  };
+  const NO_SUCH_AGENT =
+    "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.";
+
+  it('refuses a board that names an agent its project does not have, on create and on edit', async () => {
+    const { writes, writer, scope, storage } = await setup();
+
+    const created = await refusal(() => writes.create(scope, supportBugs, writer));
+    expect(created).toMatchObject({ status: 422, code: 'unknown_agent', message: NO_SUCH_AGENT });
+    expect(await storage.get(scope, 'bugs')).toBeNull();
+
+    await writes.create(scope, bugs, writer);
+    const { key: _key, ...definition } = supportBugs;
+    expect(
+      await refusal(() => writes.replace(scope, 'bugs', definition, { expectedRevision: 1, writer })),
+    ).toMatchObject({ status: 422, code: 'unknown_agent' });
+    expect((await storage.get(scope, 'bugs'))?.revision).toBe(1);
+  });
+
+  it('stores a board that names an agent of its project, and flags it once the project loses the agent', async () => {
+    const agents: BoardAgent[] = [{ id: 'support-agent', name: 'Support' }];
+    const { writes, writer, scope, boards } = await setup({ agents: async () => agents });
+
+    await writes.create(scope, supportBugs, writer);
+    const kept = await boards.describe(scope);
+    expect(kept.registry.get('bugs')?.phases.fixing?.runner?.agentId).toBe('support-agent');
+    expect(kept.details.get('bugs')?.problems).toEqual([]);
+    expect(kept.agents).toEqual([
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'support-agent', name: 'Support' },
+    ]);
+
+    // No board is written in between: the next load reads the project's agents again.
+    agents.length = 0;
+    const lost = await boards.describe(scope);
+    expect(lost.registry.get('bugs')?.phases.fixing?.runner?.agentId).toBe('support-agent');
+    expect(lost.details.get('bugs')?.problems).toEqual([NO_SUCH_AGENT]);
+    expect(lost.agents).toEqual([{ id: 'code-agent', name: 'Code agent' }]);
+  });
+
+  it('flags a code board that names an agent its project does not have', async () => {
+    const triage = defineBoard({
+      id: 'triage',
+      name: 'Triage',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sorting'] },
+        sorting: { name: 'Sorting', kind: 'working', runner: { agentId: 'support-agent' }, nextPhases: ['inbox'] },
+      },
+    });
+    const problem = "Board 'triage' phase 'sorting' runs on agent 'support-agent', but this project has no such agent.";
+
+    const without = await setup({ codeBoards: [triage] });
+    expect((await without.boards.describe(without.scope)).details.get('triage')?.problems).toEqual([problem]);
+
+    const withAgent = await setup({ codeBoards: [triage], agents: async () => [{ id: 'support-agent' }] });
+    expect((await withAgent.boards.describe(withAgent.scope)).details.get('triage')?.problems).toEqual([]);
+  });
+
+  it("fails a write, and still serves the boards, while the project's agents cannot be read", async () => {
+    let readable = true;
+    const { writes, writer, scope, boards, storage } = await setup({
+      agents: async () => {
+        if (!readable) throw new Error('agents are down');
+        return [{ id: 'support-agent' }];
+      },
+    });
+    await writes.create(scope, supportBugs, writer);
+
+    readable = false;
+    // Not a 422: the project may well have the agent.
+    await expect(writes.create(scope, { ...supportBugs, key: 'chores' }, writer)).rejects.toThrow('agents are down');
+    expect(await storage.get(scope, 'chores')).toBeNull();
+    const unread = await boards.describe(scope);
+    expect(unread.details.get('bugs')?.problems).toEqual([NO_SUCH_AGENT]);
+    expect(unread.agents).toEqual([{ id: 'code-agent', name: 'Code agent' }]);
+
+    readable = true;
+    expect((await boards.describe(scope)).details.get('bugs')?.problems).toEqual([]);
+  });
+
+  it('refuses a list of project agents with an id that is not one, or one listed twice', async () => {
+    let agents: BoardAgent[] = [{ id: 'support agent' }];
+    const { writes, writer, scope } = await setup({ agents: async () => agents });
+
+    await expect(writes.create(scope, bugs, writer)).rejects.toThrow(
+      "Project agent 'support agent' is not an agent id.",
+    );
+    agents = [{ id: 'support-agent' }, { id: 'support-agent' }];
+    await expect(writes.create(scope, bugs, writer)).rejects.toThrow("Project agent 'support-agent' is listed twice.");
+    agents = [{ id: 'Code-Agent' }];
+    await expect(writes.create(scope, bugs, writer)).rejects.toThrow("Project agent 'Code-Agent' is not an agent id.");
+  });
+
+  it('stores the code agent as the default it is, when a board names it', async () => {
+    const { writes, writer, scope, storage } = await setup();
+    const named = {
+      ...bugs,
+      phases: bugs.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'code-agent' } } : phase,
+      ),
+    };
+    const fixingRunner = (row: { phases: StoredPhaseInput[] } | null) =>
+      row?.phases.find(phase => phase.key === 'fixing')?.runner;
+
+    expect(fixingRunner(await writes.create(scope, named, writer))).toStrictEqual({ context: 'work' });
+    expect(fixingRunner(await storage.get(scope, 'bugs'))).toStrictEqual({ context: 'work' });
+
+    // Naming it again is no edit.
+    const { key: _key, ...definition } = named;
+    expect(await writes.replace(scope, 'bugs', definition, { expectedRevision: 1, writer })).toMatchObject({
+      written: false,
+    });
+  });
 
   it("runs a skill the project created, and flags the phase once it's deleted", async () => {
     const { writes, writer, scope, boards, skillOverrides } = await setup();

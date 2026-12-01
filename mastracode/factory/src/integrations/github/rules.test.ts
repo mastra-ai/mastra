@@ -718,6 +718,27 @@ describe('GithubRules', () => {
     expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'canceled' });
   });
 
+  it('keeps the first decision when a later delivery returns the same idempotency key', async () => {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', {
+      issueClosed: () => ({ type: 'transition', board: 'work', stage: 'canceled', idempotencyKey: 'stable-close-key' }),
+    });
+    await createLinkedIssue(workItems, project.id);
+    const service = new GithubRules({
+      github,
+      sourceControl,
+      integrationStorage,
+      projects,
+      intake,
+      storage: workItems,
+      boards: createTriageWorkRegistry(),
+      configVersion: 'custom-github-v2',
+    });
+    await expect(service.ingest(issueClosed('delivery-1', 'completed'))).resolves.toEqual({ status: 'committed' });
+    await expect(service.ingest(issueClosed('delivery-2', 'completed'))).resolves.toEqual({ status: 'committed' });
+    const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+    expect(decisions.map(decision => decision.idempotencyKey)).toEqual(['stable-close-key']);
+  });
+
   it('records disabled ingress without decisions and still evaluates unrelated events', async () => {
     const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', {
       issueOpened: null,

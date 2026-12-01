@@ -166,18 +166,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 6
   },
   {
-    "model": "opencode-go/hungerg-free",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 65536,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
     "model": "opencode-go/hy3",
     "imageInput": false,
     "audioInput": false,
@@ -202,7 +190,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.501
   },
   {
-    "model": "opencode-go/hy4-flash-free",
+    "model": "opencode-go/hy4-flash",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -210,8 +198,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": null,
-    "outputCost": null
+    "inputCost": 0.07,
+    "outputCost": 0.281
   },
   {
     "model": "opencode-go/hy4-preview",
@@ -236,18 +224,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": null,
     "outputCost": null
-  },
-  {
-    "model": "opencode-go/kimi-k2.7-code",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.95,
-    "outputCost": 4
   },
   {
     "model": "opencode-go/kimi-k3",
@@ -406,7 +382,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.5
   },
   {
-    "model": "opencode-go/step-5-preview",
+    "model": "opencode-go/step-5",
     "imageInput": true,
     "audioInput": false,
     "videoInput": true,
@@ -423,6 +399,12 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 Model availability, capabilities, context windows, and pricing are sourced from [models.dev](https://models.dev) and may change.
 
 ## Advanced configuration
+
+### OpenCode Go session header
+
+OpenCode Go requires an `x-opencode-session` header on each inference request. Mastra sets it automatically for `opencode-go` models: a non-empty `x-opencode-session` in your agent configuration or in per-call options is used as-is (the header name is matched case-insensitively, and an empty value is never sent), otherwise the call-time `x-thread-id` supplies the session for both generation and streaming, otherwise Mastra reuses the model-resolution `x-thread-id` (Mastra Factory and `@mastra/code-sdk` set it per conversation), and otherwise Mastra generates a UUID once per resolved model and reuses it from the model cache.
+
+Override the header yourself only when you need a specific session id, and keep it stable for the lifetime of the conversation.
 
 ### Custom headers
 
