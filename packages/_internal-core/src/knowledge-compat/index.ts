@@ -378,10 +378,24 @@ export interface KnowledgeSearchRank {
   id: string;
 }
 
+/** Compares strings by code point, the order of UTF-8 bytes and of the stores' binary `ORDER BY id`. */
+function compareCodePoints(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const x = a.codePointAt(i)!;
+    const y = b.codePointAt(j)!;
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
+    j += y > 0xffff ? 2 : 1;
+  }
+  return a.length - i - (b.length - j);
+}
+
 /**
  * Keyword-search order, the same for pages and notes so they share one list: whole query in the name
  * first, then highest score (rarer words count more), then most words matched, then most points, then
- * newest, then pages before notes, then id.
+ * newest, then pages before notes, then id in code point order.
  */
 export function compareKnowledgeSearchHits(a: KnowledgeSearchRank, b: KnowledgeSearchRank): number {
   return (
@@ -391,7 +405,7 @@ export function compareKnowledgeSearchHits(a: KnowledgeSearchRank, b: KnowledgeS
     b.points - a.points ||
     b.updatedAt.getTime() - a.updatedAt.getTime() ||
     (a.type === b.type ? 0 : a.type === 'page' ? -1 : 1) ||
-    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    compareCodePoints(a.id, b.id)
   );
 }
 
