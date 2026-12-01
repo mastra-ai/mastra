@@ -39,9 +39,9 @@ export function useBoardAgents(factoryProjectId: string | undefined): UseQueryRe
 }
 
 /**
- * The model packs a phase may name and the default one, from the catalog `useBoardCatalog` reads.
- * `modelPacks` is empty when the project's work-item runs share no pack set, and undefined from a host that serves
- * no phase packs or a server older than them.
+ * The model packs a phase may name, each with its models, and the default one, from the catalog `useBoardCatalog`
+ * reads. `modelPacks` is empty when the project's work-item runs share no pack set, and undefined from a host that
+ * serves no phase models or a server older than them.
  */
 export function useBoardModelPacks(
   factoryProjectId: string | undefined,

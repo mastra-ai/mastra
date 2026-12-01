@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { isModelPackId, legacyModelPackSet, parseStoredModelSelection, resolveModelSelection } from './model-packs.js';
+import {
+  legacyModelPackSet,
+  parseStoredModelSelection,
+  phaseModelSchema,
+  resolveModelSelection,
+} from './model-packs.js';
 import type { ModelPackSet } from './model-packs.js';
 
 describe('parseStoredModelSelection', () => {
@@ -39,34 +44,67 @@ describe('resolveModelSelection', () => {
   };
   const set: ModelPackSet = { modelPacks: [strong, cheap], defaultModelPackId: 'strong' };
 
-  it('follows the phase pack while nobody picked a model or a pack', () => {
-    expect(resolveModelSelection(set, { kind: 'default' }, undefined, 'cheap')).toBe(cheap);
-    expect(resolveModelSelection(set, undefined, 'anthropic/claude-opus-5.5', 'cheap')).toBe(cheap);
+  const cheapPhase = { kind: 'pack', packId: 'cheap' } as const;
+  const flash = { modelId: 'deepseek/deepseek-flash', thinkingLevel: 'high' } as const;
+  const flashPhase = { kind: 'model', ...flash } as const;
+
+  it('follows the phase pack or model while nobody picked a model or a pack', () => {
+    expect(resolveModelSelection(set, { kind: 'default' }, undefined, cheapPhase)).toEqual({
+      kind: 'pack',
+      pack: cheap,
+    });
+    expect(resolveModelSelection(set, undefined, 'anthropic/claude-opus-5.5', cheapPhase)).toEqual({
+      kind: 'pack',
+      pack: cheap,
+    });
+    expect(resolveModelSelection(set, { kind: 'default' }, undefined, flashPhase)).toEqual({
+      kind: 'model',
+      model: flash,
+    });
   });
 
-  it('keeps the pack or the model a person picked over the phase pack', () => {
-    expect(resolveModelSelection(set, { kind: 'pack', packId: 'strong' }, undefined, 'cheap')).toBe(strong);
-    expect(resolveModelSelection(set, { kind: 'model' }, undefined, 'cheap')).toBeUndefined();
+  it('keeps the pack or the model a person picked over the phase choice', () => {
+    expect(resolveModelSelection(set, { kind: 'pack', packId: 'strong' }, undefined, flashPhase)).toEqual({
+      kind: 'pack',
+      pack: strong,
+    });
+    expect(resolveModelSelection(set, { kind: 'model' }, undefined, cheapPhase)).toBeUndefined();
   });
 
   it('falls back to the default pack when the phase pack is gone', () => {
-    expect(resolveModelSelection(set, { kind: 'default' }, undefined, 'deleted')).toBe(strong);
-    expect(resolveModelSelection(set, { kind: 'pack', packId: 'deleted' }, undefined, 'cheap')).toBe(cheap);
+    expect(resolveModelSelection(set, { kind: 'default' }, undefined, { kind: 'pack', packId: 'deleted' })).toEqual({
+      kind: 'pack',
+      pack: strong,
+    });
+    expect(resolveModelSelection(set, { kind: 'pack', packId: 'deleted' }, undefined, cheapPhase)).toEqual({
+      kind: 'pack',
+      pack: cheap,
+    });
   });
 
-  it('routes on the default pack when the phase names none', () => {
-    expect(resolveModelSelection(set, { kind: 'default' }, undefined)).toBe(strong);
+  it('routes on the default pack when the phase names nothing', () => {
+    expect(resolveModelSelection(set, { kind: 'default' }, undefined)).toEqual({ kind: 'pack', pack: strong });
     expect(resolveModelSelection(set, undefined, 'openai/gpt-5.6-sol')).toBeUndefined();
   });
 });
 
-describe('isModelPackId', () => {
-  it('accepts the ids packs are stored under and nothing else', () => {
-    expect(isModelPackId('default')).toBe(true);
-    expect(isModelPackId('5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11')).toBe(true);
-    expect(isModelPackId('')).toBe(false);
-    expect(isModelPackId('two words')).toBe(false);
-    expect(isModelPackId('x'.repeat(65))).toBe(false);
-    expect(isModelPackId(7)).toBe(false);
+describe('phaseModelSchema', () => {
+  it('accepts a pack id or a provider/model id with its thinking level', () => {
+    expect(phaseModelSchema.safeParse({ kind: 'pack', packId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' }).success).toBe(
+      true,
+    );
+    expect(
+      phaseModelSchema.safeParse({ kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'low' }).success,
+    ).toBe(true);
+  });
+
+  it('refuses malformed ids, a missing thinking level, and extra keys', () => {
+    expect(phaseModelSchema.safeParse({ kind: 'pack', packId: 'two words' }).success).toBe(false);
+    expect(phaseModelSchema.safeParse({ kind: 'pack', packId: 'x'.repeat(65) }).success).toBe(false);
+    expect(phaseModelSchema.safeParse({ kind: 'model', modelId: 'flash', thinkingLevel: 'low' }).success).toBe(false);
+    expect(phaseModelSchema.safeParse({ kind: 'model', modelId: 'deepseek/deepseek-flash' }).success).toBe(false);
+    expect(
+      phaseModelSchema.safeParse({ kind: 'pack', packId: 'cheap', modelId: 'deepseek/deepseek-flash' }).success,
+    ).toBe(false);
   });
 });

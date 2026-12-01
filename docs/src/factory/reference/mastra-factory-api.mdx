@@ -14,23 +14,22 @@ Use [Get started](/) for the complete generated server. The example below demons
 ## Usage example
 
 ```typescript title="src/mastra/index.ts"
-import { join } from 'node:path'
-import { Mastra } from '@mastra/core'
-import { LocalSandbox } from '@mastra/core/workspace'
-import { MastraFactory } from '@mastra/factory'
-import { LibSQLFactoryStorage } from '@mastra/libsql'
+import { join } from 'node:path';
+import { Mastra } from '@mastra/core';
+import { LocalSandbox } from '@mastra/core/workspace';
+import { MastraFactory } from '@mastra/factory';
+import { LibSQLFactoryStorage } from '@mastra/libsql';
 
 const factory = new MastraFactory({
   storage: new LibSQLFactoryStorage({
     id: 'factory-storage',
     url: 'file:./factory.db',
   }),
-  sandbox: ({ sessionId }) =>
-    new LocalSandbox({ workingDirectory: join(process.cwd(), 'sandboxes', sessionId) }),
-})
+  sandbox: ({ sessionId }) => new LocalSandbox({ workingDirectory: join(process.cwd(), 'sandboxes', sessionId) }),
+});
 
-export const mastra = new Mastra(await factory.prepare())
-await factory.finalize()
+export const mastra = new Mastra(await factory.prepare());
+await factory.finalize();
 ```
 
 Factory defaults to Mastra platform authentication when you omit `auth`. To use another provider, pass one that supports both Server and Studio authentication. See [Auth](/configure/auth) for provider configuration.
@@ -246,7 +245,7 @@ The constructor takes one `MastraFactoryConfig` object. Import the type from `@m
 Assemble configuration before constructing `Mastra`. Call once per Factory instance. A second call throws.
 
 ```typescript
-const mastraOptions = await factory.prepare()
+const mastraOptions = await factory.prepare();
 ```
 
 Returns: `Promise<MastraArgs>`, the constructor configuration for `Mastra`, including assembled controllers, server routes, authentication, storage, and workers. Export a `new Mastra(...)` instance from the entry file as shown in the usage example.
@@ -256,7 +255,7 @@ Returns: `Promise<MastraArgs>`, the constructor configuration for `Mastra`, incl
 Initialize the controller and start Factory work after the `Mastra` instance has been constructed.
 
 ```typescript
-await factory.finalize()
+await factory.finalize();
 ```
 
 Returns: `Promise<void>`. Calling before preparation throws.
@@ -266,7 +265,7 @@ Returns: `Promise<void>`. Calling before preparation throws.
 Stop background dispatch owned by the Factory runtime during server shutdown.
 
 ```typescript
-await factory.shutdown()
+await factory.shutdown();
 ```
 
 Returns: `Promise<void>`. The server remains responsible for the Mastra instance and its other workers.
@@ -293,7 +292,7 @@ const { inserted, updated, unchanged } = await factory.upsertBoard(
     ],
   },
   { projects: 'all' },
-)
+);
 ```
 
 `projects` takes `'all'` or a list of `{ orgId, factoryProjectId }` scopes. With `'all'`, a project created later gets the board on its first load, before Factory adds its own boards. A key that belongs to a Factory board or an app board keeps that board's code behavior. New keys get none. A runner can use a skill the project created only when `projects` lists that project, while a board for every project can use only the app's skills. Each write is audited as `factory.board.created` or `factory.board.updated`.
@@ -305,7 +304,7 @@ Returns: `Promise<{ inserted, updated, unchanged }>`, each a list of project sco
 Read the pull request or merge request the current session reviews. Use it from an app tool that needs to inspect the change or publish a commit check.
 
 ```typescript
-const change = await factory.reviewedChangeRequest(requestContext)
+const change = await factory.reviewedChangeRequest(requestContext);
 ```
 
 Returns: `Promise<ReviewedChangeRequest | undefined>`, with `provider`, `repository`, `changeRequestId`, `headSha`, `headBranch`, and `publishCommitCheck()`. The publish call is refused, with nothing published, when the change request is no longer open, `headSha` is no longer its head, or the provider can't publish commit checks. The result is `undefined` when the session isn't a Review run with a change request bound, such as a run started from a Work item. Available after `prepare()`.
@@ -315,7 +314,7 @@ Returns: `Promise<ReviewedChangeRequest | undefined>`, with `provider`, `reposit
 Read the host sandbox's provider, settings schema, and capabilities, as the environment route reports them.
 
 ```typescript
-const description = factory.sandboxDescription
+const description = factory.sandboxDescription;
 ```
 
 Returns: `FactorySandboxDescription | undefined`. The value is `undefined` before `prepare()` and when sandboxes are disabled.
@@ -334,11 +333,11 @@ Returns: `FactorySandboxDescription | undefined`. The value is `undefined` befor
 
 `MastraFactorySandboxConfig` is a function from session context to `MastraSandbox`. Return the sandbox instance without starting it. Factory manages startup and repository setup.
 
-| Context field | Type | Meaning |
-| - | - | - |
-| `sessionId` | `string` | Stable session identity. Use it for the provider's sandbox identity or local session directory. |
-| `repoFullName` | `string \| undefined` | Repository owner and name when the session is repository-backed. |
-| `setupCommand` | `string \| undefined` | Configured repository setup command, also part of template identity. |
+| Context field         | Type                    | Meaning                                                                                                             |
+| --------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `sessionId`           | `string`                | Stable session identity. Use it for the provider's sandbox identity or local session directory.                     |
+| `repoFullName`        | `string \| undefined`   | Repository owner and name when the session is repository-backed.                                                    |
+| `setupCommand`        | `string \| undefined`   | Configured repository setup command, also part of template identity.                                                |
 | `getRepositoryAccess` | Function or `undefined` | Resolves repository access with a fresh short-lived credential. Use it when preparing private repository templates. |
 
 Local sandboxes should use a per-session directory. Remote providers should honor the session ID when creating or resuming a sandbox. Return a `MastraSandbox` subclass so Factory can use its startup lifecycle. Implementing only `WorkspaceSandbox` is insufficient.
@@ -351,21 +350,21 @@ Pass `FactoryIntegration` implementations in `integrations`. Integrations can co
 
 Import built-in integrations from these package subpaths:
 
-| Import under `@mastra/factory` | Export | Main configuration |
-| - | - | - |
-| `/integrations/github/integration` | `GithubIntegration` | GitHub App credentials, optional webhook secret and event rules. |
-| `/integrations/gitlab/integration` | `GitLabIntegration` | GitLab base URL and access token, optional webhook secret and event rules. |
-| `/integrations/jira/integration` | `JiraIntegration` | Jira base URL, account email, and API token. |
-| `/integrations/linear/integration` | `LinearIntegration` | OAuth client credentials and optional event rules. |
-| `/integrations/incidentio/integration` | `IncidentioIntegration` | incident.io API key and follow-up source selection. |
-| `/integrations/slack/integration` | `SlackIntegration` | Signing secret, bot token, account-linking credentials, and public origins. |
-| `/integrations/platform/github/integration` | `PlatformGithubIntegration` | Platform configuration from the environment. |
-| `/integrations/platform/gitlab/integration` | `PlatformGitLabIntegration` | Platform configuration from the environment. |
-| `/integrations/platform/jira/integration` | `PlatformJiraIntegration` | Platform configuration from the environment. |
-| `/integrations/platform/linear/integration` | `PlatformLinearIntegration` | Platform configuration from the environment. |
-| `/integrations/platform/incidentio/integration` | `PlatformIncidentioIntegration` | Platform configuration from the environment. |
-| `/integrations/platform/vanta/integration` | `PlatformVantaIntegration` | Platform configuration from the environment, for Vanta compliance events. |
-| `/integrations/workos/integration` | `WorkOSAuditIntegration` | WorkOS client and return URL for audit integration. |
+| Import under `@mastra/factory`                  | Export                          | Main configuration                                                          |
+| ----------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------- |
+| `/integrations/github/integration`              | `GithubIntegration`             | GitHub App credentials, optional webhook secret and event rules.            |
+| `/integrations/gitlab/integration`              | `GitLabIntegration`             | GitLab base URL and access token, optional webhook secret and event rules.  |
+| `/integrations/jira/integration`                | `JiraIntegration`               | Jira base URL, account email, and API token.                                |
+| `/integrations/linear/integration`              | `LinearIntegration`             | OAuth client credentials and optional event rules.                          |
+| `/integrations/incidentio/integration`          | `IncidentioIntegration`         | incident.io API key and follow-up source selection.                         |
+| `/integrations/slack/integration`               | `SlackIntegration`              | Signing secret, bot token, account-linking credentials, and public origins. |
+| `/integrations/platform/github/integration`     | `PlatformGithubIntegration`     | Platform configuration from the environment.                                |
+| `/integrations/platform/gitlab/integration`     | `PlatformGitLabIntegration`     | Platform configuration from the environment.                                |
+| `/integrations/platform/jira/integration`       | `PlatformJiraIntegration`       | Platform configuration from the environment.                                |
+| `/integrations/platform/linear/integration`     | `PlatformLinearIntegration`     | Platform configuration from the environment.                                |
+| `/integrations/platform/incidentio/integration` | `PlatformIncidentioIntegration` | Platform configuration from the environment.                                |
+| `/integrations/platform/vanta/integration`      | `PlatformVantaIntegration`      | Platform configuration from the environment, for Vanta compliance events.   |
+| `/integrations/workos/integration`              | `WorkOSAuditIntegration`        | WorkOS client and return URL for audit integration.                         |
 
 When `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY` is present, `prepare()` fills missing `github`, `gitlab`, `linear`, `jira`, `incidentio`, and `vanta` integration IDs with Platform implementations. Explicit integrations take precedence for their IDs. This condition differs from [Platform sandbox selection](/configure/sandboxes#check-the-selected-provider).
 
@@ -373,13 +372,13 @@ When `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY` is present, 
 
 Boards live in each Factory project's storage, so the UI is the usual place to manage them. Write them from code with [`upsertBoard()`](#upsertboard) when every project needs the same boards. The `defineBoard()` helper and the constructor's `boards` array are deprecated: they seed a project that stores no boards yet. See [Boards and rules](/configure/boards-and-rules) for a walkthrough.
 
-| Field | Required | Description |
-| - | - | - |
-| `key` | Yes | Board identifier. A key Factory defines in code can't be created over, and the Work board can't be deleted. |
-| `name` | Yes | Display name in the UI. |
-| `description` | No | Text shown with the board. |
-| `phases` | Yes | Ordered list of phases. The first phase is where cards start. |
-| `sourceClosed` | No | Phases a card moves to when its source closes: `{ completed, canceled }`. Without it, a closed source leaves the card in place. |
+| Field          | Required | Description                                                                                                                     |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `key`          | Yes      | Board identifier. A key Factory defines in code can't be created over, and the Work board can't be deleted.                     |
+| `name`         | Yes      | Display name in the UI.                                                                                                         |
+| `description`  | No       | Text shown with the board.                                                                                                      |
+| `phases`       | Yes      | Ordered list of phases. The first phase is where cards start.                                                                   |
+| `sourceClosed` | No       | Phases a card moves to when its source closes: `{ completed, canceled }`. Without it, a closed source leaves the card in place. |
 
 A board with a key that has no code definition gets no code behavior, which means its tool results and integration events have no handlers.
 
@@ -387,24 +386,24 @@ Factory installs a Work board in every project, and that board also reviews pull
 
 ### Phase fields
 
-| Field | Required | Description |
-| - | - | - |
-| `key` | Yes | Phase identifier, which is also the stage a card is in. |
-| `name` | Yes | Phase display name. |
-| `kind` | Yes | `resting`, `working`, or `terminal`. |
-| `description` | No | Text shown with the phase. |
-| `runner` | No | Working-phase run settings: `agentId`, `modelPackId`, `skill`, `context`, `instructions`, and `goal`. |
-| `nextPhases` | No | Phases a card may move to from here. |
-| `autoStart` | No | Start the phase's run without anyone approving it. |
-| `autoStartWhen` | No | With `autoStart`, a condition that limits which cards start on their own. |
-| `exitTool` | No | The tool whose successful call ends the phase, with optional `autoApprove` and `autoApproveWhen`. |
-| `tools` | No | Factory tools the session working the card gets: `factory_record_review_verdict` and `factory_review_source`. |
+| Field           | Required | Description                                                                                                   |
+| --------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `key`           | Yes      | Phase identifier, which is also the stage a card is in.                                                       |
+| `name`          | Yes      | Phase display name.                                                                                           |
+| `kind`          | Yes      | `resting`, `working`, or `terminal`.                                                                          |
+| `description`   | No       | Text shown with the phase.                                                                                    |
+| `runner`        | No       | Working-phase run settings: `agentId`, `model`, `skill`, `context`, `instructions`, and `goal`.               |
+| `nextPhases`    | No       | Phases a card may move to from here.                                                                          |
+| `autoStart`     | No       | Start the phase's run without anyone approving it.                                                            |
+| `autoStartWhen` | No       | With `autoStart`, a condition that limits which cards start on their own.                                     |
+| `exitTool`      | No       | The tool whose successful call ends the phase, with optional `autoApprove` and `autoApproveWhen`.             |
+| `tools`         | No       | Factory tools the session working the card gets: `factory_record_review_verdict` and `factory_review_source`. |
 
 Resting phases wait for a person or an event, and terminal phases mark work as finished, so Factory stops the card's sessions and releases what they held. A working phase starts a run only when `runner.skill` is set; `runner.context` picks the session, which defaults to `work`, and phases that name the same context share one session per card. `runner.goal` pursues an `objective` until the objective is met, with an optional `maxRuns` limit.
 
 `runner.agentId` names the agent that works the phase and defaults to `code-agent`, the only agent that Factory itself runs. `defineBoard()` accepts another agent's ID for hosts that serve boards from Factory storage and run the cards themselves. `new MastraFactory()` throws for a board that names one, and `upsertBoard()` refuses it with `unknown_agent`.
 
-`runner.modelPackId` names the model pack the code agent runs the phase on, instead of the project's default pack. A person's own pick in a session still wins over it. A phase can name a pack only when the project's work-item runs share one pack set, which is the case under the `factory` and `hybrid` model scopes. Pack IDs belong to one project, so pick a phase's pack in the board editor rather than with `upsertBoard()`, which refuses a pack the project doesn't have with `unknown_model_pack`. When a pack a phase names is deleted, its runs use the default pack.
+`runner.model` picks what the code agent runs the phase on instead of the project's default pack: `{ kind: 'pack', packId }` for one of the project's packs, or `{ kind: 'model', modelId, thinkingLevel }` for one model with no fallbacks. A person's own pick in a session still wins over it, and another agent working the phase runs on its own models. A phase can name a model only when the project's work-item runs share one pack set, which is the case under the `factory` and `hybrid` model scopes. Pack IDs belong to one project, so pick a phase's model in the board editor rather than with `upsertBoard()`, which refuses a pack the project doesn't have with `unknown_model_pack`. When a pack a phase names is deleted, its runs use the default pack.
 
 An unset `nextPhases` on a resting or working phase allows every other phase, and `[]` allows none. Every destination must reference an existing phase. These fields declare allowed moves without performing them. The returned definition exposes `allowsTransition(from, to)` to check whether a move is declared.
 
@@ -436,17 +435,17 @@ A handler receives a read-only context and returns one decision or `undefined`, 
 
 Tool-result handlers add `toolName`, `threadId`, `assistantMessageId`, `toolCallId`, and `result`. Event handlers add `boardEvent`, and, when the event concerns a card, `item`, `board`, `itemRevision`, `flow`, `phase`, and `boardClosure`.
 
-| Decision type | Effect |
-| - | - |
-| `transition` | Move the card to a `board` and `stage`. Optional `message` tells the card's session, and `reenter` runs the destination phase's work again when the card is already there. |
-| `routeEvent` | Hand a status event on an existing card to its board's routes, where the first route that specifies the event and matches moves the card. |
-| `signalActivity` | Tell the card's live session that its source saw activity, carrying pointers rather than provider text. |
-| `invokeSkill` | Start an agent run with a `skillName`, or with a plain `prompt` when no handoff contract is needed. `role` names the session the run joins, such as a phase's `runner.context`. `agentId` names the agent the run is for. Factory fails a run for an agent other than `code-agent` with `unsupported_agent`. |
-| `upsertLinkedWorkItem` | Create a card for an external record, or move the card that holds it. `skipRules` files it without running arrival rules, and `attachTo` or `closesIssue` files a pull request on an existing card. |
-| `sendMessage` | Send a message to a session. |
-| `notify` | Send a notification to the bound session, with `title`, optional `body`, and optional `level`. |
-| `dismissStaleReviews` | Dismiss change requests an approval has superseded on a GitHub pull request. |
-| `reject` | Reject the operation with a `code` and `reason`. |
+| Decision type          | Effect                                                                                                                                                                                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `transition`           | Move the card to a `board` and `stage`. Optional `message` tells the card's session, and `reenter` runs the destination phase's work again when the card is already there.                                                                                                                                   |
+| `routeEvent`           | Hand a status event on an existing card to its board's routes, where the first route that specifies the event and matches moves the card.                                                                                                                                                                    |
+| `signalActivity`       | Tell the card's live session that its source saw activity, carrying pointers rather than provider text.                                                                                                                                                                                                      |
+| `invokeSkill`          | Start an agent run with a `skillName`, or with a plain `prompt` when no handoff contract is needed. `role` names the session the run joins, such as a phase's `runner.context`. `agentId` names the agent the run is for. Factory fails a run for an agent other than `code-agent` with `unsupported_agent`. |
+| `upsertLinkedWorkItem` | Create a card for an external record, or move the card that holds it. `skipRules` files it without running arrival rules, and `attachTo` or `closesIssue` files a pull request on an existing card.                                                                                                          |
+| `sendMessage`          | Send a message to a session.                                                                                                                                                                                                                                                                                 |
+| `notify`               | Send a notification to the bound session, with `title`, optional `body`, and optional `level`.                                                                                                                                                                                                               |
+| `dismissStaleReviews`  | Dismiss change requests an approval has superseded on a GitHub pull request.                                                                                                                                                                                                                                 |
+| `reject`               | Reject the operation with a `code` and `reason`.                                                                                                                                                                                                                                                             |
 
 Action decisions require an `idempotencyKey`, except for `reject`. Use a stable key derived from the event ID and action so a duplicate event doesn't repeat the action, since direct external calls inside handlers don't receive that protection.
 
@@ -454,14 +453,14 @@ Action decisions require an `idempotencyKey`, except for `reject`. Use a stable 
 
 Declare handlers as `tools: { toolName: { onResult: handler } }` on a code board definition. A handler receives `FactoryToolResultRuleContext`, which adds these fields to the common context:
 
-| Field | Description |
-| - | - |
-| `toolName` | Name of the completed tool. |
-| `threadId` | Thread in which the tool ran. |
-| `assistantMessageId` | Assistant message associated with the call. |
-| `toolCallId` | Identifier of the tool call. |
-| `result.status` | `success` or `error`. |
-| `result.value` | JSON-compatible result whose structure depends on the tool. |
+| Field                | Description                                                 |
+| -------------------- | ----------------------------------------------------------- |
+| `toolName`           | Name of the completed tool.                                 |
+| `threadId`           | Thread in which the tool ran.                               |
+| `assistantMessageId` | Assistant message associated with the call.                 |
+| `toolCallId`         | Identifier of the tool call.                                |
+| `result.status`      | `success` or `error`.                                       |
+| `result.value`       | JSON-compatible result whose structure depends on the tool. |
 
 Tool-result handlers return the decision types listed above. A handler reacts to an available tool but doesn't add that tool to the agent. If the board has no handler for a tool result, Factory doesn't produce a rule decision.
 
@@ -488,9 +487,9 @@ transitionPolicy: context => {
       type: 'reject',
       code: 'approval_required',
       reason: 'A person must approve the quality check.',
-    }
+    };
   }
-}
+};
 ```
 
 ### Configuration version

@@ -12,11 +12,6 @@ export const FACTORY_MODEL_SELECTION_SETTING = 'factoryModelSelection';
 export const MODEL_ID_PATTERN = /^[^\s/]+\/\S(?:.*\S)?$/;
 export const MODEL_PACK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** The shape of a pack id, as a pack set stores it and a board phase names it. */
-export function isModelPackId(value: unknown): value is string {
-  return typeof value === 'string' && MODEL_PACK_ID_PATTERN.test(value);
-}
-
 export const modelIdSchema = z
   .string()
   .trim()
@@ -76,30 +71,54 @@ export function parseStoredModelSelection(value: unknown): StoredModelSelection 
 }
 
 /**
- * The pack a session runs on while nobody picked one for it: the pack its board phase names, else
- * the default one. A phase pack that left the set counts as none.
+ * What a board phase runs Factory's code agent on: one of the Factory's packs, or a single model,
+ * the same choice a person makes in a session. Omitted, the phase runs on the default pack.
  */
-export function followedModelPack(set: ModelPackSet, phasePackId?: string): ModelPack | undefined {
-  const phasePack = phasePackId === undefined ? undefined : set.modelPacks.find(pack => pack.id === phasePackId);
-  return phasePack ?? defaultModelPack(set);
+export const phaseModelSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('pack'), packId: z.string().regex(MODEL_PACK_ID_PATTERN) }).strict(),
+  z.object({ kind: z.literal('model'), modelId: modelIdSchema, thinkingLevel: z.enum(MODEL_THINKING_LEVELS) }).strict(),
+]);
+
+export type PhaseModel = z.infer<typeof phaseModelSchema>;
+
+/** The models a session routes on: a pack's, in fallback order, or a single model. */
+export type ModelRoute = { kind: 'pack'; pack: ModelPack } | { kind: 'model'; model: ModelPackModel };
+
+/**
+ * What a session runs on while nobody picked for it: its board phase's pack or model, else the
+ * default pack. A phase pack that left the set counts as none.
+ */
+export function followedModelRoute(set: ModelPackSet, phaseModel?: PhaseModel): ModelRoute | undefined {
+  if (phaseModel?.kind === 'model') {
+    return { kind: 'model', model: { modelId: phaseModel.modelId, thinkingLevel: phaseModel.thinkingLevel } };
+  }
+  const phasePack = phaseModel && set.modelPacks.find(pack => pack.id === phaseModel.packId);
+  const pack = phasePack ?? defaultModelPack(set);
+  return pack ? { kind: 'pack', pack } : undefined;
 }
 
 /**
- * The pack a session routes on, or none when it runs a single model. A pack or a model a person
- * picked wins over `phasePackId`, the pack of the board phase the session works.
+ * What a session routes on, or none when it runs the model a person picked in it. A pack or a model
+ * a person picked wins over `phaseModel`, the choice of the board phase the session works.
  */
 export function resolveModelSelection(
   set: ModelPackSet,
   stored: StoredModelSelection | undefined,
   sessionModelId: string | undefined,
-  phasePackId?: string,
-): ModelPack | undefined {
-  const followed = followedModelPack(set, phasePackId);
+  phaseModel?: PhaseModel,
+): ModelRoute | undefined {
+  const followed = followedModelRoute(set, phaseModel);
   // A session nobody stamped yet follows only while it still sits on the default pack's first model.
   if (!stored) return defaultModelPack(set)?.models[0]?.modelId === sessionModelId ? followed : undefined;
   if (stored.kind === 'model') return undefined;
   if (stored.kind === 'default') return followed;
-  return set.modelPacks.find(pack => pack.id === stored.packId) ?? followed;
+  const pack = set.modelPacks.find(candidate => candidate.id === stored.packId);
+  return pack ? { kind: 'pack', pack } : followed;
+}
+
+export function modelRouteModels(route: ModelRoute | undefined): ModelPackModel[] {
+  if (!route) return [];
+  return route.kind === 'pack' ? route.pack.models : [route.model];
 }
 
 export function legacyModelPackSet(modelId: string | null, thinkingLevel: ModelThinkingLevel): ModelPackSet {

@@ -937,12 +937,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       id: scope.factoryProjectId,
       input: { modelPackSet: { modelPacks: [strong, cheap], defaultModelPackId: strong.id } },
     });
-    const onPack = (modelPackId: string) => ({
+    const onModel = (model: Record<string, unknown>) => ({
       ...bugsBoard,
       phases: bugsBoard.phases.map(phase =>
-        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', modelPackId } } : phase,
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', model } } : phase,
       ),
     });
+    const onPack = (packId: string) => onModel({ kind: 'pack', packId });
 
     const refused = await replicaA.send('POST', base, onPack('retired'));
     expect(refused.status).toBe(422);
@@ -955,20 +956,39 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect((await replicaA.send('POST', base, onPack(cheap.id))).status).toBe(201);
     const catalog = (await replicaA.send('GET', base)).body;
     expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);
-    // The board names the pack: its models stay in the Factory's set.
-    expect(catalog.modelPacks).toEqual([
-      { id: 'strong', name: 'Strong' },
-      { id: 'cheap', name: 'Cheap' },
-    ]);
+    // The packs carry their models, so the phase picker can show what each runs.
+    expect(catalog.modelPacks).toEqual([strong, cheap]);
     expect(catalog.defaultModelPackId).toBe('strong');
     const phases = (await catalogBoard(replicaA.send, base, 'bugs'))!.phases as Array<Record<string, unknown>>;
-    expect(phases.find(phase => phase.id === 'fixing')).toMatchObject({ modelPackId: 'cheap', context: 'work' });
+    expect(phases.find(phase => phase.id === 'fixing')).toMatchObject({
+      model: { kind: 'pack', packId: 'cheap' },
+      context: 'work',
+    });
     // A phase that names none runs on the default pack, and says nothing.
-    expect(phases.every(phase => phase.id === 'fixing' || !('modelPackId' in phase))).toBe(true);
+    expect(phases.every(phase => phase.id === 'fixing' || !('model' in phase))).toBe(true);
     expect((await getBoard(replicaA.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
       context: 'work',
-      modelPackId: 'cheap',
+      model: { kind: 'pack', packId: 'cheap' },
     });
+
+    // A phase on a single model keeps it and its thinking level, unchecked against the packs.
+    const flash = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'low' };
+    const edit = (board: { name: string; phases: unknown[] }, expectedRevision: number) => ({
+      name: board.name,
+      phases: board.phases,
+      expectedRevision,
+    });
+    const flashed = await replicaA.send('PATCH', `${base}/bugs`, edit(onModel(flash), 1));
+    expect(flashed.status).toBe(200);
+    expect((await getBoard(replicaA.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      model: flash,
+    });
+    expect(
+      (await replicaA.send('POST', base, { ...onModel({ kind: 'model', modelId: 'flash' }), key: 'chores' })).body,
+    ).toMatchObject({ error: 'invalid_board', message: expect.stringContaining('runner.model') });
+    const packed = await replicaA.send('PATCH', `${base}/bugs`, edit(onPack(cheap.id), 2));
+    expect(packed.status).toBe(200);
     expect((await replicaA.send('GET', base, undefined, MEMBER)).body).toEqual(catalog);
 
     // Runs that use each person's own packs follow no phase pack: the board lists none and flags the phase.

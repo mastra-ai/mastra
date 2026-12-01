@@ -2,13 +2,4 @@
 '@mastra/playground-ui': minor
 ---
 
-The Factory board editor now lets an admin pick the model pack a working phase runs on. The phase's panel has a Model pack select under the agent: the default pack first, then each pack the project's runs share. Picking a pack stores it in `runner.modelPackId` with the next board save, and picking the default stores none. A phase on a deleted pack keeps it in the select, marked "Not found", until the admin picks another. Where the project shares no packs, the row says "No shared packs" and links to the model settings. A server that serves no phase packs gets no row. Members who can't edit the board see the phase's pack in a disabled select.
-
-`PhaseSettingsPanel` takes the packs in a new optional `modelPacks` prop. `BoardSettingsHost` takes an optional `modelPacksHref` for the link:
-
-```tsx
-const host: BoardSettingsHost = {
-  ...settingsHost,
-  modelPacksHref: () => `/factories/${factoryId}/settings/models#factory-defaults`,
-};
-```
+The Factory board editor now lets an admin pick what the code agent runs a working phase on, the same way a session picks its model. The phase's panel has a Model row under the agent: it opens the session's model picker, with the project's shared packs on top, each showing its models in fallback order, then every model the project can use. Picking a pack stores `{ kind: 'pack', packId }` in `runner.model` with the next board save. Picking a single model stores `{ kind: 'model', modelId, thinkingLevel }`, and the picker shows a thinking slider for it. "Use the default pack" stores nothing, and the row then names the default pack. A phase on a deleted pack keeps it, marked "Not found", until the admin picks another. Where the project shares no packs, the row says "No shared packs" and links to the model settings. A phase another agent works has no Model row, since that agent runs on its own models. A server that serves no phase models gets no row. Members who can't edit the board see the phase's model on a disabled picker.

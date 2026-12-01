@@ -834,8 +834,8 @@ export class MastraFactory {
    * event rules). The board is validated as the boards API validates it; a runner may name a skill a
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
    * project must have it, while a board for `'all'` projects may only run the app's skills. A board written
-   * here names no model pack: a pack is a project's own, picked in its board editor or through the boards
-   * API. Each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`.
+   * here names no model pack and no model (`runner.model`): a phase's model is the project's own, picked
+   * in its board editor or through the boards API. Each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`.
    * Refusals throw a `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_model_pack`,
    * `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
@@ -1240,7 +1240,7 @@ export class MastraFactory {
         storage: storedBoardsStorage,
         projects: factoryProjectsStorage,
         codeSkills: this.#skills,
-        // A phase names a pack of the set the project's work-item runs route on.
+        // A phase runs on a pack of the set the project's work-item runs route on, or on a single model.
         projectModelPacks: projectModelPacksOf(factoryProjectsStorage),
         // Runners may also name the skills a project created in Settings › Skills.
         ...(storage.isDomainReady('skill-overrides')

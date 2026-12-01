@@ -1,4 +1,4 @@
-import { useBoardAgents, useBoardModelPacks } from '@mastra/react/hooks/factory';
+import { useAvailableModelsQuery, useBoardAgents, useBoardModelPacks } from '@mastra/react/hooks/factory';
 import {
   PhaseSettingsPanel,
   DEFAULT_SESSION,
@@ -72,6 +72,9 @@ export function PhasePanel({
   const host = useBoardSettingsHost();
   const agents = useBoardAgents(factoryId).data;
   const modelPacksQuery = useBoardModelPacks(factoryId);
+  const modelPacks = panelModelPacks(modelPacksQuery);
+  // Only a phase with a model row needs the catalog, and a gateway's has thousands of models.
+  const models = useAvailableModelsQuery({ factoryProjectId: factoryId, enabled: modelPacks !== undefined }).data;
   const sources = host.sourceSuggestions;
   const exitToolId = phase.exitTool?.id ?? '';
   const skillName = phase.runner?.skill;
@@ -94,7 +97,8 @@ export function PhasePanel({
       requiredNextPhases={requiredNextPhases}
       kindLocked={kindLocked}
       agents={agents}
-      modelPacks={panelModelPacks(modelPacksQuery)}
+      modelPacks={modelPacks}
+      models={models}
       modelPacksHref={host.modelPacksHref?.()}
       skills={skills}
       skillsEditable={skillsEditable}
@@ -183,7 +187,7 @@ export function PhasePanel({
 
 /**
  * What the panel knows of the packs a phase can name. A retry in flight shows as loading, not as the old
- * error. A host that lists no packs serves none to phases, so the panel has no pack row.
+ * error. A host that lists no packs serves no phase models, so the panel has no model row.
  */
 function panelModelPacks(query: ReturnType<typeof useBoardModelPacks>): PanelModelPacks | undefined {
   if (query.data && !query.isError) {

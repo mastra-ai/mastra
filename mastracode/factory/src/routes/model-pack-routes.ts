@@ -1,7 +1,7 @@
 import {
   EMPTY_MODEL_PACK_SET,
   FACTORY_MODEL_SELECTION_SETTING,
-  followedModelPack,
+  followedModelRoute,
   modelIdSchema,
   modelSelectionRequestSchema,
   parseStoredModelSelection,
@@ -94,11 +94,11 @@ interface SessionModelTarget {
   modelSelection: ResolvedModelSelection;
 }
 
-/** The packs a session routes on, and the one its board phase names. */
-type SessionModelPacks = Pick<RoutedModelDefaults, 'modelPackSet' | 'phaseModelPackId'>;
+/** The packs a session routes on, and the pack or model its board phase names. */
+type SessionModelPacks = Pick<RoutedModelDefaults, 'modelPackSet' | 'phaseModel'>;
 
 function sessionModelTarget(
-  { modelPackSet: set, phaseModelPackId }: SessionModelPacks,
+  { modelPackSet: set, phaseModel }: SessionModelPacks,
   selection: ModelSelectionRequest,
 ): SessionModelTarget | undefined {
   if (selection.kind === 'model') {
@@ -109,10 +109,18 @@ function sessionModelTarget(
       modelSelection: { kind: 'model' },
     };
   }
+  const route = selection.kind === 'default' ? followedModelRoute(set, phaseModel) : undefined;
+  // Back to default in a phase on a single model: the session follows that model, still stamped default.
+  if (route?.kind === 'model') {
+    return {
+      stored: selection,
+      modelId: route.model.modelId,
+      thinkingLevel: route.model.thinkingLevel,
+      modelSelection: { kind: 'model' },
+    };
+  }
   const pack =
-    selection.kind === 'default'
-      ? followedModelPack(set, phaseModelPackId)
-      : set.modelPacks.find(candidate => candidate.id === selection.packId);
+    selection.kind === 'default' ? route?.pack : set.modelPacks.find(candidate => candidate.id === selection.packId);
   const head = pack?.models[0];
   if (!pack || !head) return undefined;
   return {
@@ -148,13 +156,13 @@ export async function resolveSessionModelPacks(
 export async function readSessionModelSelection(
   controller: ModelCatalog,
   { sessionId, threadId }: SessionAddress,
-  { modelPackSet, phaseModelPackId }: SessionModelPacks,
+  { modelPackSet, phaseModel }: SessionModelPacks,
 ): Promise<ResolvedModelSelection> {
   const session = await controller.getSession?.(sessionId);
   const thread = await session?.thread?.getById?.({ threadId });
   const stored = parseStoredModelSelection(thread?.metadata?.[FACTORY_MODEL_SELECTION_SETTING]);
-  const pack = resolveModelSelection(modelPackSet, stored, session?.model.get() || undefined, phaseModelPackId);
-  return pack ? { kind: 'pack', packId: pack.id } : { kind: 'model' };
+  const route = resolveModelSelection(modelPackSet, stored, session?.model.get() || undefined, phaseModel);
+  return route?.kind === 'pack' ? { kind: 'pack', packId: route.pack.id } : { kind: 'model' };
 }
 
 function personalModelDefaults(record: ModelDefaultRecord | null): PersonalModelDefaultsResponse {

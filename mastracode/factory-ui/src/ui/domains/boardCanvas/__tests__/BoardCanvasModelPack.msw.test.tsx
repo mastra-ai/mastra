@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { BoundFunctions, queries } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -23,9 +23,18 @@ const CONFIG = `/factories/${FACTORY_ID}/work/config`;
 
 type Pack = NonNullable<BoardCatalogResponse['modelPacks']>[number];
 
-const STRONG: Pack = { id: 'strong', name: 'Strong' };
-const CHEAP: Pack = { id: 'cheap', name: 'Cheap' };
-const AGENTS: BoardCatalogResponse['agents'] = [{ id: 'code-agent', name: 'Code agent' }];
+type PhaseRunner = NonNullable<SavedBoard['phases'][number]['runner']>;
+type PhaseModel = NonNullable<PhaseRunner['model']>;
+
+const SONNET = 'anthropic/claude-sonnet-4-6';
+const MINI = 'openai/gpt-4o-mini';
+const STRONG: Pack = { id: 'strong', name: 'Strong', models: [{ modelId: SONNET, thinkingLevel: 'high' }] };
+const CHEAP: Pack = { id: 'cheap', name: 'Cheap', models: [{ modelId: MINI, thinkingLevel: 'low' }] };
+const AGENTS: BoardCatalogResponse['agents'] = [
+  { id: 'code-agent', name: 'Code agent' },
+  { id: 'support-agent', name: 'Support agent' },
+];
+const CHEAP_PACK: PhaseModel = { kind: 'pack', packId: 'cheap' };
 
 /** The catalog of a Factory whose work-item runs share `modelPacks`, Strong the default. */
 const sharing = (modelPacks: Pack[]): BoardCatalogResponse => ({
@@ -43,29 +52,43 @@ function serveCatalog(catalog: BoardCatalogResponse) {
   server.use(http.get(`${PROJECT_URL}/boards`, () => HttpResponse.json(catalog)));
 }
 
-/** Work, with Planning stored on `modelPackId`. */
-function workWithPlanningOn(modelPackId: string, canEdit = true) {
+function serveModels() {
+  server.use(
+    http.get('*/web/config/models', () =>
+      HttpResponse.json({
+        models: [
+          { id: SONNET, provider: 'anthropic', modelName: 'claude-sonnet-4-6' },
+          { id: MINI, provider: 'openai', modelName: 'gpt-4o-mini' },
+        ],
+      }),
+    ),
+  );
+}
+
+/** Work, with Planning's runner carrying `runner` on top of its own. */
+function workWithPlanning(runner: Partial<PhaseRunner>, canEdit = true) {
   return storedWorkBoard(
     {
       phases: storedWorkBoard().board.phases.map(phase =>
-        phase.key === 'planning' ? { ...phase, runner: { ...phase.runner, modelPackId } } : phase,
+        phase.key === 'planning' ? { ...phase, runner: { ...phase.runner, ...runner } } : phase,
       ),
     },
     canEdit,
   );
 }
+const workWithPlanningOn = (model: PhaseModel, canEdit = true) => workWithPlanning({ model }, canEdit);
 
 const saveWork = () => serveSaves(BOARD_URL, body => storedWorkBoard({ ...body, revision: 2 }));
 const planningRunner = (body: SavedBoard) => body.phases.find(phase => phase.key === 'planning')?.runner;
 /** The "Agent runs" section of a phase's panel. */
 const agentRuns = (panel: BoundFunctions<typeof queries>) => within(panel.getByRole('region', { name: 'Agent runs' }));
 
-/** Planning's pack picker, once it shows `label`. */
-async function planningPack(runs: BoundFunctions<typeof queries>, label: string) {
-  const pack = await runs.findByRole('combobox', { name: 'Planning model pack' });
-  await waitFor(() => expect(pack).toHaveTextContent(label));
-  return pack;
+/** Planning's model picker, once it reads `summary`. */
+function planningModel(runs: BoundFunctions<typeof queries>, summary: string) {
+  return runs.findByRole('button', { name: `Planning model: ${summary}` });
 }
+const noModelPicker = (runs: BoundFunctions<typeof queries>) =>
+  expect(runs.queryByRole('button', { name: /^Planning model:/ })).not.toBeInTheDocument();
 
 /** A promise the test settles itself, so a handler can wait on it from before the request arrives. */
 function deferred() {
@@ -74,7 +97,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-describe('The model pack a phase runs on, in the board editor', () => {
+describe('The model a phase runs on, in the board editor', () => {
   it("lets an admin put Planning on one of the Factory's packs, keeping the rest of what it runs", async () => {
     stubFactory();
     serveCatalog(sharing([STRONG, CHEAP]));
@@ -84,50 +107,89 @@ describe('The model pack a phase runs on, in the board editor', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const pack = await planningPack(runs, 'Default (Strong)');
-
-    await user.click(pack);
-    // The default pack is offered on its own too, so a phase can keep it when the default changes.
-    const offered = await screen.findAllByRole('option');
-    expect(offered.map(option => option.textContent)).toStrictEqual(['Default (Strong)', 'Strong', 'Cheap']);
-    await user.click(screen.getByRole('option', { name: 'Cheap' }));
-    expect(pack).toHaveTextContent('Cheap');
+    await user.click(await planningModel(runs, 'Strong (default)'));
+    const packs = within(await screen.findByRole('region', { name: 'Packs' }));
+    await user.click(packs.getByRole('button', { name: 'Cheap' }));
+    await user.keyboard('{Escape}');
+    await planningModel(runs, 'Cheap');
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(planningRunner(saved.mock.calls[0][0])).toStrictEqual({
       skill: 'factory-plan',
       context: 'work',
-      modelPackId: 'cheap',
+      model: CHEAP_PACK,
     });
   });
 
-  it('puts a phase back on the default pack by storing no pack on it', async () => {
+  it('lets an admin put Planning on a single model and set how hard it thinks', async () => {
     stubFactory();
+    serveModels();
     serveCatalog(sharing([STRONG, CHEAP]));
-    serveBoard(workWithPlanningOn('cheap'));
+    serveBoard(storedWorkBoard());
     const saved = saveWork();
     const user = userEvent.setup();
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    await user.click(await planningPack(runs, 'Cheap'));
-    await user.click(await screen.findByRole('option', { name: 'Default (Strong)' }));
+    await user.click(await planningModel(runs, 'Strong (default)'));
+    await user.click(await within(await screen.findByRole('listbox')).findByRole('option', { name: /GPT-4o Mini/i }));
+    await user.click(await planningModel(runs, 'GPT-4o Mini, thinking: Medium'));
+    // jsdom moves no range input on arrow keys, so move it as the browser would; the level lands on key release.
+    const thinking = await screen.findByRole('slider', { name: 'Thinking' });
+    fireEvent.change(thinking, { target: { value: '3' } });
+    fireEvent.keyUp(thinking, { key: 'ArrowRight' });
+    await user.keyboard('{Escape}');
+    await planningModel(runs, 'GPT-4o Mini, thinking: High');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(planningRunner(saved.mock.calls[0][0])).toStrictEqual({
+      skill: 'factory-plan',
+      context: 'work',
+      model: { kind: 'model', modelId: MINI, thinkingLevel: 'high' },
+    });
+  });
+
+  it('puts a phase back on the default pack by storing no model on it', async () => {
+    stubFactory();
+    serveCatalog(sharing([STRONG, CHEAP]));
+    serveBoard(workWithPlanningOn(CHEAP_PACK));
+    const saved = saveWork();
+    const user = userEvent.setup();
+    renderAt(CONFIG);
+
+    const runs = agentRuns(await openPhase('Planning', user));
+    await user.click(await planningModel(runs, 'Cheap'));
+    await user.click(await screen.findByRole('option', { name: 'Use the default pack' }));
+    await planningModel(runs, 'Strong (default)');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(planningRunner(saved.mock.calls[0][0])).toStrictEqual({ skill: 'factory-plan', context: 'work' });
   });
 
-  it('shows a viewer who cannot change the board which pack the phase runs on', async () => {
+  it('shows a viewer who cannot change the board what the phase runs on', async () => {
     stubFactory();
     serveCatalog(sharing([STRONG, CHEAP]));
-    serveBoard(workWithPlanningOn('cheap', false));
+    serveBoard(workWithPlanningOn(CHEAP_PACK, false));
     const user = userEvent.setup();
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    expect(await planningPack(runs, 'Cheap')).toBeDisabled();
+    expect(await planningModel(runs, 'Cheap')).toBeDisabled();
+  });
+
+  it('has no model row on a phase another agent works, since that agent runs on its own models', async () => {
+    stubFactory();
+    serveCatalog(sharing([STRONG, CHEAP]));
+    serveBoard(workWithPlanning({ agentId: 'support-agent' }));
+    const user = userEvent.setup();
+    renderAt(CONFIG);
+
+    const runs = agentRuns(await openPhase('Planning', user));
+    expect(await runs.findByRole('combobox', { name: 'Planning agent' })).toHaveTextContent('Support agent');
+    noModelPicker(runs);
   });
 });
 
@@ -135,14 +197,13 @@ describe('A phase on a pack the Factory does not share', () => {
   it('shows the pack as not found and keeps it on saves, until the admin picks another', async () => {
     stubFactory();
     serveCatalog(sharing([STRONG, CHEAP]));
-    serveBoard(workWithPlanningOn('deleted-pack'));
+    serveBoard(workWithPlanningOn({ kind: 'pack', packId: 'deleted-pack' }));
     const saved = saveWork();
     const user = userEvent.setup();
     renderAt(CONFIG);
 
     const planning = await openPhase('Planning', user);
-    const pack = await planningPack(agentRuns(planning), 'deleted-pack');
-    await waitFor(() => expect(pack).toHaveAccessibleDescription('Not found'));
+    await planningModel(agentRuns(planning), 'deleted-pack, not found');
 
     await user.click(planning.getByRole('switch', { name: 'Planning: start automatically' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -151,26 +212,21 @@ describe('A phase on a pack the Factory does not share', () => {
     expect(planningRunner(saved.mock.calls[0][0])).toStrictEqual({
       skill: 'factory-plan',
       context: 'work',
-      modelPackId: 'deleted-pack',
+      model: { kind: 'pack', packId: 'deleted-pack' },
     });
   });
 
   it("lets the admin clear the pack once the Factory's runs use each person's own packs", async () => {
     stubFactory();
     serveCatalog(PERSONAL);
-    serveBoard(workWithPlanningOn('cheap'));
+    serveBoard(workWithPlanningOn(CHEAP_PACK));
     const saved = saveWork();
     const user = userEvent.setup();
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const pack = await planningPack(runs, 'cheap');
-    await waitFor(() => expect(pack).toHaveAccessibleDescription('Not found'));
-
-    await user.click(pack);
-    const offered = await screen.findAllByRole('option');
-    expect(offered.map(option => option.textContent)).toStrictEqual(['Default', 'cheap']);
-    await user.click(screen.getByRole('option', { name: 'Default' }));
+    await user.click(await planningModel(runs, 'cheap, not found'));
+    await user.click(await screen.findByRole('option', { name: 'Use the default pack' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
@@ -178,7 +234,7 @@ describe('A phase on a pack the Factory does not share', () => {
   });
 });
 
-describe('The pack of a phase in a Factory with no pack to offer', () => {
+describe('The model of a phase in a Factory with no pack to offer', () => {
   it('says so and links to the model settings', async () => {
     stubFactory();
     serveCatalog(PERSONAL);
@@ -192,10 +248,10 @@ describe('The pack of a phase in a Factory with no pack to offer', () => {
       'href',
       `/factories/${FACTORY_ID}/settings/models#factory-defaults`,
     );
-    expect(runs.queryByRole('combobox', { name: 'Planning model pack' })).not.toBeInTheDocument();
+    noModelPicker(runs);
   });
 
-  it('shows no pack row on a host that serves no phase packs, rather than claim the Factory has none', async () => {
+  it('shows no model row on a host that serves no phase models, rather than claim the Factory has none', async () => {
     stubFactory();
     serveCatalog(NO_PHASE_PACKS);
     serveBoard(storedWorkBoard());
@@ -204,13 +260,13 @@ describe('The pack of a phase in a Factory with no pack to offer', () => {
 
     const runs = agentRuns(await openPhase('Planning', user));
     expect(await runs.findByRole('combobox', { name: 'Planning agent' })).toBeInTheDocument();
-    await waitFor(() => expect(runs.queryByText('Model pack')).not.toBeInTheDocument());
+    await waitFor(() => expect(runs.queryByText('Model')).not.toBeInTheDocument());
     expect(runs.queryByText('No shared packs')).not.toBeInTheDocument();
   });
 });
 
-describe("A phase's pack while the Factory's packs are not known", () => {
-  it('claims no pack until the packs arrive, then names the default', async () => {
+describe("A phase's model while the Factory's packs are not known", () => {
+  it('claims nothing until the packs arrive, then names the default', async () => {
     stubFactory();
     const listing = deferred();
     server.use(
@@ -224,28 +280,28 @@ describe("A phase's pack while the Factory's packs are not known", () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    expect(runs.getByText('Model pack')).toBeInTheDocument();
-    expect(runs.queryByRole('combobox', { name: 'Planning model pack' })).not.toBeInTheDocument();
+    expect(runs.getByText('Model')).toBeInTheDocument();
+    noModelPicker(runs);
     expect(runs.queryByText('No shared packs')).not.toBeInTheDocument();
 
     listing.resolve();
-    expect(await planningPack(runs, 'Default (Strong)')).toBeEnabled();
+    expect(await planningModel(runs, 'Strong (default)')).toBeEnabled();
   });
 
   it('says the packs failed to load and lets the admin try again', async () => {
     stubFactory();
     server.use(http.get(`${PROJECT_URL}/boards`, () => HttpResponse.json({ error: 'unavailable' }, { status: 500 })));
-    serveBoard(workWithPlanningOn('cheap'));
+    serveBoard(workWithPlanningOn(CHEAP_PACK));
     const user = userEvent.setup();
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
     expect(await runs.findByText("Couldn't load")).toBeInTheDocument();
-    expect(runs.queryByRole('combobox', { name: 'Planning model pack' })).not.toBeInTheDocument();
+    noModelPicker(runs);
 
     serveCatalog(sharing([STRONG, CHEAP]));
     await user.click(runs.getByRole('button', { name: 'Retry' }));
-    expect(await planningPack(runs, 'Cheap')).toBeEnabled();
+    expect(await planningModel(runs, 'Cheap')).toBeEnabled();
     expect(runs.queryByText("Couldn't load")).not.toBeInTheDocument();
   });
 });

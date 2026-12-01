@@ -342,18 +342,31 @@ describe('resolveSessionModelRoute', () => {
       name: 'Work',
       initialPhase: 'intake',
       phases: {
-        intake: { name: 'Intake', kind: 'resting', nextPhases: ['triage', 'build', 'review'] },
+        intake: { name: 'Intake', kind: 'resting', nextPhases: ['triage', 'build', 'review', 'polish', 'audit'] },
         triage: {
           name: 'Triage',
           kind: 'working',
-          runner: { context: 'triage', modelPackId: 'factory-review' },
+          runner: { context: 'triage', model: { kind: 'pack', packId: 'factory-review' } },
           nextPhases: ['build'],
         },
         build: {
           name: 'Build',
           kind: 'working',
-          runner: { context: 'work', modelPackId: 'factory-review' },
+          runner: { context: 'work', model: { kind: 'pack', packId: 'factory-review' } },
           nextPhases: ['review'],
+        },
+        polish: {
+          name: 'Polish',
+          kind: 'working',
+          runner: { context: 'work', model: { kind: 'model', modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' } },
+          nextPhases: ['done'],
+        },
+        // Another agent runs on its own models: the phase model configures the code agent only.
+        audit: {
+          name: 'Audit',
+          kind: 'working',
+          runner: { context: 'work', agentId: 'support-agent', model: { kind: 'pack', packId: 'factory-review' } },
+          nextPhases: ['done'],
         },
         review: { name: 'Review', kind: 'working', runner: { context: 'work' }, nextPhases: ['done'] },
         done: { name: 'Done', kind: 'terminal' },
@@ -398,6 +411,18 @@ describe('resolveSessionModelRoute', () => {
       const { moveTo, route } = await runSetup();
       await moveTo('build');
       expect(await route()).toEqual(reviewPack.models);
+    });
+
+    it("runs the phase's single model at its thinking level", async () => {
+      const { moveTo, route } = await runSetup();
+      await moveTo('polish');
+      expect(await route()).toEqual([{ modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' }]);
+    });
+
+    it('ignores the phase model where another agent works the phase', async () => {
+      const { moveTo, route } = await runSetup();
+      await moveTo('audit');
+      expect(await route()).toEqual(factoryPack.models);
     });
 
     it('runs the default pack again once the card moves to a phase that names none, in the same session', async () => {

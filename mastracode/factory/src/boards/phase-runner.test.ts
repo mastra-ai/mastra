@@ -192,7 +192,7 @@ describe('a phase run by a host agent', () => {
     });
   });
 
-  it("leaves the phase's model pack off the run, whichever agent the phase names", () => {
+  it("leaves the phase's model off the run, whichever agent the phase names", () => {
     const packed = defineBoard({
       id: 'packed',
       name: 'Packed',
@@ -202,13 +202,16 @@ describe('a phase run by a host agent', () => {
         triage: {
           name: 'Triage',
           kind: 'working',
-          runner: { context: 'triage', agentId: AGENT, modelPackId: 'strong' },
+          runner: { context: 'triage', agentId: AGENT, model: { kind: 'pack', packId: 'strong' } },
           nextPhases: ['build'],
         },
         build: {
           name: 'Build',
           kind: 'working',
-          runner: { skill: 'release-notes', modelPackId: 'cheap' },
+          runner: {
+            skill: 'release-notes',
+            model: { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'low' },
+          },
           nextPhases: ['done'],
         },
         done: { name: 'Done', kind: 'terminal' },
@@ -217,8 +220,8 @@ describe('a phase run by a host agent', () => {
 
     const triage = phaseRunDecision(packed, 'triage', entering('backlog'));
     expect(triage).toMatchObject({ agentId: AGENT });
-    expect(triage).not.toHaveProperty('modelPackId');
-    expect(phaseRunDecision(packed, 'build', entering('backlog'))).not.toHaveProperty('modelPackId');
+    expect(triage).not.toHaveProperty('model');
+    expect(phaseRunDecision(packed, 'build', entering('backlog'))).not.toHaveProperty('model');
   });
 
   it('leaves a code-agent phase without a skill queuing nothing', () => {

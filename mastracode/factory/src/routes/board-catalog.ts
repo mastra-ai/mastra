@@ -85,7 +85,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
                       role: phase.runner.context,
                       context: phase.runner.context,
                       agentId: phase.runner.agentId,
-                      ...(phase.runner.modelPackId ? { modelPackId: phase.runner.modelPackId } : {}),
+                      ...(phase.runner.model ? { model: { ...phase.runner.model } } : {}),
                       ...(phase.runner.skill ? { skill: phase.runner.skill } : {}),
                       ...(phase.runner.goal ? { goal: { ...phase.runner.goal } } : {}),
                       autoStart: phase.autoStart === true,
@@ -112,7 +112,10 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
             agents: [...project.agents],
             ...(project.modelPacks
               ? {
-                  modelPacks: [...project.modelPacks.modelPacks],
+                  modelPacks: project.modelPacks.modelPacks.map(pack => ({
+                    ...pack,
+                    models: pack.models.map(model => ({ ...model })),
+                  })),
                   defaultModelPackId: project.modelPacks.defaultModelPackId,
                 }
               : {}),

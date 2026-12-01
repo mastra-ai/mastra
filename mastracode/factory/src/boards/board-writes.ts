@@ -137,7 +137,8 @@ export class BoardWrites {
   /**
    * Validates a definition the way `defineBoard()` does, plus what its runners name. An agent must be
    * among `agents`, the ones the project it is stored in may name: without them, Factory's code agent.
-   * A model pack must be among `modelPacks`, that project's: without them, a phase names none.
+   * A pack a phase runs on must be among `modelPacks`, that project's: without them, a phase names
+   * no pack and no model.
    * A skill must be the app's or among `projectSkills`, the skills that project created. `null` leaves
    * the runners' skills unchecked, for a caller that checks them per project. A code board's copy is
    * also checked against the code behaviour of its board and phase keys. Returns the board as it is

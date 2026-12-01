@@ -201,25 +201,41 @@ describe('defineBoard phase fields', () => {
     expect(board.phases.build.runner?.agentId).toBe('code-agent');
   });
 
-  it('lets a phase name the model pack its runs route on, and keeps a phase without one unnamed', () => {
+  it('lets a phase name the pack or the model its runs route on, and keeps a phase without one unnamed', () => {
+    const pack = { kind: 'pack', packId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' } as const;
+    const model = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'high' } as const;
     const board = release({
       backlog: { name: 'Backlog', kind: 'resting' },
-      triage: { name: 'Triage', kind: 'working', runner: { modelPackId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' } },
+      triage: { name: 'Triage', kind: 'working', runner: { model: pack } },
+      review: { name: 'Review', kind: 'working', runner: { model } },
       build: { name: 'Build', kind: 'working', runner: { skill: 'ship' } },
     });
 
-    expect(board.phases.triage.runner?.modelPackId).toBe('5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11');
-    expect(board.phases.build.runner).not.toHaveProperty('modelPackId');
+    expect(board.phases.triage.runner?.model).toEqual(pack);
+    expect(board.phases.review.runner?.model).toEqual(model);
+    expect(board.phases.build.runner).not.toHaveProperty('model');
   });
 
-  it('refuses a model pack id no pack set could store', () => {
-    for (const modelPackId of ['two words', '', 'x'.repeat(65), 7]) {
+  it('refuses a runner.model no session could run on', () => {
+    for (const model of [
+      { kind: 'pack', packId: 'two words' },
+      { kind: 'pack', packId: 'x'.repeat(65) },
+      { kind: 'model', modelId: 'flash', thinkingLevel: 'low' },
+      { kind: 'model', modelId: 'deepseek/deepseek-flash' },
+      { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'loud' },
+      { kind: 'pack', packId: 'cheap', modelId: 'deepseek/deepseek-flash' },
+      'cheap',
+    ]) {
       expect(() =>
         release({
           backlog: { name: 'Backlog', kind: 'resting' },
-          build: { name: 'Build', kind: 'working', runner: { modelPackId } },
+          build: { name: 'Build', kind: 'working', runner: { model } as never },
         }),
-      ).toThrow(new BoardDefinitionError('Phase "build" runner.modelPackId must be a model pack id.'));
+      ).toThrow(
+        new BoardDefinitionError(
+          `Phase "build" runner.model must be { kind: 'pack', packId } or { kind: 'model', modelId: 'provider/model', thinkingLevel }.`,
+        ),
+      );
     }
   });
 

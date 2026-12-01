@@ -315,7 +315,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
       ? {
           runner: withoutUndefined({
             agentId: implicitDefault(phase.runner.agentId),
-            modelPackId: phase.runner.modelPackId,
+            model: phase.runner.model ? { ...phase.runner.model } : undefined,
             skill: phase.runner.skill,
             context: phase.runner.context,
             instructions: phase.runner.instructions,

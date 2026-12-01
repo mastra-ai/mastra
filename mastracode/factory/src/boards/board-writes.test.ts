@@ -205,7 +205,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
   const cheapBugs = {
     ...bugs,
     phases: bugs.phases.map(phase =>
-      phase.key === 'fixing' ? { ...phase, runner: { context: 'work', modelPackId: cheap.id } } : phase,
+      phase.key === 'fixing'
+        ? { ...phase, runner: { context: 'work', model: { kind: 'pack', packId: cheap.id } } }
+        : phase,
+    ),
+  };
+  const flash = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'high' } as const;
+  const flashBugs = {
+    ...bugs,
+    phases: bugs.phases.map(phase =>
+      phase.key === 'fixing' ? { ...phase, runner: { context: 'work', model: flash } } : phase,
     ),
   };
   const NO_SUCH_PACK =
@@ -235,16 +244,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
 
     await writes.create(scope, cheapBugs, writer);
     const kept = await boards.describe(scope);
-    expect(kept.registry.get('bugs')?.phases.fixing?.runner?.modelPackId).toBe('cheap');
+    expect(kept.registry.get('bugs')?.phases.fixing?.runner?.model).toEqual({ kind: 'pack', packId: 'cheap' });
     expect(kept.details.get('bugs')?.problems).toEqual([]);
-    // The board names the pack; the pack's models stay in the project's set.
-    expect(kept.modelPacks).toEqual({
-      modelPacks: [
-        { id: 'strong', name: 'Strong' },
-        { id: 'cheap', name: 'Cheap' },
-      ],
-      defaultModelPackId: 'strong',
-    });
+    // The board names the pack by id; the packs it offers carry their models for the picker.
+    expect(kept.modelPacks).toEqual({ modelPacks: [strong, cheap], defaultModelPackId: 'strong' });
 
     // Renamed, the phase still names it; no board is written in between.
     await updateProject({
@@ -252,12 +255,22 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     });
     const renamed = await boards.describe(scope);
     expect(renamed.details.get('bugs')?.problems).toEqual([]);
-    expect(renamed.modelPacks?.modelPacks[1]).toEqual({ id: 'cheap', name: 'Budget' });
+    expect(renamed.modelPacks?.modelPacks[1]).toEqual({ ...cheap, name: 'Budget' });
 
     await updateProject({ modelPackSet: { modelPacks: [strong], defaultModelPackId: strong.id } });
     const lost = await boards.describe(scope);
-    expect(lost.registry.get('bugs')?.phases.fixing?.runner?.modelPackId).toBe('cheap');
+    expect(lost.registry.get('bugs')?.phases.fixing?.runner?.model).toEqual({ kind: 'pack', packId: 'cheap' });
     expect(lost.details.get('bugs')?.problems).toEqual([NO_SUCH_PACK]);
+  });
+
+  it('stores a phase on a single model without checking it against the packs', async () => {
+    const { writes, writer, scope, boards, updateProject } = await setup();
+    await updateProject({ modelPackSet: { modelPacks: [strong], defaultModelPackId: strong.id } });
+
+    await writes.create(scope, flashBugs, writer);
+    const described = await boards.describe(scope);
+    expect(described.registry.get('bugs')?.phases.fixing?.runner?.model).toEqual(flash);
+    expect(described.details.get('bugs')?.problems).toEqual([]);
   });
 
   it("names no pack on a phase where the project's runs use each person's own packs", async () => {
@@ -273,6 +286,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     expect(
       await refusal(() => writes.create(scope, { ...cheapBugs, key: 'chores', name: 'Chores' }, writer)),
     ).toMatchObject({ status: 422, code: 'unknown_model_pack' });
+    expect(
+      await refusal(() => writes.create(scope, { ...flashBugs, key: 'chores', name: 'Chores' }, writer)),
+    ).toMatchObject({
+      status: 422,
+      code: 'unknown_model_pack',
+      message: expect.stringContaining("names model 'deepseek/deepseek-flash'"),
+    });
 
     // Taking the pack off the phase is the edit that clears the problem.
     const { key: _key, ...withoutPack } = bugs;

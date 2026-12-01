@@ -53,7 +53,13 @@ const boards = boardRegistryOf([
       review: {
         name: 'Review',
         kind: 'working',
-        runner: { context: 'work', modelPackId: reviewPack.id },
+        runner: { context: 'work', model: { kind: 'pack', packId: reviewPack.id } },
+        nextPhases: ['polish'],
+      },
+      polish: {
+        name: 'Polish',
+        kind: 'working',
+        runner: { context: 'work', model: { kind: 'model', modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' } },
         nextPhases: ['done'],
       },
       done: { name: 'Done', kind: 'terminal' },
@@ -177,6 +183,13 @@ describe('PUT /web/config/session-model', () => {
     expect(await followed.json()).toEqual({ modelSelection: { kind: 'pack', packId: reviewPack.id } });
     expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'default' });
     expect(live.switches.at(-1)).toEqual({ modelId: 'anthropic/claude-opus-4-6', thinkingLevel: 'high' });
+
+    await moveTo('polish');
+    expect(await shown()).toEqual({ kind: 'model' });
+    const onModel = await putSelection(app, { kind: 'default' }, { threadId: 'run-thread' });
+    expect(await onModel.json()).toEqual({ modelSelection: { kind: 'model' } });
+    expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'default' });
+    expect(live.switches.at(-1)).toEqual({ modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' });
 
     const picked = await putSelection(app, { kind: 'pack', packId: factoryPack.id }, { threadId: 'run-thread' });
     expect(await picked.json()).toEqual({ modelSelection: { kind: 'pack', packId: factoryPack.id } });

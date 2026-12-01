@@ -1,14 +1,16 @@
 import {
   EMPTY_MODEL_PACK_SET,
   FACTORY_MODEL_SELECTION_SETTING,
+  modelRouteModels,
   parseStoredModelSelection,
   resolveModelSelection,
 } from '@internal/factory-contract';
-import type { ModelPackModel, ModelPackSet, StoredModelSelection } from '@internal/factory-contract';
+import type { ModelPackModel, ModelPackSet, PhaseModel, StoredModelSelection } from '@internal/factory-contract';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 
+import { FACTORY_AGENT_ID } from '../boards/define-board.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
@@ -27,15 +29,15 @@ const FACTORY_PROJECT_ID = new RegExp(UUID_PATTERN);
 export interface RoutedModelDefaultsDependencies extends FactoryModelPolicyDependencies {
   modelDefaults: Pick<ModelDefaultsStorage, 'ensureReady' | 'get'>;
   workItems: FactoryModelPolicyDependencies['workItems'] & Pick<WorkItemsStorage, 'findRunBindingBySession' | 'get'>;
-  /** Each project's boards, for the pack a run's phase names. Omitted, the code boards serve. */
+  /** Each project's boards, for the pack or model a run's phase names. Omitted, the code boards serve. */
   boards?: BoardRegistry | ProjectBoardSource;
 }
 
 export interface RoutedModelDefaults {
   thinkingLevel: ThinkingLevelSetting;
   modelPackSet: ModelPackSet;
-  /** The pack named by the board phase this thread's run works its card in. */
-  phaseModelPackId?: string;
+  /** The pack or model named by the board phase this thread's run works its card in. */
+  phaseModel?: PhaseModel;
 }
 
 const UNROUTED_DEFAULTS: RoutedModelDefaults = {
@@ -97,11 +99,11 @@ async function readRoutedModelDefaults(
       : await unsignedFactoryProjectId(controller, deps);
     const project = factoryProjectId ? await deps.projects.getById({ id: factoryProjectId }) : null;
     if (!project) return UNROUTED_DEFAULTS;
-    const phaseModelPackId = await runPhaseModelPackId(controller, project, deps);
+    const phaseModel = await runPhaseModel(controller, project, deps);
     return {
       thinkingLevel: project.defaultThinkingLevel,
       modelPackSet: { modelPacks: project.modelPacks, defaultModelPackId: project.defaultModelPackId },
-      ...(phaseModelPackId ? { phaseModelPackId } : {}),
+      ...(phaseModel ? { phaseModel } : {}),
     };
   } catch (error) {
     console.warn('[factory] Could not read the model defaults; using medium and no model packs.', error);
@@ -110,16 +112,18 @@ async function readRoutedModelDefaults(
 }
 
 /**
- * The pack named by the phase this thread's run works its card in. Read on every model resolution,
- * so a card that moved to another phase of the same session changes pack with its next run.
+ * The pack or model named by the phase this thread's run works its card in. Read on every model
+ * resolution, so a card that moved to another phase of the same session changes model with its next
+ * run. Only a phase Factory's code agent runs counts: another agent runs on its own models.
  */
-async function runPhaseModelPackId(
+async function runPhaseModel(
   controller: AgentControllerRequestContext,
   project: FactoryProject,
   deps: RoutedModelDefaultsDependencies,
-): Promise<string | undefined> {
+): Promise<PhaseModel | undefined> {
   const { threadId, resourceId, sessionId } = controller;
-  if (!phaseModelPackSet(project) || !threadId || !resourceId || !sessionId) return undefined;
+  // Where the runs share no packs, the board flags a phase model as ignored, so the run ignores it too.
+  if (!phaseModelPackSet(project)?.modelPacks.length || !threadId || !resourceId || !sessionId) return undefined;
   try {
     const binding = await deps.workItems.findRunBindingBySession({
       factoryProjectId: project.id,
@@ -132,7 +136,9 @@ async function runPhaseModelPackId(
     const item = await deps.workItems.get({ orgId: binding.orgId, id: binding.workItemId });
     if (!item) return undefined;
     const boards = await toBoardSource(deps.boards).load(binding);
-    return phaseWorkedBy(boards, item, binding.role)?.runner.modelPackId;
+    const runner = phaseWorkedBy(boards, item, binding.role)?.runner;
+    if (!runner || (runner.agentId ?? FACTORY_AGENT_ID) !== FACTORY_AGENT_ID) return undefined;
+    return runner.model;
   } catch (error) {
     console.warn('[factory] Could not read the board phase of this run; using the default model pack.', error);
     return undefined;
@@ -157,10 +163,10 @@ export async function resolveSessionModelRoute(
   const controller = requestContext?.get('controller') as AgentControllerRequestContext | undefined;
   if (!controller) return [];
   const stored = parseStoredModelSelection(await controller.getThreadSetting?.(FACTORY_MODEL_SELECTION_SETTING));
-  const { modelPackSet, phaseModelPackId } = await resolveRoutedModelDefaults(requestContext, deps);
-  const pack = resolveModelSelection(modelPackSet, stored, controller.session?.modelId, phaseModelPackId);
+  const { modelPackSet, phaseModel } = await resolveRoutedModelDefaults(requestContext, deps);
+  const route = resolveModelSelection(modelPackSet, stored, controller.session?.modelId, phaseModel);
   if (!stored && modelPackSet.modelPacks.length > 0) {
-    await stampModelSelection(controller, pack ? { kind: 'default' } : { kind: 'model' });
+    await stampModelSelection(controller, route ? { kind: 'default' } : { kind: 'model' });
   }
-  return pack?.models ?? [];
+  return modelRouteModels(route);
 }
