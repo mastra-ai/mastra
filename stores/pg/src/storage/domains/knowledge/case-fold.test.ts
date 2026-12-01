@@ -37,6 +37,8 @@ it('matches like JavaScript lowercasing for named non-ASCII capitals, whatever t
     ['ΕΠΙΣΤΡΟΦΉΣ', 'επιστροφής', true],
     ['a.b*c(d)[e]{f}|g^h$+?\\', '.b*c(d)[e]{f}|g^h$+?\\', true],
     ['axb', '.b', false],
+    ['i\u0307'.repeat(4), 'i\u0307'.repeat(4), true],
+    ['İi\u0307İi\u0307', 'i\u0307'.repeat(4), true],
   ];
   const { rows } = await pool.query(`SELECT datcollate FROM pg_database WHERE datname = current_database()`);
   for (const collation of ['C', 'default']) {
