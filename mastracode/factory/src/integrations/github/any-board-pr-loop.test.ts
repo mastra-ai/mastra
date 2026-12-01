@@ -529,12 +529,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       // The builder pushes its fixes and hands the card on, which reviews them again.
       const rounds = (await h.runs(id)).filter(run => run === 'review:factory-review').length;
       const builder = await h.agent(id, 'work');
-      await builder.report(loop.board === 'work' ? 'review' : loop.review);
+      // Work names its outcome to PR review 'review'; a stored Work board, whose Building still has
+      // its self-review phase, and Ship name it after the phase itself.
+      await builder.report(loop.board === 'work' && !loop.storedWithSelfReview ? 'review' : loop.review);
       await expect(builder.runEnds()).resolves.toBe(true);
-      expect(await h.card(id)).toMatchObject({ stages: [loop.storedWithSelfReview ? loop.selfReview : loop.review] });
-      if (!loop.storedWithSelfReview) {
-        expect((await h.runs(id)).filter(run => run === 'review:factory-review')).toHaveLength(rounds + 1);
-      }
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      expect((await h.runs(id)).filter(run => run === 'review:factory-review')).toHaveLength(rounds + 1);
 
       // The merge finishes the card in the board's completing phase.
       await h.deliver(pullRequest('closed', 'delivery-merged', true));
