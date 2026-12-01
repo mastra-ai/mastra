@@ -75,19 +75,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('SkillOverridesS
     expect(await create('second')).toBeNull();
     expect(await overrides.revision(scope)).toBe(1);
     expect(await overrides.get({ ...scope, skillName: 'release-notes' })).toEqual(first);
-    // Saving it keeps it a created skill when asked to.
-    await overrides.upsert({
-      ...scope,
-      skillName: 'release-notes',
-      content: 'third',
-      baseHash: '',
-      kind: 'created',
-      updatedBy: 'user-1',
-    });
-    expect(await overrides.get({ ...scope, skillName: 'release-notes' })).toMatchObject({
-      kind: 'created',
-      content: 'third',
-    });
 
     // An edit left behind by a removed app skill gives way to a created skill.
     await save(overrides, scope, 'old-app-skill', 'edited');
@@ -145,7 +132,26 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('SkillOverridesS
     expect((await overrides.list(scope)).map(o => o.files)).toEqual([replaced]);
 
     await save(overrides, scope, 'factory-plan', 'edited');
-    expect(await overrides.get({ ...scope, skillName: 'factory-plan' })).toMatchObject({ kind: 'edit', files: {} });
+    expect((await overrides.get({ ...scope, skillName: 'factory-plan' }))?.files).toBeNull();
+  });
+
+  it("keeps an edit's own copy of the files through a save that doesn't replace them, until reset", async () => {
+    const { overrides, orgId } = await makeStorage();
+    const scope = { orgId, projectId: 'project-a', skillName: 'factory-plan' };
+    const edit = (content: string, files?: Record<string, string | null> | null) =>
+      overrides.upsert({
+        ...scope,
+        content,
+        baseHash: 'hash',
+        updatedBy: 'user-1',
+        ...(files !== undefined ? { files } : {}),
+      });
+    const files = { 'references/style.md': 'Ours.', 'assets/logo.png': null };
+
+    expect((await edit('first')).files).toBeNull();
+    expect((await edit('second', files)).files).toEqual(files);
+    expect(await edit('third')).toMatchObject({ content: 'third', files });
+    expect((await edit('fourth', null)).files).toBeNull();
   });
 
   it('creates one skill when the same name is created concurrently', async () => {

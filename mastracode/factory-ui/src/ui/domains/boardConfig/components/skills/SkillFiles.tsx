@@ -8,17 +8,20 @@ import { Suspense } from 'react';
 import { newSkillFilePath } from './skillFileDraft';
 import type { SkillFile } from './skillFileDraft';
 
-/** The files a created skill bundles next to its SKILL.md, which agents read with the skill. */
+/** The files a skill bundles next to its SKILL.md, which agents read with the skill. Binary files are listed only. */
 export function SkillFiles({
   files,
+  binaryFiles = {},
   readOnly,
   onChange,
 }: {
   files: SkillFile[];
+  binaryFiles?: Record<string, number>;
   readOnly: boolean;
   onChange: (files: SkillFile[]) => void;
 }) {
-  if (readOnly && files.length === 0) return null;
+  const binaryPaths = Object.keys(binaryFiles).sort();
+  if (readOnly && files.length === 0 && binaryPaths.length === 0) return null;
   const update = (index: number, change: Partial<SkillFile>) =>
     onChange(files.map((file, i) => (i === index ? { ...file, ...change } : file)));
 
@@ -53,6 +56,16 @@ export function SkillFiles({
           onChange={change => update(index, change)}
           onRemove={() => onChange(files.filter((_, i) => i !== index))}
         />
+      ))}
+      {binaryPaths.map(filePath => (
+        <div key={filePath} className="flex flex-wrap items-baseline gap-x-2">
+          <Txt variant="body" font="mono" className="min-w-0 break-all">
+            {filePath}
+          </Txt>
+          <Txt variant="caption" tone="muted">
+            Binary file, {formatBytes(binaryFiles[filePath])}. Agents can read it; it can't be edited here.
+          </Txt>
+        </div>
       ))}
     </section>
   );
@@ -103,4 +116,10 @@ function SkillFileRow({
       </Suspense>
     </div>
   );
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

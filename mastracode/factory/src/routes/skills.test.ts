@@ -536,6 +536,7 @@ describe('factory skills catalog route', () => {
         content: '# Release Notes',
         origin: 'folder',
         builtIn: false,
+        files: {},
       });
       expect(skills.find(s => s.name === 'factory-triage')).toMatchObject({
         content: '# Our Triage',
@@ -552,7 +553,14 @@ describe('factory skills catalog route', () => {
         createSkill({ name: 'factory-plan', description: 'Our plan', instructions: '# Our plan' }),
       ]);
       expect(skills.filter(s => s.name === 'release-notes')).toEqual([
-        { name: 'release-notes', description: 'Code notes', content: '# From code', origin: 'code', builtIn: false },
+        {
+          name: 'release-notes',
+          description: 'Code notes',
+          content: '# From code',
+          origin: 'code',
+          builtIn: false,
+          files: {},
+        },
       ]);
       expect(skills.find(s => s.name === 'factory-plan')).toMatchObject({
         content: '# Our plan',
@@ -700,6 +708,8 @@ describe('project skill edit routes', () => {
           created?: { updatedBy: string; updatedAt: string };
           originalChanged?: boolean;
           files?: Record<string, string>;
+          binaryFiles?: Record<string, number>;
+          ownFiles?: boolean;
         }[];
       };
     };
@@ -784,13 +794,47 @@ describe('project skill edit routes', () => {
       expect(performance.now() - started).toBeLessThan(2_000);
     });
 
-    it('refuses files on an edit of an app skill, which keeps the original’s', async () => {
-      const { projectA, save, skill } = await setup();
-      const response = await save(ADMIN, projectA.id, 'factory-plan', editedPlan('# Ours'), {
-        'references/extra.md': 'x',
+    it('lists an app skill’s text and binary files, and edits its own copy of them until reverted', async () => {
+      const { projectA, save, revert, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'references'));
+      mkdirSync(join(dir, 'assets'));
+      writeFileSync(join(dir, 'references', 'style.md'), 'Short sentences.');
+      writeFileSync(join(dir, 'assets', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]));
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+
+      expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
+        files: { 'references/style.md': 'Short sentences.' },
+        binaryFiles: { 'assets/logo.png': 6 },
       });
-      expect(response.status).toBe(400);
-      expect((await skill(ADMIN, projectA.id, 'factory-plan')).edited).toBeUndefined();
+      expect((await skill(ADMIN, projectA.id, 'deploy-notes')).ownFiles).toBeUndefined();
+
+      // Saving only the SKILL.md keeps following the original's files.
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited)).status).toBe(200);
+      writeFileSync(join(dir, 'references', 'style.md'), 'Shorter sentences.');
+      const followed = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(followed.files).toEqual({ 'references/style.md': 'Shorter sentences.' });
+      expect(followed.ownFiles).toBeUndefined();
+
+      // Saving files makes the edit's own copy; the binary file still comes from the original.
+      const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'scripts/tag.sh': 'git tag' });
+      expect(response.status).toBe(200);
+      writeFileSync(join(dir, 'references', 'style.md'), 'Changed again.');
+      expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
+        content: '# Ours',
+        files: { 'scripts/tag.sh': 'git tag' },
+        binaryFiles: { 'assets/logo.png': 6 },
+        ownFiles: true,
+      });
+      // A SKILL.md-only save keeps the copy.
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited)).status).toBe(200);
+      expect((await skill(ADMIN, projectA.id, 'deploy-notes')).files).toEqual({ 'scripts/tag.sh': 'git tag' });
+
+      expect((await revert(ADMIN, projectA.id, 'deploy-notes')).status).toBe(200);
+      const reverted = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(reverted.files).toEqual({ 'references/style.md': 'Changed again.' });
+      expect(reverted.ownFiles).toBeUndefined();
     });
 
     it('creates a skill with an all-digit name when the SKILL.md quotes it, as the settings editor writes it', async () => {

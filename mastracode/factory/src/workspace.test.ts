@@ -4151,6 +4151,53 @@ describe('FactorySkillSource layering', () => {
       await expect(source.readFile(at('references'))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it("serves an edit's own copy of an app skill's files, with binary files from the original", async () => {
+      const original = '---\nname: release-notes\ndescription: notes\n---\n\n# App\n';
+      const localRoot = await makeLocalRoot({ 'release-notes': original });
+      const dir = path.join(localRoot, 'release-notes');
+      await fs.mkdir(path.join(dir, 'references'));
+      await fs.mkdir(path.join(dir, 'assets'));
+      await fs.writeFile(path.join(dir, 'references', 'style.md'), 'App style.');
+      const logo = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+      await fs.writeFile(path.join(dir, 'assets', 'logo.png'), logo);
+      const content = '---\nname: release-notes\ndescription: notes\n---\n\n# Ours\n';
+      const files = { 'scripts/tag.sh': 'git tag "$1"', 'assets/logo.png': null };
+      const source = new FactorySkillSource(
+        repoFallback([]),
+        [repoRoot],
+        localRoot,
+        async () => true,
+        [],
+        async () => new Map([['release-notes', { content, updatedAt: new Date(), files }]]),
+      );
+      const at = (...parts: string[]) => path.join(FACTORY_SKILLS_MOUNT, 'release-notes', ...parts);
+
+      expect(await source.readdir(at())).toEqual([
+        { name: 'scripts', type: 'directory' },
+        { name: 'assets', type: 'directory' },
+        { name: 'SKILL.md', type: 'file' },
+      ]);
+      expect(String(await source.readFile(at('SKILL.md')))).toBe(content);
+      expect(String(await source.readFile(at('scripts', 'tag.sh')))).toBe('git tag "$1"');
+      expect(await source.readFile(at('assets', 'logo.png'))).toEqual(logo);
+      expect(await source.stat(at('assets', 'logo.png'))).toMatchObject({ type: 'file', size: 6 });
+      // The original's text files are replaced by the copy.
+      expect(await source.exists(at('references', 'style.md'))).toBe(false);
+      await expect(source.readFile(at('references', 'style.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Without its own files, an edit keeps the original's.
+      const following = new FactorySkillSource(
+        repoFallback([]),
+        [repoRoot],
+        localRoot,
+        async () => true,
+        [],
+        async () => new Map([['release-notes', { content, updatedAt: new Date() }]]),
+      );
+      expect(String(await following.readFile(at('references', 'style.md')))).toBe('App style.');
+      expect(String(await following.readFile(at('SKILL.md')))).toBe(content);
+    });
+
     it('serves a created skill whose name a stray file in the app skills folder uses', async () => {
       const localRoot = await makeLocalRoot({});
       await fs.writeFile(path.join(localRoot, 'release-notes'), 'not a skill');

@@ -83,19 +83,21 @@ function openAt(
           return HttpResponse.json({ error: 'invalid_skill', message: 'name must match' }, { status: 400 });
         }
         const createdHere = current.find(skill => skill.name === name)?.origin === 'project';
-        if (files && !createdHere) {
-          return HttpResponse.json(
-            { error: 'invalid_skill', message: 'Only created skills have files' },
-            { status: 400 },
-          );
-        }
         const { description, body } = parsedSkill(content);
         current = current.map(skill =>
           skill.name !== name
             ? skill
             : createdHere
               ? { ...skill, description, content: body, files: files ?? skill.files }
-              : { ...skill, description, content: body, ...edited, originalChanged: false },
+              : {
+                  ...skill,
+                  description,
+                  content: body,
+                  ...edited,
+                  originalChanged: false,
+                  // Saved files give the edit its own copy of them.
+                  ...(files ? { files, ownFiles: true } : {}),
+                },
         );
         return HttpResponse.json({ skill: current.find(skill => skill.name === name) });
       },
@@ -638,11 +640,45 @@ describe("a skill's page", () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
   });
 
-  it('offers no files on an app skill, whose files stay the original’s', async () => {
-    openAt(`${SKILLS_PAGE}/changelog-lint`);
+  it("edits an app skill's files into this Factory's own copy, saying the original's file changes won't show up", async () => {
+    const changelogLint = skills.find(skill => skill.name === 'changelog-lint')!;
+    const { writes, client } = openAt(`${SKILLS_PAGE}/changelog-lint`, {
+      catalog: [
+        ...skills.filter(skill => skill !== changelogLint),
+        {
+          ...changelogLint,
+          files: { 'references/rules.md': 'Keep a changelog.' },
+          binaryFiles: { 'assets/logo.png': 2048 },
+        },
+      ],
+    });
+    const user = userEvent.setup();
 
-    expect(await screen.findByRole('heading', { name: 'changelog-lint' })).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: 'Files' })).not.toBeInTheDocument();
+    const files = await screen.findByRole('region', { name: 'Files' });
+    expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('references/rules.md');
+    expect(within(files).getByText('assets/logo.png')).toBeInTheDocument();
+    expect(within(files).getByText(/Binary file, 2\.0 KB\./)).toBeInTheDocument();
+    expect(screen.queryByText(/uses its own copy of the skill's files/)).not.toBeInTheDocument();
+
+    // A description-only save leaves the files following the original.
+    await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+    expect(screen.queryByText(/Saving keeps this Factory's own copy/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].files).toBeUndefined();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument());
+
+    await user.click(within(files).getByRole('textbox', { name: 'Contents of references/rules.md' }));
+    await user.keyboard('Always. ');
+    expect(screen.getByText(/Saving keeps this Factory's own copy of the skill's files/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1].files).toEqual({ 'references/rules.md': 'Always. Keep a changelog.' });
+    expect(
+      await screen.findByText(/This Factory uses its own copy of the skill's files, so changes to the original's/),
+    ).toBeInTheDocument();
+    await waitForMutationsIdle(client);
   });
 
   it('deletes a skill this Factory created once confirmed, and offers no revert for it', async () => {

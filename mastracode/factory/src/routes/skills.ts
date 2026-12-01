@@ -13,6 +13,7 @@ import {
   originalSkillInfo,
   readFactorySkillOriginals,
 } from '../skills/catalog.js';
+import type { FactorySkillOriginal } from '../skills/catalog.js';
 import { formatSkillMessage, resolveSkillInvocation, SkillInvocationError } from '../skills/service.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -21,6 +22,11 @@ import type { SourceControlStorageHandle } from '../storage/domains/source-contr
 import { FACTORY_ROUTE_CONTRACTS, skillCreateBodySchema, skillOverrideSaveRequestSchema } from './contracts.js';
 import type { RouteDependencies } from './route.js';
 import { loose, Route } from './route.js';
+
+/** The original's binary files, which an edit's copy of the files keeps serving from the original. */
+function keepBinaryFiles(original: FactorySkillOriginal): Record<string, null> {
+  return Object.fromEntries(Object.keys(original.binaryFiles).map(filePath => [filePath, null]));
+}
 
 const MAX_SESSION_ID_LENGTH = 512;
 const MAX_ARGUMENTS_LENGTH = 16_384;
@@ -274,20 +280,17 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
           400,
         );
       }
-      if (original && request.data.files) {
-        return c.json(
-          {
-            error: 'invalid_skill',
-            message: 'Only skills the project created can have files. Edits keep the original’s.',
-          },
-          400,
-        );
-      }
+      const { files } = request.data;
       const write = { ...scope, content: request.data.content, updatedBy: access.userId };
       // A created skill is only updated while it exists, so a save racing a delete doesn't bring it back.
       const saved = original
-        ? await overrides!.storage.upsert({ ...write, baseHash: hashSkillContent(original.raw), kind: 'edit' })
-        : await overrides!.storage.updateCreated({ ...write, files: request.data.files });
+        ? await overrides!.storage.upsert({
+            ...write,
+            baseHash: hashSkillContent(original.raw),
+            // An edit's copy keeps serving the original's binary files, which the project can't edit.
+            ...(files ? { files: { ...keepBinaryFiles(original), ...files } } : {}),
+          })
+        : await overrides!.storage.updateCreated({ ...write, files });
       if (!saved) return c.json({ error: 'not_found', message: `Skill "${name}" not found.` }, 404);
       await overrides!.audit.emit({
         context: c,

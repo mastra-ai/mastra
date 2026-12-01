@@ -48,8 +48,15 @@ export interface FactorySkillInfo {
   edited?: { updatedBy: string; updatedAt: string };
   /** Set for a skill the project created (`origin: 'project'`): who saved it last, and when. */
   created?: { updatedBy: string; updatedAt: string };
-  /** A created skill's other files by skill-relative path (`references/…`, `scripts/…`, `assets/…`). */
+  /** The skill's text files besides SKILL.md, by skill-relative path (`references/…`, `scripts/…`, `assets/…`). */
   files?: Record<string, string>;
+  /** The skill's binary files by skill-relative path, with their size in bytes. They can be read but not edited. */
+  binaryFiles?: Record<string, number>;
+  /**
+   * True when the project's edit has its own copy of the files, so changes to the original's files don't show up
+   * until the edit is reverted.
+   */
+  ownFiles?: boolean;
   /** True when the code, folder, or bundled SKILL.md changed since the project's edit was made. */
   originalChanged?: boolean;
 }
@@ -58,6 +65,46 @@ export interface FactorySkillInfo {
 export interface FactorySkillOriginal {
   raw: string;
   origin: FactorySkillOrigin;
+  /** Text files besides SKILL.md by skill-relative path. */
+  files: Record<string, string>;
+  /** Binary files by skill-relative path, with their size in bytes. */
+  binaryFiles: Record<string, number>;
+}
+
+/** Text when the bytes decode as UTF-8 without NUL bytes, else `null`. */
+function asText(content: string | Buffer): string | null {
+  if (typeof content === 'string') return content;
+  if (content.includes(0)) return null;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(content);
+  } catch {
+    return null;
+  }
+}
+
+/** Reads every file of a skill folder besides SKILL.md, split into text and binary files. */
+async function readSkillFiles(
+  source: SkillSource,
+  skillDir: string,
+): Promise<Pick<FactorySkillOriginal, 'files' | 'binaryFiles'>> {
+  const files: Record<string, string> = {};
+  const binaryFiles: Record<string, number> = {};
+  const walk = async (inner: string, depth: number): Promise<void> => {
+    if (depth > 20) return;
+    for (const entry of await source.readdir(join(skillDir, inner))) {
+      const filePath = inner === '' ? entry.name : `${inner}/${entry.name}`;
+      if (entry.type === 'directory') {
+        await walk(filePath, depth + 1);
+      } else if (filePath !== 'SKILL.md') {
+        const content = await source.readFile(join(skillDir, filePath));
+        const text = asText(content);
+        if (text === null) binaryFiles[filePath] = content.length;
+        else files[filePath] = text;
+      }
+    }
+  };
+  await walk('', 0);
+  return { files, binaryFiles };
 }
 
 /** Fingerprint of an original SKILL.md, stored with an edit so the catalog can tell when the original moved on. */
@@ -124,7 +171,7 @@ export async function readFactorySkillOriginals(
       : localRoot && existsSync(join(localRoot, name, 'SKILL.md'))
         ? 'folder'
         : 'bundled';
-    originals.set(name, { raw, origin });
+    originals.set(name, { raw, origin, ...(await readSkillFiles(source, join(FACTORY_SKILLS_MOUNT, name))) });
   }
   return originals;
 }
@@ -137,26 +184,48 @@ export function createdSkillInfo(created: SkillOverrideRecord): FactorySkillInfo
     origin: 'project',
     builtIn: false,
     created: { updatedBy: created.updatedBy, updatedAt: created.updatedAt.toISOString() },
-    files: created.files,
+    files: Object.fromEntries(
+      Object.entries(created.files ?? {}).filter((entry): entry is [string, string] => entry[1] !== null),
+    ),
   };
 }
 
 /** The catalog entry of a code, folder, or bundled skill, showing the project's `edit` of it when it has one. */
 export function originalSkillInfo(
   name: string,
-  { raw, origin }: FactorySkillOriginal,
+  original: FactorySkillOriginal,
   edit?: SkillOverrideRecord,
 ): FactorySkillInfo {
+  const { raw, origin } = original;
   const builtIn = FACTORY_SKILL_NAMES.has(name);
-  if (!edit) return { name, ...parseSkillMarkdown(name, raw), origin, builtIn };
+  if (!edit) return { name, ...parseSkillMarkdown(name, raw), origin, builtIn, ...originalFiles(original) };
   return {
     name,
     ...parseSkillMarkdown(name, edit.content),
     origin,
     builtIn,
+    ...(edit.kind === 'edit' && edit.files ? editFiles(edit.files, original) : originalFiles(original)),
     edited: { updatedBy: edit.updatedBy, updatedAt: edit.updatedAt.toISOString() },
     originalChanged: hashSkillContent(raw) !== edit.baseHash,
   };
+}
+
+function originalFiles({ files, binaryFiles }: FactorySkillOriginal): Pick<FactorySkillInfo, 'files' | 'binaryFiles'> {
+  return { files, ...(Object.keys(binaryFiles).length > 0 ? { binaryFiles } : {}) };
+}
+
+/** An edit's own copy of the files; a binary file it keeps is listed while the original still has it. */
+function editFiles(
+  own: NonNullable<SkillOverrideRecord['files']>,
+  original: FactorySkillOriginal,
+): Pick<FactorySkillInfo, 'files' | 'binaryFiles' | 'ownFiles'> {
+  const files: Record<string, string> = {};
+  const binaryFiles: Record<string, number> = {};
+  for (const [filePath, content] of Object.entries(own)) {
+    if (content !== null) files[filePath] = content;
+    else if (Object.hasOwn(original.binaryFiles, filePath)) binaryFiles[filePath] = original.binaryFiles[filePath]!;
+  }
+  return { files, ...(Object.keys(binaryFiles).length > 0 ? { binaryFiles } : {}), ownFiles: true };
 }
 
 /**
