@@ -18,7 +18,6 @@ import {
   laneText,
   movesCardsOnly,
   shadowedBy,
-  skipsOutsidersOn,
   defaultOutcomes,
   DEFAULT_SESSION,
   exitToolOutcome,
@@ -46,7 +45,6 @@ export interface RuleLine {
   filed: number | undefined;
   /** The place of the rule above that takes everything first, so this one never runs. */
   hiddenBy: number | undefined;
-  skipsOutsiders: boolean;
   movesCardsOnly: boolean;
   skips: RuleSkips | undefined;
 }
@@ -110,7 +108,6 @@ export function ruleLines(
         label: ruleLabel(rule, event),
         filed: isOpenedLane(event) ? extras.filed?.get(rule.id) : undefined,
         hiddenBy: hider === -1 ? undefined : hider + 1,
-        skipsOutsiders: skipsOutsidersOn(rule, event),
         movesCardsOnly: movesCardsOnly(rule, event),
         skips: extras.skips?.get(rule.id),
       };
@@ -265,8 +262,8 @@ export interface RuleNote {
   /** Warnings mark the rule's chip; the rest only explain it. */
   tone: 'warning' | 'muted';
   text: string;
-  /** A note the rule panel acts on: the latest skipped item, or letting outside authors match. */
-  kind?: 'skips' | 'outsiders';
+  /** A note the rule panel acts on: the latest skipped item. */
+  kind?: 'skips';
 }
 
 /** What is worth knowing about a rule on one trigger, worst first. */
@@ -280,9 +277,6 @@ export function ruleNotes(line: RuleLine): RuleNote[] {
   }
   if (!line.rule.enabled) notes.push({ tone: 'muted', text: 'Off, skipped' });
   if (line.skips) notes.push({ tone: 'muted', text: skipText(line.skips), kind: 'skips' });
-  if (line.skipsOutsiders) {
-    notes.push({ tone: 'muted', text: 'Skips outside authors’ pull requests (older rule).', kind: 'outsiders' });
-  }
   if (line.movesCardsOnly) notes.push({ tone: 'muted', text: 'Moves cards only: files no new pull requests.' });
   if (isLegacyOpened(line.rule)) {
     notes.push({ tone: 'muted', text: 'Listens on Issue or pull request opened (legacy).' });
