@@ -95,6 +95,8 @@ const CONVERSATION = 'conversation:';
 const OPEN_SPANS = 'openSpans';
 /** Per-trace key of the spans each model span waits for, by its span id. */
 const WAITS_FOR = 'waitsFor';
+/** Per-trace key of the parent and type of each span whose parent started here, by span id. */
+const SPAN_TREE = 'spanTree';
 /** Spans `recordConversation` reads. */
 const CONVERSATION_SPANS = new Set<SpanType>([
   SpanType.MODEL_INFERENCE,
@@ -432,9 +434,9 @@ export class LangSmithExporter extends TrackingExporter<
   }
 
   /**
-   * Notes which spans had ended when a model call started, or when a generation ended: its run is
-   * built from them. Events arrive here in the order they happen, before an async
-   * customSpanFormatter or a slow parent build can reorder them.
+   * Notes which spans of its generation had ended when a model call started, or when the
+   * generation ended: its run is built from them. Events arrive here in the order they happen,
+   * before an async customSpanFormatter or a slow parent build can reorder them.
    */
   override async exportTracingEvent(event: TracingEvent): Promise<void> {
     const span = event.exportedSpan;
@@ -442,14 +444,51 @@ export class LangSmithExporter extends TrackingExporter<
     const isEnd = event.type === TracingEventType.SPAN_ENDED;
     if ((isStart || isEnd) && !span.isEvent && !this.isDisabled && !this.#isShutDown) {
       const traceData = this.getTraceData({ traceId: span.traceId, method: 'exportTracingEvent' });
-      const open = this.#openSpans(traceData);
-      if ((isStart && span.type === SpanType.MODEL_INFERENCE) || (isEnd && span.type === SpanType.MODEL_GENERATION)) {
-        const ended = [...open].filter(([, hasEnded]) => hasEnded).map(([id]) => id);
-        if (ended.length > 0) this.#waitsFor(traceData).set(span.id, ended);
+      const tree = this.#spanTree(traceData);
+      // A span whose parent a spanFilter dropped is never built here, so nothing waits for it.
+      if (isStart && (span.isRootSpan || !span.parentSpanId || tree.has(span.parentSpanId))) {
+        tree.set(span.id, { parentSpanId: span.parentSpanId, type: span.type });
       }
-      if (CONVERSATION_SPANS.has(span.type) && (isStart || open.has(span.id))) open.set(span.id, isEnd);
+      const open = this.#openSpans(traceData);
+      const generationId =
+        isEnd && span.type === SpanType.MODEL_GENERATION
+          ? span.id
+          : isStart && span.type === SpanType.MODEL_INFERENCE
+            ? this.#generationOf(span.id, tree)
+            : undefined;
+      if (generationId) {
+        const ended = [...open].filter(([id, hasEnded]) => hasEnded && this.#isUnder(id, generationId, tree));
+        if (ended.length > 0)
+          this.#waitsFor(traceData).set(
+            span.id,
+            ended.map(([id]) => id),
+          );
+      }
+      if (CONVERSATION_SPANS.has(span.type) && (isStart ? tree.has(span.id) : open.has(span.id))) {
+        open.set(span.id, isEnd);
+      }
     }
     await super.exportTracingEvent(event);
+  }
+
+  #spanTree(traceData: LangSmithTraceData): Map<string, { parentSpanId?: string; type: SpanType }> {
+    let tree = traceData.getExtraValue(SPAN_TREE) as Map<string, { parentSpanId?: string; type: SpanType }> | undefined;
+    if (!tree) traceData.setExtraValue(SPAN_TREE, (tree = new Map()));
+    return tree;
+  }
+
+  #isUnder(spanId: string, ancestorId: string, tree: Map<string, { parentSpanId?: string }>): boolean {
+    for (let id = tree.get(spanId)?.parentSpanId; id; id = tree.get(id)?.parentSpanId) {
+      if (id === ancestorId) return true;
+    }
+    return false;
+  }
+
+  #generationOf(spanId: string, tree: Map<string, { parentSpanId?: string; type: SpanType }>): string | undefined {
+    for (let id = tree.get(spanId)?.parentSpanId; id; id = tree.get(id)?.parentSpanId) {
+      if (tree.get(id)?.type === SpanType.MODEL_GENERATION) return id;
+    }
+    return undefined;
   }
 
   protected override async _finishSpan(args: { span: AnyExportedSpan; traceData: LangSmithTraceData }): Promise<void> {

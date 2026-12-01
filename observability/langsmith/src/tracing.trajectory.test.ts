@@ -303,6 +303,17 @@ describe('LangSmith trajectory of an agent turn', () => {
     expect(counts.reduce((sum, count) => sum + count, 0)).toBe((await stream.totalUsage).totalTokens);
   });
 
+  it('sends the runs without waiting when a filter drops the parent of spans they would wait for', async () => {
+    const { agent, runs } = setup({ spanFilter: span => span.type !== SpanType.MODEL_STEP });
+    const stream = await agent.stream(QUESTION);
+    await stream.consumeStream();
+
+    await vi.waitFor(
+      () => expect([...runs.values()].find(run => run.name === "llm: 'gpt-4o-mini'")?.end_time).toBeDefined(),
+      { timeout: 3000 },
+    );
+  });
+
   it('shows the approved tool call after the run is resumed, without counting the suspended call again', async () => {
     const { agent, llmRuns } = setup({ requireApproval: true });
     const suspended = await agent.stream(QUESTION);
