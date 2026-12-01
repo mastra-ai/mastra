@@ -22,4 +22,4 @@ if (first) {
 
 `renameAccount(providerId, accountId, label)` now only renames an account that belongs to `providerId`. Before, an id from another provider's pool was renamed too.
 
-The pool rules (deduping, switch order, active account) now live in `@mastra/code-sdk/auth/account-registry` so other credential stores can share them. Account-switch and model-fallback notice types and formatters live in `@mastra/code-sdk/auth/account-switch`, which has no Node.js imports and can be used in the browser. Existing imports from `@mastra/code-sdk/auth/account-rotation-processor` keep working.
+The pool rules (deduping, switch order, active account) now live in `@mastra/code-sdk/auth/account-registry` so other credential stores can share them. The account-switch notice types and formatters live in `@mastra/code-sdk/auth/account-switch`, which has no Node.js imports and can be used in the browser. It holds only the account-switch names; model-fallback notice types and formatters come from `@mastra/code-sdk/model-fallback`. Existing imports from `@mastra/code-sdk/auth/account-rotation-processor` keep working.
