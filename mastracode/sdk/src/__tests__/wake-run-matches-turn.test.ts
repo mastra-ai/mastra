@@ -132,3 +132,39 @@ describe.each(['build', 'plan'])('a wake run in %s mode', modeId => {
     expect(errors).toEqual([]);
   });
 });
+
+describe('a wake run on a thread saved in another mode', () => {
+  it("uses the thread's saved mode, not the session's current mode", async () => {
+    const { controller, session, agent, requests, errors } = await start('plan');
+
+    await session.sendMessage({ content: 'Hello.' });
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
+    const planTurn = endingWith(requests, content => content === 'Hello.');
+    expect(planTurn).toBeDefined();
+
+    // The session moves to build mode, but the thread keeps plan as its saved mode.
+    await session.mode.switch({ modeId: 'build' });
+    const threadId = session.thread.getId()!;
+    await session.thread.setSettingOn({ threadId, key: 'currentModeId', value: 'plan' });
+    expect(session.mode.get()).toBe('build');
+
+    const sent = await agent.sendNotificationSignal(
+      { source: 'inbox', kind: 'task', priority: 'high', summary: 'Wake up.' },
+      { resourceId: session.identity.getResourceId(), threadId },
+    );
+    expect(sent.decision).toMatchObject({ action: 'deliver' });
+    const isWake = (content: string) => content.startsWith('<notification');
+    await vi.waitFor(() => expect(endingWith(requests, isWake)).toBeDefined(), { timeout: 10_000 });
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
+    const wake = endingWith(requests, isWake)!;
+
+    const modes = controller.listModes();
+    const buildInstructions = modes.find(mode => mode.id === 'build')!.instructions!;
+    const planInstructions = modes.find(mode => mode.id === 'plan')!.instructions!;
+    expect(systemText(wake).join('\n')).toContain(planInstructions);
+    expect(systemText(wake).join('\n')).not.toContain(buildInstructions);
+    expect(toolNames(wake)).toEqual(toolNames(planTurn!));
+    expect(systemText(wake)).toEqual(systemText(planTurn!));
+    expect(errors).toEqual([]);
+  });
+});
