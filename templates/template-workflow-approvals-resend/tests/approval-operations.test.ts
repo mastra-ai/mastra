@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { createApprovalStep, approvalOutputSchema } from '../src/mastra/approvals/step.ts';
 import { proposalSchema } from '../src/mastra/approvals/policy.ts';
+import { ResumeCoordinator } from '../src/mastra/approvals/dispatch.ts';
 import { DISPATCHES, OUTCOMES, REQUESTS, type ApprovalRequest } from '../src/mastra/approvals/repository.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../src/mastra/approvals/submission.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
@@ -322,6 +323,47 @@ test('a delayed final resume stays reconcilable after its lease expires', async 
   assert.equal(finished.attempts, 8);
   assert.equal(finished.claimExpiresAt, null);
   assert.equal((await repository.outcome(request.id))?.protectedEffect, true);
+  assert.equal(await fixture.storage.ops.count!(OUTCOMES, { approvalId: request.id }), 1);
+});
+
+test('a second coordinator reconciles late native success without another resume', async t => {
+  const fixture = await httpFixture(t);
+  const { request, links } = await fixture.pending('late-resume');
+  await fixture.browser(links.approve);
+  const { repository, checkpoints, service, dispatch } = fixture.approvals;
+  const second = new ResumeCoordinator({ repository, checkpoints, service, now: fixture.time });
+  await fixture.storage.ops.updateMany(DISPATCHES, { approvalId: request.id }, { attempts: 7, claimVersion: 7 });
+  const workflow = fixture.runtime.mastra.getWorkflowById(request.workflowId);
+  const run = await workflow.createRun({ runId: request.runId });
+  const resume = run.resume.bind(run);
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const paused = t.mock.method(run, 'resume', async (...args: Parameters<typeof resume>) => {
+    await waiting;
+    return resume(...args);
+  });
+  t.mock.method(workflow, 'createRun', async () => run);
+  try {
+    await dispatch.reconcile();
+    await until(async () => paused.mock.callCount(), Boolean);
+    const row = await repository.dispatch(request.id);
+    assert.ok(row?.claimExpiresAt);
+    fixture.setTime(row.claimExpiresAt + 1);
+    await second.reconcile();
+    assert.equal((await repository.dispatch(request.id))?.state, 'attention_required');
+  } finally {
+    release();
+  }
+
+  await until(
+    () => fixture.snapshot(request.runId),
+    snapshot => snapshot?.status === 'success',
+  );
+  await second.reconcile();
+  assert.equal((await repository.dispatch(request.id))?.state, 'resumed');
+  assert.equal(paused.mock.callCount(), 1);
   assert.equal(await fixture.storage.ops.count!(OUTCOMES, { approvalId: request.id }), 1);
 });
 

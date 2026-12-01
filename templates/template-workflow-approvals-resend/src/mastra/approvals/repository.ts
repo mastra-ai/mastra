@@ -348,6 +348,18 @@ export class ApprovalRepository {
     );
   }
 
+  /** Finds exhausted resume attempts whose native call may still have completed. */
+  async exhaustedResumes(): Promise<ResumeDispatch[]> {
+    await this.initialize();
+    return recoveryIO('read', () =>
+      this.storage.ops.findMany<ResumeDispatch>(DISPATCHES, {
+        action: 'resume',
+        state: 'attention_required',
+        errorCategory: { in: ['attempt-limit-reached', 'native-resume-failed'] },
+      }),
+    );
+  }
+
   /** Pages overdue requests and eligible notification work as of the start of the pass, in deadline order. */
   async *unresolved(
     now: number,

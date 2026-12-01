@@ -44,9 +44,11 @@ export class ResumeCoordinator {
     for (const id of this.pendingResumes.keys()) {
       if (!active.has(id)) this.pendingResumes.delete(id);
     }
-    for (const row of rows) {
+    const exhausted = await this.options.repository.exhaustedResumes();
+    for (const row of [...rows, ...exhausted]) {
       try {
-        await this.dispatch(row);
+        if (row.state === 'attention_required') await this.reconcileExhaustedResume(row);
+        else await this.dispatch(row);
       } catch {
         emitApprovalEvent(this.options.log, {
           approvalId: row.approvalId,
@@ -54,6 +56,15 @@ export class ResumeCoordinator {
           category: 'storage-or-checkpoint',
         });
       }
+    }
+  }
+
+  private async reconcileExhaustedResume(row: ResumeDispatch): Promise<void> {
+    const { service, checkpoints } = this.options;
+    const request = await service.recorded(row, row.approvalId);
+    const { workflowId, runId, stepId, operationDigest, id: approvalId } = request;
+    if ((await checkpoints.read({ workflowId, runId, stepId, operationDigest, approvalId })) === 'consumed') {
+      await this.finish(row, 'resumed', null);
     }
   }
 
@@ -192,7 +203,7 @@ export class ResumeCoordinator {
     const changed = await this.options.repository.transaction(async ops => {
       return await ops.updateMany(
         DISPATCHES,
-        { approvalId: claim.approvalId, state: 'dispatching', claimVersion: claim.claimVersion },
+        { approvalId: claim.approvalId, state: claim.state, claimVersion: claim.claimVersion },
         {
           state,
           claimExpiresAt: null,
