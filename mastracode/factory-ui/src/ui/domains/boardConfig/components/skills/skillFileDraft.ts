@@ -61,3 +61,14 @@ export function skillFilesProblem(files: SkillFile[]): string | undefined {
   }
   return undefined;
 }
+
+/** Why a file can't be saved next to the read-only files the skill keeps from its original, if it can't. */
+export function readOnlyFileProblem(files: SkillFile[], readOnlyPaths: readonly string[]): string | undefined {
+  for (const { path } of files) {
+    const other = readOnlyPaths.find(
+      kept => kept === path || kept.startsWith(`${path}/`) || path.startsWith(`${kept}/`),
+    );
+    if (other !== undefined) return `"${path}" clashes with "${other}", which can't be edited here.`;
+  }
+  return undefined;
+}

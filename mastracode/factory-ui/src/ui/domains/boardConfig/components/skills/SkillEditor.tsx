@@ -8,7 +8,13 @@ import { useFactorySkillEditMutation } from '../../../../../hooks/useFactorySkil
 import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import { DiscardChangesDialog } from '../DiscardChangesDialog';
 import { SkillFiles } from './SkillFiles';
-import { sameSkillFiles, skillFileList, skillFileRecord, skillFilesProblem } from './skillFileDraft';
+import {
+  readOnlyFileProblem,
+  sameSkillFiles,
+  skillFileList,
+  skillFileRecord,
+  skillFilesProblem,
+} from './skillFileDraft';
 import type { SkillFile } from './skillFileDraft';
 import { composeSkillMarkdown } from './skillMarkdown';
 import { SkillBadges } from '@mastra/playground-ui/domains/factory';
@@ -31,12 +37,13 @@ export function SkillEditor({
   const remove = useFactorySkillEditMutation(factoryId);
   const pending = save.isPending || remove.isPending;
   const edits = useSkillEdits({ description: skill.description, instructions: skill.content }, { pending });
-  // Only a skill this Factory created has files of its own; an edit keeps the original's.
-  const hasFiles = skill.origin === 'project';
   const savedFiles = useMemo(() => skillFileList(skill.files), [skill.files]);
   const [editedFiles, setEditedFiles] = useState<SkillFile[]>();
   const files = editedFiles ?? savedFiles;
-  const filesChanged = hasFiles && !sameSkillFiles(files, savedFiles);
+  // Files are only sent when changed, so an edit of an app skill keeps following the original's files until then.
+  const filesChanged = !sameSkillFiles(files, savedFiles);
+  // Saving changed files of an app skill gives this Factory its own copy of them.
+  const copiesFiles = filesChanged && skill.origin !== 'project' && !skill.ownFiles;
   // Like the text fields: files edited back to the saved ones stop being a draft, unless a save is in flight.
   const setFiles = (next: SkillFile[]) =>
     setEditedFiles(!pending && sameSkillFiles(next, savedFiles) ? undefined : next);
@@ -58,7 +65,7 @@ export function SkillEditor({
           frontmatter: skill.frontmatter,
           instructions: sent.instructions,
         }),
-        ...(hasFiles ? { files: skillFileRecord(sentFiles) } : {}),
+        ...(!sameSkillFiles(sentFiles, savedFiles) ? { files: skillFileRecord(sentFiles) } : {}),
       },
       {
         onSuccess: () => {
@@ -85,7 +92,11 @@ export function SkillEditor({
       <SharedSkillEditor
         edits={edits}
         readOnly={!canEdit}
-        status="Unsaved changes for this Factory. Running sessions keep the version they started with."
+        status={
+          copiesFiles
+            ? "Saving keeps this Factory's own copy of the skill's files. Changes to the original's files won't show up until you revert."
+            : 'Unsaved changes for this Factory. Running sessions keep the version they started with.'
+        }
         saving={save.isPending}
         busy={remove.isPending}
         error={save.error?.message}
@@ -95,7 +106,11 @@ export function SkillEditor({
           save.reset();
         }}
         dirty={filesChanged}
-        problem={hasFiles ? skillFilesProblem(files) : undefined}
+        problem={
+          filesChanged
+            ? (skillFilesProblem(files) ?? readOnlyFileProblem(files, Object.keys(skill.readOnlyFiles ?? {})))
+            : undefined
+        }
         notices={
           <>
             <div className="flex min-h-8 flex-wrap items-center gap-2 empty:hidden">
@@ -170,10 +185,18 @@ export function SkillEditor({
                 </Notice.Message>
               </Notice>
             )}
+            {skill.ownFiles && (
+              <Notice variant="info" role="note">
+                <Notice.Message>
+                  This Factory uses its own copy of the skill's files, so changes to the original's files won't show up.
+                  Revert to use the original's files again.
+                </Notice.Message>
+              </Notice>
+            )}
           </>
         }
       >
-        {hasFiles && <SkillFiles files={files} readOnly={!canEdit} onChange={setFiles} />}
+        <SkillFiles files={files} readOnlyFiles={skill.readOnlyFiles} readOnly={!canEdit} onChange={setFiles} />
       </SharedSkillEditor>
 
       <DiscardChangesDialog

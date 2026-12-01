@@ -8,17 +8,20 @@ import { Suspense } from 'react';
 import { newSkillFilePath } from './skillFileDraft';
 import type { SkillFile } from './skillFileDraft';
 
-/** The files a created skill bundles next to its SKILL.md, which agents read with the skill. */
+/** The files a skill bundles next to its SKILL.md, which agents read with the skill. Read-only files are listed with their size. */
 export function SkillFiles({
   files,
+  readOnlyFiles = {},
   readOnly,
   onChange,
 }: {
   files: SkillFile[];
+  readOnlyFiles?: Record<string, number>;
   readOnly: boolean;
   onChange: (files: SkillFile[]) => void;
 }) {
-  if (readOnly && files.length === 0) return null;
+  const readOnlyPaths = Object.keys(readOnlyFiles).sort();
+  if (readOnly && files.length === 0 && readOnlyPaths.length === 0) return null;
   const update = (index: number, change: Partial<SkillFile>) =>
     onChange(files.map((file, i) => (i === index ? { ...file, ...change } : file)));
 
@@ -53,6 +56,16 @@ export function SkillFiles({
           onChange={change => update(index, change)}
           onRemove={() => onChange(files.filter((_, i) => i !== index))}
         />
+      ))}
+      {readOnlyPaths.map(filePath => (
+        <div key={filePath} className="flex flex-wrap items-baseline gap-x-2">
+          <Txt variant="body" font="mono" className="min-w-0 break-all">
+            {filePath}
+          </Txt>
+          <Txt variant="caption" tone="muted">
+            {formatBytes(readOnlyFiles[filePath])}. Agents can read this file, but it can't be edited here.
+          </Txt>
+        </div>
       ))}
     </section>
   );
@@ -103,4 +116,10 @@ function SkillFileRow({
       </Suspense>
     </div>
   );
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

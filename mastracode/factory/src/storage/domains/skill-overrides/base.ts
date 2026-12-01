@@ -18,13 +18,17 @@ export interface SkillOverrideRecord {
   baseHash: string;
   kind: SkillOverrideKind;
   /**
-   * A created skill's other files by skill-relative path (`references/…`, `scripts/…`, `assets/…`); empty for an
-   * edit, whose skill's files come from the original.
+   * The skill's other files by skill-relative path (`references/…`, `scripts/…`, `assets/…`). Always set for a
+   * created skill. For an edit, `null` until the project changes the files: the original's are served. Then the
+   * edit holds its own copy, and a `null` value serves the original's bytes for that path (binary files).
    */
-  files: Record<string, string>;
+  files: SkillFiles | null;
   updatedBy: string;
   updatedAt: Date;
 }
+
+/** Skill-relative path → text content, or `null` for the original's bytes (binary files an edit keeps). */
+export type SkillFiles = Record<string, string | null>;
 
 /** Every override of one project, read at one revision. */
 export interface SkillOverrideSnapshot {
@@ -47,6 +51,14 @@ interface CreatedSkillWrite extends SkillScope {
   updatedBy: string;
 }
 
+interface EditWrite extends SkillScope {
+  content: string;
+  baseHash: string;
+  /** Replaces the edit's own copy of the files; `null` goes back to the original's. Omitted keeps them. */
+  files?: SkillFiles | null;
+  updatedBy: string;
+}
+
 export const SKILL_OVERRIDES_SCHEMA: CollectionSchema = {
   name: 'factory_skill_overrides',
   columns: {
@@ -58,7 +70,7 @@ export const SKILL_OVERRIDES_SCHEMA: CollectionSchema = {
     base_hash: { type: 'text' },
     // Added after the first release; rows stored before it are edits.
     kind: { type: 'text', default: 'edit' },
-    // Added after created skills; null on rows stored before it and on edits.
+    // Added after created skills; null on rows stored before it and on edits serving the original's files.
     files: { type: 'json', nullable: true },
     updated_by: { type: 'text' },
     updated_at: { type: 'timestamp' },
@@ -92,7 +104,7 @@ interface SkillOverrideDbRow extends Record<string, unknown> {
   content: string;
   base_hash: string;
   kind: string;
-  files: Record<string, string> | null;
+  files: SkillFiles | null;
   updated_by: string;
   updated_at: Date;
 }
@@ -113,7 +125,7 @@ function toRecord(row: SkillOverrideDbRow): SkillOverrideRecord {
     content: row.content,
     baseHash: row.base_hash,
     kind: row.kind === 'created' ? 'created' : 'edit',
-    files: row.files ?? {},
+    files: row.kind === 'created' ? (row.files ?? {}) : row.files,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
   };
@@ -169,33 +181,26 @@ export class SkillOverridesStorage extends FactoryStorageDomain {
     return row ? toRecord(row) : null;
   }
 
-  /** Saves the project's SKILL.md for a skill, replacing any stored one. `kind` defaults to `edit`. */
-  async upsert({
-    content,
-    baseHash,
-    kind = 'edit',
-    updatedBy,
-    skillName,
-    ...scope
-  }: SkillScope & {
-    content: string;
-    baseHash: string;
-    kind?: SkillOverrideKind;
-    updatedBy: string;
-  }): Promise<SkillOverrideRecord> {
+  /**
+   * Saves the project's edit of an app skill, replacing any stored row. An edit's own copy of the files is kept
+   * unless `files` replaces it; a created skill's files never carry over into an edit.
+   */
+  async upsert({ content, baseHash, files, updatedBy, skillName, ...scope }: EditWrite): Promise<SkillOverrideRecord> {
     await this.#ensureRevisionRow(scope);
     return this.storage.withTransaction(async ops => {
       const now = await this.#bumpRevision(ops, scope);
+      const skill = { ...projectWhere(scope), skill_name: skillName };
+      const existing =
+        files === undefined ? await ops.findOne<SkillOverrideDbRow>('factory_skill_overrides', skill) : null;
       const row = await ops.upsertOne<SkillOverrideDbRow>(
         'factory_skill_overrides',
         ['org_id', 'factory_project_id', 'skill_name'],
         {
-          ...projectWhere(scope),
-          skill_name: skillName,
+          ...skill,
           content,
           base_hash: baseHash,
-          kind,
-          files: null,
+          kind: 'edit',
+          files: files === undefined ? (existing?.kind === 'edit' ? existing.files : null) : files,
           updated_by: updatedBy,
           updated_at: now,
         },
