@@ -1,20 +1,19 @@
 import { createClient } from '@libsql/client';
 import { afterAll, expect, it } from 'vitest';
 
-import { jsLowerSql } from './pages';
+import { knowledgeSearchGlobs } from './pages';
 
-// SQLite's lower() folds ASCII only (#31774). jsLowerSql must give the same LIKE answer as
+// SQLite's lower() folds ASCII only (#31774). knowledgeSearchGlobs must give the same answer as
 // JavaScript's toLowerCase().includes(word), which the in-memory store uses.
 const db = createClient({ url: ':memory:' });
 afterAll(() => db.close());
 
 const matchesInSql = async (text: string, word: string) => {
-  const like = `%${word.replace(/[=%_]/g, match => `=${match}`)}%`;
-  const result = await db.execute({
-    sql: `SELECT ${jsLowerSql('?', [word])} LIKE ? ESCAPE '=' AS hit`,
-    args: [text, like],
-  });
-  return Number(result.rows[0]!.hit) === 1;
+  for (const pattern of knowledgeSearchGlobs(word)) {
+    const result = await db.execute({ sql: `SELECT lower(?) GLOB ? AS hit`, args: [text, pattern] });
+    if (Number(result.rows[0]!.hit) === 1) return true;
+  }
+  return false;
 };
 
 it('matches like JavaScript lowercasing for named non-ASCII capitals', async () => {
@@ -32,6 +31,10 @@ it('matches like JavaScript lowercasing for named non-ASCII capitals', async () 
     ['Gestão de riscos', 'gestão', true],
     ['Refund', 'refund', true],
     ['Área', 'area', false],
+    ['ΕΠΙΣΤΡΟΦΉΣ', 'επιστροφής', true],
+    ['ΣΟΦΊΑ', 'σοφία', true],
+    ['a*b?c[d]', '*b?c[d]', true],
+    ['a*b?c[d]', 'xb', false],
   ];
   for (const [text, word, hit] of cases) {
     expect(text.toLowerCase().includes(word), `${text} / ${word} in JS`).toBe(hit);
@@ -41,7 +44,7 @@ it('matches like JavaScript lowercasing for named non-ASCII capitals', async () 
 
 it('agrees with JavaScript on 3,000 random strings and words (Σ excluded)', async () => {
   // Capitals, their lowercase, ASCII lookalikes and the combining dot that İ lowercases into.
-  const alphabet = [...'aAiIkKoOáÁãÃöÖİ\u0307\u212A\u212Bå жЖдДéÉ ='];
+  const alphabet = [...'aAiIkKoOáÁãÃöÖİ\u0307\u212A\u212Bå жЖдДéÉ *?[]'];
   let seed = 31774;
   const random = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
   const pick = (length: number) => Array.from({ length }, () => alphabet[random(alphabet.length)]).join('');

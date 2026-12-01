@@ -3198,5 +3198,28 @@ export function createKnowledgeUnicodeCaseSearchTests(
       expect(await ids('İstanbul')).toEqual([`page:${city.id}`]);
       expect(await ids('kelvin')).toEqual([`page:${kelvin.id}`]);
     });
+
+    it('answers long queries in cased non-Latin scripts', async () => {
+      const acme = await scope('org:acme', ORG);
+      const russian = await page(acme.id, 'Политика возврата', {
+        body: 'ПОЛИТИКА ВОЗВРАТА СРЕДСТВ ДЛЯ КЛИЕНТОВ ЮРИДИЧЕСКИХ ЛИЦ В РУБЛЯХ И ЕВРО ПО ДОГОВОРУ ОФЕРТЫ',
+      });
+      const greek = await page(acme.id, 'Πολιτική επιστροφής', {
+        description: 'ΠΟΛΙΤΙΚΉ ΕΠΙΣΤΡΟΦΉΣ ΧΡΗΜΆΤΩΝ ΓΙΑ ΠΕΛΆΤΕΣ ΚΑΙ ΣΥΝΕΡΓΆΤΕΣ ΜΕ ΤΙΜΟΛΌΓΙΟ ΣΕ ΕΥΡΏ',
+      });
+      const r = read(['org:acme']);
+      const ids = async (query: string) =>
+        (await store.searchPages({ query, read: r })).map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id));
+
+      // 16 words, the most a search uses, with many distinct capitals across them.
+      expect(
+        await ids(
+          'Политика возврата средств для клиентов юридических лиц в рублях и евро по договору оферты Москва Жуковский',
+        ),
+      ).toContain(russian.id);
+      expect(await ids('Πολιτική επιστροφής χρημάτων για πελάτες και συνεργάτες με τιμολόγιο σε ευρώ')).toContain(
+        greek.id,
+      );
+    });
   });
 }
