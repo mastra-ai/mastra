@@ -1,10 +1,7 @@
 import { createScorer } from '@mastra/core/evals';
 import nlp from 'compromise';
-import {
-  getAssistantMessageFromRunOutput,
-  getTextContentFromMastraDBMessage,
-  getUserMessageFromRunInput,
-} from '../../utils';
+import { getTextContentFromMastraDBMessage } from '../../utils';
+import { getStepInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 function normalizeString(str: string): string {
   // Remove diacritics and convert to lowercase
@@ -81,13 +78,6 @@ function calculateCoverage({ original, simplified }: { original: string[]; simpl
   return covered.length / original.length;
 }
 
-// A workflow step can use any input and output shape, so fall back to the text of every value in it
-function textOfValues(value: unknown): string {
-  if (typeof value === 'string' || typeof value === 'number') return String(value);
-  if (value && typeof value === 'object') return Object.values(value).map(textOfValues).join(' ');
-  return '';
-}
-
 export function createCompletenessScorer() {
   return createScorer({
     id: 'completeness-scorer',
@@ -101,14 +91,13 @@ export function createCompletenessScorer() {
         throw new Error('Inputs cannot be null or undefined');
       }
 
-      // An agent run carries message arrays; a workflow step hands over its own input and output values
-      const isAgentRun = Array.isArray(run.input.inputMessages) && Array.isArray(run.output);
-      const input = isAgentRun
+      const agentRun = isAgentRun(run);
+      const input = agentRun
         ? run.input.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
-        : getUserMessageFromRunInput(run.input) || textOfValues(run.input);
-      const output = isAgentRun
+        : getStepInputText(run.input);
+      const output = agentRun
         ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
-        : getAssistantMessageFromRunOutput(run.output) || textOfValues(run.output);
+        : getStepOutputText(run.output);
 
       const inputDoc = nlp(input.trim());
       const outputDoc = nlp(output.trim());
