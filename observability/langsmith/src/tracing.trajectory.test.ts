@@ -150,7 +150,7 @@ function setup({
     );
   };
   const llmRuns = async () => (await sentRuns()).filter(run => run.run_type === 'llm');
-  return { agent, observability, runs, sentRuns, llmRuns };
+  return { agent, observability, exporter, runs, sentRuns, llmRuns };
 }
 
 const toolSteps = [
@@ -349,5 +349,55 @@ describe('LangSmith trajectory of an agent turn', () => {
     const calls = await llmRuns();
     expect(calls).toHaveLength(1);
     expect(calls[0].extra.metadata).toMatchObject({ ls_message_view_exclude: true });
+  });
+});
+
+describe('LangSmith generation waiting for a model call end that never comes', () => {
+  // The call's start and end reached the exporter, but the span formatter never hands over its start.
+  const stuck = () =>
+    setup({
+      customSpanFormatter: async span => {
+        if (span.name === 'inference: 1' && !span.endTime) await new Promise(() => {});
+        return span;
+      },
+    });
+  const runNamed = (runs: Map<string, any>, name: string) => [...runs.values()].find(run => run.name === name);
+
+  const runTurn = async ({ agent, runs }: ReturnType<typeof stuck>) => {
+    const stream = await agent.stream(QUESTION);
+    await stream.consumeStream();
+    await vi.waitFor(() => expect(runNamed(runs, 'inference: 0')?.end_time).toBeDefined());
+    expect(runNamed(runs, "llm: 'gpt-4o-mini'")?.end_time).toBeUndefined();
+    return stream;
+  };
+
+  const expectGenerationSent = async (runs: Map<string, any>, stream: Awaited<ReturnType<typeof runTurn>>) => {
+    expect(runNamed(runs, "llm: 'gpt-4o-mini'")?.end_time).toBeDefined();
+    const tokens = [...runs.values()]
+      .filter(run => run.run_type === 'llm')
+      .map(run => run.extra.metadata.usage_metadata?.total_tokens ?? 0);
+    expect(tokens.reduce((sum, count) => sum + count, 0)).toBe((await stream.totalUsage).totalTokens);
+  };
+
+  it('is sent with every token counted once when shutdown() returns', async () => {
+    const turn = stuck();
+    const stream = await runTurn(turn);
+    await turn.exporter.shutdown();
+
+    await expectGenerationSent(turn.runs, stream);
+  });
+
+  it('is sent with every token counted once after 30 seconds', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const turn = stuck();
+      const stream = await runTurn(turn);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(runNamed(turn.runs, "llm: 'gpt-4o-mini'")?.end_time).toBeDefined());
+
+      await expectGenerationSent(turn.runs, stream);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
