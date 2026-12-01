@@ -155,7 +155,8 @@ export function usesOpenAIStrictJsonSchema(
  * Azure rejects a strict json_schema that contains a free-form object (`z.record()`), and the AI SDK 6+
  * Azure models send strict by default, so such a schema would go out strict and be rejected. Mastra cannot
  * prepare it for strict mode (that would strip every free-form key), so the request falls back to non-strict
- * through the provider-options key the model type actually reads.
+ * through the record the model reads: an existing `azure` record on the gateway and AI SDK 6 Responses,
+ * otherwise `openai`.
  *
  * An explicit `strictJsonSchema` is left alone: the caller asked for strict, so the request is sent as asked,
  * matching an explicit `strictJsonSchema: true` with a free-form schema on native OpenAI (#25235).
@@ -178,10 +179,12 @@ function withAzureNonStrictFreeFormSchema(
   const explicit = readStrictJsonSchemaOption(readsAzureKey ? (options?.azure ?? options?.openai) : options?.openai);
   if (explicit !== undefined) return providerOptions;
 
-  return readsAzureKey
+  // Write into the record the model reads. Responses reads `openai` as a whole only while `azure` is
+  // absent, so creating an `azure` record would hide every option the caller set under `openai`.
+  return readsAzureKey && typeof options?.azure === 'object' && options.azure !== null
     ? {
-        ...(providerOptions ?? {}),
-        azure: { ...(providerOptions?.azure ?? {}), strictJsonSchema: false },
+        ...providerOptions,
+        azure: { ...providerOptions?.azure, strictJsonSchema: false },
       }
     : {
         ...(providerOptions ?? {}),

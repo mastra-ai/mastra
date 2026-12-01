@@ -807,7 +807,20 @@ describe('execute OpenAI strict-mode schema preparation (issue #23795)', () => {
     const { model, captured } = makeStrictAzureModel('azure.responses');
     await run(model, { schema: recordSchema });
     expectFreeFormLabels(captured.options.responseFormat);
-    expect(captured.options.providerOptions).toEqual({ azure: { strictJsonSchema: false } });
+    // No `azure` record is created: Responses reads `openai` only while `azure` is absent.
+    expect(captured.options.providerOptions).toEqual({ openai: { strictJsonSchema: false } });
+  });
+
+  it('keeps openai options on Azure Responses models when falling back to non-strict (#29628)', async () => {
+    const { model, captured } = makeStrictAzureModel('azure.responses');
+    await run(model, {
+      schema: recordSchema,
+      providerOptions: { openai: { reasoningEffort: 'high', store: false } },
+    });
+    expectFreeFormLabels(captured.options.responseFormat);
+    expect(captured.options.providerOptions).toEqual({
+      openai: { reasoningEffort: 'high', store: false, strictJsonSchema: false },
+    });
   });
 
   it('sends a free-form schema non-strict for strict-by-default Azure Chat models (#29628)', async () => {

@@ -267,13 +267,14 @@ describeForAllEngines('AIMock loop scenario: Azure OpenAI structured output', en
 
   // A free-form object cannot be sent in a strict Azure json_schema, so AI SDK 6 models, which send
   // strict by default, fall back to non-strict for such a schema instead of being refused (#29628).
-  async function runFreeForm(model: () => any) {
+  async function runFreeForm(model: () => any, providerOptions?: Record<string, any>) {
     const { output } = await runLoopScenario({
       engine,
       llm: getMock(),
       prompt: 'Reply with a structured object.',
       model,
       structuredOutput: { schema: freeFormSchema },
+      providerOptions,
       fixtures: llm => {
         llm.on({ endpoint: 'chat' }, { content: JSON.stringify(freeFormAnswer) });
       },
@@ -284,7 +285,7 @@ describeForAllEngines('AIMock loop scenario: Azure OpenAI structured output', en
   function sentFreeFormFormat() {
     const body = sentBodies[0] ?? {};
     const format = body.text?.format ?? body.response_format?.json_schema;
-    return { strict: format?.strict, labels: format?.schema?.properties?.labels };
+    return { strict: format?.strict, labels: format?.schema?.properties?.labels, store: body.store };
   }
 
   const freeFormLanes: Array<{ name: string; model: () => any }> = [
@@ -307,4 +308,15 @@ describeForAllEngines('AIMock loop scenario: Azure OpenAI structured output', en
       expect(object).toEqual(freeFormAnswer);
     });
   }
+
+  // Responses reads the `openai` record only while the `azure` record is absent, so the fallback
+  // must not add an `azure` record that would hide the caller's `openai` options (#29628).
+  it('AI SDK 6 Azure Responses model keeps openai options in the non-strict fallback (#29628)', async () => {
+    const object = await runFreeForm(freeFormLanes[0]!.model, { openai: { store: false } });
+
+    expect(sentFreeFormFormat().strict).toBe(false);
+    expect(sentFreeFormFormat().store).toBe(false);
+    expect(sentFreeFormFormat().labels?.additionalProperties).toEqual({ type: 'string' });
+    expect(object).toEqual(freeFormAnswer);
+  });
 });
