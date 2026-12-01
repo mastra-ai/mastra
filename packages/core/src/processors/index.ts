@@ -315,7 +315,7 @@ export type ProcessorActiveStateSignal = CreatedAgentSignal & {
  *
  * Called once per model input step after normal per-step input processing and
  * before the LLM request is finalized. State signals require memory-backed
- * threads so the runtime can track versions on thread metadata.
+ * threads so the runtime can read versions from the lane's stored rows.
  */
 export interface ComputeStateSignalArgs<
   TTripwireMetadata = unknown,
@@ -341,12 +341,12 @@ export interface ComputeStateSignalArgs<
   lastSnapshot?: ProcessorActiveStateSignal;
   /** Delta signals accepted after the latest snapshot for this processor/thread. */
   deltasSinceSnapshot: ProcessorActiveStateSignal[];
-  /** Last persisted tracking metadata for this processor/thread. */
+  /** Tracking for this processor/thread, read from its newest state signal row. */
   tracking?: ProcessorStateSignalTracking;
 }
 
 /**
- * Thread metadata stored under metadata.mastra.stateSignals[stateId].
+ * Tracking for one state lane, read from its rows in message history.
  */
 export type ProcessorStateSignalTracking = {
   currentCacheKey?: string;

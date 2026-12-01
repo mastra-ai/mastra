@@ -27,7 +27,7 @@ describe('Agent signals: state and notification signals', () => {
     agentThreadStreamRuntime.resetForTests();
   });
 
-  it('persists external state signals with cache-key tracking', async () => {
+  it('persists external state signals and skips an unchanged repeat', async () => {
     const memory = new MockMemory();
     await memory.createThread({ threadId: 'state-thread', resourceId: 'state-user' });
     const agent = new Agent({
@@ -67,17 +67,7 @@ describe('Agent signals: state and notification signals', () => {
       ),
     ).resolves.toEqual({ skipped: true, reason: 'unchanged' });
     const thread = await memory.getThreadById({ threadId: 'state-thread' });
-    expect(thread?.metadata?.mastra).toEqual(
-      expect.objectContaining({
-        stateSignals: expect.objectContaining({
-          browser: expect.objectContaining({
-            currentCacheKey: 'browser:v1',
-            version: 1,
-            lastSnapshotSignalId: result.signal!.id,
-          }),
-        }),
-      }),
-    );
+    expect((thread?.metadata?.mastra as Record<string, unknown> | undefined)?.stateSignals).toBeUndefined();
   });
 
   it('sends notifications from a registered durable agent fork', async () => {

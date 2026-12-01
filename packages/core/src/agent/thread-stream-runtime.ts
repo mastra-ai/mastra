@@ -9207,22 +9207,10 @@ export class AgentThreadStreamRuntime {
       throw new Error(`sendStateSignal could not load thread ${threadId}`);
     }
 
-    const thread = {
-      ...loadedThread,
-      id: threadId,
-      resourceId: loadedThread.resourceId ?? resourceId,
-      createdAt: loadedThread.createdAt ?? new Date(),
-      updatedAt: loadedThread.updatedAt ?? new Date(),
-      metadata: loadedThread.metadata,
-    };
-
     const applied = await applyStateSignal({
       input: stateInput,
       memory,
-      thread,
-      resourceId,
       threadId,
-      memoryConfig: memoryContext?.memoryConfig,
       acceptedAt: new Date(),
     });
 

@@ -539,6 +539,25 @@ function signalToDataPart(signal: ReturnType<typeof normalizeSignal>, parts: Sig
   };
 }
 
+/**
+ * Shallow keys on a state signal's stored row, so storage can find a lane's latest snapshot and
+ * the deltas after it with a `listMessages` metadata filter once they leave the context window.
+ */
+export const STATE_SIGNAL_ID_KEY = 'mastraStateSignalId';
+export const STATE_SIGNAL_MODE_KEY = 'mastraStateSignalMode';
+
+function stateSignalRowKeys(signal: ReturnType<typeof normalizeSignal>): Record<string, string> {
+  if (signal.type !== 'state') return {};
+  const state = signal.metadata?.state;
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return {};
+  const { id, mode } = state as { id?: unknown; mode?: unknown };
+  if (typeof id !== 'string') return {};
+  return {
+    [STATE_SIGNAL_ID_KEY]: id,
+    ...(mode === 'snapshot' || mode === 'delta' ? { [STATE_SIGNAL_MODE_KEY]: mode } : {}),
+  };
+}
+
 function signalToDBMessage(
   signal: ReturnType<typeof normalizeSignal>,
   parts: SignalPart[],
@@ -574,6 +593,7 @@ function signalToDBMessage(
       parts: storageParts,
       ...(signal.providerOptions ? { providerMetadata: signal.providerOptions } : {}),
       metadata: {
+        ...stateSignalRowKeys(signal),
         signal: {
           id: signal.id,
           type: signal.type,
