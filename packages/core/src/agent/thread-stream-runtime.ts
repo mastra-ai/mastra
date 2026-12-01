@@ -3632,7 +3632,8 @@ export class AgentThreadStreamRuntime {
         }
         if (ownerRunId) {
           settleThreadAdmission({ action: 'remote', runId: ownerRunId });
-          if (this.#mayStoreForRunHeldElsewhere(state, owner.agent, forwardedSignalRunId(ownerRunId))) {
+          // A run claims every pending row of its thread, so queued input travels as an event its holder queues.
+          if (!waitForIdle && this.#mayStoreForRunHeldElsewhere(state, owner.agent, forwardedSignalRunId(ownerRunId))) {
             const forwarded = await this.#forwardSignal(state, pubsub, key, owner.agent, ownerRunId, signal).catch(
               error => {
                 releaseMessageIdentity(getErrorFromUnknown(error));
@@ -3650,6 +3651,7 @@ export class AgentThreadStreamRuntime {
               runId: ownerRunId,
               signal: this.#serializeSignal(signal),
               sourceId: this.#getSourceId(),
+              ...(waitForIdle ? { queued: true } : {}),
             });
           }
           // Another live lease owner took the wake, so this attempt delivered it
@@ -9854,7 +9856,10 @@ export class AgentThreadStreamRuntime {
             signal: this.#serializeSignal(signal),
             sourceId: this.#getSourceId(),
             ...(waitForIdle ? { queued: true } : {}),
-          }).catch(() => {});
+          }).catch(error => {
+            // Queued input keeps no stored copy, so a lost publish must not report it delivered.
+            if (waitForIdle) throw error;
+          });
         }
         return { action: 'deliver' as const, runId: winnerRunId ?? reservedRunId };
       }
