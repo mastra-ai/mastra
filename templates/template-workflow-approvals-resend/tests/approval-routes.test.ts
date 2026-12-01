@@ -445,9 +445,9 @@ test('a raw HTTP response preserves UTF-8 split across chunks', async t => {
 
 test('two HTTP fixtures leave the Studio environment untouched throughout setup and teardown', async t => {
   const previousStudioPath = process.env.MASTRA_STUDIO_PATH;
-  await t.test('both listeners serve requests in the same test context', async t => {
-    const first = await httpFixture(t);
-    const second = await httpFixture(t);
+  await t.test('both listeners serve requests in the same test context', async subtest => {
+    const first = await httpFixture(subtest);
+    const second = await httpFixture(subtest);
     for (const fixture of [first, second]) assert.equal((await fetch(fixture.local + '/health')).status, 200);
     assert.equal(process.env.MASTRA_STUDIO_PATH, previousStudioPath);
   });
