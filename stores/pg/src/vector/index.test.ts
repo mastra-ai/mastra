@@ -3,6 +3,7 @@ import * as pg from 'pg';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 
 import type { PgVectorConfig } from '../shared/config';
+import { buildDeleteFilterQuery } from './sql-builder';
 import { PgVector } from '.';
 
 describe('PgVector', () => {
@@ -348,6 +349,115 @@ describe('PgVector', () => {
         );
         await lazyVectorDB.upsert({ indexName: lazyIndex, vectors: [[1, 0, 0]], ids: ['recreated'] });
         expect(await getNamespaceColumns()).toHaveLength(1);
+      });
+
+      // The constructor's background cache warmup lists the tables, then reads each one's metadata.
+      // Holds the listing after it returns, and the first catalog query of describeIndexMetadata()
+      // on lazyIndex that `isHeldQuery` matches, after it returns.
+      const tableQuery = (sql: string, params?: unknown[]) =>
+        sql.includes("a.attname = 'embedding'") && params?.[0] === `"${lazyIndex}"`;
+      const vectorIndexQuery = (sql: string, params?: unknown[]) =>
+        sql.includes('pg_get_indexdef') && params?.[1] === `"${lazyIndex}"`;
+      const startHeldWarmup = (isHeldQuery: (sql: string, params?: unknown[]) => boolean) => {
+        const listing = Promise.withResolvers<void>();
+        const listed = Promise.withResolvers<string[]>();
+        const listIndexes = PgVector.prototype.listIndexes;
+        const spy = vi.spyOn(PgVector.prototype, 'listIndexes').mockImplementationOnce(async function (this: PgVector) {
+          const indexes = await listIndexes.call(this);
+          listed.resolve(indexes);
+          await listing.promise;
+          return indexes;
+        });
+        let warm: PgVector;
+        try {
+          warm = new PgVector({ connectionString, id: 'pg-vector-warmup-race' });
+        } finally {
+          spy.mockRestore();
+        }
+
+        let holdDescribe = true;
+        const describeRead = Promise.withResolvers<void>();
+        const describe = Promise.withResolvers<void>();
+        const connect = warm.pool.connect.bind(warm.pool);
+        const wrapped = new WeakSet<pg.PoolClient>();
+        vi.spyOn(warm.pool, 'connect').mockImplementation(async () => {
+          const client = await connect();
+          if (wrapped.has(client)) return client;
+          wrapped.add(client);
+          const query = client.query.bind(client);
+          vi.spyOn(client, 'query').mockImplementation(async (...args: any[]) => {
+            const result = await (query as any)(...args);
+            if (holdDescribe && isHeldQuery(String(args[0]), args[1])) {
+              holdDescribe = false;
+              describeRead.resolve();
+              await describe.promise;
+            }
+            return result;
+          });
+          return client;
+        });
+
+        return {
+          warm,
+          listed: listed.promise,
+          describeRead: describeRead.promise,
+          releaseListing: () => listing.resolve(),
+          stopHoldingDescribe: () => {
+            holdDescribe = false;
+          },
+          releaseDescribe: () => describe.resolve(),
+          finish: async () => {
+            listing.resolve();
+            describe.resolve();
+            await warm.disconnect();
+          },
+        };
+      };
+
+      it('upserts after deletion and raw recreation while the startup warmup is still running', async () => {
+        const held = startHeldWarmup(tableQuery);
+        const { warm } = held;
+        try {
+          expect(await held.listed).toContain(lazyIndex);
+          await warm.query({ indexName: lazyIndex, filter: { source: 'legacy' } });
+          await warm.deleteIndex({ indexName: lazyIndex });
+          held.releaseListing();
+          // Either the warmup reads the dropped table's metadata (and is held there), or it finishes.
+          await Promise.race([held.describeRead, (warm as any).cacheWarmupPromise]);
+          held.stopHoldingDescribe();
+          await vectorDB.pool.query(
+            'CREATE TABLE ' + lazyIndex + ' (vector_id text UNIQUE, embedding vector(3), metadata jsonb)',
+          );
+          const upsert = warm.upsert({ indexName: lazyIndex, vectors: [[1, 0, 0]], ids: ['recreated'] });
+          held.releaseDescribe();
+          await upsert;
+          expect((await vectorDB.pool.query('SELECT vector_id, namespace FROM ' + lazyIndex)).rows).toEqual([
+            { vector_id: 'recreated', namespace: 'default' },
+          ]);
+        } finally {
+          await held.finish();
+        }
+      });
+
+      it('rebuilds with the requested metric after deletion while the startup warmup is still running', async () => {
+        const hnsw = { type: 'hnsw' as const };
+        await lazyVectorDB.createIndex({ indexName: lazyIndex, dimension: 3, metric: 'cosine', indexConfig: hnsw });
+        const held = startHeldWarmup(vectorIndexQuery);
+        const { warm } = held;
+        try {
+          expect(await held.listed).toContain(lazyIndex);
+          held.releaseListing();
+          // The warmup has read the cosine index's definition and is held before caching what it saw.
+          await held.describeRead;
+          await warm.deleteIndex({ indexName: lazyIndex });
+          await warm.createIndex({ indexName: lazyIndex, dimension: 3, metric: 'euclidean', indexConfig: hnsw });
+          held.releaseDescribe();
+          await (warm as any).cacheWarmupPromise;
+          await warm.createIndex({ indexName: lazyIndex, dimension: 3, metric: 'cosine', indexConfig: hnsw });
+          expect(await warm.describeIndex({ indexName: lazyIndex })).toMatchObject({ metric: 'cosine', type: 'hnsw' });
+        } finally {
+          await held.finish();
+        }
       });
 
       it('does not repeat catalog readiness checks on a warm instance', async () => {
@@ -4239,6 +4349,425 @@ describe('PgVector', () => {
 
       const results = await vectorDB.query({ indexName: batchIndexName, queryVector: makeVector(0), topK: 10 });
       expect(results).toHaveLength(0);
+    });
+  });
+
+  describe('PgVector JSON filter type safety', () => {
+    // Regression coverage for https://github.com/mastra-ai/mastra/issues/31809.
+    //
+    // Scalar metadata filters used to be compared as text (`metadata->>'key'`), so the
+    // JSON scalars `false`, `true`, `0` and `1` collided with the strings `'false'`,
+    // `'true'`, `'0'` and `'1'`, and an explicit JSON `null` was indistinguishable from
+    // a missing key. Each test seeds a dedicated index because the mutation cases are
+    // destructive.
+    type JsonFilter = NonNullable<Parameters<PgVector['query']>[0]['filter']>;
+
+    const seedRows: Array<{ id: string; metadata: Record<string, any> }> = [
+      { id: 'bool-false', metadata: { value: false } },
+      { id: 'bool-true', metadata: { value: true } },
+      { id: 'num-zero', metadata: { value: 0 } },
+      { id: 'num-one', metadata: { value: 1 } },
+      { id: 'str-false', metadata: { value: 'false' } },
+      { id: 'str-true', metadata: { value: 'true' } },
+      { id: 'str-zero', metadata: { value: '0' } },
+      { id: 'str-one', metadata: { value: '1' } },
+      { id: 'explicit-null', metadata: { value: null } },
+      { id: 'absent-key', metadata: { other: 'x' } },
+      { id: 'arr-mixed', metadata: { tags: [false, 0, 'false'] } },
+      { id: 'arr-strings', metadata: { tags: ['true', '1', '0'] } },
+      { id: 'arr-bools', metadata: { tags: [true] } },
+      {
+        id: 'obj-array',
+        metadata: {
+          items: [
+            { score: 0, label: false },
+            { score: 1, label: true },
+          ],
+        },
+      },
+      { id: 'obj-array-str', metadata: { items: [{ score: '0' }] } },
+    ];
+
+    let indexCounter = 0;
+    const createdIndexes: string[] = [];
+
+    const seedIndex = async (options: { metadataIndexes?: string[] } = {}) => {
+      const indexName = `test_json_filter_types_${indexCounter++}`;
+      createdIndexes.push(indexName);
+      await vectorDB.createIndex({ indexName, dimension: 3, metadataIndexes: options.metadataIndexes });
+      await vectorDB.upsert({
+        indexName,
+        vectors: seedRows.map(() => [1, 0, 0]),
+        ids: seedRows.map(row => row.id),
+        metadata: seedRows.map(row => row.metadata),
+      });
+      return indexName;
+    };
+
+    const queryIds = async (indexName: string, filter: JsonFilter) => {
+      const results = await vectorDB.query({ indexName, filter, topK: 100 });
+      return results.map(result => result.id).sort();
+    };
+
+    afterEach(async () => {
+      while (createdIndexes.length > 0) {
+        await vectorDB.deleteIndex({ indexName: createdIndexes.pop()! });
+      }
+    });
+
+    it('matches JSON scalars without stringifying them (shorthand and $eq)', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { value: false })).resolves.toEqual(['bool-false']);
+      await expect(queryIds(indexName, { value: true })).resolves.toEqual(['bool-true']);
+      await expect(queryIds(indexName, { value: 0 })).resolves.toEqual(['num-zero']);
+      await expect(queryIds(indexName, { value: 1 })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: 'false' })).resolves.toEqual(['str-false']);
+      await expect(queryIds(indexName, { value: 'true' })).resolves.toEqual(['str-true']);
+      await expect(queryIds(indexName, { value: '0' })).resolves.toEqual(['str-zero']);
+      await expect(queryIds(indexName, { value: '1' })).resolves.toEqual(['str-one']);
+
+      await expect(queryIds(indexName, { value: { $eq: false } })).resolves.toEqual(['bool-false']);
+      await expect(queryIds(indexName, { value: { $eq: 0 } })).resolves.toEqual(['num-zero']);
+      await expect(queryIds(indexName, { value: { $eq: 'false' } })).resolves.toEqual(['str-false']);
+    });
+
+    it('distinguishes an explicit JSON null from a missing key', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { value: null })).resolves.toEqual(['explicit-null']);
+      await expect(queryIds(indexName, { value: { $eq: null } })).resolves.toEqual(['explicit-null']);
+      // `$ne: null` keeps every present, non-null value and drops the missing key.
+      await expect(queryIds(indexName, { value: { $ne: null } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('keeps differently typed present values for $ne', async () => {
+      const indexName = await seedIndex();
+
+      // Only the boolean false row is dropped: 'false', 0 and 1 are different JSON types.
+      await expect(queryIds(indexName, { value: { $ne: false } })).resolves.toEqual([
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      await expect(queryIds(indexName, { value: { $ne: 'false' } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      await expect(queryIds(indexName, { value: { $ne: 0 } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('distinguishes types inside mixed $in / $nin operand lists', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { value: { $in: [false, 0, 'false'] } })).resolves.toEqual([
+        'bool-false',
+        'num-zero',
+        'str-false',
+      ]);
+      await expect(queryIds(indexName, { value: { $in: [null] } })).resolves.toEqual(['explicit-null']);
+      await expect(queryIds(indexName, { value: { $nin: [false, 0, 'false'] } })).resolves.toEqual([
+        'bool-true',
+        'num-one',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      await expect(queryIds(indexName, { value: { $nin: [null] } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      // Empty lists: `$in` matches nothing, `$nin` matches every present non-null value.
+      await expect(queryIds(indexName, { value: { $in: [] } })).resolves.toEqual([]);
+      await expect(queryIds(indexName, { value: { $nin: [] } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('applies typed $in / $nin to stored array elements', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { tags: { $in: [false] } })).resolves.toEqual(['arr-mixed']);
+      await expect(queryIds(indexName, { tags: { $in: [true] } })).resolves.toEqual(['arr-bools']);
+      await expect(queryIds(indexName, { tags: { $in: ['true'] } })).resolves.toEqual(['arr-strings']);
+      await expect(queryIds(indexName, { tags: { $nin: [false] } })).resolves.toEqual(['arr-bools', 'arr-strings']);
+    });
+
+    it('keeps types distinct inside $elemMatch for scalar and object elements', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { tags: { $elemMatch: { $eq: false } } })).resolves.toEqual(['arr-mixed']);
+      await expect(queryIds(indexName, { tags: { $elemMatch: { $eq: 'false' } } })).resolves.toEqual(['arr-mixed']);
+      await expect(queryIds(indexName, { items: { $elemMatch: { score: 0 } } })).resolves.toEqual(['obj-array']);
+      await expect(queryIds(indexName, { items: { $elemMatch: { score: '0' } } })).resolves.toEqual(['obj-array-str']);
+      await expect(queryIds(indexName, { items: { $elemMatch: { label: false } } })).resolves.toEqual(['obj-array']);
+      await expect(queryIds(indexName, { items: { $elemMatch: { label: true } } })).resolves.toEqual(['obj-array']);
+    });
+
+    it('compares array values with exact deep equality', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { tags: { $eq: [false, 0, 'false'] } })).resolves.toEqual(['arr-mixed']);
+      await expect(queryIds(indexName, { tags: { $eq: [false, 'false'] } })).resolves.toEqual([]);
+    });
+
+    it('keeps numeric ranges ignoring booleans and numeric-looking strings', async () => {
+      const indexName = await seedIndex();
+
+      await expect(queryIds(indexName, { value: { $gte: 0, $lte: 1 } })).resolves.toEqual(['num-one', 'num-zero']);
+      await expect(queryIds(indexName, { value: { $gt: 1 } })).resolves.toEqual([]);
+    });
+
+    it('updates only the intended typed rows with updateVector({ filter })', async () => {
+      const indexName = await seedIndex();
+
+      await vectorDB.updateVector({
+        indexName,
+        filter: { value: false },
+        update: { metadata: { value: false, updated: true } },
+      });
+
+      await expect(queryIds(indexName, { updated: true })).resolves.toEqual(['bool-false']);
+      await expect(queryIds(indexName, { value: 'false' })).resolves.toEqual(['str-false']);
+    });
+
+    it('deletes only the intended typed rows with deleteVectors({ filter })', async () => {
+      const indexName = await seedIndex();
+
+      await vectorDB.deleteVectors({ indexName, filter: { value: 0 } });
+
+      await expect(queryIds(indexName, { value: { $gte: 0, $lte: 1 } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: '0' })).resolves.toEqual(['str-zero']);
+      await expect(queryIds(indexName, { value: false })).resolves.toEqual(['bool-false']);
+    });
+
+    it('removes only the intended typed rows with upsert({ deleteFilter })', async () => {
+      const indexName = await seedIndex();
+
+      await vectorDB.upsert({
+        indexName,
+        vectors: [[1, 1, 1]],
+        ids: ['replacement'],
+        metadata: [{ replacement: true }],
+        deleteFilter: { value: 'false' },
+      });
+
+      await expect(queryIds(indexName, { value: 'false' })).resolves.toEqual([]);
+      await expect(queryIds(indexName, { value: false })).resolves.toEqual(['bool-false']);
+      await expect(queryIds(indexName, { replacement: true })).resolves.toEqual(['replacement']);
+    });
+
+    it('keeps ordinary string filters working with a metadata index', async () => {
+      const indexName = await seedIndex({ metadataIndexes: ['value'] });
+
+      await expect(queryIds(indexName, { value: 'true' })).resolves.toEqual(['str-true']);
+      await expect(queryIds(indexName, { value: { $in: ['0', '1'] } })).resolves.toEqual(['str-one', 'str-zero']);
+      await expect(queryIds(indexName, { other: 'x' })).resolves.toEqual(['absent-key']);
+    });
+
+    it('keeps boolean equality filters index-usable through the metadata index', async () => {
+      const indexName = await seedIndex({ metadataIndexes: ['value'] });
+
+      // The boolean predicate compares `metadata->>'value'` behind a
+      // `jsonb_typeof` guard, which is the exact expression the metadata index is
+      // built on, so the planner can still serve it. `enable_seqscan = off` forces
+      // the choice on this tiny table.
+      const client = await vectorDB.pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+        const plan = await client.query(
+          `EXPLAIN SELECT vector_id FROM ${indexName} WHERE (jsonb_typeof(metadata->'value') = 'boolean' AND metadata->>'value' = 'false')`,
+        );
+        const planText = plan.rows.map(row => row['QUERY PLAN']).join('\n');
+        expect(planText).toMatch(/Index (Only )?Scan|Bitmap Index Scan/);
+        expect(planText).toContain('_md_');
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    });
+
+    it('keeps the emitted boolean $in / $nin membership on the metadata-index expression', async () => {
+      const indexName = await seedIndex({ metadataIndexes: ['value'] });
+
+      // Emitted-SQL regression: boolean operands must compare through the
+      // type-guarded text membership — `jsonb_typeof(...) = 'boolean' AND
+      // metadata->>'value' = ANY($n::text[])`, the expression the metadata index is
+      // built on — instead of a `jsonb[]` ANY, which the B-tree index cannot serve.
+      const booleanIn = buildDeleteFilterQuery({ value: { $in: [false, true] } });
+      expect(booleanIn.sql).toContain(
+        `jsonb_typeof(metadata->'value') = 'boolean' AND metadata->>'value' = ANY($1::text[])`,
+      );
+      expect(booleanIn.sql).not.toContain('::jsonb[]');
+      expect(booleanIn.values).toEqual([['false', 'true']]);
+
+      const mixedIn = buildDeleteFilterQuery({ value: { $in: [false, 0, 'false'] } });
+      expect(mixedIn.sql).toContain(
+        `jsonb_typeof(metadata->'value') = 'boolean' AND metadata->>'value' = ANY($2::text[])`,
+      );
+      expect(mixedIn.sql).toContain(`metadata->'value' = ANY($3::jsonb[])`);
+      expect(mixedIn.values).toEqual([['false'], ['false'], [0]]);
+
+      const booleanNin = buildDeleteFilterQuery({ value: { $nin: [false] } });
+      expect(booleanNin.sql).toContain(
+        `jsonb_typeof(metadata->'value') = 'boolean' AND metadata->>'value' = ANY($1::text[])`,
+      );
+      expect(booleanNin.sql).not.toContain('::jsonb[]');
+
+      const client = await vectorDB.pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+
+        // Planner, on the emitted predicate itself: the boolean membership is planned
+        // as the metadata-index expression (`metadata->>'value'`), not as `jsonb ANY`.
+        const fullPlan = await client.query(
+          `EXPLAIN SELECT vector_id FROM ${indexName} WHERE ${booleanIn.sql.trim().replace(/^WHERE\s+/i, '')}`,
+          booleanIn.values,
+        );
+        const fullPlanText = fullPlan.rows.map(row => row['QUERY PLAN']).join('\n');
+        expect(fullPlanText).toContain(`(metadata ->> 'value'::text) = ANY`);
+
+        // `$in` also matches elements of a stored array, so the emitted predicate is a
+        // `CASE` whose `THEN` arm runs a `jsonb_array_elements` subquery — a disjunction
+        // the planner cannot turn into an index condition (the same shape the base
+        // emitted, so this is not a regression). The `ELSE` arm, which is what runs for
+        // scalar metadata, is exactly the metadata-index expression; taking it verbatim
+        // out of the emitted SQL and explaining it shows the index serves the emitted
+        // membership clause.
+        const scalarArm = booleanIn.sql.match(/ELSE\s+([\s\S]*?)\s+END/)?.[1];
+        expect(scalarArm).toBeDefined();
+        const scalarPlan = await client.query(
+          `EXPLAIN SELECT vector_id FROM ${indexName} WHERE ${scalarArm}`,
+          booleanIn.values,
+        );
+        const scalarPlanText = scalarPlan.rows.map(row => row['QUERY PLAN']).join('\n');
+        expect(scalarPlanText).toMatch(/Index (Only )?Scan|Bitmap Index Scan/);
+        expect(scalarPlanText).toContain('_md_');
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    });
+
+    it('compares numbers by numeric value, not by their JSON text form', async () => {
+      const indexName = await seedIndex();
+      // `1.0` and `1` are the same JSON number, and JS serializes both to `1`, so the
+      // scaled form is written directly to prove the comparison is numeric rather
+      // than a text comparison of `metadata->>'value'`.
+      await vectorDB.pool.query(
+        `UPDATE ${indexName} SET metadata = metadata || '{"value": 1.0}'::jsonb WHERE vector_id = 'num-one'`,
+      );
+      const stored = await vectorDB.pool.query(
+        `SELECT metadata->>'value' AS value FROM ${indexName} WHERE vector_id = 'num-one'`,
+      );
+      expect(stored.rows[0].value).toBe('1.0');
+
+      await expect(queryIds(indexName, { value: 1 })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: { $eq: 1 } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: { $in: [1] } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { value: { $ne: 1 } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+      await expect(queryIds(indexName, { value: { $nin: [1] } })).resolves.toEqual([
+        'bool-false',
+        'bool-true',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('does not exceed the Postgres bind-parameter limit for a large $in list', async () => {
+      const indexName = await seedIndex();
+      // One bind parameter per operand used to blow past Postgres' 65535 limit for
+      // lists this size; the operands must collapse into a bounded number of array
+      // parameters regardless of how they are typed.
+      const operands: Array<string | number | boolean> = Array.from({ length: 70_000 }, (_, i) =>
+        i % 3 === 0 ? `missing-${i}` : i % 3 === 1 ? i + 1000 : false,
+      );
+
+      await expect(queryIds(indexName, { value: { $in: operands } })).resolves.toEqual(['bool-false']);
+    });
+
+    it('does not exceed the Postgres bind-parameter limit for a large $nin list', async () => {
+      const indexName = await seedIndex();
+      // Same limit as `$in`, but through the negated path, which wraps the membership
+      // predicate in the present/non-null guard.
+      const operands: Array<string | number | boolean> = Array.from({ length: 70_000 }, (_, i) =>
+        i % 3 === 0 ? `missing-${i}` : i % 3 === 1 ? i + 1000 : true,
+      );
+
+      await expect(queryIds(indexName, { value: { $nin: operands } })).resolves.toEqual([
+        'bool-false',
+        'num-one',
+        'num-zero',
+        'str-false',
+        'str-one',
+        'str-true',
+        'str-zero',
+      ]);
+    });
+
+    it('compares numbers by numeric value inside $elemMatch', async () => {
+      const indexName = await seedIndex();
+      // Like the top-level numeric case: the stored `1.0` must still be found by a
+      // filter of `1` when the comparison happens on an array element.
+      await vectorDB.pool.query(
+        `UPDATE ${indexName} SET metadata = metadata || '{"scores": [1.0]}'::jsonb WHERE vector_id = 'num-one'`,
+      );
+
+      await expect(queryIds(indexName, { scores: { $elemMatch: { $in: [1] } } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { scores: { $elemMatch: { $eq: 1 } } })).resolves.toEqual(['num-one']);
+      await expect(queryIds(indexName, { scores: { $elemMatch: { $ne: 2 } } })).resolves.toEqual(['num-one']);
     });
   });
 });

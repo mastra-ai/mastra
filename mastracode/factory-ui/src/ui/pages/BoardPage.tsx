@@ -1,14 +1,16 @@
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { useParams } from 'react-router';
 import type { InstalledBoardInfo } from '../../api/types';
-import { useBoardCatalog } from '../../hooks/useBoardCatalog';
 import { ConnectRepositoryEmptyState } from '../domains/factory/components/ConnectRepositoryEmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHeaderSlots';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
-import type { BoardKind } from '../domains/factory/boardStages';
+import type { BoardKind } from '@mastra/playground-ui/domains/factory';
 import type { FactoryProject } from '../domains/workspaces/services/github';
-import { BoardContent } from './board/BoardContent';
+import { BoardNavigationProvider, BoardContent } from '@mastra/playground-ui/domains/factory';
+import { useBoardHost } from './board/useBoardHost';
+import { useRouterBoardNavigation } from './board/useRouterBoardNavigation';
 import { BoardLoadingSkeleton } from '../domains/factory/components/BoardLoadingSkeleton';
 import { LoadErrorState } from '../ui/LoadErrorState';
 
@@ -34,7 +36,7 @@ function BoardLayout({ kind }: { kind: string }) {
   const factory = useActiveFactory();
   const slots = useSidebarHeaderSlots();
   return (
-    <PageLayout variant="fit" {...slots}>
+    <PageLayout variant="page" body="fixed" {...slots}>
       <Board factory={factory} kind={kind} />
     </PageLayout>
   );
@@ -68,16 +70,24 @@ function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) 
 }
 
 function InstalledBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
+  // Before the host's hooks: a board without a repository reads none of its sources.
+  if (factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={factory.id} />;
+  return <LinkedBoard factory={factory} definition={definition} />;
+}
+
+function LinkedBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
   const kind = definition.id;
-  const repository = factory.repositories[0];
-  if (!repository) return <ConnectRepositoryEmptyState factoryId={factory.id} />;
+  const navigation = useRouterBoardNavigation(factory.id, kind);
+  const host = useBoardHost(factory, definition);
   return (
-    <BoardContent
-      key={`${factory.id}:${kind}`}
-      factory={factory}
-      repository={repository}
-      kind={kind}
-      definition={definition}
-    />
+    <BoardNavigationProvider value={navigation}>
+      <BoardContent
+        key={`${factory.id}:${kind}`}
+        factoryProjectId={factory.id}
+        kind={kind}
+        definition={definition}
+        host={host}
+      />
+    </BoardNavigationProvider>
   );
 }

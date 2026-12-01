@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import path, { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mergeRequestNumberFromBranch, pullRequestNumberFromBranch } from '@internal/factory-contract';
 import { SandboxFilesystem } from '@mastra/code-sdk/agents/sandbox-filesystem';
 import { createMastraCodeWorkspaceTools } from '@mastra/code-sdk/agents/tool-availability';
 import type { getDynamicWorkspace, WorkspaceSkillExtension } from '@mastra/code-sdk/agents/workspace';
@@ -22,7 +23,11 @@ import { getFactoryAuthUserFromContext, getFactoryAuthUserId } from './auth.js';
 import { REVIEW_CONTEXT } from './boards/define-board.js';
 import type { RepositoryAccess, VersionControl } from './capabilities/version-control.js';
 import { redactCredentials } from './environment/build.js';
+import { recordedHeadResolver } from './environment/heads.js';
+import type { EnvironmentHeads } from './environment/heads.js';
 import { groupRepositoryIds, groupedRepositoryAccess } from './environment/repository-access.js';
+import { environmentSandboxContext, resolveProjectEnvironment } from './environment/session-environment.js';
+import type { SessionEnvironment, SessionEnvironmentRepo } from './environment/session-environment.js';
 import type { GithubIntegration } from './integrations/github/integration.js';
 import { getGithubPat } from './integrations/github/pat.js';
 import type { GithubPatKind } from './integrations/github/pat.js';
@@ -56,6 +61,7 @@ import {
   evictSessionSandbox,
   getSessionSandbox,
   hasFailedSetupCommand,
+  readCheckoutHeads,
   recordFailedSetupCommand,
   resolveSessionWorkdir,
 } from './sandbox/session-sandbox.js';
@@ -64,6 +70,7 @@ import { repositoryDirectoryName } from './sandbox/workdir.js';
 import {
   clearSessionEnvironment,
   recordSessionEnvironment,
+  setSessionEnvironmentBuildNote,
   setSessionEnvironmentNote,
 } from './session/environment-state-processor.js';
 import type { SessionEnvironmentRepositoryState } from './session/environment-state-processor.js';
@@ -73,7 +80,6 @@ import type { SkillOverridesStorage } from './storage/domains/skill-overrides/ba
 import type { SourceControlSession, SourceControlStorageHandle } from './storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from './storage/domains/work-items/base.js';
 import { instrumentMethods, timed, timedPhase } from './timing.js';
-import { mergeRequestNumberFromBranch, pullRequestNumberFromBranch } from './work-item-branch.js';
 
 const WORKSPACE_ID_PREFIX = 'mfw';
 // GitHub installation tokens live 60 minutes and minted access is cached for
@@ -82,6 +88,13 @@ const WORKSPACE_ID_PREFIX = 'mfw';
 const GITHUB_TOKEN_REFRESH_AFTER_MS = 30 * 60_000;
 const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled: boolean }): boolean =>
   !registration.patInstalled && Date.now() - registration.tokenIssuedAt >= GITHUB_TOKEN_REFRESH_AFTER_MS;
+/** What the agent and the repositories page say about a repository the environment build couldn't clone; never a credential. */
+function cloneFailureMessage(gitError: string): string {
+  return redactCredentials(
+    `The environment build couldn't clone this repository, so its setup command didn't run: ${gitError}`,
+  );
+}
+
 /** The Factory UI renders plans only from `.artifacts/`, so every session writes them there. */
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
 const FACTORY_WORKSPACE_TOOLS = createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR);
@@ -203,10 +216,42 @@ class CodeSkillSource implements SkillSource {
   }
 }
 
-/** A project's edited SKILL.md, served in place of the original's. */
+/**
+ * A project's SKILL.md for one skill: an edit served in place of the original's, or, with `created`, a skill
+ * the project added that is served even when the app has no skill of that name.
+ */
 export interface FactorySkillOverride {
   content: string;
   updatedAt: Date;
+  created?: boolean;
+  /**
+   * The skill's other files by skill-relative path, for a created skill or an edit that has its own copy of the
+   * files. `null` serves the original's bytes for that path (binary files, which the project can't edit). An edit
+   * without `files` keeps its original's files.
+   */
+  files?: Readonly<Record<string, string | null>>;
+}
+
+type OwnedSkillEntry = { content: string } | { original: true } | { entries: SkillSourceEntry[] };
+
+/**
+ * What `inner` names inside a skill folder the project owns (`''` for the folder): a file's content, a file the
+ * original serves, a folder's entries, or nothing.
+ */
+function ownedSkillEntry(override: FactorySkillOverride, inner: string): OwnedSkillEntry | undefined {
+  const files: Record<string, string | null> = { ...override.files, 'SKILL.md': override.content };
+  if (Object.hasOwn(files, inner)) {
+    const content = files[inner];
+    return content === null ? { original: true } : { content: content! };
+  }
+  const prefix = inner === '' ? '' : `${inner}/`;
+  const entries = new Map<string, SkillSourceEntry>();
+  for (const filePath of Object.keys(files)) {
+    if (!filePath.startsWith(prefix)) continue;
+    const [name, ...deeper] = filePath.slice(prefix.length).split('/');
+    entries.set(name!, { name: name!, type: deeper.length > 0 ? 'directory' : 'file' });
+  }
+  return inner === '' || entries.size > 0 ? { entries: [...entries.values()] } : undefined;
 }
 
 const NO_SKILL_OVERRIDES: ReadonlyMap<string, FactorySkillOverride> = new Map();
@@ -265,8 +310,8 @@ export class FactorySkillSource implements SkillSource {
 
   /**
    * The edit replacing this path, when it is a skill's SKILL.md. Only the instructions are
-   * edited; the skill's other files still come from its layer. `exists` and `readdir` never
-   * consult edits, so an edit whose skill was removed from the app is never discovered.
+   * edited; the skill's other files still come from its layer. `exists` and `readdir` only
+   * consult created skills, so an edit whose skill was removed from the app is never discovered.
    */
   async #overrideFor(relativePath: string): Promise<FactorySkillOverride | undefined> {
     const [skillName, file, ...rest] = relativePath.split(path.sep);
@@ -274,10 +319,62 @@ export class FactorySkillSource implements SkillSource {
     return (await this.skillOverrides()).get(skillName);
   }
 
+  /**
+   * True when a code, folder, or bundled skill has this name, so a created skill of the name is its edit
+   * instead. Only a SKILL.md makes a skill, as for the catalog: a folder left without one serves nothing.
+   */
+  async #servedByLayer(skillName: string): Promise<boolean> {
+    const skillFile = path.join(skillName, 'SKILL.md');
+    if (this.#codeSource && (await this.#codeSource.exists(skillName))) return true;
+    if (this.#localSource && (await this.#localSource.exists(skillFile))) return true;
+    return this.#bundledSource.exists(skillFile);
+  }
+
+  /** Names of the skills the project created that no layer serves; each is a directory of its SKILL.md and files. */
+  async #createdSkillNames(): Promise<string[]> {
+    const names: string[] = [];
+    for (const [name, override] of await this.skillOverrides()) {
+      if (override.created && !(await this.#servedByLayer(name))) names.push(name);
+    }
+    return names;
+  }
+
+  /**
+   * The skill folder the project owns that this mount-relative path is in, with the path inside it: a created skill
+   * no layer serves, or an edit with its own copy of the files. The project then owns the whole folder, so files
+   * the app has in a folder of that name never mix in.
+   */
+  async #ownedSkillOf(relativePath: string): Promise<{ override: FactorySkillOverride; inner: string } | undefined> {
+    const [skillName, ...rest] = relativePath.split(path.sep);
+    if (!skillName) return undefined;
+    const override = (await this.skillOverrides()).get(skillName);
+    if (!override) return undefined;
+    const served = await this.#servedByLayer(skillName);
+    if (override.created ? served : !override.files || !served) return undefined;
+    return { override: await this.#withoutMissingOriginals(skillName, override), inner: rest.join('/') };
+  }
+
+  /** Drops files an edit serves from the original once the original no longer has them, so listings match reads. */
+  async #withoutMissingOriginals(skillName: string, override: FactorySkillOverride): Promise<FactorySkillOverride> {
+    if (!override.files || override.created) return override;
+    const files: Record<string, string | null> = {};
+    for (const [filePath, content] of Object.entries(override.files)) {
+      const relative = path.join(skillName, ...filePath.split('/'));
+      if (content !== null || (await (await this.#layerFor(relative)).exists(relative))) files[filePath] = content;
+    }
+    return { ...override, files };
+  }
+
   async exists(skillPath: string): Promise<boolean> {
     if (!this.#isFactoryPath(skillPath)) return this.fallback.exists(skillPath);
     const relative = this.#factoryPath(skillPath);
     if (await this.#isHiddenReviewPath(relative)) return false;
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (entry && 'original' in entry) return (await this.#layerFor(relative)).exists(relative);
+      return entry !== undefined;
+    }
     if (await this.#ownedByCode(relative)) return this.#codeSource!.exists(relative);
     if (this.#localSource && (await this.#localSource.exists(relative))) return true;
     return this.#bundledSource.exists(relative);
@@ -297,6 +394,21 @@ export class FactorySkillSource implements SkillSource {
         modifiedAt: override.updatedAt,
       };
     }
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (!entry) throw skillSourceEnoent(skillPath);
+      if ('original' in entry) return (await this.#layerFor(relative)).stat(relative);
+      const { updatedAt } = owned.override;
+      return {
+        name: path.basename(relative),
+        ...('content' in entry
+          ? { type: 'file' as const, size: Buffer.byteLength(entry.content) }
+          : { type: 'directory' as const, size: 0 }),
+        createdAt: updatedAt,
+        modifiedAt: updatedAt,
+      };
+    }
     return (await this.#layerFor(relative)).stat(relative);
   }
 
@@ -306,6 +418,13 @@ export class FactorySkillSource implements SkillSource {
     if (await this.#isHiddenReviewPath(relative)) throw skillSourceEnoent(skillPath);
     const override = await this.#overrideFor(relative);
     if (override) return override.content;
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (entry && 'original' in entry) return (await this.#layerFor(relative)).readFile(relative);
+      if (entry && 'content' in entry) return entry.content;
+      throw skillSourceEnoent(skillPath);
+    }
     return (await this.#layerFor(relative)).readFile(relative);
   }
 
@@ -313,6 +432,12 @@ export class FactorySkillSource implements SkillSource {
     if (this.#isFactoryPath(skillPath)) {
       const relative = this.#factoryPath(skillPath);
       if (await this.#isHiddenReviewPath(relative)) throw skillSourceEnoent(skillPath);
+      const owned = await this.#ownedSkillOf(relative);
+      if (owned) {
+        const entry = ownedSkillEntry(owned.override, owned.inner);
+        if (!entry || !('entries' in entry)) throw skillSourceEnoent(skillPath);
+        return entry.entries;
+      }
       if (relative !== '' && (await this.#ownedByCode(relative))) return this.#codeSource!.readdir(relative);
       const [bundledExists, localExists] = await Promise.all([
         this.#bundledSource.exists(relative),
@@ -321,16 +446,21 @@ export class FactorySkillSource implements SkillSource {
       if (!bundledExists && !localExists && !(relative === '' && this.#codeSource)) {
         throw skillSourceEnoent(skillPath);
       }
-      const [bundledEntries, localEntries, codeEntries] = await Promise.all([
+      const [bundledEntries, localEntries, codeEntries, createdNames] = await Promise.all([
         bundledExists ? this.#bundledSource.readdir(relative) : [],
         localExists ? this.#localSource!.readdir(relative) : [],
         relative === '' && this.#codeSource ? this.#codeSource.readdir('') : [],
+        relative === '' ? this.#createdSkillNames() : [],
       ]);
       const merged = new Map<string, SkillSourceEntry>();
       for (const entry of bundledEntries) merged.set(entry.name, entry);
       // Local entries override bundled names; code skills override both.
       for (const entry of localEntries) merged.set(entry.name, entry);
       for (const entry of codeEntries) merged.set(entry.name, entry);
+      // Created skills only fill names no layer serves a skill under; a stray file of that name doesn't hide one.
+      for (const name of createdNames) {
+        if (merged.get(name)?.type !== 'directory') merged.set(name, { name, type: 'directory' });
+      }
       const entries = [...merged.values()];
       if (relative !== '' || (await this.isReviewSession())) return entries;
       return entries.filter(entry => !REVIEW_ONLY_FACTORY_SKILLS.has(entry.name));
@@ -344,13 +474,14 @@ export class FactorySkillSource implements SkillSource {
   }
 
   /**
-   * Names the Factory mount serves: bundled skills plus the app's code and local skills.
-   * Repository skills with these names are hidden so they cannot collide with
-   * Factory's copy. Recomputed per scan so skill refreshes pick up local changes.
+   * Names the Factory mount serves: bundled skills plus the app's code and local skills and the
+   * project's created skills. Repository skills with these names are hidden so they cannot collide
+   * with Factory's copy. Recomputed per scan so skill refreshes pick up local changes.
    */
   async #reservedNames(): Promise<Set<string>> {
     const reserved = new Set(FACTORY_SKILL_NAMES);
     for (const entry of (await this.#codeSource?.readdir('')) ?? []) reserved.add(entry.name);
+    for (const name of await this.#createdSkillNames()) reserved.add(name);
     if (!this.#localSource) return reserved;
     try {
       for (const entry of await this.#localSource.readdir('')) {
@@ -435,7 +566,12 @@ function createFactorySkillExtension(
   };
 }
 
-function isActiveReviewBinding(
+/**
+ * The single rule for "is this an active Review session of this org". The
+ * sandbox's `gh` credential choice and the brokered review tool both decide
+ * from it, so the two cannot drift apart on who signs a review.
+ */
+export function isActiveReviewBinding(
   runBinding: { role: string; status: string; orgId: string } | null | undefined,
   orgId: string | undefined,
 ): boolean {
@@ -477,6 +613,23 @@ export interface CreateWorkspaceFactoryOptions {
   workItems?: Pick<WorkItemsStorage, 'findActiveRunBindingForSession' | 'hasRunBindingForSession'>;
   /** Projects storage used to resolve a session's project environment. */
   projects?: Pick<FactoryProjectsStorage, 'get'>;
+  /**
+   * Called when a new sandbox is created from the project's built template
+   * (not when an existing one is reattached), so the host can rebuild a
+   * template that fell behind. Must not throw.
+   */
+  onSandboxCreated?: (project: FactoryProject) => void;
+  /**
+   * Called before a session's first command to decide whether its sandbox
+   * boots now. With no finished build, or one built before a saved change, it
+   * starts a build if needed, remembers the session so it hears when the
+   * build ends, and returns what the command should fail with. Without it,
+   * sessions boot and run setup commands as before.
+   */
+  awaitEnvironmentBuild?: (
+    project: FactoryProject,
+    target: { sessionId: string },
+  ) => Promise<{ refuse?: string; note?: string }>;
   /** The Factory's sandbox environment variables, applied to each session sandbox. */
   sandboxEnvs?: Pick<SandboxEnvStore, 'resolve' | 'revisions'>;
   /** Runtime workspace/token registrations invalidated when a session retires. */
@@ -558,30 +711,8 @@ async function forEachConcurrently<T>(items: T[], limit: number, run: (item: T) 
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
-export interface SessionEnvironmentRepo {
-  projectRepositoryId: string;
-  repositoryId: string;
-  slug: string;
-  /** The session's base branch: the link's branch when set, else the repository default. */
-  defaultBranch: string;
-  /** The repository's own default branch, which the template image clones and pins. */
-  templateBranch: string;
-  position: number;
-  setupCommand: string | undefined;
-  teardownCommand: string | undefined;
-}
-
-/** The session's factory environment, resolved from the project and its `inEnvironment` links. */
-export interface SessionEnvironment {
-  /** The factory's display name. */
-  factoryName: string;
-  repos: SessionEnvironmentRepo[];
-  workspaceSetupCommand: string | undefined;
-  /** Only an absolute root is passed on; the templates reject anything else. */
-  workingDirectory: string | undefined;
-  /** The project's stored provider settings document, `{}` when nothing was set. */
-  settings: Record<string, unknown>;
-}
+export { environmentSandboxContext, resolveProjectEnvironment } from './environment/session-environment.js';
+export type { SessionEnvironment, SessionEnvironmentRepo } from './environment/session-environment.js';
 
 /**
  * Resolve the factory environment a session boots from: the project's
@@ -592,111 +723,35 @@ export interface SessionEnvironment {
  * sandbox of its own link, still booted with the project's settings. A link
  * whose repository row is missing is skipped with a warning rather than
  * failing every start of the session.
+ *
+ * `templateHeads` are the commits the project's active template was built
+ * from, absent before the first build. A session that asks for those commits
+ * boots the template the project already built; one that asks for the newest
+ * commits names a template nobody built yet, so every session start after a
+ * push would start its own build, outside the debounce. The session's
+ * checkout fetches the newest commit either way, and its start asks for a
+ * debounced rebuild through `onSandboxCreated`, so the template keeps up.
  */
 async function resolveSessionEnvironment(
   projects: Pick<FactoryProjectsStorage, 'get'> | undefined,
   storage: SourceControlStorageHandle,
   session: SourceControlSession,
-): Promise<SessionEnvironment | undefined> {
+): Promise<
+  { environment: SessionEnvironment; templateHeads: EnvironmentHeads | undefined; project: FactoryProject } | undefined
+> {
   if (!projects || !session.factoryProjectId) return undefined;
   const project = await projects.get({ orgId: session.orgId, id: session.factoryProjectId });
   if (!project) return undefined;
-  return resolveProjectEnvironment(storage, project);
-}
-
-/**
- * The project's environment as a session (or an environment build) sees it:
- * every `inEnvironment` link under this source-control integration in
- * position order, plus the project's settings, setup command and workdir.
- */
-export async function resolveProjectEnvironment(
-  storage: Pick<SourceControlStorageHandle, 'projectRepositories' | 'repositories'>,
-  project: FactoryProject,
-): Promise<SessionEnvironment> {
-  const orgId = project.orgId;
-  const links = (await storage.projectRepositories.listByProject({ orgId, factoryProjectId: project.id }))
-    .filter(link => link.inEnvironment)
-    .sort((a, b) => a.position - b.position || a.createdAt.getTime() - b.createdAt.getTime());
-  const repos: SessionEnvironmentRepo[] = [];
-  const directories = new Set<string>();
-  for (const link of links) {
-    const repository = await storage.repositories.get({ orgId, id: link.repositoryId });
-    if (!repository) {
-      console.warn('[Mastra Factory] Environment repository link has no repository row; skipping it', {
-        orgId,
-        factoryProjectId: project.id,
-        projectRepositoryId: link.id,
-      });
-      continue;
-    }
-    // Two repositories that share a directory name would clobber each other's
-    // checkout under the root (and the template refuses them); the earlier
-    // position wins, the later link is left out of this boot.
-    const directory = repositoryDirectoryName(repository.slug);
-    if (directories.has(directory)) {
-      console.warn(
-        '[Mastra Factory] Environment repository shares its directory name with an earlier one; skipping it',
-        {
-          orgId,
-          factoryProjectId: project.id,
-          projectRepositoryId: link.id,
-          slug: repository.slug,
-          directory,
-        },
-      );
-      continue;
-    }
-    directories.add(directory);
-    repos.push({
-      projectRepositoryId: link.id,
-      repositoryId: repository.id,
-      slug: repository.slug,
-      defaultBranch: link.branch || repository.defaultBranch,
-      templateBranch: repository.defaultBranch,
-      position: link.position,
-      setupCommand: link.setupCommand ?? undefined,
-      teardownCommand: link.teardownCommand ?? undefined,
-    });
-  }
-  const workdir = project.sandboxWorkingDirectory?.trim();
   return {
-    factoryName: project.name,
-    repos,
-    workspaceSetupCommand: project.workspaceSetupCommand?.trim() || undefined,
-    workingDirectory: workdir?.startsWith('/') ? workdir : undefined,
-    settings: project.sandboxSettings ?? {},
+    environment: await resolveProjectEnvironment(storage, project),
+    templateHeads: project.activeTemplateHeads ?? undefined,
+    project,
   };
 }
 
-/**
- * The context fields the list form of the repo templates needs: one entry per
- * environment repository, each minting its own token at build time, with
- * `getRepositoryAccess` present but undefined (the two are mutually exclusive
- * for the template). Shared by session boot and environment builds so both
- * resolve the same template identity; `resolveHead` is only set when given.
- */
-export function environmentSandboxContext(
-  environment: SessionEnvironment,
-  options: {
-    orgId: string;
-    getRepositoryAccess: (args: { orgId: string; repositoryId: string }) => Promise<RepositoryAccess>;
-    resolveHead?: FactorySandboxContext['resolveHead'];
-  },
-): Omit<FactorySandboxContext, 'sessionId'> {
-  return {
-    setupCommand: undefined,
-    getRepositoryAccess: undefined,
-    repos: environment.repos.map(repo => ({
-      getRepositoryAccess: () => options.getRepositoryAccess({ orgId: options.orgId, repositoryId: repo.repositoryId }),
-      ...(repo.setupCommand ? { setupCommand: repo.setupCommand } : {}),
-    })),
-    ...(environment.workspaceSetupCommand ? { workspaceSetupCommand: environment.workspaceSetupCommand } : {}),
-    // A repository whose setup fails still lands in the image; the boot hook
-    // re-runs that setup from `setup-failed`.
-    continueOnSetupFailure: true,
-    ...(environment.workingDirectory ? { workingDirectory: environment.workingDirectory } : {}),
-    ...(options.resolveHead ? { resolveHead: options.resolveHead } : {}),
-  };
+/** A command refused because the session's environment has no finished build yet. */
+export class EnvironmentNotBuiltError extends Error {
+  override name = 'EnvironmentNotBuiltError';
 }
 
 export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = {}) {
@@ -809,7 +864,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // factory in position order, with the project's settings. Absent when the
     // session predates `factoryProjectId`; the settings apply to every boot of
     // a factory session, list form or single repository.
-    const resolvedEnvironment = await resolveSessionEnvironment(projects, storage, session);
+    const sessionEnvironment = await resolveSessionEnvironment(projects, storage, session);
+    const resolvedEnvironment = sessionEnvironment?.environment;
+    const templateHeads = sessionEnvironment?.templateHeads;
     const sandboxSettings = resolvedEnvironment?.settings ?? {};
     // The Factory's variables, read before construction (which is synchronous).
     const envScope =
@@ -830,6 +887,26 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     const environment = resolvedEnvironment?.repos.some(repo => repo.projectRepositoryId === projectRepository.id)
       ? resolvedEnvironment
       : undefined;
+    // A Factory whose environment is built as a template runs setup commands
+    // only in that build, and a session boots only a build of the environment
+    // as saved: with no finished build, or one built before a saved change,
+    // its commands fail fast with what the build is doing.
+    const setupOnlyInBuild = Boolean(environment && factorySandbox.builds && options.awaitEnvironmentBuild);
+    // The commits of the build the sandbox boots from, settled before the
+    // first command; asked again before a command while the session waits.
+    let builtHeads = templateHeads;
+    let buildDecided = !setupOnlyInBuild || !sessionEnvironment;
+    const awaitBuiltEnvironment = async (): Promise<void> => {
+      if (buildDecided || !sessionEnvironment) return;
+      const project =
+        (await projects?.get({ orgId: session.orgId, id: sessionEnvironment.project.id })) ??
+        sessionEnvironment.project;
+      const decision = await options.awaitEnvironmentBuild!(project, { sessionId: session.sessionId });
+      if (decision.refuse) throw new EnvironmentNotBuiltError(decision.refuse);
+      builtHeads = project.activeTemplateHeads ?? undefined;
+      setSessionEnvironmentBuildNote(session.sessionId, decision.note ?? null);
+      buildDecided = true;
+    };
     // `GH_TOKEN` should reach every environment repository, the session's own
     // first; the refresh tool re-mints for the same set.
     const tokenRepositoryIds = environment
@@ -894,13 +971,19 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     const runEnvironmentSetupOn = (target: unknown, gate: SessionEnvironmentGate) =>
       runSessionEnvironmentSetup(requireExec(target as WorkspaceSandbox), gate);
     const guardedSetup = environment
-      ? createEnvironmentSetupHook(runEnvironmentSetupOn, session.id, repoFullName, {
-          repos: environment.repos.map(repo => ({
-            slug: repo.slug,
-            ...(repo.setupCommand ? { setupCommand: repo.setupCommand } : {}),
-          })),
-          ...(environment.workspaceSetupCommand ? { workspaceSetupCommand: environment.workspaceSetupCommand } : {}),
-        })
+      ? createEnvironmentSetupHook(
+          runEnvironmentSetupOn,
+          session.id,
+          repoFullName,
+          {
+            repos: environment.repos.map(repo => ({
+              slug: repo.slug,
+              ...(repo.setupCommand ? { setupCommand: repo.setupCommand } : {}),
+            })),
+            ...(environment.workspaceSetupCommand ? { workspaceSetupCommand: environment.workspaceSetupCommand } : {}),
+          },
+          { setupOnlyInBuild },
+        )
       : createSessionSetupHook(runSetupOn, session.id, repoFullName, projectRepository.setupCommand ?? undefined);
     // Replaces the installed minted token once it is stale, so `gh` and the
     // `gh auth git-credential` helper never run with an expired GH_TOKEN. An
@@ -1066,6 +1149,12 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
                   ? environmentSandboxContext(environment, {
                       orgId: session.orgId,
                       getRepositoryAccess: args => repositoryAccess(args.repositoryId),
+                      ...(templateHeads || setupOnlyInBuild
+                        ? {
+                            resolveHead: async (cloneUrl: string) =>
+                              builtHeads ? recordedHeadResolver(builtHeads)(cloneUrl) : undefined,
+                          }
+                        : {}),
                     })
                   : {
                       // Stored nullable; the context speaks `undefined` for absent.
@@ -1094,7 +1183,11 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           // spawn. Best-effort: a failed re-mint leaves the current token in
           // place. Concurrent callers share one refresh.
           let commandRefresh: Promise<unknown> | undefined;
-          const refreshBeforeCommand = () =>
+          const refreshBeforeCommand = async () => {
+            await awaitBuiltEnvironment();
+            await refreshToken();
+          };
+          const refreshToken = () =>
             (commandRefresh ??= refreshStaleGithubToken()
               .catch(() => {})
               .finally(() => {
@@ -1121,6 +1214,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           // callback installed itself expects a prepared workspace.
           sandbox.setOnStart(previous => async args => {
             recordSandboxAcquired(args.sandbox, args.outcome);
+            if (args.outcome === 'created' && builtHeads && sessionEnvironment) {
+              options.onSandboxCreated?.(sessionEnvironment.project);
+            }
             try {
               await timedPhase(`workspace.onStart(${args.outcome})`, async () => {
                 await setupHook(args);
@@ -1147,11 +1243,15 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       if (!startEagerly) return;
       startEagerly = false;
       Promise.resolve()
+        // No sandbox boots before the environment is built; the first
+        // command reports the build instead.
+        .then(() => awaitBuiltEnvironment())
         .then(() => {
           markEagerSandboxStart(sessionEntry.sandbox);
           return sessionEntry.sandbox.start?.();
         })
         .catch(error => {
+          if (error instanceof EnvironmentNotBuiltError) return;
           console.warn(`[factory] Eager sandbox start for session ${session.id} failed:`, error);
         });
     };
@@ -1178,18 +1278,18 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               .map(repo => repositoryDirectoryName(repo.slug)),
           ]
         : undefined;
-    // The SDK system prompt uses `state.projectPath` without falling back to
-    // the server cwd. Pin the session workdir once known so the prompt and
-    // workspace tools describe the same checkout. A remote workdir resolves at
-    // the sandbox's first start, so the pin self-heals on the next resolution.
-    if (
-      ctx &&
-      workdir &&
-      (ctx.getState()?.projectPath !== workdir ||
-        ctx.getState()?.instructionRoots?.join('\n') !== checkoutDirs?.join('\n'))
-    ) {
-      await ctx.setState({ projectPath: workdir, projectName: repoFullName, instructionRoots: checkoutDirs });
-    }
+    // The SDK system prompt and host tools such as `submit_plan` use
+    // `state.projectPath` without falling back to the server cwd. Pin the
+    // session workdir once known so the prompt and workspace tools describe the
+    // same checkout. A remote workdir is unknown until the sandbox runs, so the
+    // filesystem pins it when its first file operation resolves it.
+    const pinControllerRoot = async (root: string | undefined) => {
+      if (!ctx || !root) return;
+      const state = ctx.getState();
+      if (state?.projectPath === root && state?.instructionRoots?.join('\n') === checkoutDirs?.join('\n')) return;
+      await ctx.setState({ projectPath: root, projectName: repoFullName, instructionRoots: checkoutDirs });
+    };
+    await pinControllerRoot(workdir);
 
     // Keyed by the session, not the request's thread: a workspace built for a
     // dispatcher kickoff has no live thread yet, but the session's binding
@@ -1265,7 +1365,18 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         return {
           revision: snapshot.revision,
           overrides: new Map(
-            snapshot.overrides.map(o => [o.skillName, { content: o.content, updatedAt: o.updatedAt }] as const),
+            snapshot.overrides.map(
+              o =>
+                [
+                  o.skillName,
+                  {
+                    content: o.content,
+                    updatedAt: o.updatedAt,
+                    ...(o.kind === 'created' ? { created: true } : {}),
+                    ...(o.files ? { files: o.files } : {}),
+                  },
+                ] as const,
+            ),
           ),
         };
       })();
@@ -1486,13 +1597,8 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       return workspace;
     };
 
-    let existing: Workspace | undefined;
-    try {
-      existing = mastra?.getWorkspaceById(workspaceId) as Workspace | undefined;
-    } catch {
-      // Not registered yet.
-      existing = undefined;
-    }
+    // A miss is expected here; `optional` returns undefined instead of logging an error.
+    let existing = mastra?.getWorkspaceById(workspaceId, { optional: true }) as Workspace | undefined;
     existing ??= constructedWorkspaces.get(workspaceId);
     if (existing) {
       existing.setToolsConfig(FACTORY_WORKSPACE_TOOLS);
@@ -1615,6 +1721,20 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         // would wedge the session — the agent could never get a shell to fix
         // the problem. Clone and checkout above still ran, so the tree is
         // real; the agent (or an edited setup command) takes it from here.
+        // The same goes for a command the environment build already ran and
+        // saw fail: running it again here would fail the same way.
+        // The build couldn't clone the repository, so it never ran the setup command either.
+        if (gate.cloneFailedInBuild !== undefined) return;
+        if (gate.failedInBuild) {
+          console.warn('[Mastra Factory] Skipping setup command that failed in the environment build', {
+            orgId: session.orgId,
+            sessionId: session.sessionId,
+            projectRepositoryId: session.projectRepositoryId,
+          });
+          return;
+        }
+        // Setup runs only in the environment build; the next build runs it.
+        if (gate.notBuilt) return;
         if (hasFailedSetupCommand(session.id, projectRepository.setupCommand)) {
           console.warn('[Mastra Factory] Skipping setup command that already failed this session', {
             orgId: session.orgId,
@@ -1718,7 +1838,16 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           try {
             await runSessionSetup(target, primaryDir, entry.gate);
             state.branch = session.branch;
-            if (repo.setupCommand && hasFailedSetupCommand(session.id, repo.setupCommand)) {
+            if (entry.gate.cloneFailedInBuild !== undefined) {
+              state.setupStatus = 'failed';
+              state.buildError = cloneFailureMessage(entry.gate.cloneFailedInBuild);
+              failures.set(repo.slug, state.buildError);
+            } else if (repo.setupCommand && entry.gate.notBuilt) {
+              state.setupStatus = 'not built';
+            } else if (
+              repo.setupCommand &&
+              (entry.gate.failedInBuild || hasFailedSetupCommand(session.id, repo.setupCommand))
+            ) {
               state.setupStatus = 'failed';
               repeated.add(repo.slug);
             }
@@ -1737,6 +1866,13 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         // still run one at a time below, so installs never compete.
         await forEachConcurrently(secondaries, ENVIRONMENT_SYNC_CONCURRENCY, async secondary => {
           const { repo, entry, state } = secondary;
+          // The build couldn't clone it; a session clone with the same access fails the same way.
+          if (entry.gate.cloneFailedInBuild !== undefined) {
+            state.setupStatus = 'failed';
+            state.buildError = cloneFailureMessage(entry.gate.cloneFailedInBuild);
+            failures.set(repo.slug, state.buildError);
+            return;
+          }
           try {
             const access = await repositoryAccess(repo.repositoryId);
             const token = access.authorization?.token;
@@ -1782,7 +1918,11 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         });
         for (const { repo, entry, state, synced } of secondaries) {
           if (!synced || !repo.setupCommand || entry.gate.setupDone) continue;
-          if (hasFailedSetupCommand(session.id, `${repo.slug}:${repo.setupCommand}`)) {
+          if (entry.gate.notBuilt) {
+            state.setupStatus = 'not built';
+            continue;
+          }
+          if (entry.gate.failedInBuild || hasFailedSetupCommand(session.id, `${repo.slug}:${repo.setupCommand}`)) {
             state.setupStatus = 'failed';
             repeated.add(repo.slug);
             continue;
@@ -1808,8 +1948,33 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           inFlight = undefined;
         }
         inFlight = undefined;
+        // A sandbox created from the build began at the build's commits, so the
+        // agent learns the commit setup ran on and whether the sync moved past
+        // it. A reattached sandbox may come from an older build: say nothing.
+        if (setupOnlyInBuild && gate.created) {
+          const built = states.flatMap(state => {
+            const repo = repos.find(candidate => candidate.slug === state.slug);
+            // A repository the build couldn't clone never ran setup.
+            if (!repo?.setupCommand || state.buildError) return [];
+            // Only the build's own marker proves setup ran there; a failed sync
+            // also reads `failed`. The commit is the one the template's
+            // checkout was on, read before the sync.
+            const repoGate = gate.repos.find(candidate => candidate.slug === state.slug)?.gate;
+            if (!repoGate?.startCommit || (!repoGate.setupDone && !repoGate.failedInBuild)) return [];
+            return [{ state, commit: repoGate.startCommit }];
+          });
+          const checkouts = await readCheckoutHeads(
+            target,
+            built.map(({ state }) => state.dir),
+          );
+          for (const { state, commit } of built) {
+            state.builtCommit = commit;
+            const checkout = checkouts.get(state.dir);
+            if (checkout && checkout !== commit) state.checkoutCommit = checkout;
+          }
+        }
         const workspaceCommand = environment!.workspaceSetupCommand;
-        if (workspaceCommand && !gate.workspace.setupDone) {
+        if (workspaceCommand && !gate.workspace.setupDone && !gate.workspace.notBuilt) {
           // Fatal on its first failure, skipped afterwards: like the per-repo
           // commands, a workspace command that keeps failing must not wedge
           // every start of the session.
@@ -1836,7 +2001,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         }
       } finally {
         record();
-        await recordSetupResults(repos, states, failures, inFlight, repeated);
+        await recordSetupResults(repos, states, failures, inFlight, repeated, gate.repos);
       }
       if (primaryError) throw primaryError;
     };
@@ -1844,18 +2009,41 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // boot. A repository whose setup ran is `configured`; one whose setup or
     // sync failed is `failed` with the redacted message; one with no setup
     // command, whose setup was interrupted, or whose already-failed command
-    // was skipped is left as it was.
+    // was skipped is left as it was. When setup runs only in the environment
+    // build, the status reports that build: `configured` when its setup
+    // succeeded, `failed` when it failed there, and nothing about this
+    // session's own sync failures or a setup the build doesn't have yet.
     const recordSetupResults = async (
       repos: SessionEnvironmentRepo[],
       states: SessionEnvironmentRepositoryState[],
       failures: Map<string, string>,
       inFlight: string | undefined,
       repeated: Set<string>,
+      gates: SessionEnvironmentGate['repos'],
     ) => {
-      const builtAt = new Date();
       try {
         for (const state of states) {
-          if (state.setupStatus === 'skipped') continue;
+          if (state.setupStatus === 'skipped' || state.setupStatus === 'not built') continue;
+          if (setupOnlyInBuild) {
+            const repo = repos.find(candidate => candidate.slug === state.slug);
+            const gate = gates.find(candidate => candidate.slug === state.slug)?.gate;
+            if (!repo || !gate || !(gate.setupDone || gate.failedInBuild || gate.cloneFailedInBuild !== undefined)) {
+              continue;
+            }
+            const error =
+              gate.cloneFailedInBuild !== undefined
+                ? cloneFailureMessage(gate.cloneFailedInBuild).slice(-2000)
+                : gate.failedInBuild
+                  ? 'The setup command failed in the environment build.'
+                  : null;
+            await storage.projectRepositories.setBuildStatus({
+              orgId: session.orgId,
+              id: repo.projectRepositoryId,
+              status: error ? 'failed' : 'configured',
+              error,
+            });
+            continue;
+          }
           if (state.slug === inFlight && state.setupStatus !== 'failed') continue;
           if (repeated.has(state.slug)) continue;
           const repo = repos.find(candidate => candidate.slug === state.slug);
@@ -1866,7 +2054,6 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             id: repo.projectRepositoryId,
             status: state.setupStatus === 'failed' ? 'failed' : 'configured',
             error: error === undefined ? null : redactCredentials(error).slice(-2000),
-            builtAt,
           });
         }
       } catch (error) {
@@ -1889,10 +2076,13 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       sandbox: sessionSandbox,
       // Lazy: a remote workdir is only knowable once a VM runs. The first
       // file operation resolves it (starting the VM — which materializes the
-      // repo via the onStart hook — when needed) and memoizes it.
+      // repo via the onStart hook — when needed), memoizes it, and pins it as
+      // the controller's root.
       workdir: async () => {
         const checkout = await resolveSessionWorkdir(session.id, sessionEntry.sandbox, repoFullName);
-        return sessionWorkdir(checkout) ?? checkout;
+        const root = sessionWorkdir(checkout) ?? checkout;
+        await pinControllerRoot(root);
+        return root;
       },
     });
     // Relative to the filesystem root. An environment session's root is the

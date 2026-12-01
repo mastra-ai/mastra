@@ -1,9 +1,18 @@
 import {
+  assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
+  knowledgePageWriteActivity,
+  knowledgePageWriteLastWriters,
+  knowledgePageWriteVersions,
+  compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
+  knowledgeSearchTermWeights,
   knowledgeSearchWords,
+  KnowledgeInvalidCursorError,
+  TABLE_KNOWLEDGE_PAGES_STATE,
 } from '@internal/core/knowledge-compat';
+import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -13,10 +22,12 @@ import type {
   KnowledgeNoteListOutput,
   KnowledgePage,
   KnowledgePageActivityAction,
+  KnowledgePageActivityInput,
   KnowledgePageActivityEvent,
   KnowledgePageListOutput,
   KnowledgePageSearchHit,
   KnowledgePageStore,
+  KnowledgePageWrite,
   KnowledgeListedPin,
   KnowledgeScopeDeclarationCount,
   KnowledgeScopeDeclarationRename,
@@ -89,6 +100,66 @@ export async function upgradeKnowledgePinKinds(tx: PageExecutor): Promise<void> 
   );
   await tx.execute(`DROP TABLE "${T.pins}"`);
   await tx.execute(`ALTER TABLE "${next}" RENAME TO "${T.pins}"`);
+}
+
+/**
+ * Activity tables from before feed positions have no `seq`. Adds it, numbers existing events in
+ * createdAt order, and indexes it. Also gives the feed its incarnation id. Run after
+ * {@link KNOWLEDGE_PAGE_DDL} and the state row's insert, in the same transaction; idempotent.
+ */
+export async function upgradeKnowledgeActivityFeed(tx: PageExecutor): Promise<void> {
+  const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.activity}')`);
+  if (!columns.rows.some(row => String(row.name) === 'seq')) {
+    await tx.execute(`ALTER TABLE "${T.activity}" ADD COLUMN seq INTEGER`);
+    await tx.execute(
+      `UPDATE "${T.activity}" SET seq = o.rank FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY createdAt, id) AS rank FROM "${T.activity}") AS o WHERE o.id = "${T.activity}".id`,
+    );
+  }
+  const state = await tx.execute(`SELECT name FROM pragma_table_info('${TABLE_KNOWLEDGE_PAGES_STATE}')`);
+  if (!state.rows.some(row => String(row.name) === 'activityIncarnation')) {
+    await tx.execute(`ALTER TABLE "${TABLE_KNOWLEDGE_PAGES_STATE}" ADD COLUMN activityIncarnation TEXT`);
+  }
+  await tx.execute(
+    `UPDATE "${TABLE_KNOWLEDGE_PAGES_STATE}" SET activityIncarnation = ${NEW_INCARNATION} WHERE id = 'knowledge' AND activityIncarnation IS NULL`,
+  );
+  await tx.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_kactivity_seq ON "${T.activity}" (seq)`);
+  // A writer from before feed positions inserts without seq. Number its event in the same write
+  // transaction, so it still lands in commit order instead of staying invisible to oldest-first reads.
+  await tx.execute(
+    `CREATE TRIGGER IF NOT EXISTS trg_kactivity_seq AFTER INSERT ON "${T.activity}" WHEN NEW.seq IS NULL BEGIN UPDATE "${T.activity}" SET seq = (SELECT COALESCE(MAX(seq), 0) + 1 FROM "${T.activity}") WHERE rowid = NEW.rowid; END`,
+  );
+}
+
+/** SQL for a fresh feed incarnation id: 32 random hex digits. */
+const NEW_INCARNATION = 'lower(hex(randomblob(16)))';
+const FEED_INCARNATION = `(SELECT activityIncarnation FROM "${TABLE_KNOWLEDGE_PAGES_STATE}" WHERE id = 'knowledge')`;
+
+/** An oldest-first feed position: `<incarnation>:<seq>`. */
+function parseActivityPosition(position: string): { incarnation: string; seq: number } {
+  const match = /^([0-9a-f]{32}):(\d{1,16})$/.exec(position);
+  if (match) {
+    const seq = Number(match[2]);
+    if (Number.isSafeInteger(seq)) return { incarnation: match[1]!, seq };
+  }
+  throw new RangeError('Knowledge activity position is not one this store issued');
+}
+
+/**
+ * Explains an empty read after a position from the read's own row of feed state: refuses one from
+ * another incarnation of the feed (cleared or rebased since), or one past the highest `seq` (an
+ * older copy of the file restored).
+ */
+function checkActivityPosition(after: { incarnation: string; seq: number }, feed: Row | undefined): void {
+  if (feed?.feedIncarnation !== after.incarnation) {
+    throw new RangeError(
+      'Knowledge activity position is from before the feed was cleared or rebased (after a database restore); restart from since',
+    );
+  }
+  if (after.seq > Number(feed.maxSeq)) {
+    throw new RangeError(
+      'Knowledge activity position is ahead of this feed. On an embedded replica that is behind, retry after it syncs. If an older copy of the database was restored, or the app moved to a copy that was behind, run rebaseActivityFeed() once and restart from since',
+    );
+  }
 }
 
 /** DDL for the schema-4 page tables, in creation order. Every statement is idempotent. */
@@ -170,9 +241,11 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     pageId TEXT NOT NULL,
     noteId TEXT,
     provenance TEXT NOT NULL,
-    createdAt TEXT NOT NULL
+    createdAt TEXT NOT NULL,
+    seq INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kactivity_page ON "${T.activity}" (pageId, id DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_kactivity_created ON "${T.activity}" (createdAt DESC, id DESC)`,
   // Outgoing body `[[links]]` per page; an unresolved link keeps its ref with a null target.
   `CREATE TABLE IF NOT EXISTS "${T.links}" (
     fromPageId TEXT NOT NULL,
@@ -276,7 +349,7 @@ function decodeCursor(cursor: string | undefined, length: number): string[] | un
   } catch {
     // fall through
   }
-  throw new Error('Invalid Knowledge cursor');
+  throw new KnowledgeInvalidCursorError(cursor);
 }
 
 function escapeLike(value: string): string {
@@ -390,6 +463,24 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       for (const table of [T.links, T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.pages]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
+      // seq starts again at 1, so positions held from before must be refused, not resumed.
+      await this.#newIncarnation(tx);
+    });
+  }
+
+  /**
+   * Run once after restoring an older copy of the database file. `seq` is in the file and goes back
+   * with it, so numbers a reader already passed get handed out again. This gives the feed a fresh
+   * incarnation id: positions from before are refused and readers restart from `since`.
+   */
+  async rebaseActivityFeed(): Promise<void> {
+    await this.#transaction(tx => this.#newIncarnation(tx));
+  }
+
+  async #newIncarnation(tx: PageExecutor): Promise<void> {
+    await tx.execute({
+      sql: `UPDATE "${TABLE_KNOWLEDGE_PAGES_STATE}" SET activityIncarnation = ${NEW_INCARNATION} WHERE id = 'knowledge'`,
+      args: [],
     });
   }
 
@@ -415,7 +506,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     now: string,
   ): Promise<void> {
     await tx.execute({
-      sql: `INSERT INTO "${T.activity}" (id, action, scopeId, pageId, noteId, provenance, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      // seq is numbered inside the write transaction. SQLite lets one writer at a time hold the
+      // database, across clients and processes, so seq follows commit order whatever each clock says.
+      sql: `INSERT INTO "${T.activity}" (id, action, scopeId, pageId, noteId, provenance, createdAt, seq) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM "${T.activity}"))`,
       args: [
         createKnowledgeUlid(),
         action,
@@ -639,6 +732,24 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return rows[0] ? toPage(rows[0]) : null;
   }
 
+  /** One recursive query; each row passes the same read filter as {@link getPage}. */
+  async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
+    const core = await loadPagesCore();
+    const readable = pageReadable('p', input.read);
+    const rows = await this.#query(
+      this.#read,
+      `WITH RECURSIVE chain AS (
+         SELECT p.*, 1 AS __depth FROM "${T.pages}" p WHERE p.id = ? AND ${readable.sql}
+         UNION ALL
+         SELECT p.*, c.__depth + 1 FROM chain c JOIN "${T.pages}" p ON p.id = c.parentId
+         WHERE c.isScope = 0 AND c.__depth <= ? AND ${readable.sql}
+       )
+       SELECT * FROM chain ORDER BY __depth`,
+      [input.parentId, ...readable.args, core.MAX_KNOWLEDGE_PAGE_DEPTH, ...readable.args],
+    );
+    return rows.map(toPage);
+  }
+
   async getPages(input: { ids: string[]; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
     const ids = [...new Set(input.ids)];
     if (ids.length === 0) return [];
@@ -649,6 +760,134 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       [jsonList(ids), ...readable.args],
     );
     return rows.map(toPage);
+  }
+
+  /** {@link getPageParents} for many seeds: one recursive query, each row filtered as there. */
+  async getPageChains(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>> {
+    const seeds = [...new Set(input.ids)];
+    const chains: Record<string, KnowledgePage[]> = Object.fromEntries(seeds.map(id => [id, []]));
+    if (seeds.length === 0) return chains;
+    const core = await loadPagesCore();
+    const readable = pageReadable('p', input.read);
+    const rows = await this.#query(
+      this.#read,
+      `WITH RECURSIVE chain AS (
+         SELECT p.*, p.id AS __seed, 1 AS __depth FROM "${T.pages}" p
+         WHERE p.id IN (SELECT value FROM json_each(?)) AND ${readable.sql}
+         UNION ALL
+         SELECT p.*, c.__seed, c.__depth + 1 FROM chain c JOIN "${T.pages}" p ON p.id = c.parentId
+         WHERE c.isScope = 0 AND c.__depth <= ? AND ${readable.sql}
+       )
+       SELECT * FROM chain ORDER BY __seed, __depth`,
+      [jsonList(seeds), ...readable.args, core.MAX_KNOWLEDGE_PAGE_DEPTH, ...readable.args],
+    );
+    for (const row of rows) chains[String(row.__seed)]!.push(toPage(row));
+    return chains;
+  }
+
+  /** {@link getPageByPath} for many paths under one scope: {@link getPagesAtPaths}. */
+  async getPagesByPaths(input: {
+    scopeId: string;
+    paths: string[][];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    return this.getPagesAtPaths({
+      lookups: input.paths.map(path => ({ scopeId: input.scopeId, path })),
+      read: input.read,
+    });
+  }
+
+  /** {@link getPageByPath} for many scopes and paths: one recursive walk down from each scope, path by path. */
+  async getPagesAtPaths(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    const found: (KnowledgePage | null)[] = input.lookups.map(() => null);
+    if (!input.lookups.some(lookup => lookup.path.length)) return found;
+    const readable = pageReadable('p', input.read);
+    // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
+    const live = `p.isScope = 0 AND p.deletedAt IS NULL AND ${readable.sql}`;
+    const rows = await this.#query(
+      this.#read,
+      `WITH RECURSIVE input AS (
+         SELECT CAST(key AS INTEGER) AS __path, json_extract(value, '$[0]') AS __scopeId, json_extract(value, '$[1]') AS path
+         FROM json_each(?) WHERE json_array_length(value, '$[1]') > 0
+       ), walk AS (
+         SELECT i.__path, 1 AS __depth, p.* FROM input i
+         JOIN "${T.pages}" p ON p.parentId = i.__scopeId AND p.key = json_extract(i.path, '$[0]')
+         WHERE ${live}
+         UNION ALL
+         SELECT w.__path, w.__depth + 1, p.* FROM walk w JOIN input i ON i.__path = w.__path
+         JOIN "${T.pages}" p ON p.parentId = w.id AND p.key = json_extract(i.path, '$[' || w.__depth || ']')
+         WHERE w.__depth < json_array_length(i.path) AND ${live}
+       )
+       SELECT w.* FROM walk w JOIN input i ON i.__path = w.__path WHERE w.__depth = json_array_length(i.path)`,
+      [JSON.stringify(input.lookups.map(lookup => [lookup.scopeId, lookup.path])), ...readable.args, ...readable.args],
+    );
+    for (const row of rows) found[Number(row.__path)] ??= toPage(row);
+    return found;
+  }
+
+  /** The position {@link #lastPosition} gives each parent's page children, in one query. */
+  async getLastChildPositions(input: { parentIds: string[] }): Promise<Record<string, string | null>> {
+    const ids = [...new Set(input.parentIds)];
+    const positions: Record<string, string | null> = Object.fromEntries(ids.map(id => [id, null]));
+    if (ids.length === 0) return positions;
+    const rows = await this.#query(
+      this.#read,
+      `SELECT parentId, position FROM (
+         SELECT parentId, position, ROW_NUMBER() OVER (PARTITION BY parentId ORDER BY position DESC, id DESC) AS rn
+         FROM "${T.pages}" WHERE parentId IN (SELECT value FROM json_each(?)) AND isScope = 0 AND deletedAt IS NULL
+       ) WHERE rn = 1`,
+      [jsonList(ids)],
+    );
+    for (const row of rows) positions[String(row.parentId)] = String(row.position);
+    return positions;
+  }
+
+  /**
+   * Each root's live ordinary descendants in one recursive query. The query stops at `limit` rows per
+   * root in total; roots it may have cut short are read again one by one.
+   */
+  async getPageSubtrees(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>> {
+    const ids = [...new Set(input.rootIds)];
+    const out: Record<string, KnowledgePage[] | null> = Object.fromEntries(ids.map(id => [id, []]));
+    const read = (roots: string[], cap: number) =>
+      this.#query(
+        this.#read,
+        `WITH RECURSIVE sub AS (
+           SELECT c.*, c.parentId AS __root FROM "${T.pages}" c
+           WHERE c.parentId IN (SELECT value FROM json_each(?)) AND c.isScope = 0 AND c.deletedAt IS NULL
+           UNION ALL
+           SELECT c.*, sub.__root FROM "${T.pages}" c JOIN sub ON c.parentId = sub.id
+           WHERE c.isScope = 0 AND c.deletedAt IS NULL
+         ) SELECT * FROM sub LIMIT ?`,
+        [jsonList(roots), cap],
+      );
+    const collect = (rows: Row[]) => {
+      const byRoot = new Map<string, KnowledgePage[]>();
+      for (const row of rows) {
+        const root = String(row.__root);
+        const pages = byRoot.get(root);
+        if (pages) pages.push(toPage(row));
+        else byRoot.set(root, [toPage(row)]);
+      }
+      return byRoot;
+    };
+    if (!ids.length) return out;
+    const cap = ids.length * input.limit + 1;
+    const rows = await read(ids, cap);
+    const byRoot = collect(rows);
+    for (const id of ids) {
+      const pages = byRoot.get(id) ?? [];
+      if (pages.length > input.limit) out[id] = null;
+      else if (rows.length < cap) out[id] = pages;
+      else {
+        const alone = collect(await read([id], input.limit + 1)).get(id) ?? [];
+        out[id] = alone.length > input.limit ? null : alone;
+      }
+    }
+    return out;
   }
 
   async getPageByPath(input: {
@@ -694,6 +933,43 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       args,
     );
     return rows.map(toPage);
+  }
+
+  /** {@link findPagesByName} for each name, in one query: one window partition per name. */
+  async findPagesByNames(input: {
+    names: string[];
+    read: KnowledgeReadScope;
+    scopeId?: string;
+    limit?: number;
+  }): Promise<Record<string, KnowledgePage[]>> {
+    const names = [...new Set(input.names)];
+    const found: Record<string, KnowledgePage[]> = Object.fromEntries(names.map(name => [name, []]));
+    if (!names.length) return found;
+    const core = await loadPagesCore();
+    const readable = pageReadable('p', input.read);
+    const args: InValue[] = [
+      JSON.stringify(names.map(name => [name, core.canonicalKnowledgeName(name)])),
+      ...readable.args,
+    ];
+    let scope = '';
+    if (input.scopeId !== undefined) {
+      scope = ` AND p.scopeId = ?`;
+      args.push(input.scopeId);
+    }
+    args.push(limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT));
+    const rows = await this.#query(
+      this.#read,
+      `SELECT * FROM (
+         SELECT p.*, n.name AS __name,
+           ROW_NUMBER() OVER (PARTITION BY n.name ORDER BY p.createdAt DESC, p.id DESC) AS __rank
+         FROM (SELECT json_extract(value, '$[0]') AS name, json_extract(value, '$[1]') AS canonical FROM json_each(?)) n
+         JOIN "${T.pages}" p ON p.canonicalName = n.canonical
+         WHERE p.deletedAt IS NULL AND ${readable.sql}${scope}
+       ) WHERE __rank <= ? ORDER BY __name, __rank`,
+      args,
+    );
+    for (const row of rows) found[String(row.__name)]!.push(toPage(row));
+    return found;
   }
 
   async listChildPages(input: {
@@ -849,7 +1125,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     tx: PageExecutor,
     root: Row,
     parent: Row,
-    options: { position?: string; countLimitId: string; skipRootCount?: boolean },
+    options: { position?: string; countLimitId: string; skipRootCount?: boolean; key?: string },
   ): Promise<{ moved: number; scopeId: string }> {
     const core = await loadPagesCore();
     const isScopeParent = Number(parent.isScope) === 1;
@@ -868,13 +1144,14 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const shift = newDepth - Number(root.depth);
     const deepest = Math.max(...live.map(row => Number(row.depth)));
     if (deepest + shift > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(String(root.id));
-    if (!root.deletedAt && root.key !== null) {
+    const key = options.key ?? (root.key === null ? null : String(root.key));
+    if (!root.deletedAt && key !== null) {
       const clash = await this.#query(
         tx,
         `SELECT id FROM "${T.pages}" WHERE parentId = ? AND isScope = 0 AND key = ? AND deletedAt IS NULL AND id <> ?`,
-        [String(parent.id), String(root.key), String(root.id)],
+        [String(parent.id), key, String(root.id)],
       );
-      if (clash.length > 0) throw new core.KnowledgePageKeyConflictError(String(root.key), String(parent.id));
+      if (clash.length > 0) throw new core.KnowledgePageKeyConflictError(key, String(parent.id));
     }
     const newPath = `${String(parent.path)}${String(root.id)}/`;
     const position =
@@ -884,8 +1161,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       args: [newPath, oldPath, shift, newScopeId, ...within.args],
     });
     await tx.execute({
-      sql: `UPDATE "${T.pages}" SET parentId = ?, position = ? WHERE id = ?`,
-      args: [String(parent.id), position, String(root.id)],
+      sql: `UPDATE "${T.pages}" SET parentId = ?, position = ?, key = ? WHERE id = ?`,
+      args: [String(parent.id), position, key, String(root.id)],
     });
     return { moved: live.length, scopeId: newScopeId };
   }
@@ -895,6 +1172,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const row = await this.#livePage(tx, input.id);
       if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
+      if (input.key !== undefined) {
+        const problem = knowledgePageKeyProblem(input.key);
+        if (problem) throw new Error(problem);
+      }
       const parent = await this.#livePage(tx, input.parentId);
       const path = String(row.path);
       if (String(parent.id) === input.id || String(parent.path).startsWith(path)) {
@@ -904,6 +1185,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const { scopeId } = await this.#rehome(tx, row, parent, {
         position: input.position,
         countLimitId: input.id,
+        key: input.key,
       });
       await tx.execute({
         sql: `UPDATE "${T.pages}" SET version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
@@ -1050,12 +1332,20 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       `SELECT noteId, pageId FROM "${T.mentions}" WHERE noteId IN (SELECT value FROM json_each(?)) ORDER BY pageId`,
       [ids],
     );
+    const byNote = (found: Row[], column: string) => {
+      const grouped = new Map<string, string[]>();
+      for (const row of found) {
+        const noteId = String(row.noteId);
+        const values = grouped.get(noteId);
+        if (values) values.push(String(row[column]));
+        else grouped.set(noteId, [String(row[column])]);
+      }
+      return grouped;
+    };
+    const stampsByNote = byNote(stamps, 'scopeId');
+    const mentionsByNote = byNote(mentions, 'pageId');
     return rows.map(row =>
-      toNote(
-        row,
-        stamps.filter(stamp => String(stamp.noteId) === String(row.id)).map(stamp => String(stamp.scopeId)),
-        mentions.filter(mention => String(mention.noteId) === String(row.id)).map(mention => String(mention.pageId)),
-      ),
+      toNote(row, stampsByNote.get(String(row.id)) ?? [], mentionsByNote.get(String(row.id)) ?? []),
     );
   }
 
@@ -1076,6 +1366,25 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       [input.id, ...readable.args],
     );
     return (await this.#hydrateNotes(this.#read, rows))[0] ?? null;
+  }
+
+  /** Every live note {@link listNotes} returns for each page, all pages of them: one note query plus stamps and mentions. */
+  async listNotesByPages(input: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<Record<string, KnowledgeNote[]>> {
+    const ids = [...new Set(input.pageIds)];
+    const notes: Record<string, KnowledgeNote[]> = Object.fromEntries(ids.map(id => [id, []]));
+    if (ids.length === 0) return notes;
+    const readable = noteReadable('n', input.read);
+    const rows = await this.#query(
+      this.#read,
+      `SELECT n.* FROM "${T.notes}" n WHERE n.pageId IN (SELECT value FROM json_each(?)) AND n.deletedAt IS NULL AND ${readable.sql}
+       ORDER BY n.pageId, n.createdAt, n.id`,
+      [jsonList(ids), ...readable.args],
+    );
+    for (const note of await this.#hydrateNotes(this.#read, rows)) notes[note.pageId]!.push(note);
+    return notes;
   }
 
   async listNotes(input: {
@@ -1130,6 +1439,318 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     );
     for (const row of rows) counts[String(row.parentId)] = Number(row.total);
     return counts;
+  }
+
+  /**
+   * {@link KnowledgeStorage.applyPageWrites}: deletes and note removals; then creates and moves in
+   * input order (a run of creates in one insert, each move in three statements), since a created
+   * page's path comes from its parent's path as it stands then; then updates (one statement per
+   * round of repeat updates), note adds, link replaces, and every activity row in one insert.
+   */
+  async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
+    const writes = input.writes;
+    assertKnowledgePageWritesBatchable(writes);
+    if (!writes.length) return;
+    const core = await loadPagesCore();
+    for (const write of writes) {
+      if (write.op === 'create' || write.op === 'update')
+        await assertKnowledgePageDescriptionWithinBound(write.description || undefined);
+      if (write.op === 'add-note') await assertKnowledgeNoteTextWithinBound(write.text);
+      if ((write.op === 'create' || write.op === 'move') && write.key !== undefined) {
+        const problem = knowledgePageKeyProblem(write.key);
+        if (problem) throw new Error(problem);
+      }
+    }
+    const runOrder = [
+      ...writes.filter(w => w.op === 'delete'),
+      ...writes.filter(w => w.op === 'create' || w.op === 'move'),
+      ...writes.filter(w => w.op === 'update'),
+    ];
+    const required = knowledgePageWriteVersions(writes, runOrder);
+    if (!required) throw new KnowledgeConflictError(writes.find(w => w.op === 'update' || w.op === 'move')!.id);
+    const now = new Date().toISOString();
+    const json = (value: unknown) => JSON.stringify(value);
+    const expectIds = (rows: Row[], ids: string[]) => {
+      const done = new Set(rows.map(row => String(row.id)));
+      const missing = ids.find(id => !done.has(id));
+      if (missing !== undefined) throw new KnowledgeConflictError(missing);
+    };
+    const conflictOnKey = async <T>(id: string, run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run();
+      } catch (error) {
+        if (String((error as Error)?.message).includes('UNIQUE constraint failed'))
+          throw new KnowledgeConflictError(id);
+        throw error;
+      }
+    };
+    const of = <K extends KnowledgePageWrite['op']>(op: K) =>
+      writes.filter((write): write is Extract<KnowledgePageWrite, { op: K }> => write.op === op);
+
+    await this.#transaction(async tx => {
+      const deletes = of('delete');
+      if (deletes.length) {
+        const rows = await this.#query(
+          tx,
+          `UPDATE "${T.pages}" AS p SET deletedAt = ?1, deletedBy = json_extract(v.value, '$.by'), version = p.version + 1,
+             updatedBy = json_object('author', json_extract(v.value, '$.by')), updatedAt = ?1
+           FROM json_each(?2) AS v
+           WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL AND p.isScope = 0
+           RETURNING id`,
+          [now, json(deletes.map(w => ({ id: w.id, ver: required.get(w), by: w.deletedBy })))],
+        );
+        expectIds(
+          rows,
+          deletes.map(w => w.id),
+        );
+        const ids = json(deletes.map(w => w.id));
+        await tx.execute({
+          sql: `DELETE FROM "${T.pinAudiences}" WHERE pinId IN (SELECT id FROM "${T.pins}" WHERE pageId IN (SELECT value FROM json_each(?)))`,
+          args: [ids],
+        });
+        await tx.execute({
+          sql: `DELETE FROM "${T.pins}" WHERE pageId IN (SELECT value FROM json_each(?))`,
+          args: [ids],
+        });
+      }
+      const removes = of('remove-note');
+      if (removes.length) {
+        const rows = await this.#query(
+          tx,
+          `UPDATE "${T.notes}" AS n SET deletedAt = ?1, deletedBy = json_extract(v.value, '$.by'), version = n.version + 1, updatedAt = ?1
+           FROM json_each(?2) AS v WHERE n.id = json_extract(v.value, '$.id') AND n.pageId = json_extract(v.value, '$.page') AND n.deletedAt IS NULL RETURNING id`,
+          [now, json(removes.map(w => ({ id: w.id, by: w.deletedBy, page: w.pageId })))],
+        );
+        expectIds(
+          rows,
+          removes.map(w => w.id),
+        );
+      }
+
+      // Creates and moves, in input order: a run of creates is one insert.
+      const created = new Map<string, string>();
+      const pending: Extract<KnowledgePageWrite, { op: 'create' }>[] = [];
+      const flushCreates = async () => {
+        if (!pending.length) return;
+        const outside = [...new Set(pending.map(w => w.parentId).filter(id => !created.has(id)))];
+        const paths = new Map(
+          (
+            await this.#query(tx, `SELECT id, path FROM "${T.pages}" WHERE id IN (SELECT value FROM json_each(?))`, [
+              json(outside),
+            ])
+          ).map(row => [String(row.id), String(row.path)]),
+        );
+        const rows = pending.map(w => {
+          const parentPath = created.get(w.parentId) ?? paths.get(w.parentId);
+          if (parentPath === undefined) throw new KnowledgeConflictError(w.parentId);
+          const path = `${parentPath}${w.id}/`;
+          created.set(w.id, path);
+          return {
+            id: w.id,
+            scope: w.scopeId,
+            key: w.key ?? null,
+            parent: w.parentId,
+            position: w.position,
+            path,
+            depth: w.depth,
+            name: w.name,
+            canonical: core.canonicalKnowledgeName(w.name),
+            description: w.description || null,
+            body: w.body ?? null,
+            by: json(w.provenance),
+          };
+        });
+        pending.length = 0;
+        await conflictOnKey(rows[0]!.id, () =>
+          tx.execute({
+            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt)
+                  SELECT json_extract(value, '$.id'), json_extract(value, '$.scope'), 0, json_extract(value, '$.key'), json_extract(value, '$.parent'),
+                    json_extract(value, '$.position'), json_extract(value, '$.path'), json_extract(value, '$.depth'), json_extract(value, '$.name'),
+                    json_extract(value, '$.canonical'), json_extract(value, '$.description'), json_extract(value, '$.body'), 1,
+                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ? FROM json_each(?) ORDER BY key`,
+            args: [now, now, json(rows)],
+          }),
+        );
+      };
+      for (const write of writes) {
+        if (write.op === 'create') {
+          pending.push(write);
+          continue;
+        }
+        if (write.op !== 'move') continue;
+        await flushCreates();
+        // A move rewrites paths, so paths of pages created so far are read again when needed.
+        created.clear();
+        const rows = await this.#query(tx, `SELECT id, path, depth FROM "${T.pages}" WHERE id IN (?, ?)`, [
+          write.id,
+          write.parentId,
+        ]);
+        const root = rows.find(row => String(row.id) === write.id);
+        const parent = rows.find(row => String(row.id) === write.parentId);
+        if (!root || !parent) throw new KnowledgeConflictError(write.id);
+        const moved = await conflictOnKey(write.id, () =>
+          this.#query(
+            tx,
+            `UPDATE "${T.pages}" SET parentId = ?, position = ?, key = COALESCE(?, key), version = version + 1, updatedBy = ?, updatedAt = ?
+             WHERE id = ? AND version = ? AND deletedAt IS NULL AND isScope = 0 RETURNING id`,
+            [
+              write.parentId,
+              write.position,
+              write.key ?? null,
+              json(write.provenance),
+              now,
+              write.id,
+              required.get(write)!,
+            ],
+          ),
+        );
+        expectIds(moved, [write.id]);
+        const oldPath = String(root.path);
+        const within = prefixRange('path', oldPath);
+        await tx.execute({
+          sql: `UPDATE "${T.pages}" SET path = ? || substr(path, length(?) + 1), depth = depth + ?, scopeId = ? WHERE ${within.sql}`,
+          args: [
+            `${String(parent.path)}${write.id}/`,
+            oldPath,
+            write.depth - Number(root.depth),
+            write.scopeId,
+            ...within.args,
+          ],
+        });
+      }
+      await flushCreates();
+
+      // A page updated twice is updated in two statements: an UPDATE changes a row once.
+      const rounds: Extract<KnowledgePageWrite, { op: 'update' }>[][] = [];
+      const seen = new Map<string, number>();
+      for (const write of of('update')) {
+        const round = seen.get(write.id) ?? 0;
+        seen.set(write.id, round + 1);
+        (rounds[round] ??= []).push(write);
+      }
+      for (const round of rounds) {
+        const rows = await this.#query(
+          tx,
+          `UPDATE "${T.pages}" AS p SET
+             name = CASE WHEN json_type(v.value, '$.name') IS NULL THEN p.name ELSE json_extract(v.value, '$.name') END,
+             canonicalName = CASE WHEN json_type(v.value, '$.name') IS NULL THEN p.canonicalName ELSE json_extract(v.value, '$.canonical') END,
+             description = CASE WHEN json_type(v.value, '$.description') IS NULL THEN p.description ELSE NULLIF(json_extract(v.value, '$.description'), '') END,
+             body = CASE WHEN json_type(v.value, '$.body') IS NULL THEN p.body ELSE json_extract(v.value, '$.body') END,
+             version = p.version + 1, updatedBy = json_extract(v.value, '$.by'), updatedAt = ?1
+           FROM json_each(?2) AS v
+           WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL
+           RETURNING id`,
+          [
+            now,
+            json(
+              round.map(w => ({
+                id: w.id,
+                ver: required.get(w),
+                name: w.name,
+                canonical: w.name === undefined ? undefined : core.canonicalKnowledgeName(w.name),
+                description: w.description,
+                body: w.body,
+                by: json(w.provenance),
+              })),
+            ),
+          ],
+        );
+        expectIds(
+          rows,
+          round.map(w => w.id),
+        );
+      }
+
+      // A page both moved and updated ends with the writer it would end with one by one.
+      const lastWriters = knowledgePageWriteLastWriters(writes, runOrder);
+      if (lastWriters.length) {
+        await tx.execute({
+          sql: `UPDATE "${T.pages}" AS p SET updatedBy = json_extract(v.value, '$.by') FROM json_each(?) AS v WHERE p.id = json_extract(v.value, '$.id')`,
+          args: [json(lastWriters.map(w => ({ id: w.id, by: json(w.provenance) })))],
+        });
+      }
+
+      const adds = of('add-note');
+      if (adds.length) {
+        await tx.execute({
+          sql: `INSERT INTO "${T.notes}" (id, pageId, text, "when", provenance, version, createdAt, updatedAt)
+                SELECT json_extract(value, '$.id'), json_extract(value, '$.page'), json_extract(value, '$.text'), json_extract(value, '$.when'),
+                  json_extract(value, '$.by'), 1, ?, ? FROM json_each(?)`,
+          args: [
+            now,
+            now,
+            json(
+              adds.map(w => ({
+                id: w.id,
+                page: w.pageId,
+                text: w.text,
+                when: w.when ? w.when.toISOString() : null,
+                by: json(w.provenance),
+              })),
+            ),
+          ],
+        });
+        const pairs = (pick: (write: (typeof adds)[number]) => string[]) =>
+          json(adds.flatMap(w => [...new Set(pick(w))].map(target => [w.id, target])));
+        await tx.execute({
+          sql: `INSERT INTO "${T.stamps}" (noteId, scopeId) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,
+          args: [pairs(w => w.stampScopeIds)],
+        });
+        if (adds.some(w => w.mentions.length)) {
+          await tx.execute({
+            sql: `INSERT INTO "${T.mentions}" (noteId, pageId) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,
+            args: [pairs(w => w.mentions)],
+          });
+        }
+      }
+
+      // The last replace of a page wins, as it would one by one.
+      const links = new Map(of('replace-links').map(w => [w.pageId, w.links]));
+      if (links.size) {
+        await tx.execute({
+          sql: `DELETE FROM "${T.links}" WHERE fromPageId IN (SELECT value FROM json_each(?))`,
+          args: [json([...links.keys()])],
+        });
+        const rows = [...links].flatMap(([from, list]) =>
+          list.map(({ ref, toPageId, count }) => ({ from, ref, toPageId, count })),
+        );
+        if (rows.length) {
+          await tx.execute({
+            sql: `INSERT INTO "${T.links}" (fromPageId, ref, toPageId, count) SELECT json_extract(value, '$.from'), json_extract(value, '$.ref'), json_extract(value, '$.toPageId'), json_extract(value, '$.count') FROM json_each(?)`,
+            args: [json(rows)],
+          });
+        }
+      }
+
+      const events = writes.flatMap(write => {
+        const event = knowledgePageWriteActivity(write);
+        return event ? [event] : [];
+      });
+      if (events.length) {
+        // seq is MAX(seq) + the row's input index + 1, inside the write transaction (see #logActivity).
+        // Whether SQLite evaluates the MAX once or per inserted row, ORDER BY key keeps seq ascending in
+        // input order, and the write transaction keeps other writers out until commit.
+        await tx.execute({
+          sql: `INSERT INTO "${T.activity}" (id, action, scopeId, pageId, noteId, provenance, createdAt, seq)
+                SELECT json_extract(value, '$.id'), json_extract(value, '$.action'), json_extract(value, '$.scope'), json_extract(value, '$.page'),
+                  json_extract(value, '$.note'), json_extract(value, '$.by'), ?, (SELECT COALESCE(MAX(seq), 0) FROM "${T.activity}") + key + 1
+                FROM json_each(?) ORDER BY key`,
+          args: [
+            now,
+            json(
+              events.map(e => ({
+                id: createKnowledgeUlid(),
+                action: e.action,
+                scope: e.scopeId,
+                page: e.pageId,
+                note: e.noteId ?? null,
+                by: json(e.provenance),
+              })),
+            ),
+          ],
+        });
+      }
+    });
   }
 
   async replacePageBodyLinks(input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0]): Promise<void> {
@@ -1435,54 +2056,128 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const limit = Math.max(1, input.limit ?? 20);
     const likes = words.map(word => `%${escapeLike(word)}%`);
     const readable = pageReadable('p', input.read);
+    const noteVisible = noteReadable('n', input.read);
     const scopeFilter = input.scopeIds ? ` AND p.scopeId IN (SELECT value FROM json_each(?))` : '';
     const scopeArgs: InValue[] = input.scopeIds ? [jsonList(input.scopeIds)] : [];
     const field = (column: string) => `lower(COALESCE(${column}, '')) LIKE ? ESCAPE '='`;
-    const pageMatch = words
-      .map(() => `(${field('p.name')} OR ${field('p.description')} OR ${field('p.body')})`)
-      .join(' OR ');
-    const pageScore = words
-      .map(
-        () =>
-          `(CASE WHEN ${field('p.name')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
-      )
-      .join(' + ');
-    const pageCount = words
-      .map(() => `(CASE WHEN ${field('p.name')} OR ${field('p.description')} OR ${field('p.body')} THEN 1 ELSE 0 END)`)
-      .join(' + ');
+    const pageHas = () => `(${field('p.name')} OR ${field('p.description')} OR ${field('p.body')})`;
+    const noteHas = () => `lower(n.text) LIKE ? ESCAPE '='`;
     const triple = likes.flatMap(like => [like, like, like]);
+    const pagesFrom = `FROM "${T.pages}" p WHERE p.deletedAt IS NULL AND p.isScope = 0 AND ${readable.sql}${scopeFilter}`;
+    const notesFrom = `FROM "${T.notes}" n JOIN "${T.pages}" p ON p.id = n.pageId WHERE n.deletedAt IS NULL AND p.deletedAt IS NULL${scopeFilter} AND ${noteVisible.sql}`;
+
+    // How many searchable documents (pages and notes) there are, and how many contain each word.
+    const count = (has: () => string) =>
+      ['COUNT(*) AS total', ...words.map((_, i) => `SUM(CASE WHEN ${has()} THEN 1 ELSE 0 END) AS df${i}`)].join(', ');
+    const [pageStats] = await this.#query(this.#read, `SELECT ${count(pageHas)} ${pagesFrom}`, [
+      ...triple,
+      ...readable.args,
+      ...scopeArgs,
+    ]);
+    const [noteStats] = await this.#query(this.#read, `SELECT ${count(noteHas)} ${notesFrom}`, [
+      ...likes,
+      ...scopeArgs,
+      ...noteVisible.args,
+    ]);
+    const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+    const weights = knowledgeSearchTermWeights(
+      words.map((_, i) => stat(pageStats, `df${i}`) + stat(noteStats, `df${i}`)),
+      stat(pageStats, 'total') + stat(noteStats, 'total'),
+    );
+
+    const sum = (term: (i: number) => string) => words.map((_, i) => term(i)).join(' + ');
+    const pageScore = sum(() => `(CASE WHEN ${pageHas()} THEN ? ELSE 0 END)`);
+    const pageScoreArgs = likes.flatMap((like, i) => [like, like, like, weights[i]!]);
+    const pageMatched = sum(() => `(CASE WHEN ${pageHas()} THEN 1 ELSE 0 END)`);
+    const pagePoints = sum(
+      () =>
+        `(CASE WHEN ${field('p.name')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
+    );
     const pageRows = await this.#query(
       this.#read,
-      `SELECT p.* FROM "${T.pages}" p WHERE p.deletedAt IS NULL AND p.isScope = 0 AND ${readable.sql}${scopeFilter} AND (${pageMatch}) ORDER BY CASE WHEN instr(p.canonicalName, ?) > 0 THEN 0 ELSE 1 END, (${pageCount}) DESC, (${pageScore}) DESC, p.updatedAt DESC, p.id ASC LIMIT ?`,
-      [...readable.args, ...scopeArgs, ...triple, phrase, ...triple, ...triple, limit],
+      `SELECT * FROM (SELECT p.*, CASE WHEN instr(p.canonicalName, ?) > 0 THEN 0 ELSE 1 END AS searchTier, (${pageScore}) AS searchScore, (${pageMatched}) AS searchMatched, (${pagePoints}) AS searchPoints ${pagesFrom}) WHERE searchMatched > 0 ORDER BY searchTier, searchScore DESC, searchMatched DESC, searchPoints DESC, updatedAt DESC, id ASC LIMIT ?`,
+      [phrase, ...pageScoreArgs, ...triple, ...triple, ...readable.args, ...scopeArgs, limit],
     );
-    const hits: KnowledgePageSearchHit[] = pageRows.map(row => ({ type: 'page', page: toPage(row) }));
-    if (hits.length >= limit) return hits;
-    const noteVisible = noteReadable('n', input.read);
-    const noteHas = words.map(() => `lower(n.text) LIKE ? ESCAPE '='`);
+    const noteScore = sum(() => `(CASE WHEN ${noteHas()} THEN ? ELSE 0 END)`);
+    const noteScoreArgs = likes.flatMap((like, i) => [like, weights[i]!]);
+    const noteMatched = sum(() => `(CASE WHEN ${noteHas()} THEN 1 ELSE 0 END)`);
     const noteRows = await this.#query(
       this.#read,
-      `SELECT n.* FROM "${T.notes}" n JOIN "${T.pages}" p ON p.id = n.pageId WHERE n.deletedAt IS NULL AND p.deletedAt IS NULL${scopeFilter} AND (${noteHas.join(' OR ')}) AND ${noteVisible.sql} ORDER BY (${noteHas.map(has => `(CASE WHEN ${has} THEN 1 ELSE 0 END)`).join(' + ')}) DESC, n.updatedAt DESC, n.id DESC LIMIT ?`,
-      [...scopeArgs, ...likes, ...noteVisible.args, ...likes, limit - hits.length],
+      `SELECT * FROM (SELECT n.*, (${noteScore}) AS searchScore, (${noteMatched}) AS searchMatched ${notesFrom}) WHERE searchMatched > 0 ORDER BY searchScore DESC, searchMatched DESC, updatedAt DESC, id ASC LIMIT ?`,
+      [...noteScoreArgs, ...likes, ...scopeArgs, ...noteVisible.args, limit],
+    );
+
+    const ranked: (KnowledgeSearchRank & { hit: () => Promise<KnowledgePageSearchHit | null> })[] = pageRows.map(
+      row => {
+        const page = toPage(row);
+        return {
+          tier: Number(row.searchTier),
+          score: Number(row.searchScore),
+          matched: Number(row.searchMatched),
+          points: Number(row.searchPoints),
+          updatedAt: page.updatedAt,
+          type: 'page',
+          id: page.id,
+          hit: async () => ({ type: 'page', page }),
+        };
+      },
     );
     const notes = await this.#hydrateNotes(this.#read, noteRows);
-    for (const note of notes) {
-      const page = await this.#pageRow(this.#read, note.pageId);
-      if (page) hits.push({ type: 'note', note, page: toPage(page) });
+    notes.forEach((note, i) => {
+      const row = noteRows[i]!;
+      const matched = Number(row.searchMatched);
+      ranked.push({
+        tier: 1,
+        score: Number(row.searchScore),
+        matched,
+        points: matched * KNOWLEDGE_SEARCH_WEIGHTS.body,
+        updatedAt: note.updatedAt,
+        type: 'note',
+        id: note.id,
+        // The parent is read again, so check it again: a page moved out of the reader's scopes since the
+        // note query must not come back with the note.
+        hit: async () => {
+          const [page] = await this.#query(
+            this.#read,
+            `SELECT p.* FROM "${T.pages}" p WHERE p.id = ? AND p.deletedAt IS NULL AND ${readable.sql}${scopeFilter}`,
+            [note.pageId, ...readable.args, ...scopeArgs],
+          );
+          return page ? { type: 'note', note, page: toPage(page) } : null;
+        },
+      });
+    });
+    const hits: KnowledgePageSearchHit[] = [];
+    for (const rank of ranked.sort(compareKnowledgeSearchHits).slice(0, limit)) {
+      const hit = await rank.hit();
+      if (hit) hits.push(hit);
     }
     return hits;
   }
 
-  async listPageActivity(input: {
-    read: KnowledgeReadScope;
-    scopeId?: string;
-    pageId?: string;
-    cursor?: string;
-    limit?: number;
-  }): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+  async listPageActivity(
+    input: KnowledgePageActivityInput,
+  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
     const core = await loadPagesCore();
     const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-    const cursor = decodeCursor(input.cursor, 1);
+    // Dated mode orders by (createdAt, id) and uses a two-part cursor; the undated id order and
+    // one-part cursor stay as they were.
+    const ascending = input.order === 'asc';
+    const dated = input.since !== undefined || input.until !== undefined || input.before !== undefined || ascending;
+    if (input.before !== undefined && input.cursor !== undefined) {
+      throw new RangeError('Knowledge activity takes either a cursor or a before position, not both');
+    }
+    if (input.after !== undefined && input.order !== 'asc') {
+      throw new RangeError('Knowledge activity takes an after position only with order asc');
+    }
+    if (input.after !== undefined && input.cursor !== undefined) {
+      throw new RangeError('Knowledge activity takes either a cursor or an after position, not both');
+    }
+    if (input.before !== undefined && input.order === 'asc') {
+      throw new RangeError('Knowledge activity takes a before position only newest first; use after with order asc');
+    }
+    const after = ascending ? (input.after ?? input.cursor) : undefined;
+    const seqAfter = after === undefined ? undefined : parseActivityPosition(after);
+    const cursor = ascending ? undefined : decodeCursor(input.cursor, dated ? 2 : 1);
     const readable = pageReadable('p', input.read);
     const noteVisible = noteReadable('n', input.read);
     const args: InValue[] = [...readable.args];
@@ -1495,17 +2190,47 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       filters += ` AND e.pageId = ?`;
       args.push(input.pageId);
     }
-    if (cursor) {
+    if (input.since !== undefined) {
+      filters += ` AND e.createdAt >= ?`;
+      args.push(input.since.toISOString());
+    }
+    if (input.until !== undefined) {
+      filters += ` AND e.createdAt < ?`;
+      args.push(input.until.toISOString());
+    }
+    const position = input.before
+      ? [input.before.createdAt.toISOString(), input.before.id]
+      : dated
+        ? cursor
+        : undefined;
+    if (seqAfter !== undefined) {
+      // Checked in the same statement as the events. MAX(seq) only drops when the file goes back to
+      // an older copy; clearAll and rebaseActivityFeed change the incarnation.
+      filters += ` AND ${FEED_INCARNATION} = ? AND ? <= (SELECT COALESCE(MAX(seq), 0) FROM "${T.activity}") AND e.seq > ?`;
+      args.push(seqAfter.incarnation, seqAfter.seq, seqAfter.seq);
+    } else if (position) {
+      filters += ` AND (e.createdAt < ? OR (e.createdAt = ? AND e.id < ?))`;
+      args.push(position[0]!, position[0]!, position[1]!);
+    } else if (!dated && cursor) {
       filters += ` AND e.id < ?`;
       args.push(cursor[0]!);
     }
     args.push(...noteVisible.args, limit + 1);
-    const rows = await this.#query(
+    const events = `SELECT e.* FROM "${T.activity}" e JOIN "${T.pages}" p ON p.id = e.pageId WHERE ${readable.sql}${filters} AND (e.noteId IS NULL OR EXISTS (SELECT 1 FROM "${T.notes}" n WHERE n.id = e.noteId AND ${noteVisible.sql})) ORDER BY ${ascending ? 'e.seq ASC' : dated ? 'e.createdAt DESC, e.id DESC' : 'e.id DESC'} LIMIT ?`;
+    // Oldest first, the feed's incarnation and highest seq come back on the same statement as the
+    // events, so the same read snapshot, also when no event matches.
+    const all = await this.#query(
       this.#read,
-      `SELECT e.* FROM "${T.activity}" e JOIN "${T.pages}" p ON p.id = e.pageId WHERE ${readable.sql}${filters} AND (e.noteId IS NULL OR EXISTS (SELECT 1 FROM "${T.notes}" n WHERE n.id = e.noteId AND ${noteVisible.sql})) ORDER BY e.id DESC LIMIT ?`,
+      ascending
+        ? `SELECT f.feedIncarnation, f.maxSeq, e.* FROM (SELECT ${FEED_INCARNATION} AS feedIncarnation, (SELECT COALESCE(MAX(seq), 0) FROM "${T.activity}") AS maxSeq) f LEFT JOIN (${events}) e ON 1 ORDER BY e.seq ASC`
+        : events,
       args,
     );
+    const rows = ascending ? all.filter(row => row.id != null) : all;
+    if (seqAfter !== undefined && rows.length === 0) checkActivityPosition(seqAfter, all[0]);
+    const feedPosition = (row: Row) => `${String(row.feedIncarnation)}:${String(row.seq)}`;
     const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
     return {
       events: page.map(row => ({
         id: String(row.id),
@@ -1515,8 +2240,15 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         ...(row.noteId ? { noteId: String(row.noteId) } : {}),
         provenance: provenance(row.provenance),
         createdAt: new Date(String(row.createdAt)),
+        ...(ascending ? { position: feedPosition(row) } : {}),
       })),
-      ...(rows.length > limit ? { nextCursor: encodeCursor([String(page[page.length - 1]!.id)]) } : {}),
+      ...(rows.length > limit && last
+        ? {
+            nextCursor: ascending
+              ? feedPosition(last)
+              : encodeCursor(dated ? [String(last.createdAt), String(last.id)] : [String(last.id)]),
+          }
+        : {}),
     };
   }
 
@@ -1623,20 +2355,15 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  async listPins(input: {
+  /** The rows {@link listPins} lists pins from, before its cursor, and their arguments. */
+  #pinsFrom(input: {
     audience: string[] | 'all';
     read: KnowledgeReadScope;
     kind?: KnowledgePinKind;
     pageIds?: string[];
     excludePageIds?: string[];
     withBody?: boolean;
-    count?: boolean;
-    cursor?: string;
-    limit?: number;
-  }): Promise<{ pins: KnowledgeListedPin[]; nextCursor?: string; total?: number }> {
-    const core = await loadPagesCore();
-    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-    const cursor = decodeCursor(input.cursor, 2);
+  }): { from: string; args: InValue[] } {
     const readable = pageReadable('p', input.read);
     const args: InValue[] = [...readable.args];
     let filters = '';
@@ -1659,7 +2386,55 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.withBody) {
       filters += ` AND (pin.kind <> 'page' OR (p.body IS NOT NULL AND trim(p.body, char(32, 9, 10, 11, 12, 13)) <> ''))`;
     }
-    const from = `FROM "${T.pins}" pin JOIN "${T.pages}" p ON p.id = pin.pageId WHERE p.deletedAt IS NULL AND ${readable.sql}${filters}`;
+    return {
+      from: `FROM "${T.pins}" pin JOIN "${T.pages}" p ON p.id = pin.pageId WHERE p.deletedAt IS NULL AND ${readable.sql}${filters}`,
+      args,
+    };
+  }
+
+  /** {@link listPins} tier by tier in one query; with `count`, the window count gives the total. */
+  async listPinsByTier(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; total?: number }> {
+    if (input.tiers.length === 0) return { pins: [], ...(input.count ? { total: 0 } : {}) };
+    const core = await loadPagesCore();
+    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const { from, args } = this.#pinsFrom({ ...input, audience: input.tiers.flat() });
+    // A pin ranks by the first tier one of its audience entries is in.
+    const rank = `(SELECT MIN(CAST(t.key AS INTEGER)) FROM json_each(?) t, json_each(t.value) a
+      JOIN "${T.pinAudiences}" pa ON pa.audience = a.value WHERE pa.pinId = pin.id)`;
+    const rows = await this.#query(
+      this.#read,
+      `SELECT pin.*, p.name AS pageName${input.count ? ', COUNT(*) OVER () AS __total' : ''} ${from}
+       ORDER BY ${rank}, pin.createdAt DESC, pin.id DESC LIMIT ?`,
+      [...args, JSON.stringify(input.tiers), limit],
+    );
+    return {
+      pins: rows.map(toListedPin),
+      ...(input.count ? { total: Number(rows[0]?.__total ?? 0) } : {}),
+    };
+  }
+
+  async listPins(input: {
+    audience: string[] | 'all';
+    read: KnowledgeReadScope;
+    kind?: KnowledgePinKind;
+    pageIds?: string[];
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; nextCursor?: string; total?: number }> {
+    const core = await loadPagesCore();
+    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const cursor = decodeCursor(input.cursor, 2);
+    const { from, args } = this.#pinsFrom(input);
     let total: number | undefined;
     if (input.count) {
       total = Number((await this.#query(this.#read, `SELECT COUNT(*) AS n ${from}`, args))[0]!.n);

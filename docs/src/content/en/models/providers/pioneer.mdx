@@ -7,9 +7,9 @@ description: "Browse Pioneer model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/pioneer.svg" alt="Pioneer logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Pioneer
 
-Access 25 Pioneer models through Mastra's model router. Authentication is handled automatically using the `PIONEER_API_KEY` environment variable.
+Access 12 Pioneer models through Mastra's model router. Authentication is handled automatically using the `PIONEER_API_KEY` environment variable.
 
-Learn more in the [Pioneer documentation](https://agent.pioneer.ai/llms.txt).
+Learn more in the [Pioneer documentation](https://agent.fastino.ai/llms.txt).
 
 ```bash title=".env"
 PIONEER_API_KEY=your-api-key
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "pioneer/claude-fable-5"
+  model: "pioneer/fastino/GLiNER-2.5-Decide"
 });
 
 // Generate a response
@@ -37,7 +37,7 @@ for await (const chunk of stream) {
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Pioneer documentation](https://agent.pioneer.ai/llms.txt) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Pioneer documentation](https://agent.fastino.ai/llms.txt) for details.
 
 :::
 
@@ -206,7 +206,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://api.fastino.ai/v1",
-    id: "pioneer/claude-fable-5",
+    id: "pioneer/fastino/GLiNER-2.5-Decide",
     apiKey: process.env.PIONEER_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -226,8 +226,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "pioneer/zai-org/GLM-5.2"
-      : "pioneer/claude-fable-5";
+      ? "pioneer/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4"
+      : "pioneer/fastino/GLiNER-2.5-Decide";
   }
 });
 ```

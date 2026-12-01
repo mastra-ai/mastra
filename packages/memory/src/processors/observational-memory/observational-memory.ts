@@ -307,7 +307,7 @@ function parseActivationTTLConfig(
   return parsed;
 }
 
-import { addRelativeTimeToObservations } from './date-utils';
+import { addObservationDateGaps, buildObservationDateHints } from './date-utils';
 import { omDebug, omError } from './debug';
 import {
   buildExtractedValueContextSections,
@@ -423,6 +423,7 @@ type InvocationModelResolution<TModel> = {
 export class ObservationalMemory {
   private storage: MemoryStorage;
   private tokenCounter: TokenCounter;
+  private readonly liveDateHints: boolean;
   readonly scope: 'resource' | 'thread';
   /** Whether retrieval-mode observation groups are enabled. */
   readonly retrieval: boolean;
@@ -613,6 +614,7 @@ export class ObservationalMemory {
 
     this.shouldObscureThreadIds = config.obscureThreadIds || false;
     this.storage = config.storage;
+    this.liveDateHints = config.liveDateHints ?? true;
     this.scope = config.scope ?? 'thread';
     this.retrieval = Boolean(config.retrieval);
     this.retrievalScope = typeof config.retrieval === 'object' ? (config.retrieval.scope ?? 'resource') : 'resource';
@@ -1308,6 +1310,12 @@ export class ObservationalMemory {
         throw new Error(`observation.bufferTokens must be > 0, got ${this.observationConfig.bufferTokens}`);
       }
       if (this.observationConfig.bufferTokens >= observationThreshold) {
+        if (observationThreshold < 2) {
+          throw new Error(
+            `observation.messageTokens must be at least 2 when async buffering is enabled, got ${observationThreshold}. ` +
+              `Set observation: { bufferTokens: false } to use a smaller messageTokens.`,
+          );
+        }
         throw new Error(
           `observation.bufferTokens (${this.observationConfig.bufferTokens}) must be less than messageTokens (${observationThreshold})`,
         );
@@ -2095,15 +2103,15 @@ export class ObservationalMemory {
     timeZone?: string,
   ): string[] {
     // Optimize observations to save tokens unless retrieval mode needs durable group metadata preserved.
-    let optimized = retrieval
+    const optimized = retrieval
       ? (renderObservationGroupsForReflection(observations, { includeReflectionKind: true }) ??
         optimizeObservationsForContext(observations))
       : optimizeObservationsForContext(observations);
 
-    // Add relative time annotations to date headers if currentDate is provided
-    if (currentDate) {
-      optimized = addRelativeTimeToObservations(optimized, currentDate, timeZone);
-    }
+    // Relative dates change at record-local midnight; keep them outside the stable observation chunks.
+    const dateHints =
+      this.liveDateHints && currentDate ? buildObservationDateHints(optimized, currentDate, timeZone) : undefined;
+    const stableObservations = currentDate ? addObservationDateGaps(optimized) : optimized;
 
     const messages = [
       `${getObservationContextPrompt(this.scope)}\n\n${OBSERVATION_CONTEXT_INSTRUCTIONS}${retrieval ? `\n\n${getRetrievalInstructions(this.retrievalScope, this.retrievalInstructions, this.retrievalSearch, this.storage.supportsObservationalMemoryHistorySearch === true)}` : ''}`,
@@ -2116,9 +2124,14 @@ export class ObservationalMemory {
       );
     }
 
-    const observationChunks = this.splitObservationContextChunks(optimized);
-    if (observationChunks.length > 0) {
-      messages.push('<observations>', ...observationChunks, '</observations>');
+    // Each chunk is a closed block of its own, so the log ends on its newest chunk rather than a shared closing
+    // tag. An append then only adds messages after it, and a prompt-cache prefix ending there is still valid.
+    const observationChunks = this.splitObservationContextChunks(stableObservations);
+    for (const chunk of observationChunks) {
+      messages.push(`<observations>\n${chunk}\n</observations>`);
+    }
+    if (observationChunks.length > 0 && dateHints) {
+      messages.push(dateHints);
     }
 
     // Dynamically inject current-task from thread metadata (not stored in observations)
@@ -2213,22 +2226,27 @@ export class ObservationalMemory {
    * to detect already-persisted messages, avoiding redundant DB operations.
    *
    * Messages with observation markers are always saved (upserted) even if sealed,
-   * because the markers need to be persisted to storage.
+   * because the markers need to be persisted to storage. A stored message in `resaveIds` gained token
+   * counts after it was stored, whether or not it is sealed: only those counts are copied onto the stored
+   * copy, see {@link persistTokenEstimatesOntoStored}; one with no stored row was deleted during the turn and stays deleted. Ids in `resaveIds` must not be this turn's own
+   * input or output, which are saved whole.
    */
   async persistMessages(
     messagesToSave: MastraDBMessage[],
     threadId: string,
     resourceId: string | undefined,
+    resaveIds?: ReadonlySet<string>,
   ): Promise<void> {
     const filteredMessages: MastraDBMessage[] = [];
+    const storedWithNewCounts: MastraDBMessage[] = [];
     for (const msg of messagesToSave) {
       const isSealed = !!(msg.content?.metadata as { mastra?: { sealed?: boolean } })?.mastra?.sealed;
-      if (isSealed) {
-        // Sealed messages were already persisted by buffer(). Only re-save if they
-        // now have observation markers (need to upsert the markers to storage).
-        if (findLastCompletedObservationBoundary(msg) !== -1) {
-          filteredMessages.push(msg);
-        }
+      if (isSealed && findLastCompletedObservationBoundary(msg) === -1 && !resaveIds?.has(msg.id)) continue;
+      // Markers are parts that may exist only in this copy, so a message holding a completed boundary is
+      // saved whole, counts included. Otherwise a stored message that only gained counts is patched, sealed
+      // or not: its stored copy can hold markers written after this copy was loaded.
+      if (resaveIds?.has(msg.id) && findLastCompletedObservationBoundary(msg) === -1) {
+        storedWithNewCounts.push(msg);
       } else {
         filteredMessages.push(msg);
       }
@@ -2241,6 +2259,56 @@ export class ObservationalMemory {
         resourceId,
       });
     }
+
+    // A missed count write only costs a recount on the next request, so it must never fail the save.
+    try {
+      await this.persistTokenEstimatesOntoStored(storedWithNewCounts);
+    } catch (error) {
+      omError('[OM] Failed to save token counts for stored messages', error);
+    }
+  }
+
+  /**
+   * Copy the token counts of `messages` onto their stored copies. A stored copy can hold
+   * parts the in-memory one lacks (markers written straight to storage), so it is patched
+   * instead of saved whole. Each count goes to the first stored part whose content matches the counted
+   * part, so a part that changed in storage keeps no count and is counted again on read.
+   */
+  private async persistTokenEstimatesOntoStored(messages: MastraDBMessage[]): Promise<void> {
+    if (messages.length === 0) return;
+    type Part = MastraDBMessage['content']['parts'][number] & { providerMetadata?: Record<string, any> };
+    // Everything but the count itself is compared: `providerMetadata.mastra.modelOutput` changes what the model
+    // sees, so two parts with the same raw result but different model outputs must not share a count.
+    const contentOf = (part: Part) => {
+      const { tokenEstimate: _tokenEstimate, ...mastra } = part.providerMetadata?.mastra ?? {};
+      return JSON.stringify({ ...part, providerMetadata: { ...part.providerMetadata, mastra } });
+    };
+    const live = new Map(messages.map(message => [message.id, message]));
+    const { messages: stored } = await this.storage.listMessagesById({ messageIds: [...live.keys()] });
+    const updates: { id: string; content: MastraDBMessage['content'] }[] = [];
+    for (const row of stored) {
+      const counts = new Map<string, unknown[]>();
+      for (const part of (live.get(row.id)?.content.parts ?? []) as Part[]) {
+        const tokenEstimate = part.providerMetadata?.mastra?.tokenEstimate;
+        if (!tokenEstimate) continue;
+        const key = contentOf(part);
+        counts.set(key, [...(counts.get(key) ?? []), tokenEstimate]);
+      }
+      if (counts.size === 0) continue;
+      let changed = false;
+      const parts = (row.content.parts as Part[]).map(part => {
+        const tokenEstimate = counts.get(contentOf(part))?.shift();
+        if (!tokenEstimate) return part;
+        changed = true;
+        const providerMetadata = part.providerMetadata ?? {};
+        return {
+          ...part,
+          providerMetadata: { ...providerMetadata, mastra: { ...providerMetadata.mastra, tokenEstimate } },
+        };
+      });
+      if (changed) updates.push({ id: row.id, content: { ...row.content, parts } as MastraDBMessage['content'] });
+    }
+    if (updates.length > 0) await this.storage.updateMessages({ messages: updates });
   }
 
   /**
@@ -2825,6 +2893,22 @@ ${formattedMessages}
     let backoffTriggered = false;
     const retentionCounter = typeof retentionFloor === 'number' ? new TokenCounter() : null;
 
+    // A transcript's token count is the sum of its per-message counts plus a fixed
+    // overhead (zero when empty), so the retention check tracks the remaining
+    // count incrementally instead of re-counting every message for each candidate.
+    const tokensById = new Map<string, number>();
+    let remainingTokens = 0;
+    let remainingIds = 0;
+    if (retentionCounter) {
+      const countable = messages.filter(m => m?.id && m.id !== 'om-continuation');
+      remainingTokens = retentionCounter.countMessages(countable);
+      for (const m of countable) {
+        tokensById.set(m.id, (tokensById.get(m.id) ?? 0) + retentionCounter.countMessage(m));
+      }
+      remainingIds = tokensById.size;
+    }
+    const remainingCount = (tokens: number, ids: number) => (ids === 0 ? 0 : tokens);
+
     for (const msg of messages) {
       if (!msg?.id || msg.id === 'om-continuation' || !observedSet.has(msg.id)) continue;
       if (preserveSet?.has(msg.id)) {
@@ -2836,37 +2920,48 @@ ${formattedMessages}
       const totalParts = msg.content?.parts?.length ?? 0;
 
       if (unobservedParts.length > 0 && unobservedParts.length < totalParts) {
+        const tokensBefore = retentionCounter ? retentionCounter.countMessage(msg) : 0;
         msg.content.parts = unobservedParts;
+        if (retentionCounter) {
+          const delta = retentionCounter.countMessage(msg) - tokensBefore;
+          tokensById.set(msg.id, (tokensById.get(msg.id) ?? 0) + delta);
+          if (!idsToRemove.has(msg.id)) {
+            remainingTokens += delta;
+          }
+        }
         continue;
       }
 
+      const alreadyRemoved = idsToRemove.has(msg.id);
+      const msgTokens = tokensById.get(msg.id) ?? 0;
+
       if (retentionCounter && typeof retentionFloor === 'number') {
-        const nextRemainingMessages = messages.filter(
-          m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id) && m.id !== msg.id,
-        );
-        const remainingIfRemoved = retentionCounter.countMessages(nextRemainingMessages);
-        if (remainingIfRemoved < retentionFloor) {
+        const idsIfRemoved = alreadyRemoved ? remainingIds : remainingIds - 1;
+        const tokensIfRemoved = alreadyRemoved ? remainingTokens : remainingTokens - msgTokens;
+        if (remainingCount(tokensIfRemoved, idsIfRemoved) < retentionFloor) {
           skipped += 1;
           backoffTriggered = true;
           break;
         }
       }
 
+      if (!alreadyRemoved) {
+        remainingTokens -= msgTokens;
+        remainingIds -= 1;
+      }
       idsToRemove.add(msg.id);
       removalOrder.push(msg.id);
     }
 
     if (retentionCounter && typeof retentionFloor === 'number' && idsToRemove.size > 0) {
-      let remainingMessages = messages.filter(m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id));
-      let remainingTokens = retentionCounter.countMessages(remainingMessages);
-
-      while (remainingTokens < retentionFloor && removalOrder.length > 0) {
+      while (remainingCount(remainingTokens, remainingIds) < retentionFloor && removalOrder.length > 0) {
         const restoreId = removalOrder.pop()!;
-        idsToRemove.delete(restoreId);
+        if (idsToRemove.delete(restoreId)) {
+          remainingTokens += tokensById.get(restoreId) ?? 0;
+          remainingIds += 1;
+        }
         skipped += 1;
         backoffTriggered = true;
-        remainingMessages = messages.filter(m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id));
-        remainingTokens = retentionCounter.countMessages(remainingMessages);
       }
     }
 
@@ -3747,18 +3842,19 @@ ${formattedMessages}
       // before any await, so an activation reset can't slip between them, and its queued
       // storage reset lands after this op's queued write.
       let chunkRecorded = false;
+      const bufferedBoundary = Math.max(currentTokens, newTokens);
       const recordBufferedChunk = async () => {
         if (chunkRecorded) return;
         chunkRecorded = true;
         const ownsBoundary = BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
-        if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, newTokens, boundaryOwner);
+        if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, bufferedBoundary, boundaryOwner);
         await runOMCommit(lockKey, () =>
-          this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? newTokens : undefined),
+          this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? bufferedBoundary : undefined),
         ).catch(() => {});
         flagCleared = true;
         const stillOwnsBoundary =
           ownsBoundary && BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
-        setBufferingState(false, stillOwnsBoundary ? newTokens : undefined);
+        setBufferingState(false, stillOwnsBoundary ? bufferedBoundary : undefined);
 
         // Update lastBufferedAtTime in-memory cache so subsequent buffer() calls filter correctly
         const maxTimestamp = this.getMaxMessageTimestamp(candidateMessages);

@@ -1,7 +1,8 @@
-import { DEFAULT_BOARD_ID } from '@mastra/factory/boards/default-board';
+import type { BoardIntakeSetup } from '@mastra/playground-ui/domains/factory';
+import { useIntakeRoutesQuery } from '@mastra/react/hooks/factory';
+import { DEFAULT_BOARD_ID, placesArrivals } from '@internal/factory-contract';
 import { useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
 import { useIntakeBindingsQuery, useIntakeConfigQuery } from '../../../../hooks/useIntakeConfig';
-import { useIntakeRoutesQuery } from '../../../../hooks/useIntakeRoutes';
 import { useIncidentioStatusQuery } from '../../../../hooks/useIncidentioData';
 import { useJiraStatusQuery } from '../../../../hooks/useJiraData';
 import { useLinearStatusQuery } from '../../../../hooks/useLinearData';
@@ -24,7 +25,7 @@ export function useBoardIntakeSetup({
   /** Every linked repository; the first decides between GitHub and GitLab. */
   repositories: readonly LinkedRepositoryPayload[];
   definition: InstalledBoardInfo;
-}) {
+}): BoardIntakeSetup {
   const kind = definition.id;
   const defaultBoard = kind === DEFAULT_BOARD_ID;
   const gitlabRepository = repositories[0]?.provider === 'gitlab';
@@ -76,17 +77,13 @@ export function useBoardIntakeSetup({
     (jiraEligible && boundToProject('jira', config?.jira.sourceIds)) ||
     (incidentioEligible && boundToProject('incidentio', config?.incidentio?.sourceIds));
   // A connected source files onto the default board, and onto another board only through an
-  // intake route that places its new cards there: enabled, run on `work_item.created`, and not
-  // one that only joins a pull request to an existing card (the server's `resolveIntakeRoute`).
+  // intake route that places its new cards there: enabled, run on an arrival event, and not
+  // a retired route that joined pull requests to an existing card (the server skips those).
   const readsIntakeRoutes = !defaultBoard && sourceConnected;
   const intakeRoutesQuery = useIntakeRoutesQuery(readsIntakeRoutes ? factoryProjectId : undefined);
   const intakeRoutesPending = readsIntakeRoutes && intakeRoutesQuery.isPending;
   const routePlacesCardsHere = (intakeRoutesQuery.data?.intakeRoutes ?? []).some(
-    route =>
-      route.enabled &&
-      route.on.includes('work_item.created') &&
-      !route.target.joinClosedIssue &&
-      route.target.boardKey === kind,
+    route => placesArrivals(route) && route.target.boardKey === kind,
   );
   // Sources are connected and the routes loaded, but none places new cards on this board.
   const unrouted = readsIntakeRoutes && intakeRoutesQuery.isSuccess && !routePlacesCardsHere;

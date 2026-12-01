@@ -290,6 +290,13 @@ export interface AgentControllerConfig<TState = {}> {
   /** Default mode to enter when a thread has no persisted mode. */
   defaultModeId?: string;
 
+  /**
+   * Maximum number of steps for controller-managed agent runs.
+   * Applied to initial execution and every resumed continuation.
+   * @default 1000
+   */
+  maxSteps?: number;
+
   instructions?: string;
 
   /**
@@ -360,6 +367,32 @@ export interface AgentControllerConfig<TState = {}> {
    * via each gateway's `resolveAuth()` / env-var configuration.
    */
   gateways?: MastraModelGatewayInterface[];
+
+  /**
+   * Whether the model catalog and auth checks also consult the router's
+   * default gateways, which read provider credentials from the process
+   * environment. Set to `false` when only `gateways` may be used.
+   * @default true
+   */
+  includeDefaultGateways?: boolean;
+
+  /**
+   * Whether runs add automatic provider-side fallback models for the selected
+   * model, such as retrying a blocked `claude-fable-5` turn on
+   * `claude-opus-4-8`. Set to `false` when only the agent's own model may run.
+   * @default true
+   */
+  modelFallbacks?: boolean;
+
+  /**
+   * Whether backing agents are registered on the controller's Mastra, which
+   * lists them in `listAgents()` and lets the generic `/agents` server routes
+   * run them outside the controller. Set to `false` so they only run through
+   * this controller. Unregistered agents don't take the Mastra instance's
+   * `durable` defaults, and deferred notification delivery can't resolve them.
+   * @default true
+   */
+  registerAgents?: boolean;
 
   /**
    * Observational Memory configuration defaults.
@@ -850,7 +883,11 @@ export type AgentControllerEvent =
   | {
       type: 'agent_end';
       reason?: 'complete' | 'aborted' | 'error' | 'suspended';
-      /** Why an aborted run stopped, when the abort said: `'thread-lease-lost'` when another run holds its thread lease. */
+      /**
+       * Why an aborted run stopped, when the abort said: `'thread-lease-lost'` when another run holds its thread
+       * lease, `'memory-failure'` when an observational-memory observer or reflector failure stopped it (the
+       * failure is emitted as an `error` event just before).
+       */
       abortReason?: string;
     }
   | { type: 'message_start'; message: MastraDBMessage }
@@ -935,7 +972,13 @@ export type AgentControllerEvent =
           error?: string;
         }
     ))
-  | { type: 'usage_update'; usage: TokenUsage }
+  | {
+      type: 'usage_update';
+      /** This step's usage. */
+      usage: TokenUsage;
+      /** The active thread's running total after this step. Absent from servers that predate it. */
+      total?: TokenUsage;
+    }
   | { type: 'info'; message: string }
   | {
       type: 'error';

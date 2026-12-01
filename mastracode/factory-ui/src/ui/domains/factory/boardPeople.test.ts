@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { boardFiltersFromParams } from './boardFilters';
-import { boardParticipants, boardPersonIdentity, withPeopleFolded, withPeopleUnfolded } from './boardPeople';
-import type { AuditEventPage } from './services/audit';
+import {
+  boardFiltersFromParams,
+  boardParticipants,
+  boardPersonIdentity,
+  withPeopleFolded,
+  withPeopleUnfolded,
+} from '@mastra/playground-ui/domains/factory';
+import type { AuditEventPage } from '@mastra/playground-ui/domains/factory';
 
 const activityPage: AuditEventPage = {
   events: [],
@@ -59,10 +64,9 @@ describe('board person filters', () => {
     expect([...stored.author]).toEqual(['factory:user-octo']);
   });
 
-  it('offers Review requested only on boards holding pull requests and ignores the retired relevance parameter', () => {
+  it('offers Review requested only on boards holding pull requests', () => {
     const params: [string, string][] = [
       ['reviewer', 'github:monalisa'],
-      ['relevance', 'assigned'],
       ['teammate', 'github:octocat'],
     ];
 
@@ -86,8 +90,8 @@ describe('board person filters', () => {
       'github:monalisa',
       'github:octocat',
     ]);
-    expect(participants.find(participant => participant.id === 'github:octocat')?.avatarUrl).toContain(
-      'github.com/octocat.png',
+    expect(participants.find(participant => participant.id === 'github:octocat')?.avatarUrl).toBe(
+      'https://avatars.githubusercontent.com/octocat?s=64',
     );
     expect(participants.some(participant => participant.name === 'user-current')).toBe(false);
   });
@@ -103,6 +107,6 @@ describe('board person filters', () => {
     expect(participants.map(participant => participant.id)).not.toContain('github:octocat');
     const you = participants.find(participant => participant.id === 'factory:user-octo');
     expect(you?.name).toBe('Octo Cat');
-    expect(you?.avatarUrl).toContain('github.com/octocat.png');
+    expect(you?.avatarUrl).toBe('https://avatars.githubusercontent.com/octocat?s=64');
   });
 });

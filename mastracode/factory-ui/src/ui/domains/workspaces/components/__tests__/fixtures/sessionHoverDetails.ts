@@ -1,5 +1,5 @@
 import { listedRepository } from '../../../../../../../e2e/ui/factory-projects';
-import type { WorkItem } from '../../../../factory/services/workItems';
+import type { WorkItem } from '@internal/factory-contract';
 import type { ListedFactoryProjectPayload } from '../../../services/github';
 import type { FactoryUserSession } from '../../../services/user-sessions';
 
@@ -72,7 +72,6 @@ export function createSessionHoverDetailsFixtures(updatedAt: string) {
     repositories: [
       listedRepository(projectRepositoryId, 'mastra-ai/mastra', {
         branch: 'main',
-        sandboxWorkdir: '/workspace/mastra',
       }),
     ],
   };

@@ -1,10 +1,7 @@
 {
   "attachment": [
     "gemma-4",
-    "google/gemini-2.5-flash-lite",
-    "medgemma-4b",
     "meta/muse-spark-1.2-contributor",
-    "mimo/mimo-v2.5",
     "mistral/voxtral-small-latest",
     "muse-glimmer-30b-tr",
     "qwen/qwen3-vl-plus",
@@ -21,22 +18,15 @@
   ],
   "temperature": [
     "gemma-4",
-    "google/gemini-2.5-flash-lite",
     "magibu-11b-v8",
-    "medgemma-4b",
     "meta/muse-spark-1.2-contributor",
-    "mimo/mimo-v2.5",
-    "mimo/mimo-v2.5-pro",
     "mistral/voxtral-small-latest",
     "muse-glimmer-30b-tr",
-    "poolside/laguna-xs-2.1",
     "publicai/apertus-70b-instruct",
     "publicai/apertus-8b-instruct",
     "qwen/qwen-flash",
     "qwen/qwen-plus",
     "qwen/qwen3-coder-flash",
-    "qwen/qwen3-coder-plus",
-    "qwen/qwen3-max",
     "qwen/qwen3-vl-plus",
     "qwen/qwen3.5-397b-a17b",
     "qwen/qwen3.5-plus",
@@ -47,13 +37,10 @@
     "thinkingmachines/inkling",
     "thinkingmachines/inkling-small",
     "trendyol-asure-12b",
-    "upstage/solar-pro2",
-    "upstage/solar-pro3",
     "upstage/solar-pro4"
   ],
   "structuredOutput": [
     "gemma-4",
-    "google/gemini-2.5-flash-lite",
     "meta/muse-spark-1.2-contributor",
     "muse-glimmer-30b-tr",
     "qwen/qwen3.5-397b-a17b",
@@ -63,49 +50,36 @@
     "upstage/solar-pro4"
   ],
   "reasoning": {
-    "qwen3-6-35b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "gemma-4": [
       {
         "type": "toggle"
       }
     ],
-    "thinkingmachines/inkling-small": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "thinkingmachines/inkling": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "poolside/laguna-xs-2.1": [
+    "qwen3-6-35b": [
       {
         "type": "toggle"
       }
     ],
-    "upstage/solar-pro2": [
+    "meta/muse-spark-1.2-contributor": [
       {
         "type": "effort",
-        "values": ["minimal", "high"]
+        "values": ["minimal", "low", "medium", "high", "xhigh"]
       }
     ],
-    "upstage/solar-pro4": [
+    "qwen/qwen3.6-flash": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
-    "upstage/solar-pro3": [
+    "qwen/qwen-flash": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
     "qwen/qwen3.5-397b-a17b": [
@@ -116,7 +90,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3.7-plus": [
+    "qwen/qwen3.6-plus": [
       {
         "type": "toggle"
       },
@@ -140,38 +114,6 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen/qwen3-max": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen/qwen3.6-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen/qwen3.6-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
     "qwen/qwen3.5-plus": [
       {
         "type": "toggle"
@@ -180,10 +122,30 @@
         "type": "budget_tokens"
       }
     ],
-    "meta/muse-spark-1.2-contributor": [
+    "qwen/qwen3.7-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "upstage/solar-pro4": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/inkling-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "thinkingmachines/inkling": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
       }
     ],
     "sakana/fugu-ultra": [

@@ -1,5 +1,3 @@
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
-
 import { useGitHubIssueDetail, useGitHubPullRequestDetail } from '../../../../hooks/useFactoryData';
 import { useGitLabIssueDetail, useGitLabMergeRequestDetail } from '../../../../hooks/useGitLabData';
 import { useIncidentioIssueDetail } from '../../../../hooks/useIncidentioData';
@@ -13,10 +11,8 @@ import {
   jiraIssueRefForItem,
   linearIdentifierForItem,
   linearIssueIdForItem,
-} from '../boardItems';
-import type { WorkItem } from '../services/workItems';
-import { DescriptionMarkdown } from './DescriptionMarkdown';
-import { Txt } from '@mastra/playground-ui/components/Txt';
+} from '@mastra/playground-ui/domains/factory';
+import type { WorkItem } from '@internal/factory-contract';
 
 /** The card's source and metadata — a work item or an unfiled candidate. */
 type SourceItem = Pick<WorkItem, 'source' | 'sourceKey' | 'workItem' | 'metadata'>;
@@ -86,39 +82,4 @@ export function useSourceDescription(
     : { issue, pull, gitlab, 'gitlab-pr': gitlabPull, linear, jira, incidentio }[source];
 }
 
-export function SourceDescriptionLoading() {
-  return (
-    <div role="status" aria-label="Loading description">
-      <div aria-hidden>
-        <SkeletonText line="text-caption" className="w-full motion-reduce:before:animate-none" />
-        <SkeletonText line="text-caption" className="w-4/5 motion-reduce:before:animate-none" />
-        <SkeletonText line="text-caption" className="w-2/3 motion-reduce:before:animate-none" />
-      </div>
-    </div>
-  );
-}
-
-export function CardSourceDescription({
-  item,
-  projectRepositoryId,
-  factoryProjectId,
-}: {
-  item: SourceItem;
-  projectRepositoryId: string | undefined;
-  factoryProjectId: string | undefined;
-}) {
-  const query = useSourceDescription(item, projectRepositoryId, factoryProjectId);
-  if (query === undefined) return null;
-
-  if (query.isLoading) return <SourceDescriptionLoading />;
-  if (query.isError) {
-    return (
-      <Txt variant="meta" tone="muted" className="m-0">
-        The description could not be loaded.
-      </Txt>
-    );
-  }
-  const description = query.data?.description ?? null;
-  if (description === null || description.trim() === '') return null;
-  return <DescriptionMarkdown titleLevel="h3">{description}</DescriptionMarkdown>;
-}
+export { SourceDescriptionLines, SourceDescriptionLoading } from '@mastra/playground-ui/domains/factory';

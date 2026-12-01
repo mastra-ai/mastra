@@ -8,6 +8,8 @@ import {
   Workflow,
   Vector,
   Knowledge,
+  Factory,
+  FactoryWeb,
   BaseResource,
   A2A,
   A2AV1,
@@ -28,7 +30,7 @@ import {
   Channels,
   AgentController,
 } from './resources';
-import type { KnowledgeInstanceSummary } from './resources';
+import type { FactoryOptions, FactoryWebOptions, KnowledgeInstanceSummary } from './resources';
 import type {
   LegacyGetTracesResponse,
   LegacyTracesPaginatedArg,
@@ -45,6 +47,8 @@ import type {
 } from './resources/observability';
 import type {
   TraceRecord,
+  GetTracePageArgs,
+  TracePageResponse,
   GetTraceLightResponse,
   GetSpanResponse,
   ListTracesArgs,
@@ -715,6 +719,26 @@ export class MastraClient extends BaseResource {
   }
 
   /**
+   * Gets a Factory project's board: cards, phases, moves, decisions and run queue
+   * @param factoryProjectId - The Factory project
+   * @param options - `basePath` where the host serves Factory's routes (default `/web/factory`)
+   * @returns Factory resource
+   */
+  public getFactory(factoryProjectId: string, options?: FactoryOptions) {
+    return new Factory(this.options, factoryProjectId, options);
+  }
+
+  /**
+   * Gets the routes a Factory session reads outside Factory's own prefix: model config, provider credentials,
+   * voice and the session workspace
+   * @param options - `webBasePath` where the host serves them (default `/web`)
+   * @returns FactoryWeb resource
+   */
+  public getFactoryWeb(options?: FactoryWebOptions) {
+    return new FactoryWeb(this.options, options);
+  }
+
+  /**
    * Retrieves logs
    * @param params - Parameters for filtering logs
    * @returns Promise containing array of log messages
@@ -1281,6 +1305,15 @@ export class MastraClient extends BaseResource {
   /** Retrieves a specific trace by ID. */
   getTrace(traceId: string): Promise<TraceRecord> {
     return this.observability.getTrace(traceId);
+  }
+
+  /**
+   * Retrieves a bounded trace page from Platform. OSS servers do not serve this endpoint.
+   * Check `capabilities.tracePage` before calling.
+   * @experimental This Platform integration may change or be removed.
+   */
+  getTracePage(request: GetTracePageArgs): Promise<TracePageResponse> {
+    return this.observability.getTracePage(request);
   }
 
   /** Retrieves a lightweight trace by ID (timeline fields only, excludes heavy fields). */

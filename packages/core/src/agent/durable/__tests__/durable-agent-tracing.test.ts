@@ -12,9 +12,12 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { noopLogger } from '../../../logger/noop-logger';
+import { MastraTimeoutError } from '../../../loop/timeout';
 import { Mastra } from '../../../mastra';
 import type { ObservabilityEntrypoint, ObservabilityInstance } from '../../../observability';
 import { getCurrentSpan } from '../../../observability/context-storage';
+import { MastraModelOutput } from '../../../stream/base/output';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
@@ -41,12 +44,14 @@ describe('DurableAgent observability tracing', () => {
   let spanIdCounter = 0;
   let createdSpans: any[] = [];
   let endGenerationCalls: any[] = [];
+  let reportGenerationErrorCalls: any[] = [];
 
   beforeEach(() => {
     pubsub = new EventEmitterPubSub();
     spanIdCounter = 0;
     createdSpans = [];
     endGenerationCalls = [];
+    reportGenerationErrorCalls = [];
   });
 
   afterEach(async () => {
@@ -101,7 +106,9 @@ describe('DurableAgent observability tracing', () => {
       },
       createTracker: vi.fn(() => ({
         getTracingContext: vi.fn(() => ({ currentSpan: span })),
-        reportGenerationError: vi.fn(),
+        reportGenerationError: vi.fn((args: any) => {
+          reportGenerationErrorCalls.push({ spanId: span.id, ...args });
+        }),
         endGeneration: vi.fn((args: any) => {
           endGenerationCalls.push({ spanId: span.id, ...args });
         }),
@@ -147,7 +154,7 @@ describe('DurableAgent observability tracing', () => {
    * `mastra.observability.getSelectedInstance().rebuildSpan(exportedSpan)`, so give the
    * agent a Mastra whose observability resolves exported span data back to our mock spans.
    */
-  function registerWithMockObservability(agent: Agent) {
+  function registerWithMockObservability(agent: Agent, options?: { logger?: any }) {
     const instance = {
       rebuildSpan: vi.fn((data: any) => createdSpans.find(s => s.id === data?.id)),
       getConfig: vi.fn().mockReturnValue({ serviceName: 'test' }),
@@ -175,7 +182,7 @@ describe('DurableAgent observability tracing', () => {
       setConfigSelector: vi.fn(),
       clear: vi.fn(),
     };
-    new Mastra({ logger: false, observability, agents: { [agent.id]: agent } });
+    new Mastra({ logger: options?.logger ?? false, observability, agents: { [agent.id]: agent } });
   }
 
   function createToolCallThenTextModel() {
@@ -241,8 +248,10 @@ describe('DurableAgent observability tracing', () => {
       const { output, cleanup } = await durableAgent.stream('What is the weather in Paris?');
       await output.consumeStream();
 
+      await vi.waitFor(() =>
+        expect(endGenerationCalls.find(call => call.output?.text === 'It is sunny in Paris.')).toBeDefined(),
+      );
       const finalCall = endGenerationCalls.find(call => call.output?.text === 'It is sunny in Paris.');
-      expect(finalCall).toBeDefined();
       expect(finalCall.output.toolCalls).toEqual([
         { toolCallId: 'call_1', toolName: 'get_weather', args: { city: 'Paris' } },
       ]);
@@ -313,8 +322,8 @@ describe('DurableAgent observability tracing', () => {
       const { output, cleanup } = await durableAgent.stream('Hi');
       await output.consumeStream();
 
+      await vi.waitFor(() => expect(endGenerationCalls.find(call => call.output?.text === 'Hello')).toBeDefined());
       const finalCall = endGenerationCalls.find(call => call.output?.text === 'Hello');
-      expect(finalCall).toBeDefined();
       expect(finalCall.output.toolCalls).toBeUndefined();
 
       cleanup();
@@ -717,4 +726,305 @@ describe('DurableAgent observability tracing', () => {
       spy.mockRestore();
     }
   }, 30000);
+
+  /**
+   * #30918 — a caller cancellation must not be reported as a failure.
+   *
+   * Stopping a durable run returned a clean `reason: 'abort'` outcome while the
+   * LLM step still emitted an error-level `Error processing LLM stream` log and
+   * reported a generation error to observability. Both branches that can end a
+   * model stream — the iterator catch and the captured `outputStream.error`
+   * check — ran their failure logging/telemetry before classifying the abort.
+   * These regressions prove the classification now precedes the side effects,
+   * while a total run-budget expiry and a genuine provider failure stay errors.
+   */
+  describe('stream error classification (#30918)', () => {
+    type RecordingLogger = { error: ReturnType<typeof vi.fn>; debug: ReturnType<typeof vi.fn> } & typeof noopLogger;
+
+    // A plain-object logger with the observability adapter contract absent, like
+    // the other core suites' mock loggers; Mastra wraps it without dropping calls.
+    function createRecordingLogger(): RecordingLogger {
+      return { ...noopLogger, error: vi.fn(), debug: vi.fn() };
+    }
+
+    function messagesFor(logger: RecordingLogger, method: 'error' | 'debug') {
+      return logger[method].mock.calls.map((call: any[]) => call[0]);
+    }
+
+    function abortError(name = 'AbortError') {
+      const error = new Error('Aborted');
+      error.name = name;
+      return error;
+    }
+
+    function createTracingAgent(id: string, model: LanguageModelV2) {
+      const baseAgent = new Agent({ id, name: id, instructions: 'You are a test assistant', model });
+      return createDurableAgent({ agent: baseAgent, pubsub });
+    }
+
+    async function drain(stream: ReadableStream<any>) {
+      const out: any[] = [];
+      for await (const chunk of stream) out.push(chunk);
+      return out;
+    }
+
+    const finishReasonOf = (chunks: any[]) => chunks.find((c: any) => c.type === 'finish')?.payload?.stepResult?.reason;
+
+    /**
+     * Streams a partial answer, then holds the stream open and errors with the
+     * supplied error once the caller signal fires — the shape of a real provider
+     * abort. `modelCalled` resolves only after the abort listener is attached.
+     */
+    function createHeldAbortableModel(errorFactory: () => Error) {
+      const { promise: modelCalled, resolve: markModelCalled } = Promise.withResolvers<void>();
+      const model = new MockLanguageModelV2({
+        doStream: async ({ abortSignal }: { abortSignal?: AbortSignal }) => {
+          if (abortSignal?.aborted) throw errorFactory();
+          return {
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: 'stream-start', warnings: [] });
+                controller.enqueue({
+                  type: 'response-metadata',
+                  id: 'id-0',
+                  modelId: 'mock-model-id',
+                  timestamp: new Date(0),
+                });
+                controller.enqueue({ type: 'text-start', id: 'text-1' });
+                controller.enqueue({ type: 'text-delta', id: 'text-1', delta: 'partial answer' });
+                abortSignal?.addEventListener('abort', () => controller.error(errorFactory()), { once: true });
+                markModelCalled();
+              },
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        },
+      });
+      return { model, modelCalled };
+    }
+
+    /** Streams a partial answer, then errors the stream with the supplied error. */
+    function createErroringStreamModel(error: Error) {
+      return new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: 'stream-start', warnings: [] });
+              controller.enqueue({
+                type: 'response-metadata',
+                id: 'id-0',
+                modelId: 'mock-model-id',
+                timestamp: new Date(0),
+              });
+              controller.enqueue({ type: 'text-start', id: 'text-1' });
+              controller.error(error);
+            },
+          }),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        }),
+      });
+    }
+
+    it('keeps a caller abort out of the error log and generation-failure telemetry (AbortError)', async () => {
+      const { spy } = await spyOnSpans();
+      try {
+        const logger = createRecordingLogger();
+        const { model, modelCalled } = createHeldAbortableModel(() => abortError());
+        const durableAgent = createTracingAgent('trace-agent-caller-abort', model as LanguageModelV2);
+        registerWithMockObservability(durableAgent as unknown as Agent, { logger });
+
+        const controller = new AbortController();
+        const result = await durableAgent.stream('Go', {
+          abortSignal: controller.signal,
+          modelSettings: { timeout: { totalMs: 30_000 } },
+        });
+        await modelCalled;
+        controller.abort();
+
+        const chunks = await drain(result.fullStream);
+
+        // The clean abort outcome is preserved, not just the log spy.
+        expect(finishReasonOf(chunks)).toBe('abort');
+        expect(messagesFor(logger, 'error')).not.toContain('Error processing LLM stream');
+        expect(messagesFor(logger, 'error')).not.toContain('Stream captured error');
+        expect(reportGenerationErrorCalls).toHaveLength(0);
+        expect(
+          messagesFor(logger, 'debug').some(m => m === 'LLM stream aborted' || m === 'Captured LLM stream aborted'),
+        ).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30000);
+
+    it('treats any error from an aborted caller as a cancellation, not only AbortError-named ones', async () => {
+      const { spy } = await spyOnSpans();
+      try {
+        const logger = createRecordingLogger();
+        // A generic error name: the aborted signal alone must classify the abort.
+        const { model, modelCalled } = createHeldAbortableModel(() => new Error('kaboom'));
+        const durableAgent = createTracingAgent('trace-agent-caller-abort-generic', model as LanguageModelV2);
+        registerWithMockObservability(durableAgent as unknown as Agent, { logger });
+
+        const controller = new AbortController();
+        const result = await durableAgent.stream('Go', {
+          abortSignal: controller.signal,
+          modelSettings: { timeout: { totalMs: 30_000 } },
+        });
+        await modelCalled;
+        controller.abort();
+
+        const chunks = await drain(result.fullStream);
+
+        expect(finishReasonOf(chunks)).toBe('abort');
+        expect(messagesFor(logger, 'error')).not.toContain('Error processing LLM stream');
+        expect(messagesFor(logger, 'error')).not.toContain('Stream captured error');
+        expect(reportGenerationErrorCalls).toHaveLength(0);
+        expect(
+          messagesFor(logger, 'debug').some(m => m === 'LLM stream aborted' || m === 'Captured LLM stream aborted'),
+        ).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30000);
+
+    it('keeps a captured stream abort out of the error log and generation-failure telemetry', async () => {
+      const { spy } = await spyOnSpans();
+      // The captured branch (`outputStream.error` after a clean iterator) only
+      // fires when MastraModelOutput swallowed an error the iterator never saw;
+      // there is no deterministic model shape for it, so inject it per-instance.
+      const original = MastraModelOutput.prototype as any;
+      const originalGetBaseStream = original._getBaseStream;
+      const injected = abortError();
+      const getBaseStreamSpy = vi.spyOn(original, '_getBaseStream').mockImplementation(function (this: any) {
+        Object.defineProperty(this, 'error', { get: () => injected, configurable: true });
+        return originalGetBaseStream.call(this);
+      });
+
+      try {
+        const logger = createRecordingLogger();
+        const durableAgent = createTracingAgent(
+          'trace-agent-captured-abort',
+          createTextStreamModel('hi') as LanguageModelV2,
+        );
+        registerWithMockObservability(durableAgent as unknown as Agent, { logger });
+
+        const result = await durableAgent.stream('Go');
+        const chunks = await drain(result.fullStream);
+
+        expect(finishReasonOf(chunks)).toBe('abort');
+        expect(messagesFor(logger, 'error')).not.toContain('Stream captured error');
+        expect(reportGenerationErrorCalls).toHaveLength(0);
+        expect(messagesFor(logger, 'debug')).toContain('Captured LLM stream aborted');
+      } finally {
+        getBaseStreamSpy.mockRestore();
+        spy.mockRestore();
+      }
+    }, 30000);
+
+    it('keeps an AbortError-named stream failure out of the error log and generation-failure telemetry', async () => {
+      const { spy } = await spyOnSpans();
+      try {
+        const logger = createRecordingLogger();
+        // No caller abort and no timeout: a provider that itself aborts the
+        // stream (canonical AbortError name) must still classify as a cancel.
+        const durableAgent = createTracingAgent(
+          'trace-agent-stream-abort-error',
+          createErroringStreamModel(abortError()) as LanguageModelV2,
+        );
+        registerWithMockObservability(durableAgent as unknown as Agent, { logger });
+
+        const result = await durableAgent.stream('Go');
+        const chunks = await drain(result.fullStream);
+
+        expect(finishReasonOf(chunks)).toBe('abort');
+        expect(messagesFor(logger, 'error')).not.toContain('Error processing LLM stream');
+        expect(reportGenerationErrorCalls).toHaveLength(0);
+        expect(messagesFor(logger, 'debug')).toContain('LLM stream aborted');
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30000);
+
+    it('surfaces a total-budget timeout rather than a clean abort when a stalled stream never settles', async () => {
+      const { spy } = await spyOnSpans();
+      try {
+        const logger = createRecordingLogger();
+        // A stream that never settles + an armed total budget. The deadline race
+        // rejects the model call, so this exits through the outer fatal-timeout
+        // path rather than the iterator catch, yet it must still stay a failure
+        // rather than a suppressed caller abort.
+        const model = new MockLanguageModelV2({
+          doStream: async () => new Promise<any>(() => {}),
+        });
+        const durableAgent = createTracingAgent('trace-agent-total-timeout', model as LanguageModelV2);
+        registerWithMockObservability(durableAgent as unknown as Agent, { logger });
+
+        const result = await durableAgent.stream('Go', { modelSettings: { timeout: { totalMs: 150 } } });
+        const chunks = await drain(result.fullStream);
+
+        expect(chunks.some((c: any) => c.type === 'error' && c.payload?.error?.name === 'MastraTimeoutError')).toBe(
+          true,
+        );
+        expect(finishReasonOf(chunks)).not.toBe('abort');
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30000);
+
+    it('classifies a deadline abort as a failure even when the stream surfaces an AbortError', async () => {
+      const { spy } = await spyOnSpans();
+      try {
+        const logger = createRecordingLogger();
+        // The internal deadline aborts the run signal with a total
+        // `MastraTimeoutError` while the model surfaces an `AbortError`. Timeout
+        // classification must take precedence over caller-abort suppression.
+        const controller = new AbortController();
+        const { model, modelCalled } = createHeldAbortableModel(() => abortError());
+        const durableAgent = createTracingAgent('trace-agent-deadline-precedence', model as LanguageModelV2);
+        registerWithMockObservability(durableAgent as unknown as Agent, { logger });
+
+        const result = await durableAgent.stream('Go', { abortSignal: controller.signal });
+        await modelCalled;
+        controller.abort(new MastraTimeoutError({ timeoutType: 'total', timeoutMs: 150 }));
+        const chunks = await drain(result.fullStream);
+
+        expect(chunks.some((c: any) => c.type === 'error' && c.payload?.error?.name === 'MastraTimeoutError')).toBe(
+          true,
+        );
+        expect(finishReasonOf(chunks)).not.toBe('abort');
+        // The changed branches classify the run-level deadline ahead of the
+        // AbortError, so the failure is still logged (via either the iterator
+        // catch or the captured-error check) before it routes to the fatal path,
+        // and still reported to observability.
+        expect(
+          messagesFor(logger, 'error').some(m => m === 'Error processing LLM stream' || m === 'Stream captured error'),
+        ).toBe(true);
+        expect(reportGenerationErrorCalls.length).toBeGreaterThan(0);
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30000);
+
+    it('still logs and reports a generation failure for a genuine provider stream error', async () => {
+      const { spy } = await spyOnSpans();
+      try {
+        const logger = createRecordingLogger();
+        const durableAgent = createTracingAgent(
+          'trace-agent-provider-error',
+          createErroringStreamModel(new Error('provider exploded')) as LanguageModelV2,
+        );
+        registerWithMockObservability(durableAgent as unknown as Agent, { logger });
+
+        const result = await durableAgent.stream('Go');
+        const chunks = await drain(result.fullStream);
+
+        expect(messagesFor(logger, 'error')).toContain('Error processing LLM stream');
+        expect(reportGenerationErrorCalls.length).toBeGreaterThan(0);
+        // A provider failure is not reported as a clean caller abort.
+        expect(finishReasonOf(chunks)).not.toBe('abort');
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30000);
+  });
 });

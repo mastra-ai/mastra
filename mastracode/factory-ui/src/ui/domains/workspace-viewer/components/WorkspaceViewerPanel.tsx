@@ -1,28 +1,27 @@
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Tab, TabContent, TabList, Tabs } from '@mastra/playground-ui/components/Tabs';
-import { cn } from '@mastra/playground-ui/utils/cn';
 import { memo, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
 
-import type { WorkspaceChanges, WorkspaceChangesScope } from '../../../../api/types';
-import { useWorkspaceChanges, useWorkspaceFile } from '../../../../hooks/use-fs';
-import { useFactoryQuery } from '../../../../hooks/useFactories';
-import { useUserSessionQuery } from '../../../../hooks/useWorkspaces';
+import type { WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-contract';
+import { useWorkspaceChanges, useWorkspaceFile } from '@mastra/react/hooks/factory';
 import type { WorkspacePanelPage, WorkspaceSectionSlots } from '../context/WorkspacePanelContext';
-import { overviewScrollClass } from '../layout';
-import type { WorkspacePanelSize } from '../layout';
+import { overviewClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
+import type { WorkspacePanelSize } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import type { RepositoryProviders } from './changes/tree/change-tree';
+import { PanelFrame } from './PanelFrame';
 import { PanelSubject } from './PanelSubject';
 import { RecreateSandboxAction } from './RecreateSandboxAction';
 import { WorkspaceChangesPanel } from './WorkspaceChangesPanel';
 import { WorkspaceFileBrowser } from './WorkspaceFileBrowser';
 import { WorkspaceFileViewer } from './WorkspaceFileViewer';
 import { WorkspaceSection } from './WorkspaceSection';
-import type { WorkspaceChangesSummary } from './WorkspaceSection';
+import type { WorkspaceChangesSummary } from './WorkspaceChangesCard';
 import { selectWorkspaceFilePreview } from './workspace-file-preview';
 import { unreadableRepositories } from './changes/unreadable-repositories';
-import { IconChevronLeft } from '@mastra/playground-ui/icons/central/IconChevronLeft';
+import { IconChevronLeftMedium } from '@mastra/playground-ui/icons/central/IconChevronLeftMedium';
 
 interface WorkspaceViewerPanelProps {
   workspacePath: string;
@@ -47,10 +46,12 @@ const viewPanelClass = 'flex h-auto min-h-0 grow flex-col overflow-hidden';
 function changesSummary(changes: UseQueryResult<WorkspaceChanges>): WorkspaceChangesSummary {
   if (changes.isLoading) return { state: 'loading' };
   if (changes.isError) return { state: 'failed' };
-  const { data } = changes;
-  if (!data) return { state: 'unread' };
+  return changes.data ? readSummary(changes.data) : { state: 'unread' };
+}
+
+function readSummary(data: WorkspaceChanges): WorkspaceChangesSummary {
   const unreadable = unreadableRepositories(data).length;
-  if (!data.available) return unreadable > 0 ? { state: 'failed' } : { state: 'unread' };
+  if (!data.available) return { state: 'failed' };
   const repositories = data.repositories && {
     total: data.repositories.length,
     changed: data.repositories.filter(repository => repository.changes.length > 0).length,
@@ -58,7 +59,7 @@ function changesSummary(changes: UseQueryResult<WorkspaceChanges>): WorkspaceCha
   };
   return {
     state: 'read',
-    stats: { files: data.changes.length, additions: data.additions, deletions: data.deletions, repositories },
+    stats: { files: data.changes, additions: data.additions, deletions: data.deletions, repositories },
   };
 }
 
@@ -77,7 +78,8 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   sessionId,
   page,
 }: WorkspaceViewerPanelProps) {
-  const session = useUserSessionQuery(sessionId);
+  const { data } = useSessionHost();
+  const session = data.useUserSession(sessionId);
   const canRecreateSandbox = session.data?.capabilities?.recreateSandbox === true;
   const [view, setView] = useState<WorkspacePanelView>({ type: 'overview' });
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
@@ -85,10 +87,10 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   const selectedFilePath = view.type === 'file' ? view.path : undefined;
   const [fileQuery, setFileQuery] = useState('');
   const [changesScope, setChangesScope] = useState<WorkspaceChangesScope>('branch');
-  // Files and changes views wake the sandbox, so the overview may then read changes freely.
-  const [visitedSandbox, setVisitedSandbox] = useState(false);
-  const changes = useWorkspaceChanges(workspacePath, { enabled: visible && (readsChanges || visitedSandbox) });
-  const factory = useFactoryQuery(factoryProjectId);
+  // Asking for changes or opening a view wakes the sandbox, so the overview may then read changes freely.
+  const [wokeSandbox, setWokeSandbox] = useState(false);
+  const changes = useWorkspaceChanges(workspacePath, { enabled: visible && (readsChanges || wokeSandbox) });
+  const factory = data.useProject(factoryProjectId);
   const repositoryProviders: RepositoryProviders | undefined = factory.data
     ? Object.fromEntries(factory.data.repositories.map(repo => [repo.slug.toLowerCase(), repo.provider]))
     : undefined;
@@ -98,11 +100,13 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   });
   const changesState = changesSummary(changes);
   const noChanges =
-    changesState.state === 'read' && changesState.stats.files === 0 && !changesState.stats.repositories?.unreadable;
+    changesState.state === 'read' &&
+    changesState.stats.files.length === 0 &&
+    !changesState.stats.repositories?.unreadable;
 
   const show = (next: WorkspacePanelView) => {
     setView(next);
-    if (next.type !== 'overview') setVisitedSandbox(true);
+    if (next.type !== 'overview') setWokeSandbox(true);
     onSizeChange?.(next.type === 'overview' ? 'compact' : 'full');
   };
   const parent = parentView(view);
@@ -114,7 +118,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
       tooltip={parent.type === 'files' ? 'Back to files' : 'Back to overview'}
       onClick={() => show(parent)}
     >
-      <IconChevronLeft />
+      <IconChevronLeftMedium />
     </Button>
   ) : undefined;
   const workspace = ({ changeRequest, repository }: WorkspaceSectionSlots = {}) => (
@@ -133,6 +137,10 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
       changes={changesState}
       changeRequest={changeRequest}
       onOpen={() => {
+        if (changesState.state === 'unread') {
+          setWokeSandbox(true);
+          return;
+        }
         setChangesScope('branch');
         show(noChanges ? { type: 'files' } : { type: 'changes' });
       }}
@@ -151,14 +159,9 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   );
 
   return (
-    <div className="flex min-h-0 w-full min-w-0 grow flex-col overflow-hidden">
-      <div className="flex shrink-0 py-1.5 ps-1.5 pe-[calc(0.375rem+var(--dock-actions-reserve,0px))]">
-        {page ? page.subject(back) : <PanelSubject lead={back} />}
-      </div>
+    <PanelFrame subject={page ? page.subject(back) : <PanelSubject lead={back} />}>
       {view.type === 'overview' ? (
-        <div className={cn(overviewScrollClass, 'divide-border divide-y')}>
-          {page ? page.overview(workspace) : workspace()}
-        </div>
+        <div className={overviewClass}>{page ? page.overview(workspace) : workspace()}</div>
       ) : null}
       {view.type === 'changes' || view.type === 'files' ? (
         <Tabs
@@ -210,6 +213,6 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
           />
         </div>
       ) : null}
-    </div>
+    </PanelFrame>
   );
 });

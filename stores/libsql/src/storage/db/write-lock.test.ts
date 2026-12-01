@@ -141,6 +141,73 @@ describe('LibSQL concurrent writes across domains (regression)', () => {
 
     expect(listed.experiments.map(e => e.id)).toContain(experiment.id);
   });
+
+  // Reproduces the stall and SQLITE_BUSY seen when an experiment runs on a file
+  // database: result writes hold an interactive write transaction open across
+  // awaits, and the runner's progress and status updates used to bypass
+  // withClientWriteLock, so their UPDATE landed on a second pooled connection,
+  // spun on SQLite's busy handler until busy_timeout, and failed.
+  it('completes two experiments that write results and progress at the same time', async () => {
+    store = new LibSQLStore({
+      id: 'experiment-update-lock',
+      url: `file:${path.join(tmpDir, 'experiments.db')}`,
+      connectionTimeoutMs: 250,
+    });
+    const experiments = store.stores.experiments;
+    await store.stores.datasets.init();
+    await experiments.init();
+
+    const itemCount = 10;
+    const runExperiment = async () => {
+      const experiment = await experiments.createExperiment({
+        datasetId: 'lock-dataset',
+        datasetVersion: 1,
+        targetType: 'workflow',
+        targetId: 'upper-workflow',
+        totalItems: itemCount,
+      });
+      await experiments.updateExperiment({ id: experiment.id, status: 'running', startedAt: new Date() });
+
+      let succeededCount = 0;
+      await Promise.all(
+        Array.from({ length: itemCount }, async (_, i) => {
+          await experiments.addExperimentResult({
+            experimentId: experiment.id,
+            itemId: `item-${i}`,
+            itemDatasetVersion: 1,
+            input: { text: `item ${i}` },
+            output: { result: `ITEM ${i}` },
+            groundTruth: null,
+            error: null,
+            startedAt: new Date(),
+            completedAt: new Date(),
+            retryCount: 0,
+          });
+          succeededCount++;
+          await experiments.updateExperiment({ id: experiment.id, succeededCount, failedCount: 0 });
+        }),
+      );
+
+      return experiments.updateExperiment({
+        id: experiment.id,
+        status: 'completed',
+        succeededCount,
+        completedAt: new Date(),
+      });
+    };
+
+    const finished = await Promise.all([runExperiment(), runExperiment()]);
+
+    for (const experiment of finished) {
+      expect(experiment.status).toBe('completed');
+      expect(experiment.succeededCount).toBe(itemCount);
+      const results = await experiments.listExperimentResults({
+        experimentId: experiment.id,
+        pagination: { page: 0, perPage: 100 },
+      });
+      expect(results.results).toHaveLength(itemCount);
+    }
+  });
 });
 
 describe('LibSQL observational-memory write-lock regression', () => {
@@ -275,5 +342,103 @@ describe('LibSQL observational-memory write-lock regression', () => {
     // it back or contaminate the client state.
     const updated = await memory.getObservationalMemory(null, resourceId);
     expect(updated?.isObserving).toBe(true);
+  });
+});
+
+describe('LibSQL background-task write-lock regression', () => {
+  let tmpDir: string;
+  let store: LibSQLStore;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libsql-bg-lock-'));
+  });
+
+  afterEach(async () => {
+    await store?.close?.();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Reproduces the background-task shutdown path: the manager marks unsettled
+  // tasks failed (autocommit UPDATE) while the workflow engine deletes the
+  // finished run in an interactive write transaction on the same client. An
+  // unserialized UPDATE waits out the busy timeout behind the open transaction,
+  // fails with SQLITE_BUSY, and arms the pool reset, which then stalls or
+  // closes the transactions still in flight.
+  type TasksStore = NonNullable<LibSQLStore['stores']['backgroundTasks']>;
+  const taskWrites: {
+    name: string;
+    write: (tasks: TasksStore, id: string) => Promise<unknown>;
+    check: (tasks: TasksStore, id: string) => Promise<void>;
+  }[] = [
+    {
+      name: 'updateTask',
+      write: (tasks, id) =>
+        tasks.updateTask(id, { status: 'failed', completedAt: new Date() }, { expectedStatus: 'running' }),
+      check: async (tasks, id) => expect((await tasks.getTask(id))?.status).toBe('failed'),
+    },
+    {
+      name: 'deleteTask',
+      write: (tasks, id) => tasks.deleteTask(id),
+      check: async (tasks, id) => expect(await tasks.getTask(id)).toBeNull(),
+    },
+    {
+      name: 'deleteTasks',
+      write: (tasks, id) => tasks.deleteTasks({ runId: `run-${id}` }),
+      check: async (tasks, id) => expect(await tasks.getTask(id)).toBeNull(),
+    },
+  ];
+
+  it.each(taskWrites)('keeps $name writes that race interactive workflow transactions', async ({ write, check }) => {
+    store = new LibSQLStore({ id: 'bg-lock-regression', url: `file:${path.join(tmpDir, 'bg-race.db')}` });
+    const tasks = store.stores.backgroundTasks!;
+    const workflows = store.stores.workflows!;
+    await tasks.init();
+    await workflows.init();
+
+    const TASK_COUNT = 40;
+    const ids = Array.from({ length: TASK_COUNT }, (_, i) => `task-${i}`);
+    const workflowName = 'bg-race-workflow';
+    for (const id of ids) {
+      await tasks.createTask({
+        id,
+        status: 'running',
+        toolName: 'view',
+        toolCallId: `call-${id}`,
+        args: {},
+        agentId: 'agent-1',
+        runId: `run-${id}`,
+        retryCount: 0,
+        maxRetries: 0,
+        timeoutMs: 30_000,
+        createdAt: new Date(),
+      });
+      await workflows.persistWorkflowSnapshot({
+        workflowName,
+        runId: `run-${id}`,
+        snapshot: {
+          context: {},
+          activePaths: [],
+          timestamp: Date.now(),
+          suspendedPaths: {},
+          serializedStepGraph: [],
+          status: 'running',
+          value: {},
+          runId: `run-${id}`,
+        } as any,
+      });
+    }
+
+    // Each run is deleted in its own interactive transaction while the task
+    // writes go out one after another, so they land inside open transactions.
+    const deletes = Promise.all(ids.map(id => workflows.deleteWorkflowRunById({ runId: `run-${id}`, workflowName })));
+    const writes = (async () => {
+      for (const id of ids) await write(tasks, id);
+    })();
+    await Promise.all([deletes, writes]);
+
+    for (const id of ids) {
+      await check(tasks, id);
+      expect(await workflows.getWorkflowRunById({ runId: `run-${id}`, workflowName })).toBeNull();
+    }
   });
 });

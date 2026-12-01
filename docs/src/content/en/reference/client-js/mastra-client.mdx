@@ -56,7 +56,7 @@ You can also pass `requestContext` as a `Record<string, any>`.
     name: 'retries',
     type: 'number',
     description:
-      "The number of times a request will be retried on failure before throwing an error. Retries apply to read requests (GET, HEAD, OPTIONS) by default, and to the observability queries that read server state even though they are sent as POST (aggregateTraces, aggregateSpans, queryTraceThreads, querySpans). Write requests (POST, PUT, PATCH, DELETE) are sent once unless you set this explicitly, so a server error can't repeat a state-changing request.",
+      "The number of times a request will be retried on failure before throwing an error. Retries apply to read requests (GET, HEAD, OPTIONS) by default, and to the observability queries that read server state even though they are sent as POST (aggregateTraces, aggregateSpans, queryTraceThreads, querySpans). Write requests (POST, PUT, PATCH, DELETE) are sent once unless you set `retries` here, so a server error can't repeat a state-changing request. Methods that accept request options, such as `createFeedback()` and `replaceFeedback()`, can also set `retries` per call, and that count takes precedence over this one. This count covers transport retries only: `createScore()`, `createFeedback()`, and `replaceFeedback()` also retry missing-trace and missing-span responses for up to 30 seconds unless you pass `anchorRetryTimeoutMs: 0`, as described in the observability reference under Signal write options.",
     isOptional: true,
     defaultValue: '3 for read requests, 0 for write requests',
   },
@@ -66,14 +66,14 @@ You can also pass `requestContext` as a `Record<string, any>`.
     description:
       'The initial delay in milliseconds before retrying a failed request. This value is doubled with each retry (exponential backoff).',
     isOptional: true,
-    defaultValue: '300',
+    defaultValue: '100',
   },
   {
     name: 'maxBackoffMs',
     type: 'number',
     description: 'The maximum backoff time in milliseconds. Prevents retries from waiting too long between attempts.',
     isOptional: true,
-    defaultValue: '5000',
+    defaultValue: '1000',
   },
   {
     name: 'headers',
@@ -119,9 +119,9 @@ You can also pass `requestContext` as a `Record<string, any>`.
   },
   {
     name: 'listMemoryThreads(params)',
-    type: 'Promise<StorageThreadType[]>',
+    type: 'Promise<ListMemoryThreadsResponse>',
     description:
-      'Retrieves memory threads for the specified resource and agent. Requires a `resourceId` and an `agentId`.',
+      'Retrieves memory threads with pagination information. `params` is optional; `resourceId` and `agentId` are optional filters.',
   },
   {
     name: 'createMemoryThread(params)',
@@ -139,9 +139,9 @@ You can also pass `requestContext` as a `Record<string, any>`.
     description: 'Saves one or more messages to the memory system. Returns the saved messages.',
   },
   {
-    name: 'getMemoryStatus()',
+    name: 'getMemoryStatus(agentId, requestContext?, opts?)',
     type: 'Promise<MemoryStatus>',
-    description: 'Returns the current status of the memory system.',
+    description: 'Returns the current status of the memory system for the given agent. `agentId` is required.',
   },
   {
     name: 'listTools()',

@@ -58,7 +58,7 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
           await new Promise<void>((resolve, reject) => {
             proc!.stderr?.on('data', data => {
               const errMsg = data?.toString();
-              if (errMsg?.includes('punycode') || errMsg?.includes('falling back to an in-memory store')) {
+              if (errMsg?.includes('punycode') || errMsg?.includes('using in-memory storage')) {
                 return;
               }
               reject(new Error('failed to start authenticated Studio dev server: ' + errMsg));
@@ -167,7 +167,7 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
           await new Promise<void>((resolve, reject) => {
             proc!.stderr?.on('data', data => {
               const errMsg = data?.toString();
-              if (errMsg?.includes('punycode') || errMsg?.includes('falling back to an in-memory store')) {
+              if (errMsg?.includes('punycode') || errMsg?.includes('using in-memory storage')) {
                 return;
               }
               reject(new Error('failed to start authenticated agent dev server: ' + errMsg));
@@ -307,7 +307,7 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
           await new Promise<void>((resolve, reject) => {
             proc!.stderr?.on('data', data => {
               const errMsg = data?.toString();
-              if (errMsg?.includes('punycode') || errMsg?.includes('falling back to an in-memory store')) {
+              if (errMsg?.includes('punycode') || errMsg?.includes('using in-memory storage')) {
                 return;
               }
               reject(new Error('failed to start authenticated browser stream dev server: ' + errMsg));

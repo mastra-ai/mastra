@@ -7,7 +7,8 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google-v6';
 import { createGroq } from '@ai-sdk/groq-v7';
 import { createMistral } from '@ai-sdk/mistral-v6';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v6';
-import { createOpenAI } from '@ai-sdk/openai-v6';
+import { createOpenAI as createOpenAIV6 } from '@ai-sdk/openai-v6';
+import { createOpenAI as createOpenAIV7 } from '@ai-sdk/openai-v7';
 import { createPerplexity } from '@ai-sdk/perplexity-v6';
 import { createTogetherAI } from '@ai-sdk/togetherai-v7';
 import { createXai } from '@ai-sdk/xai-v7';
@@ -26,6 +27,7 @@ import type {
   TemperatureCapabilities,
 } from './base.js';
 import { EXCLUDED_PROVIDERS, MASTRA_USER_AGENT, PROVIDERS_WITH_INSTALLED_PACKAGES } from './constants.js';
+import { applyOpencodeSessionHeader } from './opencode-session-header.js';
 import { interpolateUrlTemplate } from './url-template.js';
 
 interface ModelsDevModelInfo {
@@ -385,19 +387,23 @@ export class ModelsDevGateway extends MastraModelGateway {
   }): Promise<GatewayLanguageModel> {
     const baseURL = this.buildUrl(`${providerId}/${modelId}`);
 
-    const mastraHeaders = { 'User-Agent': MASTRA_USER_AGENT, ...headers };
+    // OpenCode Go requires an `x-opencode-session` header on inference requests.
+    // Applied here so it covers every SDK this provider can route to (the
+    // OpenAI-compatible default and an `modelOverrides` entry using
+    // `@ai-sdk/anthropic` alike); it is a no-op for every other provider.
+    const mastraHeaders = applyOpencodeSessionHeader(providerId, { 'User-Agent': MASTRA_USER_AGENT, ...headers });
 
     // Per-model override: a model may be served over a different request shape
     // than its provider default (e.g. the OpenAI Responses API while the provider
     // default is chat-completions). Honor `shape` for any provider.
     const override = this.providerConfigs[providerId]?.modelOverrides?.[modelId];
     if (override?.shape === 'responses') {
-      return createOpenAI({ apiKey, baseURL, headers: mastraHeaders }).responses(modelId);
+      return createOpenAIV7({ apiKey, baseURL, headers: mastraHeaders }).responses(modelId);
     }
 
     switch (providerId) {
       case 'openai':
-        return createOpenAI({ apiKey, baseURL, headers: mastraHeaders }).responses(modelId);
+        return createOpenAIV7({ apiKey, baseURL, headers: mastraHeaders }).responses(modelId);
       case 'gemini':
       case 'google':
         return createGoogleGenerativeAI({ apiKey, baseURL, headers: mastraHeaders }).chat(modelId);
@@ -455,7 +461,7 @@ export class ModelsDevGateway extends MastraModelGateway {
 
         if (npm === '@ai-sdk/openai') {
           if (!baseURL) throw new Error(`No API URL found for ${providerId}/${modelId}`);
-          return createOpenAI({ apiKey, baseURL, headers: mastraHeaders }).chat(modelId);
+          return createOpenAIV6({ apiKey, baseURL, headers: mastraHeaders }).chat(modelId);
         }
 
         if (npm === '@ai-sdk/google') {

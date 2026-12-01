@@ -122,28 +122,35 @@ describe('T6 tool-approval redelivery', () => {
           workflowId: 'durable-agentic-execution',
           runId: workflowRunId,
           executionPath: [3, 0],
-          stepResults: {
-            'extract-tool-calls': {
-              output: [
-                {
-                  toolCallId: 'approve-1',
-                  toolName: 'sendEmail',
-                  args: { to: 'alice@example.com' },
+          // Storage v2 events don't carry step results: each dispatch loads them from the stored run.
+          ...(original.data?.storageVersion === 2
+            ? {}
+            : {
+                stepResults: {
+                  'extract-tool-calls': {
+                    output: [
+                      {
+                        toolCallId: 'approve-1',
+                        toolName: 'sendEmail',
+                        args: { to: 'alice@example.com' },
+                      },
+                    ],
+                  },
                 },
-              ],
-            },
-          },
+              }),
         });
         await redeliverAndDrain(driver, match, mode);
         expectRedeliveryParity(
           { executions, approvalRequests, modelCalls },
           { executions: 1, approvalRequests: 1, modelCalls: 2 },
-          mode === 'same-id'
+          // Storage v2 replays load the step's inputs from the stored run, which is deleted once the run
+          // finishes, so the replayed step fails before it reaches the tool: only storage v1 shows the bug.
+          original.data?.storageVersion === 2
             ? undefined
             : {
                 reason:
-                  mode === 'expired'
-                    ? 'COR-1307 / COR-1394: an expired completed approved step executes again.'
+                  mode === 'same-id'
+                    ? 'COR-1307 / COR-1394: a redelivered completed approved step executes again.'
                     : 'COR-1307: a fresh-ID replay executes the completed approved step again.',
                 expect: correct => ({ ...correct, executions: correct.executions + 1 }),
               },
