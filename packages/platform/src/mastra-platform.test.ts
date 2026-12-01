@@ -314,6 +314,22 @@ describe('MastraPlatform managed agents', () => {
     expect((errors[0] as Error).message).toContain('The model is down');
   });
 
+  it('fails the run when onError itself throws, instead of hanging', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+
+    await expect(
+      agent.generate('Where is my invoice?', {
+        resourceId: 'user-5',
+        onChunk: () => {
+          throw new Error('Chunk handler broke');
+        },
+        onError: async () => {
+          throw new Error('Error handler broke too');
+        },
+      }),
+    ).rejects.toThrow('Chunk handler broke');
+  }, 10_000);
+
   it('refuses requireToolApproval instead of running tools unapproved', async () => {
     const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
     const runsBefore = platformApi.runs.length;
