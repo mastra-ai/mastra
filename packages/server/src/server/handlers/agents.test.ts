@@ -1596,6 +1596,88 @@ describe('Agent Routes Authorization', () => {
       expect(error).toMatchObject({ status: 400, message: expect.stringContaining(field) });
       expect(error.message).not.toContain(surrogate);
     });
+
+    // This is the real-handler repro Remy found: the memory adapter URI-encodes the
+    // thread id while building its lookup path (packages/platform/src/memory/client.ts:225
+    // `getThread`), so a lone surrogate threw a raw URIError *before* the Core key guard
+    // could run. The double mirrors that adapter so these cases prove the server rejects
+    // before the ownership lookup, rather than merely translating its URIError afterwards.
+    describe('platform-memory-equivalent ownership lookup', () => {
+      const threadLookups: string[] = [];
+
+      beforeEach(() => {
+        threadLookups.length = 0;
+        vi.spyOn(mockMemory, 'getThreadById').mockImplementation(async ({ threadId }: { threadId: string }) => {
+          threadLookups.push(threadId);
+          // An adapter that encodes the id into its request path fails here; a rejected
+          // effective id must never reach this point.
+          encodeURIComponent(threadId);
+          return null;
+        });
+      });
+
+      async function callRoute(route: typeof GENERATE_AGENT_ROUTE | typeof STREAM_GENERATE_ROUTE, memory: unknown) {
+        return (route.handler as any)({
+          mastra,
+          agentId: 'test-agent',
+          requestContext: new RequestContext(),
+          abortSignal: new AbortController().signal,
+          messages: [{ role: 'user', content: 'test' }],
+          memory,
+        }).then(
+          () => undefined,
+          (thrown: any) => thrown,
+        );
+      }
+
+      const routeCases: Array<['generate' | 'stream' | 'signal', 'high' | 'low', 'threadId' | 'resourceId']> = [
+        ['generate', 'high', 'threadId'],
+        ['generate', 'low', 'threadId'],
+        ['generate', 'high', 'resourceId'],
+        ['generate', 'low', 'resourceId'],
+        ['stream', 'high', 'threadId'],
+        ['stream', 'low', 'threadId'],
+        ['stream', 'high', 'resourceId'],
+        ['stream', 'low', 'resourceId'],
+        ['signal', 'high', 'threadId'],
+        ['signal', 'low', 'threadId'],
+        ['signal', 'high', 'resourceId'],
+        ['signal', 'low', 'resourceId'],
+      ];
+
+      it.each(routeCases)(
+        'rejects a lone %s surrogate in %s on the %s route before the ownership lookup',
+        async (routeName, kind, field) => {
+          const surrogate = kind === 'high' ? loneHigh : loneLow;
+          const malformed = `${field}${surrogate}-x`;
+
+          const error =
+            routeName === 'signal'
+              ? await (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+                  mastra,
+                  agentId: 'test-agent',
+                  requestContext: new RequestContext(),
+                  signal: { type: 'user-message', contents: 'hello' },
+                  ...(field === 'threadId'
+                    ? { threadId: malformed, resourceId: 'valid-resource' }
+                    : { resourceId: malformed, threadId: 'valid-thread' }),
+                }).then(
+                  () => undefined,
+                  (thrown: any) => thrown,
+                )
+              : await callRoute(
+                  routeName === 'generate' ? GENERATE_AGENT_ROUTE : STREAM_GENERATE_ROUTE,
+                  field === 'threadId'
+                    ? { thread: malformed, resource: 'valid-resource' }
+                    : { resource: malformed, thread: 'valid-thread' },
+                );
+
+          expect(error).toMatchObject({ status: 400, message: expect.stringContaining(field) });
+          expect(error.message).not.toContain(surrogate);
+          expect(threadLookups).toEqual([]);
+        },
+      );
+    });
   });
 
   describe('GENERATE_AGENT_ROUTE', () => {
