@@ -1188,14 +1188,15 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const originalWrites = proto.applyPageWrites;
       let linkBatches = 0;
       const batch = originalWrites
-        ? vi
-            .spyOn(proto as Required<typeof proto>, 'applyPageWrites')
-            .mockImplementation(function (this: unknown, input) {
-              if (input.writes.every(write => write.op === 'replace-links') && ++linkBatches === 1) {
-                return Promise.reject(new Error('link index is down'));
-              }
-              return originalWrites.call(this, input);
-            })
+        ? vi.spyOn(proto as Required<typeof proto>, 'applyPageWrites').mockImplementation(function (
+            this: unknown,
+            input,
+          ) {
+            if (input.writes.every(write => write.op === 'replace-links') && ++linkBatches === 1) {
+              return Promise.reject(new Error('link index is down'));
+            }
+            return originalWrites.call(this, input);
+          })
         : null;
       try {
         await expect(flushOnce(host, started.runId, started.generation, 1, ops)).rejects.toThrow();
@@ -3369,6 +3370,31 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         const { sequence, items } = await sequencePage('feed/general');
         expect(sequence).toMatchObject({ orderBy: 'timeline', itemSchema: 'slack' });
         expect(items.map(i => i.externalId)).toEqual(['m1', 'm3', 'm4']);
+      });
+
+      it('checks a held late reply against the schema, holding only the one that meets it', async () => {
+        const { run, sequencePage } = sequenceSetup({ slack });
+        const receipt = await run([
+          channel({ orderBy: 'timeline', itemSchema: 'slack' }),
+          message('r1', { type: 'deploy', properties: { env: 'prod' }, externalParentId: 'm1' }),
+          message('r2', { type: 'deploy', properties: {}, externalParentId: 'm1' }),
+        ]);
+        expect(receipt).toMatchObject({
+          counts: { items: { created: 1, refused: 1 } },
+          refused: [{ sourceId: 'general', externalId: 'r2', reason: 'invalid' }],
+        });
+        expect((await sequencePage('feed/general')).items.map(i => [i.externalId, i.externalParentId ?? null])).toEqual(
+          [['r1', null]],
+        );
+        await run([message('m1')]);
+        expect(
+          (await sequencePage('feed/general')).items
+            .map(i => [i.externalId, i.externalParentId ?? null])
+            .sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+        ).toEqual([
+          ['m1', null],
+          ['r1', 'm1'],
+        ]);
       });
 
       it('refuses item upserts as schema-missing once config drops the schema, and still removes', async () => {
