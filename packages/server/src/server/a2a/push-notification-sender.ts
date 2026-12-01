@@ -37,10 +37,12 @@ for (const [network, prefix] of [
   DISALLOWED_ADDRESSES.addSubnet(network, prefix, 'ipv4');
 }
 for (const [network, prefix] of [
-  ['::', 128],
-  ['::1', 128],
+  // Unspecified, loopback and the deprecated IPv4-compatible range.
+  ['::', 96],
   ['fc00::', 7],
   ['fe80::', 10],
+  // Deprecated site-local.
+  ['fec0::', 10],
   ['ff00::', 8],
 ] as const) {
   DISALLOWED_ADDRESSES.addSubnet(network, prefix, 'ipv6');
@@ -54,10 +56,40 @@ function isDisallowedIpAddress(address: string) {
 
   if (version === 6) {
     // BlockList also matches IPv4-mapped IPv6 addresses against the IPv4 ranges.
-    return DISALLOWED_ADDRESSES.check(address, 'ipv6');
+    if (DISALLOWED_ADDRESSES.check(address, 'ipv6')) {
+      return true;
+    }
+    const embedded = embeddedIPv4(address);
+    return embedded !== undefined && DISALLOWED_ADDRESSES.check(embedded, 'ipv4');
   }
 
   return false;
+}
+
+function ipv6Groups(address: string): number[] {
+  // WHATWG URL serializes IPv6 in canonical hex form, converting any dotted IPv4 tail.
+  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1);
+  const [head = '', tail] = canonical.split('::');
+  const headGroups = head ? head.split(':') : [];
+  const tailGroups = tail ? tail.split(':') : [];
+  const fill = tail === undefined ? [] : Array<string>(8 - headGroups.length - tailGroups.length).fill('0');
+  return [...headGroups, ...fill, ...tailGroups].map(group => parseInt(group, 16));
+}
+
+function groupsToIPv4(high: number, low: number) {
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+}
+
+/** The IPv4 address carried by a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address. */
+function embeddedIPv4(address: string): string | undefined {
+  const groups = ipv6Groups(address);
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every(group => group === 0)) {
+    return groupsToIPv4(groups[6]!, groups[7]!);
+  }
+  if (groups[0] === 0x2002) {
+    return groupsToIPv4(groups[1]!, groups[2]!);
+  }
+  return undefined;
 }
 
 export class DefaultPushNotificationSender {

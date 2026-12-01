@@ -137,6 +137,10 @@ describe('DefaultPushNotificationSender', () => {
     { address: '::ffff:127.0.0.1', family: 6 },
     { address: '::ffff:a9fe:a9fe', family: 6 },
     { address: 'ff02::1', family: 6 },
+    { address: '64:ff9b::a00:5', family: 6 },
+    { address: '::127.0.0.1', family: 6 },
+    { address: '2002:7f00:1::', family: 6 },
+    { address: 'fec0::1', family: 6 },
   ])('rejects hostnames that resolve to $address', async resolved => {
     const store = new InMemoryPushNotificationStore();
     const fetchMock = vi.fn();
@@ -174,5 +178,26 @@ describe('DefaultPushNotificationSender', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]![0]).toBe('https://[2606:2800:220:1:248:1893:25c8:1946]/webhook');
+  });
+
+  it.each([
+    { address: '64:ff9b::808:808', family: 6 },
+    { address: '2002:808:808::1', family: 6 },
+  ])('allows NAT64 and 6to4 addresses that embed a public IPv4 address ($address)', async resolved => {
+    const store = new InMemoryPushNotificationStore();
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
+    const sender = new DefaultPushNotificationSender(store, {
+      fetch: fetchMock,
+      lookup: vi.fn().mockResolvedValue([resolved]),
+    });
+
+    store.set({
+      agentId: 'test-agent',
+      config: { taskId: task.id, pushNotificationConfig: { url: 'https://example.com/webhook' } },
+    });
+
+    await sender.sendNotifications({ agentId: 'test-agent', task });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
