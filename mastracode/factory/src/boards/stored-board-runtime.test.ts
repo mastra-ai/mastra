@@ -86,7 +86,7 @@ function sse(events: { type: string }[]): Response {
  * The model, at the wire: each request body is kept, and every run gets a short text answer
  * unless `decide` picks a tool call for what the request says.
  */
-function stubModel(decide: (input: string) => ToolCall | undefined = () => undefined) {
+function stubModel(decide: (input: string) => ToolCall | undefined | Promise<ToolCall | undefined> = () => undefined) {
   vi.stubEnv('OPENAI_API_KEY', 'sk-stored-boards-test');
   const requests: string[] = [];
   let calls = 0;
@@ -99,7 +99,7 @@ function stubModel(decide: (input: string) => ToolCall | undefined = () => undef
     if (!url.endsWith('/responses')) throw new Error(`Unexpected external request: ${url}`);
     const body = input instanceof Request ? await input.clone().text() : String(init?.body ?? '');
     requests.push(body);
-    const call = decide(JSON.stringify(JSON.parse(body).input));
+    const call = await decide(JSON.stringify(JSON.parse(body).input));
     if (call) {
       calls += 1;
       const tool = {
@@ -997,11 +997,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       }, 120_000);
 
       it('adopts the open cards a dispatcher-engine Factory left when it boots again on the workflow engine', async () => {
-        // Building errors while the first Factory runs it, and reports `done` once the second one does.
+        // Building errors while the first Factory runs it, and reports `done` once the second one has
+        // taken the card on: the second one's dispatcher may retry the run before its adoption walk
+        // reaches the card, so the outcome waits for that.
         let building = 'broken';
-        const requests = stubModel(input => {
+        let adoptionSeen!: () => void;
+        const seen = new Promise<void>(resolve => (adoptionSeen = resolve));
+        const requests = stubModel(async input => {
           const call = shipyardAgent(input);
-          if (call?.name === 'factory_report_outcome' && building === 'broken') throw new Error('The model broke.');
+          if (call?.name !== 'factory_report_outcome') return call;
+          if (building === 'broken') throw new Error('The model broke.');
+          await seen;
           return call;
         });
         const orgId = `org-${randomUUID()}`;
@@ -1070,6 +1076,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             inner.adopt = async card => {
               const took = await adopt(card);
               if (took) adoptedAs.set(card.workItemId, await inner.describe(card));
+              if (card.workItemId === quick.id) adoptionSeen();
               return took;
             };
             return (engine = inner);

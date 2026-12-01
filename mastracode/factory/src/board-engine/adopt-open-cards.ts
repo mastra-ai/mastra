@@ -19,7 +19,7 @@ export interface AdoptOpenCardsResult {
  * deployment filed under another engine before switching to this one. A card in a terminal phase
  * is left alone; the engine declines one whose run records it on the board and in the phase it's
  * in, so a second boot adopts nothing, and takes afresh one whose run recorded elsewhere. One
- * card's error is logged and the walk goes on; an aborted walk adopts no further card.
+ * card's or project's error is logged and the walk goes on; an aborted walk adopts no further card.
  */
 export async function adoptOpenCards({
   engine,
@@ -40,14 +40,23 @@ export async function adoptOpenCards({
   for (const project of await projects.listAll()) {
     if (signal?.aborted) break;
     const scope = { orgId: project.orgId, factoryProjectId: project.id };
-    const registry = await source.load(scope);
-    const open = (await workItems.listShared(scope)).filter(item => {
-      const phase = item.stages.length === 1 ? item.stages[0] : undefined;
-      const kind = phase ? registry.get(boardForWorkItem(item))?.phaseKind(phase) : undefined;
-      if (kind && kind !== 'terminal') return true;
-      result.skipped += 1;
-      return false;
-    });
+    let open: Awaited<ReturnType<typeof workItems.listShared>>;
+    try {
+      const registry = await source.load(scope);
+      open = (await workItems.listShared(scope)).filter(item => {
+        const phase = item.stages.length === 1 ? item.stages[0] : undefined;
+        const kind = phase ? registry.get(boardForWorkItem(item))?.phaseKind(phase) : undefined;
+        if (kind && kind !== 'terminal') return true;
+        result.skipped += 1;
+        return false;
+      });
+    } catch (error) {
+      // The next project's cards are still taken on; this one's are on the next boot.
+      console.warn(
+        `[factory] reading project ${project.id}'s cards to adopt failed: ${error instanceof Error ? error.message : error}`,
+      );
+      continue;
+    }
     let next = 0;
     const adoptNext = async (): Promise<void> => {
       while (next < open.length && !signal?.aborted) {
