@@ -123,7 +123,10 @@ describe('Studio sequence pagination', () => {
       const onOpenPage = vi.fn();
       renderWithProviders(
         <Sequence
-          info={{ orderBy: 'position', propertiesSchema: null, itemTypes: { step: { label: 'Step' } } }}
+          info={{
+            orderBy: 'position',
+            itemSchema: { name: 'steps', schemaMissing: false, resolved: { types: { step: { label: 'Step' } } } },
+          }}
           onOpenPage={onOpenPage}
         />,
       );

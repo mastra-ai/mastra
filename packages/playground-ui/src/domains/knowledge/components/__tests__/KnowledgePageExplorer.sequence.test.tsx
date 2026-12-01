@@ -78,7 +78,7 @@ const older = item('e0', '2026-10-31T08:00:00.000Z', 'Yesterday standup');
 const ok = <T,>(data: T): KnowledgeExplorerQueryState<T> => ({ data, isPending: false, isError: false, error: null });
 const idle: KnowledgeExplorerQueryState<never> = { isPending: false, isError: false, error: null };
 
-const timeline: KnowledgeExplorerSequenceInfo = { orderBy: 'timeline', propertiesSchema: null, itemTypes: null };
+const timeline: KnowledgeExplorerSequenceInfo = { orderBy: 'timeline', itemSchema: null };
 
 const deploy = item('d1', '2026-11-02T12:00:00.000Z', '', {
   body: null,
@@ -93,13 +93,19 @@ const incident = item('i1', '2026-11-02T13:00:00.000Z', 'Pager went off', {
 });
 const typedInfo: KnowledgeExplorerSequenceInfo = {
   orderBy: 'timeline',
-  propertiesSchema: null,
-  itemTypes: {
-    deploy: {
-      label: 'Deploy',
-      propertiesSchema: {
-        type: 'object',
-        properties: { env: { type: 'string' }, durationMs: { type: 'number' } },
+  itemSchema: {
+    name: 'ops-events',
+    schemaMissing: false,
+    resolved: {
+      description: 'Deploys and incidents from the ops channel',
+      types: {
+        deploy: {
+          label: 'Deploy',
+          propertiesSchema: {
+            type: 'object',
+            properties: { env: { type: 'string' }, durationMs: { type: 'number' } },
+          },
+        },
       },
     },
   },
@@ -113,7 +119,7 @@ const stepPage = item('page:approve', '', '', {
   body: null,
   pageId: 'approve',
 });
-const steps: KnowledgeExplorerSequenceInfo = { orderBy: 'position', propertiesSchema: null, itemTypes: null };
+const steps: KnowledgeExplorerSequenceInfo = { orderBy: 'position', itemSchema: null };
 
 function respond(request: KnowledgeExplorerSequenceRequest): KnowledgeExplorerSequence {
   if (request.q) return { items: [reply, root].filter(item => /deploy/i.test(item.body ?? '')), nextCursor: null };
@@ -306,6 +312,30 @@ describe('KnowledgePageExplorer sequence', () => {
     // An undeclared type shows its raw key.
     expect(within(incidentItem as HTMLElement).getByText('incident')).toBeTruthy();
     expect(within(incidentItem as HTMLElement).getByText('severity')).toBeTruthy();
+  });
+
+  it("names the sequence's item schema with its description", () => {
+    const { source } = setup(typedInfo);
+    renderPage(source, 'general');
+    const schema = screen.getByText('Schema ops-events');
+    expect(schema.getAttribute('title')).toBe('Deploys and incidents from the ops channel');
+    expect(screen.queryByText(/not in Knowledge config/)).toBeNull();
+  });
+
+  it('says when config no longer has the named schema, and shows properties as stored', () => {
+    const { source } = setup({
+      orderBy: 'timeline',
+      itemSchema: { name: 'ops-events', resolved: null, schemaMissing: true },
+    });
+    source.useSequence = (_pageId, requests) => requests.map(() => ok({ items: [deploy], nextCursor: null }));
+    renderPage(source, 'general');
+    expect(screen.getByText(/Schema ops-events is not in Knowledge config/)).toBeTruthy();
+    const list = screen.getByRole('list', { name: 'Sequence items' });
+    const keys = within(list.children[0] as HTMLElement)
+      .getAllByRole('term')
+      .map(term => term.textContent);
+    expect(keys).toEqual(['notes', 'env', 'durationMs']);
+    expect(screen.queryByRole('group', { name: 'Item type' })).toBeNull();
   });
 
   it('filters by a declared type or by untyped items', async () => {

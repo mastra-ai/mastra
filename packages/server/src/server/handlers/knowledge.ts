@@ -276,8 +276,9 @@ export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
       const label = <T extends { isScope: boolean; declaration?: string }>(page: T) => withDisplayLabel(instance, page);
       // Stores without sequences (and older cores) send none, and the explorer shows a plain page.
       const record = await store.sequences?.getSequence({ pageId: view.page.id });
+      // The schema is resolved from config at read time, so the explorer shows what writes are checked against.
       const sequence = record
-        ? { orderBy: record.orderBy, propertiesSchema: record.propertiesSchema, itemTypes: record.itemTypes }
+        ? { orderBy: record.orderBy, itemSchema: await instance.itemSchema(record.itemSchema) }
         : undefined;
       return {
         ...view,

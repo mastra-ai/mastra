@@ -18,8 +18,13 @@ const writtenBy = 'importer:slack';
 
 /** org:acme ─┬─ team:acme:support ─ #support (a sequence) and Refunds (a page)
  *            └─ team:acme:eng ─ #eng (a sequence) */
-async function setup() {
-  const knowledge = new Knowledge({ id: 'kb', scopes: {}, storage: new InMemoryStore({ id: 'kb' }) });
+async function setup(propertySchemas?: ConstructorParameters<typeof Knowledge>[0]['propertySchemas']) {
+  const knowledge = new Knowledge({
+    id: 'kb',
+    scopes: {},
+    storage: new InMemoryStore({ id: 'kb' }),
+    ...(propertySchemas ? { propertySchemas } : {}),
+  });
   const store = await knowledge.getStorage();
   const sequences = store.sequences!;
   const acme = (
@@ -51,6 +56,7 @@ async function setup() {
       writtenBy,
       author: { sourceId: 'U1', name: 'Dana' },
       externalParentId: thread ?? null,
+      resolvedSchema: null,
     });
   await post(channel.id, 'm1', 1, 'refund request from Globex');
   await post(channel.id, 'm2', 2, 'looking into it', 'm1');
@@ -141,13 +147,15 @@ describe('Knowledge sequence route', () => {
     });
   });
 
-  it("returns each item's title, type, links and properties, and the sequence's declaration", async () => {
-    const { mastra, knowledge, channel } = await setup();
-    const sequences = (await knowledge.getStorage()).sequences!;
-    const itemTypes = {
-      deploy: { label: 'Deploy', propertiesSchema: { type: 'object', properties: { env: { type: 'string' } } } },
+  it("returns each item's title, type, links and properties, and the sequence's resolved item schema", async () => {
+    const deploys = {
+      types: {
+        deploy: { label: 'Deploy', propertiesSchema: { type: 'object', properties: { env: { type: 'string' } } } },
+      },
     } as const;
-    await sequences.markSequence({ pageId: channel.id, itemTypes });
+    const { mastra, knowledge, channel } = await setup({ deploys });
+    const sequences = (await knowledge.getStorage()).sequences!;
+    await sequences.markSequence({ pageId: channel.id, itemSchema: 'deploys' });
     await sequences.upsertItem({
       sequenceId: channel.id,
       externalId: 'd1',
@@ -157,6 +165,7 @@ describe('Knowledge sequence route', () => {
       links: [{ url: 'https://example.com/run/1', title: 'Run 1' }],
       properties: { env: 'prod' },
       writtenBy,
+      resolvedSchema: deploys,
     });
     const result = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { mastra, knowledgeKey: 'main', pageId: channel.id });
     expect(result.items[0]).toMatchObject({
@@ -168,7 +177,20 @@ describe('Knowledge sequence route', () => {
       properties: { env: 'prod' },
     });
     const page = await call(GET_KNOWLEDGE_PAGE_ROUTE, { mastra, knowledgeKey: 'main', pageId: channel.id });
-    expect(page.sequence).toEqual({ orderBy: 'timeline', propertiesSchema: null, itemTypes });
+    expect(page.sequence).toEqual({
+      orderBy: 'timeline',
+      itemSchema: { name: 'deploys', resolved: deploys, schemaMissing: false },
+    });
+  });
+
+  it('says when config no longer has the schema a sequence names', async () => {
+    const { mastra, knowledge, channel } = await setup();
+    await (await knowledge.getStorage()).sequences!.markSequence({ pageId: channel.id, itemSchema: 'deploys' });
+    const page = await call(GET_KNOWLEDGE_PAGE_ROUTE, { mastra, knowledgeKey: 'main', pageId: channel.id });
+    expect(page.sequence).toEqual({
+      orderBy: 'timeline',
+      itemSchema: { name: 'deploys', resolved: null, schemaMissing: true },
+    });
   });
 
   it('filters by type and untyped, for reads and searches', async () => {
@@ -182,6 +204,7 @@ describe('Knowledge sequence route', () => {
         type,
         body: `refund ${type}`,
         writtenBy,
+        resolvedSchema: null,
       });
     await typed('d1', 'deploy', 5);
     await typed('i1', 'incident', 6);
@@ -215,7 +238,7 @@ describe('Knowledge sequence route', () => {
       ['s2', 'Issue the refund'],
       ['s3', 'Email the customer'],
     ] as const) {
-      await sequences.upsertItem({ sequenceId: refunds.id, externalId, title, writtenBy });
+      await sequences.upsertItem({ sequenceId: refunds.id, externalId, title, writtenBy, resolvedSchema: null });
     }
     const args = { mastra, knowledgeKey: 'main', pageId: refunds.id };
     const first = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, limit: 2 });
@@ -263,8 +286,7 @@ describe('Knowledge sequence route', () => {
     const args = { mastra, knowledgeKey: 'main' };
     expect((await call(GET_KNOWLEDGE_PAGE_ROUTE, { ...args, pageId: channel.id })).sequence).toEqual({
       orderBy: 'timeline',
-      propertiesSchema: null,
-      itemTypes: null,
+      itemSchema: null,
     });
     expect((await call(GET_KNOWLEDGE_PAGE_ROUTE, { ...args, pageId: refunds.id })).sequence).toBeUndefined();
   });

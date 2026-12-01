@@ -30,8 +30,9 @@ const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', tim
 
 /** The schema that covers an item's properties: its declared type's, or the sequence's for an untyped one. */
 function propertiesSchemaFor(info: KnowledgeExplorerSequenceInfo | undefined, type: string | null) {
-  if (!info) return undefined;
-  return type === null ? info.propertiesSchema : info.itemTypes?.[type]?.propertiesSchema;
+  const schema = info?.itemSchema?.resolved;
+  if (!schema) return undefined;
+  return type === null ? schema.propertiesSchema : schema.types?.[type]?.propertiesSchema;
 }
 
 /** Declared properties first, in schema order, then the rest as the item stores them. */
@@ -66,7 +67,7 @@ function ItemRow({
   onOpenPage?: (pageId: string) => void;
 }) {
   const author = item.author?.name ?? item.author?.sourceId;
-  const typeLabel = item.type ? (info?.itemTypes?.[item.type]?.label ?? item.type) : null;
+  const typeLabel = item.type ? (info?.itemSchema?.resolved?.types?.[item.type]?.label ?? item.type) : null;
   const properties = item.properties
     ? orderedProperties(item.properties, propertiesSchemaFor(info, item.type)?.properties)
     : [];
@@ -176,7 +177,7 @@ export function KnowledgeSequenceItems({
   onOpenPage,
 }: {
   pageId: string;
-  /** How the sequence orders its items and the schemas it declares, from the page read. */
+  /** How the sequence orders its items and its item schema, from the page read. */
   info: KnowledgeExplorerSequenceInfo;
   useSequence: NonNullable<KnowledgeExplorerSource['useSequence']>;
   /** Opens a child page listed as an item. */
@@ -225,7 +226,8 @@ export function KnowledgeSequenceItems({
   }
   const items = results.flatMap(result => result.data?.items ?? []);
   const next = results[results.length - 1]?.data?.nextCursor;
-  const declaredTypes = Object.entries(info.itemTypes ?? {});
+  const itemSchema = info.itemSchema;
+  const declaredTypes = Object.entries(itemSchema?.resolved?.types ?? {});
 
   // Any filter change starts the list again from its first page.
   const refilter =
@@ -240,6 +242,13 @@ export function KnowledgeSequenceItems({
 
   return (
     <KnowledgeDetailSection label="Items">
+      {itemSchema ? (
+        <Txt as="p" variant="caption" tone="muted" title={itemSchema.resolved?.description}>
+          {itemSchema.schemaMissing
+            ? `Schema ${itemSchema.name} is not in Knowledge config, so new items are refused. Properties show as stored.`
+            : `Schema ${itemSchema.name}`}
+        </Txt>
+      ) : null}
       <div className="flex flex-wrap items-end gap-2">
         <form
           className="min-w-48 flex-1"

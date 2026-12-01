@@ -26,8 +26,7 @@ export const sequenceItem = (id: string, extra: Partial<Item> = {}): Item => ({
 
 export const timelineInfo: NonNullable<KnowledgePageResponse['sequence']> = {
   orderBy: 'timeline',
-  propertiesSchema: null,
-  itemTypes: null,
+  itemSchema: null,
 };
 
 export const sequencePage = (ids: string[], nextCursor: string | null): KnowledgeSequenceResponse => ({

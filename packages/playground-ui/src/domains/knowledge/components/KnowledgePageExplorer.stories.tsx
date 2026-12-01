@@ -147,13 +147,19 @@ const ITEMS = [
 
 const SEQUENCE: KnowledgeExplorerSequenceInfo = {
   orderBy: 'timeline',
-  propertiesSchema: null,
-  itemTypes: {
-    deploy: {
-      label: 'Deploy',
-      propertiesSchema: {
-        type: 'object',
-        properties: { env: { type: 'string' }, durationSeconds: { type: 'number' } },
+  itemSchema: {
+    name: 'release-events',
+    schemaMissing: false,
+    resolved: {
+      description: 'Deploys and release chatter',
+      types: {
+        deploy: {
+          label: 'Deploy',
+          propertiesSchema: {
+            type: 'object',
+            properties: { env: { type: 'string' }, durationSeconds: { type: 'number' } },
+          },
+        },
       },
     },
   },
@@ -161,9 +167,14 @@ const SEQUENCE: KnowledgeExplorerSequenceInfo = {
 
 const RUNBOOK: KnowledgeExplorerSequenceInfo = {
   orderBy: 'position',
-  propertiesSchema: null,
-  itemTypes: {
-    step: { label: 'Step', propertiesSchema: { type: 'object', properties: { owner: { type: 'string' } } } },
+  itemSchema: {
+    name: 'runbook-steps',
+    schemaMissing: false,
+    resolved: {
+      types: {
+        step: { label: 'Step', propertiesSchema: { type: 'object', properties: { owner: { type: 'string' } } } },
+      },
+    },
   },
 };
 
