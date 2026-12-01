@@ -153,14 +153,18 @@ test('staging is idempotent and activation requires persisted suspension', async
     assert.equal(await runtime.service.activate(wrong.id), false);
     assert.equal((await runtime.repository.get(wrong.id))!.state, 'awaiting_suspension');
   }
-  const originalBinding = { workflowId: WORKFLOW_ID, runId: request.runId, stepId: STEP_ID };
-  for (const correlation of [
-    { ...originalBinding, workflowId: 'other-workflow' },
-    { ...originalBinding, stepId: 'other-step' },
-    { ...originalBinding, runId: 'other-run' },
-  ]) {
-    const wrong = await runtime.service.stage(correlation, proposal);
-    assert.equal(await runtime.service.activate(wrong.id), false);
+  for (const [field, incorrect] of [
+    ['workflowId', 'other-workflow'],
+    ['stepId', 'other-step'],
+    ['runId', 'other-run'],
+  ] as const) {
+    const original = await runtime.stage();
+    assert.equal((await runtime.suspend(original)).status, 'suspended');
+    await runtime.storage.ops.updateMany(REQUESTS, { id: original.id }, { [field]: incorrect });
+    assert.equal(await runtime.service.activate(original.id), false);
+    assert.equal((await runtime.repository.get(original.id))?.state, 'awaiting_suspension');
+    await runtime.storage.ops.updateMany(REQUESTS, { id: original.id }, { [field]: original[field] });
+    assert.equal(await runtime.service.activate(original.id), true);
   }
   const unsent = await runtime.stage();
   fixture.setTime(unsent.expiresAt);
