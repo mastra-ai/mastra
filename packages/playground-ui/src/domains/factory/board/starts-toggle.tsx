@@ -2,10 +2,14 @@ import { Muted } from './phase-walkthrough';
 import { Switch } from '@/ds/components/Switch';
 import { Txt } from '@/ds/components/Txt';
 
-/** How a phase starts (`starts`), with a switch to start it on its own when `onChange` is given. */
+/**
+ * How a phase starts. Read-only it states it (`starts`); with `onChange` it is a "Start automatically" switch,
+ * named by what turning it on does (`toggle`) rather than by the current state.
+ */
 export function StartsToggle({
   label,
   starts,
+  toggle = 'Start automatically',
   autoStart,
   onChange,
   pending = false,
@@ -13,6 +17,7 @@ export function StartsToggle({
 }: {
   label: string;
   starts: string;
+  toggle?: string;
   autoStart: boolean;
   onChange?: (on: boolean) => void;
   pending?: boolean;
@@ -27,11 +32,11 @@ export function StartsToggle({
             Didn’t save, try again
           </Txt>
         ) : (
-          <Muted>{starts}</Muted>
+          <Muted>{toggle}</Muted>
         )}
       </span>
       <Switch
-        aria-label={`${label}: start on its own`}
+        aria-label={`${label}: start automatically`}
         checked={autoStart}
         disabled={pending}
         onCheckedChange={onChange}
