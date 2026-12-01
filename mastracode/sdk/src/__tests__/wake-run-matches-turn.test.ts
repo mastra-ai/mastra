@@ -3,6 +3,13 @@
  * model the same tools and system text as a normal turn on that thread. Any
  * difference rewrites the cached prompt prefix twice: once for the wake, and
  * again for the next normal turn.
+ *
+ * These wakes go through Mastra Code's notification delivery policy
+ * (`deliveryPolicy.decide` → `getWakeStreamOptions` in `index.ts`), whose
+ * stream options core spreads into the run. That is the path a running Mastra
+ * Code process takes for its own threads. A thread claimed by a live owner
+ * through a peer advertisement takes the owner's `buildStreamOptions` instead,
+ * which already matches a turn.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
