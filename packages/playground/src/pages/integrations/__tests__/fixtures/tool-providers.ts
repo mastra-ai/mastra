@@ -26,3 +26,22 @@ export const adminConnections: ListToolProviderConnectionsResponse = {
     },
   ],
 };
+
+export const sameNameOwnerConnections: ListToolProviderConnectionsResponse = {
+  items: [
+    {
+      connectionId: 'conn_alex_1',
+      status: 'active',
+      authorId: 'user_1',
+      author: { id: 'user_1', name: 'Alex Kim', email: 'alex.kim@example.com' },
+      label: 'Alex 1',
+    },
+    {
+      connectionId: 'conn_alex_2',
+      status: 'active',
+      authorId: 'user_2',
+      author: { id: 'user_2', name: 'Alex Kim' },
+      label: 'Alex 2',
+    },
+  ],
+};

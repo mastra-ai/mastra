@@ -8,18 +8,35 @@ function authorLabel(connection: ConnectionItem): string | undefined {
   return connection.author?.name || connection.author?.email || connection.authorId;
 }
 
+/** Owner label per group; owners sharing a name also get their email (or ID) so admins can tell them apart. */
+function groupOwnerLabels(groups: GroupedConnections): Map<string, string> {
+  const names = new Map(groups.map(([authorKey, rows]) => [authorKey, (rows[0] && authorLabel(rows[0])) || authorKey]));
+  const counts = new Map<string, number>();
+  for (const name of names.values()) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return new Map(
+    groups.map(([authorKey, rows]) => {
+      const name = names.get(authorKey)!;
+      if (counts.get(name)! < 2) return [authorKey, name];
+      const detail = rows[0]?.author?.email && rows[0].author.email !== name ? rows[0].author.email : authorKey;
+      return [authorKey, `${name} (${detail})`];
+    }),
+  );
+}
+
 function ConnectionRow({
   connection,
   isAdmin,
+  ownerLabel,
   disconnectPending,
   onDisconnect,
 }: {
   connection: ConnectionItem;
   isAdmin: boolean;
+  ownerLabel?: string;
   disconnectPending: boolean;
   onDisconnect: () => void;
 }) {
-  const author = isAdmin ? authorLabel(connection) : undefined;
+  const author = isAdmin ? (ownerLabel ?? authorLabel(connection)) : undefined;
 
   return (
     <li className="flex items-center justify-between gap-4 border-b py-2">
@@ -88,11 +105,13 @@ function ConnectionRow({
 function ConnectionList({
   connections,
   isAdmin,
+  ownerLabel,
   disconnectPending,
   onDisconnect,
 }: {
   connections: ConnectionItem[];
   isAdmin: boolean;
+  ownerLabel?: string;
   disconnectPending: boolean;
   onDisconnect: (connectionId: string) => void;
 }) {
@@ -103,6 +122,7 @@ function ConnectionList({
           key={connection.connectionId}
           connection={connection}
           isAdmin={isAdmin}
+          ownerLabel={ownerLabel}
           disconnectPending={disconnectPending}
           onDisconnect={() => onDisconnect(connection.connectionId)}
         />
@@ -122,16 +142,18 @@ function ConnectionGroups({
   disconnectPending: boolean;
   onDisconnect: (connectionId: string) => void;
 }) {
+  const ownerLabels = groupOwnerLabels(groups);
   return (
     <div className="space-y-4">
       {groups.map(([authorKey, rows]) => (
         <div key={authorKey}>
           <Txt as="h3" variant="subheading" tone="ink" data-testid={`integration-author-group-${authorKey}`}>
-            {authorKey === 'shared' ? 'Shared' : `Owned by ${(rows[0] && authorLabel(rows[0])) || authorKey}`}
+            {authorKey === 'shared' ? 'Shared' : `Owned by ${ownerLabels.get(authorKey)}`}
           </Txt>
           <ConnectionList
             connections={rows}
             isAdmin={isAdmin}
+            ownerLabel={authorKey === 'shared' ? undefined : ownerLabels.get(authorKey)}
             disconnectPending={disconnectPending}
             onDisconnect={onDisconnect}
           />

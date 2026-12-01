@@ -5,7 +5,12 @@ import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import IntegrationsPage from '../index';
-import { adminConnections, composioProviders, composioToolkits } from './fixtures/tool-providers';
+import {
+  adminConnections,
+  composioProviders,
+  composioToolkits,
+  sameNameOwnerConnections,
+} from './fixtures/tool-providers';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -87,5 +92,54 @@ describe('IntegrationsPage', () => {
 
     fireEvent.click(groupA.parentElement?.querySelector('button') as HTMLButtonElement);
     await waitFor(() => expect(onDisconnect).toHaveBeenCalledWith(null));
+  });
+
+  describe('when two owners share a name', () => {
+    it('adds their email, or their ID when no email is known, so admins can tell them apart', async () => {
+      const onProviders = vi.fn();
+      const onToolkits = vi.fn();
+      server.use(
+        http.get(`${BASE_URL}/api/auth/me`, () =>
+          HttpResponse.json({ id: 'me', permissions: ['tool-providers:admin'] }),
+        ),
+        http.get(`${BASE_URL}/api/tool-providers`, () => {
+          onProviders();
+          return HttpResponse.json(composioProviders);
+        }),
+        http.get(`${BASE_URL}/api/tool-providers/${PROVIDER}/toolkits`, () => {
+          onToolkits();
+          return HttpResponse.json(composioToolkits);
+        }),
+        http.get(`${BASE_URL}/api/tool-providers/${PROVIDER}/connections`, () =>
+          HttpResponse.json(sameNameOwnerConnections),
+        ),
+      );
+
+      const { findByTestId, findByRole } = render(
+        <Wrap>
+          <IntegrationsPage />
+        </Wrap>,
+      );
+
+      const providerSelect = await findByRole('combobox', { name: 'Provider' });
+      await waitFor(() => expect(onProviders).toHaveBeenCalled());
+      fireEvent.click(providerSelect);
+      const providerOption = await findByRole('option', { name: 'Composio (composio)' });
+      fireEvent.pointerDown(providerOption, { pointerType: 'mouse' });
+      fireEvent.click(providerOption, { detail: 1 });
+      const toolkitSelect = await findByRole('combobox', { name: 'Toolkit' });
+      await waitFor(() => expect(onToolkits).toHaveBeenCalled());
+      fireEvent.click(toolkitSelect);
+      const toolkitOption = await findByRole('option', { name: 'Gmail (gmail)' });
+      fireEvent.pointerDown(toolkitOption, { pointerType: 'mouse' });
+      fireEvent.click(toolkitOption, { detail: 1 });
+
+      const first = await findByTestId('integration-author-group-user_1');
+      expect(first.textContent).toBe('Owned by Alex Kim (alex.kim@example.com)');
+      expect(first.parentElement?.textContent).toMatch(/Author.?Alex Kim \(alex\.kim@example\.com\)/);
+      const second = await findByTestId('integration-author-group-user_2');
+      expect(second.textContent).toBe('Owned by Alex Kim (user_2)');
+      expect(second.parentElement?.textContent).toMatch(/Author.?Alex Kim \(user_2\)/);
+    });
   });
 });

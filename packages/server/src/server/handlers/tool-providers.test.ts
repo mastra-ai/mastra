@@ -655,6 +655,57 @@ describe('LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE', () => {
     ]);
   });
 
+  it('never looks up shared or caller-supplied connection keys as users', async () => {
+    const listConnections = vi.fn().mockResolvedValue({
+      items: [
+        { connectionId: 'ca_a', status: 'active', authorId: 'user_a' },
+        { connectionId: 'ca_shared', status: 'active', authorId: 'shared' },
+        { connectionId: 'ca_key', status: 'active', authorId: 'tenant_key_1' },
+      ],
+    });
+    const store = makeToolProviderConnectionsStore([
+      { authorId: 'user_a', providerId: 'composio', toolkit: 'gmail', connectionId: 'ca_a', label: 'A' },
+      {
+        authorId: 'shared',
+        providerId: 'composio',
+        toolkit: 'gmail',
+        connectionId: 'ca_shared',
+        label: 'Shared',
+        scope: 'shared',
+      },
+      {
+        authorId: 'tenant_key_1',
+        providerId: 'composio',
+        toolkit: 'gmail',
+        connectionId: 'ca_key',
+        label: 'Key',
+        scope: 'caller-supplied',
+      },
+    ]);
+    const getUsers = vi.fn(async (ids: string[]) => ids.map(id => ({ id, name: `Name of ${id}` })));
+    const mastra = withUserDirectory(
+      makeMastraWithStorage(makeEditor(makeProvider({ listConnections })), store),
+      getUsers,
+    );
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_RESOURCE_ID_KEY, 'admin_1');
+    requestContext.set(MASTRA_USER_PERMISSIONS_KEY, ['tool-providers:admin']);
+
+    const result = await LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE.handler({
+      mastra,
+      providerId: 'composio',
+      toolkit: 'gmail',
+      requestContext,
+    } as any);
+
+    expect(getUsers.mock.calls).toEqual([[['user_a']]]);
+    expect(result.items.map((item: { author?: unknown }) => item.author)).toEqual([
+      { id: 'user_a', name: 'Name of user_a' },
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("resolves only the caller's own profile for non-admins, never other owners", async () => {
     const listConnections = vi.fn().mockResolvedValue({
       items: [{ connectionId: 'ca_mine', status: 'active', authorId: 'user_42' }],

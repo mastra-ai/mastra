@@ -523,10 +523,16 @@ export const LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE = createRoute({
         return scope === queryScope;
       });
 
+      // Only per-author connections are owned by a user; shared and caller-supplied
+      // keys would just miss the lookup (and make some providers refetch).
+      const ownerIds = visibleItems
+        .filter(item => (rowByConnId.get(item.connectionId)?.scope ?? 'per-author') === 'per-author')
+        .map(item => item.authorId)
+        .filter((id): id is string => !!id && id !== SHARED_BUCKET_ID);
       const authors = await prepareAuthorEnrichment(
         mastra,
         requestContext,
-        visibleItems.map(item => item.authorId),
+        ownerIds,
         isStudioClientTypeHeader(request?.headers.get(MASTRA_CLIENT_TYPE_HEADER) ?? undefined),
       );
 
