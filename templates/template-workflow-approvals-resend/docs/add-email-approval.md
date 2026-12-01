@@ -65,6 +65,8 @@ export const mastra = new Mastra({
 
 In Studio, run `report-export` with `{"reportId":"weekly-inventory"}`. Confirm a decision from the email and check the original run for `decision: "approved"` or `decision: "declined"`.
 
+Keep workflow input validation enabled so the approval step applies the proposal schema and its policy defaults.
+
 When you add the actual export, append a step after `review` and update the workflow's output schema to match that step. Execute the export only for an approved decision, using the report ID from the stored operation and the approval ID as your idempotency key. Keep reviewer selection and policy in trusted server configuration. The sample outcome step shows how it checks the recorded decision and deduplicates its simulated effect. [Simulation workflow](../src/mastra/workflows/simulation.ts) · [Approval service](../src/mastra/approvals/service.ts)
 
 ## Require a signed-in reviewer

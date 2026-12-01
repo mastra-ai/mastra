@@ -6,7 +6,10 @@ import type { ApprovalService } from './service.ts';
 export { approvalEvidenceSchema } from './policy.ts';
 export const approvalOutputSchema = approvalEvidenceSchema.extend({ decision: z.enum(['approved', 'declined']) });
 
-/** Native reusable approval boundary for workflows with schema validation and stable top-level IDs. */
+/**
+ * Native reusable approval boundary for workflows with stable top-level IDs.
+ * Keep workflow input validation enabled so the proposal schema applies policy defaults.
+ */
 export function createApprovalStep(options: { id: string; workflowId: string; service: () => ApprovalService }) {
   return createStep({
     id: options.id,
