@@ -16019,7 +16019,8 @@ export class Agent<
           throw error;
         }
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
-          if (reg) rebuiltTools.set(reg, refreshStepToolsForCaller(reg.tools ?? {}, requestTools, resumeRequestContext));
+          if (reg)
+            rebuiltTools.set(reg, refreshStepToolsForCaller(reg.tools ?? {}, requestTools, resumeRequestContext));
         }
       }
       // Checked against the tools the suspended call will execute: this call's build for a warm resume, the tools

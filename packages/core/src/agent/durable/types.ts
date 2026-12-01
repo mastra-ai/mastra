@@ -830,13 +830,6 @@ export interface RunRegistryEntry {
    */
   baseTools?: Record<string, CoreTool>;
   /**
-   * The tools built for the request that started (or last resumed) the run.
-   * A warm resume rebuilds these with the resuming call's request context and
-   * swaps out only entries that still hold one of them, so processor-added or
-   * replaced tools are kept (#25960).
-   */
-  requestTools?: Record<string, CoreTool>;
-  /**
    * The run segment (one start or one resume) `baseTools` were built for. A step from another
    * segment rebuilds them for its own caller before the model sees them. Unset until a step
    * adopts the segment it runs in.
@@ -849,7 +842,7 @@ export interface RunRegistryEntry {
   toolsRequestContext?: RequestContext;
   /**
    * The method that started the run (`stream` or `generate`). A warm resume
-   * rebuilds `requestTools` for this method, so a streamed run's sub-agents keep
+   * rebuilds its tools for this method, so a streamed run's sub-agents keep
    * streaming whatever the resume's `closeOnSuspend` is (#29436).
    */
   methodType?: AgentMethodType;

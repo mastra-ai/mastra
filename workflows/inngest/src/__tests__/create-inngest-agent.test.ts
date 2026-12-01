@@ -2241,8 +2241,7 @@ describe('InngestAgent parity surface', () => {
       });
       const runId = 'resume-rejects-before-rebuild-run';
       const tools = { lookup: { id: 'lookup' } };
-      const requestTools = { lookup: tools.lookup };
-      globalRunRegistry.set(runId, { tools, requestTools, model: undefined } as any);
+      globalRunRegistry.set(runId, { tools, model: undefined } as any);
       const sendSpy = stubInngestSend();
 
       try {
@@ -2254,7 +2253,6 @@ describe('InngestAgent parity surface', () => {
         expect(sendSpy).not.toHaveBeenCalled();
         const entry = globalRunRegistry.get(runId) as any;
         expect(entry.tools).toBe(tools);
-        expect(entry.requestTools).toBe(requestTools);
       } finally {
         vi.useRealTimers();
         globalRunRegistry.delete(runId);
