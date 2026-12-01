@@ -461,16 +461,24 @@ test('public boundary forwards only approval paths and methods', async t => {
   const page = await fixture.get(pending.links.approve);
   assert.equal(page.status, 200);
   const payload = form(await page.text());
-  assert.equal((await fixture.submit(pending.links.approve, payload)).status, 202);
+  const response = await fixture.submit(pending.links.approve, payload, {
+    'Content-Type': 'Application/Vnd.Mastra.Approval+Json',
+  });
+  assert.equal(response.status, 202);
   const forwarded = fixture.ingress.forwarded.length;
   for (const method of ['HEAD', 'OPTIONS', 'PUT', 'PATCH', 'DELETE', 'TRACE']) {
     assert.equal((await rawRequest(fixture.ingress.base, path, method)).status, 404);
   }
-  for (const headers of [{}, { 'Content-Type': 'application/json' }, { 'Content-Type': 'text/plain' }] as Record<
-    string,
-    string
-  >[])
-    assert.equal((await rawRequest(fixture.ingress.base, path, 'POST', headers)).status, 404);
+  const deniedTypes = [
+    'application/json',
+    'text/plain',
+    APPROVAL_SUBMISSION_CONTENT_TYPE + '; charset=utf-8',
+    APPROVAL_SUBMISSION_CONTENT_TYPE + ', ' + APPROVAL_SUBMISSION_CONTENT_TYPE,
+  ];
+  assert.equal((await rawRequest(fixture.ingress.base, path, 'POST')).status, 404);
+  for (const contentType of deniedTypes) {
+    assert.equal((await rawRequest(fixture.ingress.base, path, 'POST', { 'Content-Type': contentType })).status, 404);
+  }
   for (const denied of [
     '/',
     '/health',
