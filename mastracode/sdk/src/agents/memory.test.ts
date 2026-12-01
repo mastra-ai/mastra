@@ -616,6 +616,109 @@ describe('getDynamicMemory', () => {
     expect(config.options.observationalMemory.scope).toBe('thread');
   });
 
+  async function resolveThreadMemory(
+    threads: Array<{ threadId: string; metadata?: Record<string, unknown> }>,
+    { projectScope = 'resource', vector }: { projectScope?: 'thread' | 'resource'; vector?: unknown } = {},
+  ) {
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue(projectScope);
+    const { getDynamicMemory } = await import('./memory.js');
+    const recallScope = await import('./thread-caveman-state.js');
+    const metadataById = new Map(threads.map(({ threadId, metadata }) => [threadId, metadata]));
+    const resolve = recallScope.withThreadRecallScope(
+      getDynamicMemory({ storage: true } as never, vector as never),
+      async threadId => metadataById.get(threadId),
+    );
+    const resolveFor = async ({ threadId }: { threadId: string }) => {
+      const requestContext = createRequestContext(
+        { projectPath: '/tmp/project', omScope: projectScope },
+        'session-1',
+        threadId,
+      );
+      return (await resolve({ requestContext: requestContext as never })) as unknown as { config: MemoryConfig };
+    };
+    const memories = [];
+    for (const thread of threads) memories.push(await resolveFor(thread));
+    return { memories, recallScope };
+  }
+
+  it('keeps OM and recall inside a thread whose recall scope metadata is thread, whatever the OM scope says', async () => {
+    const {
+      memories: [isolated, shared, legacy],
+    } = await resolveThreadMemory(
+      [
+        { threadId: 'isolated', metadata: { recallScope: 'thread' } },
+        { threadId: 'shared', metadata: { recallScope: 'resource' } },
+        { threadId: 'legacy' },
+      ],
+      { vector: true },
+    );
+
+    expect(isolated!.config.options.observationalMemory.scope).toBe('thread');
+    expect(isolated!.config.options.observationalMemory.retrieval).toEqual({ vector: true, scope: 'thread' });
+    expect(shared!.config.options.observationalMemory.scope).toBe('resource');
+    expect(legacy!.config.options.observationalMemory.scope).toBe('resource');
+
+    const {
+      memories: [withoutVector],
+    } = await resolveThreadMemory([{ threadId: 'isolated', metadata: { recallScope: 'thread' } }]);
+    expect(withoutVector!.config.options.observationalMemory.retrieval).toEqual({ vector: false, scope: 'thread' });
+  });
+
+  it("gives a forked subagent's thread its parent's recall scope", async () => {
+    const {
+      memories: [, fork],
+    } = await resolveThreadMemory([
+      { threadId: 'parent', metadata: { recallScope: 'thread' } },
+      { threadId: 'fork', metadata: { forkedSubagent: true, parentThreadId: 'parent' } },
+    ]);
+    expect(fork!.config.options.observationalMemory.scope).toBe('thread');
+  });
+
+  it('isolates the first run of a new isolated thread before its metadata write lands', async () => {
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('resource');
+    const { getDynamicMemory } = await import('./memory.js');
+    const { attachOMThreadStatePersistence, withThreadRecallScope } = await import('./thread-caveman-state.js');
+    let onEvent: ((event: unknown) => void) | undefined;
+    const pending = new Promise<void>(() => {});
+    attachOMThreadStatePersistence(
+      {
+        state: { get: () => ({}), set: () => pending },
+        thread: { getId: () => 'thread-1', list: () => pending, setSettingOn: () => pending },
+        subscribe: (handler: (event: unknown) => void) => {
+          onEvent = handler;
+          return () => {};
+        },
+      } as never,
+      { newThreadRecallScope: () => 'thread' },
+    );
+    onEvent?.({ type: 'thread_created', thread: { id: 'thread-1', createdAt: new Date() } });
+
+    const requestContext = createRequestContext({ projectPath: '/tmp/project' });
+    const memory = (await withThreadRecallScope(
+      getDynamicMemory({ storage: true } as never, undefined as never),
+      async () => undefined,
+    )({
+      requestContext: requestContext as never,
+    })) as unknown as { config: MemoryConfig };
+
+    expect(memory.config.options.observationalMemory.scope).toBe('thread');
+  });
+
+  it('splits the memory cache by recall scope', async () => {
+    const {
+      memories: [shared, isolated],
+    } = await resolveThreadMemory([
+      { threadId: 'shared' },
+      { threadId: 'isolated', metadata: { recallScope: 'thread' } },
+    ]);
+    expect(isolated).not.toBe(shared);
+    expect(memoryConstructorMock).toHaveBeenCalledTimes(2);
+  });
+
   it('uses controller state overrides and disables async buffering for resource-scoped OM', async () => {
     const { config, requestContext } = await createMemoryConfig({
       projectPath: '/tmp/project',

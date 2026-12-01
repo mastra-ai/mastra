@@ -190,6 +190,7 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
       input: globalSettings.preferences.mouseInput ?? false,
     },
     previewLines: globalSettings.preferences.previewLines,
+    isolatedNewThreads: globalSettings.preferences.isolatedNewThreads,
     storageBackend: globalSettings.storage.backend,
     pgConnectionString: globalSettings.storage.pg?.connectionString ?? '',
     libsqlUrl: globalSettings.storage.libsql?.url ?? '',
@@ -248,6 +249,12 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         ctx.state.previewLines = lines;
         applyPreviewLinesToRenderedComponents(ctx.state, lines, getCurrentModeColor(ctx));
         ctx.state.ui.requestRender();
+      },
+      onIsolatedNewThreadsChange: enabled => {
+        const current = loadSettings();
+        current.preferences.isolatedNewThreads = enabled;
+        saveSettings(current);
+        ctx.showInfo(`New threads: ${enabled ? 'isolated memory' : 'shared memory'}`);
       },
       onStorageBackendChange: (backend: StorageBackend, connectionUrl?: string) => {
         const current = loadSettings();

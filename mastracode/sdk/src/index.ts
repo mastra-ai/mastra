@@ -85,7 +85,13 @@ import {
   sessionInstructionRoots,
 } from './agents/prompts/agent-instructions.js';
 import { builtinSubagents } from './agents/subagents/index.js';
-import { attachOMThreadStatePersistence, restoreOMThreadStateForCurrentThread } from './agents/thread-caveman-state.js';
+import {
+  applyRecallScopeToStartupThread,
+  attachOMThreadStatePersistence,
+  restoreOMThreadStateForCurrentThread,
+  withThreadRecallScope,
+} from './agents/thread-caveman-state.js';
+import type { ThreadStateOptions } from './agents/thread-caveman-state.js';
 import { createDynamicTools, createToolHooks } from './agents/tools.js';
 import type { PostToolObserver, ToolLike } from './agents/tools.js';
 
@@ -936,6 +942,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ...(config?.scopes ?? []),
     ...(knowledgeOption === true && !(config?.scopes ?? []).length ? [`org:${LOCAL_KNOWLEDGE_ORG_ID}`] : []),
   ];
+  const threadState: ThreadStateOptions = {
+    newThreadRecallScope: () =>
+      !config?.disableSettingsOmSeed && loadSettings(config?.settingsPath).preferences.isolatedNewThreads
+        ? 'thread'
+        : 'resource',
+  };
+  const readThreadMetadata = async (threadId: string) =>
+    (await (await storage.getStore('memory'))?.getThreadById({ threadId }))?.metadata;
   const dynamicMemory =
     config?.memory === undefined
       ? getDynamicMemory(storage, vector, config?.settingsPath, {
@@ -950,7 +964,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       : (config?.memory ??
         // Keep settled() so shutdown still drains background memory work.
         (dynamicMemory &&
-          Object.assign(withCredentialTenantPreparation(dynamicMemory), { settled: dynamicMemory.settled })));
+          Object.assign(withCredentialTenantPreparation(withThreadRecallScope(dynamicMemory, readThreadMetadata)), {
+            settled: dynamicMemory.settled,
+          })));
 
   // MCP
   const mcpManager = config?.disableMcp
@@ -1985,6 +2001,22 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     liveSessions.delete(session);
   });
 
+  // A session's first thread is created inside createSession(), before any host subscribes to
+  // thread_created, so give it its recall scope here. This runs before the cross-agent claim below,
+  // so peers can't wake the thread before its scope is set.
+  const controllerStartedAt = new Date();
+  controller.onSessionCreated(
+    session =>
+      applyRecallScopeToStartupThread(
+        session as unknown as Session<Record<string, unknown>>,
+        controllerStartedAt,
+        threadState,
+      ).catch(() => {
+        // Persistence is best-effort; don't crash startup if storage hiccups.
+      }),
+    { blocking: true },
+  );
+
   const sessionPeerCleanup = new WeakMap<Session<MastraCodeState>, () => void>();
   // Thread ownership advertisement is part of experimental cross-agent
   // communication: without it, sessions never claim or advertise their thread to
@@ -2052,6 +2084,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   return {
     controller: controller,
     storage,
+    threadState,
     storageMaintenance,
     createKnowledgeInspector: (session: Session<MastraCodeState>, knowledgeKey?: string) =>
       createScopedKnowledgeInspector({
@@ -2198,6 +2231,7 @@ export type MastraCodeAgentController = Awaited<ReturnType<typeof createMastraCo
 export async function wireSessionConcerns(
   base: Pick<MastraCodeAgentController, 'hookManager' | 'githubSignals' | 'setActiveSession'>,
   session: Session<MastraCodeState>,
+  threadState: ThreadStateOptions = {},
 ): Promise<void> {
   const { hookManager, githubSignals } = base;
   base.setActiveSession(session);
@@ -2242,7 +2276,7 @@ export async function wireSessionConcerns(
   // Persist MastraCode-owned /om settings per-thread (mastracode-only concern;
   // intentionally not in core's controller loadThreadMetadata).
   const omThreadStateSession = session as unknown as Session<Record<string, unknown>>;
-  attachOMThreadStatePersistence(omThreadStateSession);
+  attachOMThreadStatePersistence(omThreadStateSession, threadState);
   await restoreOMThreadStateForCurrentThread(omThreadStateSession).catch(() => {
     // Persistence is best-effort; don't crash startup if storage hiccups.
   });
@@ -2276,7 +2310,7 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
     createInitialThread: config?.createInitialThread,
     resumeLatestThread: config?.resumeLatestThread,
   });
-  await wireSessionConcerns(base, session);
+  await wireSessionConcerns(base, session, base.threadState);
   // Knowledge is opt-in: only touch Knowledge storage when a runtime is configured, and never let
   // an incompatible or failing Knowledge store stop the agent from starting.
   let knowledgeInspector: Awaited<ReturnType<typeof base.createKnowledgeInspector>>;

@@ -27,6 +27,7 @@ export interface SettingsConfig {
   escapeAsCancel: boolean;
   mouse: { dialogs: boolean; input: boolean };
   previewLines: number;
+  isolatedNewThreads: boolean;
   storageBackend: StorageBackend;
   pgConnectionString: string;
   libsqlUrl: string;
@@ -48,6 +49,7 @@ export interface SettingsCallbacks {
   onEscapeAsCancelChange: (enabled: boolean) => void;
   onMouseChange: (mouse: { dialogs: boolean; input: boolean }) => void;
   onPreviewLinesChange: (lines: number) => void;
+  onIsolatedNewThreadsChange: (enabled: boolean) => void;
   onStorageBackendChange: (backend: StorageBackend, connectionUrl?: string) => void;
   onExperimentalGithubSignalsChange: (enabled: boolean) => boolean | void | Promise<boolean | void>;
   onExperimentalCrossAgentSignalsChange: (enabled: boolean) => boolean | void | Promise<boolean | void>;
@@ -429,6 +431,31 @@ export class SettingsComponent extends Container implements Focusable, MenuChrom
               config.previewLines = Number(value);
               callbacks.onPreviewLinesChange(config.previewLines);
               done(previewLinesLabel(config.previewLines));
+            },
+            () => done(),
+          ),
+      },
+      {
+        id: 'isolatedNewThreads',
+        label: 'New threads: isolated memory',
+        description:
+          'Start new threads with no memory of earlier threads. Each thread keeps the memory it was created with.',
+        currentValue: config.isolatedNewThreads ? 'On' : 'Off',
+        submenu: (_currentValue, done) =>
+          new SelectSubmenu(
+            [
+              {
+                value: 'on',
+                label: 'On',
+                description: 'Observations and recall stay inside each new thread (Knowledge has its own setting)',
+              },
+              { value: 'off', label: 'Off', description: 'New threads can recall earlier threads' },
+            ],
+            config.isolatedNewThreads ? 'on' : 'off',
+            value => {
+              config.isolatedNewThreads = value === 'on';
+              callbacks.onIsolatedNewThreadsChange(config.isolatedNewThreads);
+              done(config.isolatedNewThreads ? 'On' : 'Off');
             },
             () => done(),
           ),
