@@ -1573,6 +1573,29 @@ describe('Agent Routes Authorization', () => {
         ).rejects.toMatchObject({ status: 400, message: expect.stringContaining(field) });
       }
     });
+
+    it.each(malformedIds)('maps a lone %s surrogate in %s to HTTP 400 on the signal route', async (kind, field) => {
+      const surrogate = kind === 'high' ? loneHigh : loneLow;
+      const malformed = `${field}${surrogate}-x`;
+      const ids =
+        field === 'threadId'
+          ? { threadId: malformed, resourceId: 'valid-resource' }
+          : { resourceId: malformed, threadId: 'valid-thread' };
+
+      const error = await (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: new RequestContext(),
+        signal: { type: 'user-message', contents: 'hello' },
+        ...ids,
+      }).then(
+        () => undefined,
+        (thrown: any) => thrown,
+      );
+
+      expect(error).toMatchObject({ status: 400, message: expect.stringContaining(field) });
+      expect(error.message).not.toContain(surrogate);
+    });
   });
 
   describe('GENERATE_AGENT_ROUTE', () => {

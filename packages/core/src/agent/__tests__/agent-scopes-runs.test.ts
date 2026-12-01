@@ -648,6 +648,88 @@ describe('well-formed agent memory IDs (#31726)', () => {
       expect(messages.length).toBeGreaterThan(0);
     },
   );
+
+  /**
+   * Runs a thread entry point and returns whatever it throws or rejects with. Signals and
+   * messages throw synchronously; `subscribeToThread` returns a rejected promise.
+   */
+  async function captureEntryPointFailure(run: () => unknown): Promise<any> {
+    try {
+      await run();
+    } catch (error) {
+      return error;
+    }
+    throw new Error('expected the entry point to reject');
+  }
+
+  type ThreadEntryPoint = 'sendSignal' | 'queueSignal' | 'sendMessage' | 'subscribeToThread' | 'queueMessage';
+
+  const threadEntryPointMethods: ThreadEntryPoint[] = [
+    'sendSignal',
+    'queueSignal',
+    'sendMessage',
+    'subscribeToThread',
+    'queueMessage',
+  ];
+
+  const threadEntryPointCases: Array<[ThreadEntryPoint, 'threadId' | 'resourceId', 'high' | 'low']> =
+    threadEntryPointMethods.flatMap(method =>
+      (['threadId', 'resourceId'] as const).flatMap(field =>
+        (['high', 'low'] as const).map(
+          kind => [method, field, kind] as [ThreadEntryPoint, 'threadId' | 'resourceId', 'high' | 'low'],
+        ),
+      ),
+    );
+
+  const userMessage = { type: 'user-message', contents: 'x' } as const;
+
+  function invokeThreadEntryPoint(
+    agent: Agent<any, any, any, any>,
+    method: ThreadEntryPoint,
+    target: { resourceId: string; threadId: string },
+  ): unknown {
+    switch (method) {
+      case 'sendSignal':
+        return agent.sendSignal(userMessage, target);
+      case 'queueSignal':
+        return agent.queueSignal(userMessage, target);
+      case 'sendMessage':
+        return agent.sendMessage('x', target);
+      case 'queueMessage':
+        return agent.queueMessage('x', target);
+      case 'subscribeToThread':
+        return agent.subscribeToThread(target);
+    }
+  }
+
+  // No scopes, no ifIdle.streamOptions.scopes, no reserved request-context identity: the
+  // confirmed bypass where the runtime derives the key without reaching resolveAgentScopes.
+  it.each(threadEntryPointCases)(
+    'rejects a lone %s surrogate in %s through %s without scopes and before the model runs',
+    async (method, field, kind) => {
+      const surrogate = kind === 'high' ? loneHigh : loneLow;
+      const malformed = `id${surrogate}-x`;
+      const target =
+        field === 'threadId'
+          ? { resourceId: `u-${astral}`, threadId: malformed }
+          : { resourceId: malformed, threadId: `t-${astral}` };
+      const { model, doGenerate, doStream } = spiedModel();
+      const { agent } = setup({ model, pubsub: new EventEmitterPubSub() });
+
+      const error = await captureEntryPointFailure(() => invokeThreadEntryPoint(agent, method, target));
+
+      expect(error).toMatchObject({
+        id: 'AGENT_MEMORY_ID_INVALID',
+        domain: 'AGENT',
+        category: 'USER',
+        details: { status: 400, field },
+      });
+      expect(error.message).toContain(field);
+      expect(error.message).not.toContain(surrogate);
+      expect(doGenerate).not.toHaveBeenCalled();
+      expect(doStream).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('agent scopes on thread entry points', () => {
