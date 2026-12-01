@@ -251,6 +251,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect((await store.listAccounts(org, 'alice')).map(a => a.credential.access)).toEqual(['at-third']);
     });
 
+    it('a page still showing a subscription an API key replaced cannot remove the one signed in after', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', oauth('replaced', fresh()));
+      const [replaced] = await store.listAccounts(org, 'alice');
+      await store.setCredential(alice, 'anthropic', { type: 'api_key', key: 'sk-alice' });
+      await store.addAccount(alice, 'anthropic', oauth('new', fresh()));
+
+      expect(await store.removeAccount(alice, 'anthropic', replaced!.id)).toBe(false);
+      expect((await store.listAccounts(org, 'alice')).map(a => a.credential.access)).toEqual(['at-new']);
+    });
+
     it('signing in again to one account replaces only that account', async () => {
       const store = await makeStore();
       await store.addAccount(alice, 'anthropic', oauth('first', fresh()));

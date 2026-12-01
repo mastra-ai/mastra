@@ -159,7 +159,7 @@ export const MODEL_CREDENTIALS_SCHEMA: CollectionSchema = {
     type: { type: 'text' },
     data: { type: 'json' },
     label: { type: 'text', nullable: true },
-    /** The first subscription's id once it was promoted from `extra_accounts`; absent, the row id. */
+    /** The first subscription's id when it is not the row's first one (promoted from `extra_accounts`, or signed in over an API key); absent, the row id. */
     account_id: { type: 'text', nullable: true },
     extra_accounts: { type: 'json', nullable: true },
     created_at: { type: 'timestamp' },
@@ -433,7 +433,9 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         const first = await this.#decryptCredential(row.data);
         const fresh = { data: encrypted, updated_at: now, refresh_failed_at: null };
         if (first.type !== 'oauth') {
-          return { ...fresh, type: 'oauth', label: options.label ?? null, account_id: null, extra_accounts: null };
+          // A new id: the row id may still name a subscription the API key replaced.
+          const account_id = randomUUID();
+          return { ...fresh, type: 'oauth', label: options.label ?? null, account_id, extra_accounts: null };
         }
         const extras = await this.#extras(row);
         const held = [{ id: firstAccountId(row), credential: first }, ...extras];
