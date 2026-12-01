@@ -112,7 +112,9 @@ function useLiveThinking(): Omit<ChatThinkingApi, 'sessionLevel'> {
       if (activeModelId) await select?.({ kind: 'model', modelId: activeModelId, thinkingLevel: next });
     },
     resetLevel: async () => {
-      if (selectedPack && activeModelId) await select?.({ kind: 'model', modelId: activeModelId });
+      // A pack's or the phase's level is detached by running its model with no level of its own.
+      if ((selectedPack || followsPhaseModel) && activeModelId)
+        await select?.({ kind: 'model', modelId: activeModelId });
       await updateSettings({ thinkingLevel: null });
     },
   };
