@@ -48,7 +48,7 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
     [REPLY_TOOL_NAME]: createTool({
       id: REPLY_TOOL_NAME,
       description:
-        'Post a message in this chat thread. Nothing you write outside this tool reaches the thread, so use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Post when you have something new; do not repeat yourself or post that nothing changed. To stay quiet, do not call it.',
+        'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
       inputSchema: replyInput,
       execute: async (input, context) => {
         const link = claimFirstReplyLink(requestContext, options.link);
@@ -178,9 +178,18 @@ function openReplyStream({ chatThread, logger }: ChatChannelRenderContext): Repl
 export class ChannelReplyStreamProcessor implements Processor {
   readonly id = 'channel-reply-stream';
   readonly #resolveRender: RenderResolver;
+  readonly #postsUnsentAnswer: (requestContext: RequestContext) => boolean;
 
-  constructor(resolveRender: RenderResolver) {
+  /**
+   * @param postsUnsentAnswer Whether a run that ends without replying gets its
+   * final text posted: only runs that came in on a channel whose adapter uses `replyMode`.
+   */
+  constructor(
+    resolveRender: RenderResolver,
+    postsUnsentAnswer: (requestContext: RequestContext) => boolean = () => false,
+  ) {
     this.#resolveRender = resolveRender;
+    this.#postsUnsentAnswer = postsUnsentAnswer;
   }
 
   async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
@@ -214,27 +223,39 @@ export class ChannelReplyStreamProcessor implements Processor {
    * Models sometimes end a turn with a plain-text answer and never call
    * `reply_in_thread`, so the thread never hears back. When a run finishes
    * without having replied, post the text written after its last tool call.
+   * A reply counts once it posts: a call that fails validation doesn't, unless
+   * its streamed post already left text in the thread.
    */
   async #postUnsentAnswer(part: ChunkType, state: Record<string, unknown>, requestContext: RequestContext) {
-    const answer = (state.answer ??= { replied: false, held: false, tail: '' }) as {
+    const answer = (state.answer ??= { replied: false, held: false, tail: '', calls: new Set<string>() }) as {
       replied: boolean;
       held: boolean;
       tail: string;
+      calls: Set<string>;
     };
     if (part.type === 'text-delta') {
       answer.tail += part.payload.text;
     } else if (part.type === 'tool-call' || part.type === 'tool-call-input-streaming-start') {
       answer.tail = '';
-      if (part.payload.toolName === REPLY_TOOL_NAME) answer.replied = true;
+      if (part.payload.toolName === REPLY_TOOL_NAME) answer.calls.add(part.payload.toolCallId);
+    } else if (part.type === 'tool-result' && answer.calls.has(part.payload.toolCallId)) {
+      answer.replied = true;
+    } else if (part.type === 'tool-error' && answer.calls.has(part.payload.toolCallId)) {
+      if (replyStreams(requestContext).has(part.payload.toolCallId)) answer.replied = true;
     } else if (part.type === 'tool-call-approval' || part.type === 'tool-call-suspended') {
       answer.held = true;
     } else if (RUN_END.has(part.type)) {
       state.answer = undefined;
       const text = answer.tail.trim();
       if (part.type !== 'finish' || answer.replied || answer.held || !text || text === EMPTY_MESSAGE) return;
+      if (!this.#postsUnsentAnswer(requestContext)) return;
       const render = await this.#resolveRender(requestContext);
       if (render?.textDisplay !== 'hidden') return;
-      await render.chatThread.post({ markdown: text });
+      try {
+        await render.chatThread.post({ markdown: text });
+      } catch (error) {
+        render.logger?.warn('[channels] could not post the unsent answer', { error });
+      }
     }
   }
 }
