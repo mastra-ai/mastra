@@ -404,7 +404,7 @@ Resting phases wait for a person or an event, and terminal phases mark work as f
 
 `runner.agentId` names the agent that works the phase and defaults to `code-agent`, the only agent that Factory itself runs. `defineBoard()` accepts another agent's ID for hosts that serve boards from Factory storage and run the cards themselves. `new MastraFactory()` throws for a board that names one, and `upsertBoard()` refuses it with `unknown_agent`.
 
-`runner.model` sets what the code agent runs the phase on: `{ kind: 'pack', packId }` for one of the project's model packs, or `{ kind: 'model', modelId, thinkingLevel }` for one model. A phase without it runs on the default pack, and a model a person picks in the session still wins. Pack IDs belong to one project, so set a phase's model in the board editor. `upsertBoard()` refuses a pack the project doesn't have with `unknown_model_pack`.
+`runner.model` sets what the code agent runs the phase on: `{ kind: 'pack', packId }` for one of the project's model packs, or `{ kind: 'model', modelId, thinkingLevel }` for one model. A phase without it runs on the default pack, and a model a person picks in the session still wins. Set it in the board editor or through the boards API: `upsertBoard()` checks boards against no project's packs, so it refuses any phase model with `unknown_model_pack`.
 
 An unset `nextPhases` on a resting or working phase allows every other phase, and `[]` allows none. Every destination must reference an existing phase. These fields declare allowed moves without performing them. The returned definition exposes `allowsTransition(from, to)` to check whether a move is declared.
 

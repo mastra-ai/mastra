@@ -41,16 +41,18 @@ export function toolLabel(id: string): string {
 
 /**
  * What Factory's code agent runs a phase on, as the phase's Model row words it: a single model with its
- * thinking, a pack, or the default pack. None where the host shares no packs or another agent runs the phase.
+ * thinking, a pack, or the default pack. None where the host serves no packs or another agent runs the phase.
  */
 export function phaseModelName(
   phase: Pick<InstalledPhaseInfo, 'agentId' | 'model'>,
   catalog: Pick<BoardCatalogResponse, 'agents' | 'modelPacks' | 'defaultModelPackId'> | undefined,
 ): string | undefined {
   const packs = catalog?.modelPacks;
-  if (!packs?.length) return undefined;
+  if (!packs) return undefined;
   if (phase.agentId && phase.agentId !== catalog?.agents?.[0]?.id) return undefined;
   const { model } = phase;
+  // With no shared packs, runs ignore the phase's model, as its Model row says.
+  if (packs.length === 0) return model ? 'Ignored, no shared packs' : undefined;
   if (model?.kind === 'model') {
     return `${formatModelName(model.modelId)}, thinking: ${THINKING_LEVEL_LABELS[model.thinkingLevel]}`;
   }

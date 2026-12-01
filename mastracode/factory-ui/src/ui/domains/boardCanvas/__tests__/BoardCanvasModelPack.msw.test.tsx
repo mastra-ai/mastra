@@ -1,8 +1,9 @@
+import { FACTORY_ROUTE_CONTRACTS } from '@mastra/factory/routes/contracts';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { BoundFunctions, queries } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { workBoardInfo } from '../../../../../e2e/ui/board-catalog';
 import { server } from '../../../../../e2e/ui/msw-server';
@@ -194,25 +195,41 @@ describe('The model a phase runs on, in the board editor', () => {
 });
 
 describe('A phase on a pack the Factory does not share', () => {
-  it('shows the pack as not found and keeps it on saves, until the admin picks another', async () => {
+  it('shows the pack as not found, says why a save is refused, and saves once the admin picks another', async () => {
     stubFactory();
     serveCatalog(sharing([STRONG, CHEAP]));
     serveBoard(workWithPlanningOn({ kind: 'pack', packId: 'deleted-pack' }));
-    const saved = saveWork();
+    const refusal =
+      "Board 'work' phase 'planning' names model pack 'deleted-pack', which this project doesn't have: its runs use the default pack.";
+    // As the boards API does: a save still naming the deleted pack is refused.
+    const saved = vi.fn<(body: SavedBoard) => void>();
+    server.use(
+      http.patch(BOARD_URL, async ({ request }) => {
+        const body = FACTORY_ROUTE_CONTRACTS.boardReplace.bodySchema.parse(await request.json());
+        saved(body);
+        const model = planningRunner(body)?.model;
+        return model?.kind === 'pack' && model.packId === 'deleted-pack'
+          ? HttpResponse.json({ error: 'unknown_model_pack', message: refusal }, { status: 422 })
+          : HttpResponse.json(storedWorkBoard({ ...body, revision: 2 }));
+      }),
+    );
     const user = userEvent.setup();
     renderAt(CONFIG);
 
     const planning = await openPhase('Planning', user);
-    await planningModel(agentRuns(planning), 'deleted-pack, not found');
-
+    const runs = agentRuns(planning);
     await user.click(planning.getByRole('switch', { name: 'Planning: start automatically' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(`The board was not saved. ${refusal}`)).toBeInTheDocument();
 
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
-    expect(planningRunner(saved.mock.calls[0][0])).toStrictEqual({
+    await user.click(await planningModel(runs, 'deleted-pack, not found'));
+    await user.click(await screen.findByRole('option', { name: 'Use the default pack' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
+    expect(planningRunner(saved.mock.calls[1][0])).toStrictEqual({
       skill: 'factory-plan',
       context: 'work',
-      model: { kind: 'pack', packId: 'deleted-pack' },
     });
   });
 
