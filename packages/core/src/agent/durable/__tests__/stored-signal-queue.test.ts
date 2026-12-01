@@ -27,7 +27,7 @@ import { Agent } from '../../agent';
 import { AGENT_LEASE_TTL_MS as AGENT_THREAD_LEASE_TTL_MS } from '../../run-ownership';
 import { createSignal } from '../../signals';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../../thread-stream-runtime';
-import { agentThreadStreamTopic } from '../../thread-stream-topic';
+import { agentThreadStreamTopic, agentThreadStreamTopicForKey } from '../../thread-stream-topic';
 import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
 import { closeStoredSignalRun, storedSignalDrain } from '../stored-signal-drain';
@@ -1752,6 +1752,169 @@ describe('signals a run consumed and memory never saved', () => {
     await vi.waitFor(() => expect(prompts).toHaveLength(3));
     expect(occurrences(prompts[2], 'SENT_DURING_SLOW_SETTLE')).toBe(1);
     vi.useRealTimers();
+  });
+
+  // A lease read that fails or doesn't answer is no proof the worker let the lease go, so the process keeps listening.
+  it.each(['fails', 'does not answer'] as const)(
+    'starts the next turn with a message sent from another process after a lease read during a slow settle %s',
+    async readOutcome => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+      const pubsub = new LeaseOwnerRecordingPubSub(true);
+      const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+        pubsub,
+        memoryStore: new SharedObservedMemory(),
+      });
+      const { stream, done } = await start();
+      const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+      let settle!: () => void;
+      const settled = new Promise<void>(resolve => (settle = resolve));
+      const release = pubsub.releaseLease.bind(pubsub);
+      vi.spyOn(pubsub, 'releaseLease').mockImplementation(async (leaseKey, owner) =>
+        owner === endedOwner ? (await settled, release(leaseKey, owner)) : release(leaseKey, owner),
+      );
+      toolGate.release();
+      await done;
+      await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+      const read = pubsub.getLeaseOwner.bind(pubsub);
+      const failingRead = vi
+        .spyOn(pubsub, 'getLeaseOwner')
+        .mockImplementation(async () =>
+          readOutcome === 'fails' ? Promise.reject(new Error('lease backend unavailable')) : new Promise(() => {}),
+        );
+      await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_TTL_MS + 100);
+      failingRead.mockImplementation(read);
+      expect(await pubsub.getLeaseOwner(key)).toBe(endedOwner);
+
+      const sent = new AgentThreadStreamRuntime().sendSignal(
+        agent,
+        { type: 'user', contents: 'SENT_AFTER_FAILED_READ' },
+        { ...scope, ifIdle: { behavior: 'wake' } },
+        pubsub,
+      );
+      await sent.accepted;
+      await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+      settle();
+
+      await vi.waitFor(() => expect(prompts).toHaveLength(3));
+      expect(occurrences(prompts[2], 'SENT_AFTER_FAILED_READ')).toBe(1);
+      vi.useRealTimers();
+    },
+  );
+
+  // While storage shows a live execution claim, the run's worker can take the lease back even after it was free.
+  it('starts the next turn with a message sent from another process when the worker takes the lease back after it was free', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, storage, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    const workflows = (await storage.getStore('workflows'))!;
+    const claim = await workflows.claimRunOwnership({
+      runId: stream.runId,
+      ownerId: 'worker',
+      leaseMs: 10 * AGENT_THREAD_LEASE_TTL_MS,
+      force: true,
+    });
+    expect(claim.acquired).toBe(true);
+    await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_TTL_MS + 100);
+    expect(await pubsub.getLeaseOwner(key)).toBeUndefined();
+    expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+
+    const sent = new AgentThreadStreamRuntime().sendSignal(
+      agent,
+      { type: 'user', contents: 'SENT_AFTER_RECLAIM' },
+      { ...scope, ifIdle: { behavior: 'wake' } },
+      pubsub,
+    );
+    await sent.accepted;
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    await pubsub.releaseLease(key, endedOwner);
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_AFTER_RECLAIM')).toBe(1);
+    vi.useRealTimers();
+  });
+
+  it('stops listening for an ended run once its lease is free, after a lease read that did not answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { scope, toolGate, start } = setup({ pubsub, memoryStore: new SharedObservedMemory() });
+    const { done } = await start();
+    const [key] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    const read = pubsub.getLeaseOwner.bind(pubsub);
+    vi.spyOn(pubsub, 'getLeaseOwner')
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementation(read);
+    const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
+
+    await vi.advanceTimersByTimeAsync(3 * AGENT_THREAD_LEASE_TTL_MS);
+
+    expect(unsubscribe.mock.calls.some(([topic]) => topic === agentThreadStreamTopicForKey(key))).toBe(true);
+    vi.useRealTimers();
+  });
+
+  // The worker can release the lease between the refused acquisition and the takeover; the lease is then free.
+  it('starts the next turn when the ended run releases its lease just before the takeover', async () => {
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+    const transfer = pubsub.transferLease.bind(pubsub);
+    vi.spyOn(pubsub, 'transferLease').mockImplementationOnce(async (...args) => {
+      await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+      await pubsub.releaseLease(key, endedOwner);
+      return transfer(...args);
+    });
+
+    const sent = agent.sendSignal({ type: 'user', contents: 'SENT_AT_RELEASE' }, scope);
+    expect(await sent.accepted).toMatchObject({ action: 'wake' });
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_AT_RELEASE')).toBe(1);
+  });
+
+  it('starts the next turn in the claimed owner for a message sent while the ended run holds its lease again', async () => {
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const streamOptions = { memory: { thread: scope.threadId, resource: scope.resourceId } };
+    const claim = await agent.claimThreadOwnership({ ...scope, streamOptions });
+    expect(claim.claimed).toBe(true);
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+
+    const sent = agent.sendSignal(
+      { type: 'user', contents: 'SENT_TO_CLAIMED_OWNER' },
+      { ...scope, ifIdle: { behavior: 'wake', requireClaimedOwner: true, streamOptions } },
+    );
+    expect(await sent.accepted).toMatchObject({ action: 'wake' });
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    await pubsub.releaseLease(key, endedOwner);
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_TO_CLAIMED_OWNER')).toBe(1);
+    claim.unsubscribe();
   });
 
   // Only a run whose lease carries its execution generation can be taken over by a newer one.
