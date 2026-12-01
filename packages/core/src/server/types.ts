@@ -385,13 +385,15 @@ export type ServerConfig = {
    */
   drainTimeout?: number;
   /**
-   * What Mastra shutdown waits for after SIGINT/SIGTERM. `'run'` waits for
-   * in-flight evented workflow runs to finish in this process. `'step'` stops
-   * taking workflow events first and waits only for the steps this process is
-   * executing, so another process on the same pubsub continues the runs. Use
-   * `'step'` for rolling deploys where another instance is running during the
-   * shutdown. It needs a pubsub that redelivers unacknowledged events, such as
-   * Redis Streams.
+   * How Mastra shutdown drains evented workflow runs after SIGINT/SIGTERM.
+   * `'run'` keeps taking workflow events while it waits for in-flight runs to
+   * finish. `'step'` stops taking workflow events once the HTTP drain is over,
+   * finishes the steps this process is executing, and leaves the next steps
+   * to another process on the same pubsub. It still waits, up to
+   * `drainTimeout`, for the runs it started to finish there, so the process
+   * doesn't exit sooner. Use `'step'` for rolling deploys where another
+   * instance is running during the shutdown. Supported on Redis Streams and
+   * Valkey Streams.
    * @default 'run'
    */
   drain?: 'run' | 'step';

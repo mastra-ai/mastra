@@ -8963,10 +8963,12 @@ export class Mastra<
    *
    * With `drain: 'step'` the instance first stops taking workflow events, so
    * another process on the same pubsub continues its evented runs. The steps
-   * it is executing still get `drainTimeout` to finish. Use it when another
-   * process is running during the shutdown, as in a rolling deploy: with no
-   * other process, runs wait for the next one to start. It only applies on a
-   * pubsub that redelivers unacknowledged events, such as Redis Streams.
+   * it is executing still get `drainTimeout` to finish, and the runs it
+   * started are still awaited within the same window while they finish on the
+   * other process. Use it when another process is running during the
+   * shutdown, as in a rolling deploy: with no other process, runs wait for the
+   * next one to start. It is supported on Redis Streams and Valkey Streams,
+   * and ignored on a pubsub that does not redeliver unacknowledged events.
    * Defaults to `'run'`.
    */
   async shutdown(options?: { drainTimeout?: number; drain?: 'run' | 'step' }): Promise<void> {
