@@ -378,6 +378,10 @@ const DOTTED_CAPITAL_I = '\u0130';
 const COMBINING_DOT = '\u0307';
 const MAX_DOTTED_I_VARIANTS = 8;
 
+function needsDottedIFold(word: string): boolean {
+  return (word.match(/i\u0307/g)?.length ?? 0) > 3;
+}
+
 /** One GLOB pattern piece matching `char`, or any stored character that lowercases to it. */
 function globChar(char: string, extra = ''): string {
   const set = (nonAsciiCapitalsByLower().get(char) ?? '') + extra;
@@ -391,10 +395,12 @@ function globChar(char: string, extra = ''): string {
  * `lower()` folds ASCII; each word letter that a non-ASCII capital lowercases to becomes a class
  * such as `[áÁ]`. Patterns are bound as parameters, so the SQL stays the same size whatever the
  * query's script. İ lowercases to i plus a combining dot, so a word holding that pair, starting
- * with the dot or ending in i gets patterns where the stored İ stands for it.
+ * with the dot or ending in i gets patterns where the stored İ stands for it. Above three pairs,
+ * match one pattern against a column with stored İ expanded to i + dot instead of dropping variants.
  */
 export function knowledgeSearchGlobs(word: string): string[] {
   const chars = [...word];
+  if (needsDottedIFold(word)) return [`*${chars.map(char => globChar(char)).join('')}*`];
   const patterns: string[] = [];
   const pending = [{ at: 0, prefix: '' }];
   while (pending.length && patterns.length < MAX_DOTTED_I_VARIANTS) {
@@ -2120,8 +2126,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const noteVisible = noteReadable('n', input.read);
     const scopeFilter = input.scopeIds ? ` AND p.scopeId IN (SELECT value FROM json_each(?))` : '';
     const scopeArgs: InValue[] = input.scopeIds ? [jsonList(input.scopeIds)] : [];
-    const field = (column: string, word: number) =>
-      `(${globs[word]!.map(() => `lower(COALESCE(${column}, '')) GLOB ?`).join(' OR ')})`;
+    const field = (column: string, word: number) => {
+      const lower = `lower(COALESCE(${column}, ''))`;
+      const folded = needsDottedIFold(words[word]!) ? `replace(${lower}, 'İ', 'i̇')` : lower;
+      return `(${globs[word]!.map(() => `${folded} GLOB ?`).join(' OR ')})`;
+    };
     const pageHas = (i: number) => `(${field('p.name', i)} OR ${field('p.description', i)} OR ${field('p.body', i)})`;
     const noteHas = (i: number) => field('n.text', i);
     const triple = globs.flatMap(patterns => [...patterns, ...patterns, ...patterns]);

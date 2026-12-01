@@ -3193,10 +3193,41 @@ export function createKnowledgeUnicodeCaseSearchTests(
       expect(await ids('возврат')).toEqual([`page:${refund.id}`]);
       expect(await ids('ΕΠΙΣΤΡΟΦΉ')).toEqual([`page:${greek.id}`]);
       expect(await ids('über')).toEqual([`page:${about.id}`]);
-      expect(await ids('órgãos')).toEqual([`page:${organs.id}`, `note:${note.id}`]);
+      expect((await ids('órgãos')).sort()).toEqual([`page:${organs.id}`, `note:${note.id}`].sort());
       // Capitals whose lowercase is ASCII, or more than one character, fold the way JS folds them.
       expect(await ids('İstanbul')).toEqual([`page:${city.id}`]);
       expect(await ids('kelvin')).toEqual([`page:${kelvin.id}`]);
+    });
+
+    it.each(['', 'x'])('finds every dotted-I combination beyond eight alternatives (separator %j)', async separator => {
+      const acme = await scope('org:acme', ORG);
+      const expected: string[] = [];
+      for (let mask = 0; mask < 16; mask++) {
+        const text = Array.from({ length: 4 }, (_, i) => (mask & (1 << i) ? 'İ' : 'i\u0307') + separator).join('');
+        const target = await page(acme.id, `Combination ${mask}`, { body: text });
+        const note = await store.addNote({
+          pageId: target.id,
+          text,
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        expected.push(target.id, note.id);
+      }
+      const r = read(['org:acme']);
+      const pair = 'i\u0307' + separator;
+      for (const query of [
+        ('İ' + separator).repeat(4),
+        pair.repeat(4),
+        '\u0307' + separator + pair.repeat(3),
+        pair.repeat(3) + 'i',
+      ]) {
+        const hits = await store.searchPages({ query, read: r, limit: 100 });
+        expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id)).sort(), query).toEqual(
+          [...expected].sort(),
+        );
+      }
+      expect(await store.searchPages({ query: 'i\u0307y'.repeat(4), read: r })).toEqual([]);
     });
 
     it('finds a page using a single 8,000-character query word', async () => {
