@@ -184,7 +184,7 @@ type InputShared_Auxiliary_287 =
           };
     };
 
-type InputShared_Auxiliary_744 =
+type InputShared_Auxiliary_743 =
   | {
       op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
       left:
@@ -229,27 +229,27 @@ type InputShared_Auxiliary_744 =
     }
   | {
       op: 'and' | 'or';
-      args: InputShared_Auxiliary_744[];
+      args: InputShared_Auxiliary_743[];
     }
   | {
       op: 'not';
-      arg: InputShared_Auxiliary_744;
+      arg: InputShared_Auxiliary_743;
     };
 
-type InputShared_Auxiliary_818 = {
+type InputShared_Auxiliary_817 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: InputShared_Auxiliary_818[] | undefined;
+  children?: InputShared_Auxiliary_817[] | undefined;
 };
 
-type Shared_Auxiliary_801 = {
+type Shared_Auxiliary_799 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_801[] | undefined;
+  children?: Shared_Auxiliary_799[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -1861,7 +1861,7 @@ type InputShared_Type_90 = {
       }
     | undefined;
   steps: InputShared_Type_85[];
-  predicates: InputShared_Auxiliary_744[];
+  predicates: InputShared_Auxiliary_743[];
 };
 
 type InputShared_Type_91 = {
@@ -1875,7 +1875,7 @@ type InputShared_Type_91 = {
     | undefined;
   step: InputShared_Type_85;
   loopType: 'dowhile' | 'dountil';
-  predicate: InputShared_Auxiliary_744;
+  predicate: InputShared_Auxiliary_743;
 };
 
 type InputShared_Type_92 =
@@ -4528,7 +4528,7 @@ type Shared_Type_88 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_801[] | undefined;
+  files?: Shared_Auxiliary_799[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -5711,6 +5711,7 @@ export type PostAgentsAgentIdRunsRunIdAbort_PathParams = {
 
 export type PostAgentsAgentIdRunsRunIdAbort_Response = {
   aborted: boolean;
+  reason?: 'finished' | undefined;
 };
 
 export type PostAgentsAgentIdRunsRunIdAbort_Request = Simplify<
@@ -20138,7 +20139,7 @@ export type PostStoredSkills_Body = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: InputShared_Auxiliary_818[] | undefined;
+  files?: InputShared_Auxiliary_817[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -20196,7 +20197,7 @@ export type PatchStoredSkillsStoredSkillId_Body = {
   /** List of asset file paths */
   assets?: (string[] | undefined) | undefined;
   /** Full file tree structure for the skill */
-  files?: (InputShared_Auxiliary_818[] | undefined) | undefined;
+  files?: (InputShared_Auxiliary_817[] | undefined) | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | (
