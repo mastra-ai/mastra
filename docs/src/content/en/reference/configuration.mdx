@@ -1266,7 +1266,7 @@ How `mastra.shutdown()` drains evented workflow runs (including durable agent ru
 - `'run'`: The instance keeps taking workflow events while it waits for its in-flight runs to reach a finished or suspended state.
 - `'step'`: Once the HTTP drain is over, the instance stops taking workflow events and finishes the steps it's executing. Another instance on the same PubSub backend continues each run from its next step. The instance still waits, up to `drainTimeout`, for the runs it started to finish there, so it doesn't exit sooner.
 
-Use `'step'` for rolling deploys, where another instance is running while this one shuts down. It's supported on Redis Streams and Valkey Streams. With a PubSub backend that doesn't redeliver unacknowledged events, Mastra logs a warning and behaves as `'run'`. Don't use it with Google Cloud Pub/Sub, where a step still running when shutdown begins can run twice.
+Use `'step'` for rolling deploys, where another instance is running while this one shuts down. It's supported on Redis Streams and Valkey Streams, while a PubSub backend that doesn't redeliver unacknowledged events makes Mastra log a warning and behave as `'run'`. Don't use it with Google Cloud Pub/Sub, where a step still running when shutdown begins can run twice.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
