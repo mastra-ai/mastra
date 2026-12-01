@@ -13,8 +13,6 @@
     "DeepSeek-V4-pro",
     "DeepSeek-V4.1-flash",
     "DeepSeek-V4.1-flash-1017",
-    "GLM-5.2",
-    "GLM-5.2-Fast",
     "GLM-5.3",
     "GLM-5.3-Flash",
     "MiniMax-M2.7",
@@ -23,8 +21,6 @@
   ],
   "structuredOutput": [
     "DeepSeek-V4.1-flash-1017",
-    "GLM-5.2",
-    "GLM-5.2-Fast",
     "GLM-5.3",
     "GLM-5.3-Flash",
     "Kimi-K2.7-Code",
@@ -44,19 +40,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "DeepSeek-V4-pro": [
+    "DeepSeek-V4.1-flash": [
       {
         "type": "toggle"
       },
@@ -65,13 +49,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "DeepSeek-V4.1-flash": [
+    "DeepSeek-V4-pro": [
       {
         "type": "toggle"
       },
@@ -89,22 +67,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "Kimi-K3": [
+    "GLM-5.3-Flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "GLM-5.2-Fast": [
+    "MiniMax-M2.7": [
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
-      }
-    ],
-    "Qwen3.8-Max": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "Kimi-K3.1-Pro": [
@@ -113,16 +85,28 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "GLM-5.2": [
+    "GLM-5.3": [
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "MiniMax-M2.7": [
+    "Qwen3.8-Max": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "Kimi-K3": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

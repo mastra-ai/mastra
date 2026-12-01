@@ -298,7 +298,7 @@ const { inserted, updated, unchanged } = await factory.upsertBoard(
 
 `projects` takes `'all'` or a list of `{ orgId, factoryProjectId }` scopes. With `'all'`, a project created later gets the board on its first load, before Factory adds its own boards. A key that belongs to a Factory board or an app board keeps that board's code behavior. New keys get none. A runner can use a skill the project created only when `projects` lists that project, while a board for every project can use only the app's skills. Each write is audited as `factory.board.created` or `factory.board.updated`.
 
-Returns: `Promise<{ inserted, updated, unchanged }>`, each a list of project scopes. Refused writes throw a `BoardWriteError` with a code such as `invalid_board`, `unknown_skill`, `code_behaviour`, `phase_in_use`, `board_in_use`, or `project_not_found`. Projects written before the refusal keep the board.
+Returns: `Promise<{ inserted, updated, unchanged }>`, each a list of project scopes. Refused writes throw a `BoardWriteError` with a code such as `invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use`, `board_in_use`, or `project_not_found`. Projects written before the refusal keep the board.
 
 ### `reviewedChangeRequest()`
 
@@ -393,7 +393,7 @@ Factory installs a Work board in every project, and that board also reviews pull
 | `name` | Yes | Phase display name. |
 | `kind` | Yes | `resting`, `working`, or `terminal`. |
 | `description` | No | Text shown with the phase. |
-| `runner` | No | Working-phase run settings: `skill`, `context`, `instructions`, and `goal`. |
+| `runner` | No | Working-phase run settings: `agentId`, `skill`, `context`, `instructions`, and `goal`. |
 | `nextPhases` | No | Phases a card may move to from here. |
 | `autoStart` | No | Start the phase's run without anyone approving it. |
 | `autoStartWhen` | No | With `autoStart`, a condition that limits which cards start on their own. |
@@ -401,6 +401,8 @@ Factory installs a Work board in every project, and that board also reviews pull
 | `tools` | No | Factory tools the session working the card gets: `factory_record_review_verdict` and `factory_review_source`. |
 
 Resting phases wait for a person or an event, and terminal phases mark work as finished, so Factory stops the card's sessions and releases what they held. A working phase starts a run only when `runner.skill` is set; `runner.context` picks the session, which defaults to `work`, and phases that name the same context share one session per card. `runner.goal` pursues an `objective` until the objective is met, with an optional `maxRuns` limit.
+
+`runner.agentId` names the agent that works the phase and defaults to `code-agent`, the only agent that Factory itself runs. `defineBoard()` accepts another agent's ID for hosts that serve boards from Factory storage and run the cards themselves. `new MastraFactory()` throws for a board that names one, and `upsertBoard()` refuses it with `unknown_agent`.
 
 An unset `nextPhases` on a resting or working phase allows every other phase, and `[]` allows none. Every destination must reference an existing phase. These fields declare allowed moves without performing them. The returned definition exposes `allowsTransition(from, to)` to check whether a move is declared.
 
@@ -437,7 +439,7 @@ Tool-result handlers add `toolName`, `threadId`, `assistantMessageId`, `toolCall
 | `transition` | Move the card to a `board` and `stage`. Optional `message` tells the card's session, and `reenter` runs the destination phase's work again when the card is already there. |
 | `routeEvent` | Hand a status event on an existing card to its board's routes, where the first route that specifies the event and matches moves the card. |
 | `signalActivity` | Tell the card's live session that its source saw activity, carrying pointers rather than provider text. |
-| `invokeSkill` | Start an agent run with a `skillName`, or with a plain `prompt` when no handoff contract is needed. `role` names the session the run joins, such as a phase's `runner.context`. |
+| `invokeSkill` | Start an agent run with a `skillName`, or with a plain `prompt` when no handoff contract is needed. `role` names the session the run joins, such as a phase's `runner.context`. `agentId` names the agent the run is for. Factory fails a run for an agent other than `code-agent` with `unsupported_agent`. |
 | `upsertLinkedWorkItem` | Create a card for an external record, or move the card that holds it. `skipRules` files it without running arrival rules, and `attachTo` or `closesIssue` files a pull request on an existing card. |
 | `sendMessage` | Send a message to a session. |
 | `notify` | Send a notification to the bound session, with `title`, optional `body`, and optional `level`. |

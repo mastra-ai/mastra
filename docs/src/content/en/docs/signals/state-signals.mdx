@@ -97,6 +97,7 @@ Mastra uses state signals for long-lived context, and the same patterns apply to
 - The [browser](/docs/browser) context processor keeps the active page and tabs under `browser`.
 - [Goals](/docs/harness/goals) keep the current objective under the `goal` id.
 - [Task tracking](/docs/agents/tools#task-tracking) stores task state through [`TaskStateProcessor`](/reference/signals/task-signal-provider).
+- [`TimeSignalProvider`](/reference/signals/time-signal-provider) keeps the current time for every configured zone in one lane, `current-time`. It adds a full `<current-time>` snapshot with a line per zone, then a small `<current-time-update>` delta each time its interval moves on. It also lists the zones users send as `timeZone` on their messages, so the zone list can change with the conversation.
 - [Working memory](/docs/memory/working-memory#opt-in-to-state-signals-experimental) can move out of the system prompt and into a `working-memory` state signal with `useStateSignals: true`.
 
 ## Persistence and truncation

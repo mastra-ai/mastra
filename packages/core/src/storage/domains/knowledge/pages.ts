@@ -594,6 +594,12 @@ export interface MoveKnowledgePageInput {
   parentId: string;
   /** Defaults to after the last sibling. */
   position?: string;
+  /**
+   * A new key for the page, checked like a created page's key and unique among its new siblings.
+   * Its descendants keep their own keys, so their key paths follow it. Check
+   * `supportsPageRekey` first: stores without it ignore the key.
+   */
+  key?: string;
   provenance: KnowledgeProvenance;
 }
 
@@ -617,6 +623,80 @@ export interface AddKnowledgeNoteInput {
   mentions: string[];
   provenance: KnowledgeProvenance;
 }
+
+/**
+ * One write in {@link KnowledgeStorage.applyPageWrites}, with everything the matching single write
+ * would work out for itself (scope, depth, position, ids) already decided by the caller, so the store
+ * applies it without reading. `scopeId` is the page's scope as of input order (a store may group
+ * the statements, so the stored scope can differ when its statement runs); `expectedVersion` is the
+ * page's version as of input order, counting earlier writes to it in the same batch.
+ *
+ * @experimental
+ */
+export type KnowledgePageWrite =
+  | {
+      op: 'create';
+      id: string;
+      scopeId: string;
+      parentId: string;
+      key?: string;
+      name: string;
+      description?: string;
+      body?: string;
+      position: string;
+      depth: number;
+      provenance: KnowledgeProvenance;
+    }
+  | {
+      op: 'update';
+      id: string;
+      scopeId: string;
+      expectedVersion: number;
+      name?: string;
+      /** Empty string clears it. */
+      description?: string;
+      body?: string;
+      provenance: KnowledgeProvenance;
+    }
+  | {
+      /**
+       * Moves the page under `parentId`, and its subtree (deleted rows included) with it, as
+       * {@link KnowledgePageStore.movePage}: descendants keep their depth relative to it and take its scope.
+       */
+      op: 'move';
+      id: string;
+      fromScopeId: string;
+      expectedVersion: number;
+      parentId: string;
+      scopeId: string;
+      depth: number;
+      position: string;
+      /** A new key, as {@link MoveKnowledgePageInput.key}. */
+      key?: string;
+      provenance: KnowledgeProvenance;
+    }
+  | { op: 'delete'; id: string; scopeId: string; expectedVersion: number; deletedBy: string }
+  | {
+      op: 'add-note';
+      id: string;
+      pageId: string;
+      scopeId: string;
+      text: string;
+      when?: Date;
+      /** Non-empty; scope page ids. */
+      stampScopeIds: string[];
+      mentions: string[];
+      provenance: KnowledgeProvenance;
+    }
+  | {
+      op: 'remove-note';
+      id: string;
+      pageId: string;
+      scopeId: string;
+      deletedBy: string;
+      provenance: KnowledgeProvenance;
+    }
+  | { op: 'replace-links'; pageId: string; links: KnowledgePageBodyLink[] };
 
 /** @experimental */
 export interface SearchKnowledgePagesInput {

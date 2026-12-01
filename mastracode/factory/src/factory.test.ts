@@ -40,7 +40,7 @@ import { Hono } from 'hono';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
-import { defineBoard } from './boards/index.js';
+import { defineBoard, REVIEW_CONTEXT } from './boards/index.js';
 import { createTestBoard } from './boards/test-utils.js';
 import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
@@ -65,7 +65,7 @@ import type { CustomProvidersStorage } from './storage/domains/custom-providers/
 import type { MemorySettingsRecord, MemorySettingsStorage } from './storage/domains/memory-settings/base.js';
 import type { FactoryProjectsStorage } from './storage/domains/projects/base.js';
 import { factoryProjectSettingsUserId } from './storage/domains/projects/base.js';
-import type { SourceControlStorage } from './storage/domains/source-control/base.js';
+import { SourceControlStorage } from './storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from './storage/domains/work-items/base.js';
 import type * as reportsModule from './tools/reports.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
@@ -542,6 +542,23 @@ describe('MastraFactory constructor', () => {
       );
       warn.mockRestore();
     });
+  });
+
+  it('refuses a board whose phase runs on an agent other than the code agent', () => {
+    const triageBoard = defineBoard({
+      id: 'triage',
+      name: 'Triage',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sorting'] },
+        sorting: { name: 'Sorting', kind: 'working', runner: { agentId: 'support-agent' }, nextPhases: ['inbox'] },
+      },
+    });
+
+    // Factory would queue that phase's run and never start it.
+    expect(() => new MastraFactory({ secretEncryption, storage: fakeStorage(), boards: [triageBoard] })).toThrow(
+      "MastraFactory: board 'triage' phase 'sorting' runs on agent 'support-agent', but Factory runs only 'code-agent'.",
+    );
   });
 
   it('accepts and ignores the retired includeDefaultBoards, warning once per process', () => {
@@ -1034,6 +1051,25 @@ describe('MastraFactory.prepare', () => {
     expect(dispatcherOptions).toHaveLength(1);
     expect(dispatcherOptions[0]?.maxInFlight).toBe(7);
     expect(dispatcherOptions[0]?.maxInteractiveInFlight).toBe(3);
+  });
+
+  it('gives the decision dispatcher the durable source-control session check for the stale-binding sweep', async () => {
+    const ensureReady = vi.spyOn(SourceControlStorage.prototype, 'ensureReady').mockResolvedValue();
+    const sessionExists = vi.spyOn(SourceControlStorage.prototype, 'sessionExists').mockResolvedValue(false);
+    onTestFinished(() => {
+      ensureReady.mockRestore();
+      sessionExists.mockRestore();
+    });
+    const prepared = await prepareFactory({ storage: fakeStorage() });
+    (prepared.buildApiRoutes as (deps: object) => unknown)({ controller: sessionNotifierStub, authStorage: {} });
+    assembleFactoryApiRoutesSpy.mock.calls[0]![0].onFactoryRuntime?.({ transitionService: {} as never });
+
+    const durableSessionExists = dispatcherOptions[0]?.durableSessionExists;
+    expect(durableSessionExists).toBeTypeOf('function');
+    await expect(durableSessionExists!({ orgId: 'org-1', sessionId: 'session-1' })).resolves.toBe(false);
+    expect(ensureReady).toHaveBeenCalled();
+    expect(sessionExists).toHaveBeenCalledExactlyOnceWith({ orgId: 'org-1', sessionId: 'session-1' });
+    expect(sessionExists.mock.contexts[0]).toBeInstanceOf(SourceControlStorage);
   });
 
   it('registers and initializes factory domains through the storage lifecycle', async () => {
@@ -1961,6 +1997,192 @@ describe('MastraFactory.prepare', () => {
       expect(await toolsWith('e2b')).not.toHaveProperty('factory_recreate_sandbox');
       expect(await toolsWith('local')).not.toHaveProperty('factory_recreate_sandbox');
       expect(await toolsWith(undefined)).not.toHaveProperty('factory_recreate_sandbox');
+    });
+
+    async function reviewFactory(
+      settings: Record<string, string> | null,
+      binding: 'review' | 'builder' | null | Error,
+      { interactive = false, settingsError }: { interactive?: boolean; settingsError?: Error } = {},
+    ) {
+      const reviewHead = 'cd1e5903851234567890abcdef1234567890abcd';
+      const storage = fakeStorage();
+      const createReview = vi.fn(async () => ({ id: 'review-1' }));
+      const getPullRequest = vi.fn(async () => ({ id: '34', state: 'open' as const, headSha: reviewHead }));
+      const settingsGet = vi.fn(async () => {
+        if (settingsError) throw settingsError;
+        return settings;
+      });
+      const github = fakeIntegration({
+        id: 'github',
+        versionControl: {
+          initialize: vi.fn(),
+          getRepositoryTarget: vi.fn(async () => ({
+            connection: { type: 'app-installation', installationId: 7 },
+            sourceId: 'mastra-ai/mastra',
+          })),
+          getPullRequest,
+          createReview,
+        } as unknown as VersionControl,
+        integrationStorage: { settings: { get: settingsGet } },
+      } as unknown as Partial<FactoryIntegration> & { id: string });
+
+      const config = await prepareFactory({ storage, integrations: [github] });
+      const project = await seedUserSession(storage);
+      const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+      const lookup = vi.spyOn(workItems, 'findActiveRunBindingByThread');
+      lookup.mockResolvedValue(
+        binding === null || binding instanceof Error
+          ? null
+          : {
+              id: 'binding-1',
+              orgId: 'org-1',
+              factoryProjectId: project.id,
+              workItemId: 'item-1',
+              role: binding === 'review' ? REVIEW_CONTEXT : 'builder',
+              threadId: 'thread-1',
+              resourceId: 'session-1',
+              sessionId: 'session-1',
+              branch: 'factory/issue-1',
+              status: 'active',
+              createdAt: new Date(),
+              revokedAt: null,
+            },
+      );
+      const extraTools = config.extraTools as (args: {
+        requestContext: RequestContext;
+      }) => Promise<Record<string, { execute: (input: unknown) => Promise<unknown> }>>;
+      const tools = await extraTools({ requestContext: sessionContext(interactive) });
+      // `extraTools` resolves the session address through the same lookup, so the
+      // storage failure only applies once the verdict itself is being sent.
+      if (binding instanceof Error) lookup.mockRejectedValue(binding);
+      return {
+        createReview,
+        getPullRequest,
+        settingsGet,
+        lookup,
+        review: () =>
+          tools.source_control_review_change_request!.execute({
+            changeRequestId: 34,
+            event: 'approve',
+            body: `Verdict: approve\nReviewed head: ${reviewHead}\n`,
+          }),
+      };
+    }
+
+    it('signs a review-session verdict with the org reviewer PAT, not the App', async () => {
+      const { createReview, getPullRequest, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      // Head validation still runs as the App; only the published review changes identity.
+      expect(getPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' }, event: 'approve' }),
+      );
+    });
+
+    it('falls back to the worker PAT when no reviewer PAT is configured', async () => {
+      const { createReview, review } = await reviewFactory({ pat: 'ghp_worker' }, 'review');
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_worker' } }),
+      );
+    });
+
+    it('posts as the App in a review session when the org has no PAT configured', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory({}, 'review');
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('posts as the App and reads no PAT in a builder session', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'builder',
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('posts as the App when the session has no run binding', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        null,
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('signs a review-session verdict the same way on an interactive turn', async () => {
+      const { createReview, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+        { interactive: true },
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' } }),
+      );
+    });
+
+    it('publishes no review when the run binding cannot be read', async () => {
+      const { createReview, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        new Error('work-items storage is unavailable'),
+      );
+
+      await expect(review()).rejects.toThrow(/work-items storage is unavailable/);
+      expect(createReview).not.toHaveBeenCalled();
+    });
+
+    it('publishes no review when the org PAT settings cannot be read', async () => {
+      // A settings failure must not read as "no PAT configured": falling back to
+      // the App here would publish the verdict as the identity this PR exists to
+      // stop using.
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+        { settingsError: new Error('integration settings storage is unavailable') },
+      );
+
+      await expect(review()).rejects.toThrow(/integration settings storage is unavailable/);
+      expect(settingsGet).toHaveBeenCalled();
+      expect(createReview).not.toHaveBeenCalled();
+    });
+
+    it('posts as the App in a builder session even when the org PAT settings cannot be read', async () => {
+      // The strict read is scoped to an active review session: a builder session
+      // never consults the reviewer credential, so a settings failure there
+      // cannot change where its verdict goes.
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'builder',
+        { settingsError: new Error('integration settings storage is unavailable') },
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
     });
 
     it('refuses an approval answer on a woken turn, which a person in the same session could give', async () => {

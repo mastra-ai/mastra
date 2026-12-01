@@ -82,16 +82,16 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.91
   },
   {
-    "model": "infer/infer/gemini-3.1-pro-preview:low-cost",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
+    "model": "infer/infer/gemini-3.1-pro-preview:official",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 199999,
     "maxOutput": 65536,
-    "inputCost": 1.18,
-    "outputCost": 5.3
+    "inputCost": 2.5,
+    "outputCost": 15
   },
   {
     "model": "infer/infer/gemini-3.8-flash:low-cost",
@@ -114,8 +114,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 271999,
     "maxOutput": 128000,
-    "inputCost": 2.5,
-    "outputCost": 12.5
+    "inputCost": 5,
+    "outputCost": 25
   },
   {
     "model": "infer/infer/gpt-6-astra:low-cost",
