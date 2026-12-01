@@ -14407,26 +14407,7 @@ export class Agent<
             details: { agentName: this.name, runId, status: snapshot?.status },
           });
         }
-        const input = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
-        if (!input || input.__workflowKind !== 'durable-agent') {
-          throw new MastraError({
-            id: 'DURABLE_AGENT_RESUME_INVALID_SNAPSHOT',
-            domain: ErrorDomain.AGENT,
-            category: ErrorCategory.SYSTEM,
-            text: `DurableAgent "${this.name}" resume(${runId}): persisted snapshot does not contain a durable-agent workflow input.`,
-            details: { agentName: this.name, runId },
-          });
-        }
-        if (input.agentId !== this.id) {
-          throw new MastraError({
-            id: 'DURABLE_AGENT_RESUME_AGENT_MISMATCH',
-            domain: ErrorDomain.AGENT,
-            category: ErrorCategory.USER,
-            text: `DurableAgent "${this.name}" resume(${runId}): persisted run belongs to agent "${input.agentId}", not "${this.id}".`,
-            details: { agentName: this.name, runId, ownerAgentId: input.agentId },
-          });
-        }
-        return input;
+        return this.executionEngine.readWorkflowInput(snapshot, this, runId, 'resume');
       };
       let workflowInput = readWorkflowInput(snapshot, true);
 
