@@ -1677,6 +1677,10 @@ Sessions run these tools without asking while automatic approval is on, so only 
 
 Connect caches the connection list for 30 seconds. When a later refresh fails, sessions keep the last list it got, including a connection removed since, until a refresh succeeds. A run with no list yet waits at most 15 seconds for one, then goes on without Connect tools, and Factory logs why. If the Platform stalls instead of failing, later runs also go without them until that listing answers or fails.
 
+**Update a Linear issue from a Factory session.** With the Factory Linear integration connected, use `linear_list_issue_states` with an issue identifier such as `ENG-42` to see its team's status names. Then call `linear_edit_issue`, for example with `{"issue":"ENG-42","state":"In Progress"}`. You can also set `title` or a Markdown `description`. Omit fields you want to keep, or pass `description: null` to clear it. If more than one Linear workspace is attached, use the issue UUID or pass the corresponding `sourceId` from `linear_list_projects`.
+
+Older Linear grants may still let sessions read and comment. If an edit asks you to reconnect, reconnect Linear in Settings to grant issue update permissions. Before enabling edits on a hosted Connect deployment, verify the Linear provider requests the `issues:create` scope on both new connections and reconnects in staging. Deploy the code and configure the hosted scope before inviting users to reconnect.
+
 `tools` replaces that default with the tools you choose: a record of tools, such as an MCP server's, or a function that returns them for each run from its `requestContext`. `tools: {}` offers none. Factory doesn't filter the tools you pass: the example below includes `linear_delete_issue`, so narrow it with Connect's `allowTools` or `disallowTools`.
 
 ```typescript
