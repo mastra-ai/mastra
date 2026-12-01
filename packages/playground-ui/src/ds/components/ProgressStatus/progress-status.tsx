@@ -15,7 +15,8 @@ export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'child
   messages: string | readonly string[];
   /** How long each of several messages stays up. */
   intervalMs?: number;
-  /** `sequence` goes through the messages in order and stays on the last; `shuffle` keeps picking another at random. */
+  /** `sequence` goes through the messages in order and stays on the last; `shuffle` starts on the first and then keeps
+   * picking another at random. */
   order?: ProgressStatusOrder;
   /** Shown before the text. Defaults to a small spinner; `false` leaves it out, e.g. when the page shows one already. */
   icon?: ReactNode | false;
@@ -26,14 +27,17 @@ export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'child
 const randomIndex = (count: number) => Math.floor(Math.random() * count);
 
 function nextIndex(current: number, count: number, order: ProgressStatusOrder): number {
+  // A list that shrank leaves the index past its end; the message on screen is the last one.
+  const shown = Math.min(current, count - 1);
   // Skips ahead by 1 to count - 1, so the next pick is random but never the current message.
-  if (order === 'shuffle') return (current + 1 + randomIndex(count - 1)) % count;
-  return Math.min(current + 1, count - 1);
+  if (order === 'shuffle') return (shown + 1 + randomIndex(count - 1)) % count;
+  return Math.min(shown + 1, count - 1);
 }
 
 function useMessage(messages: readonly string[], intervalMs: number, order: ProgressStatusOrder): string | undefined {
   const count = messages.length;
-  const [index, setIndex] = useState(() => (order === 'shuffle' ? randomIndex(count) : 0));
+  // Always the first message to start, so a server render and the client's first render agree.
+  const [index, setIndex] = useState(0);
 
   useEffect(() => {
     if (count < 2) return;

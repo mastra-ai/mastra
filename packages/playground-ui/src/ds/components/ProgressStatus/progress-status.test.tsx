@@ -49,12 +49,25 @@ describe('ProgressStatus', () => {
     }
   });
 
-  it('starts a shuffle on a random message', () => {
+  it('starts a shuffle on the first message, so server and client render the same', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.99);
 
     render(<ProgressStatus messages={steps} order="shuffle" />);
 
+    expect(said()).toBe(steps[0]);
+  });
+
+  it('never repeats the message on screen after the list shrinks', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { rerender } = render(<ProgressStatus messages={steps} intervalMs={1000} />);
+    advance(2000);
     expect(said()).toBe(steps[2]);
+
+    rerender(<ProgressStatus messages={steps.slice(0, 2)} intervalMs={1000} order="shuffle" />);
+    expect(said()).toBe(steps[1]);
+    advance(1000);
+
+    expect(said()).toBe(steps[0]);
   });
 
   it('follows a single message as it changes, so a real step can drive it', () => {
