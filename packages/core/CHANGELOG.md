@@ -1,5 +1,13 @@
 # @mastra/core
 
+## 1.87.0-alpha.17
+
+### Patch Changes
+
+- Fixed channel replies going missing when the model answers in plain text instead of calling `reply_in_thread`. With `replyMode: 'tool'`, a run that finishes without calling the reply tool now posts its final answer (the text after its last tool call) to the thread. Runs that already replied, end empty, error, or wait on an approval post nothing extra. ([#32049](https://github.com/mastra-ai/mastra/pull/32049))
+
+- Fixed a tool call that waits for approval running without an answer after a restart or deploy. When a session is reopened, a call saved with a suspended run is now approved only if one of the thread's permission rules allows its tool. Session-wide auto-approve no longer approves it, because a reopened session starts with the host's default for that setting instead of what the user chose. ([#32048](https://github.com/mastra-ai/mastra/pull/32048))
+
 ## 1.87.0-alpha.16
 
 ### Patch Changes
