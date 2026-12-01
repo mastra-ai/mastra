@@ -323,6 +323,9 @@ export abstract class MemoryStorage extends StorageDomain {
   // - pending: under `pendingQueueThreadId(T)`, sent and not taken.
   // - taken: under `takenQueueThreadId(T)`, taken by a run of T and not yet
   //   saved or given back by a close of T's signal run.
+  // - queued: under `queuedQueueThreadId(T)`, sent with `queued` while T had a
+  //   signal run, and not claimable until that run closes or another run
+  //   replaces it, which moves the row to pending.
   // - message: under T, saved like any other message.
   // Taken rows belong to T, not to the run that took them. The thread lease
   // lets one run of T take signals at a time; a second live run taking on T
@@ -346,7 +349,7 @@ export abstract class MemoryStorage extends StorageDomain {
   // - `copyThread` and `cloneThread` copy only T's rows. The copy has no
   //   signal run.
   // - `updateThreadResourceId` moves T's rows; queued rows carry no resource.
-  // - `deleteThread` deletes T's pending and taken rows and its signal run.
+  // - `deleteThread` deletes T's pending, taken and queued rows and its signal run.
   // - `saveThread`, `copyThread` and `cloneThread` (target id),
   //   `saveMessages`, `updateMessages` (a `threadId` in an update) and
   //   `listMessages` reject a thread id that starts with
@@ -422,7 +425,7 @@ export abstract class MemoryStorage extends StorageDomain {
    *   differs from the message's;
    * - `run-closed` when the thread's signal run is not `toRunId`.
    *
-   * Without `toRunId` the thread is not read and need not exist. The row
+   * Without `toRunId` the thread need not exist, and is read only for `queued`. The row
    * belongs to whichever run becomes the signal run of a thread with that id.
    *
    * Then, when a row with the message's id exists under any thread id,
