@@ -454,45 +454,47 @@ describe('ProcessHandle wait abortSignal', () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
-  it('keeps the abort listener while the handle still counts as running after the wait settles', async () => {
+  it('does not kill when the signal aborts after the wait settled without an exit', async () => {
     const handle = new TestProcessHandle();
     const kill = vi.spyOn(handle, 'kill');
     const controller = new AbortController();
 
     const waiting = handle.wait({ abortSignal: controller.signal });
-    // The descendant still holds the output, so the wait settles without an exit.
+    // A descendant still holds the output, so the wait settles without an exit.
     handle.settleWaitWithoutExit();
     await waiting;
     expect(handle.exitCode).toBeUndefined();
 
-    // The caller is done waiting, but the process is still running and stays
-    // killable, so the run's signal must still reach it.
+    // The signal only interrupted this wait; the process outlives it.
     controller.abort();
-    expect(kill).toHaveBeenCalledTimes(1);
+    expect(kill).not.toHaveBeenCalled();
+    expect(handle.killedByAbort).toBe(false);
   });
 
-  it('detaches the abort listener once the process exits after the wait settled', async () => {
+  it('resolves whenExited once the provider reports the exit', async () => {
     const handle = new TestProcessHandle();
-    const controller = new AbortController();
-    const removeListener = vi.spyOn(controller.signal, 'removeEventListener');
     let exited = false;
     void handle.whenExited().then(() => {
       exited = true;
     });
 
-    const waiting = handle.wait({ abortSignal: controller.signal });
+    const waiting = handle.wait();
     handle.settleWaitWithoutExit();
     await waiting;
-
-    // The process is still running: its exit is outstanding and the listener
-    // has to stay attached.
+    await Promise.resolve();
     expect(exited).toBe(false);
-    expect(removeListener).not.toHaveBeenCalled();
 
     handle.markExited();
-
     await vi.waitFor(() => expect(exited).toBe(true));
-    await vi.waitFor(() => expect(removeListener).toHaveBeenCalledTimes(1));
+  });
+
+  it('resolves whenExited immediately when the process already exited', async () => {
+    const handle = new TestProcessHandle();
+    const waiting = handle.wait();
+    handle.finish();
+    await waiting;
+
+    await expect(handle.whenExited()).resolves.toBeUndefined();
   });
 
   it('records that an abort killed the process', async () => {

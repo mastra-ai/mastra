@@ -351,16 +351,12 @@ export abstract class ProcessHandle {
           stderrDroppedBytes: this.stderrDroppedBytes,
         };
       } finally {
-        // `wait()` resolving is not proof that the process exited: a descendant
-        // the command left behind can hold the output open, so the handle keeps
-        // counting as running (and stays killable) after `wait()` settles.
-        // Record an exit we can already see; otherwise drop the abort listener
-        // when the handle actually exits.
+        // This signal only interrupts this wait, so it stops reaching the
+        // process as soon as the wait settles, even if the process still runs.
+        abortSignal?.removeEventListener('abort', onAbort);
+        // Providers that record their exit code by the time wait() resolves
+        // report the exit to `whenExited()` here.
         if (this.exitCode !== undefined) this.notifyExited();
-        if (abortSignal) {
-          const detach = () => abortSignal.removeEventListener('abort', onAbort);
-          void this.whenExited().then(detach);
-        }
         if (waitOptions?.onStdout) this._stdoutListeners.delete(waitOptions.onStdout);
         if (waitOptions?.onStderr) this._stderrListeners.delete(waitOptions.onStderr);
       }
@@ -417,7 +413,9 @@ export abstract class ProcessHandle {
   /**
    * @internal Providers call this right after setting {@link exitCode}, so
    * everything waiting on {@link whenExited} runs as soon as the process is
-   * really gone.
+   * really gone. A provider that sets `exitCode` only after `wait()` has
+   * resolved must call it, or the process manager keeps the spawn-time abort
+   * listener attached (idle, since an exited process is not killed) until then.
    */
   protected notifyExited(): void {
     if (this._exited) return;
