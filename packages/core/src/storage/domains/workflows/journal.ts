@@ -115,6 +115,18 @@ export type WorkflowRunAppendHeader =
   | { header?: undefined; resourceId?: undefined; threadId?: undefined; requestContext?: Record<string, any> };
 
 /**
+ * What `appendWorkflowRunEntries` returns: the run's `lastSeq` (and `runToken`). With a
+ * `headerPatch`, also whether it was applied and the run's header as stored after the write.
+ * @experimental
+ */
+export type WorkflowRunAppendResult = {
+  lastSeq: number;
+  runToken?: string;
+  headerApplied?: boolean;
+  header?: WorkflowRunHeader;
+};
+
+/**
  * The fields of a successful step result that its summary keeps. Exported for adapters that
  * summarize in their query rather than with `summarizeStepResult`.
  * @experimental
