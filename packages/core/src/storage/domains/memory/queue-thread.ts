@@ -7,7 +7,7 @@ import { MastraError } from '../../../error';
  *
  * The prefix is reserved without a migration and nothing checks for a collision at `init()`. A
  * thread stored earlier under an id with the prefix is rejected by the entry points, and messages
- * stored under `pendingQueueThreadId(T)` or `takenQueueThreadId(T)` count as T's queue, so
+ * stored under `pendingQueueThreadId(T)`, `takenQueueThreadId(T)` or `queuedQueueThreadId(T)` count as T's queue, so
  * `deleteThread(T)` deletes them. The prefix is namespaced so that no existing id is expected to
  * collide.
  * @experimental

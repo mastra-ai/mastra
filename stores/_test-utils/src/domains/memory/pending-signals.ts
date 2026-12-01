@@ -990,6 +990,19 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
         expect(ids(await claim(thread, runId))).toEqual([queued.id]);
       });
 
+      it('keeps a queued run send to the signal run out of its claims until it closes', async () => {
+        const thread = await newThread();
+        const runId = await startRun(thread);
+        const message = signalFor(thread);
+
+        expect(await memory.enqueuePendingSignal({ message, toRunId: runId, queued: true })).toBe('accepted');
+
+        expect(await claim(thread, runId)).toEqual([]);
+        await close(thread, runId);
+        const next = await startRun(thread);
+        expect(ids(await claim(thread, next))).toEqual([message.id]);
+      });
+
       it('answers run-closed for a queued run send to a run that is not the signal run', async () => {
         const thread = await newThread();
         await startRun(thread);
