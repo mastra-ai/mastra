@@ -359,25 +359,25 @@ export class KnowledgeInvalidSearchError extends Error {
  * Keyword-search words: the query split on whitespace, lowercased, deduplicated, keeping the first
  * {@link KNOWLEDGE_SEARCH_MAX_WORDS}. A hit needs at least one of them (as a case-insensitive
  * substring); an empty list means the search returns nothing. Throws
- * {@link KnowledgeInvalidSearchError} for a word over {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH}
+ * {@link KnowledgeInvalidSearchError} for any word over {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH}
  * characters rather than dropping or cutting it, which would match the wrong pages.
  */
 export function knowledgeSearchWords(query: string): string[] {
   const words: string[] = [];
   for (const raw of query.split(/\s+/)) {
     if (!raw) continue;
-    const word = raw.toLowerCase();
-    if (words.includes(word)) continue;
-    if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) break;
-    // Count the word as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16
-    // length is never below the code-point count, so only long words pay for the count.
+    // Every word is checked, even past the 16 a search uses, so an over-long word is always refused.
+    // Count it as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16 length is
+    // never below the code-point count, so only long words pay for the count.
     const length = raw.length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH ? [...raw].length : raw.length;
     if (length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH) {
       throw new KnowledgeInvalidSearchError(
         `Knowledge search words can be at most ${KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters; one word has ${length}`,
       );
     }
-    words.push(word);
+    if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) continue;
+    const word = raw.toLowerCase();
+    if (!words.includes(word)) words.push(word);
   }
   return words;
 }

@@ -179,8 +179,10 @@ describe('search words', () => {
     expect(knowledgeSearchWords('   ')).toEqual([]);
   });
 
-  it('checks only the words a search uses', () => {
+  it('refuses an over-long word anywhere in the query, even after 16 distinct words', () => {
     const words = Array.from({ length: 16 }, (_, i) => `w${i}`);
-    expect(knowledgeSearchWords([...words, 'x'.repeat(200)].join(' '))).toEqual(words);
+    expect(knowledgeSearchWords([...words, 'x'.repeat(128)].join(' '))).toEqual(words);
+    expect(() => knowledgeSearchWords([...words, 'x'.repeat(129)].join(' '))).toThrow(/one word has 129$/);
+    expect(() => knowledgeSearchWords([...words, 'w0', 'x'.repeat(129)].join(' '))).toThrow(/one word has 129$/);
   });
 });
