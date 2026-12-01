@@ -545,7 +545,11 @@ export class MCPServer extends MCPServerBase {
             type: 'object' as const,
             properties: {
               message: { type: 'string', description: 'The question or input for the agent.' },
-              threadId: { type: 'string', description: 'Continue an existing conversation. Omit to start one.' },
+              threadId: {
+                type: 'string',
+                description:
+                  'Continue an existing conversation. Omit to start one when a resourceId is known and the agent has memory; a call with no resourceId stays stateless.',
+              },
               resourceId: {
                 type: 'string',
                 description: 'The resource (typically the end user) the conversation belongs to.',

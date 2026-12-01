@@ -227,6 +227,30 @@ describe('MCPServer generated agent tools and memory identity', () => {
     expect(JSON.stringify(probe.prompts[0])).toContain('hello');
   });
 
+  it('rejects selecting a thread owned by another resource under a trusted identity, without a model call or rewrite', async () => {
+    const { memory, probe } = await start({
+      mapAuthInfoToUser: ({ requestContext }) => {
+        // The deployment authenticates resource-b; the caller tries to reach resource-a's thread.
+        requestContext.set(MASTRA_RESOURCE_ID_KEY, 'resource-b');
+        return { id: 'user-b' };
+      },
+    });
+
+    const owned = await memory.createThread({ threadId: 'thread-of-a', resourceId: 'resource-a' });
+
+    const result = await call('ask_assistant', { message: 'hijack', threadId: 'thread-of-a' });
+
+    // Core refuses the cross-resource selection before the model runs.
+    expect(result.result.isError).toBe(true);
+    expect(JSON.stringify(result.result)).toContain('AGENT_MEMORY_THREAD_RESOURCE_MISMATCH');
+    expect(probe.prompts).toEqual([]);
+
+    // The rejection neither re-homes the thread nor creates another one.
+    const after = await memory.getThreadById({ threadId: 'thread-of-a' });
+    expect(after).toMatchObject({ resourceId: 'resource-a', updatedAt: owned.updatedAt });
+    expect((await memory.listThreads({})).threads).toHaveLength(1);
+  });
+
   it('keeps memory identity when the ask_ tool runs as an MCP task', async () => {
     const { probe, memory } = await start({ tasks: { agents: { assistant: 'always' } } });
 

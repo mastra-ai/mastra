@@ -387,10 +387,10 @@ Clients can use MCP to access your agents' generative capabilities and ask them 
 When an agent is configured with [memory](/docs/memory/overview), a caller can continue a conversation through the generated `ask_<agentKey>` tool by passing `threadId` and `resourceId` alongside `message`:
 
 - **Both `threadId` and `resourceId`**: reads and writes that specific conversation.
-- **Only `resourceId`**: starts a new conversation. The server mints a fresh `threadId`, uses it for the run, and returns it in the tool output as the `threadId` field. Pass that value back on later calls to continue the same conversation.
+- **Only `resourceId`**: starts a new conversation. The server creates a fresh `threadId`, uses it for the run, and returns it in the tool output as the `threadId` field. Pass that value back on later calls to continue the same conversation.
 - **Neither**: the call stays stateless, exactly as before this behavior existed. The agent runs without memory and nothing is persisted.
 
-Thread and resource ids select a conversation; they do not authenticate the caller. The agent still checks that the thread belongs to the resource, and a thread id with no resource id is rejected. A deployment that needs tenant isolation must establish the trusted identity itself, either through the transport's authentication or by setting the reserved request-context keys in [`mapAuthInfoToUser`](#authentication-context). When the trusted request context already carries those keys (`mastra__threadId` and `mastra__resourceId`), they win over the ids a caller sends in the tool arguments, so a request body cannot route memory to another user's thread.
+Thread and resource ids select a conversation. They don't authenticate the caller. The agent still checks that the thread belongs to the resource, and a thread id with no resource id is rejected. A deployment that needs tenant isolation must establish the trusted identity itself, either through the transport's authentication or by setting the reserved request-context keys in [`mapAuthInfoToUser`](#authentication-context). When the trusted request context already carries those keys (`mastra__threadId` and `mastra__resourceId`), they win over the ids a caller sends in the tool arguments, so a request body can't route memory to another user's thread.
 
 ### Accessing MCP context in tools
 
