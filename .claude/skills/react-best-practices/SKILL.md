@@ -63,7 +63,7 @@ Rules are prioritized by impact:
 - Never reset state with `useEffect`; lift the discriminant and remount the branch (`rerender-no-useeffect-state-reset`)
 - Never add `useMemo` or `useCallback`; leave memoization decisions to developers with profiler evidence (`rerender-no-usememo-usecallback`)
 - Never call `setState` during render or inside `useEffect`; derive during render or move state ownership to an intermediate component (`rerender-no-setstate-in-render-or-effect`)
-- Fire user actions (a create mutation, a POST) from the event handler or a route `action`, never from `useEffect`; an effect must survive StrictMode's mount, cleanup, mount with no `useRef` "already ran" guard (`rerender-no-actions-in-effects`)
+- Fire user actions (a create mutation, a POST) from the event handler or a route `action`, never from `useEffect`; never guard an effect with a `useRef` run-once flag (`rerender-no-actions-in-effects`)
 
 **Component Structure:**
 

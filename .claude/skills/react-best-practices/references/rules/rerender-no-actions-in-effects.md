@@ -7,7 +7,7 @@ tags: rerender, useEffect, useRef, event-handlers, strict-mode, mutations
 
 ## Fire User Actions from Handlers, Never from Effects
 
-A user action is anything that writes: a create mutation, a POST, a delete, a "start session". It belongs to the event that caused it. Fire it from the event handler, or from the navigation layer (a route `action`) when the trigger is a navigation. Never fire it from a `useEffect` that runs because a component mounted.
+A user action is a write the user caused: a create mutation, a POST, a delete, a "start session". It belongs to the event that caused it. Fire it from the event handler, or from a route `action` when the user submits a form. Never fire it from a `useEffect` that runs because a component mounted.
 
 An effect runs because the component rendered, not because the user did something. React is free to run it more than once. `StrictMode` does so on purpose in development: it mounts the component, runs the cleanup, and mounts it again. A write in an effect therefore runs twice, or a `useRef` guard stops the second run and leaves the first one orphaned.
 
@@ -38,8 +38,6 @@ function NewSessionRoute({ projectId }: { projectId: string }) {
 }
 ```
 
-Without the guard, the same code creates two sessions in development. With it, the session is created and the user stays on the spinner.
-
 **Correct (the handler that caused the action fires it):**
 
 ```tsx
@@ -64,13 +62,14 @@ function NewSessionButton({ projectId }: { projectId: string }) {
 }
 ```
 
-`mutateAsync` resolves from the mutation itself, not from the component's observer, so the navigation runs even if the button unmounts first. The component owns the failure feedback, in a `try/catch` around `mutateAsync` (see "Hooks don't own UI toasts" in `testing-bdd-no-mocks`). No `/sessions/new` route is needed at all.
+`mutateAsync` resolves from the mutation itself, not from the component's observer, so the navigation runs even if the button unmounts first. The component owns the failure feedback, in a `try/catch` around `mutateAsync` (see "Hooks don't own UI toasts" in `testing-bdd-no-mocks`). No route that writes on mount is needed.
 
-**Correct (the navigation layer fires it when the URL is the trigger):**
+**Correct (a route `action` fires it when the user submits a form):**
 
 ```tsx
-// Route definition: a form POST to /sessions/new runs the action before any component renders.
+// Route /projects/:projectId/sessions/new. The form's POST runs this action; a link or GET visit does not.
 export async function newSessionAction({ params }: ActionFunctionArgs) {
+  if (!params.projectId) throw new Response('Project not found', { status: 404 });
   const { sessionId } = await createSession(params.projectId);
   return redirect(`/sessions/${sessionId}`);
 }
@@ -84,7 +83,7 @@ function NewSessionForm() {
 }
 ```
 
-Use a route `action`, not a `loader`, for a write. A loader runs on every navigation to its route and revalidates after every action on the page, so a loader that creates creates again each time.
+Use a route `action`, not a `loader`, for a write. A loader can run again on navigation and after a successful action, so a write in it can repeat.
 
 **Correct (an effect that survives mount, cleanup, mount):**
 
@@ -101,13 +100,12 @@ function useSessionEvents(sessionId: string, onEvent: (event: MessageEvent<strin
 }
 ```
 
-The effect opens a connection and its cleanup closes it. StrictMode opens, closes, and opens again, and ends with one live connection. No ref guard is needed because nothing breaks when it runs twice. The Effect Event reads the latest `onEvent` without reconnecting when the caller passes a new function (`rerender-useeffect-function-calls`).
+StrictMode opens, closes, and opens again, and ends with one live connection. The Effect Event reads the latest `onEvent` without reconnecting when the caller passes a new function (`rerender-useeffect-function-calls`).
 
 ## Review Smells
 
 - `mutate(...)`, `mutateAsync(...)`, `fetch(..., { method: 'POST' })`, or any create/update/delete call inside `useEffect` or `useLayoutEffect`, unless showing the component is the cause, as with a view impression.
 - A `useRef` flag such as `started`, `didRun`, `hasFired`, or `initialized` checked at the top of an effect.
-- Per-call `onSuccess` or `onError` passed to `mutate` from inside an effect.
 - A route or page whose only job is to perform a write on mount and redirect: a `/new` URL that creates something when visited.
 - A write in a `loader` instead of an `action`.
 - An effect with no cleanup that opens a connection, subscribes, or starts a timer.
