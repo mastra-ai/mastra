@@ -284,6 +284,24 @@ describe.each(['durable', 'evented'] as const)(
         expect(globalRunRegistry.get(run.runId)?.requestContext?.get('tenant')).toBe('original');
       });
 
+      it('a resume whose resolver throws for its caller leaves a context-free retry on the run tenant', async () => {
+        const run = await suspend(engine, seen => ({
+          tools: ({ requestContext }) => {
+            if (requestContext.get('tenant') === 'rejected') throw new Error('resolver unavailable');
+            return { confirm: confirmTool(seen) };
+          },
+        }));
+
+        await expect(
+          run.agent.resumeStream({ confirmed: true }, { runId: run.runId, requestContext: tenant('rejected') }),
+        ).rejects.toThrow('resolver unavailable');
+        expect(run.seen).toEqual([]);
+        expect(globalRunRegistry.get(run.runId)?.requestContext?.get('tenant')).toBe('original');
+
+        expect(await drain(await run.agent.resumeStream({ confirmed: true }, { runId: run.runId }))).toBe('done');
+        expect(run.seen).toEqual([{ confirmed: true, tenant: 'original' }]);
+      });
+
       it('a processor that replaces an assigned tool under the same name', async () => {
         const run = await suspend(engine, seen => ({
           tools: { confirm: confirmTool(seen, z.object({ confirmed: z.string() })) },

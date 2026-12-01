@@ -16025,12 +16025,10 @@ export class Agent<
           });
         } catch (error) {
           this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] resume(${runId}) tool resolution failed: ${error}`);
-          // A resume whose tools cannot be built keeps its context on the run, so a later resume without one
-          // fails the same way instead of running the earlier caller's build.
+          // The run keeps its own context: a later resume without one starts from the run's context, never from
+          // this caller's. Marked rebuilt, it is no longer returned as an execution's live context.
           for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
-            if (!reg) continue;
-            reg.requestContext = resumeRequestContext;
-            reg.requestContextRebuilt = false;
+            if (reg) reg.requestContextRebuilt = true;
           }
           throw error;
         }
@@ -16095,6 +16093,7 @@ export class Agent<
       // resume instead of running beside it, and the run stays parked.
       await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub());
 
+      await this.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
       // A rejected resume must not replace the context of the active segment.
       entry.requestContext = resumeRequestContext;
       entry.requestContextRebuilt = false;
@@ -16103,7 +16102,6 @@ export class Agent<
         globalEntryForContext.requestContext = resumeRequestContext;
         globalEntryForContext.requestContextRebuilt = false;
       }
-      await this.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
     } catch (error) {
       // The segment never started: release the run so it can be resumed again.
       await executionFence.settle(async () => {});
