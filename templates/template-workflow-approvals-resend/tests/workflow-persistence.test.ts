@@ -274,7 +274,7 @@ test('a timed-out recovery transaction rolls back and its late continuation cann
   try {
     await Promise.race([entered, expired]);
     await assert.rejects(expired, /timed out/);
-    await io.drain();
+    await withinFixtureDeadline(io.drain(), 'the timed-out transaction to drain');
     assert.equal((await runtime.repository.get(request.id))?.state, 'awaiting_suspension');
     await io.run(() =>
       runtime.repository.transaction(ops => ops.updateMany(REQUESTS, { id: request.id }, { state: 'revoked' })),
