@@ -1806,7 +1806,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const notePages = new Map(
       (
         await pages
-          .find({ id: { $in: [...new Set(noteRows.map(row => String(row.pageId)))] }, ...live }, noProjection)
+          // Parents are read again, so check their scope again: a page moved out of the reader's scopes
+          // since the note query must not come back with its note.
+          .find(
+            { id: { $in: [...new Set(noteRows.map(row => String(row.pageId)))] }, ...live, ...inScope('scopeId') },
+            noProjection,
+          )
           .toArray()
       ).map(row => [String(row.id), toPage(row)]),
     );

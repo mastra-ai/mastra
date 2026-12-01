@@ -2134,8 +2134,14 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         updatedAt: note.updatedAt,
         type: 'note',
         id: note.id,
+        // The parent is read again, so check it again: a page moved out of the reader's scopes since the
+        // note query must not come back with the note.
         hit: async () => {
-          const page = await this.#pageRow(this.#read, note.pageId);
+          const [page] = await this.#query(
+            this.#read,
+            `SELECT p.* FROM "${T.pages}" p WHERE p.id = ? AND p.deletedAt IS NULL AND ${readable.sql}`,
+            [note.pageId, ...readable.args],
+          );
           return page ? { type: 'note', note, page: toPage(page) } : null;
         },
       });

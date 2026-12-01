@@ -1630,7 +1630,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
         type: 'note',
         id: note.id,
         hit: async () => {
-          const page = await this.#pageRow(this.#read, note.pageId);
+          // The parent is read again, so check it again: a page moved out of the reader's scopes since
+          // the note query must not come back with the note.
+          const [page] = await this.#query(
+            this.#read,
+            `SELECT p.* ${readable.sql} WHERE p.id = ? AND p.deletedAt IS NULL`,
+            [...readable.args, note.pageId],
+          );
           return page ? { type: 'note', note, page: toPage(page) } : null;
         },
       });
