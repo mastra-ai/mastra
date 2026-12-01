@@ -15,7 +15,7 @@ import {
 function createAgent(selection: 'durable' | 'evented' | null, engineType: string, mastra?: Mastra): Agent {
   return {
     experimentalAgent: selection ?? undefined,
-    durable: selection === 'evented' ? { executionEngine: 'evented' } : undefined,
+    durable: selection === 'evented' ? { executionEngine: 'evented', storageVersion: 2 } : undefined,
     getMastraInstance: () => mastra,
     getWorkflow: () => ({ engineType }),
   } as unknown as Agent;
