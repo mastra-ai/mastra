@@ -6,6 +6,7 @@ import { Input } from '@mastra/playground-ui/components/Input';
 import { LogoWithoutText } from '@mastra/playground-ui/components/Logo';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { FactoryHalftoneField } from '@mastra/playground-ui/domains/factory/halftone';
 import { GithubIcon } from '@mastra/playground-ui/icons/GithubIcon';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
@@ -19,9 +20,7 @@ import {
   signInWithPassword,
   signUpWithPassword,
 } from '../domains/auth/services/auth';
-import { FactoryHalftoneField } from '../domains/auth/components/FactoryHalftoneField';
 import { AuthPendingSkeleton } from '../domains/auth/components/RootGuards';
-import '../domains/auth/components/sign-in-page.css';
 
 // Browsers can normalize backslashes into cross-origin redirects.
 export function safeReturnTo(raw?: string): string {

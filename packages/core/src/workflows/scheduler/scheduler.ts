@@ -2,7 +2,8 @@ import { MastraBase } from '../../base';
 import type { PubSub } from '../../events/pubsub';
 import { RegisteredLogger } from '../../logger/constants';
 import type { Schedule, ScheduleTrigger, SchedulesStorage } from '../../storage/domains/schedules/base';
-import { computeNextFire } from './cron';
+import { claimScheduleFire } from './claim';
+import type { ClaimedScheduleFire } from './claim';
 import type { ScheduledWorkflowTrigger, SchedulerConfig } from './types';
 
 const TOPIC_WORKFLOWS = 'workflows';
@@ -225,7 +226,7 @@ export class Scheduler extends MastraBase {
     try {
       // Every adapter returns due rows ordered by nextFireAt, so asking for one
       // row with an unbounded `now` is a bounded earliest-fire lookup.
-      next = await this.#schedulesStore.listDueSchedules(Number.MAX_SAFE_INTEGER, 1);
+      next = await this.#schedulesStore.listDueSchedules(Number.MAX_SAFE_INTEGER, 1, { unscoped: true });
     } catch (err) {
       this.logger.error('Failed to look up the next scheduled fire', { error: err });
       return interval;
@@ -254,11 +255,15 @@ export class Scheduler extends MastraBase {
     let due: Schedule[];
     this.#lastTickBusy = true;
     try {
-      due = await this.#schedulesStore.listDueSchedules(Date.now(), this.#config.batchSize);
+      due = await this.#schedulesStore.listDueSchedules(Date.now(), this.#config.batchSize, { unscoped: true });
     } catch (err) {
       this.logger.error('Failed to list due schedules', { error: err });
       return;
     }
+    // Tenant rows belong to the host's external tick (`runScheduleTick`); the
+    // in-process scheduler only owns unscoped rows, so it never fires or
+    // deletes a tenant's schedule by its local id.
+    due = due.filter(schedule => schedule.tenantId === undefined);
     this.#lastTickBusy = due.length > 0;
 
     for (const schedule of due) {
@@ -426,14 +431,11 @@ export class Scheduler extends MastraBase {
     if (!(await this.#ensureTargetReady(schedule))) return;
     if (!this.#ensureTargetCurrent(schedule)) return;
 
-    const actualFireAt = Date.now();
-
-    let newNextFireAt: number;
-    let completed: boolean;
+    let fire: ClaimedScheduleFire | undefined;
     try {
-      ({ nextFireAt: newNextFireAt, completed } = computeNextFire(schedule, actualFireAt));
+      fire = await claimScheduleFire({ store: this.#schedulesStore, schedule, now: Date.now() });
     } catch (err) {
-      this.logger.error('Failed to compute next fire time for schedule', {
+      this.logger.error('Failed to claim due schedule fire', {
         scheduleId: schedule.id,
         cron: schedule.cron,
         error: err,
@@ -442,34 +444,10 @@ export class Scheduler extends MastraBase {
       return;
     }
 
-    // Deterministic runId so concurrent ticks across processes derive the same id.
-    const runId = `sched_${schedule.id}_${schedule.nextFireAt}`;
-
-    let claimed = false;
-    try {
-      claimed = await this.#schedulesStore.updateScheduleNextFire(
-        schedule.id,
-        schedule.nextFireAt,
-        newNextFireAt,
-        actualFireAt,
-        runId,
-        completed ? 'completed' : undefined,
-      );
-    } catch (err) {
-      this.logger.error('Failed to claim due schedule fire', {
-        scheduleId: schedule.id,
-        runId,
-        error: err,
-      });
-      this.#notifyError(err, schedule.id);
-      return;
-    }
-
-    if (!claimed) {
-      // Another instance won the race, the row was paused/disabled, or the
-      // expected nextFireAt no longer matches. Skip publishing.
-      return;
-    }
+    // Another instance won the race, the row was paused/disabled, or the
+    // expected nextFireAt no longer matches. Skip publishing.
+    if (!fire) return;
+    const { runId, actualFireAt } = fire;
 
     this.logger.info('Claimed schedule occurrence', {
       scheduleId: schedule.id,

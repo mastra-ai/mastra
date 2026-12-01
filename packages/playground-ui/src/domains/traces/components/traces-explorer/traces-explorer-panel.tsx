@@ -39,6 +39,11 @@ export type TracesExplorerPanelDatasetDialogArgs = {
 export type TracesExplorerPanelProps = {
   /** The records of the open trace (Studio: `useOpenTraceQuery`). Omitted while no trace is open. */
   trace?: TracesExplorerOpenTrace;
+  /**
+   * The open trace's spans in the main column: `TracesExplorer.Spans`, or the host's own span view. The
+   * panel only lays it out, so the view draws its own loading and empty states.
+   */
+  spans: ReactNode;
   /** Where the panel opens things (the entity, tools, delegated agents, the trace's own page): the host's callbacks. */
   navigation?: TraceNavigation;
   /** The scorers "Score trace" offers. */
@@ -81,6 +86,7 @@ type DatasetDialogTarget = { traceId: string; rootSpanId: string | undefined };
  */
 export function TracesExplorerPanel({
   trace,
+  spans: spansSlot,
   navigation,
   scorers,
   isLoadingScorers,
@@ -144,8 +150,8 @@ export function TracesExplorerPanel({
         anchorSpanId={anchorSpanId}
         entityType={entityType}
         usage={trace?.usage}
-        rootStreamingTimings={listedRow}
         isLoadingSpans={trace?.isLoading ?? false}
+        spansSlot={spansSlot}
         selectedSpanId={spanId ?? null}
         navigation={navigation}
         fullTrace={trace?.fullTrace}
@@ -177,7 +183,6 @@ export function TracesExplorerPanel({
         onPrevious={handlePreviousTrace}
         onNext={handleNextTrace}
         showPartialThread
-        featuredSpanIds={selection.highlightSpanIds}
         onHighlightSpans={highlightSpans}
         feedbackTabBadge={withFeedback ? trace?.feedbackCount : undefined}
         feedbackTabSlot={

@@ -14,6 +14,7 @@ export interface AvailableModelsFilter {
  */
 export const factoryWebKeys = {
   providers: () => ['providers'] as const,
+  customProviders: () => ['custom-providers'] as const,
   mastraGatewayCredits: () => ['mastra-gateway-credits'] as const,
   availableModels: (filter?: AvailableModelsFilter) =>
     filter ? (['available-models', filter] as const) : (['available-models'] as const),

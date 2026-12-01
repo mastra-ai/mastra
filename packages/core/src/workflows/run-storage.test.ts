@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryDB } from '../storage/domains/inmemory-db';
 import { WorkflowsInMemory } from '../storage/domains/workflows/inmemory';
 import { createRunStorage } from './run-storage';
@@ -133,6 +133,87 @@ describe('RunStorage on storage v2', () => {
     await runStorage.writeSnapshot(snapshot());
     await runStorage.delete();
     expect(await runStorage.loadHeader()).toBeNull();
+  });
+
+  describe('a step write with a header patch', () => {
+    const claim = { status: 'running' as const, activePaths: [1], expectedStatus: 'running' as const };
+
+    /** Writes a step with the claim on a run stored as `status`, recording the store calls made. */
+    async function claimOn(status: string, { inAppend }: { inAppend: boolean }) {
+      const { store, runStorage } = storageFor(2);
+      await runStorage.writeSnapshot(snapshot({ status }));
+      vi.spyOn(store, 'supportsAppendHeaderPatch').mockReturnValue(inAppend);
+      const calls: string[] = [];
+      for (const method of ['appendWorkflowRunEntries', 'updateWorkflowRunHeader', 'loadWorkflowRunHeader'] as const) {
+        const original = store[method].bind(store) as (...args: any[]) => any;
+        vi.spyOn(store, method).mockImplementation(async (...args: any[]) => {
+          calls.push(method === 'appendWorkflowRunEntries' && args[0].headerPatch ? `${method}+patch` : method);
+          return original(...args);
+        });
+      }
+      const written = await runStorage.writeStepResult({
+        stepId: 'a',
+        result: ok(1),
+        requestContext,
+        headerPatch: claim,
+      });
+      return {
+        written,
+        calls: [...calls],
+        stored: await store.loadWorkflowRunHeader({ workflowName: 'wf', runId: 'r' }),
+      };
+    }
+
+    it.each([
+      ['running', true],
+      ['canceled', false],
+    ])('on a %s run, makes the old two calls where the store cannot patch in the append', async (status, applied) => {
+      const one = await claimOn(status, { inAppend: true });
+      const two = await claimOn(status, { inAppend: false });
+
+      expect(one.calls).toEqual(['appendWorkflowRunEntries+patch']);
+      expect(two.calls).toEqual([
+        'appendWorkflowRunEntries',
+        'updateWorkflowRunHeader',
+        ...(applied ? [] : ['loadWorkflowRunHeader']),
+      ]);
+      // The same outcome either way: the step, the header, and what the caller is told.
+      for (const { written, stored } of [one, two]) {
+        expect(written).toEqual({
+          results: { a: ok(1) },
+          seq: expect.any(Number),
+          header: { applied, stored: stored!.header },
+        });
+        expect(stored!.header).toMatchObject(applied ? { status: 'running', activePaths: [1] } : { status });
+      }
+      expect(one.stored!.header).toEqual(two.stored!.header);
+    });
+
+    it('reads the header again when a store that patches in the append leaves it out of its result', async () => {
+      const { store, runStorage } = storageFor(2);
+      await runStorage.writeSnapshot(snapshot({ status: 'success' }));
+      const append = store.appendWorkflowRunEntries.bind(store);
+      vi.spyOn(store, 'appendWorkflowRunEntries').mockImplementation(async args => {
+        const { header: _header, ...written } = (await append(args))!;
+        return written;
+      });
+
+      const written = await runStorage.writeStepResult({
+        stepId: 'a',
+        result: ok(1),
+        requestContext,
+        headerPatch: claim,
+      });
+
+      expect(written?.header).toEqual({ applied: false, stored: expect.objectContaining({ status: 'success' }) });
+    });
+
+    it('patches nothing for a run that isn’t stored', async () => {
+      const { runStorage } = storageFor(2);
+      expect(
+        await runStorage.writeStepResult({ stepId: 'a', result: ok(1), requestContext, headerPatch: claim }),
+      ).toEqual({ results: {}, header: { applied: false, stored: null } });
+    });
   });
 });
 

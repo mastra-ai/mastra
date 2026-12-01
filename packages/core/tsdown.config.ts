@@ -72,6 +72,8 @@ const browserSafeEntries = [
   'storage/dashboards.cjs',
   'llm/reasoning/index.js',
   'llm/reasoning/index.cjs',
+  'memory/om-events/index.js',
+  'memory/om-events/index.cjs',
 ];
 
 function findBrowserUnsafeImports(distDir: string, entry: string): string[] {
@@ -116,6 +118,7 @@ export default defineConfig({
     'src/test-utils/llm-mock.ts',
     'src/a2a/client.ts',
     'src/llm/reasoning/index.ts',
+    'src/memory/om-events/index.ts',
     'src/a2a/v1.ts',
     'src/processors/index.ts',
     'src/zod-to-json.ts',

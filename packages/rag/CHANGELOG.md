@@ -1,5 +1,25 @@
 # @mastra/rag
 
+## 2.8.3-alpha.4
+
+### Patch Changes
+
+- Honor `nodes` during title metadata extraction by generating candidates from only the first configured chunks of each document while applying the combined title to every eligible chunk. ([#32057](https://github.com/mastra-ai/mastra/pull/32057))
+
+  Fixes #31961.
+
+- Updated dependencies [[`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b)]:
+  - @mastra/core@1.87.0-alpha.17
+
+## 2.8.3-alpha.3
+
+### Patch Changes
+
+- Report correct start indexes for sentence and recursive chunks when whitespace normalization prevents the chunk from being found as a literal substring of the source. ([#31882](https://github.com/mastra-ai/mastra/pull/31882))
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+
 ## 2.8.3-alpha.2
 
 ### Patch Changes

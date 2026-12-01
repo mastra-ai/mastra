@@ -29,8 +29,10 @@ export interface SessionSearchResult {
   title: string;
   context: readonly string[];
   identifier?: string;
-  /** The row's own words, which the palette's filter reads; see {@link matchingResults}. */
+  /** The row's own words, which the palette ranks; see {@link matchingResults}. */
   value: string;
+  /** The typed words, once the board's search has kept the row; see {@link matchingResults}. */
+  keywords?: readonly string[];
   /** What the shared search reads of the row: its card's, and its own words. */
   search: SearchableCard;
   path: string;
@@ -44,8 +46,10 @@ export interface WorkItemSearchResult {
   title: string;
   context: readonly string[];
   identifier?: string;
-  /** The row's own words, which the palette's filter reads; see {@link matchingResults}. */
+  /** The row's own words, which the palette ranks; see {@link matchingResults}. */
   value: string;
+  /** The typed words, once the board's search has kept the row; see {@link matchingResults}. */
+  keywords?: readonly string[];
   /** What the shared search reads of the row: its card's, and its own words. */
   search: SearchableCard;
   path: string;
@@ -94,20 +98,19 @@ function rowSearch(item: WorkItem | undefined, value: string): SearchableCard {
 }
 
 /**
- * The rows that answer every typed term, read by the board's own search (`matchesSearch`), each with
- * the typed words added to its `value`. The palette's filter keeps a row whose `value` holds every
- * typed word, so it keeps exactly these: `#12` never keeps `#123`, and a link to any page of a pull
- * request keeps the card it rides on. Render only these.
+ * The rows that answer every typed term, read by the board's own search (`matchesSearch`), each
+ * carrying the typed words as keywords. The palette keeps a row when every typed word is in its
+ * `value` or its keywords, so it keeps exactly these: `#12` never keeps `#123`, and a link to any page
+ * of a pull request keeps the card it rides on. Keywords rank below the row's own words, so a row
+ * found only through its links or ids shows after the rows whose title matches. Render only these.
  */
 export function matchingResults<T extends { value: string; search: SearchableCard }>(
   results: readonly T[],
   terms: readonly SearchTerm[],
-): readonly T[] {
+): readonly (T & { keywords?: readonly string[] })[] {
   if (terms.length === 0) return results;
-  const words = terms.map(term => term.word);
-  return results
-    .filter(result => matchesSearch(result.search, terms))
-    .map(result => ({ ...result, value: joinValue([result.value, ...words]) }));
+  const keywords = terms.map(term => term.word);
+  return results.filter(result => matchesSearch(result.search, terms)).map(result => ({ ...result, keywords }));
 }
 
 function buildValue(

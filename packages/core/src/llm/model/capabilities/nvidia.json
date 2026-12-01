@@ -2,31 +2,16 @@
   "attachment": [
     "black-forest-labs/flux_1-kontext-dev",
     "black-forest-labs/flux_2-klein-4b",
-    "deepseek-ai/deepseek-v4.1-flash",
-    "google/diffusiongemma-26b-a4b-it",
-    "google/gemma-3-12b-it",
-    "google/gemma-3-4b-it",
-    "google/gemma-4-31b-it",
     "google/google-paligemma",
-    "meta/llama-3.2-11b-vision-instruct",
-    "meta/llama-3.2-90b-vision-instruct",
-    "meta/llama-guard-4-12b",
-    "meta/muse-glimmer-30b",
     "minimaxai/minimax-m3.1-flash",
     "mistralai/mistral-large-4-1t-a52b",
-    "moonshotai/kimi-k2.6",
     "moonshotai/kimi-k3.1-pro",
     "nvidia/active-speaker-detection",
     "nvidia/bevformer",
-    "nvidia/cosmos-reason2-8b",
-    "nvidia/cosmos-transfer2_5-2b",
-    "nvidia/llama-nemotron-embed-vl-1b-v2",
-    "nvidia/llama-nemotron-rerank-vl-1b-v2",
     "nvidia/magpie-tts-zeroshot",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3.5-content-safety",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "nvidia/nemotron-voicechat",
     "nvidia/sparsedrive",
     "nvidia/streampetr",
     "nvidia/studiovoice",
@@ -37,92 +22,39 @@
     "z-ai/glm-5.3-flash"
   ],
   "temperature": [
-    "deepseek-ai/deepseek-v4.1-flash",
-    "google/diffusiongemma-26b-a4b-it",
-    "google/gemma-3-12b-it",
-    "google/gemma-3-4b-it",
-    "google/gemma-4-31b-it",
     "google/google-paligemma",
-    "meta/llama-3.2-11b-vision-instruct",
-    "meta/llama-3.2-90b-vision-instruct",
-    "meta/llama-guard-4-12b",
-    "meta/muse-glimmer-30b",
     "minimaxai/minimax-m3.1-flash",
     "mistralai/mistral-large-4-1t-a52b",
-    "moonshotai/kimi-k2.6",
-    "nvidia/cosmos-reason2-8b",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-content-safety",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "nvidia/nemotron-voicechat",
-    "openai/gpt-oss-20b",
     "openai/whisper-large-v3",
     "poolside/laguna-xs-2.1",
     "stepfun-ai/step-5-preview",
     "z-ai/glm-5.3-flash"
   ],
   "structuredOutput": [
-    "deepseek-ai/deepseek-v4.1-flash",
-    "meta/llama-3.2-11b-vision-instruct",
-    "meta/muse-glimmer-30b",
     "minimaxai/minimax-m3.1-flash",
     "mistralai/mistral-large-4-1t-a52b",
-    "moonshotai/kimi-k2.6",
     "moonshotai/kimi-k3.1-pro",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "openai/gpt-oss-20b",
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "meta/muse-glimmer-30b": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "max"]
-      }
-    ],
-    "moonshotai/kimi-k2.6": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "moonshotai/kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "stepfun-ai/step-5-preview": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "openai/gpt-oss-20b": [
+    "mistralai/mistral-large-4-1t-a52b": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "deepseek-ai/deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "google/diffusiongemma-26b-a4b-it": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "google/gemma-4-31b-it": [
-      {
-        "type": "toggle"
+        "values": ["none", "high"]
       }
     ],
     "z-ai/glm-5.3-flash": [
@@ -131,9 +63,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
+    "minimaxai/minimax-m3.1-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "nvidia/nemotron-3-ultra-550b-a55b": [
@@ -147,11 +80,6 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-content-safety": [
-      {
-        "type": "toggle"
-      }
-    ],
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
       {
         "type": "toggle"
@@ -162,21 +90,25 @@
         "max": 32768
       }
     ],
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/nemotron-3.5-content-safety": [
+      {
+        "type": "toggle"
+      }
+    ],
     "nvidia/nemotron-3.5-lightning-30b-a3b": [
       {
         "type": "toggle"
       }
     ],
-    "minimaxai/minimax-m3.1-flash": [
+    "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "mistralai/mistral-large-4-1t-a52b": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
+        "values": ["low", "high", "max"]
       }
     ]
   }

@@ -7,7 +7,7 @@ description: "Browse STACKIT model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/stackit.svg" alt="STACKIT logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />STACKIT
 
-Access 8 STACKIT models through Mastra's model router. Authentication is handled automatically using the `STACKIT_API_KEY` environment variable.
+Access 7 STACKIT models through Mastra's model router. Authentication is handled automatically using the `STACKIT_API_KEY` environment variable.
 
 Learn more in the [STACKIT documentation](https://docs.stackit.cloud/products/data-and-ai/ai-model-serving/basics/available-shared-models).
 
@@ -53,7 +53,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": false,
     "contextWindow": 128000,
-    "maxOutput": 4096,
+    "maxOutput": 128000,
     "inputCost": 0.53,
     "outputCost": 0.76
   },

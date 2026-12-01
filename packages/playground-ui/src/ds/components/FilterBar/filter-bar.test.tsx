@@ -51,6 +51,7 @@ function Harness({
   readOnlyIds = [],
   nonRemovableIds = [],
   describeSuggestionsError,
+  closeOnCommit,
 }: {
   initial?: FilterBarItem[];
   fields?: FilterBarField[];
@@ -59,6 +60,7 @@ function Harness({
   readOnlyIds?: string[];
   nonRemovableIds?: string[];
   describeSuggestionsError?: (error: unknown) => string | undefined;
+  closeOnCommit?: boolean;
 }) {
   const [items, setItems] = useState<FilterBarItem[]>(initial);
   return (
@@ -85,7 +87,7 @@ function Harness({
       ) : (
         <FilterBar.Chips />
       )}
-      <FilterBar.Input placeholder="Filter" />
+      <FilterBar.Input placeholder="Filter" closeOnCommit={closeOnCommit} />
     </FilterBar>
   );
 }
@@ -262,6 +264,43 @@ describe('FilterBar', () => {
 
       const first = await screen.findByRole('option', { name: 'Status' });
       await waitFor(() => expect(first.hasAttribute('data-highlighted')).toBe(true));
+    });
+
+    it('closes the list once a chip is committed when asked, ArrowDown reopening it on the fields', async () => {
+      render(<Harness closeOnCommit />);
+      const input = getInput();
+      input.focus();
+      await screen.findByRole('option', { name: 'Status' });
+      key('Enter');
+      await screen.findByRole('option', { name: 'is' });
+      key('Enter');
+      await screen.findByRole('option', { name: 'Running' });
+      key('Enter');
+
+      expect(getChips()).toHaveLength(1);
+      await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+      expect(document.activeElement).toBe(input);
+
+      key('ArrowDown');
+      expect(await screen.findByRole('option', { name: 'Status' })).toBeTruthy();
+    });
+
+    it('closes the list once Done commits several values when asked', async () => {
+      render(<Harness closeOnCommit />);
+      getInput().focus();
+      type('tags');
+      await screen.findByRole('option', { name: 'Tags' });
+      key('Enter');
+      await screen.findByRole('option', { name: 'prod' });
+      key('Enter');
+      // A pointer press moves focus to the button, so the commit hands it back to the input.
+      const done = await screen.findByRole('button', { name: /^Done/ });
+      done.focus();
+      fireEvent.click(done);
+
+      expect(getChips()).toHaveLength(1);
+      await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+      expect(document.activeElement).toBe(getInput());
     });
 
     it('keeps the draft when the input itself is clicked mid-flow', async () => {

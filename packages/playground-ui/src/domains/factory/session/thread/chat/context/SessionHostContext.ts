@@ -6,6 +6,7 @@ import type {
   WorkItem,
   ChangeRequestProvider,
   PullRequestSubscription,
+  InstalledBoardInfo,
 } from '@mastra/client-js';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { createContext, useContext } from 'react';
@@ -119,9 +120,9 @@ export interface SessionHostData {
   /** Refreshes the project's session lists and activity, and its cards. */
   invalidateSessions(projectId: string | undefined): Promise<void>;
   /** The card the open thread works on. Absent where sessions have no cards. */
-  useSessionCard?(): { item: WorkItem | undefined };
+  useSessionCard?(): SessionCardState;
   /** The repository the open session works in. */
-  useSessionRepository?(): { repository: LinkedRepositoryPayload | undefined };
+  useSessionRepository?(): SessionRepositoryState;
   /** Pull requests a thread follows. Absent where threads can't follow pull requests. */
   pullRequestSubscriptions?: {
     use(
@@ -132,6 +133,25 @@ export interface SessionHostData {
     ): UseQueryResult<PullRequestSubscription[]>;
     invalidate(sessionId: string, threadId: string | undefined, provider: ChangeRequestProvider): void;
   };
+}
+
+/** The card the open thread works on, with the session's other cards and the boards they sit on. */
+export interface SessionCardState {
+  item: WorkItem | undefined;
+  sessionItems: readonly WorkItem[];
+  board: InstalledBoardInfo | undefined;
+  boards: readonly InstalledBoardInfo[] | undefined;
+  loading: boolean;
+  failed: boolean;
+  boardsLoading: boolean;
+  boardsFailed: boolean;
+}
+
+export interface SessionRepositoryState {
+  repository: LinkedRepositoryPayload | undefined;
+  provider: ChangeRequestProvider;
+  loading: boolean;
+  failed: boolean;
 }
 
 export const SessionHostContext = createContext<SessionHost | null>(null);

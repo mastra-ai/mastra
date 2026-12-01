@@ -1,4 +1,5 @@
 import type { InstalledPhaseInfo } from '@mastra/client-js';
+import { useBoardAgents } from '@mastra/react/hooks/factory';
 import { BoardPhaseSetupCard } from './board-phase-setup-card';
 import { PhaseSetupHoverCard } from './phase-setup';
 import type { PhaseSetupHandle } from './phase-setup';
@@ -16,6 +17,7 @@ export function BoardPhaseSetupHoverCard({
   phases: readonly InstalledPhaseInfo[];
 }) {
   const arrivals = usePhaseArrivals(factoryId, boardId, phases[0]?.id);
+  const agents = useBoardAgents(factoryId).data;
   return (
     <PhaseSetupHoverCard handle={handle}>
       {payload => {
@@ -32,6 +34,7 @@ export function BoardPhaseSetupHoverCard({
             arriving={arrivals.into && (arrivals.into.get(phase.id) ?? [])}
             rulesLoading={arrivals.loading}
             boards={arrivals.boards}
+            agents={agents}
           />
         );
       }}

@@ -291,8 +291,8 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
 
     // Prefer the profile stamped into event metadata at record time: it works
     // regardless of the auth provider's ability to resolve a user by id
-    // (MastraAuthStudio's getUser() always returns null, WorkOS looks up by
-    // id but every provider stamps here uniformly).
+    // (MastraAuthStudio needs a platform credential to list org members, and
+    // former members never resolve), and every provider stamps it uniformly.
     const profiles: Record<string, WireAuditActor> = {};
     for (const event of events) {
       if (event.actorType !== 'human') continue;

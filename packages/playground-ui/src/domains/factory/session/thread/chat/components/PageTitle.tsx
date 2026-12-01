@@ -4,18 +4,14 @@ import { useRouteSessionId, useSessionHost } from '../context/SessionHostContext
 import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { workItemReference } from '@/domains/factory';
-
-const noSessionCard = () => ({ item: undefined });
-const noSessionRepository = () => ({ repository: undefined });
+import { useHostSessionCard, useHostSessionRepository } from '@/domains/factory/card-panel/use-session-panel';
 
 /** Tab title for the open thread: the session card's reference (`PR #1567`, `ENG-123`), else the thread title. */
 export function PageTitle() {
   const { factoryProjectId: factoryId, threadId, data } = useSessionHost();
-  const useSessionCard = data.useSessionCard ?? noSessionCard;
-  const useSessionRepository = data.useSessionRepository ?? noSessionRepository;
   const routeSessionId = useRouteSessionId();
-  const { item } = useSessionCard();
-  const { repository } = useSessionRepository();
+  const { item } = useHostSessionCard();
+  const { repository } = useHostSessionRepository();
 
   const { threads } = useChatSessionActions();
 

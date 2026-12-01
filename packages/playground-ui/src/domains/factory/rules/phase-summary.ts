@@ -1,4 +1,4 @@
-import type { InstalledPhaseInfo } from '@mastra/client-js';
+import type { BoardCatalogResponse, InstalledPhaseInfo } from '@mastra/client-js';
 import { PHASE_TOOLS } from './board-draft';
 import { describeRule } from './condition-fields';
 
@@ -18,6 +18,19 @@ export function startsText(phase: { autoStart?: boolean; autoStartWhen?: CardRul
 
 export function approvalText(exitTool: ExitTool): string {
   return exitTool.autoApprove ? onItsOwn('Approved on its own', exitTool.autoApproveWhen) : 'A person approves it';
+}
+
+/**
+ * The agent a phase names when it is not the default: its name, or its id when the host gave it
+ * none. The catalog lists the default agent first, and a server older than phase agents lists none.
+ */
+export function phaseAgentName(
+  phase: Pick<InstalledPhaseInfo, 'agentId'>,
+  agents: BoardCatalogResponse['agents'],
+): string | undefined {
+  const defaultAgent = agents?.[0];
+  if (!defaultAgent || !phase.agentId || phase.agentId === defaultAgent.id) return undefined;
+  return agents?.find(agent => agent.id === phase.agentId)?.name || phase.agentId;
 }
 
 export function toolLabel(id: string): string {

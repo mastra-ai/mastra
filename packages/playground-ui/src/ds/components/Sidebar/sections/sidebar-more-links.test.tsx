@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../sidebar';
+import { emptySidebarLayout, serializeSidebarLayout } from './sidebar-layout';
 import type { SidebarSection } from './sidebar-sections';
 import type { LinkComponentProps } from '@/ds/types/link-component';
 
@@ -102,7 +103,9 @@ describe('Sidebar.Sections', () => {
       await choosePlacement('Workspaces', 'Hide in More menu');
       expect(navigation().queryByRole('link', { name: 'Workspaces' })).toBeNull();
       await waitFor(() =>
-        expect(localStorage.getItem(otherStorageKey)).toBe(JSON.stringify({ 'primitives:Workspaces': 'more' })),
+        expect(localStorage.getItem(otherStorageKey)).toBe(
+          serializeSidebarLayout({ ...emptySidebarLayout, placements: { 'primitives:Workspaces': 'more' } }),
+        ),
       );
       expect(localStorage.getItem(storageKey)).toBe(firstScope);
 
@@ -125,24 +128,15 @@ describe('Sidebar.Sections', () => {
     await waitFor(() => expect(document.activeElement).toBe(more));
   });
 
-  it('returns focus to the right-clicked link when the Customize dialog closes', async () => {
-    localStorage.setItem(storageKey, JSON.stringify({ 'primitives:Tools': 'sidebar' }));
+  it('offers no right-click menu on links: Customize sidebar opens from More only', () => {
     renderSections();
-    const tools = navigation().getByRole('link', { name: 'Tools' });
-    fireEvent.contextMenu(tools);
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Customize sidebar…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Customize sidebar' });
-    fireEvent.keyDown(dialog, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(tools));
+    fireEvent.contextMenu(navigation().getByRole('link', { name: 'Agents' }));
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('returns focus to the More row that appears when the only optional link is hidden', async () => {
+  it('returns focus to More after hiding the only optional link', async () => {
     renderSections([{ key: 'build', links: [], moreLinks: [{ name: 'Workspaces', url: '/workspaces' }] }]);
-    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
-    fireEvent.contextMenu(navigation().getByRole('link', { name: 'Workspaces' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Customize sidebar…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Customize sidebar' });
+    const dialog = await openCustomizeDialog();
     fireEvent.click(within(dialog).getByRole('combobox', { name: 'Workspaces placement' }));
     const option = await screen.findByRole('option', { name: 'Hide in More menu' });
     fireEvent.pointerDown(option, { pointerType: 'mouse' });
@@ -184,26 +178,6 @@ describe('Sidebar.Sections', () => {
     localStorage.setItem(storageKey, JSON.stringify({ 'primitives:Tools': 'hidden' }));
     renderSections(sections, '/tools');
     expect(navigation().getByRole('link', { name: 'Tools' }).getAttribute('aria-current')).toBe('page');
-  });
-
-  it('changes a shown link placement from its right-click menu', async () => {
-    localStorage.setItem(storageKey, JSON.stringify({ 'primitives:Tools': 'sidebar' }));
-    renderSections();
-    fireEvent.contextMenu(navigation().getByRole('link', { name: 'Tools' }));
-    const hideInMore = await screen.findByRole('menuitemradio', { name: 'Hide in More menu' });
-    expect(screen.getByRole('menuitemradio', { name: 'Always show' }).getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(hideInMore);
-    await waitFor(() => expect(navigation().queryByRole('link', { name: 'Tools' })).toBeNull());
-    expect(localStorage.getItem(storageKey)).toBe(JSON.stringify({ 'primitives:Tools': 'more' }));
-  });
-
-  it('opens Customize sidebar from a right-click menu', async () => {
-    localStorage.setItem(storageKey, JSON.stringify({ 'primitives:Tools': 'sidebar' }));
-    renderSections();
-    fireEvent.contextMenu(navigation().getByRole('link', { name: 'Tools' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Customize sidebar…' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Customize sidebar' });
-    expect(within(dialog).getByRole('combobox', { name: 'Tools placement' }).textContent).toContain('Always show');
   });
 
   it('keeps More once every optional link is shown, so they can be hidden again', async () => {
@@ -258,18 +232,21 @@ describe('Sidebar.Sections', () => {
     expect(navigation().queryByRole('link', { name: 'Tools' })).toBeNull();
   });
 
-  it('shows a single optional link without a More row until it is hidden', () => {
-    const single: SidebarSection[] = [
-      { key: 'infrastructure', links: [], moreLinks: [{ name: 'Workspaces', url: '/workspaces' }] },
-    ];
-    const first = renderSections(single);
+  it('keeps a single optional link in place, with More holding only Customize sidebar', async () => {
+    renderSections([{ key: 'infrastructure', links: [], moreLinks: [{ name: 'Workspaces', url: '/workspaces' }] }]);
     expect(navigation().getByRole('link', { name: 'Workspaces' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
-    first.unmount();
-    localStorage.setItem(storageKey, JSON.stringify({ 'infrastructure:Workspaces': 'more' }));
-    renderSections(single);
-    expect(navigation().queryByRole('link', { name: 'Workspaces' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'More' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Customize sidebar']);
+  });
+
+  it('gives the last group a More row when no group folds anything, so Customize sidebar stays reachable', () => {
+    renderSections([
+      { key: 'main', links: [{ name: 'Agents', url: '/agents' }] },
+      { key: 'infra', title: 'Infrastructure', links: [{ name: 'Deploys', url: '/deploys' }] },
+    ]);
+    const more = screen.getAllByRole('button', { name: 'More' });
+    expect(more).toHaveLength(1);
+    expect(screen.getByRole('region', { name: 'Infrastructure' }).contains(more[0] ?? null)).toBe(true);
   });
 
   it('keeps a choice when the link URL changes between projects', async () => {
