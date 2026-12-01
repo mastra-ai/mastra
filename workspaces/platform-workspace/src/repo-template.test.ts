@@ -2,6 +2,7 @@ import {
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
+  guardedRepoSteps,
   repoSetupMarkerPath,
   setupMarkerContent,
 } from '@internal/workspace';
@@ -715,7 +716,7 @@ describe('createRepoTemplate with repos', () => {
     expect(serializeSandboxTemplate(again!)).toEqual(serializeSandboxTemplate(publicFirst!));
   });
 
-  it('wraps only the setup steps when continueOnSetupFailure is set', async () => {
+  it("guards each repository's steps, and only those, when continueOnSetupFailure is set", async () => {
     const guarded = await createRepoTemplate({
       repos: [{ getRepositoryAccess: accessFor(widgets), setupCommand: 'exit 7' }],
       workspaceSetupCommand: 'touch .ready',
@@ -729,24 +730,28 @@ describe('createRepoTemplate with repos', () => {
       resolveHead: headOf(SHA_1),
     })!();
 
-    const guardedOps = serializeSandboxTemplate(guarded!).operations;
-    const plainOps = serializeSandboxTemplate(plain!).operations;
-    const guardStep = {
-      method: 'runCmd',
-      args: [
-        `( cd "widgets" && sh -c 'exit 7' ) || { mkdir -p ".mastra-sandbox" && grep -qxF -- 'widgets' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' 'widgets' >> "${SETUP_FAILED_MARKER_PATH}"; }`,
-      ],
-    };
-    expect(guardedOps[3]).toEqual(guardStep);
-    expect(plainOps[3]).toEqual({ method: 'runCmd', args: ['cd "widgets" && exit 7'] });
-    // Clone, pin, marker and workspace steps are identical in both.
-    const rest = (ops: typeof guardedOps) => ops.filter((_, i) => i !== 3);
-    expect(rest(guardedOps)).toEqual(rest(plainOps));
-    expect(
-      rest(guardedOps)
-        .map(op => String(op.args[0]))
-        .some(a => a.includes('|| {')),
-    ).toBe(false);
+    const commands = (template: typeof guarded) =>
+      serializeSandboxTemplate(template!).operations.map(op => String(op.args[0]));
+    const plainCommands = commands(plain);
+    expect(plainCommands.slice(0, 5)).toEqual([
+      `git clone --depth=1 --single-branch '${widgets}' 'widgets'`,
+      `git -C "widgets" fetch origin ${SHA_1}`,
+      `git -C "widgets" checkout ${SHA_1}`,
+      'cd "widgets" && exit 7',
+      markerStepAt(repoSetupMarkerPath('widgets'), 'exit 7').args[0],
+    ]);
+    expect(commands(guarded).slice(0, 5)).toEqual(
+      guardedRepoSteps({
+        repoDir: 'widgets',
+        cloneCommand: plainCommands[0]!,
+        pinCommands: plainCommands.slice(1, 3),
+        setupCommands: ['exit 7'],
+        markerCommand: plainCommands[4]!,
+        continueOnFailure: true,
+      }),
+    );
+    // The workspace steps still fail the build.
+    expect(commands(guarded).slice(5)).toEqual(plainCommands.slice(5));
   });
 
   it('clones a repository unpinned when its head cannot be resolved, keeping the others pinned', async () => {

@@ -1699,6 +1699,49 @@ describe('Scorer Utils', () => {
         expect(result.score).toBe(1);
         expect(result.extraSteps).toEqual(['extra']);
       });
+
+      it('should give the same score in any order of loose and specific expected steps', () => {
+        const actual: Trajectory = {
+          steps: [
+            { stepType: 'tool_call', name: 'search', toolArgs: { q: 'dogs' } },
+            { stepType: 'tool_call', name: 'search', toolArgs: { q: 'cats' } },
+          ],
+        };
+        const anySearch: ExpectedStep = { name: 'search' };
+        const dogSearch: ExpectedStep = { stepType: 'tool_call', name: 'search', toolArgs: { q: 'dogs' } };
+
+        for (const steps of [
+          [anySearch, dogSearch],
+          [dogSearch, anySearch],
+        ]) {
+          const result = compareTrajectories(actual, { steps }, { ordering: 'unordered' });
+          expect(result.score).toBe(1);
+          expect(result.missingSteps).toEqual([]);
+        }
+      });
+
+      it('should compare tool results field by field when their toJSON depends on the key', () => {
+        // toJSON gets '' for a field value and the field name when the whole step is serialized
+        const result = (value: string) => ({ toJSON: (key: string) => (key === '' ? value : 'same') });
+        const call = (q: number, toolResult: Record<string, unknown>): ToolCallStep => ({
+          stepType: 'tool_call',
+          name: 'fetch',
+          toolArgs: { q },
+          toolResult,
+        });
+        const actual: Trajectory = { steps: [call(1, result('A')), call(1, result('B')), call(2, result('B'))] };
+        const anyQ1: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolArgs: { q: 1 } };
+        const resultA: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolResult: result('A') };
+        const resultB: ExpectedStep = { stepType: 'tool_call', name: 'fetch', toolResult: result('B') };
+
+        for (const steps of [
+          [anyQ1, resultA, resultB],
+          [anyQ1, resultB, resultA],
+          [resultB, anyQ1, resultA],
+        ]) {
+          expect(compareTrajectories(actual, { steps }, { ordering: 'unordered' }).score).toBe(1);
+        }
+      });
     });
 
     describe('ExpectedStep matching', () => {

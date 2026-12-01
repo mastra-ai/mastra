@@ -11,14 +11,42 @@ class HandlerFailure extends Error {
 }
 export const isHandlerFailure = (reason: unknown) => reason instanceof HandlerFailure;
 
+// Why a stream that sent nothing, comments included, for `idleTimeoutMs` was given up: its connection is taken for dead.
+export class StreamIdleTimeout extends Error {
+  constructor(idleTimeoutMs: number) {
+    super(`The stream sent nothing for ${idleTimeoutMs} ms`);
+    this.name = 'StreamIdleTimeout';
+  }
+}
+
+// The next read, failing with StreamIdleTimeout once nothing arrives for `idleTimeoutMs`.
+async function readWithin(reader: ReadableStreamDefaultReader<Uint8Array>, idleTimeoutMs: number | undefined) {
+  if (idleTimeoutMs === undefined) return reader.read();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const idle = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new StreamIdleTimeout(idleTimeoutMs)), idleTimeoutMs);
+  });
+  try {
+    return await Promise.race([reader.read(), idle]);
+  } catch (error) {
+    // The connection is dead: close it so nothing is left waiting on it.
+    if (error instanceof StreamIdleTimeout) void reader.cancel(error).catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sharedProcessMastraStream({
   stream,
   onChunk,
   signal,
+  idleTimeoutMs,
 }: {
   stream: globalThis.ReadableStream<Uint8Array>;
   onChunk: (chunk: any) => void | Promise<void>;
   signal?: AbortSignal;
+  idleTimeoutMs?: number;
 }) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
@@ -29,7 +57,7 @@ async function sharedProcessMastraStream({
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithin(reader, idleTimeoutMs);
 
       if (done) break;
 
@@ -87,14 +115,18 @@ export async function processMastraStream({
   stream,
   onChunk,
   signal,
+  idleTimeoutMs,
 }: {
   stream: globalThis.ReadableStream<Uint8Array>;
   onChunk: (chunk: ChunkType) => void | Promise<void>;
   signal?: AbortSignal;
+  /** Fails with StreamIdleTimeout when the stream sends nothing, comments included, for this long. */
+  idleTimeoutMs?: number;
 }) {
   return sharedProcessMastraStream({
     stream,
     onChunk,
     signal,
+    idleTimeoutMs,
   });
 }

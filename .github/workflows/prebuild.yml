@@ -135,10 +135,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           changed_files=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
-          # The package instructions and the generated changelog are exempt.
+          # The package instructions, the generated changelog and the Vitest config are exempt:
+          # none of them reach generated applications.
           deployer_file=$(printf '%s\n' "$changed_files" \
             | grep '^packages/deployer/' \
-            | grep -vxE 'packages/deployer/(AGENTS|CHANGELOG)\.md' \
+            | grep -vxE 'packages/deployer/((AGENTS|CHANGELOG)\.md|vitest\.config\.ts)' \
             | head -n 1 || true)
           if [ -z "$deployer_file" ]; then
             echo "No deployer changes."
@@ -247,13 +248,19 @@ jobs:
       # Reads the PR's labels (full-tests).
       issues: read
     steps:
+      # Two commits: a pull request checks out its merge commit, whose first parent is the
+      # base branch. Compute affected test files fetches more history only for stacked PRs.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          fetch-depth: 0
-          # Partial clone: name-only diffs need trees, not blob contents.
-          filter: blob:none
+          fetch-depth: 2
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -281,6 +288,7 @@ jobs:
           BASE_SHA: ${{ needs.changes.outputs.base_sha }}
           HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
           FULL_SUITE: ${{ needs.changes.outputs.full_suite }}
+          BASE_REF: ${{ github.base_ref }}
           AFFECTED_TESTS_CACHE: ${{ runner.temp }}/affected-graph.json
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
@@ -306,6 +314,16 @@ jobs:
             fi
           fi
           export FULL_TESTS_LABEL
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && { [ "$BASE_REF" = main ] || [ "$BASE_REF" = 0.x ]; }; then
+            # HEAD is the merge commit, so diffing its first parent gives the PR's changes.
+            DIFF_BASE=$(git rev-parse HEAD^1)
+            DIFF_HEAD=$(git rev-parse HEAD)
+            export DIFF_BASE DIFF_HEAD
+          elif [ "$FULL_SUITE" != true ]; then
+            # Stacked PRs diff against main's merge-base. Partial clone: name-only diffs
+            # need trees, not blob contents.
+            git fetch --quiet --no-tags --filter=blob:none --unshallow origin
+          fi
           node .github/scripts/select-affected-tests.cjs
 
       - name: Upload affected-tests artifact
@@ -316,10 +334,12 @@ jobs:
           path: /tmp/affected-outputs/
           retention-days: 1
 
+  # Starts beside the build instead of after it: tests resolve workspace packages from source, and
+  # the suites that need build output build in their own job (test-suite.yml).
   test-suite:
     name: Unit and E2E Tests
-    needs: [changes, prebuild, affected-tests]
-    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && needs.changes.result == 'success' && (needs.changes.outputs.has_code != 'true' || needs.prebuild.result == 'success') }}
+    needs: [changes, affected-tests]
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && needs.changes.result == 'success' }}
     uses: ./.github/workflows/test-suite.yml
     permissions:
       actions: read

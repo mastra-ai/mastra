@@ -37,16 +37,24 @@ export interface MemoryMessage {
   content: string;
   /** Mastra V2 parts (text, tool-invocation, reasoning, file, …), stored verbatim. */
   parts: MemoryMessagePart[];
+  /** Stored message type; signals keep theirs (`notification`, `reactive`, …). Older servers omit it. */
+  type?: string;
+  /** Stored `content.metadata`; signals carry `metadata.signal`. Older servers omit it. */
+  metadata?: Record<string, unknown>;
   createdAt: string;
 }
 
 export interface MemoryMessageInput {
   id?: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'signal';
   /** Text content. Optional when `parts` is set. */
   content?: string;
   parts?: MemoryMessagePart[];
   createdAt?: string;
+  /** Signal tag, e.g. `run-failed`. Only sent for signal rows. */
+  type?: string;
+  /** Signal metadata (`{ signal }`). Only sent for signal rows. */
+  metadata?: Record<string, unknown>;
 }
 
 export interface MemoryContext {

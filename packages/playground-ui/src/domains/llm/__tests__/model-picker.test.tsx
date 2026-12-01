@@ -371,4 +371,96 @@ describe('ModelPicker', () => {
       expect(optionNames(list)[0]).toBe('Claude 3 Opus');
     });
   });
+
+  describe('notices', () => {
+    const gateway: ModelPickerProvider = {
+      id: 'mastra',
+      name: 'Mastra Gateway',
+      connected: false,
+      recommended: true,
+      models: [{ id: 'openai/gpt-5-mini' }],
+    };
+
+    it("given the picked model can't run, says so on the trigger and inside the picker, with its action", () => {
+      const blocked = {
+        ...anthropic,
+        connected: false,
+        notice: { message: 'Set ANTHROPIC_API_KEY to use Anthropic', action: <a href="#guide">How to set it up</a> },
+      };
+      const list = openPicker([blocked, openai]);
+
+      expect(screen.getByRole('button', { name: 'Model: Claude Sonnet 4.6', description: "Can't run" })).toBeTruthy();
+      const status = screen.getByRole('status');
+      expect(status.textContent).toContain('Set ANTHROPIC_API_KEY to use Anthropic');
+      expect(list).toBeTruthy();
+
+      fireEvent.click(within(status).getByRole('link', { name: 'How to set it up' }));
+      expect(screen.queryByRole('listbox')).toBeNull();
+    });
+
+    it("given its own label, still says the picked model can't run", () => {
+      render(
+        <ModelPicker
+          aria-label="Model"
+          providers={[{ ...anthropic, notice: { message: 'Set ANTHROPIC_API_KEY to use Anthropic' } }]}
+          value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+          onValueChange={() => {}}
+        />,
+      );
+
+      expect(screen.getByRole('button', { name: 'Model', description: "Can't run" })).toBeTruthy();
+    });
+
+    it('given a provider that runs, shows no notice', () => {
+      openPicker([anthropic, openai]);
+
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(screen.queryByRole('button', { description: "Can't run" })).toBeNull();
+    });
+
+    it('given a recommended provider without credentials, keeps it in the filter and marks its group', () => {
+      const list = openPicker([gateway, anthropic, openai]);
+
+      expect(screen.getByRole('button', { name: /^Mastra Gateway/ })).toBeTruthy();
+      expect(within(list).getByText('Recommended')).toBeTruthy();
+    });
+  });
+
+  it('opens the same list from a full-width field trigger', () => {
+    const onValueChange = vi.fn();
+    render(
+      <ModelPicker
+        appearance="field"
+        aria-label="Model"
+        providers={[anthropic, openai]}
+        value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+        onValueChange={onValueChange}
+        renderProviderIcon={id => <span data-testid={`icon-${id}`} />}
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Model' });
+    expect(trigger.getAttribute('data-variant')).toBeNull();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: /GPT-5/ }));
+
+    expect(onValueChange).toHaveBeenCalledWith({ provider: 'openai', model: 'gpt-5' });
+  });
+
+  it('keeps the field look and explains itself when models are unavailable', () => {
+    render(
+      <ModelPicker
+        appearance="field"
+        aria-label="Model"
+        providers={[anthropic]}
+        value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+        onValueChange={() => {}}
+        unavailableReason="Couldn’t load models."
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Model. Couldn’t load models.' });
+    expect(trigger.getAttribute('tabindex')).toBe('0');
+    expect(trigger.querySelector('button[data-variant]')).toBeNull();
+  });
 });
