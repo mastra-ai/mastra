@@ -1,5 +1,4 @@
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expandConfig, isInMemoryConfig } from '@libsql/core/config';
 import type { FactoryStorage } from '@mastra/core/storage';
@@ -38,9 +37,9 @@ function isPersistentFileUrl(value: string): boolean {
 }
 
 function defaultLocalDatabaseUrl(env: NodeJS.ProcessEnv): string {
-  // Earlier versions opened the default file in the launcher's working directory.
-  const directory = existsSync(LOCAL_DATABASE_FILE) ? process.cwd() : env.MASTRA_PROJECT_ROOT || process.cwd();
-  return pathToFileURL(resolve(directory, LOCAL_DATABASE_FILE)).href;
+  const launcherRoot = resolve(env.MASTRA_PROJECT_ROOT || process.cwd());
+  const projectRoot = basename(launcherRoot) === '.mastra' ? dirname(launcherRoot) : launcherRoot;
+  return pathToFileURL(resolve(projectRoot, LOCAL_DATABASE_FILE)).href;
 }
 
 function configurationError(missing: string[], invalid: string[]): never {

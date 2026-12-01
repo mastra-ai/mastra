@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -180,6 +183,55 @@ test('local mode reopens a database created with the legacy setting and keeps th
       assert.deepEqual(request, { ...row, decidedAt: null, decisionSource: null, verifiedReviewerId: null });
     } finally {
       await storage.close();
+    }
+  }
+});
+
+test('dev and built launchers reopen the same approval database', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'approval-launcher-storage-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  for (const existingDevDatabase of [false, true]) {
+    const project = join(root, existingDevDatabase ? 'legacy' : 'fresh');
+    const devRoot = join(project, '.mastra');
+    await mkdir(devRoot, { recursive: true });
+    const env = { DATABASE_PROVIDER: 'local' };
+    const dev = createDatabaseStorage({
+      ...env,
+      MASTRA_PROJECT_ROOT: devRoot,
+      ...(existingDevDatabase ? { MASTRA_STORAGE_URL: 'file:' + join(devRoot, 'mastra.db') } : {}),
+    });
+    const database = dev.authDatabase?.();
+    assert.equal(database?.dialect, 'libsql');
+    const createMarker = (database.client as { execute(sql: string): Promise<unknown> }).execute(
+      'CREATE TABLE launcher_marker (id INTEGER PRIMARY KEY)',
+    );
+    try {
+      await createMarker;
+    } finally {
+      await dev.close();
+    }
+
+    if (existingDevDatabase) {
+      const script = fileURLToPath(new URL('../scripts/migrate-local-storage.ts', import.meta.url));
+      await promisify(execFile)(process.execPath, ['--experimental-strip-types', script], {
+        cwd: project,
+        env,
+      });
+      await rm(devRoot, { recursive: true, force: true });
+    }
+
+    for (const launcherRoot of [project, devRoot]) {
+      const store = createDatabaseStorage({ ...env, MASTRA_PROJECT_ROOT: launcherRoot });
+      try {
+        const db = store.authDatabase?.();
+        assert.equal(db?.dialect, 'libsql');
+        const client = db.client as { execute(sql: string): Promise<{ rows: Array<{ name: string }> }> };
+        const result = await client.execute("SELECT name FROM sqlite_master WHERE name = 'launcher_marker'");
+        assert.equal(result.rows[0]?.name, 'launcher_marker');
+      } finally {
+        await store.close();
+      }
     }
   }
 });

@@ -8,9 +8,9 @@
     "node": "^22.13.0 || ^24.0.0"
   },
   "scripts": {
-    "dev": "mastra dev",
-    "build": "mastra build",
-    "start": "mastra start",
+    "dev": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-local-storage.ts && mastra dev",
+    "build": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-local-storage.ts && mastra build",
+    "start": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-local-storage.ts && mastra start",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:approval-browser": "node --experimental-strip-types --test tests/approval-browser.e2e.ts",
     "test:database-storage": "node --experimental-strip-types --test tests/database-storage.test.ts",

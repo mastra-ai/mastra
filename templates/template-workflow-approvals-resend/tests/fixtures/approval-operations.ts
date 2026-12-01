@@ -62,7 +62,7 @@ export async function copyTemplateApp(app: string): Promise<void> {
 }
 
 /** Runs the shipped app with local service boundaries, a fixture clock and process exit tracking. */
-export async function standalone(t: TestContext) {
+export async function standalone(t: TestContext, { defaultDatabase = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'approval-operations-'));
   const cleanup = fixtureCleanup(t, 'Standalone approval fixture');
   cleanup(() => rm(root, { recursive: true, force: true }));
@@ -115,7 +115,7 @@ if (process.env.FIXTURE_INTERRUPT) {
 await startDevRecoveryWorker(mastra);
 `,
   );
-  const url = `file:${join(root, 'mastra.db')}`;
+  const url = `file:${join(defaultDatabase ? app : root, 'mastra.db')}`;
   const storage = new LibSQLFactoryStorage({ id: 'mastra-storage', url });
   cleanup(() => storage.close());
   const reader = createApprovalRuntime({
@@ -133,7 +133,7 @@ await startDevRecoveryWorker(mastra);
   let clock = Date.now();
   const env = {
     DATABASE_PROVIDER: 'local',
-    MASTRA_STORAGE_URL: url,
+    ...(defaultDatabase ? {} : { MASTRA_STORAGE_URL: url }),
     APPROVAL_SIGNING_SECRET: SECRET,
     APPROVAL_BASE_URL: ORIGIN,
     RESEND_FROM: 'Approvals <approvals@example.test>',

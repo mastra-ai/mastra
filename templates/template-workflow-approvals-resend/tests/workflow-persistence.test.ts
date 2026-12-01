@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -10,6 +10,7 @@ import { RecoveryIO } from '../src/mastra/recovery-io.ts';
 import { REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { RecoveryWorker } from '../src/mastra/recovery-worker.ts';
 import { serviceRuntime } from './fixtures/approval-service.ts';
+import { copyTemplateApp } from './fixtures/approval-operations.ts';
 import { observeChild, withinFixtureDeadline } from './fixtures/child-process.ts';
 import { startDevLauncher } from './fixtures/dev-launcher.ts';
 import { fixtureCleanup } from './fixtures/cleanup.ts';
@@ -373,10 +374,7 @@ test('launcher runs one recovery loop before traffic and stops it on exit', { ti
   assert.equal(stopped.inFlight, false);
 
   const app = join(root, 'launcher');
-  await cp(join(templateRoot, 'src'), join(app, 'src'), { recursive: true });
-  await cp(join(templateRoot, 'package.json'), join(app, 'package.json'));
-  await cp(join(templateRoot, 'tsconfig.json'), join(app, 'tsconfig.json'));
-  await symlink(join(templateRoot, 'node_modules'), join(app, 'node_modules'), 'dir');
+  await copyTemplateApp(app);
   const launcher = await startDevLauncher(app, {
     ...localEnvironment(),
     HOST: '127.0.0.1',

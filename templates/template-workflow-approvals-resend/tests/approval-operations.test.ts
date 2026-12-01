@@ -67,43 +67,47 @@ setTimeout(() => console.log('subprocess reached its fallback exit'), 5_000);`,
 });
 
 // Real npm launcher, localhost HTTP, SIGKILL and a separately opened persisted-state reader.
-test('restart recovers suspended decided and post effect states without duplication', { timeout: 180_000 }, async t => {
-  const fixture = await standalone(t);
-  let server = await fixture.start({ interval: 60_000 });
-  const runId = await request(server.base, 'deployment');
-  const entry = await fixture.reader.storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId });
-  assert.ok(entry);
-  await fixture.approvals.coordinator.reconcile();
-  assert.equal(fixture.provider.logicalSends(), 1);
-  await server.stop('SIGKILL');
-  server = await fixture.start({ interval: 60_000 });
-  assert.equal((await snapshot(fixture, entry))!.status, 'suspended');
-  assert.equal(fixture.provider.logicalSends(), 1);
-  await choose(server.base, (await fixture.approvals.service.links(entry.id)).approve);
-  assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'queued');
-  assert.equal(await fixture.approvals.repository.outcome(entry.id), null);
-  await server.stop('SIGKILL');
-  server = await fixture.start({ interval: 60_000, interrupt: 'resume' });
-  await until(
-    async () => server.output,
-    value => value.includes('FIXTURE_NATIVE_ACTION_PERSISTED'),
-  );
-  assert.equal((await snapshot(fixture, entry))!.status, 'success');
-  assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'dispatching');
-  assert.equal((await fixture.approvals.repository.outcome(entry.id))!.protectedEffect, true);
-  await server.stop('SIGKILL');
-  fixture.setTime(entry.createdAt + 31_000);
-  server = await fixture.start({ interval: 25 });
-  await until(
-    () => fixture.approvals.repository.dispatch(entry.id),
-    value => value?.state === 'resumed',
-  );
-  assert.equal((await snapshot(fixture, entry))!.status, 'success');
-  assert.equal(await fixture.reader.storage.ops.count!(OUTCOMES, {}), 1);
-  assert.equal(fixture.provider.logicalSends(), 1);
-  assert.equal(fixture.provider.requests.length, 1);
-  await server.stop();
-});
+test(
+  'the default local database preserves approvals and effects across dev restarts',
+  { timeout: 180_000 },
+  async t => {
+    const fixture = await standalone(t, { defaultDatabase: true });
+    let server = await fixture.start({ interval: 60_000 });
+    const runId = await request(server.base, 'deployment');
+    const entry = await fixture.reader.storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId });
+    assert.ok(entry);
+    await fixture.approvals.coordinator.reconcile();
+    assert.equal(fixture.provider.logicalSends(), 1);
+    await server.stop('SIGKILL');
+    server = await fixture.start({ interval: 60_000 });
+    assert.equal((await snapshot(fixture, entry))!.status, 'suspended');
+    assert.equal(fixture.provider.logicalSends(), 1);
+    await choose(server.base, (await fixture.approvals.service.links(entry.id)).approve);
+    assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'queued');
+    assert.equal(await fixture.approvals.repository.outcome(entry.id), null);
+    await server.stop('SIGKILL');
+    server = await fixture.start({ interval: 60_000, interrupt: 'resume' });
+    await until(
+      async () => server.output,
+      value => value.includes('FIXTURE_NATIVE_ACTION_PERSISTED'),
+    );
+    assert.equal((await snapshot(fixture, entry))!.status, 'success');
+    assert.equal((await fixture.approvals.repository.dispatch(entry.id))!.state, 'dispatching');
+    assert.equal((await fixture.approvals.repository.outcome(entry.id))!.protectedEffect, true);
+    await server.stop('SIGKILL');
+    fixture.setTime(entry.createdAt + 31_000);
+    server = await fixture.start({ interval: 25 });
+    await until(
+      () => fixture.approvals.repository.dispatch(entry.id),
+      value => value?.state === 'resumed',
+    );
+    assert.equal((await snapshot(fixture, entry))!.status, 'success');
+    assert.equal(await fixture.reader.storage.ops.count!(OUTCOMES, {}), 1);
+    assert.equal(fixture.provider.logicalSends(), 1);
+    assert.equal(fixture.provider.requests.length, 1);
+    await server.stop();
+  },
+);
 
 test('another approval resumes while the first workflow is still running downstream', async t => {
   let releaseDownstream!: () => void;

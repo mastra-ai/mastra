@@ -37,6 +37,8 @@ The template uses the selected provider for both Mastra workflow snapshots and a
 
 ### Keep existing data
 
-Keep the same database for development runs and built servers. If an older run left `mastra.db` under `src/mastra/public`, stop the server, move the database and any SQLite sidecar files out of `public`, and set `MASTRA_STORAGE_URL` to the new absolute `file:` URL.
+Development and built servers share `mastra.db` at the project root, outside the generated `.mastra/` directory. If you are upgrading from a version that used `.mastra/mastra.db`, stop the old server first. The npm launcher copies that database to the project root before Mastra starts, provided no root database or explicit storage URL is configured.
+
+If an older run left `mastra.db` under `src/mastra/public`, stop the server, move the database and any SQLite sidecar files out of `public`, and set `MASTRA_STORAGE_URL` to the new absolute `file:` URL.
 
 If you change database targets, migrate the workflow snapshots and approval records together. Keep the same public origin and signing secret for outstanding links. [Recover after a restart](troubleshoot-approvals.md#recover-after-a-restart)
