@@ -6545,9 +6545,9 @@
     },
     "mastracode/sdk/src/agents/mastracode-gateway-thinking.test.ts": {
       "tier": "in",
-      "since": "2026-11-18",
-      "last_failure": "2026-11-30",
-      "reason": "pr-catch",
+      "since": "2026-12-01",
+      "last_failure": "2026-12-01",
+      "reason": "versioning-fail",
       "pr_failures": {
         "134848078341": {
           "date": "2026-11-18",
