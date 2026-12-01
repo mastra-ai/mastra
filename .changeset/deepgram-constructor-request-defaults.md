@@ -2,6 +2,6 @@
 '@mastra/voice-deepgram': patch
 ---
 
-DeepgramVoice now honors the `language` and `properties` set on the constructor's `speechModel` and `listeningModel`, which previously were silently dropped. `speak()` sends `speechModel.properties` (such as `encoding`, `sample_rate`, `bit_rate`) and `listen()` sends `listeningModel.language` plus `listeningModel.properties` (such as `smart_format`, `punctuate`). Per-call options still take precedence over constructor values.
+DeepgramVoice now honors the constructor request options it previously dropped. `listen()` sends `listeningModel.language` and `listeningModel.properties` (such as `smart_format`, `punctuate`, `diarize`), and `speak()` sends `speechModel.properties` (such as `encoding`, `sample_rate`, `bit_rate`). Language is read only from `listeningModel`; `speechModel.language` is not applied. Per-call options still take precedence over the constructor values.
 
 Fixes #31868.

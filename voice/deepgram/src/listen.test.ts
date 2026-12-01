@@ -81,4 +81,55 @@ describe('DeepgramVoice.listen', () => {
       { model: 'nova-3', language: 'en', smart_format: 'false', punctuate: 'true', diarize: 'true' },
     ]);
   });
+
+  // Technical: `language` and `diarize` can also arrive through the constructor's
+  // listening `properties`; the dedicated `language`/`diarize` entries must not
+  // erase them when those are unset. (#31868)
+  it('asks Deepgram for the language set through listening properties (#31868)', async () => {
+    const voice = new DeepgramVoice({
+      listeningModel: { name: 'nova-3', apiKey: 'dg-key', properties: { language: 'fr' } },
+    });
+
+    await voice.listen(Readable.from(Buffer.from('audio')));
+
+    expect(queries).toEqual([{ model: 'nova-3', language: 'fr' }]);
+  });
+
+  it('asks Deepgram for diarize set through listening properties (#31868)', async () => {
+    const voice = new DeepgramVoice({
+      listeningModel: { name: 'nova-3', apiKey: 'dg-key', properties: { diarize: true } },
+    });
+
+    await voice.listen(Readable.from(Buffer.from('audio')));
+
+    expect(queries).toEqual([{ model: 'nova-3', diarize: 'true' }]);
+  });
+
+  // Technical: a defined top-level listeningModel.language still takes precedence
+  // over the same key in `properties`. (#31868)
+  it('lets a top-level listening language override the same property (#31868)', async () => {
+    const voice = new DeepgramVoice({
+      listeningModel: { name: 'nova-3', apiKey: 'dg-key', language: 'de', properties: { language: 'fr' } },
+    });
+
+    await voice.listen(Readable.from(Buffer.from('audio')));
+
+    expect(queries).toEqual([{ model: 'nova-3', language: 'de' }]);
+  });
+
+  // Technical: per-call options still win over listening properties, including an
+  // explicit diarize: false over properties.diarize: true. (#31868)
+  it('lets per-call options override listening properties (#31868)', async () => {
+    const voice = new DeepgramVoice({
+      listeningModel: {
+        name: 'nova-3',
+        apiKey: 'dg-key',
+        properties: { language: 'fr', diarize: true },
+      },
+    });
+
+    await voice.listen(Readable.from(Buffer.from('audio')), { language: 'en', diarize: false });
+
+    expect(queries).toEqual([{ model: 'nova-3', language: 'en', diarize: 'false' }]);
+  });
 });
