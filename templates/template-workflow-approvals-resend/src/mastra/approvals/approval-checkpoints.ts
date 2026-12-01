@@ -17,7 +17,7 @@ export interface ApprovalCheckpoint {
 }
 
 /** Durable snapshot classification. Consumed checkpoints must never be dispatched again. */
-export type CheckpointState = 'missing' | 'suspended' | 'consumed' | 'canceled' | 'incompatible';
+export type CheckpointState = 'missing' | 'suspended' | 'accepted' | 'consumed' | 'canceled' | 'incompatible';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -71,7 +71,8 @@ function classify(snapshot: WorkflowRunState, checkpoint: ApprovalCheckpoint): C
     return snapshot.status === 'canceled' ? 'canceled' : 'suspended';
   }
 
-  // Native accepted resume data survives a crash. Never dispatch that step again.
+  // The recovery worker's periodic Mastra sweep restarts interrupted native runs under a run lease.
+  // Accepted resume data keeps this dispatch pending without sending another native resume.
   if (step.resumePayload !== checkpoint.approvalId) return 'incompatible';
   if (
     snapshot.status === 'running' &&
@@ -80,7 +81,7 @@ function classify(snapshot: WorkflowRunState, checkpoint: ApprovalCheckpoint): C
     snapshot.activeStepsPath[checkpoint.stepId]?.length === 1 &&
     snapshot.activeStepsPath[checkpoint.stepId][0] === topLevelIndex
   ) {
-    return 'consumed';
+    return 'accepted';
   }
   // Mastra removes suspendPayload on completion. The step's output retains correlation.
   if (step.status === 'success' && matchesApprovalEvidence(step.output, checkpoint)) {
@@ -162,7 +163,7 @@ export class ApprovalCheckpoints {
     } catch {
       // The caller may have missed an accepted handoff. Inspect durable progress first.
       const after = await this.read(checkpoint);
-      if (after === 'consumed') return after;
+      if (after === 'accepted' || after === 'consumed') return after;
       throw new Error('Native approval resume failed');
     }
     return this.read(checkpoint);

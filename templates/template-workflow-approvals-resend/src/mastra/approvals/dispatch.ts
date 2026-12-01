@@ -134,6 +134,7 @@ export class ResumeCoordinator {
         }
         state = await checkpoints.cancel(checkpoint);
       }
+      if (claim.action === 'resume' && state === 'accepted') return;
       if (state === (claim.action === 'cancel' ? 'canceled' : 'consumed'))
         await this.finish(claim, claim.action === 'cancel' ? 'canceled' : 'resumed', null);
       else await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
@@ -147,6 +148,7 @@ export class ResumeCoordinator {
           await this.finish(claim, claim.action === 'cancel' ? 'canceled' : 'resumed', null);
           return;
         }
+        if (claim.action === 'resume' && state === 'accepted') return;
         if (state !== 'suspended') {
           await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
           return;
@@ -176,7 +178,7 @@ export class ResumeCoordinator {
       return undefined;
     });
     if (state === 'consumed') await this.finish(claim, 'resumed', null);
-    else if (waiting) return;
+    else if (state === 'accepted' || waiting) return;
     else if (state === 'suspended' || state === undefined) await this.retry(claim, 'native-resume-failed');
     else await this.finish(claim, 'attention_required', 'checkpoint-incompatible');
     this.pendingResumes.delete(claim.approvalId);

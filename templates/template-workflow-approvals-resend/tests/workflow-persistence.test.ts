@@ -424,7 +424,7 @@ test('interrupted accepted resume is recovered from durable Mastra progress', { 
     (accepted!.context[APPROVAL_STEP_ID] as { resumePayload?: unknown }).resumePayload,
     checkpoint.approvalId,
   );
-  assert.equal(await reader.checkpoints.read(checkpoint), 'consumed');
+  assert.equal(await reader.checkpoints.read(checkpoint), 'accepted');
   assert.equal((await eventsAt(root)).filter(value => value.event === 'protected-effect').length, 0);
   interrupted.child.kill('SIGKILL');
   assert.deepEqual(await interrupted.closed, { code: null, signal: 'SIGKILL' });
