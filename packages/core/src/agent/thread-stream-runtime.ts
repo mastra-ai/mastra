@@ -2372,10 +2372,28 @@ export class AgentThreadStreamRuntime {
           return {
             settled: (async () => {
               const store = await liveStore;
-              const written = store
-                ? await this.#enqueueStoredSignal(state, key, store, signal, { runId, agent: live.agent }, true)
-                : undefined;
-              if (written !== 'accepted') this.queueSignal(live.agent, signal, { runId }, pubsub);
+              if (!store) {
+                this.queueSignal(live.agent, signal, { runId }, pubsub);
+                return admit();
+              }
+              try {
+                const to = { runId, agent: live.agent };
+                if ((await this.#enqueueStoredSignal(state, key, store, signal, to, true)) === 'run-closed') {
+                  // The run ended before the write, so the input is the thread's next turn, kept as a pending row
+                  // like an unmarked forward that arrives too late.
+                  await this.#storeLeftoverSignal(state, pubsub, key, live, signal, store);
+                  return;
+                }
+              } catch (error) {
+                // No row was stored, so a redelivery of the event may store it.
+                subscription.admittedSignalIds.delete(signal.id);
+                live.agent.__getLogger?.()?.warn?.('Could not store a queued signal forwarded to a running run', {
+                  runId,
+                  signalId: signal.id,
+                  error,
+                });
+                throw error;
+              }
               admit();
             })(),
           };

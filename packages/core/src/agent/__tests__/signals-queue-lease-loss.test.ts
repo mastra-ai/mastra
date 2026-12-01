@@ -5,6 +5,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { InMemoryDB } from '../../storage/domains/inmemory-db';
+import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import type { Agent } from '../agent';
 import { createSignal } from '../signals';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
@@ -161,6 +163,76 @@ describe('Agent signals: queueSignal across processes', () => {
     expect(enqueuePendingSignal).toHaveBeenCalledTimes(1);
     expect(enqueuePendingSignal.mock.calls[0]![0]).toMatchObject({ toRunId: 'owner-run', queued: true });
     expect(stream).not.toHaveBeenCalled();
+  });
+
+  /** A run in flight here that keeps its signals in an in-memory store, and a delivery of a marked forward to it. */
+  async function storedRunInFlight(agentId: string) {
+    const pubsub = new ControlledLeasePubSub();
+    const runtime = new AgentThreadStreamRuntime();
+    const stream = vi.fn().mockRejectedValue(new Error('next turn started'));
+    const agent = { id: agentId, stream } as unknown as Agent<any, any, any, any>;
+    const memory = new InMemoryMemory({ db: new InMemoryDB() });
+    await memory.saveThread({ thread: { id: threadId, resourceId, createdAt: new Date(), updatedAt: new Date() } });
+    await memory.setSignalRun({ threadId, runId: 'owner-run' });
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => (finish = resolve));
+    pubsub.owners.set(key, 'owner-run');
+    runtime.registerRun(
+      agent,
+      createFakeThreadRun('owner-run', finished),
+      { memory: { resource: resourceId, thread: threadId } } as any,
+      pubsub,
+      { signalsStore: { store: memory, threadId, resourceId } } as any,
+    );
+    await pubsub.flush();
+    const deliver = async (signal: ReturnType<typeof createSignal>) => {
+      await pubsub.publish(topic, {
+        type: 'signal-enqueued',
+        data: { type: 'signal-enqueued', runId: 'owner-run', signal, sourceId: 'other-process', queued: true },
+      });
+      await pubsub.flush();
+    };
+    const storedIds = async () => (await memory.listPendingSignals({ threadId })).map(row => row.id);
+    return { pubsub, stream, memory, finish, deliver, storedIds };
+  }
+
+  it('stores a marked forward for its storage-backed run in flight when the event is delivered again after a failed write', async () => {
+    const { pubsub, stream, memory, finish, deliver, storedIds } = await storedRunInFlight('queue-row-redelivered');
+    vi.spyOn(memory, 'enqueuePendingSignal').mockRejectedValueOnce(new Error('memory storage unavailable'));
+    const signal = createSignal({ type: 'user-message', contents: 'stored on redelivery' });
+
+    await deliver(signal);
+    await waitForCondition(() => pubsub.subscriptionFailures.length > 0);
+    // A broker delivers a failed event again.
+    await deliver(signal);
+
+    await vi.waitFor(async () => expect(await storedIds()).toEqual([signal.id]));
+    expect(await memory.claimPendingSignals({ threadId, runId: 'owner-run', consumedIds: [] })).toEqual([]);
+    expect(stream).not.toHaveBeenCalled();
+
+    finish();
+    await waitForCondition(() => stream.mock.calls.length > 0);
+    await pubsub.flush();
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(stream.mock.calls[0]![0])).toContain('stored on redelivery');
+  });
+
+  it("keeps a marked forward as a pending row for the thread's next turn when its run closed before the write", async () => {
+    const { pubsub, stream, memory, finish, deliver, storedIds } = await storedRunInFlight('queue-row-run-closed');
+    // The executing process closed the run before the forwarded signal was stored, as finalize does before FINISH.
+    await memory.closeSignalRun({ threadId, runId: 'owner-run', consumedIds: [] });
+    const signal = createSignal({ type: 'user-message', contents: 'left for the next turn' });
+
+    await deliver(signal);
+
+    await vi.waitFor(async () => expect(await storedIds()).toEqual([signal.id]));
+    expect(stream).not.toHaveBeenCalled();
+
+    finish();
+    await waitForCondition(() => stream.mock.calls.length > 0);
+    await pubsub.flush();
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(stream.mock.calls[0]![0])).toContain('left for the next turn');
   });
 
   it('still lets an unmarked forward join the run in flight', async () => {
