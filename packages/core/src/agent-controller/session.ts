@@ -5223,6 +5223,7 @@ export class Session<TState = unknown> {
         if (!call.requiresApproval || !toolCallId || !toolName) continue;
         const key = address(run.runId, toolCallId);
         if (handled.has(key) || this.#answeredParkedApprovals.has(key)) continue;
+        if (this.thread.getId() !== threadId) return;
         const policy = this.resolveToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
         // A stored approval waits for the user's answer or a saved rule.
@@ -5235,9 +5236,13 @@ export class Session<TState = unknown> {
           resourceId: this.identity.getResourceId(),
           requestContext: this.#parkedApprovalsRequestContext,
         };
-        if (policy === 'allow') await this.approveToolCall(identity);
-        else await this.declineToolCall(identity);
-        this.#answeredParkedApprovals.add(key);
+        try {
+          if (policy === 'allow') await this.approveToolCall(identity);
+          else await this.declineToolCall(identity);
+          this.#answeredParkedApprovals.add(key);
+        } catch (error) {
+          console.error('Re-checking a parked tool approval against the current policy failed:', error);
+        }
       }
     }
   }

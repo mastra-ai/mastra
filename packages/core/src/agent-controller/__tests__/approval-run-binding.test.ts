@@ -549,6 +549,74 @@ describe('parked approval policy reconciliation', () => {
 
     expect(approveToolCall).not.toHaveBeenCalled();
   });
+
+  it('stops processing stored approvals when the thread changes during a dispatch', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    session.permissions.setForTool({ toolName: 'execute_command', policy: 'allow' });
+    await session.applyToolPolicyToParkedApprovals();
+
+    vi.spyOn(agent, 'listSuspendedRuns').mockResolvedValue({
+      runs: [
+        {
+          runId: 'run-a',
+          toolCalls: [
+            { toolCallId: 'call-a', toolName: 'execute_command', requiresApproval: true },
+            { toolCallId: 'call-b', toolName: 'execute_command', requiresApproval: true },
+          ],
+        },
+      ],
+    } as any);
+    const firstDispatch = Promise.withResolvers<void>();
+    const approveToolCall = vi
+      .spyOn(session, 'approveToolCall')
+      .mockImplementationOnce(() => firstDispatch.promise)
+      .mockResolvedValue(undefined);
+
+    const recheck = session.applyToolPolicyToParkedApprovals();
+    await vi.waitFor(() => expect(approveToolCall).toHaveBeenCalledTimes(1));
+    session.thread.set({ threadId: 'thread-b' });
+    await session.state.set({
+      permissionRules: { categories: {}, tools: { execute_command: 'allow' } },
+    });
+    firstDispatch.resolve();
+    await recheck;
+
+    expect(approveToolCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues reconciling later stored approvals after one dispatch fails', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    session.permissions.setForTool({ toolName: 'execute_command', policy: 'allow' });
+    await session.applyToolPolicyToParkedApprovals();
+
+    vi.spyOn(agent, 'listSuspendedRuns').mockResolvedValue({
+      runs: [
+        {
+          runId: 'run-a',
+          toolCalls: [
+            { toolCallId: 'call-a', toolName: 'execute_command', requiresApproval: true },
+            { toolCallId: 'call-b', toolName: 'execute_command', requiresApproval: true },
+          ],
+        },
+      ],
+    } as any);
+    const sendToolApproval = vi
+      .spyOn(agent, 'sendToolApproval')
+      .mockRejectedValueOnce(new Error('storage unavailable'))
+      .mockResolvedValue({ accepted: true, runId: 'run-a' });
+
+    await session.applyToolPolicyToParkedApprovals();
+    expect(sendToolApproval).toHaveBeenCalledTimes(2);
+
+    await session.applyToolPolicyToParkedApprovals();
+    expect(sendToolApproval).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('tool approvals keep the run step budget', () => {
