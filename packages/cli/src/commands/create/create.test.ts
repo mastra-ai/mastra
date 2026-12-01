@@ -1628,15 +1628,193 @@ describe('GitHub template validation', () => {
   });
 
   it.each([
-    'https://github.com/example/repo/tree/main',
-    'https://github.com/example/repo?token=secret',
-    'https://user:secret@github.com/example/repo',
-  ])('rejects non-canonical GitHub URL %s before network or staging work', async template => {
+    {
+      template: 'example/repo',
+      fetched: ['example/repo/main/package.json', 'example/repo/main/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo' },
+      title: 'example/repo',
+      slug: 'repo',
+    },
+    {
+      template: 'sanity-io/context/examples/my-template',
+      fetched: [
+        'sanity-io/context/main/examples/my-template/package.json',
+        'sanity-io/context/main/examples/my-template/src/mastra/index.ts',
+      ],
+      source: { owner: 'sanity-io', repo: 'context', path: 'examples/my-template' },
+      title: 'sanity-io/context/examples/my-template',
+      slug: 'my-template',
+    },
+    {
+      template: 'example/repo/a/b/c',
+      fetched: ['example/repo/main/a/b/c/package.json', 'example/repo/main/a/b/c/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'a/b/c' },
+      title: 'example/repo/a/b/c',
+      slug: 'c',
+    },
+    {
+      template: 'example/repo/templates/agent#v1',
+      fetched: ['example/repo/v1/templates/agent/package.json', 'example/repo/v1/templates/agent/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'templates/agent', ref: 'v1' },
+      title: 'example/repo/templates/agent',
+      slug: 'agent',
+    },
+    {
+      template: 'example/repo/x#feature/foo',
+      fetched: ['example/repo/feature/foo/x/package.json', 'example/repo/feature/foo/x/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'x', ref: 'feature/foo' },
+      title: 'example/repo/x',
+      slug: 'x',
+    },
+    {
+      template: 'github:example/repo/x',
+      fetched: ['example/repo/main/x/package.json', 'example/repo/main/x/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'x' },
+      title: 'example/repo/x',
+      slug: 'x',
+    },
+  ])('installs the GitHub source $template after validating it at its path and ref', async testCase => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    const { loadTemplates } = await import('../../utils/template-utils');
+    mockValidGitHubProject();
+
+    await create({ projectName: 'github-project', template: testCase.template });
+
+    expect(vi.mocked(global.fetch).mock.calls.map(([input]) => String(input))).toEqual(
+      testCase.fetched.map(file => `https://raw.githubusercontent.com/${file}`),
+    );
+    expect(loadTemplates).not.toHaveBeenCalled();
+    expect(cloneTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({
+          githubUrl: `https://github.com/${testCase.source.owner}/${testCase.source.repo}`,
+          source: testCase.source,
+          title: testCase.title,
+          slug: testCase.slug,
+        }),
+      }),
+    );
+  });
+
+  it('falls back from main to master when a subfolder template has no ref', async () => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    vi.mocked(global.fetch).mockImplementation(async input => {
+      const url = String(input);
+      if (url === 'https://raw.githubusercontent.com/example/repo/master/x/package.json') {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({ dependencies: { '@mastra/core': 'latest' } }),
+        } as Response;
+      }
+      if (url === 'https://raw.githubusercontent.com/example/repo/master/x/src/mastra/index.ts') {
+        return { ok: true, text: async () => 'export const mastra = new Mastra({});' } as Response;
+      }
+      return { ok: false } as Response;
+    });
+
+    await create({ projectName: 'github-project', template: 'example/repo/x' });
+
+    expect(cloneTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({ source: { owner: 'example', repo: 'repo', path: 'x' } }),
+      }),
+    );
+  });
+
+  it('rejects a template that depends on monorepo-only packages before cloning', async () => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    const prompts = await import('@clack/prompts');
+    const { createOwnedStagingDirectory } = await import('./utils');
+    vi.mocked(global.fetch).mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith('/package.json')) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              dependencies: { '@mastra/core': 'workspace:*', zod: 'catalog:' },
+              devDependencies: { 'local-tool': 'file:../local-tool', linked: 'link:../linked' },
+            }),
+        } as Response;
+      }
+      return { ok: true, text: async () => 'export const mastra = new Mastra({});' } as Response;
+    });
+
+    await expect(
+      create({ projectName: 'github-project', template: 'example/monorepo/examples/agent' }),
+    ).rejects.toThrow('Invalid Mastra project');
+
+    const logged = vi
+      .mocked(prompts.log.error)
+      .mock.calls.map(([message]) => String(message))
+      .join('\n');
+    expect(logged).toContain(
+      'examples/agent/package.json uses monorepo-only dependency specifiers: @mastra/core@workspace:*, zod@catalog:, local-tool@file:../local-tool, linked@link:../linked',
+    );
+    expect(cloneTemplate).not.toHaveBeenCalled();
+    expect(createOwnedStagingDirectory).not.toHaveBeenCalled();
+  });
+
+  it('names the path and refs it checked when a subfolder does not exist', async () => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    const prompts = await import('@clack/prompts');
+    vi.mocked(global.fetch).mockResolvedValue({ ok: false } as Response);
+
+    await expect(create({ projectName: 'github-project', template: 'example/repo/missing' })).rejects.toThrow(
+      'Invalid Mastra project',
+    );
+
+    expect(prompts.log.error).toHaveBeenCalledWith(
+      '  - Could not fetch missing/package.json from example/repo at main or master',
+    );
+    expect(cloneTemplate).not.toHaveBeenCalled();
+  });
+
+  it('keeps looking up names without a slash in the template catalog', async () => {
+    const { create } = await import('./create');
+    const { findTemplateByName, loadTemplates } = await import('../../utils/template-utils');
+
+    await create({ projectName: 'catalog-project', template: 'agent-harness' });
+
+    expect(loadTemplates).toHaveBeenCalled();
+    expect(findTemplateByName).toHaveBeenCalledWith(expect.any(Array), 'agent-harness');
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'https://github.com/sanity-io/context/tree/main/examples/my-template',
+      'Use sanity-io/context/examples/my-template#main instead',
+    ],
+    ['https://github.com/example/repo/tree/main', 'Use example/repo#main instead'],
+    ['https://github.com/example/repo?token=secret', 'Invalid GitHub repository URL'],
+    ['https://user:secret@github.com/example/repo', 'Invalid GitHub repository URL'],
+    ['https://gitlab.com/example/repo', 'Invalid GitHub repository URL'],
+    ['https://github.com/example/repo/blob/main/x', 'Invalid GitHub repository URL'],
+    ['gitlab:example/repo', 'only GitHub template sources are supported'],
+    ['git@github.com:example/repo', 'owner "git@github.com:example" contains unsupported characters'],
+    ['example/repo/../secret', 'path segment ".." is not allowed'],
+    ['example/repo/./x', 'path segment "." is not allowed'],
+    ['example//repo', 'repository is empty'],
+    ['example/repo/', 'path segment is empty'],
+    ['example/repo#', 'the ref after "#" is empty'],
+    ['-example/repo', 'owner "-example" must not start with "-"'],
+    ['example/-repo', 'repository "-repo" must not start with "-"'],
+    ['example/repo/-x', 'path segment "-x" must not start with "-"'],
+    ['example/repo#-b', 'ref segment "-b" must not start with "-"'],
+    ['example/repo#a..b', 'ref "a..b" is not allowed'],
+    ['example/re po', 'repository "re po" contains unsupported characters'],
+    ['example/repo;rm', 'repository "repo;rm" contains unsupported characters'],
+  ])('rejects template source %s before network or staging work', async (template, message) => {
     const { create } = await import('./create');
     const { loadTemplates } = await import('../../utils/template-utils');
     const { createOwnedStagingDirectory } = await import('./utils');
 
-    await expect(create({ projectName: 'github-project', template })).rejects.toThrow('Invalid GitHub repository URL');
+    await expect(create({ projectName: 'github-project', template })).rejects.toThrow(message);
     expect(global.fetch).not.toHaveBeenCalled();
     expect(loadTemplates).not.toHaveBeenCalled();
     expect(createOwnedStagingDirectory).not.toHaveBeenCalled();
