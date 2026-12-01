@@ -7163,9 +7163,9 @@ export class Session<TState = unknown> {
         }
       } else if (!observer?.dispatched()) {
         // A lost claim is another continuation's to report only when that one took
-        // this call: storage no longer holds it, and the claim was not refused by a
-        // skipped recovery. A skip reason (run-active, transient-error, recovery-timeout,
-        // ...) does not say whether a live continuation holds the run, so it stays loud.
+        // this call: storage no longer holds it, and recovery was not skipped for a
+        // stated reason. A stated reason shows at most that something holds the run
+        // (run-active), not that it took this call, so the claim stays loud.
         const tookByAnother =
           isLostResumeClaim(error) &&
           !error.details?.reason &&
