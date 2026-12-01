@@ -13,10 +13,10 @@ describe('EarlyToolResultStream', () => {
     const emitter = vi.fn(ok);
     stream.setEmitter(emitter);
 
-    expect(stream.settle({ toolCallId: 'a', result: 1 }, {})).toBe(false);
+    expect(stream.settle({ toolCallId: 'a', result: 1 }, {})).toBeUndefined();
 
     stream.begin(false);
-    expect(stream.settle({ toolCallId: 'a', result: 1 }, {})).toBe(false);
+    expect(stream.settle({ toolCallId: 'a', result: 1 }, {})).toBeUndefined();
 
     await stream.tripwire();
     expect(emitter).not.toHaveBeenCalled();
@@ -25,7 +25,7 @@ describe('EarlyToolResultStream', () => {
   it('does not queue without an emitter', async () => {
     const stream = new EarlyToolResultStream();
     stream.begin(true);
-    expect(stream.settle({ toolCallId: 'a', result: 1 }, {})).toBe(false);
+    expect(stream.settle({ toolCallId: 'a', result: 1 }, {})).toBeUndefined();
   });
 
   it('skips results that did not succeed', async () => {
@@ -34,15 +34,15 @@ describe('EarlyToolResultStream', () => {
     stream.setEmitter(emitter);
     stream.begin(true);
 
-    expect(stream.settle({ toolCallId: 'a' }, {})).toBe(false); // no result
-    expect(stream.settle({ toolCallId: 'b', result: 1, error: new Error('boom') }, {})).toBe(false);
-    expect(stream.settle({ toolCallId: 'c', result: 1, aborted: true }, {})).toBe(false);
-    expect(stream.settle({ toolCallId: 'd', result: 1, providerExecuted: true }, {})).toBe(false);
-    expect(stream.settle({ toolCallId: 'e', result: 1, approval: { approved: false } }, {})).toBe(false);
-    expect(stream.settle(undefined, {})).toBe(false);
-    expect(stream.settle({ toolCallId: 'f', result: 1 }, undefined)).toBe(false);
+    expect(stream.settle({ toolCallId: 'a' }, {})).toBeUndefined(); // no result
+    expect(stream.settle({ toolCallId: 'b', result: 1, error: new Error('boom') }, {})).toBeUndefined();
+    expect(stream.settle({ toolCallId: 'c', result: 1, aborted: true }, {})).toBeUndefined();
+    expect(stream.settle({ toolCallId: 'd', result: 1, providerExecuted: true }, {})).toBeUndefined();
+    expect(stream.settle({ toolCallId: 'e', result: 1, approval: { approved: false } }, {})).toBeUndefined();
+    expect(stream.settle(undefined, {})).toBeUndefined();
+    expect(stream.settle({ toolCallId: 'f', result: 1 }, undefined)).toBeUndefined();
 
-    expect(stream.settle({ toolCallId: 'g', result: 1, approval: { approved: true } }, {})).toBe(true);
+    expect(stream.settle({ toolCallId: 'g', result: 1, approval: { approved: true } }, {})).toBeInstanceOf(Promise);
 
     await stream.tripwire();
     expect(emitter).toHaveBeenCalledTimes(1);
@@ -63,8 +63,8 @@ describe('EarlyToolResultStream', () => {
     });
     stream.begin(true);
 
-    expect(stream.settle({ toolCallId: 'slow', result: 1 }, {})).toBe(true);
-    expect(stream.settle({ toolCallId: 'fast', result: 2 }, {})).toBe(true);
+    expect(stream.settle({ toolCallId: 'slow', result: 1 }, {})).toBeInstanceOf(Promise);
+    expect(stream.settle({ toolCallId: 'fast', result: 2 }, {})).toBeInstanceOf(Promise);
 
     expect(await stream.take('fast')).toBe(true);
     expect(await stream.take('slow')).toBe(true);
@@ -123,6 +123,31 @@ describe('EarlyToolResultStream', () => {
     // A thrown emission does not set a tripwire, but later emissions still run.
     expect(await stream.tripwire()).toBeUndefined();
     expect(await stream.take('b')).toBe(true);
+  });
+
+  it('returns an emission that settles once the result is committed', async () => {
+    const stream = new EarlyToolResultStream();
+    const tripwire = new TripWire('blocked');
+    const failure = new Error('processor exploded');
+    let committed = false;
+    stream.setEmitter(async toolCall => {
+      if (toolCall.toolCallId === 'blocked') return { ok: false, tripwire };
+      if (toolCall.toolCallId === 'broken') throw failure;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      committed = true;
+      return { ok: true };
+    });
+    stream.begin(true);
+
+    const emission = stream.settle({ toolCallId: 'a', result: 1 }, {});
+    expect(committed).toBe(false);
+    expect(await emission).toEqual({ ok: true });
+    expect(committed).toBe(true);
+
+    await expect(stream.settle({ toolCallId: 'broken', result: 1 }, {})).rejects.toBe(failure);
+    expect(await stream.settle({ toolCallId: 'blocked', result: 1 }, {})).toEqual({ ok: false, tripwire });
+    // After a tripwire, later emissions resolve without emitting.
+    expect(await stream.settle({ toolCallId: 'b', result: 2 }, {})).toBeUndefined();
   });
 
   it('clears per-batch state on begin()', async () => {

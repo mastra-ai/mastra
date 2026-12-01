@@ -299,8 +299,14 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
       execute: async params => {
         const output = await toolCallStep.execute(params);
         const llmExecutionResult = await params.getStepResultAsync(llmExecutionStep as any);
-        const queued = earlyToolResults.settle(output as any, llmExecutionResult);
-        return queued ? { ...(output as object), streamedEarly: true } : output;
+        const emission = earlyToolResults.settle(output as any, llmExecutionResult);
+        if (!emission) return output;
+        // The marker is saved with this item's output in a suspend snapshot, and a resumed run
+        // skips the call on the marker alone. Set it only once the result is committed, so a
+        // sibling's suspend can never persist a marker for a result that is not in history.
+        // A failed emission rethrows from the mapping step's `take()`; a tripwire ends the run there.
+        const outcome = await emission.catch(() => undefined);
+        return outcome?.ok ? { ...(output as object), streamedEarly: true } : output;
       },
     };
     const llmMappingStep = this.llmMappingStep(llmExecutionStep, earlyToolResults);

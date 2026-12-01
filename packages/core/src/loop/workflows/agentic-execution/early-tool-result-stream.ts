@@ -42,12 +42,19 @@ export class EarlyToolResultStream {
     this.#tripwire = undefined;
   }
 
-  /** Queue the call's result for streaming. Returns whether it was queued. */
-  settle(output: ToolCallOutput | undefined, llmExecutionResult: unknown): boolean {
+  /**
+   * Queue the call's result for streaming. Returns the queued emission, or `undefined` when the
+   * result is left to the mapping step. The emission resolves once the result has been
+   * processed and committed to the message list.
+   */
+  settle(
+    output: ToolCallOutput | undefined,
+    llmExecutionResult: unknown,
+  ): Promise<ToolResultEmission | undefined> | undefined {
     const emitter = this.#emitter;
-    if (!this.#enabled || !emitter || !output || !llmExecutionResult) return false;
-    if (output.result === undefined || output.error || output.aborted || output.providerExecuted) return false;
-    if (output.approval?.approved === false) return false;
+    if (!this.#enabled || !emitter || !output || !llmExecutionResult) return undefined;
+    if (output.result === undefined || output.error || output.aborted || output.providerExecuted) return undefined;
+    if (output.approval?.approved === false) return undefined;
 
     const emission = this.#queue.then(async () => {
       if (this.#tripwire) return undefined;
@@ -58,7 +65,7 @@ export class EarlyToolResultStream {
     // Keep the queue going after a failed emission; the failure surfaces from `take()`.
     this.#queue = emission.catch(() => {});
     this.#emissions.set(output.toolCallId, emission);
-    return true;
+    return emission;
   }
 
   /** Wait for queued emissions and return the tripwire raised by one of them, if any. */
