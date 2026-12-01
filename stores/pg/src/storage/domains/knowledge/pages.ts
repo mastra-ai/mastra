@@ -470,7 +470,6 @@ function nonAsciiCapitalsByLower(): Map<string, string> {
 
 const DOTTED_CAPITAL_I = '\u0130';
 const COMBINING_DOT = '\u0307';
-const MAX_DOTTED_I_VARIANTS = 8;
 
 /** One regular-expression piece matching `char`, or any stored character that lowercases to it. */
 function regexChar(char: string, extra = ''): string {
@@ -486,31 +485,23 @@ function regexChar(char: string, extra = ''): string {
  * the Kelvin sign; each word letter that a non-ASCII capital lowercases to becomes a class such as
  * `[áÁ]`. The expression is bound as a parameter, so the SQL stays the same size whatever the
  * query's script. İ lowercases to i plus a combining dot, so a word holding that pair, starting
- * with the dot or ending in i gets alternatives where the stored İ stands for it. The LibSQL store
- * builds GLOB patterns the same way.
+ * with the dot or ending in i gets alternatives where the stored İ stands for it. Each pair uses
+ * its own group, so all combinations fit in one expression whose size grows linearly with the word.
  */
 export function knowledgeSearchRegex(word: string): string {
   const chars = [...word];
-  const alternatives: string[] = [];
-  const pending = [{ at: 0, prefix: '' }];
-  while (pending.length && alternatives.length < MAX_DOTTED_I_VARIANTS) {
-    let { at, prefix } = pending.pop()!;
-    while (at < chars.length) {
-      const char = chars[at]!;
-      const last = at === chars.length - 1;
-      if (char === 'i' && chars[at + 1] === COMBINING_DOT) {
-        pending.push({ at: at + 1, prefix: prefix + regexChar('i') });
-        prefix += DOTTED_CAPITAL_I;
-        at += 2;
-        continue;
-      }
-      const takesDottedI = (char === COMBINING_DOT && at === 0) || (char === 'i' && last);
-      prefix += regexChar(char, takesDottedI ? DOTTED_CAPITAL_I : '');
+  let pattern = '';
+  for (let at = 0; at < chars.length; at++) {
+    const char = chars[at]!;
+    if (char === 'i' && chars[at + 1] === COMBINING_DOT) {
+      pattern += `(?:${DOTTED_CAPITAL_I}|${regexChar('i')}${COMBINING_DOT})`;
       at++;
+      continue;
     }
-    alternatives.push(prefix);
+    const takesDottedI = (char === COMBINING_DOT && at === 0) || (char === 'i' && at === chars.length - 1);
+    pattern += regexChar(char, takesDottedI ? DOTTED_CAPITAL_I : '');
   }
-  return alternatives.join('|');
+  return pattern;
 }
 
 /** `column`, lowercased for a {@link knowledgeSearchRegex} test. */
@@ -2322,7 +2313,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const where = [`p."deletedAt" IS NULL`, `NOT p."isScope"`, filter.readable('s')];
       if (input.scopeIds?.length) where.push(`p."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
       const has = patterns.map(
-        pattern => `(${foldedColumn('p."name"')} ~ ${pattern} OR ${foldedColumn('p."description"')} ~ ${pattern} OR ${foldedColumn('p."body"')} ~ ${pattern})`,
+        pattern =>
+          `(${foldedColumn('p."name"')} ~ ${pattern} OR ${foldedColumn('p."description"')} ~ ${pattern} OR ${foldedColumn('p."body"')} ~ ${pattern})`,
       );
       return {
         params,
