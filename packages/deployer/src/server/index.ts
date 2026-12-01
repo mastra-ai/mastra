@@ -997,10 +997,13 @@ export async function createNodeServer(mastra: Mastra, options: ServerBundleOpti
       // unsubscribing from pubsub. Feature-detect for older @mastra/core
       // versions without shutdown() (older versions ignore the options arg).
       try {
-        const lifecycle = mastra as unknown as { shutdown?: (options?: { drainTimeout?: number }) => Promise<void> };
+        const lifecycle = mastra as unknown as {
+          shutdown?: (options?: { drainTimeout?: number; drain?: 'run' | 'step' }) => Promise<void>;
+        };
         if (typeof lifecycle.shutdown === 'function') {
           const coreTimeoutMs = drainTimeoutMs + CORE_SHUTDOWN_TIMEOUT_MS;
-          if ((await race(lifecycle.shutdown({ drainTimeout: drainTimeoutMs }), coreTimeoutMs)) === timedOut) {
+          const shutdownOptions = { drainTimeout: drainTimeoutMs, drain: serverOptions?.drain };
+          if ((await race(lifecycle.shutdown(shutdownOptions), coreTimeoutMs)) === timedOut) {
             logger.warn('Mastra shutdown timed out; forcing exit', { timeoutMs: coreTimeoutMs });
           }
         }

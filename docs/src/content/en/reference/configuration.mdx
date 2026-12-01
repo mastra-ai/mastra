@@ -1256,6 +1256,31 @@ export const mastra = new Mastra({
 
 Sending either shutdown signal again during the drain bypasses it and terminates the process immediately.
 
+### server.drain
+
+**Type:** `'run' | 'step'`\
+**Default:** `'run'`
+
+What `mastra.shutdown()` waits for after the server receives `SIGINT` or `SIGTERM`. Both values share the [`server.drainTimeout`](#serverdraintimeout) window.
+
+- `'run'`: The instance keeps taking workflow events and waits for its in-flight workflow runs (including durable agent runs) to reach a finished or suspended state.
+- `'step'`: The instance stops taking workflow events when shutdown begins and waits for the steps it's executing. Another instance on the same PubSub backend continues each run from its next step.
+
+Use `'step'` for rolling deploys, where another instance is running while this one shuts down. It requires a PubSub backend that redelivers unacknowledged events, such as Redis Streams. With any other backend, Mastra logs a warning and behaves as `'run'`.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    drainTimeout: 60000,
+    drain: 'step',
+  },
+})
+```
+
+See [hand runs over during a rolling deploy](/docs/deployment/mastra-server#hand-runs-over-during-a-rolling-deploy) for the limits of `'step'`.
+
 ### server.studioBase
 
 **Type:** `string`\
