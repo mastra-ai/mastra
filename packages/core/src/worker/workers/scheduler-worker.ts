@@ -108,7 +108,7 @@ export class SchedulerWorker extends MastraWorker {
         isTargetReady,
         isTargetCurrent,
         canExecuteLocally,
-        localWorkflowRoute: deps.localWorkflowRoute,
+        publishLocalWorkflowStart: mastra && (event => mastra.__publishLocalScheduledWorkflowStart(event)),
       },
     });
     this.#scheduler.__setLogger(deps.logger);

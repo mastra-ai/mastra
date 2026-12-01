@@ -31,7 +31,7 @@ import type { MastraScorer } from '../evals';
 import { EventEmitterPubSub } from '../events/event-emitter';
 import type { PubSub } from '../events/pubsub';
 import { isRunLocalTopic } from '../events/topics';
-import type { Event, EventCallback, SubscribeOptions } from '../events/types';
+import type { Event, EventCallback } from '../events/types';
 import type { Harness } from '../harness';
 import { AvailableHooks, deregisterHook, registerHook } from '../hooks';
 import type { Knowledge } from '../knowledge';
@@ -884,6 +884,11 @@ const attachedLoggerOwners = new WeakMap<object, unknown>();
  * standalone worker that booted with an empty schedules table discover
  * schedules created later by the API process without continuously polling storage.
  */
+// Local-only adapters preserve the event payload by reference. Keep the claimant out of the wire format.
+const localScheduledStarts = new WeakMap<
+  object,
+  { claimant: Mastra; deliveries: Map<number, Promise<WorkflowEventResult>> }
+>();
 const SCHEDULER_WAKE_TOPIC = 'scheduler';
 const SCHEDULER_WAKE_EVENT = 'scheduler.wake';
 // Default budget shutdown() gives in-flight evented workflow runs (and
@@ -1155,14 +1160,6 @@ export class Mastra<
   #bundler?: BundlerConfig;
   #idGenerator?: MastraIdGenerator;
   #pubsub: PubSub;
-  #localWorkflowTopic = `workflows.local.${crypto.randomUUID()}`;
-  #localWorkflowFallback?: EventEmitterPubSub;
-
-  get #localWorkflowBus(): PubSub {
-    return this.#pubsub.supportsLocalSubscriptions
-      ? this.#pubsub
-      : (this.#localWorkflowFallback ??= new EventEmitterPubSub());
-  }
   #backgroundTaskConfig?: BackgroundTaskManagerConfig;
   #backgroundTaskManager?: BackgroundTaskManager;
   #schedulerConfig?: SchedulerConfig;
@@ -1392,9 +1389,7 @@ export class Mastra<
                 if (isOwnedHere()) {
                   if (topic === 'workflows' && !isOwnedHere(true)) {
                     return Promise.resolve(self.getStorage()?.getStore('workflows')).then(store =>
-                      store?.supportsWorkflowStepGuards()
-                        ? target.publish(topic, event, { localOnly: false })
-                        : self.#localWorkflowBus.publish(self.#localWorkflowTopic, event, { localOnly: true }),
+                      target.publish(topic, event, { localOnly: !store?.supportsWorkflowStepGuards() }),
                     );
                   }
                   // A local-only start in a process that consumes no workflow
@@ -1414,9 +1409,7 @@ export class Mastra<
                           `Start workers in this process (mastra.startWorkers()) to run it.`,
                       );
                   }
-                  return topic === 'workflows'
-                    ? self.#localWorkflowBus.publish(self.#localWorkflowTopic, event, { localOnly: true })
-                    : target.publish(topic, event, { localOnly: true });
+                  return target.publish(topic, event, { localOnly: true });
                 }
               } else if (isRunLocalTopic(topic)) {
                 // Per-run watch stream events. Only the publishing process
@@ -1425,25 +1418,6 @@ export class Mastra<
                 return target.publish(topic, event, { localOnly: true });
               }
               return target.publish(topic, event);
-            };
-          }
-          if (prop === 'subscribe') {
-            return async (topic: string, cb: EventCallback, options?: SubscribeOptions) => {
-              await target.subscribe(topic, cb, options);
-              if (topic === 'workflows' && !options?.group) {
-                try {
-                  await self.#localWorkflowBus.subscribe(self.#localWorkflowTopic, cb, { ...options, localOnly: true });
-                } catch (error) {
-                  await target.unsubscribe(topic, cb);
-                  throw error;
-                }
-              }
-            };
-          }
-          if (prop === 'unsubscribe') {
-            return async (topic: string, cb: EventCallback) => {
-              if (topic === 'workflows') await self.#localWorkflowBus.unsubscribe(self.#localWorkflowTopic, cb);
-              await target.unsubscribe(topic, cb);
             };
           }
           // Bind methods to `target` so private field access (#subscribers etc.)
@@ -7238,7 +7212,6 @@ export class Mastra<
       storage: this.#storage,
       logger: this.#logger as unknown as IMastraLogger,
       mastra: this,
-      localWorkflowRoute: { topic: this.#localWorkflowTopic, pubsub: this.#localWorkflowBus },
     };
 
     let schedulerWorker = this.#findSchedulerWorker();
@@ -8114,10 +8087,16 @@ export class Mastra<
     };
   }
 
+  /** @internal */
+  __publishLocalScheduledWorkflowStart(event: Omit<Event, 'id' | 'createdAt'>): Promise<void> {
+    localScheduledStarts.set(event.data, { claimant: this, deliveries: new Map() });
+    return this.#pubsub.publish('workflows', event, { localOnly: true });
+  }
+
   /**
-   * Hands a workflow event to the instance in this process that is executing
-   * its durable-agent run, when that is another instance whose workers are
-   * consuming. Returns undefined when the caller should process the event.
+   * Hands a local scheduled start to the scheduler's instance, or a durable-agent
+   * event to the instance executing its run. Returns undefined when the caller
+   * should process the event.
    *
    * Mastra instances sharing an in-process pubsub join the same consumer
    * group, so any of them can receive a step of a run another one started.
@@ -8130,6 +8109,18 @@ export class Mastra<
    * @internal
    */
   public __delegateWorkflowEvent(event: Event): Promise<WorkflowEventResult> | undefined {
+    if (event.type === 'workflow.start') {
+      const localStart = localScheduledStarts.get(event.data);
+      if (localStart && localStart.claimant.#pubsub.__rawBus() === this.#pubsub.__rawBus()) {
+        // Some adapters fan local publishes out to every callback, even in the same group.
+        const attempt = event.deliveryAttempt ?? 1;
+        const existing = localStart.deliveries.get(attempt);
+        if (existing) return existing;
+        const delivery = localStart.claimant.#consumeDelegatedWorkflowEvent(event);
+        if (delivery) localStart.deliveries.set(attempt, delivery);
+        return delivery;
+      }
+    }
     if (!event.runId) return undefined;
     const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
     const execution = getExecutionClaimScope(context, event.runId, event.data?.parentWorkflow);
@@ -8238,7 +8229,6 @@ export class Mastra<
       storage: this.#storage!,
       logger: this.#logger as unknown as IMastraLogger,
       mastra: this,
-      localWorkflowRoute: { topic: this.#localWorkflowTopic, pubsub: this.#localWorkflowBus },
     };
 
     let targets: MastraWorker[];
@@ -8424,12 +8414,6 @@ export class Mastra<
         track(inFlight);
       };
       await this.#pubsub.subscribe('workflows', cb, { group: ORCHESTRATION_GROUP });
-      try {
-        await this.#localWorkflowBus.subscribe(this.#localWorkflowTopic, cb, { localOnly: true });
-      } catch (error) {
-        await this.#pubsub.unsubscribe('workflows', cb);
-        throw error;
-      }
       this.#pushSubscription = { topic: 'workflows', cb };
       this.__registerWorkflowEventConsumer(event => this.handleWorkflowEvent(event));
     }
@@ -8491,7 +8475,6 @@ export class Mastra<
       storage: this.#storage!,
       logger: this.#logger as unknown as IMastraLogger,
       mastra: this,
-      localWorkflowRoute: { topic: this.#localWorkflowTopic, pubsub: this.#localWorkflowBus },
     };
 
     for (const worker of this.#workers) {
@@ -8557,7 +8540,6 @@ export class Mastra<
 
     // Tear down the in-process push subscription wired during startWorkers().
     if (this.#pushSubscription) {
-      await this.#localWorkflowBus.unsubscribe(this.#localWorkflowTopic, this.#pushSubscription.cb);
       await this.#pubsub.unsubscribe(this.#pushSubscription.topic, this.#pushSubscription.cb);
       this.#pushSubscription = undefined;
     }
@@ -8583,7 +8565,6 @@ export class Mastra<
     this.#userEventSubscriptions = [];
     await this.#unwireSchedulerWakeSubscription();
 
-    await this.#localWorkflowFallback?.flush();
     await this.#pubsub.flush();
     this.#executionWorkersStarted = false;
     // Workers are gone again, so a stranded workflow event should warn again.
@@ -9091,7 +9072,6 @@ export class Mastra<
 
     // Workers and runs are stopped, so nothing publishes anymore. Close transports
     // that hold connections (e.g. Redis) so they don't keep the process alive.
-    await this.#localWorkflowFallback?.close();
     const pubsub = this.#pubsub as PubSub & { close?: () => Promise<void> };
     if (typeof pubsub.close === 'function') {
       try {

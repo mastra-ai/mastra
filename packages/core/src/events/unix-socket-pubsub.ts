@@ -25,7 +25,6 @@ type ServerFrame =
 type LocalSubscription = {
   callback: EventCallback;
   group?: string;
-  localOnly?: boolean;
 };
 
 type UnixSocketPubSubOptions = {
@@ -407,10 +406,6 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     this.#brokerPathCheckIntervalMs = brokerPathCheckIntervalMs;
   }
 
-  override get supportsLocalSubscriptions(): boolean {
-    return true;
-  }
-
   override get supportedModes(): ReadonlyArray<PubSubDeliveryMode> {
     return ['push'];
   }
@@ -560,8 +555,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
   async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
     const subscriptions = this.#subscriptions.get(topic) ?? new Map<EventCallback, LocalSubscription>();
     const existing = subscriptions.get(cb);
-    if (existing && existing.group === options?.group && existing.localOnly === options?.localOnly) {
-      if (existing.localOnly) return;
+    if (existing && existing.group === options?.group) {
       await this.#ensureStarted();
       if (!this.#isBroker) {
         await this.#waitForPendingMembershipAcknowledgement(
@@ -579,12 +573,11 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     // A subscription that is mid-unsubscribe no longer holds the broker
     // membership, so it must not stop this one from subscribing.
     const hadMembership = [...subscriptions.values()].some(
-      s => !s.localOnly && s.group === group && !this.#leavingSubscriptions.has(s),
+      s => s.group === group && !this.#leavingSubscriptions.has(s),
     );
     const wasConnected = Boolean(this.#clientSocket && !this.#clientSocket.destroyed);
-    subscriptions.set(cb, { callback: cb, group, localOnly: options?.localOnly });
+    subscriptions.set(cb, { callback: cb, group });
     this.#subscriptions.set(topic, subscriptions);
-    if (options?.localOnly) return;
 
     try {
       await this.#ensureStarted();
@@ -610,20 +603,14 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     if (!subscriptions || !subscription) return;
 
     const membershipWillEnd = ![...subscriptions.values()].some(
-      candidate => !candidate.localOnly && candidate.callback !== cb && candidate.group === subscription.group,
+      candidate => candidate.callback !== cb && candidate.group === subscription.group,
     );
-    if (
-      !subscription.localOnly &&
-      membershipWillEnd &&
-      !this.#isBroker &&
-      this.#clientSocket &&
-      !this.#clientSocket.destroyed
-    ) {
+    if (membershipWillEnd && !this.#isBroker && this.#clientSocket && !this.#clientSocket.destroyed) {
       this.#leavingSubscriptions.add(subscription);
       try {
         await this.#sendUnsubscribeToBroker(topic, subscription.group);
         const membershipReplaced = [...subscriptions.values()].some(
-          candidate => !candidate.localOnly && candidate.callback !== cb && candidate.group === subscription.group,
+          candidate => candidate.callback !== cb && candidate.group === subscription.group,
         );
         if (membershipReplaced) {
           await this.#sendSubscribeToBroker(topic, subscription.group);
@@ -1070,9 +1057,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
   }
 
   #hasLocalMembership(topic: string, group?: string): boolean {
-    return [...(this.#subscriptions.get(topic)?.values() ?? [])].some(
-      subscription => !subscription.localOnly && subscription.group === group,
-    );
+    return [...(this.#subscriptions.get(topic)?.values() ?? [])].some(subscription => subscription.group === group);
   }
 
   #localGroups(topic: string): string[] {
@@ -1377,7 +1362,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     for (const [topic, subscriptions] of this.#subscriptions) {
       const groups = new Set(
         [...subscriptions.values()]
-          .filter(subscription => !subscription.localOnly && !this.#leavingSubscriptions.has(subscription))
+          .filter(subscription => !this.#leavingSubscriptions.has(subscription))
           .map(subscription => subscription.group),
       );
       for (const group of groups) {
@@ -1752,22 +1737,22 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
   }
 
   #deliverLocal(topic: string, event: Event) {
-    this.#deliverLocalFanout(topic, event, true);
+    this.#deliverLocalFanout(topic, event);
     for (const group of this.#localGroups(topic)) {
-      this.#deliverLocalGroup(topic, group, event, true);
+      this.#deliverLocalGroup(topic, group, event);
     }
   }
 
-  #deliverLocalFanout(topic: string, event: Event, localOnly = false) {
+  #deliverLocalFanout(topic: string, event: Event) {
     for (const subscription of this.#subscriptions.get(topic)?.values() ?? []) {
-      if (subscription.group !== undefined || (!localOnly && subscription.localOnly)) continue;
+      if (subscription.group !== undefined) continue;
       this.#invokeLocalCallback(topic, event, subscription.callback, subscription.group, 0);
     }
   }
 
-  #deliverLocalGroup(topic: string, group: string, event: Event, localOnly = false) {
+  #deliverLocalGroup(topic: string, group: string, event: Event) {
     const members = [...(this.#subscriptions.get(topic)?.values() ?? [])].filter(
-      subscription => subscription.group === group && (localOnly || !subscription.localOnly),
+      subscription => subscription.group === group,
     );
     if (members.length === 0) return;
     const key = membershipKey(topic, group);

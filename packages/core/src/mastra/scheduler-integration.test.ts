@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../events/event-emitter';
+import type { EventCallback, SubscribeOptions } from '../events/types';
 import { NOTIFICATION_DISPATCH_SCHEDULE_ROW_ID } from '../notifications/workflow';
 import { MockStore } from '../storage/mock';
 import { createStep as createDefaultStep, createWorkflow as createDefaultWorkflow } from '../workflows';
@@ -198,7 +199,9 @@ describe('Mastra — workflow scheduler integration', () => {
     };
 
     const stepRunPublishes = (publish: { mock: { calls: unknown[][] } }) =>
-      publish.mock.calls.filter(([, event]) => (event as any)?.type === 'workflow.step.run');
+      publish.mock.calls.filter(
+        ([topic, event]) => topic === 'workflows' && (event as any)?.type === 'workflow.step.run',
+      );
 
     it('runs a scheduled workflow started directly (e.g. over HTTP) without any workers', async () => {
       vi.stubEnv('MASTRA_WORKERS', undefined);
@@ -235,7 +238,7 @@ describe('Mastra — workflow scheduler integration', () => {
 
         await waitUntil(async () => (await wf.getWorkflowRunById(runId))?.status === 'success');
         expect(publish).toHaveBeenCalledWith(
-          expect.stringMatching(/^workflows\.local\./),
+          'workflows',
           expect.objectContaining({
             type: 'workflow.start',
             runId,
@@ -253,41 +256,60 @@ describe('Mastra — workflow scheduler integration', () => {
       }
     });
 
-    it.each([false, true])('runs a local scheduler fire on the claimant (competing worker: %s)', async competing => {
-      vi.stubEnv('MASTRA_WORKERS', undefined);
-      const pubsub = new EventEmitterPubSub();
-      const makeInstance = (answer: string) => {
+    it.each(['colocated', 'local fan-out', 'split'] as const)(
+      'runs the scheduled fire once with %s workers',
+      async topology => {
+        vi.stubEnv('MASTRA_WORKERS', undefined);
+        // Exercise the local delivery shape of adapters such as Redis Streams, which fan out
+        // locally even though their broker subscriptions use a consumer group.
+        class LocalFanoutPubSub extends EventEmitterPubSub {
+          override subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
+            return super.subscribe(topic, cb, topic === 'workflows' ? { ...options, group: undefined } : options);
+          }
+        }
+        const pubsub = topology === 'local fan-out' ? new LocalFanoutPubSub() : new EventEmitterPubSub();
+        const publish = vi.spyOn(pubsub, 'publish');
         const storage = new MockStore();
-        const { wf, execute } = buildScheduledDefault(
-          'shared-scheduled-wf',
-          vi.fn(async (_args: any) => ({ hello: answer })),
-        );
-        const mastra = new Mastra({
-          logger: false,
-          ...withoutNotificationDispatch,
-          storage,
-          pubsub,
-          workflows: { wf },
-        });
-        return { storage, wf, execute, mastra };
-      };
-      const sibling = makeInstance('sibling');
-      const owner = makeInstance('owner');
-      try {
-        if (competing) await sibling.mastra.startWorkers('orchestration');
-        await owner.mastra.startWorkers();
-        await waitForScheduler(owner.mastra);
-        const { runId } = await makeDue(owner.storage, owner.wf.id);
-        await owner.mastra.scheduler!.tick();
+        const makeInstance = (answer: string) => {
+          const { wf, execute } = buildScheduledDefault(
+            'shared-scheduled-wf',
+            vi.fn(async (_args: any) => ({ hello: answer })),
+          );
+          const mastra = new Mastra({
+            logger: false,
+            ...withoutNotificationDispatch,
+            storage,
+            pubsub,
+            workflows: { wf },
+          });
+          return { wf, execute, mastra };
+        };
+        const sibling = makeInstance('sibling');
+        if (topology === 'split') vi.stubEnv('MASTRA_WORKERS', 'scheduler');
+        const owner = makeInstance('owner');
+        try {
+          await sibling.mastra.startWorkers('orchestration');
+          await owner.mastra.startWorkers();
+          await waitForScheduler(owner.mastra);
+          const { runId } = await makeDue(storage, owner.wf.id);
+          await owner.mastra.scheduler!.tick();
 
-        await waitUntil(() => owner.execute.mock.calls.length + sibling.execute.mock.calls.length > 0);
-        expect(sibling.execute).not.toHaveBeenCalled();
-        await waitUntil(async () => (await owner.wf.getWorkflowRunById(runId))?.status === 'success');
-      } finally {
-        await Promise.all([sibling.mastra.stopWorkers(), owner.mastra.stopWorkers()]);
-        await pubsub.close();
-      }
-    });
+          const [expected, unexpected] = topology === 'split' ? [sibling, owner] : [owner, sibling];
+          await waitUntil(() => owner.execute.mock.calls.length + sibling.execute.mock.calls.length > 0);
+          expect(unexpected.execute).not.toHaveBeenCalled();
+          await waitUntil(async () => (await expected.wf.getWorkflowRunById(runId))?.status === 'success');
+          expect(expected.execute).toHaveBeenCalledTimes(1);
+          expect(publish).toHaveBeenCalledWith(
+            'workflows',
+            expect.objectContaining({ type: 'workflow.start', runId }),
+            topology === 'split' ? undefined : { localOnly: true },
+          );
+        } finally {
+          await Promise.all([sibling.mastra.stopWorkers(), owner.mastra.stopWorkers()]);
+          await pubsub.close();
+        }
+      },
+    );
 
     it('delivers the boot warm-up fire in-process', async () => {
       vi.stubEnv('MASTRA_WORKERS', undefined);
@@ -319,7 +341,7 @@ describe('Mastra — workflow scheduler integration', () => {
         await waitUntil(async () => (await schedulesStore.getSchedule('wf_warm-up-wf'))?.lastRunId === runId);
         await waitUntil(async () => (await wf.getWorkflowRunById(runId))?.status === 'success');
         expect(publish).toHaveBeenCalledWith(
-          expect.stringMatching(/^workflows\.local\./),
+          'workflows',
           expect.objectContaining({
             type: 'workflow.start',
             runId,
@@ -369,7 +391,7 @@ describe('Mastra — workflow scheduler integration', () => {
 
         await waitUntil(async () => (await wf.getWorkflowRunById(runId))?.status === 'success');
         expect(publish).toHaveBeenCalledWith(
-          expect.stringMatching(/^workflows\.local\./),
+          'workflows',
           expect.objectContaining({
             type: 'workflow.start',
             runId,
@@ -435,9 +457,9 @@ describe('Mastra — workflow scheduler integration', () => {
 
         await waitUntil(async () => (await wf.getWorkflowRunById(runId))?.status === 'success');
         expect(publish).toHaveBeenCalledWith(
-          expect.stringMatching(/^workflows\.local\./),
+          'workflows',
           expect.objectContaining({ type: 'workflow.start', runId }),
-          { localOnly: true },
+          expect.anything(),
         );
         // Promoted workflows are evented, so the processor steps them instead of
         // running them in-process.

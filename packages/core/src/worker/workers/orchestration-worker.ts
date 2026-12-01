@@ -2,6 +2,7 @@ import type { Event } from '../../events/types';
 import { WorkflowEventProcessor } from '../../workflows/evented/workflow-event-processor';
 import { HttpRemoteStrategy } from '../strategies/http-remote-strategy';
 import { PullTransport } from '../transport/pull-transport';
+import type { WorkerTransport } from '../transport/transport';
 import type { StepExecutionStrategy } from '../types';
 import { MastraWorker } from '../worker';
 import type { WorkerDeps, WorkerStopOptions } from '../worker';
@@ -32,7 +33,7 @@ export class OrchestrationWorker extends MastraWorker {
   readonly name = 'orchestration';
 
   #config: OrchestrationWorkerConfig;
-  #transport?: PullTransport;
+  #transport?: WorkerTransport;
   #processor?: WorkflowEventProcessor;
   #strategy?: StepExecutionStrategy;
   #running = false;
@@ -90,10 +91,9 @@ export class OrchestrationWorker extends MastraWorker {
     const group = this.#config.group ?? ORCHESTRATION_GROUP;
     this.#transport = new PullTransport({ pubsub: this.deps.pubsub, group, logger: this.deps.logger });
 
-    await this.#transport.start(
-      { route: (event, ack, nack, extend) => this.#processEvent(event, ack, nack, extend) },
-      this.deps.localWorkflowRoute,
-    );
+    await this.#transport.start({
+      route: (event, ack, nack, extend) => this.#processEvent(event, ack, nack, extend),
+    });
 
     this.#running = true;
     const processor = this.#processor;
