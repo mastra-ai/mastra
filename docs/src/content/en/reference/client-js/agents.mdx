@@ -444,7 +444,7 @@ const { aborted } = await agent.abortRun(runId)
 
 <PropertiesTable content={[{ name: 'runId', type: 'string', description: 'ID of the durable run to cancel.' }]} />
 
-Returns `{ aborted: boolean }`. A remote abort request is asynchronous, so `true` doesn't confirm that the worker has stopped. Unknown or completed runs return `false`. This method requires a durable agent and Agent execution permission. Run ownership checks apply. Runs with memory threads also require `memory:write` permission when fine-grained authorization is enabled. Non-durable agents return HTTP 501.
+Returns `{ aborted: boolean; reason?: 'finished' }`. A remote abort request is asynchronous, so `true` doesn't confirm that the worker has stopped. Unknown or completed runs return `false`. When the target run has already finished, the response also carries `reason: 'finished'` so callers can stop retrying instead of waiting out their own cancellation timeout. This method requires a durable agent and Agent execution permission. Run ownership checks apply. Runs with memory threads also require `memory:write` permission when fine-grained authorization is enabled. Non-durable agents return HTTP 501.
 
 ### `abortThread()`
 
@@ -473,7 +473,7 @@ const { aborted } = await agent.abortThread({
 ]}
 />
 
-Returns `{ aborted: boolean }`. For a remote active owner, `aborted: true` means the request was sent, not acknowledged. Clear-on-abort affects the receiving server's local queues and is forwarded to the active owner, and the process that holds the run also deletes its [stored signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) that the run hasn't taken. It isn't a global queue clear, and the response doesn't wait for the deletes in storage. Local pending signals are still cleared if no active run is found and `aborted` is `false`.
+Returns `{ aborted: boolean; reason?: 'finished' }`. For a remote active owner, `aborted: true` means the request was sent, not acknowledged. When the thread's named run has already finished, the response carries `reason: 'finished'` so callers can stop retrying instead of waiting out their own cancellation timeout. Clear-on-abort affects the receiving server's local queues and is forwarded to the active owner, and the process that holds the run also deletes its [stored signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) that the run hasn't taken. It isn't a global queue clear, and the response doesn't wait for the deletes in storage. Local pending signals are still cleared if no active run is found and `aborted` is `false`.
 
 ### `cancelQueuedMessages()`
 
