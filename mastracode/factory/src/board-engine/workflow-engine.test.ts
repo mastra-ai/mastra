@@ -2308,6 +2308,26 @@ describe('the workflow board engine', () => {
       });
     });
 
+    it('takes on a card with a run in flight but no run decision as running, naming no run', async () => {
+      // A run the dispatcher queued no decision for (a person's turn with the phase's session):
+      // the card's record names no run, so a Stop or failure told of a run in its phase is its.
+      const runs: FactoryCardRuns = { inFlight: async () => true, stop: async () => false };
+      const { engine, item } = await setup({ runs });
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'running',
+        phase: 'planning',
+        probes: 0,
+        deadlineAt: expect.any(Number),
+      });
+      await engine.runStopped({ ...card(item.id), role: 'work', runKey: 'a-run-started-since' });
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({
+        state: 'needs_attention',
+        reason: 'Stopped by a person.',
+      });
+    });
+
     it('takes on a card whose phase run waits for a go-ahead as awaiting its Start', async () => {
       const { storage, engine, item } = await setup();
       await movedByDispatcher(storage, item.id, 'planning', 'drag-1');

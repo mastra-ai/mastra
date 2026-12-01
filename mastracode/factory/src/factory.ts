@@ -2985,6 +2985,8 @@ export class MastraFactory {
     this.#dispatcher?.start();
     this.#sessionUnloader?.start();
     this.#startSweeps();
+    // After the dispatcher starts, so the walk reads its runs and queued decisions as they are; a
+    // card it moves meanwhile is checked again inside the card's run, which reads the card afresh.
     this.#startAdoption();
     this.#startMetrics();
     // Outside the Mastra logger, which production runs at WARN. Under

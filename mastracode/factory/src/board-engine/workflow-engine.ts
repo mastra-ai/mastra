@@ -550,6 +550,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     );
     const going = runs.find(record => record.status !== 'proposed');
     if (going) return { state: 'running', runKey: String(going.decision.idempotencyKey) };
+    // A run with no decision behind it (a person's turn with the phase's session) has no key to
+    // name: until a move names one, a Stop or failure told of a run in this phase is the card's.
     if (await this.#context.runs?.inFlight(card)) return { state: 'running' };
     return { state: 'awaiting_start' };
   }
