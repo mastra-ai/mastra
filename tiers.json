@@ -24385,9 +24385,9 @@
     },
     "packages/deployer/src/build/analyze.test.ts": {
       "tier": "in",
-      "since": "2026-11-24",
+      "since": "2026-12-01",
       "last_failure": "2026-12-01",
-      "reason": "pr-catch",
+      "reason": "versioning-fail",
       "pr_failures": {
         "138827177924": {
           "date": "2026-11-24",
@@ -30716,10 +30716,10 @@
       "reason": "seed-rule-b"
     },
     "packages/playground/src/components/ui/__tests__/app-sidebar-connections.msw.test.tsx": {
-      "tier": "out",
-      "since": "2026-11-22",
-      "last_failure": null,
-      "reason": "clean-30-days"
+      "tier": "in",
+      "since": "2026-12-01",
+      "last_failure": "2026-12-01",
+      "reason": "versioning-fail"
     },
     "packages/playground/src/components/ui/__tests__/app-sidebar-knowledge-link.test.tsx": {
       "tier": "in",
@@ -30728,10 +30728,10 @@
       "reason": "new"
     },
     "packages/playground/src/components/ui/__tests__/app-sidebar-more-menu.test.tsx": {
-      "tier": "out",
-      "since": "2026-11-14",
-      "last_failure": null,
-      "reason": "seed-rule-b"
+      "tier": "in",
+      "since": "2026-12-01",
+      "last_failure": "2026-12-01",
+      "reason": "versioning-fail"
     },
     "packages/playground/src/components/ui/__tests__/app-sidebar-permissions.msw.test.tsx": {
       "tier": "out",
