@@ -1962,9 +1962,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     // is published, so a row still running here, stored only as bookkeeping, holds no suspension
     // stored since the run last started. A time-travelled run may hold one stored before that,
     // under a header its caller set running, so it keeps its row. Only the record this execution
-    // stored is deleted, identified by the id its events carry: a resumed run never carries one, and
-    // a nested run started fresh after its parent resumed carries its own even though it inherits
-    // the parent's resume.
+    // stored is deleted, identified by the id its events carry. On storage v1 a resumed run carries
+    // none; a nested run started fresh after its parent resumed carries its own even though it
+    // inherits the parent's resume. On storage v2 every run is stored while it runs, so a resumed run
+    // that suspends again and declines that snapshot carries one too, and its leftover running row
+    // is deleted; that row held no suspension it could be resumed from.
     const runStorage = this.#runStorage(args.workflowId, runId);
     let cleanupSnapshotId: string | undefined;
     if (guardedOnlySnapshotId !== undefined && !restart) {
