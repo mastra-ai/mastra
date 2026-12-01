@@ -61,4 +61,51 @@ describe('AgentController thread row reads', () => {
     await expect(session.thread.getById({ threadId: 'not-created-yet' })).resolves.toBeNull();
     expect(factoryCallsWithoutCaller).toBe(0);
   });
+
+  it('lists a controller thread messages without resolving a memory factory that needs a caller', async () => {
+    let callerBound = true;
+    let factoryCallsWithoutCaller = 0;
+    const memory = new MockMemory();
+    const storage = new InMemoryStore();
+    const agent = new Agent({
+      id: 'thread-row-agent',
+      name: 'Thread row agent',
+      instructions: 'Answer directly.',
+      model: new MastraLanguageModelV2Mock({}),
+    });
+    const controller = new AgentController({
+      workspace: createMockWorkspace(),
+      id: 'thread-row-controller',
+      storage,
+      memory: () => {
+        if (callerBound) return memory;
+        factoryCallsWithoutCaller++;
+        throw new Error('Tenant model credential policy could not be resolved: the request has no authenticated user.');
+      },
+      modes: [{ id: 'default', name: 'Default', default: true, defaultModelId: 'openai/gpt-5.5', agent }],
+    });
+    await controller.init();
+    const session = await controller.createSession({ id: 'session-a', ownerId: 'owner-a' });
+    const threadId = session.thread.getId()!;
+    const thread = await session.thread.getById({ threadId });
+    const memoryStore = await storage.getStore('memory');
+    await memoryStore!.saveMessages({
+      messages: [1, 2, 3].map(n => ({
+        id: `m${n}`,
+        threadId,
+        resourceId: thread!.resourceId,
+        role: 'user' as const,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, n)),
+        content: { format: 2 as const, parts: [{ type: 'text' as const, text: `message ${n}` }] },
+      })),
+    });
+    callerBound = false;
+
+    const all = await session.thread.listMessages({ threadId });
+    const latest = await session.thread.listMessages({ threadId, limit: 2 });
+
+    expect(all.map(message => message.id)).toEqual(['m1', 'm2', 'm3']);
+    expect(latest.map(message => message.id)).toEqual(['m2', 'm3']);
+    expect(factoryCallsWithoutCaller).toBe(0);
+  });
 });

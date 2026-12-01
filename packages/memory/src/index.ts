@@ -72,6 +72,7 @@ import xxhash from 'xxhash-wasm';
 import {
   assertNoReservedThreadBranchMetadata,
   createThreadBranchError,
+  isOwnQueuedSignalRow,
   MASTRA_THREAD_BRANCH_METADATA_KEY,
 } from './branching/core-compat';
 import type {
@@ -1339,7 +1340,9 @@ export class Memory extends MastraMemory {
             'A message cannot change thread or resource ownership.',
           );
         }
-        const existing = existingById.get(message.id);
+        const stored = existingById.get(message.id);
+        // A queued signal row moving into its own thread is new to that thread, not a moved message.
+        const existing = stored && isOwnQueuedSignalRow(stored, message.threadId) ? undefined : stored;
         if (existing && (existing.threadId !== message.threadId || existing.resourceId !== message.resourceId)) {
           throw createThreadBranchError(
             'BRANCH_MUTATION_CONFLICT',

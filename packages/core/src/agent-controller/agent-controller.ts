@@ -1399,6 +1399,29 @@ export class AgentController<TState = {}> {
         return thread ? { ...thread, title: thread.title ?? undefined } : null;
       },
       listMessages: async ({ threadId, limit }) => {
+        // Read controller storage first, as main does, for the same reason as getById: the
+        // configured memory can need a caller this read has no context for. Only a thread
+        // that storage refuses as a shared-history branch row is read through memory.
+        if (this.#resolveStorage()) {
+          try {
+            if (limit !== undefined) {
+              const result = await this.queryThreadMessages({
+                threadId,
+                perPage: limit,
+                page: 0,
+                orderBy: { field: 'createdAt', direction: 'DESC' },
+              });
+              return { ...result, messages: result.messages.reverse() };
+            }
+            return await this.queryThreadMessages({
+              threadId,
+              perPage: false,
+              orderBy: { field: 'createdAt', direction: 'ASC' },
+            });
+          } catch (error) {
+            if (!isBranchingUnsupportedError(error)) throw error;
+          }
+        }
         const memory = await getConfiguredMemory();
         if (memory) {
           const result = await memory.recall({

@@ -423,6 +423,21 @@ describe('branch mutation integrity', () => {
     });
   });
 
+  it('saves a queued signal into its own thread but not into another thread', async () => {
+    const queuedAt = new Date('2026-01-01T00:02:00.000Z');
+    await memory.createThread({ threadId: 'other', resourceId });
+    await store.enqueuePendingSignal({ message: message('signal', 'root', queuedAt) });
+    await store.enqueuePendingSignal({ message: message('foreign-signal', 'other', queuedAt) });
+
+    await expect(
+      persistGeneratedMessages(memory, { messages: [message('foreign-signal', 'root', queuedAt)] }, ['foreign-signal']),
+    ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+
+    await persistGeneratedMessages(memory, { messages: [message('signal', 'root', queuedAt)] }, ['signal']);
+    const [saved] = (await store.listMessagesById({ messageIds: ['signal'] })).messages;
+    expect(saved).toMatchObject({ threadId: 'root', resourceId });
+  });
+
   it('does not alter vectors when message storage rejects an update', async () => {
     const indexes = new Set<string>();
     const deleteVectors = vi.fn().mockResolvedValue(undefined);
