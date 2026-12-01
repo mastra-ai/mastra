@@ -64,14 +64,6 @@ import {
   getScopeStreamSlot,
   untilIdleHandlesBackgroundTask,
 } from '../loop/shared/stream-until-idle-helpers';
-import { TOOL_ABORT_GRACE_MS, TOOL_SETTLE_MARGIN_MS } from '../loop/shared/tool-abort-grace';
-import {
-  DEADLINE_SAVE_CLAIM_HOLD_MS,
-  DEADLINE_SAVE_WAIT_MS,
-  createTimeoutAbortSignal,
-  isMastraTimeoutError,
-  settledOrElapsed,
-} from '../loop/timeout';
 import type { AgentLoopResumeClaim } from '../loop/types';
 import { withDefaultToolCallConcurrencyLimit } from '../loop/workflows/agentic-execution/tool-call-concurrency';
 import type { Mastra } from '../mastra';
@@ -154,7 +146,6 @@ import type { AgentSkillsInput, AgentSkillsResolver, SkillInput } from '../skill
 import type { WorkflowsStorage } from '../storage';
 import { getSnapshotMemoryInfo } from '../storage';
 import type { GoalObjectiveRecord } from '../storage/domains/thread-state/base';
-import { runOutsideRunFenceScope } from '../storage/run-fencing';
 import type { ChunkType, MastraAgentNetworkStream, MastraOnFinishCallback } from '../stream';
 import { ChunkFrom } from '../stream';
 import { usesOpenAIStrictJsonSchema } from '../stream/aisdk/v5/execute';
@@ -224,21 +215,14 @@ import {
   RECOVER_SNAPSHOT_NOT_FOUND_ERROR_ID,
   RECOVER_CHECKPOINT_NOT_AVAILABLE_ERROR_ID,
   RECOVER_RUN_SUSPENDED_ERROR_ID,
-  shouldRejectStream,
 } from './durable/constants';
 import type { DurableAgent } from './durable/durable-agent';
 import { runDurableStreamUntilIdle, runResumeDurableStreamUntilIdle } from './durable/durable-stream-until-idle';
 import { DefaultAgentExecutionEngine, EventedAgentExecutionEngine } from './durable/execution-engine';
 import type { ExecutionCompletion } from './durable/execution-engine';
 import type { ExecutionFence } from './durable/execution-fence';
-import {
-  assertExecutionOwned,
-  EXECUTION_ABANDONED_ERROR_ID,
-  fencePubSub,
-  setExecutionClaim,
-} from './durable/execution-fence';
+import { EXECUTION_ABANDONED_ERROR_ID, fencePubSub, setExecutionClaim } from './durable/execution-fence';
 import { detachFullStreamOnEnd } from './durable/observe-full-stream';
-import { persistDurableRunInput } from './durable/persist-run-input';
 import type { PreparationOptions, PreparationResult } from './durable/preparation';
 import {
   prepareForDurableExecution,
@@ -252,7 +236,6 @@ import { recordRunSavedMessages } from './durable/run-message-refs';
 import {
   getRunRegistryEntry,
   ExtendedRunRegistry,
-  endRunSpansWithError,
   globalRunRegistry,
   markResumeInFlight,
   deleteRunRegistryEntry,
@@ -260,14 +243,13 @@ import {
 import { DurableRunRuntime } from './durable/run-runtime';
 import { carrySegmentSpans, openedSegment } from './durable/segment-spans';
 import type { SegmentSpanData } from './durable/segment-spans';
-import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, durableRunSignalsStore } from './durable/stored-signal-drain';
+import { durableRunSignalsStore } from './durable/stored-signal-drain';
 import type { DurableStreamAdapterResult } from './durable/stream-adapter';
 import {
   createDurableAgentStream,
   createRunGenerationFilter,
   emitChunkEvent,
   emitAbortEvent,
-  emitErrorEvent,
   emitFinishEvent,
   emitOwnershipClaimedEvent,
   newestLogIndex,
@@ -295,11 +277,6 @@ import type {
 import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
-import {
-  deadlineMessageListState,
-  runDurableDeadlineOutputPass,
-  transcriptSignalIds,
-} from './durable/workflows/finalize-run';
 import { hydrateMessageListState, latestMessageListState } from './durable/workflows/shared/message-list-state';
 import type { AgentRunLog, AgentRunOwner } from './execution-engine';
 import {
@@ -327,7 +304,6 @@ import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { throwAgentRequestContextValidationError } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
-import { whenRunStepsSettle } from './run-lease-fence';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { SaveQueueManager } from './save-queue';
 import type { AgentScopesConfig, AgentScopesSnapshot, ResolvedAgentScopes } from './scopes';
@@ -12669,22 +12645,14 @@ export class Agent<
       streamBus: () => this.#executionStreamBus,
       logger: () => this.logger,
       guardrailLogger: () => this.guardrailLogger,
+      workflow: () => this.getWorkflow(),
+      hooks: {
+        emitError: (runId, error, generation) => this.emitError(runId, error, generation),
+        settleExecution: (runId, fence, outcome) => this.settleExecution(runId, fence, outcome),
+        deleteRunSnapshots: runId => this.deleteRunSnapshots(runId),
+      },
     }));
   }
-
-  #timedOutExecutions = new WeakSet<ExecutionFence>();
-
-  /**
-   * Accepted input of stream()/generate() executions. A total deadline that
-   * settles the execution saves the turn from it as a terminal write.
-   */
-  #runInputs = new WeakMap<ExecutionFence, DurableAgenticWorkflowInput>();
-
-  /**
-   * Registry entries of recovered executions whose memory is fenced but which are not registered yet,
-   * so a total deadline in that window still saves the turn.
-   */
-  #recoveredEntries = new WeakMap<ExecutionFence, RunRegistryEntry>();
 
   /**
    * Rebuild and register the stream for a claimed recovery attempt. Rolls back
@@ -12796,12 +12764,12 @@ export class Agent<
       streamCleanup = stream.cleanup;
       streamOutput = stream.output;
       await this.executionEngine.raceFenceLoss(stream.ready, executionFence).catch(error => {
-        if (this.#timedOutExecutions.has(executionFence)) return stream.ready;
+        if (this.#durableRuntime.isTimedOut(executionFence)) return stream.ready;
         throw error;
       });
       if (
-        (await this.redeliverDeadlineError(registryEntry, executionFence)) ||
-        this.#timedOutExecutions.has(executionFence)
+        (await this.#durableRuntime.redeliverDeadlineError(registryEntry, executionFence)) ||
+        this.#durableRuntime.isTimedOut(executionFence)
       ) {
         return { stream, threadRegistration };
       }
@@ -13226,9 +13194,13 @@ export class Agent<
         wrapped.__getSubscribePendingSignals()(runId, listener),
       cleanup: () => {},
     };
-    this.installAbortWithTotalTimeout(registryEntry as unknown as RunRegistryEntry, abortController, executionFence);
+    this.#durableRuntime.installAbortWithTotalTimeout(
+      registryEntry as unknown as RunRegistryEntry,
+      abortController,
+      executionFence,
+    );
     // The recovered run's deadline saves the turn as of the crash, until its first step snapshots it.
-    this.#runInputs.set(executionFence, {
+    this.#durableRuntime.trackRunInput(executionFence, {
       ...workflowInput,
       messageListState:
         (latestMessageListState as DurableAgenticWorkflowInput['messageListState'] | undefined) ??
@@ -13255,18 +13227,7 @@ export class Agent<
    * @internal
    */
   protected async emitError(runId: string, error: Error, generation?: number): Promise<void> {
-    // End the root spans on error so the trace exports (mirrors the non-durable map-results-step).
-    const bus = this.#mastra?.pubsub ?? this.getPubSub();
-    endRunSpansWithError(runId, error, { endStep: this.executionEngine.endsStepOnRunError(bus, this.logger) });
-    await runOutsideRunFenceScope(() =>
-      emitErrorEvent(
-        this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub,
-        runId,
-        error,
-        generation,
-        shouldRejectStream(error) ? 'reject' : undefined,
-      ),
-    );
+    return this.#durableRuntime.publishError(runId, error, generation);
   }
 
   /**
@@ -13319,175 +13280,7 @@ export class Agent<
     fence: ExecutionFence | undefined,
     outcome: { status?: string; error?: Error; state?: unknown },
   ): Promise<void> {
-    const { status, error } = outcome;
-    if (fence && this.#timedOutExecutions.has(fence)) return;
-    const totalTimeout = isMastraTimeoutError(error) && error.timeoutType === 'total';
-    if (fence && totalTimeout) this.#timedOutExecutions.add(fence);
-    const reportError = async (reported: Error) => {
-      try {
-        await this.emitError(runId, reported, fence?.generation);
-      } catch (publishError) {
-        this.logger.warn(`Failed to publish error event for run ${runId}`, { runId, error: publishError });
-      }
-    };
-    // Reaching any non-suspended terminal status means the run is done and its
-    // persisted snapshot rows will never be resumed. Suspended runs keep their
-    // snapshots (and owner records) so `resume()` / `recoverActiveRuns()` can
-    // find them.
-    const finished = totalTimeout || (status !== undefined && status !== 'suspended');
-    const runInput = totalTimeout && fence ? this.#runInputs.get(fence) : undefined;
-    // Captured before the error below lets the caller clean the run up.
-    const runInputEntry =
-      runInput && (getRunRegistryEntry(runId, this.#mastra) ?? (fence && this.#recoveredEntries.get(fence)));
-    let wrote = false;
-    let deadlineSave: Promise<void> | undefined;
-    const writeTerminalState = async () => {
-      wrote = true;
-      if (totalTimeout && fence) fence.deadlineError = error;
-      if (runInput && runInputEntry && !runInputEntry.tripwire) {
-        // The run never reaches its finish step, so the output processors get their pass here, over the
-        // steps that completed in time (or just the accepted request). Saves made under the claim the
-        // deadline replaced are rejected; this one writes under the replacement. Saves upsert by ID.
-        // Like the finish step, memory is saved before the caller sees the run end.
-        this.#runInputs.delete(fence!);
-        // The signals the deadline saves, chosen with the transcript. Nothing is chosen when the save fails before.
-        // When the save itself fails, the turn's unsaved input and response are dropped and the close deletes these
-        // signals with them, as for any failed run: back in pending they would reach a turn after the dropped one.
-        let savedSignalIds: string[] = [];
-        deadlineSave = (async () => {
-          // A tool the deadline aborted still gets its grace window to return; wait (bounded) so its step can be saved.
-          await settledOrElapsed(
-            new Promise<void>(resolve => whenRunStepsSettle(runInputEntry, resolve)),
-            TOOL_ABORT_GRACE_MS + TOOL_SETTLE_MARGIN_MS,
-          );
-          const deadlineSpan = runInputEntry.resumeAgentSpan ?? runInputEntry.agentSpan;
-          const saved = deadlineMessageListState(runInputEntry, runInput.messageListState);
-          if (runInput.signalsStored) savedSignalIds = transcriptSignalIds(saved.messageListState);
-          await runDurableDeadlineOutputPass({
-            runId,
-            initData: runInput,
-            ...saved,
-            entry: runInputEntry,
-            executionId: fence!.executionId,
-            mastra: this.#mastra,
-            tracingContext: deadlineSpan ? { currentSpan: deadlineSpan } : undefined,
-            logger: this.logger,
-          });
-        })().catch(saveError => {
-          this.logger.warn(`Failed to save run ${runId} at its total deadline`, { runId, error: saveError });
-        });
-        if (runInput.signalsStored) {
-          // The step the deadline cut off took signals its saved state doesn't list, and steps may still take some
-          // after the transcript is chosen. Only this close knows what reached memory, so the run's other endings
-          // here leave the close to it.
-          runInputEntry.deadlineClosesStoredSignals = true;
-          deadlineSave = deadlineSave.then(() =>
-            closeStoredSignalRun({
-              mastra: this.#mastra,
-              runId,
-              input: runInput,
-              deadline: true,
-              // The signals the save holds are settled, and every other row the run claimed is pending again.
-              state: () => ({ [CONSUMED_SIGNAL_IDS_KEY]: savedSignalIds }),
-            }),
-          );
-        }
-        // Saved before the caller sees the run end, unless the store hangs: the deadline must still surface.
-        await settledOrElapsed(deadlineSave, DEADLINE_SAVE_WAIT_MS);
-      }
-      // A run that failed or was canceled here never reaches the finish step's close; its workers' settle would
-      // close it with the state it ended with, and so does this one. A run whose start or resume threw, a
-      // recovered segment and a run that workers in other processes settle (none of them passes its state) stay
-      // open here: the workers' settle closes the last, and the thread's pending rows wait for the next run of the
-      // others.
-      const endedInput = fence && outcome.state !== undefined ? this.#runInputs.get(fence) : undefined;
-      if (finished && !totalTimeout && status !== 'success' && endedInput?.signalsStored) {
-        const closing = closeStoredSignalRun({
-          mastra: this.#mastra,
-          runId,
-          input: endedInput,
-          state: outcome.state,
-        });
-        if (closing) await closing;
-      }
-      // The observable deadline must not wait for snapshot I/O.
-      if (error) await reportError(error);
-      if (finished) await this.deleteRunSnapshots(runId);
-      // Final runs no longer need abort listeners; suspended runs keep theirs for resume.
-      if (finished) await releaseRemoteAbortListener(runId, this.#mastra);
-      // The claim is held until the save lands (bounded), so it is not rejected as a stale write.
-      if (deadlineSave) await settledOrElapsed(deadlineSave, DEADLINE_SAVE_CLAIM_HOLD_MS);
-    };
-
-    if (!fence) return writeTerminalState();
-    let settlement;
-    try {
-      settlement = await fence.settle(writeTerminalState, totalTimeout);
-    } catch (settlementError) {
-      if (totalTimeout && !wrote && error) await reportError(error);
-      throw settlementError;
-    }
-    // A deadline losing to normal completion or suspension must not publish a
-    // second terminal event. Non-timeout bookkeeping failures still surface.
-    if (!wrote && error && (settlement === 'orphaned' || (!totalTimeout && settlement === 'owned'))) {
-      await reportError(error);
-    }
-  }
-
-  private async redeliverDeadlineError(entry: RunRegistryEntry, fence: ExecutionFence): Promise<boolean> {
-    if (!fence.deadlineError) return false;
-    if (!entry.deadlineErrorRedelivered) {
-      entry.deadlineErrorRedelivered = true;
-      await this.emitError(fence.runId, fence.deadlineError, fence.generation);
-    }
-    return true;
-  }
-
-  /**
-   * Install `abortController` on a registry entry with the run-level execution
-   * budget (`modelSettings.timeout.totalMs`, #21724 parity port) composed in.
-   *
-   * Every durable step reads `abortSignal` off the registry, so composing here
-   * bounds the whole session — every loop iteration, tool call and retry.
-   * Pass-through when no budget is configured. The budget is armed per
-   * execution session (stream/generate/resume), matching the main loop where
-   * each session gets a fresh timer. The timer is torn down via the entry's
-   * `cleanup` slot, which every settle path invokes through the run registry.
-   */
-  private installAbortWithTotalTimeout(
-    entry: RunRegistryEntry,
-    abortController: AbortController,
-    executionFence: ExecutionFence,
-  ): void {
-    entry.abortController = abortController;
-    entry.deadlineErrorRedelivered = false;
-    const totalTimeout = createTimeoutAbortSignal({
-      parentSignal: abortController.signal,
-      timeoutMs: entry.timeoutTotalMs,
-      timeoutType: 'total',
-      // The controller is per-session, but entry cleanup can also run on registry
-      // eviction while calls holding `entry.abortSignal` are still in flight (#26126).
-      // Only tear down the timer so `abort()` keeps reaching them.
-      detachParentOnCleanup: false,
-    });
-    entry.abortSignal = totalTimeout.signal;
-    if (totalTimeout.timeoutPromise) {
-      void totalTimeout.timeoutPromise
-        .catch(async error => {
-          if (!isMastraTimeoutError(error) || error.timeoutType !== 'total' || totalTimeout.signal?.reason !== error)
-            return;
-          await this.settleExecution(executionFence.runId, executionFence, { status: 'failed', error });
-        })
-        .catch(error => {
-          this.logger.warn('Failed to settle durable agent at its total deadline', { error });
-        });
-    }
-    void executionFence.whenSettled.then(() => totalTimeout.cleanup());
-    const previousCleanup = entry.cleanup;
-    entry.cleanup = () => {
-      totalTimeout.cleanup();
-      previousCleanup?.();
-    };
+    return this.#durableRuntime.settle(runId, fence, outcome);
   }
 
   /**
@@ -13654,7 +13447,10 @@ export class Agent<
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.#durableRuntime.coverMemory(executionFence, recoveryState.requestContext, true);
-      this.#recoveredEntries.set(executionFence, recoveryState.registryEntry as unknown as RunRegistryEntry);
+      this.#durableRuntime.trackRecoveredEntry(
+        executionFence,
+        recoveryState.registryEntry as unknown as RunRegistryEntry,
+      );
       this.executionEngine.assertRecoveryActive();
     } catch (error) {
       const settlement = await executionFence?.settle(async () => {});
@@ -13837,7 +13633,7 @@ export class Agent<
             await threadRegistration?.rollback({ releaseLease: false });
             performCleanup();
           } else if (
-            !this.#timedOutExecutions.has(executionFence) &&
+            !this.#durableRuntime.isTimedOut(executionFence) &&
             !(await this.#reportRecoveryFailure(runId, executionError, executionFence.generation))
           ) {
             await threadRegistration?.rollback();
@@ -13957,60 +13753,6 @@ export class Agent<
     return applyResolvedAgentScopes(options, resolved, requestContext);
   }
 
-  /** Runs whose restartable start row this process wrote and may still discard. */
-  #restartableStarts = new Set<string>();
-
-  async #persistInitialInput(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
-    // A crash after the input is saved but before the workflow's first checkpoint would strand a
-    // stored user message that no run answers, so make the run recoverable first (#30791).
-    try {
-      await persistDurableRunInput(runId, workflowInput, this.#mastra, async () => {
-        await this.getWorkflow().__persistRestartableStart({
-          runId,
-          resourceId: workflowInput.state?.resourceId,
-          input: workflowInput,
-          requestContext: getRunRegistryEntry(runId, this.#mastra)?.requestContext,
-          // A write that rejects may still have committed, so the row counts as ours from here.
-          onWrite: () => this.#restartableStarts.add(runId),
-        });
-      });
-    } catch (error) {
-      await this.#discardRestartableStart(runId, workflowInput.agentId);
-      throw error;
-    }
-  }
-
-  /**
-   * Deletes the run's restartable start row if the workflow never wrote over it. A start that
-   * failed before its first checkpoint was reported to the caller, so recovery must not redo it.
-   */
-  async #discardRestartableStart(runId: string, agentId: string): Promise<void> {
-    // Only the execution that wrote the row, and only while it still owns the run: a recoverer
-    // that took over restarts from this same row until its first checkpoint.
-    if (!this.#restartableStarts.delete(runId)) return;
-    try {
-      await assertExecutionOwned({
-        runId,
-        agentId,
-        mastra: this.#mastra,
-        requestContext: getRunRegistryEntry(runId, this.#mastra)?.requestContext,
-      });
-      const snapshot = await this.executionEngine.loadRunSnapshot(runId);
-      const context = snapshot?.context as Record<string, unknown> | undefined;
-      if (
-        snapshot?.status === 'running' &&
-        snapshot.activePaths?.length === 0 &&
-        context &&
-        Object.keys(context).length === 1 &&
-        Object.hasOwn(context, 'input')
-      ) {
-        await this.deleteRunSnapshots(runId);
-      }
-    } catch (error) {
-      this.logger.warn(`Failed to delete the start snapshot of failed run ${runId}`, { runId, error });
-    }
-  }
-
   /**
    * Execute the durable workflow on the agent's execution engine, then settle
    * the run unless the engine hands settlement to its workers.
@@ -14073,7 +13815,7 @@ export class Agent<
         );
         completion = { result };
       } catch (error) {
-        await this.#discardRestartableStart(runId, workflowInput.agentId);
+        await this.#durableRuntime.discardRestartableStart(runId, workflowInput.agentId);
         completion = { error };
       }
       const outcome = this.executionEngine.finishExecution(runId, executionFence, sharedExecution, completion);
@@ -14280,7 +14022,7 @@ export class Agent<
     // Set after preparation so request-context schema validation never sees it.
     setExecutionClaim(requestContext, runId, executionFence.claim);
     registryEntry.executionFence = executionFence;
-    this.#runInputs.set(executionFence, workflowInput);
+    this.#durableRuntime.trackRunInput(executionFence, workflowInput);
 
     // 1b. Install the abort controller for this run. The controller is owned
     // by this DurableAgent instance; the result's abort() method flips it,
@@ -14292,7 +14034,7 @@ export class Agent<
     if (agentThreadStreamRuntime.isRunAborted(runId, this.getPubSub())) {
       abortController.abort();
     }
-    this.installAbortWithTotalTimeout(registryEntry, abortController, executionFence);
+    this.#durableRuntime.installAbortWithTotalTimeout(registryEntry, abortController, executionFence);
 
     // Share the scope before either registry copies the entry.
     const readLocalRequest = createLocalRequestReader(runId, registryEntry, this.#mastra);
@@ -14427,7 +14169,7 @@ export class Agent<
     const workflowExecution = executionFence.run(() =>
       Promise.all([ready, threadRegistration])
         .then(async () => {
-          if (await this.redeliverDeadlineError(registryEntry, executionFence)) return;
+          if (await this.#durableRuntime.redeliverDeadlineError(registryEntry, executionFence)) return;
           // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
           // Only initial generate()/stream() emits 'start'; resume() does not.
           await emitChunkEvent(
@@ -14458,14 +14200,14 @@ export class Agent<
               ? agentThreadStreamRuntime.storedSignalWritesSettled(signalsStore, this.getPubSub())
               : undefined;
             if (moved) await moved;
-            await this.#persistInitialInput(runId, workflowInput);
+            await this.#durableRuntime.persistInitialInput(runId, workflowInput);
             result = await this.executeWorkflow(runId, workflowInput);
           } catch (error) {
-            await this.#discardRestartableStart(runId, workflowInput.agentId);
+            await this.#durableRuntime.discardRestartableStart(runId, workflowInput.agentId);
             throw error;
           } finally {
             // Past this point the workflow owns the row; a later failure must not delete it.
-            this.#restartableStarts.delete(runId);
+            this.#durableRuntime.releaseRestartableStart(runId);
             await stopGoalActivity({ agentId: workflowInput.agentId, runId });
           }
           if (closeOnPersistedSuspend && result?.status === 'suspended') {
@@ -15115,8 +14857,8 @@ export class Agent<
       entry.timeoutTotalMs = resumeTotalMs;
     }
     // The resumed segment's deadline saves the turn from the run's persisted input, as a first segment does.
-    if (persistedInput) this.#runInputs.set(executionFence, persistedInput);
-    this.installAbortWithTotalTimeout(entry, abortController, executionFence);
+    if (persistedInput) this.#durableRuntime.trackRunInput(executionFence, persistedInput);
+    this.#durableRuntime.installAbortWithTotalTimeout(entry, abortController, executionFence);
     const globalEntryForAbort = getRunRegistryEntry(runId, this.#mastra);
     if (globalEntryForAbort) {
       globalEntryForAbort.abortController = abortController;
@@ -15307,7 +15049,7 @@ export class Agent<
     const workflowExecution = executionFence.run(() =>
       ready
         .then(async () => {
-          if (await this.redeliverDeadlineError(entry, executionFence)) return;
+          if (await this.#durableRuntime.redeliverDeadlineError(entry, executionFence)) return;
           // Looked up inside the chain so a throw settles (releases) the claim.
           const workflow = this.getWorkflow();
           // The prior segment was settled above (before the event-offset
