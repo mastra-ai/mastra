@@ -526,8 +526,8 @@ export abstract class KnowledgeSequencesStorage {
   }): Promise<KnowledgeSequenceItemRemoveResult[]>;
   /**
    * The stored items of the sequence among `externalIds`, deleted ones included, keyed by
-   * `externalId`; unknown ids are left out. For the host: no read scope, so it is never reached
-   * from agent tools, routes or `knowledge_read`.
+   * `externalId`; unknown ids are left out. No read scope: the host calls it, and a tool calls it
+   * only for a sequence it already read under the run's scope.
    */
   abstract getItemsByExternalId(input: {
     sequenceId: string;

@@ -141,6 +141,28 @@ describe('knowledge_sequence: agents write their own items', () => {
     ).rejects.toThrow(/deleted/);
   });
 
+  it('finds the root of a reply to a reply when a backdated sibling sorts before the root', async () => {
+    const log = await sequence('Deploys');
+    const root = (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'root' })).item;
+    await pat()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      body: 'backdated',
+      parent: root.ref,
+      occurredAt: minutes(-60),
+    });
+    const reply = (await pat()('knowledge_sequence', { op: 'append', in: log.ref, body: 'reply', parent: root.ref }))
+      .item;
+    const followUp = await sam()('knowledge_sequence', {
+      op: 'append',
+      in: log.ref,
+      body: 'follow-up',
+      parent: reply.ref,
+    });
+    expect(followUp.item.parent).toBe(root.externalId);
+    expect(followUp.parentIs).toBe(root.ref);
+  });
+
   it('needs contributor to append; an owner removes anyone’s item, logged as the owner', async () => {
     const log = await sequence('Deploys');
     const viewer = new Knowledge({ storage, scopes: knowledgeMemoryScopes({ orgRole: 'viewer' }), tools: true });
