@@ -1091,8 +1091,12 @@ describe('[#31238] schema-prefixed default index names', () => {
   };
 
   /** Run-unique schema name of exactly `bytes` UTF-8 bytes. */
-  const runUniqueOfLength = (prefix: string, bytes: number) =>
-    runUnique(`${prefix}${'n'.repeat(Math.max(0, bytes - prefix.length - 1))}`).slice(0, bytes);
+  const runUniqueOfLength = (prefix: string, bytes: number) => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const name = `${prefix}${'n'.repeat(Math.max(0, bytes - prefix.length - suffix.length))}${suffix}`.slice(0, bytes);
+    created.push(name);
+    return name;
+  };
 
   it('scores default index exists at 17 bytes (63-byte name is still valid)', async () => {
     const schemaName = runUniqueOfLength('xx31238_', 17);
