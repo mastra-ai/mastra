@@ -1424,7 +1424,9 @@ export const useChat = ({
           const result = threadId
             ? await agent.abortThread({ threadId, resourceId: resourceId || agentId, expectedRunId: runId }, options)
             : await agent.abortRun(runId, options);
-          if (result.aborted) return;
+          // A run that already finished cannot be stopped, so the server reports it as terminal. Retrying
+          // would never change the answer, and the run is over, so treat it like an acknowledged abort.
+          if (result.aborted || result.reason === 'finished') return;
           // Stop can overtake stream registration. Keep the request alive until cancellation is applied.
           await new Promise(resolve => setTimeout(resolve, 100));
         }
