@@ -144,7 +144,7 @@ describe('A phase on a pack the Factory does not share', () => {
     const pack = await planningPack(agentRuns(planning), 'deleted-pack');
     await waitFor(() => expect(pack).toHaveAccessibleDescription('Not found'));
 
-    await user.click(planning.getByRole('switch', { name: 'Planning: start on its own' }));
+    await user.click(planning.getByRole('switch', { name: 'Planning: start automatically' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
