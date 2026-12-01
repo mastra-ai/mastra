@@ -4088,6 +4088,8 @@ export class WorkflowEventProcessor extends EventProcessor {
       // A bail skips workflow.step.end (publishing it would advance the graph), so nothing else
       // persists this leaf: write its completed result and state, or the stored run keeps the
       // leaf 'running' and the finish prune, which reloads from storage, never sees its output.
+      // Known and left as is (COR-1667): the result is saved as a plain success, so a delivery of
+      // this event that arrives after this write and before the run ends continues to the next step.
       await this.#runStorage(workflowId, runId).writeStepResult({
         stepId: leafId,
         result: stepResult,
