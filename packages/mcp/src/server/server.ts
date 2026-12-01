@@ -548,7 +548,7 @@ export class MCPServer extends MCPServerBase {
               threadId: {
                 type: 'string',
                 description:
-                  'Continue an existing conversation. Omit to start one when a resourceId is known and the agent has memory; a call with no resourceId stays stateless.',
+                  'Continue an existing conversation. Omit to start one when a resourceId is known and the agent has memory; a call with neither resourceId nor threadId stays stateless.',
               },
               resourceId: {
                 type: 'string',
