@@ -166,7 +166,7 @@ describe('BoardContent', () => {
 
   describe('when the host runs some phases on its own agents', () => {
     const agents: BoardCatalogResponse['agents'] = [
-      { id: 'code-agent' },
+      { id: 'code-agent', name: 'Code agent' },
       { id: 'support-agent', name: 'Support' },
       { id: 'billing-agent' },
     ];

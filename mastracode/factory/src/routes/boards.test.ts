@@ -901,12 +901,15 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       error: 'unknown_agent',
       message: "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.",
     });
-    expect((await host.send('GET', otherBase)).body.agents).toEqual([{ id: 'code-agent' }]);
+    expect((await host.send('GET', otherBase)).body.agents).toEqual([{ id: 'code-agent', name: 'Code agent' }]);
 
     expect((await host.send('POST', base, supportBugs)).status).toBe(201);
     const catalog = (await host.send('GET', base)).body;
     expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);
-    expect(catalog.agents).toEqual([{ id: 'code-agent' }, { id: 'support-agent', name: 'Support' }]);
+    expect(catalog.agents).toEqual([
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'support-agent', name: 'Support' },
+    ]);
     const fixing = (await catalogBoard(host.send, base, 'bugs'))!.phases.find(
       (phase: { id: string }) => phase.id === 'fixing',
     );
