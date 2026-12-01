@@ -78,6 +78,7 @@ interface SetupOptions {
   toModelOutput?: () => unknown;
   outputProcessors?: OutputProcessor[];
   textBeforeTools?: string;
+  customSpanFormatter?: (span: AnyExportedSpan) => Promise<AnyExportedSpan>;
 }
 
 function setup({
@@ -88,6 +89,7 @@ function setup({
   toModelOutput,
   outputProcessors,
   textBeforeTools,
+  customSpanFormatter,
 }: SetupOptions = {}) {
   const runs = new Map<string, any>();
   const save = (run: any) => runs.set(run.id, { ...runs.get(run.id), ...run });
@@ -95,6 +97,7 @@ function setup({
     apiKey: 'test-key',
     apiUrl: 'https://langsmith.test',
     autoBatchTracing: !slowUnbatched,
+    customSpanFormatter,
     fetchImplementation: async (url, init) => {
       const [, resource, id] = new URL(String(url)).pathname.split('/');
       if (slowUnbatched) await new Promise(resolve => setTimeout(resolve, 60));
@@ -153,32 +156,49 @@ const toolSteps = [
   { role: 'tool', tool_call_id: 'call-1', name: 'getWeather', content: JSON.stringify(FORECAST) },
 ];
 
+/** Ends of model calls reach the exporter after the end of their generation. */
+const lateCallEnds: Array<[string, SetupOptions]> = [
+  ['when runs are sent one by one over a slow connection', { slowUnbatched: true }],
+  [
+    'when a span formatter takes longer on model call results',
+    {
+      customSpanFormatter: async span => {
+        if (span.type === SpanType.MODEL_INFERENCE && span.endTime) await new Promise(r => setTimeout(r, 100));
+        return span;
+      },
+    },
+  ],
+];
+
 describe('LangSmith trajectory of an agent turn', () => {
-  it('shows the question, the tool call, its result and the answer', async () => {
-    const { agent, sentRuns, llmRuns } = setup();
-    const stream = await agent.stream(QUESTION);
-    await stream.consumeStream();
+  it.each<[string, SetupOptions]>([['by default', {}], ...lateCallEnds])(
+    'shows the question, the tool call, its result and the answer %s',
+    async (_, options) => {
+      const { agent, sentRuns, llmRuns } = setup(options);
+      const stream = await agent.stream(QUESTION);
+      await stream.consumeStream();
 
-    const calls = await llmRuns();
-    expect(calls.map(run => run.name)).toEqual(['inference: 0', 'inference: 1']);
+      const calls = await llmRuns();
+      expect(calls.map(run => run.name)).toEqual(['inference: 0', 'inference: 1']);
 
-    const [first, second] = calls.map(run => run.inputs.messages);
-    expect(first).toMatchObject([
-      { role: 'system', content: 'Use the tools.' },
-      { role: 'user', content: [{ type: 'text', text: QUESTION }] },
-    ]);
-    expect(second).toEqual([...first, ...toolSteps]);
-    expect(calls[1].outputs).toMatchObject({ role: 'assistant', content: ANSWER });
-    for (const run of calls) {
-      expect(run.extra.metadata).toMatchObject({ ls_message_format: 'completions', ls_model_name: 'gpt-4o-mini' });
-      expect(run.extra.metadata).not.toHaveProperty('ls_message_view_exclude');
-    }
-    // Its messages are Mastra's own, and LangSmith would show their tool calls again as raw objects.
-    expect((await sentRuns()).find(run => run.name === "llm: 'gpt-4o-mini'")).toMatchObject({
-      run_type: 'chain',
-      extra: { metadata: { ls_message_view_exclude: true } },
-    });
-  });
+      const [first, second] = calls.map(run => run.inputs.messages);
+      expect(first).toMatchObject([
+        { role: 'system', content: 'Use the tools.' },
+        { role: 'user', content: [{ type: 'text', text: QUESTION }] },
+      ]);
+      expect(second).toEqual([...first, ...toolSteps]);
+      expect(calls[1].outputs).toMatchObject({ role: 'assistant', content: ANSWER });
+      for (const run of calls) {
+        expect(run.extra.metadata).toMatchObject({ ls_message_format: 'completions', ls_model_name: 'gpt-4o-mini' });
+        expect(run.extra.metadata).not.toHaveProperty('ls_message_view_exclude');
+      }
+      // Its messages are Mastra's own, and LangSmith would show their tool calls again as raw objects.
+      const generation = (await sentRuns()).find(run => run.name === "llm: 'gpt-4o-mini'");
+      expect(generation).toMatchObject({ run_type: 'chain', extra: { metadata: { ls_message_view_exclude: true } } });
+      // Each run keeps its span's end time, not the time it reached the exporter.
+      for (const run of calls) expect(run.end_time).toBeLessThanOrEqual(generation.end_time);
+    },
+  );
 
   it('shows what toModelOutput gave the model instead of the raw tool result', async () => {
     const { agent, llmRuns } = setup({ toModelOutput: () => ({ type: 'text', value: 'sunny' }) });
@@ -210,7 +230,7 @@ describe('LangSmith trajectory of an agent turn', () => {
 
   it.each<[string, SetupOptions]>([
     ['by default', {}],
-    ['when runs are sent one by one over a slow connection', { slowUnbatched: true }],
+    ...lateCallEnds,
     ['when a filter drops one of the calls', { spanFilter: span => span.name !== 'inference: 0' }],
     ['when a filter drops all of them', { excludeSpanTypes: [SpanType.MODEL_INFERENCE] }],
   ])('counts every token once %s', async (_, options) => {

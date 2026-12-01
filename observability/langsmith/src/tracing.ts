@@ -90,6 +90,19 @@ type LangSmithTraceData = TraceData<LangSmithRoot, LangSmithSpan, LangSmithEvent
 
 /** Key prefix for the per-trace `Conversation` of a MODEL_GENERATION. */
 const CONVERSATION = 'conversation:';
+/** Per-trace key of the spans the conversation is recorded from that started and have not been finished. */
+const OPEN_SPANS = 'openSpans';
+/** Spans `recordConversation` reads. */
+const CONVERSATION_SPANS = new Set<SpanType>([
+  SpanType.MODEL_INFERENCE,
+  SpanType.MODEL_STEP,
+  SpanType.TOOL_CALL,
+  SpanType.MCP_TOOL_CALL,
+  SpanType.PROVIDER_TOOL_CALL,
+  SpanType.MAPPING,
+]);
+/** How long a model span's end waits for the ends of the spans its run is built from. */
+const SPAN_END_WAIT_MS = 30_000;
 
 // Default span type for all spans
 const DEFAULT_SPAN_TYPE = 'chain';
@@ -139,6 +152,11 @@ export class LangSmithExporter extends TrackingExporter<
   #defaultProjectName: string;
   /** LangSmith project (session) ids by name: `createFeedback` requires one and run queries are scoped to one. */
   #projectIdByName = new Map<string, Promise<string | undefined>>();
+  /** Ended model spans waiting for the spans their runs are built from, by span id. */
+  #waiting = new Map<
+    string,
+    { span: AnyExportedSpan; traceData: LangSmithTraceData; timer: ReturnType<typeof setTimeout> }
+  >();
 
   constructor(config: LangSmithExporterConfig = {}) {
     // Resolve env vars BEFORE calling super (config is readonly in base class)
@@ -211,12 +229,14 @@ export class LangSmithExporter extends TrackingExporter<
    * caller continues.
    */
   protected override async _flush(): Promise<void> {
+    await this.#finishAllWaiting();
     await this.#flushClient();
   }
 
   /** Spans aborted by shutdown() were only queued on the client; send them before releasing state. */
   protected override async _postShutdown(): Promise<void> {
     try {
+      await this.#finishAllWaiting();
       await this.#flushClient();
     } finally {
       this.#rootRunByTraceId.clear();
@@ -355,6 +375,8 @@ export class LangSmithExporter extends TrackingExporter<
     traceData: LangSmithTraceData;
   }): Promise<LangSmithSpan | undefined> {
     const { span, traceData } = args;
+    // Also when its parent is not built yet: its end will come, and model spans wait for it.
+    if (CONVERSATION_SPANS.has(span.type) && !span.isEvent) this.#openSpans(traceData).set(span.id, span);
 
     const parent = span.isRootSpan ? undefined : traceData.getParent(args);
 
@@ -391,7 +413,7 @@ export class LangSmithExporter extends TrackingExporter<
     }
 
     // use start-time as end-time to make an event span.
-    await langSmithSpan.end({ endTime: args.span.startTime.getTime() });
+    await langSmithSpan.end(undefined, undefined, args.span.startTime.getTime());
     await langSmithSpan.patchRun();
     return langSmithSpan;
   }
@@ -401,10 +423,85 @@ export class LangSmithExporter extends TrackingExporter<
   }
 
   protected override async _finishSpan(args: { span: AnyExportedSpan; traceData: LangSmithTraceData }): Promise<void> {
-    const sent = this.handleSpanUpdateOrEnd({ ...args, isEnd: true });
+    const { span, traceData } = args;
+    // LangSmith takes one update per run, and the ends of the spans a model run is built from can
+    // reach the exporter after its own (an async customSpanFormatter, runs sent one by one).
+    if (this.#waitsFor(span, traceData)) {
+      const timer = setTimeout(() => void this.#finishWaiting(span.id), SPAN_END_WAIT_MS);
+      timer.unref?.();
+      this.#waiting.set(span.id, { span, traceData, timer });
+      return;
+    }
+    await this.#finish(span, traceData);
+  }
+
+  async #finish(span: AnyExportedSpan, traceData: LangSmithTraceData): Promise<void> {
+    const sent = this.handleSpanUpdateOrEnd({ span, traceData, isEnd: true });
     // Not after `sent` settles: the next model call may start meanwhile.
-    this.recordConversation(args.span, args.traceData);
+    this.recordConversation(span, traceData);
+    if (this.#openSpans(traceData).delete(span.id)) {
+      for (const [id, waiting] of this.#waiting) {
+        if (waiting.traceData === traceData && !this.#waitsFor(waiting.span, traceData)) void this.#finishWaiting(id);
+      }
+    }
     await sent;
+  }
+
+  /** Spans the conversation is recorded from that have started and not been finished, by id. */
+  #openSpans(traceData: LangSmithTraceData): Map<string, AnyExportedSpan> {
+    let spans = traceData.getExtraValue(OPEN_SPANS) as Map<string, AnyExportedSpan> | undefined;
+    if (!spans) traceData.setExtraValue(OPEN_SPANS, (spans = new Map()));
+    return spans;
+  }
+
+  /**
+   * Whether a model span has to wait for open spans of its generation: a generation for its calls,
+   * whose usage it leaves out, and a call for the earlier calls, steps and tool calls its messages replay.
+   */
+  #waitsFor(span: AnyExportedSpan, traceData: LangSmithTraceData): boolean {
+    const isGeneration = span.type === SpanType.MODEL_GENERATION;
+    if (!isGeneration && span.type !== SpanType.MODEL_INFERENCE) return false;
+    const ancestors = new Set<string>();
+    let generationId = isGeneration ? span.id : undefined;
+    for (let id = span.parentSpanId; id && !generationId; id = traceData.getParentId({ spanId: id })) {
+      if (traceData.hasExtraValue(CONVERSATION + id)) generationId = id;
+      else ancestors.add(id);
+    }
+    if (!generationId) return false;
+
+    for (const open of this.#openSpans(traceData).values()) {
+      const needed = isGeneration
+        ? open.type === SpanType.MODEL_INFERENCE
+        : open.id !== span.id && !ancestors.has(open.id) && open.startTime <= span.startTime;
+      if (!needed) continue;
+      for (let id = open.parentSpanId; id; id = traceData.getParentId({ spanId: id })) {
+        if (id === generationId) return true;
+      }
+    }
+    return false;
+  }
+
+  async #finishWaiting(spanId: string): Promise<void> {
+    const waiting = this.#waiting.get(spanId);
+    if (!waiting) return;
+    this.#waiting.delete(spanId);
+    clearTimeout(waiting.timer);
+    try {
+      await this.#finish(waiting.span, waiting.traceData);
+    } catch (error) {
+      this.logger.error('LangSmith exporter: failed to finish a model span', { error, spanId });
+    }
+  }
+
+  /** Calls before generations and in the order they started, so each token is still counted once. */
+  async #finishAllWaiting(): Promise<void> {
+    const waiting = [...this.#waiting.values()].map(({ span }) => span);
+    waiting.sort(
+      (a, b) =>
+        Number(a.type === SpanType.MODEL_GENERATION) - Number(b.type === SpanType.MODEL_GENERATION) ||
+        a.startTime.getTime() - b.startTime.getTime(),
+    );
+    await Promise.all(waiting.map(span => this.#finishWaiting(span.id)));
   }
 
   protected override async _abortSpan(args: {
@@ -475,12 +572,7 @@ export class LangSmithExporter extends TrackingExporter<
     // LangSmith accepts one update per run, so updates only mutate the local
     // RunTree and the single patch is sent on end with the final state.
     if (isEnd) {
-      // End the span with the correct endTime
-      if (span.endTime) {
-        await langSmithSpan.end({ endTime: span.endTime.getTime() });
-      } else {
-        await langSmithSpan.end();
-      }
+      await langSmithSpan.end(undefined, undefined, span.endTime?.getTime());
       await langSmithSpan.patchRun(resendInputs ? { excludeInputs: false } : undefined);
     }
   }
