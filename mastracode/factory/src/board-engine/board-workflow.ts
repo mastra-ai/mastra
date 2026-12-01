@@ -45,6 +45,8 @@ const runStateSchema = z.object({
   countedFailures: z.array(z.string()).max(COUNTED_FAILURES).optional(),
   /** The latest run ends heard, so telling of one again counts nothing. */
   countedRunEnds: z.array(z.string()).max(COUNTED_RUN_ENDS).optional(),
+  /** The board engine era the record was written in: one of an earlier era may miss what happened to the card since. */
+  era: z.string().optional(),
   /** Ids of the latest transitions applied: the transition service answers a repeated request with the first one's result. */
   appliedMoves: z.array(z.string()).max(APPLIED_MOVES).optional(),
 });
@@ -55,7 +57,7 @@ const runStateSchema = z.object({
  */
 export type FactoryCardRunState = Omit<
   FactoryCardRunRecord,
-  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey' | 'probeExtended'
+  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey' | 'probeExtended' | 'era'
 >;
 
 /** Everything the run carries from one input to the next. */

@@ -60,8 +60,11 @@ import {
   getFactoryAuthUserId,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
+import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
+import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
 import type { BoardWriter } from './boards/board-writes.js';
 import { isDefinedBoard } from './boards/define-board.js';
@@ -69,6 +72,7 @@ import {
   boardForWorkItem,
   boundChangeRequestNumber,
   createBoardRegistry,
+  FACTORY_AGENT_ID,
   isTerminalWorkItem,
   REVIEW_CONTEXT,
 } from './boards/index.js';
@@ -89,6 +93,7 @@ import {
   linkedGithubProjectRepositoryIds,
   linkedGithubSlugsByOrg,
 } from './integrations/github/issue-intake.js';
+import { getGithubPatStrict } from './integrations/github/pat.js';
 import {
   recordFactoryPullRequestProvenance,
   resolveFactoryPullRequestParentWorkItemId,
@@ -161,6 +166,7 @@ import {
   registerTenantCredentialResolver,
 } from './routes/tenant-credentials.js';
 import {
+  findSessionRunBinding,
   readFactorySessionScope,
   resolveFactorySessionAddress,
   restorePromptCheckoutTrust,
@@ -259,6 +265,7 @@ import type { FactoryToolDependencies } from './tools/index.js';
 import {
   createSessionApprovalNotifier,
   createSessionRunEndReporter,
+  createEnvironmentBuildNotifier,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
@@ -267,7 +274,12 @@ import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-wat
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
-import { createWorkspaceFactory, FACTORY_PLANS_DIR, FactoryWorkspaceRegistry } from './workspace.js';
+import {
+  createWorkspaceFactory,
+  FACTORY_PLANS_DIR,
+  FactoryWorkspaceRegistry,
+  isActiveReviewBinding,
+} from './workspace.js';
 import type { FactorySandboxStart } from './workspace.js';
 
 type BuildApiRoutesDeps = Pick<FactoryApiRoutesDeps, 'controller' | 'authStorage'>;
@@ -558,6 +570,8 @@ const CONTROLLER_ID = 'code';
 const SWEEP_INTERVAL_MS = 60_000;
 /** How long shutdown waits for a sweep going to finish. */
 const SWEEP_DRAIN_MS = 10_000;
+/** How often an engine that adopts cards walks every open card again, past the walk at boot. */
+const ADOPTION_INTERVAL_MS = 5 * 60_000;
 
 /**
  * Providers whose sandbox a session's agent may recreate itself. Each needs
@@ -729,6 +743,9 @@ export class MastraFactory {
   #boardEngineWorkflows: Readonly<Record<string, AnyWorkflow>> | undefined;
   #boardEngine: FactoryBoardEngine | undefined;
   #stopSweeps: (() => Promise<void>) | undefined;
+  /** Puts the open cards no board run holds yet on one; set when the engine can adopt cards. */
+  #adoptOpenCards: ((signal: AbortSignal) => Promise<AdoptOpenCardsResult>) | undefined;
+  #stopAdoption: (() => Promise<void>) | undefined;
   /** The background session resource migration; resolves `true` when it moved run bindings. */
   #sessionResourceMigration: Promise<boolean> | undefined;
   #workItemSplitBackfill: { controller: AbortController; promise: Promise<void> } | undefined;
@@ -750,6 +767,13 @@ export class MastraFactory {
     if (!hostScopes.resolved) throw new Error(`MastraFactory: 'scopes': ${hostScopes.reason}`);
     if (config.includeDefaultBoards !== undefined) warnIncludeDefaultBoards();
     this.#boards = createBoardRegistry({ boards: config.boards });
+    // The dispatcher fails every run such a phase queues (`unsupported_agent`): refuse the board before a card enters it.
+    const strays = findUnknownAgentPhases(this.#boards, FACTORY_AGENTS).map(
+      ({ boardId, phaseId, agentId }) => `board '${boardId}' phase '${phaseId}' runs on agent '${agentId}'`,
+    );
+    if (strays.length > 0) {
+      throw new Error(`MastraFactory: ${strays.join(', ')}, but Factory runs only '${FACTORY_AGENT_ID}'.`);
+    }
     warnDefinedBoards(this.#boards);
     if ('rules' in config) {
       throw new Error(
@@ -800,7 +824,7 @@ export class MastraFactory {
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
    * project must have it, while a board for `'all'` projects may only run the app's skills. Each write is audited
    * as `factory.board.created` or `factory.board.updated` by `system:factory`. Refusals throw a
-   * `BoardWriteError` (`invalid_board`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
+   * `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
    * still has an open card in the project, `project_not_found`). Projects are written one at a
    * time and the call stops at the first one that refuses: the projects before it keep the board,
@@ -1634,15 +1658,33 @@ export class MastraFactory {
             : {}),
         })
       : undefined;
+    let boardEngineEra: string | undefined;
     const boardEngine = transitionService
       ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
           transitionService,
           workItems: workItemsStorage,
           boards,
           audit: auditDomain,
+          era: () => boardEngineEra,
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
           runs: {
             inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
+            // A run parked on a person's answer outlives the process only as a suspended run of the code agent.
+            parked: async card => {
+              const agent = this.#prepared?.base.codeAgent;
+              if (!agent) return false;
+              const seats = (
+                await workItemsStorage.listRunBindings(card.orgId, card.factoryProjectId, card.workItemId)
+              ).filter(binding => binding.status === 'active' && binding.role === card.role);
+              for (const seat of seats) {
+                const { runs } = await agent.listSuspendedRuns({
+                  threadId: seat.threadId,
+                  resourceId: seat.resourceId,
+                });
+                if (runs.length > 0) return true;
+              }
+              return false;
+            },
             // A person stops only the runs of sessions they may drive, as the session's Stop does.
             stop: async (card, by) =>
               (await this.#dispatcher?.stopRunsOnCard(
@@ -1656,8 +1698,25 @@ export class MastraFactory {
           },
         })
       : undefined;
+    // An engine that adopts cards keeps records of them; a boot that switches between such an engine
+    // and one that keeps none starts a new era, and the records of the one before no longer count.
+    if (boardEngine) boardEngineEra = await workItemsStorage.enterBoardEngineEra(boardEngine.adopt !== undefined);
     this.#boardEngineWorkflows = boardEngine?.workflows;
     this.#boardEngine = boardEngine;
+    if (boardEngine?.adopt && storage.isDomainReady('projects')) {
+      this.#adoptOpenCards = async signal => {
+        // A process booted since may have started another era. Every walk takes up the deployment's
+        // current one, so replicas booted in different eras stop taking each other's cards on.
+        boardEngineEra = (await workItemsStorage.readBoardEngineEra()) ?? boardEngineEra;
+        return adoptOpenCards({
+          engine: boardEngine,
+          projects: factoryProjectsStorage,
+          workItems: workItemsStorage,
+          boards,
+          signal,
+        });
+      };
+    }
     // Set once the API routes mount with the live controller; tools and processors read parked runs through it.
     let liveSessions: LiveSessions | undefined;
     // One set of storage and services behind the Factory tools, shared by agent sessions and the MCP endpoint.
@@ -1710,7 +1769,15 @@ export class MastraFactory {
               : undefined,
             logger: { info: (msg, meta) => console.info(`[Mastra Factory] ${msg}`, meta ?? {}) },
           },
-          { getMastra: () => this.#prepared?.base.controller.getMastra() },
+          {
+            getMastra: () => this.#prepared?.base.controller.getMastra(),
+            // Only sessions whose command was refused for the build hear how it ended.
+            notifySession: createEnvironmentBuildNotifier({
+              reporting: factoryReporting,
+              currentThreadId: async sessionId =>
+                (await this.#prepared?.base.controller.getSession(sessionId))?.thread.getId() ?? undefined,
+            }),
+          },
         )
       : undefined;
     const environmentBuilds = this.#environmentBuilds;
@@ -2017,7 +2084,15 @@ export class MastraFactory {
               : [],
           ),
           ...(factoryProjectsStorage ? { projects: factoryProjectsStorage } : {}),
-          ...(this.#environmentBuilds ? { onSandboxCreated: this.#environmentBuilds.onSandboxCreated } : {}),
+          ...(this.#environmentBuilds
+            ? {
+                onSandboxCreated: this.#environmentBuilds.onSandboxCreated,
+                // Sessions leave setup to the build only when a build can run; otherwise they run it themselves.
+                ...(this.#environmentBuilds.canBuild
+                  ? { awaitEnvironmentBuild: this.#environmentBuilds.awaitEnvironmentBuild }
+                  : {}),
+              }
+            : {}),
           sandboxEnvs: sandboxEnvsStorage,
           ...(workItemsStorage ? { workItems: workItemsStorage } : {}),
           workspaceRegistry,
@@ -2213,6 +2288,31 @@ export class MastraFactory {
                             sourceControl,
                             target,
                           }),
+                        // Only GitHub separates the reviewer's identity from the
+                        // App's. A review session signs its verdict with the
+                        // configured reviewer PAT (a plain token, never a
+                        // Connect/acting-user write) so a separate account — not
+                        // the App that authored the pull request — posts the
+                        // approval; outside an active review session, or without
+                        // a token, the App keeps posting.
+                        reviewConnection: async ({ providerId, orgId }) => {
+                          if (providerId !== 'github' || !githubIntegration) return undefined;
+                          // A lookup that throws aborts the review rather than
+                          // re-publish it as the App.
+                          const binding = await findSessionRunBinding(requestContext, workItemsStorage);
+                          if (!isActiveReviewBinding(binding, orgId)) return undefined;
+                          // Strict read: a settings failure rejects rather than
+                          // reading as "no PAT configured", so a review is never
+                          // published as the App on a credential lookup that
+                          // failed. Only a successful read with neither token
+                          // falls back to the App.
+                          const token = await getGithubPatStrict(
+                            () => githubIntegration.integrationStorage,
+                            orgId,
+                            'reviewer',
+                          );
+                          return token ? { type: 'oauth', accessToken: token } : undefined;
+                        },
                       },
                     }
                   : {}),
@@ -2947,6 +3047,9 @@ export class MastraFactory {
     this.#dispatcher?.start();
     this.#sessionUnloader?.start();
     this.#startSweeps();
+    // After the dispatcher starts, so the walk reads its runs and queued decisions as they are; a
+    // card it moves meanwhile is checked again inside the card's run, which reads the card afresh.
+    this.#startAdoption();
     this.#startMetrics();
     // Outside the Mastra logger, which production runs at WARN. Under
     // `mastra factory dev` the CLI's ready banner reports boot time instead.
@@ -2986,6 +3089,44 @@ export class MastraFactory {
         );
       }
       clearTimeout(waited);
+    };
+  }
+
+  /**
+   * In the background, cards filed under another engine get board runs: at boot, then every few
+   * minutes, which takes on the cards processes on an engine that keeps no records moved or filed
+   * meanwhile (the replicas a rolling deploy onto this engine hasn't replaced yet).
+   */
+  #startAdoption(): void {
+    const adopt = this.#adoptOpenCards;
+    this.#adoptOpenCards = undefined;
+    if (!adopt) return;
+    const stopped = new AbortController();
+    let adopting: Promise<void> | undefined;
+    const walk = () => {
+      // A walk slower than the interval isn't stacked up behind by the next.
+      if (adopting || stopped.signal.aborted) return;
+      adopting = adopt(stopped.signal)
+        .then(({ adopted, skipped, failed }) => {
+          if (adopted > 0 || failed > 0) {
+            console.info(
+              `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
+            );
+          }
+        })
+        .catch(error =>
+          console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
+        )
+        .finally(() => (adopting = undefined));
+    };
+    walk();
+    const timer = setInterval(walk, ADOPTION_INTERVAL_MS);
+    timer.unref();
+    // Shutdown starts no walk and adopts no further card, and waits for the ones being adopted.
+    this.#stopAdoption = async () => {
+      clearInterval(timer);
+      stopped.abort();
+      await adopting;
     };
   }
 
@@ -3034,7 +3175,9 @@ export class MastraFactory {
         );
       const stopSweeps = this.#stopSweeps;
       this.#stopSweeps = undefined;
-      await stopSweeps?.();
+      const stopAdoption = this.#stopAdoption;
+      this.#stopAdoption = undefined;
+      await Promise.all([stopSweeps?.(), stopAdoption?.()]);
       const stopMetrics = this.#stopMetrics;
       this.#stopMetrics = undefined;
       await stopMetrics?.().catch(() => undefined);

@@ -105,6 +105,7 @@ export const isolatedTestFiles = [
   'src/events/unix-socket-pubsub.test.ts', // heap
   'src/hooks/index.test.ts', // global
   'src/knowledge/importers/__tests__/runner.test.ts', // vi.mock
+  'src/knowledge/importers/read-once.test.ts', // vi.mock
   'src/llm/model/cloudflare-workers-ai-url.test.ts', // vi.mock,env
   'src/llm/model/gateways/azure.test.ts', // vi.mock,global
   'src/llm/model/gateways/custom-gateway.test.ts', // env
@@ -120,6 +121,7 @@ export const isolatedTestFiles = [
   'src/llm/model/router-custom-provider.test.ts', // vi.mock
   'src/llm/model/router-deepseek.test.ts', // env,global
   'src/llm/model/router-openai-websocket.test.ts', // vi.mock,env
+  'src/llm/model/router-opencode-session.test.ts', // global
   'src/llm/model/router-openrouter-headers.test.ts', // vi.mock,env
   'src/loop/loop.test.ts', // vi.mock
   'src/loop/network/run-command-tool.test.ts', // global

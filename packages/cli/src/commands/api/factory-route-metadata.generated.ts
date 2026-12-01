@@ -536,7 +536,8 @@ export const FACTORY_API_ROUTE_METADATA = {
     "hasQuery": true,
     "hasBody": false,
     "responseShape": {
-      "kind": "single"
+      "kind": "object-property",
+      "listProperty": "workItems"
     }
   },
   "GET /web/factory/projects/:id/work-items/:workItemId/run-state": {
@@ -1972,6 +1973,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "string"
           }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
         }
       },
       "required": [
@@ -2223,6 +2241,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -6347,6 +6368,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 {
                   "type": "object",
                   "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -6709,6 +6733,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -8839,6 +8866,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 {
                   "type": "object",
                   "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -9201,6 +9231,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -9675,6 +9708,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },

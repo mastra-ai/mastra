@@ -18,6 +18,7 @@ export {
   workingPullRequest,
 } from '@internal/factory-contract';
 export type { BoardPhaseKind, FactoryPhaseTool } from '@internal/factory-contract';
+export type { BoardAgent } from './board-agents.js';
 export { cardRuleFacts } from './card-facts.js';
 export type {
   BoardDefinition,

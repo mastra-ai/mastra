@@ -81,7 +81,7 @@ export const mastra = new Mastra({
 
 ## Emit custom metrics
 
-Emit your own metrics from tools and workflow steps with `metrics.emit()`. Custom metrics go to the same exporters and storage as automatic metrics. They also carry the trace and span of the tool call or step that emitted them.
+Emit your own metrics with `metrics.emit()`. Tools, workflow steps, processors, and scorer steps receive a `metrics` context scoped to the span of the current operation. Each metric they emit carries that trace and span. For code that runs outside a traced operation, use [`mastra.metrics`](#emit-metrics-outside-a-traced-operation). Custom metrics go to the same exporters and storage as automatic metrics.
 
 In a tool, read `metrics` from the execution context:
 
@@ -123,13 +123,64 @@ const chargeCard = createStep({
 })
 ```
 
+In a processor, read `metrics` from the method arguments. Every processor method, such as `processInput()`, `processOutputResult()`, and `processOutputStream()`, receives it, scoped to that processor's span:
+
+```ts title="src/mastra/processors/input-size.ts"
+import type { Processor, ProcessInputArgs } from '@mastra/core/processors'
+
+export class InputSizeProcessor implements Processor {
+  id = 'input-size'
+
+  async processInput({ messages, metrics }: ProcessInputArgs) {
+    metrics?.emit('agent_input_messages', messages.length, { processor: 'input-size' })
+
+    return messages
+  }
+}
+```
+
+In a scorer, read `metrics` from the step function's context. The `preprocess`, `analyze`, `generateScore`, and `generateReason` steps each receive it, scoped to that step's span:
+
+```ts title="src/mastra/scorers/concise-response.ts"
+import { createScorer } from '@mastra/core/evals'
+
+export const conciseScorer = createScorer({
+  id: 'concise-response',
+  description: 'Checks that responses stay under 2,000 characters',
+  type: 'agent',
+}).generateScore(({ run, metrics }) => {
+  const text = run.output
+    .flatMap(message => message.content.parts)
+    .map(part => (part.type === 'text' ? part.text : ''))
+    .join('')
+
+  metrics?.emit('scored_response_length', text.length, { scorer: 'concise-response' })
+
+  return text.length <= 2000 ? 1 : 0
+})
+```
+
 Mastra drops negative, `NaN`, and infinite values. When observability isn't configured, `emit()` does nothing.
+
+### Emit metrics outside a traced operation
+
+Startup code, background jobs, and other code that doesn't run inside a tool, step, processor, or scorer has no span to read `metrics` from. Use the `metrics` property of your `Mastra` instance instead:
+
+```ts title="src/jobs/warm-cache.ts"
+import { mastra } from '../mastra'
+
+const products = await loadProducts()
+
+mastra.metrics.emit('cache_entries_loaded', products.length, { cache: 'products' })
+```
+
+`mastra.metrics` uses the default observability instance and isn't tied to a span. Its metrics have no trace or span IDs and no correlation or cost context from a span. They carry only the environment and service name. Inside a traced operation, use the `metrics` context that Mastra passes in so the metric links to its trace.
 
 ### Keep labels low-cardinality
 
 Each distinct combination of labels becomes a separate series in the metrics store. Use labels for small, fixed sets of values, such as a status, region, or plan tier. Don't use IDs or free text as labels.
 
-Mastra removes labels that would create unbounded series. By default it drops `trace_id`, `span_id`, `run_id`, `request_id`, `user_id`, `resource_id`, `session_id`, and `thread_id`, and any label whose value is a UUID. Each metric still keeps its trace and span IDs, so you can go from a metric to the related trace without them. Change this behavior with the `cardinality` option in the [observability configuration](/reference/observability/tracing/configuration#observabilityinstanceconfig).
+Mastra removes labels that would create unbounded series. By default it drops `trace_id`, `span_id`, `run_id`, `request_id`, `user_id`, `resource_id`, `session_id`, and `thread_id`, and any label whose value is a UUID. Metrics emitted inside a traced operation still keep their trace and span IDs, so you can go from a metric to the related trace without them. Change this behavior with the `cardinality` option in the [observability configuration](/reference/observability/tracing/configuration#observabilityinstanceconfig).
 
 See the [`MetricsContext` reference](/reference/observability/metrics/metrics-context) for every parameter.
 

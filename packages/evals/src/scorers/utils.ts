@@ -59,7 +59,7 @@ export function getTextContentFromMastraDBMessage(message: MastraDBMessage): str
     return content;
   }
   if (Array.isArray(content)) {
-    const textParts = content.filter(p => p.type === 'text');
+    const textParts = content.filter(p => p?.type === 'text');
     return textParts.length > 0 ? textParts[textParts.length - 1]?.text || '' : '';
   }
   if (typeof content?.content === 'string' && content.content !== '') {
@@ -70,7 +70,7 @@ export function getTextContentFromMastraDBMessage(message: MastraDBMessage): str
   }
   if (content?.parts && Array.isArray(content.parts)) {
     // Return only the last text part like AI SDK does
-    const textParts = content.parts.filter((p: any) => p.type === 'text');
+    const textParts = content.parts.filter((p: any) => p?.type === 'text');
     return textParts.length > 0 ? textParts[textParts.length - 1]?.text || '' : '';
   }
   return '';
