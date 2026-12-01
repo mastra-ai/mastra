@@ -13,6 +13,7 @@ import type {
   ResolvedModelSelection,
   StoredModelSelection,
 } from '@internal/factory-contract';
+import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
@@ -313,6 +314,8 @@ export function modelPackRoutes(
             await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: previous });
             throw error;
           }
+          // A pick is a fresh start: the route runs from its first model, whatever fell back before.
+          await thread.setSettingOn({ threadId, key: MODEL_FALLBACK_STATE_KEY, value: undefined });
           return c.json({ modelSelection: target.modelSelection });
         } catch (error) {
           return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);

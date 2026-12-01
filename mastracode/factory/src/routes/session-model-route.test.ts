@@ -1,3 +1,4 @@
+import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
 import { describe, expect, it } from 'vitest';
 
 import { SESSION_ID, setupSessionModelRoutes, viewerPack } from './__tests__/session-model-test-fixture.js';
@@ -83,6 +84,17 @@ describe('PUT /web/config/session-model', () => {
     expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'model' });
     expect(live.switches).toEqual([{ modelId: 'anthropic/claude-opus-4-6', thinkingLevel: 'low' }]);
     expect(await catalogSelection(app)).toEqual({ kind: 'model' });
+  });
+
+  it('forgets the fallback the thread was running on, so the pick starts on its first model', async () => {
+    const live = liveSession();
+    live.settings.set(MODEL_FALLBACK_STATE_KEY, { toModelId: 'openai/gpt-5.6-sol' });
+    const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
+
+    const chosen = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
+
+    expect(chosen.status).toBe(200);
+    expect(live.settings.get(MODEL_FALLBACK_STATE_KEY)).toBeUndefined();
   });
 
   it('restores the previous selection when the model switch fails', async () => {
