@@ -263,6 +263,10 @@ vi.mock('@mastra/core/agent-controller', async importOriginal => ({
         subagents: { model: { get: () => undefined } },
         getWorkspace: () => undefined,
         getThreadScope: () => ({}),
+        machinery: {
+          buildToolsets: vi.fn(async () => ({})),
+          resolveModeActiveTools: vi.fn(() => undefined),
+        },
         emit: (event: unknown) => controllerEmitMock(event),
         resolveToolApproval: (toolName: string, scope?: unknown) => controllerResolveToolApprovalMock(toolName, scope),
         state: {
