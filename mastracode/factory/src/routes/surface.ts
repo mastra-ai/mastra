@@ -981,6 +981,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       modelDefaults: deps.domains.modelDefaults,
       sourceControlSessions,
       workItems: deps.domains.workItems,
+      boards: deps.boardRegistry,
       memorySettings: deps.domains.memorySettings,
       factoryProjects: deps.domains.projects,
       customProviders: deps.domains.customProviders,

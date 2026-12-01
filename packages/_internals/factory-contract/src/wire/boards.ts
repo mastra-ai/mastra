@@ -12,6 +12,8 @@ const storedRunnerSchema = z
   .object({
     /** The agent that runs the phase; omitted means Factory's code agent. */
     agentId: z.string().optional(),
+    /** The model pack the phase's runs route on; omitted means the default pack. */
+    modelPackId: z.string().optional(),
     skill: z.string().optional(),
     context: z.string().optional(),
     instructions: z.string().optional(),
@@ -65,6 +67,10 @@ export const boardAgentSchema = z.object({
 });
 export type BoardAgent = z.infer<typeof boardAgentSchema>;
 
+/** A model pack a board phase can name in `runner.modelPackId`; its models stay in the pack set. */
+export const boardModelPackSchema = z.object({ id: z.string(), name: z.string() });
+export type BoardModelPack = z.infer<typeof boardModelPackSchema>;
+
 /** The boards a project has installed, as `GET /boards` lists them. */
 export const boardCatalogResponseSchema = z.object({
   boards: z.array(
@@ -111,6 +117,8 @@ export const boardCatalogResponseSchema = z.object({
           role: z.string().optional(),
           /** The agent that runs the phase (`runner.agentId`); `code-agent` unless it names one of the project's. */
           agentId: z.string().optional(),
+          /** The model pack the phase's runs route on (`runner.modelPackId`); absent on the default pack. */
+          modelPackId: z.string().optional(),
           /** The skill the phase's runner starts when a card enters it (`runner.skill`). */
           skill: z.string().optional(),
           /** The objective the phase's runs pursue as a goal (`runner.goal`). */
@@ -143,6 +151,14 @@ export const boardCatalogResponseSchema = z.object({
    * boards. Absent from servers older than phase agents.
    */
   agents: z.array(boardAgentSchema).optional(),
+  /**
+   * The model packs a phase of this project may name: the packs its work-item runs route on.
+   * Empty where those runs route on each person's own packs. Absent from a host that serves no
+   * phase packs and from servers older than them; a phase can name no pack there.
+   */
+  modelPacks: z.array(boardModelPackSchema).optional(),
+  /** The pack a phase that names none runs on. Sent with `modelPacks`; null when none is the default. */
+  defaultModelPackId: z.string().nullable().optional(),
 });
 export type BoardCatalogResponse = z.infer<typeof boardCatalogResponseSchema>;
 export type InstalledBoardInfo = BoardCatalogResponse['boards'][number];

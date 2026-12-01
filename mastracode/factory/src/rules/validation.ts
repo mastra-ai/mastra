@@ -4,6 +4,7 @@ import {
   IDENTIFIER_RE,
   MAX_BOARD_IDENTIFIER_LENGTH,
   CLOSE_REASONS,
+  isModelPackId,
   isUpdateEvent,
   STATUS_EVENTS,
 } from '@internal/factory-contract';
@@ -482,6 +483,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
           'resume',
           'goal',
           'agentId',
+          'modelPackId',
         ],
         'Factory invoke skill decision',
       );
@@ -519,11 +521,16 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
       if (agentId !== undefined && !isAgentId(agentId)) {
         throw new FactoryRuleValidationError('Factory skill agent is invalid.');
       }
+      const modelPackId = value.modelPackId;
+      if (modelPackId !== undefined && !isModelPackId(modelPackId)) {
+        throw new FactoryRuleValidationError('Factory skill model pack is invalid.');
+      }
       return {
         type,
         ...commonCommitFields(value),
         role: boundedString(value.role, 'Factory skill role', MAX_ROLE_LENGTH, IDENTIFIER_RE),
         ...(agentId === undefined ? {} : { agentId }),
+        ...(modelPackId === undefined ? {} : { modelPackId }),
         ...(value.skillName === undefined
           ? { prompt: boundedString(value.prompt, 'Factory skill prompt', MAX_MESSAGE_LENGTH) }
           : {

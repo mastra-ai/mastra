@@ -146,6 +146,24 @@ describe('boards authored through the API', () => {
     ).toBe('Phase "doing" runner.agentId must be an agent id.');
   });
 
+  it('keep the model pack a phase names through save and reload, and leave a phase without one unchanged', () => {
+    const modelPackId = '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11';
+    const stored = (runner: StoredPhaseInput['runner']) =>
+      boardDefinitionOf(
+        compileStoredBoard(storedBoardInputSchema.parse({ key: 'bugs', name: 'Bugs', phases: phases({ runner }) })),
+      ).phases[1]?.runner;
+
+    expect(stored({ context: 'work', modelPackId })).toEqual({ context: 'work', modelPackId });
+    expect(stored({ context: 'work' })).toEqual({ context: 'work' });
+    expect(
+      storedBoardInputSchema.safeParse({
+        key: 'bugs',
+        name: 'Bugs',
+        phases: phases({ runner: { modelPackId: 'two words' } }),
+      }).error?.issues[0]?.message,
+    ).toBe('Phase "doing" runner.modelPackId must be a model pack id.');
+  });
+
   it('accept a valid board', () => {
     const input = { key: 'bugs', name: 'Bugs', description: null, phases: phases({ nextPhases: null }) };
     expect(storedBoardInputSchema.parse(input)).toEqual(input);

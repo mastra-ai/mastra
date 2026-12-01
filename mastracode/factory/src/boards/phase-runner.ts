@@ -29,6 +29,8 @@ function workItemReference(item: FactoryStageRuleContext['item']): string {
  *
  * A phase that names another agent than the code agent queues its run for that agent: the decision
  * carries `agentId`, and without a skill it prompts with the work item and the runner's instructions.
+ * It carries the phase's model pack too, for the host that runs that agent. A code-agent run carries
+ * none: Factory reads the pack from the phase the card sits in when the run resolves its model.
  *
  * Card detail reaches the agent through the `factory-work-item` state signal, so the run only
  * names the work item and adds the runner's instructions. Entering from another phase starts
@@ -46,7 +48,7 @@ export function phaseRunDecision(
   if (sameStage && !entry.initialEntry && !entry.reenter) return undefined;
   const phase = Object.hasOwn(board.phases, phaseKey) ? board.phases[phaseKey] : undefined;
   if (phase?.kind !== 'working') return undefined;
-  const { skill, context, instructions, goal } = phase.runner;
+  const { skill, context, instructions, goal, modelPackId } = phase.runner;
   // The code agent stays unnamed, so its decisions are the ones Factory has always stored.
   const agentId = phase.runner.agentId === FACTORY_AGENT_ID ? undefined : phase.runner.agentId;
   if (!skill && !agentId) return undefined;
@@ -57,7 +59,7 @@ export function phaseRunDecision(
     type: 'invokeSkill',
     idempotencyKey: `${rule.ingress.id}:${phaseKey}:${skill ?? agentId}`,
     role: context,
-    ...(agentId ? { agentId } : {}),
+    ...(agentId ? { agentId, ...(modelPackId ? { modelPackId } : {}) } : {}),
     // A plain prompt has no active skill to resume, so its re-entry only replaces the run in flight.
     ...(skill ? { skillName: skill, arguments: brief, ...(reentry ? { resume: true } : {}) } : { prompt: brief }),
     ...(sameStage ? {} : { startsAfterOwnMove: true }),

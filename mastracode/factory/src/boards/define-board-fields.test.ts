@@ -201,6 +201,28 @@ describe('defineBoard phase fields', () => {
     expect(board.phases.build.runner?.agentId).toBe('code-agent');
   });
 
+  it('lets a phase name the model pack its runs route on, and keeps a phase without one unnamed', () => {
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting' },
+      triage: { name: 'Triage', kind: 'working', runner: { modelPackId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' } },
+      build: { name: 'Build', kind: 'working', runner: { skill: 'ship' } },
+    });
+
+    expect(board.phases.triage.runner?.modelPackId).toBe('5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11');
+    expect(board.phases.build.runner).not.toHaveProperty('modelPackId');
+  });
+
+  it('refuses a model pack id no pack set could store', () => {
+    for (const modelPackId of ['two words', '', 'x'.repeat(65), 7]) {
+      expect(() =>
+        release({
+          backlog: { name: 'Backlog', kind: 'resting' },
+          build: { name: 'Build', kind: 'working', runner: { modelPackId } },
+        }),
+      ).toThrow(new BoardDefinitionError('Phase "build" runner.modelPackId must be a model pack id.'));
+    }
+  });
+
   it('keeps working-phase fields off resting and terminal phases', () => {
     for (const field of [
       { runner: { skill: 'ship' } },

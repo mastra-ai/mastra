@@ -1,18 +1,13 @@
 import {
-  defaultModelPack,
   EMPTY_MODEL_PACK_SET,
   FACTORY_MODEL_SELECTION_SETTING,
+  followedModelPack,
   modelIdSchema,
   modelSelectionRequestSchema,
   parseStoredModelSelection,
   resolveModelSelection,
 } from '@internal/factory-contract';
-import type {
-  ModelPackSet,
-  ModelSelectionRequest,
-  ResolvedModelSelection,
-  StoredModelSelection,
-} from '@internal/factory-contract';
+import type { ModelSelectionRequest, ResolvedModelSelection, StoredModelSelection } from '@internal/factory-contract';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
@@ -21,6 +16,7 @@ import type { Context } from 'hono';
 import { z } from 'zod';
 
 import { resolveRoutedModelDefaults } from '../session/routed-model-defaults.js';
+import type { RoutedModelDefaults } from '../session/routed-model-defaults.js';
 import type { ModelDefaultRecord, ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
 import type {
   ConfigRoutesDeps,
@@ -98,7 +94,13 @@ interface SessionModelTarget {
   modelSelection: ResolvedModelSelection;
 }
 
-function sessionModelTarget(set: ModelPackSet, selection: ModelSelectionRequest): SessionModelTarget | undefined {
+/** The packs a session routes on, and the one its board phase names. */
+type SessionModelPacks = Pick<RoutedModelDefaults, 'modelPackSet' | 'phaseModelPackId'>;
+
+function sessionModelTarget(
+  { modelPackSet: set, phaseModelPackId }: SessionModelPacks,
+  selection: ModelSelectionRequest,
+): SessionModelTarget | undefined {
   if (selection.kind === 'model') {
     return {
       stored: { kind: 'model' },
@@ -109,7 +111,7 @@ function sessionModelTarget(set: ModelPackSet, selection: ModelSelectionRequest)
   }
   const pack =
     selection.kind === 'default'
-      ? defaultModelPack(set)
+      ? followedModelPack(set, phaseModelPackId)
       : set.modelPacks.find(candidate => candidate.id === selection.packId);
   const head = pack?.models[0];
   if (!pack || !head) return undefined;
@@ -121,35 +123,37 @@ function sessionModelTarget(set: ModelPackSet, selection: ModelSelectionRequest)
   };
 }
 
-export async function resolveSessionModelPackSet(
+export async function resolveSessionModelPacks(
   options: ConfigRoutesDeps,
   c: Context,
   address: SessionAddress,
-): Promise<ModelPackSet> {
+): Promise<SessionModelPacks> {
   const { factoryProjects, sourceControlSessions, workItems, modelDefaults } = options;
-  if (!factoryProjects || !sourceControlSessions || !workItems || !modelDefaults) return EMPTY_MODEL_PACK_SET;
+  if (!factoryProjects || !sourceControlSessions || !workItems || !modelDefaults) {
+    return { modelPackSet: EMPTY_MODEL_PACK_SET };
+  }
   const requestContext = new RequestContext();
   const tenant = options.auth.tenant(c);
   if (tenant) requestContext.set('user', { id: tenant.userId, organizationId: tenantOrgId(tenant) });
   requestContext.set('controller', address);
-  const routed = await resolveRoutedModelDefaults(requestContext, {
+  return resolveRoutedModelDefaults(requestContext, {
     projects: factoryProjects,
     sourceControl: sourceControlSessions,
     workItems,
     modelDefaults,
+    boards: options.boards,
   });
-  return routed.modelPackSet;
 }
 
 export async function readSessionModelSelection(
   controller: ModelCatalog,
   { sessionId, threadId }: SessionAddress,
-  set: ModelPackSet,
+  { modelPackSet, phaseModelPackId }: SessionModelPacks,
 ): Promise<ResolvedModelSelection> {
   const session = await controller.getSession?.(sessionId);
   const thread = await session?.thread?.getById?.({ threadId });
   const stored = parseStoredModelSelection(thread?.metadata?.[FACTORY_MODEL_SELECTION_SETTING]);
-  const pack = resolveModelSelection(set, stored, session?.model.get() || undefined);
+  const pack = resolveModelSelection(modelPackSet, stored, session?.model.get() || undefined, phaseModelPackId);
   return pack ? { kind: 'pack', packId: pack.id } : { kind: 'model' };
 }
 
@@ -271,7 +275,7 @@ export function modelPackRoutes(
         const { selection, ...address } = parsed.data;
         const context = await resolveSessionModelContext(c, address);
         if (context && 'response' in context) return context.response;
-        const target = sessionModelTarget(await resolveSessionModelPackSet(options, c, address), selection);
+        const target = sessionModelTarget(await resolveSessionModelPacks(options, c, address), selection);
         if (!target) {
           return c.json(
             {

@@ -42,6 +42,8 @@ export type StoredPhaseKind = 'resting' | 'working' | 'terminal';
 export interface StoredPhaseRunner {
   /** The agent that runs the phase; omitted means Factory's code agent. */
   agentId?: string;
+  /** The model pack the phase's runs route on; omitted means the default pack. */
+  modelPackId?: string;
   skill?: string;
   context?: string;
   instructions?: string;

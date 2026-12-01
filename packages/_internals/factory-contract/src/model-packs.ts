@@ -10,6 +10,12 @@ export const MODEL_PACKS_MAX = 8;
 export const MODEL_PACK_NAME_MAX = 40;
 export const FACTORY_MODEL_SELECTION_SETTING = 'factoryModelSelection';
 export const MODEL_ID_PATTERN = /^[^\s/]+\/\S(?:.*\S)?$/;
+export const MODEL_PACK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** The shape of a pack id, as a pack set stores it and a board phase names it. */
+export function isModelPackId(value: unknown): value is string {
+  return typeof value === 'string' && MODEL_PACK_ID_PATTERN.test(value);
+}
 
 export const modelIdSchema = z
   .string()
@@ -69,16 +75,31 @@ export function parseStoredModelSelection(value: unknown): StoredModelSelection 
   return parsed.success ? parsed.data : undefined;
 }
 
+/**
+ * The pack a session runs on while nobody picked one for it: the pack its board phase names, else
+ * the default one. A phase pack that left the set counts as none.
+ */
+export function followedModelPack(set: ModelPackSet, phasePackId?: string): ModelPack | undefined {
+  const phasePack = phasePackId === undefined ? undefined : set.modelPacks.find(pack => pack.id === phasePackId);
+  return phasePack ?? defaultModelPack(set);
+}
+
+/**
+ * The pack a session routes on, or none when it runs a single model. A pack or a model a person
+ * picked wins over `phasePackId`, the pack of the board phase the session works.
+ */
 export function resolveModelSelection(
   set: ModelPackSet,
   stored: StoredModelSelection | undefined,
   sessionModelId: string | undefined,
+  phasePackId?: string,
 ): ModelPack | undefined {
-  const defaultPack = defaultModelPack(set);
-  if (!stored) return defaultPack && defaultPack.models[0]?.modelId === sessionModelId ? defaultPack : undefined;
+  const followed = followedModelPack(set, phasePackId);
+  // A session nobody stamped yet follows only while it still sits on the default pack's first model.
+  if (!stored) return defaultModelPack(set)?.models[0]?.modelId === sessionModelId ? followed : undefined;
   if (stored.kind === 'model') return undefined;
-  if (stored.kind === 'default') return defaultPack;
-  return set.modelPacks.find(pack => pack.id === stored.packId) ?? defaultPack;
+  if (stored.kind === 'default') return followed;
+  return set.modelPacks.find(pack => pack.id === stored.packId) ?? followed;
 }
 
 export function legacyModelPackSet(modelId: string | null, thinkingLevel: ModelThinkingLevel): ModelPackSet {

@@ -413,6 +413,20 @@ describe('Factory rule validation', () => {
     }
   });
 
+  it('names the model pack an invokeSkill decision carries and refuses a malformed id', () => {
+    const base = { type: 'invokeSkill', idempotencyKey: 'triage-1', role: 'work', prompt: 'Triage it.' } as const;
+    expect(validateFactoryRuleDecision({ ...base, agentId: 'support-agent', modelPackId: 'strong' })).toEqual({
+      ...base,
+      agentId: 'support-agent',
+      modelPackId: 'strong',
+    });
+    for (const modelPackId of ['two words', '', 'x'.repeat(65), 7]) {
+      expect(() => validateFactoryRuleDecision({ ...base, modelPackId } as never)).toThrow(
+        'Factory skill model pack is invalid.',
+      );
+    }
+  });
+
   it('accepts and normalizes the optional cancelInFlight flag on invokeSkill decisions', () => {
     expect(
       validateFactoryRuleDecision({

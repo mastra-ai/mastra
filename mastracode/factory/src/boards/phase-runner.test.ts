@@ -192,6 +192,37 @@ describe('a phase run by a host agent', () => {
     });
   });
 
+  it("carries the phase's model pack to the host, and leaves it off a run Factory routes itself", () => {
+    const packed = defineBoard({
+      id: 'packed',
+      name: 'Packed',
+      initialPhase: 'backlog',
+      phases: {
+        backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['triage', 'build'] },
+        triage: {
+          name: 'Triage',
+          kind: 'working',
+          runner: { context: 'triage', agentId: AGENT, modelPackId: 'strong' },
+          nextPhases: ['build'],
+        },
+        build: {
+          name: 'Build',
+          kind: 'working',
+          runner: { skill: 'release-notes', modelPackId: 'cheap' },
+          nextPhases: ['done'],
+        },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    });
+
+    expect(phaseRunDecision(packed, 'triage', entering('backlog'))).toMatchObject({
+      agentId: AGENT,
+      modelPackId: 'strong',
+    });
+    expect(phaseRunDecision(packed, 'build', entering('backlog'))).not.toHaveProperty('modelPackId');
+    expect(phaseRunDecision(hosted, 'doing', entering('backlog'))).not.toHaveProperty('modelPackId');
+  });
+
   it('leaves a code-agent phase without a skill queuing nothing', () => {
     expect(phaseRunDecision(board, 'seat', entering('queued'))).toBeUndefined();
   });

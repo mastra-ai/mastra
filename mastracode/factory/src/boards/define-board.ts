@@ -8,6 +8,7 @@ import {
   FACTORY_JIRA_EVENTS,
   FACTORY_LINEAR_EVENTS,
   IDENTIFIER_RE,
+  isModelPackId,
 } from '@internal/factory-contract';
 import type {
   FactoryPhaseTool,
@@ -98,6 +99,12 @@ export interface BoardPhaseRunner {
    * `MastraFactory` refuses a board that names one, since it would never run that phase.
    */
   readonly agentId?: string;
+  /**
+   * The model pack the phase's runs route on, by its id in the pack set the project's work-item
+   * runs use. A reference: the pack's models stay in the set. Omitted, or naming a pack that left
+   * the set, means the set's default pack. A pack or a model a person picked for the session wins.
+   */
+  readonly modelPackId?: string;
   /**
    * Skill started when a card enters the phase. Without one, entering a `code-agent` phase starts
    * no run, and another agent's phase is prompted with the card and the runner's instructions.
@@ -320,7 +327,14 @@ const MAX_DESCRIPTION_LENGTH = 2_000;
 const MAX_INSTRUCTIONS_LENGTH = 1_000;
 const MAX_GOAL_OBJECTIVE_LENGTH = 2_000;
 const MAX_GOAL_RUNS = 50;
-const RUNNER_KEYS: ReadonlySet<string> = new Set(['agentId', 'skill', 'context', 'instructions', 'goal']);
+const RUNNER_KEYS: ReadonlySet<string> = new Set([
+  'agentId',
+  'modelPackId',
+  'skill',
+  'context',
+  'instructions',
+  'goal',
+]);
 const GOAL_KEYS: ReadonlySet<string> = new Set(['objective', 'maxRuns']);
 const EXIT_TOOL_KEYS: ReadonlySet<string> = new Set(['id', 'autoApprove', 'autoApproveWhen']);
 const WORKING_ONLY_FIELDS = ['runner', 'autoStart', 'autoStartWhen', 'exitTool', 'tools'] as const;
@@ -375,7 +389,7 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
   const runner: unknown = phase.runner ?? {};
   if (!isPlainObject(runner) || Object.keys(runner).some(key => !RUNNER_KEYS.has(key))) {
     throw new BoardDefinitionError(
-      `Phase "${phaseId}" runner may only set agentId, skill, context, instructions and goal.`,
+      `Phase "${phaseId}" runner may only set agentId, modelPackId, skill, context, instructions and goal.`,
     );
   }
   const role: unknown = phase.role;
@@ -392,6 +406,11 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
         ? `Phase "${phaseId}" runner.agentId must be "${FACTORY_AGENT_ID}" in lower case.`
         : `Phase "${phaseId}" runner.agentId must be an agent id.`,
     );
+  }
+  // Only the id's shape is checked here too: which packs exist changes without the board changing.
+  const modelPackId = runner.modelPackId;
+  if (modelPackId !== undefined && !isModelPackId(modelPackId)) {
+    throw new BoardDefinitionError(`Phase "${phaseId}" runner.modelPackId must be a model pack id.`);
   }
   const skill = runner.skill;
   if (
@@ -414,6 +433,7 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
   return Object.freeze({
     agentId,
     context,
+    ...(modelPackId !== undefined ? { modelPackId } : {}),
     ...(skill !== undefined ? { skill } : {}),
     ...(instructions !== undefined ? { instructions } : {}),
     ...(goal !== undefined ? { goal } : {}),

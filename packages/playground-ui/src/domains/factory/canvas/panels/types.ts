@@ -16,6 +16,8 @@ export interface PanelPhaseGoal {
 export interface PanelPhaseRunner {
   /** Unset on the default agent. */
   agentId?: string;
+  /** Unset on the default model pack. */
+  modelPackId?: string;
   skill?: string;
   context?: string;
   instructions?: string;
@@ -60,6 +62,19 @@ export interface PanelAgent {
   /** What the panel calls the agent; without one it shows the id. */
   name?: string;
 }
+
+/** A model pack a phase can name, as the phase panel reads it. */
+export interface PanelModelPack {
+  id: string;
+  name: string;
+}
+
+/** The model packs a phase can name, as far as the panel knows them. */
+export type PanelModelPacks =
+  | { status: 'loading' }
+  | { status: 'error'; onRetry: () => void }
+  /** `packs` is empty when the project's work-item runs share none. */
+  | { status: 'ready'; packs: readonly PanelModelPack[]; defaultPackId: string | undefined };
 
 /** A phase a rule can send to, its name resolved. */
 export interface RuleTargetPhase {

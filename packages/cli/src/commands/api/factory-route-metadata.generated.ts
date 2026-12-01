@@ -1862,6 +1862,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "agentId": {
                       "type": "string"
                     },
+                    "modelPackId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -1992,6 +1995,30 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "id"
             ]
           }
+        },
+        "modelPacks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          }
+        },
+        "defaultModelPackId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2244,6 +2271,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "type": "object",
                         "properties": {
                           "agentId": {
+                            "type": "string"
+                          },
+                          "modelPackId": {
                             "type": "string"
                           },
                           "skill": {
@@ -6373,6 +6403,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "agentId": {
                       "type": "string"
                     },
+                    "modelPackId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -6736,6 +6769,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "type": "object",
                         "properties": {
                           "agentId": {
+                            "type": "string"
+                          },
+                          "modelPackId": {
                             "type": "string"
                           },
                           "skill": {
@@ -8871,6 +8907,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "agentId": {
                       "type": "string"
                     },
+                    "modelPackId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -9234,6 +9273,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "type": "object",
                         "properties": {
                           "agentId": {
+                            "type": "string"
+                          },
+                          "modelPackId": {
                             "type": "string"
                           },
                           "skill": {
@@ -9711,6 +9753,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "type": "object",
                         "properties": {
                           "agentId": {
+                            "type": "string"
+                          },
+                          "modelPackId": {
                             "type": "string"
                           },
                           "skill": {

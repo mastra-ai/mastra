@@ -6,6 +6,7 @@ import { SidePanel } from '../canvas-frame';
 import { LimitCount, PanelRow, PanelSection } from '../panel-parts';
 import { PhaseAgent } from './phase-agent';
 import { PhaseHeader } from './phase-header';
+import { PhaseModelPack } from './phase-model-pack';
 import { PhaseMovesPicker } from './phase-moves-picker';
 import { PhaseOutcomesList } from './phase-outcomes-list';
 import type { PhaseOutcomesInfo } from './phase-outcomes-list';
@@ -14,6 +15,7 @@ import type { PhaseToolOption } from './phase-runs-panel';
 import { PhaseSkill } from './phase-skill';
 import type {
   PanelAgent,
+  PanelModelPacks,
   PanelPhase,
   PanelPhaseOutcome,
   PanelPhaseRunner,
@@ -46,6 +48,10 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   kindLocked: boolean;
   /** The agents a phase can name, the default first. Without them the panel shows the agent the phase stores. */
   agents?: readonly PanelAgent[];
+  /** The model packs a phase can name. Without them the panel has no model pack row. */
+  modelPacks?: PanelModelPacks;
+  /** Where the project's model packs are made; unset on a host that has no such page. */
+  modelPacksHref?: string;
   /** The factory's skills; undefined until they load, so a skill is never flagged missing early. */
   skills: readonly PanelSkill[] | undefined;
   /** Whether the user may edit the factory's skills, which is separate from editing the board. */
@@ -107,6 +113,8 @@ export function PhaseSettingsPanel<Tool extends string>({
   requiredNextPhases,
   kindLocked,
   agents,
+  modelPacks,
+  modelPacksHref,
   skills,
   skillsEditable,
   skillHref,
@@ -235,6 +243,17 @@ export function PhaseSettingsPanel<Tool extends string>({
               disabled={disabled}
               onChange={agentId => onRunner({ agentId })}
             />
+            {modelPacks && (
+              <PhaseModelPack
+                phaseName={phase.name}
+                modelPackId={phase.runner?.modelPackId}
+                modelPacks={modelPacks}
+                modelPacksHref={modelPacksHref}
+                disabled={disabled}
+                LinkComponent={LinkComponent}
+                onChange={modelPackId => onRunner({ modelPackId })}
+              />
+            )}
             <PhaseSkill
               phaseName={phase.name}
               skillName={phase.runner?.skill}
