@@ -4867,6 +4867,8 @@ export class AgentThreadStreamRuntime {
     state.leaseRenewalTimers.clear();
     state.leaseDeadlines.forEach(({ timer }) => clearTimeout(timer));
     state.leaseDeadlines.clear();
+    state.recentlyEndedStoredRunTimers.forEach(timer => clearTimeout(timer));
+    state.recentlyEndedStoredRunTimers.clear();
     state.leaseFences.forEach((fence, runId) => clearRunLeaseFence(runId, fence));
     state.leaseFences.clear();
     state.threadRunsById.clear();
@@ -5225,8 +5227,8 @@ export class AgentThreadStreamRuntime {
 
   /**
    * Whether a storage-backed run that ended here holds its thread lease, or may still take it back: its worker can
-   * reclaim the lease while storage shows a live execution claim for the run. A read that fails or doesn't answer in
-   * time proves nothing, so it counts as held.
+   * reclaim the lease while storage shows a live execution claim for the run, even after another owner held it for a
+   * while. A read that fails or doesn't answer in time proves nothing, so it counts as held.
    */
   async #endedRunMayHoldThreadLease(provider: LeaseProvider, key: string, run: EndedThreadRun): Promise<boolean> {
     let owner: string | undefined;
@@ -5235,7 +5237,7 @@ export class AgentThreadStreamRuntime {
     } catch {
       return true;
     }
-    if (owner !== undefined) return threadLeaseRunId(owner) === run.runId;
+    if (owner !== undefined && threadLeaseRunId(owner) === run.runId) return true;
     let giveUp: ReturnType<typeof setTimeout> | undefined;
     const readClaim = async () => {
       const store = await run.agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
@@ -9784,7 +9786,10 @@ export class AgentThreadStreamRuntime {
         // Senders that joined this reservation answer from its outcome; no run registers to remove their waiters.
         state.storedSignals.settlePreRunWaiters(reservedRunId);
 
-        const winnerRunId = lease.owner ? threadLeaseRunId(lease.owner) : undefined;
+        // No holder to forward to, and no run started: the message was not taken.
+        if (!lease.owner)
+          return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: reservedRunId };
+        const winnerRunId = threadLeaseRunId(lease.owner);
         if (isRetakeLeaseOwner(lease.owner)) {
           return {
             action: 'blocked' as const,
