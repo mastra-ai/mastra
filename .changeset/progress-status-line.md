@@ -14,7 +14,7 @@ import { ProgressStatus } from '@mastra/playground-ui/components/ProgressStatus'
 <ProgressStatus messages={deploy.statusText} />
 ```
 
-`RollingText` is the motion on its own: text that rolls to its new words whenever they change. Factory's activity lines and status line, and the experiment run screen, now use it.
+`RollingText` is the motion on its own: text that rolls to its new words whenever they change. Factory's activity lines, status line and board card status, and the experiment run screen, now use it.
 
 **Removed**
 

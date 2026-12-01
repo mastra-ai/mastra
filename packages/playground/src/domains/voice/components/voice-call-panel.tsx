@@ -1,3 +1,4 @@
+import { ProgressStatus } from '@mastra/playground-ui/components/ProgressStatus';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { raisedSurfaceStyle } from '@mastra/playground-ui/primitives/raised-surface';
 import { cn } from '@mastra/playground-ui/utils/cn';
@@ -33,21 +34,24 @@ export const VoiceCallPanel = ({ voiceCall }: VoiceCallPanelProps) => {
       data-testid="voice-call-panel"
       className={cn(raisedSurfaceStyle, 'mx-auto mb-2 w-full max-w-3xl rounded-[16px] px-4 py-3')}
     >
-      <div className="flex items-center gap-2">
-        <span
-          className={cn(
-            'h-2 w-2 rounded-full',
-            voiceCall.status === 'connecting' && 'bg-muted-foreground',
-            voiceCall.status === 'active' &&
-              voiceCall.agentState === 'speaking' &&
-              'animate-pulse bg-success-indicator',
-            voiceCall.status === 'active' && voiceCall.agentState !== 'speaking' && 'bg-success-indicator',
-          )}
+      <Txt as="div" variant="caption" tone="muted">
+        <ProgressStatus
+          messages={stateLabel}
+          active={voiceCall.status === 'connecting' || voiceCall.agentState === 'thinking'}
+          icon={
+            <span
+              className={cn(
+                'h-2 w-2 rounded-full',
+                voiceCall.status === 'connecting' && 'bg-muted-foreground',
+                voiceCall.status === 'active' &&
+                  voiceCall.agentState === 'speaking' &&
+                  'animate-pulse bg-success-indicator',
+                voiceCall.status === 'active' && voiceCall.agentState !== 'speaking' && 'bg-success-indicator',
+              )}
+            />
+          }
         />
-        <Txt as="span" variant="caption" tone="muted">
-          {stateLabel}
-        </Txt>
-      </div>
+      </Txt>
       {lastUserCaption && (
         <Txt variant="caption" tone="muted" className="mt-2 truncate" data-testid="voice-caption-user">
           {lastUserCaption.text}
