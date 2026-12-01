@@ -1,5 +1,6 @@
 /** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
 
+import { TTLCache } from '@isaacs/ttlcache';
 import type { Agent } from '../agent';
 import { getExecutionClaimScope } from '../agent/durable/execution-fence';
 import {
@@ -878,17 +879,18 @@ function serializableWorkerConfig<T extends object>(config: T | undefined): Reco
 // already-wired family also warns; falls back to the instance itself.
 const attachedLoggerOwners = new WeakMap<object, unknown>();
 
+// Retain claimant and dedup state across local redeliveries without keeping it for the lifetime of the process.
+const localScheduledStarts = new TTLCache<
+  string,
+  { claimant: Mastra; deliveries: Map<number, Promise<WorkflowEventResult>> }
+>({ ttl: 60 * 60 * 1000 });
+
 /**
  * Pubsub topic used to tell every process running the default worker set that
  * a schedule now exists and the scheduler tick loop should start. Lets a
  * standalone worker that booted with an empty schedules table discover
  * schedules created later by the API process without continuously polling storage.
  */
-// Local-only adapters preserve the event payload by reference. Keep the claimant out of the wire format.
-const localScheduledStarts = new WeakMap<
-  object,
-  { claimant: Mastra; deliveries: Map<number, Promise<WorkflowEventResult>> }
->();
 const SCHEDULER_WAKE_TOPIC = 'scheduler';
 const SCHEDULER_WAKE_EVENT = 'scheduler.wake';
 // Default budget shutdown() gives in-flight evented workflow runs (and
@@ -8089,8 +8091,15 @@ export class Mastra<
 
   /** @internal */
   __publishLocalScheduledWorkflowStart(event: Omit<Event, 'id' | 'createdAt'>): Promise<void> {
-    localScheduledStarts.set(event.data, { claimant: this, deliveries: new Map() });
-    return this.#pubsub.publish('workflows', event, { localOnly: true });
+    const localScheduleDispatchId = crypto.randomUUID();
+    localScheduledStarts.set(localScheduleDispatchId, { claimant: this, deliveries: new Map() });
+    return this.#pubsub.publish(
+      'workflows',
+      { ...event, data: { ...event.data, localScheduleDispatchId } },
+      {
+        localOnly: true,
+      },
+    );
   }
 
   /**
@@ -8109,8 +8118,8 @@ export class Mastra<
    * @internal
    */
   public __delegateWorkflowEvent(event: Event): Promise<WorkflowEventResult> | undefined {
-    if (event.type === 'workflow.start') {
-      const localStart = localScheduledStarts.get(event.data);
+    if (event.type === 'workflow.start' && typeof event.data?.localScheduleDispatchId === 'string') {
+      const localStart = localScheduledStarts.get(event.data.localScheduleDispatchId);
       if (localStart && localStart.claimant.#pubsub.__rawBus() === this.#pubsub.__rawBus()) {
         // Some adapters fan local publishes out to every callback, even in the same group.
         const attempt = event.deliveryAttempt ?? 1;

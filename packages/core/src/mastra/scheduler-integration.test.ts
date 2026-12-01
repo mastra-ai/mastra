@@ -256,7 +256,7 @@ describe('Mastra — workflow scheduler integration', () => {
       }
     });
 
-    it.each(['colocated', 'local fan-out', 'split'] as const)(
+    it.each(['colocated', 'copied payload', 'local fan-out', 'split'] as const)(
       'runs the scheduled fire once with %s workers',
       async topology => {
         vi.stubEnv('MASTRA_WORKERS', undefined);
@@ -268,7 +268,13 @@ describe('Mastra — workflow scheduler integration', () => {
           }
         }
         const pubsub = topology === 'local fan-out' ? new LocalFanoutPubSub() : new EventEmitterPubSub();
+        const deliver = pubsub.publish.bind(pubsub);
         const publish = vi.spyOn(pubsub, 'publish');
+        if (topology === 'copied payload') {
+          publish.mockImplementation((topic, event, options) =>
+            deliver(topic, event.type === 'workflow.start' ? { ...event, data: { ...event.data } } : event, options),
+          );
+        }
         const storage = new MockStore();
         const makeInstance = (answer: string) => {
           const { wf, execute } = buildScheduledDefault(
