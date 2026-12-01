@@ -1791,6 +1791,9 @@ importers:
       '@mastra/docusaurus-plugin-algolia':
         specifier: ^1.1.3
         version: 1.1.3(@docusaurus/types@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(clsx@2.1.1)(lucide-react@1.67.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@mastra/docusaurus-plugin-docs-agent':
+        specifier: 0.1.0
+        version: 0.1.0(@docusaurus/types@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(clsx@2.1.1)(lucide-react@1.67.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
       '@mastra/docusaurus-plugin-kapa':
         specifier: ^1.2.1
         version: 1.2.1(@docusaurus/theme-common@3.10.2(@docusaurus/plugin-content-docs@3.10.2(662ebe1314738e370d82a92b2423ed51))(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/types@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(clsx@2.1.1)(lucide-react@1.67.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
@@ -16405,6 +16408,15 @@ packages:
       react: ^19.0.0
       react-dom: ^19.0.0
 
+  '@mastra/docusaurus-plugin-docs-agent@0.1.0':
+    resolution: {integrity: sha512-DUiYIdntFy7OTI46Vcw5xpCWbHciQClSiam1l+KDBTYzBx4ezBDoB71NUvU1fv7yJCV0MpCmmkYSLbvf7qWmoA==}
+    peerDependencies:
+      '@docusaurus/types': ^3.9.2
+      clsx: ^2.1.1
+      lucide-react: ^1.8.0
+      react: ^19.0.0
+      react-dom: ^19.0.0
+
   '@mastra/docusaurus-plugin-kapa@1.2.1':
     resolution: {integrity: sha512-hTClKR1RTcdvhQ+NWEfaRG2QfqSloLPBPaBTHHzPw/fatFCbTz5gdPKcWwoavKVhIf9b+ILl/tEZK3tl+2Nksg==}
     peerDependencies:
@@ -20748,6 +20760,12 @@ packages:
 
   '@streamdown/code@1.1.1':
     resolution: {integrity: sha512-i7HTNuDgZWb+VdrNVOam9gQhIc5MSSDXKWXgbUrn/4vSRaSMM+Rtl10MQj4wLWPNpF7p80waJsAqFP8HZfb0Jg==}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+
+  '@streamdown/code@2.0.1':
+    resolution: {integrity: sha512-7CVujSN7++vwC7ipvWYpMf8WFZjaNtDHd6RGnC0yNsbRQ11nOkfpr+fZOhJmI+kxWk+K9F5Bcjm4b5jLEbsnDQ==}
+    engines: {node: '>=20'}
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
 
@@ -27651,6 +27669,9 @@ packages:
 
   mdast-util-gfm-table@2.0.0:
     resolution: {integrity: sha512-78UEvebzz/rJIxLvE7ZtDd/vIQ0RHv+3Mh5DR96p7cS7HsBhYIICDBCu8csTNWNO6tBWfqXPWekRuj2FNOGOZg==}
+
+  mdast-util-gfm-table@2.0.1:
+    resolution: {integrity: sha512-fiIjPrAy4kz68/eFbPHhsiWDGHhqUSVoU1XsfLM5DsEPXw7MxgiVVyulUggFRckVWeT1KXQXkg5vm3kv4oMSOA==}
 
   mdast-util-gfm-task-list-item@2.0.0:
     resolution: {integrity: sha512-IrtvNvjxC1o06taBAVJznEnkiHxLFTzgonUdy8hzFVeDun0uTjxxrRGVaNFqkU1wJR3RBPEfsxmU6jDWPofrTQ==}
@@ -40137,6 +40158,22 @@ snapshots:
       - '@types/react'
       - '@types/react-dom'
 
+  '@mastra/docusaurus-plugin-docs-agent@0.1.0(@docusaurus/types@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(clsx@2.1.1)(lucide-react@1.67.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)':
+    dependencies:
+      '@docusaurus/types': 3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3)
+      '@streamdown/code': 2.0.1(react@19.3.1)
+      clsx: 2.1.1
+      lucide-react: 1.67.0(@types/react@19.3.0)(react@19.3.1)
+      mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
+      mdast-util-gfm-table: 2.0.1(supports-color@10.2.2)
+      micromark-extension-gfm-table: 2.1.2
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+      streamdown: 2.7.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
+      use-stick-to-bottom: 1.1.6(react@19.3.1)
+    transitivePeerDependencies:
+      - supports-color
+
   '@mastra/docusaurus-plugin-kapa@1.2.1(@docusaurus/theme-common@3.10.2(@docusaurus/plugin-content-docs@3.10.2(662ebe1314738e370d82a92b2423ed51))(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(@docusaurus/types@3.10.2(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3))(clsx@2.1.1)(lucide-react@1.67.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)':
     dependencies:
       '@docusaurus/theme-common': 3.10.2(@docusaurus/plugin-content-docs@3.10.2(662ebe1314738e370d82a92b2423ed51))(@swc/core@1.16.21(@swc/helpers@0.5.23))(@swc/html@1.16.21)(clean-css@5.3.3)(cssnano@6.1.2(postcss@8.5.23))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.23)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@22.19.15))(supports-color@10.2.2)(svgo@3.3.5)(uglify-js@3.19.3)
@@ -44593,6 +44630,11 @@ snapshots:
     dependencies:
       react: 19.3.1
       shiki: 3.23.0
+
+  '@streamdown/code@2.0.1(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+      shiki: 4.6.0
 
   '@stryker-mutator/api@10.0.0':
     dependencies:
@@ -52375,6 +52417,18 @@ snapshots:
       markdown-table: 3.0.4
       mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
       mdast-util-to-markdown: 2.2.1
+    transitivePeerDependencies:
+      - supports-color
+
+  mdast-util-gfm-table@2.0.1(supports-color@10.2.2):
+    dependencies:
+      '@types/mdast': 4.0.4
+      devlop: 1.1.0
+      markdown-table: 3.0.4
+      mdast-util-from-markdown: 2.1.0(supports-color@10.2.2)
+      mdast-util-to-markdown: 2.2.1
+      mdast-util-to-string: 4.0.0
+      unist-util-visit: 5.2.0
     transitivePeerDependencies:
       - supports-color
 
