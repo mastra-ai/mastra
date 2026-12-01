@@ -1636,14 +1636,14 @@ describe('GitHub template validation', () => {
       slug: 'repo',
     },
     {
-      template: 'sanity-io/context/examples/my-template',
+      template: 'mastra-ai/mastra/templates/template-agent-harness',
       fetched: [
-        'sanity-io/context/main/examples/my-template/package.json',
-        'sanity-io/context/main/examples/my-template/src/mastra/index.ts',
+        'mastra-ai/mastra/main/templates/template-agent-harness/package.json',
+        'mastra-ai/mastra/main/templates/template-agent-harness/src/mastra/index.ts',
       ],
-      source: { owner: 'sanity-io', repo: 'context', path: 'examples/my-template', ref: 'main' },
-      title: 'sanity-io/context/examples/my-template',
-      slug: 'my-template',
+      source: { owner: 'mastra-ai', repo: 'mastra', path: 'templates/template-agent-harness', ref: 'main' },
+      title: 'mastra-ai/mastra/templates/template-agent-harness',
+      slug: 'template-agent-harness',
     },
     {
       template: 'example/repo/a/b/c',
@@ -1818,8 +1818,8 @@ describe('GitHub template validation', () => {
 
   it.each([
     [
-      'https://github.com/sanity-io/context/tree/main/examples/my-template',
-      'Use sanity-io/context/examples/my-template#main instead',
+      'https://github.com/mastra-ai/mastra/tree/main/templates/template-agent-harness',
+      'Use mastra-ai/mastra/templates/template-agent-harness#main instead',
     ],
     ['https://github.com/example/repo/tree/main', 'Use example/repo#main instead'],
     ['https://github.com/example/repo?token=secret', 'Invalid GitHub repository URL'],

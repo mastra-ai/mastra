@@ -479,10 +479,10 @@ describe('clone-template', () => {
     describe('GitHub subfolder sources', () => {
       const subfolderTemplate = {
         ...mockTemplate,
-        githubUrl: 'https://github.com/sanity-io/context',
-        title: 'sanity-io/context/examples/my-template',
-        slug: 'my-template',
-        source: { owner: 'sanity-io', repo: 'context', path: 'examples/my-template' },
+        githubUrl: 'https://github.com/mastra-ai/mastra',
+        title: 'mastra-ai/mastra/templates/template-agent-harness',
+        slug: 'template-agent-harness',
+        source: { owner: 'mastra-ai', repo: 'mastra', path: 'templates/template-agent-harness' },
       };
 
       async function stagingEntries() {
@@ -491,11 +491,11 @@ describe('clone-template', () => {
       }
 
       it.each([
-        [undefined, undefined, 'sanity-io/context/examples/my-template'],
-        ['main', undefined, 'sanity-io/context/examples/my-template#main'],
-        ['feature/foo', undefined, 'sanity-io/context/examples/my-template#feature/foo'],
-        ['v2', 'beta', 'sanity-io/context/examples/my-template#v2'],
-        [undefined, 'beta', 'sanity-io/context/examples/my-template#beta'],
+        [undefined, undefined, 'mastra-ai/mastra/templates/template-agent-harness'],
+        ['main', undefined, 'mastra-ai/mastra/templates/template-agent-harness#main'],
+        ['feature/foo', undefined, 'mastra-ai/mastra/templates/template-agent-harness#feature/foo'],
+        ['v2', 'beta', 'mastra-ai/mastra/templates/template-agent-harness#v2'],
+        [undefined, 'beta', 'mastra-ai/mastra/templates/template-agent-harness#beta'],
       ])('passes ref %s (internal branch %s) to degit as %s', async (ref, branch, degitSource) => {
         const mockExec = vi.fn().mockImplementation(async () => {
           vol.fromJSON({ '/test-project/package.json': '{}' });
@@ -521,9 +521,12 @@ describe('clone-template', () => {
           if (file === 'npx') throw new Error('degit failed');
           cloneDir = args.at(-1)!;
           vol.fromJSON({
-            [`${cloneDir}/examples/my-template/package.json`]: JSON.stringify({ name: 'my-template' }),
-            [`${cloneDir}/examples/my-template/src/mastra/index.ts`]: 'export const mastra = new Mastra({});',
-            [`${cloneDir}/examples/other/package.json`]: '{}',
+            [`${cloneDir}/templates/template-agent-harness/package.json`]: JSON.stringify({
+              name: 'template-agent-harness',
+            }),
+            [`${cloneDir}/templates/template-agent-harness/src/mastra/index.ts`]:
+              'export const mastra = new Mastra({});',
+            [`${cloneDir}/templates/other/package.json`]: '{}',
             [`${cloneDir}/package.json`]: JSON.stringify({ name: 'monorepo-root' }),
             [`${cloneDir}/.git/HEAD`]: 'ref',
           });
@@ -540,7 +543,7 @@ describe('clone-template', () => {
 
         expect(mockExec).toHaveBeenLastCalledWith(
           'git',
-          ['clone', '--depth', '1', '--branch', 'main', 'https://github.com/sanity-io/context', cloneDir],
+          ['clone', '--depth', '1', '--branch', 'main', 'https://github.com/mastra-ai/mastra', cloneDir],
           { cwd: process.cwd() },
         );
         expect(cloneDir).toMatch(/^\/staging\/\.mastra-template-[^/]+\/repo$/);
@@ -568,7 +571,7 @@ describe('clone-template', () => {
         const { cloneTemplate } = await import('./clone-template');
         await expect(
           cloneTemplate({ template: subfolderTemplate, projectName: 'test-project', targetDir: '/staging' }),
-        ).rejects.toThrow('Template path "examples/my-template" was not found in sanity-io/context');
+        ).rejects.toThrow('Template path "templates/template-agent-harness" was not found in mastra-ai/mastra');
         expect(await stagingEntries()).toEqual([]);
       });
 
@@ -577,8 +580,8 @@ describe('clone-template', () => {
         vol.fromJSON({ '/outside/secret.txt': 'secret' });
         const mockExec = vi.fn(async (file: string, args: string[]) => {
           if (file === 'npx') throw new Error('degit failed');
-          vol.mkdirSync(`${args.at(-1)}/examples`, { recursive: true });
-          vol.symlinkSync('/outside', `${args.at(-1)}/examples/my-template`);
+          vol.mkdirSync(`${args.at(-1)}/templates`, { recursive: true });
+          vol.symlinkSync('/outside', `${args.at(-1)}/templates/template-agent-harness`);
           return { stdout: '', stderr: '' };
         });
         vi.mocked(execa).mockImplementation(mockExec as never);
@@ -586,7 +589,7 @@ describe('clone-template', () => {
         const { cloneTemplate } = await import('./clone-template');
         await expect(
           cloneTemplate({ template: subfolderTemplate, projectName: 'test-project', targetDir: '/staging' }),
-        ).rejects.toThrow('Template path "examples/my-template" was not found');
+        ).rejects.toThrow('Template path "templates/template-agent-harness" was not found');
         expect(await stagingEntries()).toEqual([]);
       });
 
@@ -611,7 +614,7 @@ describe('clone-template', () => {
         const controller = new AbortController();
         const mockExec = vi.fn(async (file: string, args: string[]) => {
           if (file === 'npx') throw new Error('degit failed');
-          vol.fromJSON({ [`${args.at(-1)}/examples/my-template/package.json`]: '{}' });
+          vol.fromJSON({ [`${args.at(-1)}/templates/template-agent-harness/package.json`]: '{}' });
           controller.abort();
           controller.signal.throwIfAborted();
         });
