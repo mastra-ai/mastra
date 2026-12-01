@@ -662,7 +662,7 @@ describe('built-in board and integration handlers', () => {
       expect((decision as { message: string }).message).toContain('#pullrequestreview-99');
     });
 
-    it("leaves a card resting in review to its reviewer's verdict, which sends it back to Building", async () => {
+    it("sends a card resting in review back to Building once no run is in flight, for its reviewer's review or a person's", async () => {
       const rule = defaultGithubRules.pullRequestReviewSubmitted;
       const base = reviewContext();
       const factoryReview = (stage: string) =>
@@ -672,14 +672,21 @@ describe('built-in board and integration handlers', () => {
           pullRequest: { ...base.pullRequest!, factoryAuthored: true },
           review: { id: 99, state: 'commented', url: 'https://github.test/r', body: '## Verdict: request changes' },
         });
-      // The verdict, recorded after this review is posted, moves the card once the review run ends.
-      expect(await rule?.(factoryReview('pr-review'))).toBeUndefined();
+      const backToBuilding = {
+        type: 'transition',
+        idempotencyKey: 'delivery-1:address-review-feedback',
+        board: 'work',
+        stage: 'execute',
+        afterRun: true,
+      };
+      // The move waits out the review run that posted it, so its verdict still lands.
+      expect(await rule?.(factoryReview('pr-review'))).toMatchObject(backToBuilding);
       // Off review there is no verdict to move it, so the builder is woken in place.
       expect(await rule?.(factoryReview('execute'))).toMatchObject({ type: 'sendMessage', role: 'work' });
-      // A person's change request has no review run behind it: it still wakes the builder.
+      // A person's change request sends it back the same way.
       expect(await rule?.(reviewContext({ item: ruleItem({ ...item, stages: ['pr-review'] }) }))).toMatchObject({
-        type: 'sendMessage',
-        role: 'work',
+        ...backToBuilding,
+        message: { role: 'work', text: expect.stringContaining('#pullrequestreview-99') },
       });
     });
 

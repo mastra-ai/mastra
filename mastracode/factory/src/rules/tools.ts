@@ -294,6 +294,10 @@ function createReviewVerdictTool(
                 bindingId: binding.id,
               }
             : undefined;
+        // A later approve clears the move an earlier request-changes verdict of this visit stamped:
+        // the reviewer withdrew those findings.
+        const earlier = item.metadata?.[PHASE_OUTCOME_METADATA_KEY] as ReportedPhaseOutcome | null | undefined;
+        const superseded = !outcome && earlier?.source === 'verdict' && earlier.phase === stage;
         // Revision-checked, so a merge that moves the card between the stage
         // check and this write fails the call instead of stamping a Done card.
         try {
@@ -309,7 +313,11 @@ function createReviewVerdictTool(
                 reviewedHeadSha: reviewedHeadSha.toLowerCase(),
                 reviewedAt,
                 ...(reviewedNumber !== undefined ? { reviewedPullRequestNumber: reviewedNumber } : {}),
-                ...(outcome ? { [PHASE_OUTCOME_METADATA_KEY]: outcome } : {}),
+                ...(outcome
+                  ? { [PHASE_OUTCOME_METADATA_KEY]: outcome }
+                  : superseded
+                    ? { [PHASE_OUTCOME_METADATA_KEY]: null }
+                    : {}),
               },
             },
           });

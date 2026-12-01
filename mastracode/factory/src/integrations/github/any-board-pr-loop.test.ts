@@ -163,6 +163,27 @@ function pullRequest(
   };
 }
 
+/** A maintainer's "Request changes" review on the pull request. */
+function personRequestingChanges(deliveryId: string) {
+  const pull = pullRequest('opened', deliveryId).payload;
+  return {
+    event: 'pull_request_review',
+    deliveryId,
+    payload: {
+      ...pull,
+      action: 'submitted',
+      review: {
+        id: 100,
+        state: 'changes_requested',
+        body: 'This needs a different approach.',
+        html_url: 'https://github.com/acme/repo/pull/17#pullrequestreview-100',
+        user: { login: 'maintainer' },
+        commit_id: SHA,
+      },
+    },
+  };
+}
+
 /** Factory's reviewer posting its request-changes review, which reaches Factory before the verdict is recorded. */
 function factoryReviewRequestingChanges(deliveryId: string) {
   const pull = pullRequest('opened', deliveryId, false, 'factory-app[bot]').payload;
@@ -298,8 +319,13 @@ async function harness(
     boards,
     configVersion,
   });
+  /** Threads whose agent run is live, as the session controller would list them. */
+  const liveThreads = new Set<string>();
   const dispatcher = new FactoryDecisionDispatcher({
-    controller: { getSession: vi.fn(async () => undefined), listActiveThreadRuns: () => [] } as never,
+    controller: {
+      getSession: vi.fn(async () => undefined),
+      listActiveThreadRuns: () => [...liveThreads].map(threadId => ({ threadId })),
+    } as never,
     transitionService,
     storage: workItems,
     boards,
@@ -382,6 +408,7 @@ async function harness(
     const session = sessions;
     return {
       tools,
+      threadId: `thread-${session}`,
       /** The agent reports how its phase ended, through the tool it is given. */
       report: (outcome: string) =>
         report.execute(
@@ -417,7 +444,7 @@ async function harness(
     }
   };
   const decisions = () => workItems.listDeferredDecisions('org-1', project.id);
-  return { decisions, deliver, settle, card, cards, runs, move, agent, authored, phases };
+  return { decisions, deliver, settle, card, cards, runs, move, agent, authored, phases, liveThreads };
 }
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull request loop on %s', backend => {
@@ -431,6 +458,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
         await expect(h.move(issue!.id, stage)).resolves.toMatchObject({ status: 'accepted' });
       }
       return issue!.id;
+    }
+
+    async function cardInReview(h: Awaited<ReturnType<typeof harness>>) {
+      const id = await cardInBuild(h);
+      await h.authored(id);
+      await h.deliver(pullRequest('opened', 'delivery-opened'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      return id;
     }
 
     it('builds (self-reviewing where the board has a self-review phase), attaches the pull request it opens, reviews it, re-reviews a push and finishes on merge', async () => {
@@ -473,8 +508,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       expect((await h.runs(id)).filter(run => run === 'review:factory-review')).toHaveLength(before + 1);
 
       // The reviewer posts its review on the pull request, then records its verdict: the posted
-      // review leaves the card in review, so the verdict still lands.
+      // review waits out the live review run, so the verdict still lands.
       const reviewer = await h.agent(id, 'review');
+      h.liveThreads.add(reviewer.threadId);
       await h.deliver(factoryReviewRequestingChanges('delivery-review'));
       expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
       await expect(reviewer.verdict({ verdict: 'request changes' })).resolves.toMatchObject({ status: 'recorded' });
@@ -482,8 +518,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
         stages: [loop.review],
         metadata: expect.objectContaining({ reviewVerdict: 'request changes', reviewedHeadSha: SHA }),
       });
-      // Requested changes send the card back to its build phase once the review run ends.
+      // Requested changes send the card back to its build phase once the review run ends; the
+      // posted review then finds it there and only hands its message to the build pass.
+      h.liveThreads.delete(reviewer.threadId);
       await expect(reviewer.runEnds()).resolves.toBe(true);
+      await h.settle();
       expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
       expect((await h.runs(id)).filter(run => run === 'work:factory-build').length).toBeGreaterThan(0);
 
@@ -500,6 +539,54 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       // The merge finishes the card in the board's completing phase.
       await h.deliver(pullRequest('closed', 'delivery-merged', true));
       expect(await h.card(id)).toMatchObject({ board: loop.board, stages: [loop.completed] });
+    });
+
+    it("sends the card back to Building when the reviewer's run ends after its review but before its verdict", async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInReview(h);
+      const reviewer = await h.agent(id, 'review');
+      h.liveThreads.add(reviewer.threadId);
+      await h.deliver(factoryReviewRequestingChanges('delivery-review'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      h.liveThreads.delete(reviewer.threadId);
+      await h.settle();
+      await h.settle();
+      await h.settle();
+      await h.settle();
+      expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
+    });
+
+    it("keeps the card in Review when the reviewer approves after first requesting changes", async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInReview(h);
+      const reviewer = await h.agent(id, 'review');
+      await reviewer.verdict({ verdict: 'request changes' });
+      await expect(reviewer.verdict({ verdict: 'approve' })).resolves.toMatchObject({ status: 'recorded' });
+      await reviewer.runEnds();
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+    });
+
+    it("sends the card back to Building at once when a person requests changes with no run in flight", async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInReview(h);
+      await h.deliver(personRequestingChanges('delivery-person'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
+    });
+
+    it("waits out the live review run before a person's change request sends the card back", async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInReview(h);
+      const reviewer = await h.agent(id, 'review');
+      h.liveThreads.add(reviewer.threadId);
+      await h.deliver(personRequestingChanges('delivery-person'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      await expect(reviewer.verdict({ verdict: 'approve' })).resolves.toMatchObject({ status: 'recorded' });
+      h.liveThreads.delete(reviewer.threadId);
+      await h.settle();
+      await h.settle();
+      await h.settle();
+      await h.settle();
+      expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
     });
 
     // Factory's app bot is never a collaborator, so its permission lookup answers nothing: its

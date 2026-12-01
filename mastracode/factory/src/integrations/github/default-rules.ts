@@ -345,24 +345,30 @@ function addressReviewFeedback(context: FactoryGithubRuleContext) {
     context.pullRequest.factoryAuthored &&
     requestsChangesVerdict(context.review.body);
   if (state !== 'changes_requested' && !factoryVerdict) return;
-  // Factory's reviewer posts its review before it records the verdict, and that verdict sends a
-  // card resting in review back to the build phase once the review run ends: the build pass takes
-  // the feedback from there, so waking the builder in place now would only start a second pass.
-  if (factoryVerdict && context.flow?.build && inPullRequestReview(context)) return;
   // The authoring thread is already subscribed to this PR (`gh pr create`
   // subscribes automatically), so it can read the individual line comments
   // from its own notification inbox — the message only has to wake it and
   // point at the review.
-  return {
-    type: 'sendMessage',
-    idempotencyKey: `${context.ingress.id}:address-review-feedback`,
-    role,
-    priority: 'high',
-    message:
-      `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
-      'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
-      'Reply on GitHub to anything you are deliberately not changing, explaining why.',
-  } as const;
+  const idempotencyKey = `${context.ingress.id}:address-review-feedback`;
+  const message =
+    `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
+    'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
+    'Reply on GitHub to anything you are deliberately not changing, explaining why.';
+  // A change request sends a card resting in review back to the build phase, but only once no run
+  // is in flight on it: Factory's reviewer posts its review before it records its verdict, so the
+  // review run still records it, and a person's request made meanwhile reaches the build pass
+  // alongside it. A card the verdict already sent back gets the message in its build pass instead.
+  if (context.board && context.flow?.build && inPullRequestReview(context)) {
+    return {
+      type: 'transition',
+      idempotencyKey,
+      board: context.board,
+      stage: context.flow.build,
+      afterRun: true,
+      message: { text: message, role },
+    } as const;
+  }
+  return { type: 'sendMessage', idempotencyKey, role, priority: 'high', message } as const;
 }
 
 /**
