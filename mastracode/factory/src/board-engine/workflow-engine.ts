@@ -206,6 +206,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       probing: options.deadlines?.probingMs ?? PROBING_DEADLINE_MS,
     };
     this.workflow = createFactoryBoardWorkflow({
+      storageVersion: context.workflowStorageVersion,
       apply: async (inputId, workItemId, state) => {
         const applied = await this.#apply(inputId, workItemId, state);
         // A record an input left as it was keeps its era: stamping it would make an earlier era's record current.

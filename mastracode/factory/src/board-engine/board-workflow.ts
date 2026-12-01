@@ -70,6 +70,8 @@ export interface FactoryBoardWorkflowDeps {
    * Factory didn't make) applies nothing and answers nothing, which keeps the state as it was.
    */
   apply(inputId: string, workItemId: string, state: FactoryCardRunRecord): Promise<FactoryCardRunRecord | undefined>;
+  /** How the workflow stores new runs (`1` or `2`). Defaults to `1`. @experimental */
+  storageVersion?: 1 | 2;
 }
 
 /**
@@ -99,6 +101,7 @@ export function createFactoryBoardWorkflow(deps: FactoryBoardWorkflowDeps) {
     id: FACTORY_BOARD_WORKFLOW_ID,
     inputSchema: runStateSchema,
     outputSchema: runStateSchema,
+    options: { storageVersion: deps.storageVersion ?? 1 },
   })
     .dountil(phase, async () => false)
     .commit();

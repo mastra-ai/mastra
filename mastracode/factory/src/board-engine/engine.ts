@@ -181,6 +181,13 @@ export interface FactoryBoardEngineContext {
   boards: BoardRegistry | ProjectBoardSource;
   /** The runs on a card's sessions, for an engine that stops them when a person moves the card. */
   runs?: FactoryCardRuns;
+  /**
+   * How an engine's workflows store new runs (`1` or `2`); see `storageVersion` in
+   * `@mastra/core/workflows`. Set by `experimentalWorkflowStorageV2`. Defaults to `1`.
+   *
+   * @experimental
+   */
+  workflowStorageVersion?: 1 | 2;
   /** The audit trail, for an engine that records when a card comes to need attention. */
   audit?: AuditRecorder;
   /**

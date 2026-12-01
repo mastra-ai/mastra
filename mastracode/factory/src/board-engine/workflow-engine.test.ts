@@ -7,7 +7,7 @@ import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
 import { LibSQLStore } from '@mastra/libsql';
 
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry, defineBoard } from '../boards/index.js';
 import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
@@ -54,6 +54,7 @@ function replica(
     transitionService: { transition },
     workItems: storage,
     boards,
+    workflowStorageVersion,
     ...(runs ? { runs } : {}),
     ...(audit ? { audit } : {}),
     ...(era ? { era } : {}),
@@ -141,7 +142,14 @@ function personMove(storage: WorkItemsStorage, id: string, stage: string, identi
   };
 }
 
-describe('the workflow board engine', () => {
+/** The storage version the suite's engines store card runs in; each pass of the suite sets it. */
+let workflowStorageVersion: 1 | 2 = 1;
+
+describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)', version => {
+  beforeAll(() => {
+    workflowStorageVersion = version;
+  });
+
   /** A card whose planning run is going until it is stopped, or forever when `ends` is false. */
   function goingRun(ends: boolean, reached = true) {
     const calls: string[] = [];
@@ -207,7 +215,7 @@ describe('the workflow board engine', () => {
         boards,
         runInFlight: async () => true,
       });
-      const context = { transitionService, workItems: storage, boards };
+      const context = { transitionService, workItems: storage, boards, workflowStorageVersion };
       const workflow = new WorkflowBoardEngine(context);
       const mastra = new Mastra({
         storage: new LibSQLStore({ id: `board-runs-${randomUUID()}`, url: runsUrl }),
@@ -226,6 +234,20 @@ describe('the workflow board engine', () => {
       expect(result).toMatchObject({ status: 'rejected', code: 'card_busy' });
     },
   );
+
+  it("stores a card's run in the workflow storage version it was given, and reads the card back from it", async () => {
+    const { storage, engine, mastra, item } = await setup();
+    await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-1')());
+
+    const runs = (await mastra.getStorage()!.getStore('workflows'))!;
+    const other = workflowStorageVersion === 2 ? 1 : 2;
+    const lookup = { runId: boardRunId(item.id), workflowName: 'factory-board' };
+    expect(await runs.getWorkflowRunById({ ...lookup, storageVersion: workflowStorageVersion })).toMatchObject({
+      snapshot: { status: 'suspended' },
+    });
+    expect(await runs.getWorkflowRunById({ ...lookup, storageVersion: other })).toBeNull();
+    expect(await engine.describe({ workItemId: item.id })).toMatchObject({ phase: 'intake' });
+  });
 
   it("ends a deleted card's run, after the inputs asked before the delete", async () => {
     const { storage, engine, mastra, item } = await setup();
@@ -496,6 +518,7 @@ describe('the workflow board engine', () => {
       transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards }),
       workItems: storage,
       boards,
+      workflowStorageVersion,
     });
     const mastra = new Mastra({
       storage: new LibSQLStore({ id: `board-runs-${randomUUID()}`, url: `file:${join(dir, 'runs.db')}` }),
@@ -1747,6 +1770,7 @@ describe('the workflow board engine', () => {
       },
       workItems: storage,
       boards,
+      workflowStorageVersion,
     });
     const mastra = new Mastra({
       storage: new LibSQLStore({ id: `board-runs-${randomUUID()}`, url: `file:${join(dir, 'runs.db')}` }),
@@ -2101,7 +2125,8 @@ describe('the workflow board engine', () => {
     expect(audited[0]!.targets[0]).not.toHaveProperty('name');
   });
 
-  it("records no needs-attention entry for a flag the card's run could not keep", async () => {
+  // The run is replaced by rewriting its snapshot, which only a v1 run is stored as.
+  it.skipIf(version === 2)("records no needs-attention entry for a flag the card's run could not keep", async () => {
     const { engine, mastra, item, binding, audited } = await setup();
     const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
     await engine.runFailed(seat, {
