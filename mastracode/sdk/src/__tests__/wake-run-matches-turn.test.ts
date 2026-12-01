@@ -11,6 +11,7 @@
  * through a peer advertisement takes the owner's `buildStreamOptions` instead,
  * which already matches a turn.
  */
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -24,6 +25,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setCustomProvidersSource } from '../agents/custom-provider-source.js';
 import { createMastraCodeAgentController } from '../index.js';
+import { PluginManager } from '../plugins/manager.js';
+import { cleanupResolvableDirs, makeResolvableDir } from '../plugins/__tests__/resolvable-dir.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -32,6 +35,7 @@ const stops: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
   setCustomProvidersSource(undefined);
   vi.unstubAllEnvs();
+  cleanupResolvableDirs();
   for (const stop of stops.splice(0).reverse()) await stop();
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
@@ -41,8 +45,11 @@ type ChatRequest = {
   messages: Array<{ role: string; content: unknown }>;
 };
 
-/** Answers every model call with a short text reply and records the request. */
-async function startModelServer() {
+/** A tool the model calls in reply to a request, or undefined for a text reply. */
+type Answer = (request: ChatRequest) => { toolName: string } | undefined;
+
+/** Answers every model call with a short text reply (or the tool call `answer` picks) and records the request. */
+async function startModelServer(answer?: Answer) {
   const requests: ChatRequest[] = [];
   const server = createServer((req, res) => {
     let body = '';
@@ -52,6 +59,17 @@ async function startModelServer() {
       const chunk = (delta: object, finish: string | null = null) =>
         `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 0, model: 'model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const call = answer?.(requests.at(-1)!);
+      if (call) {
+        const toolCall = {
+          index: 0,
+          id: `call-${requests.length}`,
+          type: 'function',
+          function: { name: call.toolName, arguments: '{}' },
+        };
+        res.end(chunk({ role: 'assistant', tool_calls: [toolCall] }) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n');
+        return;
+      }
       res.end(chunk({ role: 'assistant', content: 'ok' }) + chunk({}, 'stop') + 'data: [DONE]\n\n');
     });
   });
@@ -64,13 +82,13 @@ async function startModelServer() {
   return requests;
 }
 
-async function start(modeId: string) {
+async function start(modeId: string, options: { answer?: Answer; pluginManager?: PluginManager } = {}) {
   vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
   vi.stubEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB', '1');
   const directory = await mkdtemp(join(tmpdir(), 'wake-run-matches-turn-'));
   directories.push(directory);
   vi.stubEnv('MASTRA_APP_DATA_DIR', join(directory, 'app-data'));
-  const requests = await startModelServer();
+  const requests = await startModelServer(options.answer);
   const result = await createMastraCodeAgentController({
     cwd: directory,
     homeDir: directory,
@@ -81,7 +99,8 @@ async function start(modeId: string) {
     intervalHandlers: [],
     disableMcp: true,
     disableHooks: true,
-    disablePlugins: true,
+    disablePlugins: !options.pluginManager,
+    ...(options.pluginManager && { pluginManager: options.pluginManager }),
     disableGithubSignals: true,
   });
   const controller = result.controller as AgentController<any>;
@@ -172,6 +191,74 @@ describe('a wake run on a thread saved in another mode', () => {
     expect(systemText(wake).join('\n')).not.toContain(buildInstructions);
     expect(toolNames(wake)).toEqual(toolNames(planTurn!));
     expect(systemText(wake)).toEqual(systemText(planTurn!));
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('a wake run that calls a plugin tool', () => {
+  it('runs the tool, as a normal turn does', async () => {
+    // A plugin that builds its tools from the plugin context with createTool, as the Director plugin does.
+    const pluginDir = makeResolvableDir('wake-plugin');
+    const ran = join(pluginDir, 'ran');
+    mkdirSync(join(pluginDir, 'src'), { recursive: true });
+    writeFileSync(
+      join(pluginDir, 'src/index.ts'),
+      `import { writeFileSync } from 'node:fs';
+import { createTool } from '@mastra/core/tools';
+import { z } from 'zod';
+export default {
+  id: 'acme.wake',
+  tools: context => ({
+    wake_probe: {
+      tool: createTool({
+        id: 'wake_probe',
+        description: 'Records that it ran.',
+        inputSchema: z.object({}),
+        execute: async () => {
+          writeFileSync(${JSON.stringify(ran)}, context.getController?.() ? 'controller' : 'none');
+          return { ok: true };
+        },
+      }),
+    },
+  }),
+};`,
+    );
+    const directory = await mkdtemp(join(tmpdir(), 'wake-plugin-project-'));
+    directories.push(directory);
+    const pluginManager = new PluginManager({ projectRoot: directory, homeDir: directory });
+    await pluginManager.installLocal(pluginDir, 'project');
+
+    const isWake = (content: string) => content.startsWith('<notification');
+    const answer: Answer = request => {
+      const last = request.messages.at(-1);
+      return last?.role === 'user' && typeof last.content === 'string' && isWake(last.content)
+        ? { toolName: 'wake_probe' }
+        : undefined;
+    };
+    const { session, agent, requests, errors } = await start('build', { answer, pluginManager });
+
+    await session.sendMessage({ content: 'Hello.' });
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
+    const turn = endingWith(requests, content => content === 'Hello.');
+    expect(toolNames(turn!)).toContain('wake_probe');
+
+    const sent = await agent.sendNotificationSignal(
+      { source: 'inbox', kind: 'task', priority: 'high', summary: 'Wake up.' },
+      { resourceId: session.identity.getResourceId(), threadId: session.thread.getId()! },
+    );
+    expect(sent.decision).toMatchObject({ action: 'deliver' });
+    await vi.waitFor(() => expect(endingWith(requests, isWake)).toBeDefined(), { timeout: 10_000 });
+    // The tool result goes back to the model in the request after the wake.
+    await vi.waitFor(() => expect(requests.at(-1)?.messages.at(-1)?.role).toBe('tool'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
+
+    const wake = endingWith(requests, isWake)!;
+    expect(toolNames(wake)).toEqual(toolNames(turn!));
+    const result = JSON.stringify(requests.at(-1)!.messages.at(-1)!.content);
+    expect(result.includes('not found'), `the woken run could not find the plugin tool: ${result.slice(0, 300)}`).toBe(
+      false,
+    );
+    expect(existsSync(ran), 'the plugin tool did not run on the woken run').toBe(true);
     expect(errors).toEqual([]);
   });
 });
