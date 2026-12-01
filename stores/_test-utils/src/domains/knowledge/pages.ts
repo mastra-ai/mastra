@@ -2017,6 +2017,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const user = await scope('resource:u1', RESOURCE);
         const p = await page(acme.id, 'Billing', { body: 'invoices go out monthly' });
         const q = await page(acme.id, 'Support');
+        // The note must be strictly newer than the page: on an equal timestamp the page would rank first.
+        await new Promise(resolve => setTimeout(resolve, 15));
         const note = await store.addNote({
           pageId: q.id,
           text: 'Invoices are emailed',
