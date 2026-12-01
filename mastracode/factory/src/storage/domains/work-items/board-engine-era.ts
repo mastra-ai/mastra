@@ -20,6 +20,12 @@ export const FACTORY_BOARD_ENGINE_ERA_SCHEMA: CollectionSchema = {
 
 const ROW_ID = 'board-engine';
 
+/**
+ * The era of the first boot that keeps records, and of every record written before eras were: a
+ * deployment that was on the workflow engine when it upgraded keeps its cards' records.
+ */
+export const FIRST_RECORDS_ERA = 'first';
+
 interface EraRow extends Record<string, unknown> {
   id: string;
   keeps_records: boolean;
@@ -36,8 +42,8 @@ export async function enterBoardEngineEra(ops: FactoryStorageOps, keepsRecords: 
   for (let attempt = 0; attempt < 5; attempt++) {
     const row = await ops.findOne<EraRow>(FACTORY_BOARD_ENGINE_ERA_SCHEMA.name, { id: ROW_ID });
     if (row && Boolean(row.keeps_records) === keepsRecords) return row.era;
-    const era = randomUUID();
     if (!row) {
+      const era = keepsRecords ? FIRST_RECORDS_ERA : randomUUID();
       try {
         await ops.insertOne<EraRow>(FACTORY_BOARD_ENGINE_ERA_SCHEMA.name, {
           id: ROW_ID,
@@ -52,6 +58,7 @@ export async function enterBoardEngineEra(ops: FactoryStorageOps, keepsRecords: 
         continue;
       }
     }
+    const era = randomUUID();
     const switched = await ops.updateMany(
       FACTORY_BOARD_ENGINE_ERA_SCHEMA.name,
       { id: ROW_ID, era: row.era },
@@ -60,4 +67,9 @@ export async function enterBoardEngineEra(ops: FactoryStorageOps, keepsRecords: 
     if (switched === 1) return era;
   }
   throw new Error('The board engine era kept changing under this boot.');
+}
+
+/** The deployment's current era, as the last boot that changed it left it. */
+export async function readBoardEngineEra(ops: FactoryStorageOps): Promise<string | undefined> {
+  return (await ops.findOne<EraRow>(FACTORY_BOARD_ENGINE_ERA_SCHEMA.name, { id: ROW_ID }))?.era;
 }

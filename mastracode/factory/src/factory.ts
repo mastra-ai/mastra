@@ -1687,14 +1687,18 @@ export class MastraFactory {
     this.#boardEngineWorkflows = boardEngine?.workflows;
     this.#boardEngine = boardEngine;
     if (boardEngine?.adopt && storage.isDomainReady('projects')) {
-      this.#adoptOpenCards = signal =>
-        adoptOpenCards({
+      this.#adoptOpenCards = async signal => {
+        // A process booted since may have started another era. Every walk takes up the deployment's
+        // current one, so replicas booted in different eras stop taking each other's cards on.
+        boardEngineEra = (await workItemsStorage.readBoardEngineEra()) ?? boardEngineEra;
+        return adoptOpenCards({
           engine: boardEngine,
           projects: factoryProjectsStorage,
           workItems: workItemsStorage,
           boards,
           signal,
         });
+      };
     }
     // Set once the API routes mount with the live controller; tools and processors read parked runs through it.
     let liveSessions: LiveSessions | undefined;

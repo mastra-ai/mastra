@@ -13,6 +13,7 @@ import { failureLabel } from '../rules/public-failure-reason.js';
 import { markRunInterrupted } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { Card, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
+import { FIRST_RECORDS_ERA } from '../storage/domains/work-items/board-engine-era.js';
 import {
   boardRunId,
   APPLIED_MOVES,
@@ -207,7 +208,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     this.workflow = createFactoryBoardWorkflow({
       apply: async (inputId, workItemId, state) => {
         const applied = await this.#apply(inputId, workItemId, state);
-        const era = this.#context.era?.();
+        // A record an input left as it was keeps its era: stamping it would make an earlier era's record current.
+        const era = applied === state ? undefined : this.#context.era?.();
         const next = applied && { ...this.#withDeadline(state, applied), ...(era !== undefined ? { era } : {}) };
         const pending = this.#pending.get(inputId);
         if (pending && next?.state === 'needs_attention' && state.state !== 'needs_attention') {
@@ -526,7 +528,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const phase = item.stages.length === 1 ? item.stages[0] : undefined;
     if (!phase || !recorded?.state || !sameVisit(recorded, boardForWorkItem(item), phase)) return false;
     const era = this.#context.era?.();
-    return era === undefined || recorded.era === era;
+    return era === undefined || (recorded.era ?? FIRST_RECORDS_ERA) === era;
   }
 
   /** What the card's working phase run is doing, under the role and skill that run it there. */

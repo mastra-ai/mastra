@@ -86,7 +86,9 @@ With `workflow`, each card gets a durable board run that records its run state, 
 
 To switch back, unset the variable and restart. Cards keep their stage, their queued runs and any approval a session waits on. Only the board runs' own records (run state, deadlines and counts of runs that ended without an outcome) are set aside. When you switch to `workflow` again, Factory takes every open card on afresh in the state it's in then.
 
-Switch every replica at once where you can. During a rolling deploy, replicas still on the old engine move cards without updating their board runs. The new replicas check open cards again every five minutes and take those cards on afresh.
+A deployment already on `workflow` when it upgrades to engine eras keeps its cards' records.
+
+Switch every replica at once where you can. During a rolling deploy, replicas still on the old engine can move cards without updating their board runs. The new replicas check open cards again every five minutes. They take a card on afresh when its record names another phase, board or era. A card moved away and back to the same phase and board keeps its earlier record.
 
 ## Slack
 

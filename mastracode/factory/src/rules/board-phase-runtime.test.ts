@@ -771,6 +771,44 @@ it('takes on again, a few minutes later, a card a process on the dispatcher engi
   }
 });
 
+it('takes up the era a later boot started on its next walk, so replicas booted apart stop retaking cards', async () => {
+  const realSetInterval = globalThis.setInterval;
+  let walkAgain: (() => void) | undefined;
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(((handler: () => void, ms?: number) => {
+    if (ms === 300_000 && handler.name === 'walk') walkAgain = handler;
+    return realSetInterval(handler, ms);
+  }) as typeof setInterval);
+  fakeModel([], () => undefined);
+  let engine: WorkflowBoardEngine | undefined;
+  const runtime = await startFactory(release, 'build', [publishSkill], {
+    boardEngine: context => (engine = createWorkflowBoardEngine(context)),
+  });
+  try {
+    const { card, workItems } = runtime;
+    const item = await card('slow change', []);
+    const eraOf = async () =>
+      (
+        (await engine!.workflow.getWorkflowRunById(`factory-board:${item.id}`, { withNestedWorkflows: false }))?.steps
+          ?.phase as { payload?: { era?: string } } | undefined
+      )?.payload?.era;
+    await vi.waitFor(async () => expect(await eraOf()).toBeDefined());
+    const booted = await eraOf();
+
+    // While this process runs, one boots on the dispatcher engine and another on the workflow engine again.
+    await workItems.enterBoardEngineEra(false);
+    const later = await workItems.enterBoardEngineEra(true);
+    expect(later).not.toBe(booted);
+
+    walkAgain!();
+    await vi.waitFor(async () => expect(await eraOf()).toBe(later));
+    // Now both hold the card in one era: the next walk takes nothing on.
+    const held = await engine!.holdsWhereTheyAre();
+    expect(held((await workItems.get({ orgId: ORG, id: item.id })) as Card)).toBe(true);
+  } finally {
+    await runtime.close();
+  }
+});
+
 it("flags a card on the workflow engine when its phase's agent ends two runs without reporting an outcome", async () => {
   const requests: string[] = [];
   // The agent answers in words and never reports how the phase ended.
