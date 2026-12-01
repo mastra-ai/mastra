@@ -227,7 +227,8 @@ jobs:
       # "Re-run" keeps the dispatched (alpha) commit. If an earlier attempt already
       # pushed the stable version commit on top of it, build on that commit instead
       # of versioning again (a second version commit could not be pushed). Any other
-      # move of the branch means it is no longer the approved commit.
+      # move of the branch, or a child that is more than a version commit, means it
+      # is no longer the approved commit.
       - name: Build on the approved commit
         if: env.RELEASE_BRANCH == 'true'
         run: |
@@ -238,6 +239,14 @@ jobs:
             exit 1
           fi
           if [[ "$head" != "$GITHUB_SHA" ]]; then
+            # Only the stable version commit an earlier attempt pushed may sit on top:
+            # it leaves prerelease mode and changes nothing but versions.
+            others=$(git diff --name-only "$GITHUB_SHA" "$head" \
+              | grep -vE '(^|/)package\.json$|(^|/)CHANGELOG\.md$|^\.changeset/' || true)
+            if git cat-file -e "$head:.changeset/pre.json" 2>/dev/null || [[ -n "$others" ]]; then
+              echo "::error::$head on top of $GITHUB_SHA is not the stable version commit${others:+ (it changes ${others//$'\n'/, })}; stable only ships the approved commit."
+              exit 1
+            fi
             echo "Re-run: building on the version commit $head an earlier attempt pushed."
             git checkout -q "$head"
           fi
