@@ -85,9 +85,9 @@ Configure a server cache (`cache`) that every instance shares in the same step. 
 
 [Durable agent](/docs/harness/durable-agents#run-ownership) crash recovery also depends on the backend when the storage adapter doesn't support run fencing. Recovery then uses the backend's leases to tell whether another instance still drives a run. `RedisStreamsPubSub` provides leases across hosts. `GoogleCloudPubSub` doesn't.
 
-Both backends below deliver across processes and hosts and persist events for redelivery. Both examples use `RedisServerCache` from `@mastra/redis` as the shared cache. `ValkeyServerCache` from `@mastra/valkey` also works.
+Both backends below deliver across processes and hosts and persist events for redelivery.
 
-The following example uses [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/):
+The following example uses [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/), with `RedisServerCache` from `@mastra/redis` on the same Redis:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -101,7 +101,7 @@ export const mastra = new Mastra({
 })
 ```
 
-The following example uses [Google Cloud Pub/Sub](https://cloud.google.com/pubsub/docs):
+The following example uses [Google Cloud Pub/Sub](https://cloud.google.com/pubsub/docs). Google Cloud Pub/Sub has no matching server cache, so use any cache that every process shares: `RedisServerCache` from `@mastra/redis` as below, `ValkeyServerCache` from `@mastra/valkey`, or `ConvexServerCache` from `@mastra/convex`.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'

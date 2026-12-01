@@ -147,7 +147,7 @@ To run workers in their own processes, configure a distributed [PubSub](/docs/se
   </TabItem>
 </Tabs>
 
-Any [supported storage backend](/reference/workers/overview#supported-storage-backends) works. Swap the storage adapter for your preferred database.
+Any [supported storage backend](/reference/workers/overview#supported-storage-backends) works. Swap the storage adapter for your preferred database. Google Cloud Pub/Sub has no matching server cache, so the second example can use any cache that every process shares: `RedisServerCache` from `@mastra/redis` as shown, `ValkeyServerCache` from `@mastra/valkey`, or `ConvexServerCache` from `@mastra/convex`.
 
 Run the same build artifact in multiple containers, each with a different [`MASTRA_WORKERS`](/reference/workers/overview#mastra_workers) value to control which worker starts in each process.
 

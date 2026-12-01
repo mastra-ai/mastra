@@ -22,7 +22,7 @@ npm install @mastra/google-cloud-pubsub
 
 ## Usage example
 
-Pass a Google Cloud client configuration, such as a project ID. Google Cloud Pub/Sub doesn't provide a server cache, so set one that every process shares, such as `RedisServerCache` from `@mastra/redis`. Agent runs keep their numbered stream events and ownership record in that cache, so observing and resuming a run from an offset work through any process.
+Pass a Google Cloud client configuration, such as a project ID. Google Cloud Pub/Sub has no matching server cache, so use any cache that every process shares: `RedisServerCache` from `@mastra/redis` as below, `ValkeyServerCache` from `@mastra/valkey`, or `ConvexServerCache` from `@mastra/convex`. Agent runs keep their numbered stream events and ownership record in that cache, so observing and resuming a run from an offset work through any process.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
