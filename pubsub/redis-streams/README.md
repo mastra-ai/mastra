@@ -5,22 +5,25 @@
 ## Installation
 
 ```bash
-npm install @mastra/redis-streams
+npm install @mastra/redis-streams @mastra/redis ioredis
 ```
 
 ## Usage
 
-Requires Redis 7.0 or later.
+Requires Redis 7.0 or later. Set a server cache that every process shares together with the pubsub: agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run work through any process.
 
 ```typescript
 import { Mastra } from '@mastra/core/mastra';
+import { RedisServerCache } from '@mastra/redis';
 import { RedisStreamsPubSub } from '@mastra/redis-streams';
+import Redis from 'ioredis';
 
 export const mastra = new Mastra({
   pubsub: new RedisStreamsPubSub({
     url: process.env.REDIS_URL!,
     keyPrefix: 'mastra:my-app',
   }),
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
 });
 ```
 

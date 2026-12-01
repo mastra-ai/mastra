@@ -5,20 +5,27 @@
 ## Installation
 
 ```bash
-npm install @mastra/valkey-streams
+npm install @mastra/valkey-streams @mastra/valkey @valkey/valkey-glide
 ```
 
 ## Usage
 
+Set a server cache that every process shares together with the pubsub: agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run work through any process.
+
 ```typescript
 import { Mastra } from '@mastra/core/mastra';
+import { ValkeyServerCache } from '@mastra/valkey';
 import { ValkeyStreamsPubSub } from '@mastra/valkey-streams';
+import { GlideClient } from '@valkey/valkey-glide';
+
+const client = await GlideClient.createClient({ addresses: [{ host: 'localhost', port: 6379 }] });
 
 export const mastra = new Mastra({
   pubsub: new ValkeyStreamsPubSub({
     url: process.env.VALKEY_URL!,
     keyPrefix: 'mastra:my-app',
   }),
+  cache: new ValkeyServerCache({ client }),
 });
 ```
 
