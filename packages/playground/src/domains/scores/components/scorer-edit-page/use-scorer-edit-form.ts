@@ -58,13 +58,14 @@ export function useScorerEditForm(options: UseScorerEditFormOptions = {}) {
   };
 
   // Applied as `values` with dirty fields kept, so whatever was typed before it arrived stays. The model is one choice:
-  // once a provider was picked, the default doesn't fill in its model (a cleared model isn't dirty, it equals '').
+  // once a provider or model was picked, the default fills in neither (a cleared model isn't dirty, it equals '').
   const formRef = useRef<UseFormReturn<ScorerFormValues> | null>(null);
   const defaultModelProvider = initialValues?.model ? undefined : defaultModel?.provider;
   const defaultModelName = initialValues?.model ? undefined : defaultModel?.name;
   const values = useMemo(() => {
     if (!defaultModelProvider || !defaultModelName) return undefined;
-    if (formRef.current?.getFieldState('model.provider').isDirty) return undefined;
+    const form = formRef.current;
+    if (form?.getFieldState('model.provider').isDirty || form?.getFieldState('model.name').isDirty) return undefined;
     return { ...defaultValues, model: { provider: defaultModelProvider, name: defaultModelName } };
     // Only a new default model refills the form; `defaultValues` is rebuilt every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps

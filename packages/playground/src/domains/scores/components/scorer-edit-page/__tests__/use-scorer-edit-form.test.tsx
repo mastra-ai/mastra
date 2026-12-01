@@ -45,6 +45,15 @@ describe('useScorerEditForm', () => {
     expect(result.current.form.getValues('model')).toEqual({ provider: 'openai', name: '' });
   });
 
+  it('leaves the provider empty when only a model was picked before the default arrived', () => {
+    const { result, rerender } = renderForm({});
+    act(() => result.current.form.setValue('model.name', 'gpt-5', { shouldDirty: true }));
+
+    rerender({ defaultModel: gatewayModel });
+
+    expect(result.current.form.getValues('model')).toEqual({ provider: '', name: 'gpt-5' });
+  });
+
   it("keeps an existing scorer's model", () => {
     const model = { provider: 'anthropic', name: 'claude-haiku-5-5' };
     const { result, rerender } = renderForm({ initialValues: { name: 'Tone', model } });
