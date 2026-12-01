@@ -282,10 +282,13 @@ function hasLoneSurrogate(value: string): boolean {
 }
 
 /**
- * Rejects a resolved Memory identity that cannot be encoded as a well-formed URI. The message
- * never interpolates the malformed value, so it stays safe to log and echo back to a client.
+ * Rejects a Memory identity that cannot be encoded as a well-formed URI. The message never
+ * interpolates the malformed value, so it stays safe to log and echo back to a client.
+ *
+ * Exported only for `thread-stream-topic` to guard direct runtime identities at the single
+ * thread-key constructor; it is module-internal and is not part of the package's public API.
  */
-function assertWellFormedMemoryId(field: 'threadId' | 'resourceId', value: string | undefined): void {
+export function assertWellFormedMemoryId(field: 'threadId' | 'resourceId', value: string | undefined): void {
   if (value === undefined || !hasLoneSurrogate(value)) return;
   throw new MastraError({
     id: 'AGENT_MEMORY_ID_INVALID',
