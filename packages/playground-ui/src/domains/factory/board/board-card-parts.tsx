@@ -51,7 +51,12 @@ export function CardStatus({ status, compact = false }: { status: BoardCardStatu
   if (status.kind === 'busy') {
     return (
       <Txt as="span" variant="meta" tone="muted" className="flex shrink-0">
-        <ProgressStatus messages={status.label} icon={<Spinner size="sm" className="size-3" />} className="gap-1.5" />
+        <ProgressStatus
+          appearance="inline"
+          messages={status.label}
+          icon={<Spinner size="sm" className="size-3" />}
+          className="gap-1.5"
+        />
       </Txt>
     );
   }

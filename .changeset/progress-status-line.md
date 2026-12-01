@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-Added `ProgressStatus`, a status line for long waits such as provisioning, deploying or running an experiment, to use in place of a disabled busy button. It says what is happening in one or more sentences that roll from one to the next with a blur, shimmers while the work runs, and is announced to screen readers as it changes.
+Added `ProgressStatus`, a status for long waits such as provisioning, deploying or running an experiment, to use in place of a disabled busy button. It says what is happening in one or more sentences that roll from one to the next with a blur, shimmers while the work runs, and is announced to screen readers as it changes. By default it is a compact, non-interactive pill the size of a button; `appearance="inline"` takes the typography of where it is placed, for a status line, a card row or a description.
 
 ```tsx
 import { ProgressStatus } from '@mastra/playground-ui/components/ProgressStatus';
@@ -18,4 +18,4 @@ import { ProgressStatus } from '@mastra/playground-ui/components/ProgressStatus'
 
 **Removed**
 
-- `RotatingText`: use `<ProgressStatus messages={messages} order="shuffle" icon={false} />`.
+- `RotatingText`: use `<ProgressStatus appearance="inline" messages={messages} order="shuffle" icon={false} />`.

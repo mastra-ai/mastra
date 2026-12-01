@@ -33,7 +33,12 @@ export function ExperimentRunProgress({ experiment }: ExperimentRunProgressProps
       titleSlot={isQueued ? 'Experiment queued' : 'Experiment in progress'}
       descriptionSlot={
         <span className="flex flex-col items-center gap-1">
-          <ProgressStatus messages={isQueued ? QUEUED_MESSAGE : RUNNING_MESSAGES} order="shuffle" icon={false} />
+          <ProgressStatus
+            appearance="inline"
+            messages={isQueued ? QUEUED_MESSAGE : RUNNING_MESSAGES}
+            order="shuffle"
+            icon={false}
+          />
           <Metadata className="justify-center tabular-nums">
             <Metadata.Item>
               {finishedCount} / {totalItems} {noun} finished

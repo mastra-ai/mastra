@@ -62,6 +62,11 @@ export const DrivenBySteps: Story = {
   render: () => <DrivenByRealSteps />,
 };
 
+/** Inside a status line, a card row or a description, where it takes the surrounding typography. */
+export const Inline: Story = {
+  args: { appearance: 'inline' },
+};
+
 /** Without its spinner, for a place that already shows one. */
 export const WithoutIcon: Story = {
   args: { icon: false },
@@ -86,7 +91,7 @@ export const ActiveToSettled: Story = {
   render: () => <Settling />,
 };
 
-/** A long setup in place of a disabled busy button: the status says what is going on, and the page can be left. */
+/** A long setup in place of a disabled busy button: the same size, and it says what is going on. */
 export const InEmptyState: Story = {
   parameters: { layout: 'fullscreen' },
   decorators: [Story => <div className="grid h-screen place-items-center">{Story()}</div>],
@@ -110,6 +115,7 @@ export const UnderSpinner: Story = {
       titleSlot="Experiment in progress"
       descriptionSlot={
         <ProgressStatus
+          appearance="inline"
           icon={false}
           order="shuffle"
           intervalMs={2000}

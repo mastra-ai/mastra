@@ -21,7 +21,9 @@ export function RuntimeActivity() {
 
   return (
     <>
-      {label && <ProgressStatus messages={label} icon={<MemoryGlyph size={13} />} className={statusItem} />}
+      {label && (
+        <ProgressStatus appearance="inline" messages={label} icon={<MemoryGlyph size={13} />} className={statusItem} />
+      )}
       {runtime.tokensPerSec > 0 && <span className={statusItem}>{runtime.tokensPerSec} tok/s</span>}
     </>
   );

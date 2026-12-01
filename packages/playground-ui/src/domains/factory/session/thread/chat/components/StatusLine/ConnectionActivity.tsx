@@ -19,6 +19,7 @@ export function ConnectionActivity() {
   if (preparingThreadId)
     return (
       <ProgressStatus
+        appearance="inline"
         messages={workspacePending ? 'Preparing workspace…' : 'Connecting…'}
         icon={<IconFormCircle className="size-icon-xs" />}
         className={statusItem}

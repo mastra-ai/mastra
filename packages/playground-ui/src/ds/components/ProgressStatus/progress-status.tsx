@@ -6,6 +6,7 @@ import { Spinner } from '@/ds/components/Spinner';
 import { cn } from '@/lib/utils';
 
 export type ProgressStatusOrder = 'sequence' | 'loop' | 'shuffle';
+export type ProgressStatusAppearance = 'pill' | 'inline';
 
 export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'children'> {
   /**
@@ -24,7 +25,17 @@ export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'child
   icon?: ReactNode | false;
   /** Sweeps a shimmer over the text while true. */
   active?: boolean;
+  /**
+   * `pill` is a compact, non-interactive pill the size of a button, for where an action waits (a setup screen).
+   * `inline` takes the typography of where it is placed, for a status line, a card row or a description.
+   */
+  appearance?: ProgressStatusAppearance;
 }
+
+const appearanceClasses: Record<ProgressStatusAppearance, string> = {
+  pill: 'h-control-md gap-1.5 rounded-full bg-fill-subtle px-[.9em] text-label text-muted-foreground',
+  inline: 'gap-2',
+};
 
 const randomIndex = (count: number) => Math.floor(Math.random() * count);
 
@@ -40,14 +51,18 @@ function useMessage(messages: readonly string[], intervalMs: number, order: Prog
   const list = messages.join('\u0000');
   // Always the first message to start, so a server render and the client's first render agree. A different list
   // starts over from its first message.
+  // The index belongs to the list it was counted on, so a new list reads as index 0 until the next tick.
   const [shown, setShown] = useState({ list, index: 0 });
-  if (shown.list !== list) setShown({ list, index: 0 });
   const index = shown.list === list ? shown.index : 0;
 
   useEffect(() => {
     if (count < 2) return;
     const id = setInterval(
-      () => setShown(current => ({ ...current, index: nextIndex(current.index, count, order) })),
+      () =>
+        setShown(current => ({
+          list,
+          index: nextIndex(current.list === list ? current.index : 0, count, order),
+        })),
       intervalMs,
     );
     return () => clearInterval(id);
@@ -58,8 +73,8 @@ function useMessage(messages: readonly string[], intervalMs: number, order: Prog
 
 /**
  * Says what a long wait is doing (provisioning, deploying, running), in place of a disabled button or a bare
- * spinner. Its text rolls from one sentence to the next with a blur and shimmers while `active`. It takes the
- * typography of where it is placed, and is a polite live region so the sentence is announced as it changes.
+ * spinner. Its text rolls from one sentence to the next with a blur and shimmers while `active`. It is a polite live
+ * region, so the sentence is announced as it changes.
  */
 export function ProgressStatus({
   messages,
@@ -67,6 +82,7 @@ export function ProgressStatus({
   order = 'sequence',
   icon,
   active = true,
+  appearance = 'pill',
   className,
   ...props
 }: ProgressStatusProps) {
@@ -74,7 +90,11 @@ export function ProgressStatus({
   if (message === undefined) return null;
 
   return (
-    <span role="status" className={cn('inline-flex min-w-0 items-center gap-2', className)} {...props}>
+    <span
+      role="status"
+      className={cn('inline-flex min-w-0 items-center', appearanceClasses[appearance], className)}
+      {...props}
+    >
       {icon !== false && (
         <span aria-hidden className="flex shrink-0 items-center">
           {icon ?? <Spinner size="sm" role="presentation" className="text-current" />}

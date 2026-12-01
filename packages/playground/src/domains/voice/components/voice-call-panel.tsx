@@ -36,6 +36,7 @@ export const VoiceCallPanel = ({ voiceCall }: VoiceCallPanelProps) => {
     >
       <Txt as="span" variant="caption" tone="muted" className="flex">
         <ProgressStatus
+          appearance="inline"
           messages={stateLabel}
           active={voiceCall.status === 'connecting' || voiceCall.agentState === 'thinking'}
           icon={
