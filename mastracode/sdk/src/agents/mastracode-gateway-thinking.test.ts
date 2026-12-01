@@ -9,6 +9,41 @@ const { appDataDir } = vi.hoisted(() => {
   return { appDataDir: dir };
 });
 
+// The generated model catalog is regenerated on a schedule and drops models as
+// providers retire them, so these tests pin the reasoning options of the models
+// they use instead of reading the live catalog.
+const { catalogReasoningOptions } = vi.hoisted(() => {
+  const effort = (...values: string[]) => ({ type: 'effort', values });
+  const toggle = { type: 'toggle' };
+  return {
+    catalogReasoningOptions: {
+      'alibaba/qwen-flash': [toggle, { type: 'budget_tokens' }],
+      'anthropic/claude-opus-4-7': [toggle, effort('low', 'medium', 'high', 'xhigh', 'max')],
+      'cerebras/gpt-oss-120b': [effort('low', 'medium', 'high')],
+      'deepinfra/XiaomiMiMo/MiMo-V2.6-Pro': [toggle],
+      'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash': [effort('none', 'low', 'high', 'xhigh', 'max')],
+      'deepseek/deepseek-v4-pro': [toggle, effort('low', 'high', 'max')],
+      'groq/qwen/qwen3.8-27b': [effort('none', 'default', 'low', 'medium', 'high')],
+      'mistral/zai-glm-5-2': [effort('low', 'high', 'max')],
+      'openai/gpt-5': [effort('minimal', 'low', 'medium', 'high')],
+      'openai/gpt-5.5': [effort('none', 'low', 'medium', 'high', 'xhigh')],
+      'openrouter/deepseek/deepseek-v4-pro': [effort('none', 'high', 'xhigh')],
+      'openrouter/moonshotai/kimi-k2.6': [toggle],
+      'perplexity/sonar-reasoning-pro': [effort('minimal', 'low', 'medium', 'high')],
+      'togetherai/Qwen/Qwen3.5-9B': [toggle],
+      'togetherai/thinkingmachines/Inkling': [effort('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')],
+      'xai/grok-4.20-0309-reasoning': [],
+      'xai/grok-4.5': [effort('low', 'medium', 'high', 'xhigh')],
+      'xai/grok-4.6': [effort('low', 'medium', 'high', 'xhigh')],
+    } as Record<string, unknown[]>,
+  };
+});
+
+vi.mock('@mastra/core/llm', async importOriginal => ({
+  ...(await importOriginal<typeof import('@mastra/core/llm')>()),
+  getModelReasoningOptions: (modelId: string) => catalogReasoningOptions[modelId],
+}));
+
 import type { ThinkingLevelSetting } from '../thinking.js';
 import { MastraCodeGateway, reloadAuthStorage } from './mastracode-gateway.js';
 
@@ -126,7 +161,7 @@ describe('MastraCodeGateway thinking level forwarding', () => {
     expect((await requestBody(resolve('max', 'openrouter', 'deepseek/deepseek-v4-pro'))).reasoning).toEqual({
       effort: 'xhigh',
     });
-    expect((await requestBody(resolve('high', 'openrouter', 'bytedance-seed/seed-1.6-flash'))).reasoning).toEqual({
+    expect((await requestBody(resolve('high', 'openrouter', 'moonshotai/kimi-k2.6'))).reasoning).toEqual({
       enabled: true,
     });
   });

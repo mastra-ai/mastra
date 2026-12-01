@@ -1,9 +1,9 @@
 ---
-title: "Schedules | Long-running agents"
-description: "Schedule Mastra agents with cron expressions, recurring prompts, optional thread delivery, lifecycle hooks, and APIs for managing scheduled runs."
+title: 'Schedules | Long-running agents'
+description: 'Schedule Mastra agents with cron expressions, recurring prompts, optional thread delivery, lifecycle hooks, and APIs for managing scheduled runs.'
 packages:
-  - "@mastra/core"
-  - "@mastra/client-js"
+  - '@mastra/core'
+  - '@mastra/client-js'
 ---
 
 # Schedules
@@ -237,6 +237,40 @@ Things to know:
 ### Agent schedule tools
 
 Turning on **Experimental schedule tools** in `/settings` (restart required) gives the agent tools that manage the same schedules: `schedule_create`, `schedule_list`, `schedule_update` (pause or delete), `schedule_resume`, and `schedule_run`. The tools only see and change schedules on the thread of the run that calls them. Because a schedule can run a script on every fire, `schedule_create`, `schedule_resume`, and `schedule_run` need the same approval as running a shell command unless YOLO mode is on. Schedules the agent creates are marked `created by agent` in the transcript.
+
+## Ticking from outside the process
+
+By default the in-process scheduler polls storage on a timer and fires due schedules. A host that serves many tenants from one database, or that runs without a long-lived process, can instead drive ticks itself, for example from a cron job that calls an HTTP route every minute.
+
+Give each tenant a view of the store with `forTenant()`. A view only reads and writes that tenant's schedules and triggers, so schedule IDs only need to be unique per tenant:
+
+```typescript
+const schedules = await mastra.getStorage()!.getStore('schedules')
+const project = schedules!.forTenant('org_1:project_1')
+
+await project.createSchedule(schedule)
+```
+
+On each tick, call `runScheduleTick()` with the root store. It lists due tenant schedules across every tenant, passes each occurrence to `dispatch`, and only then advances the schedule:
+
+```typescript
+import { runScheduleTick } from '@mastra/core/workflows'
+
+await runScheduleTick({
+  store: schedules!,
+  now: Date.now(),
+  dispatch: fire => queue.enqueue({ name: fire.runId, payload: fire }),
+  onError: (error, schedule) =>
+    logger.error('Schedule dispatch failed', { scheduleId: schedule.id, error }),
+})
+```
+
+- **Dedupe on `runId`.** `runId` is the same for every attempt at one occurrence. If the process dies after `dispatch` but before the schedule advances, the next tick dispatches the same `runId` again, so `dispatch` must be idempotent on it, for example by naming the queue task after it.
+- **Handle `onError`.** A failed dispatch leaves the schedule due, so it's retried on the next tick. A dispatch that keeps failing fails on every tick, and `onError` is the only place it's reported.
+- **Tenant schedules only.** `runScheduleTick()` never fires schedules without a tenant. Those belong to the in-process scheduler, so the two never fire the same occurrence.
+- **Claiming one fire.** To advance a single schedule you already dispatched yourself, call `claimScheduleFire({ store, schedule, now })`. It returns the claimed occurrence, or `undefined` if another tick claimed it first.
+
+Tenant views are supported by the in-memory store, `@mastra/pg` and `@mastra/libsql`. Other stores throw from `forTenant()`. Prune trigger history from the root store. A tenant view refuses `prune()`.
 
 ## Related
 

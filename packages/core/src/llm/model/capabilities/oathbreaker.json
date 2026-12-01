@@ -1,0 +1,40 @@
+{
+  "temperature": [
+    "oathbreaker-deepseek-v4.1-flash",
+    "oathbreaker-deepseek-v4.1-flash-fast",
+    "oathbreaker-glm-5.3",
+    "oathbreaker-glm-5.3-flash"
+  ],
+  "reasoning": {
+    "oathbreaker-kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-deepseek-v4.1-flash-fast": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ]
+  }
+}

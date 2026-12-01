@@ -1,11 +1,15 @@
+import { useQuery } from '@tanstack/react-query';
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { queryKeys } from '../../../api/keys';
+import { factoryWebKeys } from '@mastra/react/hooks/factory';
 import { renderHookWithProviders } from '../../../../e2e/ui/render';
-import type { TimelineEntry } from '../chat/services/transcript';
-import { useRefreshWorkspaceFilesOnToolCalls } from './useRefreshWorkspaceFilesOnToolCalls';
+import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { useRefreshWorkspaceFilesOnToolCalls } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/useRefreshWorkspaceFilesOnToolCalls';
 
 const WORKSPACE = 'session-1';
+const NO_ENTRIES: TimelineEntry[] = [];
 
 function toolMessage(id: string, toolName: string, state: 'call' | 'result'): TimelineEntry {
   return {
@@ -31,41 +35,65 @@ function toolMessage(id: string, toolName: string, state: 'call' | 'result'): Ti
   };
 }
 
-function seed(client: ReturnType<typeof renderHookWithProviders>['client']) {
-  const treeKey = queryKeys.workspaceTree(WORKSPACE, 'src');
-  const fileKey = queryKeys.workspaceFile(WORKSPACE, 'src/a.ts');
-  client.setQueryData(treeKey, { workspacePath: WORKSPACE, path: 'src', available: true, entries: [] });
-  client.setQueryData(fileKey, { workspacePath: WORKSPACE, path: 'src/a.ts' });
-  return {
-    stale: () => [client.getQueryState(treeKey)?.isInvalidated, client.getQueryState(fileKey)?.isInvalidated],
-  };
+function seed(client: QueryClient) {
+  const shown = [factoryWebKeys.workspaceTree(WORKSPACE, 'src'), factoryWebKeys.workspaceFile(WORKSPACE, 'src/a.ts')];
+  const leftForLater = [
+    factoryWebKeys.workspaceChanges(WORKSPACE),
+    factoryWebKeys.workspacePatches(WORKSPACE, 'branch'),
+    factoryWebKeys.workspacePatches(WORKSPACE, 'uncommitted'),
+  ];
+  for (const key of [...shown, ...leftForLater]) client.setQueryData(key, {});
+  const stale = (keys: readonly QueryKey[]) => keys.map(key => client.getQueryState(key)?.isInvalidated);
+  return { shownStale: () => stale(shown), leftForLaterStale: () => stale(leftForLater) };
 }
 
+const SHOWN_FRESH = [false, false];
+const SHOWN_STALE = [true, true];
+const LEFT_FRESH = [false, false, false];
+
 describe('useRefreshWorkspaceFilesOnToolCalls', () => {
-  it('marks folders and the open file stale when a file-changing tool finishes', () => {
+  it('marks the folders and the open file stale when a file-changing tool finishes, and leaves the changes for later', () => {
     const { client, rerender } = renderHookWithProviders(
       ({ entries }) => useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, entries),
-      { initialProps: { entries: [] as TimelineEntry[] } },
+      { initialProps: { entries: NO_ENTRIES } },
     );
-    const { stale } = seed(client);
+    const { shownStale, leftForLaterStale } = seed(client);
 
     rerender({ entries: [toolMessage('t1', 'write_file', 'call')] });
-    expect(stale()).toEqual([false, false]);
+    expect(shownStale()).toEqual(SHOWN_FRESH);
 
     rerender({ entries: [toolMessage('t1', 'write_file', 'result')] });
-    expect(stale()).toEqual([true, true]);
+    expect(shownStale()).toEqual(SHOWN_STALE);
+    expect(leftForLaterStale()).toEqual(LEFT_FRESH);
+  });
+
+  it('marks the file index stale without reading it again, even while Go to file shows it', async () => {
+    const fileIndex = factoryWebKeys.workspaceFileIndex(WORKSPACE);
+    const { client, rerender } = renderHookWithProviders(
+      ({ entries }) => {
+        useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, entries);
+        return useQuery({ queryKey: fileIndex, queryFn: () => ({}) });
+      },
+      { initialProps: { entries: NO_ENTRIES } },
+    );
+    await waitFor(() => expect(client.getQueryState(fileIndex)?.status).toBe('success'));
+
+    rerender({ entries: [toolMessage('t1', 'write_file', 'result')] });
+
+    expect(client.getQueryState(fileIndex)?.isInvalidated).toBe(true);
+    expect(client.isFetching({ queryKey: fileIndex })).toBe(0);
   });
 
   it('treats a finished shell command as a possible file change', () => {
     const { client, rerender } = renderHookWithProviders(
       ({ entries }) => useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, entries),
-      { initialProps: { entries: [] as TimelineEntry[] } },
+      { initialProps: { entries: NO_ENTRIES } },
     );
-    const { stale } = seed(client);
+    const { shownStale } = seed(client);
 
     rerender({ entries: [toolMessage('t1', 'execute_command', 'result')] });
 
-    expect(stale()).toEqual([true, true]);
+    expect(shownStale()).toEqual(SHOWN_STALE);
   });
 
   it('ignores reads, and tool calls already finished when the thread opened', () => {
@@ -73,10 +101,10 @@ describe('useRefreshWorkspaceFilesOnToolCalls', () => {
       ({ entries }) => useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, entries),
       { initialProps: { entries: [toolMessage('old', 'write_file', 'result')] } },
     );
-    const { stale } = seed(client);
+    const { shownStale } = seed(client);
 
     rerender({ entries: [toolMessage('old', 'write_file', 'result'), toolMessage('t2', 'view', 'result')] });
 
-    expect(stale()).toEqual([false, false]);
+    expect(shownStale()).toEqual(SHOWN_FRESH);
   });
 });

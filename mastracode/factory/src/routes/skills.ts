@@ -6,15 +6,42 @@ import { registerApiRoute } from '@mastra/core/server';
 import type { InlineSkill } from '@mastra/core/skills';
 import type { Context } from 'hono';
 
-import { hashSkillContent, listFactorySkills, readFactorySkillOriginals } from '../skills/catalog.js';
+import {
+  createdSkillInfo,
+  hashSkillContent,
+  listFactorySkills,
+  originalSkillInfo,
+  readFactorySkillOriginals,
+} from '../skills/catalog.js';
+import type { FactorySkillOriginal } from '../skills/catalog.js';
 import { formatSkillMessage, resolveSkillInvocation, SkillInvocationError } from '../skills/service.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
-import type { SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
+import type { SkillOverrideRecord, SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
-import { FACTORY_ROUTE_CONTRACTS, skillOverrideSaveRequestSchema } from './contracts.js';
+import { FACTORY_ROUTE_CONTRACTS, skillCreateBodySchema, skillOverrideSaveRequestSchema } from './contracts.js';
 import type { RouteDependencies } from './route.js';
 import { loose, Route } from './route.js';
+
+/**
+ * The files an edit's copy keeps serving from the original, which the project can't edit: those an existing copy
+ * already keeps, else the original's read-only files.
+ */
+function keptOriginalFiles(original: FactorySkillOriginal, existing: SkillOverrideRecord | null): string[] {
+  if (existing?.kind === 'edit' && existing.files) {
+    return Object.entries(existing.files)
+      .filter(([, content]) => content === null)
+      .map(([filePath]) => filePath);
+  }
+  return Object.keys(original.readOnlyFiles);
+}
+
+/** A saved file at a kept file's path, inside one, or that is the folder of one; the copy can't hold it. */
+function keptFileClash(kept: readonly string[], files: Record<string, string>): string | undefined {
+  return Object.keys(files).find(filePath =>
+    kept.some(other => other === filePath || other.startsWith(`${filePath}/`) || filePath.startsWith(`${other}/`)),
+  );
+}
 
 const MAX_SESSION_ID_LENGTH = 512;
 const MAX_ARGUMENTS_LENGTH = 16_384;
@@ -45,7 +72,10 @@ export interface SkillRoutesDeps extends RouteDependencies {
   /** Per-project skill edits. Without it the catalog lists originals only and edit routes are not served. */
   overrides?: {
     projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
-    storage: Pick<SkillOverridesStorage, 'ensureReady' | 'list' | 'get' | 'upsert' | 'delete'>;
+    storage: Pick<
+      SkillOverridesStorage,
+      'ensureReady' | 'list' | 'get' | 'upsert' | 'create' | 'updateCreated' | 'delete'
+    >;
     audit: AuditEmitter;
   };
 }
@@ -139,12 +169,6 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
     return !auth.enabled() || (await auth.isOrganizationAdmin(c, orgId));
   }
 
-  async #catalogEntry(scope: { orgId: string; projectId: string }, name: string) {
-    const { overrides, skills } = this.deps;
-    const edits = overrides ? await overrides.storage.list(scope) : [];
-    return (await listFactorySkills(skills, edits)).find(skill => skill.name === name);
-  }
-
   routes(): ApiRoute[] {
     const { controllerId, controller, authorizeSessionAddress: customAuthorize } = this.deps;
     const authorize =
@@ -232,23 +256,27 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
         );
       }
       const name = path.data.name;
-      const original = (await readFactorySkillOriginals(this.deps.skills)).get(name);
-      if (!original) return c.json({ error: 'not_found', message: `Skill "${name}" not found.` }, 404);
       const scope = { orgId: access.orgId, projectId: access.projectId, skillName: name };
       await overrides!.storage.ensureReady();
+      const original = (await readFactorySkillOriginals(this.deps.skills)).get(name);
+      // Without an original, the name can only be a skill this project created.
+      if (!original && (await overrides!.storage.get(scope))?.kind !== 'created') {
+        return c.json({ error: 'not_found', message: `Skill "${name}" not found.` }, 404);
+      }
 
       if (revert) {
         if (await overrides!.storage.delete(scope)) {
           await overrides!.audit.emit({
             context: c,
             input: {
-              action: 'factory.skill.reverted',
+              action: original ? 'factory.skill.reverted' : 'factory.skill.deleted',
               targets: [{ type: 'skill', id: name }],
               factoryProjectId: access.projectId,
             },
           });
         }
-        return c.json({ skill: await this.#catalogEntry(access, name) });
+        // The response describes what the delete left, not a reread another write could change.
+        return c.json({ skill: original ? originalSkillInfo(name, original) : null });
       }
 
       let body: unknown;
@@ -267,22 +295,90 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
           400,
         );
       }
-      await overrides!.storage.upsert({
-        ...scope,
-        content: request.data.content,
-        baseHash: hashSkillContent(original.raw),
-        updatedBy: access.userId,
-      });
+      const { files } = request.data;
+      const kept = original && files ? keptOriginalFiles(original, await overrides!.storage.get(scope)) : [];
+      const clash = files ? keptFileClash(kept, files) : undefined;
+      if (clash) {
+        return c.json(
+          {
+            error: 'invalid_skill',
+            message: `"${clash}" clashes with a file of the original that can't be edited here.`,
+          },
+          400,
+        );
+      }
+      const write = { ...scope, content: request.data.content, updatedBy: access.userId };
+      // A created skill is only updated while it exists, so a save racing a delete doesn't bring it back.
+      const saved = original
+        ? await overrides!.storage.upsert({
+            ...write,
+            baseHash: hashSkillContent(original.raw),
+            // An edit's copy keeps serving the original's read-only files, which the project can't edit.
+            ...(files ? { files: { ...Object.fromEntries(kept.map(filePath => [filePath, null])), ...files } } : {}),
+          })
+        : await overrides!.storage.updateCreated({ ...write, files });
+      if (!saved) return c.json({ error: 'not_found', message: `Skill "${name}" not found.` }, 404);
       await overrides!.audit.emit({
         context: c,
         input: {
           action: 'factory.skill.updated',
           targets: [{ type: 'skill', id: name }],
           factoryProjectId: access.projectId,
-          metadata: { origin: original.origin },
+          metadata: { origin: original?.origin ?? 'project' },
         },
       });
-      return c.json({ skill: await this.#catalogEntry(access, name) });
+      return c.json({ skill: original ? originalSkillInfo(name, original, saved) : createdSkillInfo(saved) });
+    };
+
+    const handleSkillCreate = async (context: unknown) => {
+      const c = loose(context);
+      const { overrides } = this.deps;
+      const path = FACTORY_ROUTE_CONTRACTS.skillCreate.pathSchema.safeParse({ id: c.req.param('id') });
+      if (!path.success) return c.json({ error: 'Project not found' }, 404);
+      const access = await this.#projectAccess(c, path.data.id);
+      if ('response' in access) return access.response;
+      if (!(await this.#canEdit(c, access.orgId))) {
+        return c.json(
+          { error: 'forbidden', message: 'Organization administrator access is required to create skills.' },
+          403,
+        );
+      }
+
+      let body: unknown;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: 'invalid_request', message: 'Invalid JSON body.' }, 400);
+      }
+      const request = skillCreateBodySchema.safeParse(body);
+      if (!request.success) {
+        return c.json(
+          { error: 'invalid_skill', message: request.error.issues.map(issue => issue.message).join('\n') },
+          400,
+        );
+      }
+      const { name, content, files } = request.data;
+      const exists = { error: 'skill_exists', message: `A skill named "${name}" already exists. Edit it instead.` };
+      if ((await readFactorySkillOriginals(this.deps.skills)).has(name)) return c.json(exists, 409);
+      await overrides!.storage.ensureReady();
+      const created = await overrides!.storage.create({
+        orgId: access.orgId,
+        projectId: access.projectId,
+        skillName: name,
+        content,
+        files,
+        updatedBy: access.userId,
+      });
+      if (!created) return c.json(exists, 409);
+      await overrides!.audit.emit({
+        context: c,
+        input: {
+          action: 'factory.skill.created',
+          targets: [{ type: 'skill', id: name }],
+          factoryProjectId: access.projectId,
+        },
+      });
+      return c.json({ skill: createdSkillInfo(created) }, 201);
     };
 
     return [
@@ -293,6 +389,11 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
       }),
       ...(this.deps.overrides
         ? [
+            registerApiRoute(FACTORY_ROUTE_CONTRACTS.skillCreate.path, {
+              method: FACTORY_ROUTE_CONTRACTS.skillCreate.method,
+              requiresAuth: false,
+              handler: context => handleSkillCreate(context),
+            }),
             registerApiRoute(FACTORY_ROUTE_CONTRACTS.skillOverrideSave.path, {
               method: FACTORY_ROUTE_CONTRACTS.skillOverrideSave.method,
               requiresAuth: false,

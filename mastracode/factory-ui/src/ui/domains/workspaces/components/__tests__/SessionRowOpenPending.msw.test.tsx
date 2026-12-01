@@ -16,7 +16,7 @@ import { listedRepository } from '../../../../../../e2e/ui/factory-projects';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import type { FactoryUserSession } from '../../services/user-sessions';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { SessionsSection } from '../SessionsSection';
 import { testChatSession } from './fixtures/sessionsSection';
 
@@ -50,7 +50,6 @@ function stubFactoryWithRepository(sessions: FactoryUserSession[]) {
             repositories: [
               listedRepository(projectRepositoryId, 'octo/hello', {
                 branch: 'main',
-                sandboxWorkdir: '/workspace/hello',
               }),
             ],
           },
@@ -202,6 +201,7 @@ describe('Session row open', () => {
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
       'Open in new tab',
       'Pin session',
+      'Rename',
       'Regenerate title',
       'Make private',
       'Delete',

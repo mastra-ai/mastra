@@ -1,109 +1,84 @@
-import { Button } from '@mastra/playground-ui/components/Button';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { SettingsContainer, SettingsRow } from '@mastra/playground-ui/new/settings';
-import { ExternalLink } from 'lucide-react';
-import { useState } from 'react';
+import { FactorySettingsHostContext, ToolsSection } from '@mastra/playground-ui/domains/factory';
+import type { FactorySettingsTools, SettingsToolConnections } from '@mastra/playground-ui/domains/factory';
 
-import { useConnectToolsQuery } from '../../../../hooks/useConnectTools';
-import { SettingsRowsSkeleton } from '../../../ui/SettingsRowsSkeleton';
-import { isConnectToolsOffError, MASTRA_PLATFORM_URL } from '../../factory/services/platformConnect';
-import type { ConnectToolConnection } from '../../factory/services/platformConnect';
-import { SettingsSubsection } from './SettingsSubsection';
-import { RetryRow } from './common/ConnectionStateRows';
+import { useConnectToolListQuery, useConnectToolsQuery } from '../../../../hooks/useConnectTools';
+import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
+import { connectToolsOffReason, platformProjectConnectUrl } from '../../factory/services/platformConnect';
+import type { ConnectToolsSetupMissing } from '../../factory/services/platformConnect';
 
-const SECTION_LABEL = 'Mastra Connect';
+const DEFAULT_DESCRIPTION =
+  "Sessions can use the Mastra Connect tools of every connection attached to this Factory's Platform project. They run without asking for approval. Tools named for deleting or archiving, and GitHub and GitLab tools, are left out.";
+const CUSTOM_DESCRIPTION =
+  "The connections attached to this Factory's Platform project. This Factory's tools option decides which of their Mastra Connect tools sessions get.";
 
 export function ConnectToolsSection() {
+  const tools = useFactoryConnectTools();
+  return (
+    <FactorySettingsHostContext.Provider value={{ tools }}>
+      <ToolsSection />
+    </FactorySettingsHostContext.Provider>
+  );
+}
+
+function useFactoryConnectTools(): FactorySettingsTools {
   const query = useConnectToolsQuery();
-  const unavailable = query.isError && isConnectToolsOffError(query.error);
+  const toolList = useConnectToolListQuery();
+  const auth = useFactoryAuth();
+  const offReason = query.isError ? connectToolsOffReason(query.error) : undefined;
+  const custom = query.data?.toolsSource === 'custom';
 
-  return (
-    <SettingsSubsection
-      scope="deployment"
-      title="Mastra Connect tools"
-      description="Sessions can use the Mastra Connect tools of every connection attached to this Factory's Platform project. They run without asking for approval. Tools named for deleting or archiving, and GitHub and GitLab tools, are left out."
-      action={!unavailable && <ManageLink />}
-    >
-      {query.isPending ? (
-        <SettingsContainer>
-          <SettingsRowsSkeleton label="Loading Mastra Connect tools" />
-        </SettingsContainer>
-      ) : unavailable ? (
-        <SettingsContainer>
-          <SettingsRow
-            label={SECTION_LABEL}
-            description={
-              <>
-                Sessions on this Factory don't get Mastra Connect tools. They need Platform credentials and{' '}
-                <InlineCode>MASTRA_PROJECT_ID</InlineCode>, and no custom <InlineCode>tools</InlineCode> option.
-              </>
-            }
-          />
-        </SettingsContainer>
-      ) : query.isError ? (
-        <SettingsContainer>
-          <RetryRow
-            label={SECTION_LABEL}
-            errorMsg="Couldn't load Mastra Connect tools."
-            onRetry={() => void query.refetch()}
-          />
-        </SettingsContainer>
-      ) : query.data.length === 0 ? (
-        <Txt as="p" variant="caption" tone="muted">
-          No connections are attached to this Factory's project yet. Attach one in Mastra Platform, on your project's
-          Connect page.
-        </Txt>
-      ) : (
-        <SettingsContainer>
-          {query.data.map(connection => (
-            <SettingsRow
-              key={connection.id}
-              label={<ProviderLabel connection={connection} />}
-              description={connection.accountLabel ?? undefined}
-              errorMsg={statusLabel(connection.status)}
-            />
-          ))}
-        </SettingsContainer>
-      )}
-    </SettingsSubsection>
-  );
+  const connections: SettingsToolConnections = query.isPending
+    ? { status: 'pending' }
+    : offReason
+      ? { status: 'off', message: <ConnectToolsOffMessage reason={offReason} /> }
+      : query.isError
+        ? { status: 'error', onRetry: () => void query.refetch() }
+        : { status: 'success', connections: query.data.connections };
+
+  return {
+    title: 'Mastra Connect tools',
+    description: custom ? CUSTOM_DESCRIPTION : DEFAULT_DESCRIPTION,
+    notice: custom ? (
+      <>
+        This Factory sets its session tools in code, with the <InlineCode>tools</InlineCode> option. These connections
+        are used only if that code includes them, and it may narrow their tools.
+      </>
+    ) : undefined,
+    connections,
+    toolList: {
+      status: toolList.isPending ? 'pending' : toolList.isError ? 'error' : 'success',
+      tools: toolList.data?.tools,
+      otherLabel: toolList.data?.toolsSource === 'custom' ? 'Other tools from code' : 'Other tools',
+      errorMessage: toolList.error instanceof Error ? toolList.error.message : undefined,
+      onRetry: () => void toolList.refetch(),
+    },
+    manageHref: platformProjectConnectUrl(query.data?.projectId ?? '', auth.data?.user?.organizationId),
+  };
 }
 
-function statusLabel(status: string): string | undefined {
-  if (status === 'active') return undefined;
-  if (status === 'needs_reauth') return 'Needs reconnecting';
-  return 'Unavailable';
-}
-
-function ManageLink() {
+function ConnectToolsOffMessage({ reason }: { reason: ConnectToolsSetupMissing | 'unknown' }) {
+  if (reason === 'no_credentials') {
+    return (
+      <>
+        Mastra Connect tools are off: this Factory has no Mastra Platform credentials. Set{' '}
+        <InlineCode>MASTRA_PLATFORM_SECRET_KEY</InlineCode> or <InlineCode>MASTRA_PLATFORM_ACCESS_TOKEN</InlineCode>.
+      </>
+    );
+  }
+  if (reason === 'no_project_id') {
+    return (
+      <>
+        Mastra Connect tools are off: this Factory has Platform credentials but no{' '}
+        <InlineCode>MASTRA_PROJECT_ID</InlineCode>.
+      </>
+    );
+  }
+  // Servers that predate the reason also answered "off" for a custom `tools` option.
   return (
-    <Button
-      size="sm"
-      iconEnd={<ExternalLink />}
-      render={<a href={MASTRA_PLATFORM_URL} target="_blank" rel="noreferrer" />}
-    >
-      Manage in Mastra Platform
-    </Button>
-  );
-}
-
-function ProviderLabel({ connection }: { connection: ConnectToolConnection }) {
-  const [failedSrc, setFailedSrc] = useState<string>();
-  const { logoUrl, providerName } = connection;
-  return (
-    <span className="flex items-center gap-2">
-      {logoUrl && failedSrc !== logoUrl ? (
-        <img src={logoUrl} alt="" className="size-4 shrink-0 object-contain" onError={() => setFailedSrc(logoUrl)} />
-      ) : (
-        <span
-          aria-hidden
-          className="bg-muted text-muted-foreground flex size-4 shrink-0 items-center justify-center rounded-sm text-[10px] font-medium uppercase"
-        >
-          {providerName.charAt(0)}
-        </span>
-      )}
-      {providerName}
-    </span>
+    <>
+      Mastra Connect tools are off: this Factory sets a custom <InlineCode>tools</InlineCode> option or is missing
+      Platform credentials or <InlineCode>MASTRA_PROJECT_ID</InlineCode>.
+    </>
   );
 }

@@ -1,6 +1,7 @@
 import type { Mastra } from '@mastra/core';
 import type { IFGAProvider, MastraFGAPermissionInput } from '@mastra/core/auth/ee';
 import type { RequestContext } from '@mastra/core/di';
+import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { MastraMemory } from '@mastra/core/memory';
 import type { Workflow } from '@mastra/core/workflows';
 import {
@@ -155,15 +156,60 @@ export function mergeBodyRequestContext(serverRequestContext: RequestContext, bo
 // ============================================================================
 
 /**
+ * Detects a lone UTF-16 surrogate (a high surrogate not followed by a low one,
+ * or a bare low surrogate). Manual code-unit scan rather than
+ * `String.prototype.isWellFormed` to stay within this package's ES2023 target.
+ */
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rejects a malformed effective memory ID before it is used for any ownership
+ * lookup, key/topic derivation, or persistence.
+ *
+ * This intentionally mirrors Core's module-internal `assertWellFormedMemoryId`
+ * in `@mastra/core/agent/scopes`: the effective-ID getters run before Core
+ * entry, so a malformed ID would otherwise reach a memory adapter whose client
+ * URI-encodes the thread id (see `@mastra/platform`'s `getThread`) and throw a
+ * raw `URIError`. Reusing Core's assertion would require promoting it to
+ * supported public API and a matching peer-range increase, so the scan and the
+ * error contract are duplicated locally and pinned by tests instead.
+ */
+function assertWellFormedEffectiveMemoryId(field: 'resourceId' | 'threadId', value: string | undefined): void {
+  if (value === undefined || !hasLoneSurrogate(value)) return;
+  throw new MastraError({
+    id: 'AGENT_MEMORY_ID_INVALID',
+    domain: ErrorDomain.AGENT,
+    category: ErrorCategory.USER,
+    text: `Agent memory ${field} must be well-formed Unicode without lone surrogates.`,
+    details: { status: 400, field },
+  });
+}
+
+/**
  * Gets the effective resourceId, preferring the reserved key from requestContext
- * over client-provided values for security.
+ * over client-provided values for security. The selected value is validated
+ * after that precedence choice and before any downstream ownership lookup.
  */
 export function getEffectiveResourceId(
   requestContext: RequestContext | undefined,
   clientResourceId: string | undefined,
 ): string | undefined {
   const contextResourceId = requestContext?.get(MASTRA_RESOURCE_ID_KEY) as string | undefined;
-  return contextResourceId || clientResourceId;
+  const resourceId = contextResourceId || clientResourceId;
+  assertWellFormedEffectiveMemoryId('resourceId', resourceId);
+  return resourceId;
 }
 
 /**
@@ -196,14 +242,17 @@ export function requireEffectiveResourceId(
 
 /**
  * Gets the effective threadId, preferring the reserved key from requestContext
- * over client-provided values for security.
+ * over client-provided values for security. The selected value is validated
+ * after that precedence choice and before any downstream ownership lookup.
  */
 export function getEffectiveThreadId(
   requestContext: RequestContext | undefined,
   clientThreadId: string | undefined,
 ): string | undefined {
   const contextThreadId = requestContext?.get(MASTRA_THREAD_ID_KEY) as string | undefined;
-  return contextThreadId || clientThreadId;
+  const threadId = contextThreadId || clientThreadId;
+  assertWellFormedEffectiveMemoryId('threadId', threadId);
+  return threadId;
 }
 
 /**

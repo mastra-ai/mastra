@@ -21,8 +21,9 @@ workflow.map(async ({ inputData }) => `${inputData.value} - map`)
   content={[
   {
     name: 'mappingFunction',
-    type: '(params: { inputData: any }) => any',
-    description: 'Function that transforms input data and returns the mapped result',
+    type: '(params: { inputData: any }) => Promise<any> | any',
+    description:
+      'Function that transforms input data and returns the mapped result. It can be sync or `async`. Its return type becomes the input type of the next step, so TypeScript reports an error when the next step expects a different shape.',
     isOptional: false,
   },
   {
@@ -74,7 +75,7 @@ Use `inputData` to access the full output of the previous step.
 
 ```typescript {3} filename="src/mastra/workflows/test-workflow.ts" oxfmt:false
   .then(step1)
-  .map(({ inputData }) => {
+  .map(async ({ inputData }) => {
     console.log(inputData);
   })
 ```

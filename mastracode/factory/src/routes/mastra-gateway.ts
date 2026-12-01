@@ -1,7 +1,9 @@
+import type { MastraGatewayCredits } from '@internal/factory-contract';
 import type { Context } from 'hono';
-import { z } from 'zod';
 
+import { z } from 'zod';
 import type { RouteAuth } from './route.js';
+export type { MastraGatewayCredits } from '@internal/factory-contract';
 
 const MASTRA_PROJECTS_URL = process.env.MASTRA_PROJECTS_URL || 'https://projects.mastra.ai';
 
@@ -9,8 +11,9 @@ const MASTRA_PROJECTS_URL = process.env.MASTRA_PROJECTS_URL || 'https://projects
 const STARTER_CREDIT_POOL = 'gateway_credits';
 
 /**
- * Provisions a Gateway project with a v1 key, which the live gateway accepts. Organization (v2) keys
- * aren't released yet, so Factory doesn't ask for one (the CLI does the same).
+ * Creates a Gateway key on the caller's organization. The platform decides which kind: a Gateway
+ * project with a v1 key, or an organization (v2) key for callers in the v2 rollout. Factory reads
+ * only the key from the response.
  */
 const GATEWAY_PROVISION_PATH = '/gateway/projects/provision';
 
@@ -128,15 +131,6 @@ async function billingCustomer(auth: RouteAuth, c: Context, failure: string) {
 
 function addCreditsUrl(orgId: string): string {
   return `${MASTRA_PROJECTS_URL}/add-credits/${encodeURIComponent(orgId)}`;
-}
-
-export interface MastraGatewayCredits {
-  /** Dollars (1 credit = $1); absent when the platform reports no balance for the pool. */
-  remaining?: number;
-  unlimited: boolean;
-  /** Mastra lets only organization admins buy credits. */
-  canAddCredits: boolean;
-  addCreditsUrl: string;
 }
 
 function remainingCredits(balance: z.infer<typeof CustomerBalance> | null | undefined): number | undefined {

@@ -7,7 +7,7 @@ description: "Browse Regolo AI model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/regolo-ai.svg" alt="Regolo AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Regolo AI
 
-Access 18 Regolo AI models through Mastra's model router. Authentication is handled automatically using the `REGOLO_API_KEY` environment variable.
+Access 15 Regolo AI models through Mastra's model router. Authentication is handled automatically using the `REGOLO_API_KEY` environment variable.
 
 Learn more in the [Regolo AI documentation](https://docs.regolo.ai/).
 
@@ -58,18 +58,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2.42
   },
   {
-    "model": "regolo-ai/brick-complexity-pro",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 100000,
-    "maxOutput": 15000,
-    "inputCost": 0.12,
-    "outputCost": 0.46
-  },
-  {
     "model": "regolo-ai/brick-v1-beta",
     "imageInput": true,
     "audioInput": false,
@@ -101,7 +89,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": false,
     "reasoning": false,
     "contextWindow": 448,
-    "maxOutput": 4096,
+    "maxOutput": 448,
     "inputCost": null,
     "outputCost": null
   },

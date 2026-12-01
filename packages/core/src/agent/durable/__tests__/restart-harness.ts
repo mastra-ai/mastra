@@ -76,10 +76,10 @@
  */
 
 import { expect, vi } from 'vitest';
+import type { ObservabilityEntrypoint } from '../../../observability';
 import type { WorkflowRunState } from '../../../workflows/types';
 import type { Agent } from '../../agent';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes, DurableStepIds } from '../constants';
-import { storeRunsInV2 } from './storage-version';
 
 export type RestartKind = 'durable' | 'evented' | 'evented-fallback' | 'workflow';
 
@@ -100,10 +100,12 @@ export async function loadGraph() {
     { createTool },
     { createDurableAgent },
     { createEventedAgent },
-    { globalRunRegistry },
+    { globalRunRegistry, takeRunScorerInstances },
     { __resetExecutionFencesForTests },
+    { releaseRunMessageRefs },
     workflows,
     eventedWorkflows,
+    { MockMemory },
   ] = await Promise.all([
     import('../../../mastra'),
     import('../../../storage'),
@@ -113,8 +115,10 @@ export async function loadGraph() {
     import('../create-evented-agent'),
     import('../run-registry'),
     import('../execution-fence'),
+    import('../run-message-refs'),
     import('../../../workflows'),
     import('../../../workflows/evented'),
+    import('../../../memory/mock'),
   ]);
   return {
     Mastra,
@@ -124,12 +128,15 @@ export async function loadGraph() {
     createDurableAgent,
     createEventedAgent,
     globalRunRegistry,
+    takeRunScorerInstances,
     /** Stops this graph's claim heartbeats and forgets its local executions. */
     resetExecutionFences: __resetExecutionFencesForTests,
+    releaseRunMessageRefs,
     createWorkflow: workflows.createWorkflow,
     createStep: workflows.createStep,
     createEventedWorkflow: eventedWorkflows.createWorkflow,
     createEventedStep: eventedWorkflows.createStep,
+    MockMemory,
   };
 }
 
@@ -182,7 +189,7 @@ export function createGate() {
 
 export type Gate = ReturnType<typeof createGate>;
 
-type BuildContext = { core: CoreGraph; generation: number };
+type BuildContext = { core: CoreGraph; generation: number; storage: any };
 
 type AgentBuild = (ctx: BuildContext) => Agent<any, any, any>;
 type WorkflowBuild = (ctx: BuildContext) => any;
@@ -215,6 +222,26 @@ export type ScenarioOptions<K extends RestartKind> = {
   /** Park graph 1 inside the write that leaves the snapshot this picks out. */
   hold?: HoldWrite;
   timeoutMs?: number;
+  /**
+   * The workflow storage version agents store their runs in. Defaults to 1. On
+   * 2, only gate checkpoints restart: `copyStore` carries v2's tables over as
+   * they are at `restart()`, which is the checkpoint only while graph 1 is parked.
+   */
+  storageVersion?: 1 | 2;
+  /** Observability for each graph's Mastra, so a test can read the spans both processes emit. */
+  observability?: (generation: number) => ObservabilityEntrypoint;
+  /** `off` saves no checkpoint while a step runs, as a Mastra without automatic recovery does. Defaults to `auto`. */
+  recovery?: 'auto' | 'off';
+  /** Called for each chunk of the recovered stream, for a run that asks for approval again. */
+  onRecoveredChunk?: (chunk: any, graph: Graph) => void;
+  /** The caller's abort signal `recover()` is given in graph 2, so a test can watch its listeners. */
+  recoverAbortSignal?: AbortSignal;
+  /**
+   * Called once the recovered run's execution has settled but before
+   * `recovered.cleanup()`, so a test can read the caller's signal while the run
+   * is still live.
+   */
+  onRecoveredExecutionSettled?: () => void;
 };
 
 export type Graph = {
@@ -235,7 +262,7 @@ async function buildGraph<K extends RestartKind>(options: ScenarioOptions<K>, ge
     options.storageMode === 'serializing'
       ? (await import('../../../storage/domains/workflows/serializing-store.test-utils')).createSerializingStore().store
       : new core.InMemoryStore();
-  const built = options.build({ core, generation } as BuildContext);
+  const built = options.build({ core, generation, storage } as BuildContext);
   let mastra: any;
   try {
     if (options.kind === 'workflow') {
@@ -247,13 +274,12 @@ async function buildGraph<K extends RestartKind>(options: ScenarioOptions<K>, ge
 
     // Checkpoints are v1 rows, restored through `persistWorkflowSnapshot`, and `copyStore` carries
     // v2's tables over as they are now rather than as they were at the checkpoint. So agents
-    // store their runs in v1.
-    const agent = storeRunsInV2(
+    // store their runs in v1 unless the scenario asks for v2.
+    const storageVersion = options.storageVersion === 2 ? 2 : 1;
+    const agent =
       options.kind === 'durable'
-        ? core.createDurableAgent({ agent: built })
-        : core.createEventedAgent({ agent: built }),
-      false,
-    );
+        ? core.createDurableAgent({ agent: built, storageVersion })
+        : core.createEventedAgent({ agent: built, storageVersion });
     // Before `new Mastra(...)`: the engine resolves during agent registration.
     if (options.kind === 'evented-fallback') {
       vi.spyOn(storage.stores.workflows!, 'supportsConcurrentUpdates').mockReturnValue(false);
@@ -262,7 +288,8 @@ async function buildGraph<K extends RestartKind>(options: ScenarioOptions<K>, ge
       logger: false,
       storage,
       agents: { [built.id]: agent as any },
-      recovery: { durableAgents: 'auto' },
+      recovery: { durableAgents: options.recovery ?? 'auto' },
+      ...(options.observability ? { observability: options.observability(generation) } : {}),
     });
     const expectedEngine = options.kind === 'evented' ? 'evented' : 'default';
     expect((agent.getWorkflow() as { engineType?: string }).engineType).toBe(expectedEngine);
@@ -466,7 +493,12 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
             `(found ${root ? root.snapshot.status : 'none'}; rows: ${checkpoint.rows.map(r => `${r.workflowName}:${r.snapshot.status}`).join(', ') || 'none'})`,
         );
       }
-      for (const row of checkpoint.rows) await graph.workflows.persistWorkflowSnapshot(structuredClone(row));
+      if (options.storageVersion === 2) {
+        // `copyStore` already carried the v2 runs over; replaying them as v1 rows would duplicate them.
+        if (checkpoint.write !== 0) throw new Error('restart: storage v2 restarts only from a gate checkpoint');
+      } else {
+        for (const row of checkpoint.rows) await graph.workflows.persistWorkflowSnapshot(structuredClone(row));
+      }
 
       if (options.kind === 'workflow') {
         const run = await graph.workflow.createRun({ runId: options.runId });
@@ -485,7 +517,10 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
       );
       let onFinishCalls = 0;
       const attempt = (async () => {
-        const recovered = await agent.recover(options.runId, { onFinish: () => void onFinishCalls++ });
+        const recovered = await agent.recover(options.runId, {
+          onFinish: () => void onFinishCalls++,
+          abortSignal: options.recoverAbortSignal,
+        });
         // Read while the run is live: the registry entry is cleared on cleanup.
         const execution = graph.core.globalRunRegistry.get(options.runId)?.workflowExecution;
         const streamErrors: string[] = [];
@@ -494,6 +529,7 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
         let usage: AgentRestartResult['usage'];
         for await (const chunk of recovered.fullStream) {
           chunkTypes.push(chunk.type);
+          options.onRecoveredChunk?.(chunk, graph);
           if (chunk.type === 'error') streamErrors.push(String(chunk.payload?.error?.message ?? chunk.payload));
           if (chunk.type === 'finish') {
             text = chunk.payload.output?.text;
@@ -509,7 +545,13 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
                 () => undefined,
                 (error: unknown) => String((error as Error)?.message ?? error),
               );
-        recovered.cleanup?.();
+        try {
+          options.onRecoveredExecutionSettled?.();
+        } finally {
+          // The callback observes the run before cleanup, and its own error still
+          // reaches the test — but the recovered run is always cleaned up.
+          recovered.cleanup?.();
+        }
         return { text, usage, streamErrors, chunkTypes, executionError };
       })();
       const outcome = await withTimeout(attempt, timeoutMs, `recover(${options.runId})`);
@@ -521,12 +563,23 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
       return result;
     },
 
-    /** Call at the end of a test to stop the event workers every graph started. */
+    /** Call at the end of a test to stop the event workers every graph started and release its graphs. */
     async stop() {
       // Release holds first: a parked write blocks the execution `stopWorkers()`
       // awaits, so stopping before releasing would deadlock.
       for (const hold of holds.splice(0)) hold.release();
-      for (const graph of graphs) await graph.mastra?.stopWorkers?.();
+      for (const graph of graphs.splice(0)) {
+        try {
+          await graph.mastra?.stopWorkers?.();
+        } finally {
+          // Module-level caches and heartbeats arm timers that would keep each
+          // graph alive long after the test, so empty them.
+          graph.core.resetExecutionFences();
+          graph.core.releaseRunMessageRefs(options.runId);
+          graph.core.globalRunRegistry.clear();
+          graph.core.takeRunScorerInstances(options.runId, undefined);
+        }
+      }
     },
   };
 }
