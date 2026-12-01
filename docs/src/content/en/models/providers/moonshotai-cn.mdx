@@ -9,7 +9,7 @@ description: "Browse Moonshot AI (China) model IDs, capabilities, context window
 
 Access 6 Moonshot AI (China) models through Mastra's model router. Authentication is handled automatically using the `MOONSHOT_API_KEY` environment variable.
 
-Learn more in the [Moonshot AI (China) documentation](https://platform.moonshot.cn).
+Learn more in the [Moonshot AI (China) documentation](https://platform.kimi.com).
 
 ```bash title=".env"
 MOONSHOT_API_KEY=your-api-key
@@ -37,7 +37,7 @@ for await (const chunk of stream) {
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Moonshot AI (China) documentation](https://platform.moonshot.cn) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Moonshot AI (China) documentation](https://platform.kimi.com) for details.
 
 :::
 
@@ -45,42 +45,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
-  {
-    "model": "moonshotai-cn/kimi-k2.6",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.9711,
-    "outputCost": 4.0337
-  },
-  {
-    "model": "moonshotai-cn/kimi-k2.7-code",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.9711,
-    "outputCost": 4.0337
-  },
-  {
-    "model": "moonshotai-cn/kimi-k2.7-code-highspeed",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 1.9421,
-    "outputCost": 8.0673
-  },
   {
     "model": "moonshotai-cn/kimi-k3",
     "imageInput": true,

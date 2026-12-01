@@ -197,10 +197,13 @@ describe('OM continue policy for input failures', () => {
     const originalAdd = MessageList.prototype.add;
     const readded: Array<{ sealed?: boolean; sealedAt?: unknown }> = [];
     vi.spyOn(MessageList.prototype, 'add').mockImplementation(function (messages, source, options) {
-      if (source === 'memory' && !Array.isArray(messages) && messages.id === history.id) {
+      // Loaded history arrives as one batch; the re-add after a failure adds messages one at a time.
+      const added = source === 'memory' ? (Array.isArray(messages) ? messages : [messages]) : [];
+      for (const message of added as MastraDBMessage[]) {
+        if (message.id !== history.id) continue;
         readded.push({
-          sealed: (messages.content.metadata as { mastra?: { sealed?: boolean } } | undefined)?.mastra?.sealed,
-          sealedAt: (messages.content.parts?.[0] as { metadata?: { mastra?: { sealedAt?: unknown } } })?.metadata
+          sealed: (message.content.metadata as { mastra?: { sealed?: boolean } } | undefined)?.mastra?.sealed,
+          sealedAt: (message.content.parts?.[0] as { metadata?: { mastra?: { sealedAt?: unknown } } })?.metadata
             ?.mastra?.sealedAt,
         });
       }

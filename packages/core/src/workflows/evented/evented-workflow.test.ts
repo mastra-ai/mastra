@@ -15,11 +15,15 @@ import type { FGACheckParams } from '../../auth/ee';
 import { MastraNonRetryableError } from '../../error';
 import type { Event } from '../../events';
 import { EventEmitterPubSub } from '../../events/event-emitter';
+import { noopLogger } from '../../logger/noop-logger';
 import { Mastra } from '../../mastra';
 import type { Processor } from '../../processors';
+import { PROCESSOR_ABORT_SIGNAL } from '../../processors/abort-signal-scope';
+import { ProcessorRunner } from '../../processors/runner';
 import { ProcessorStepSchema } from '../../processors/step-schema';
 import { RequestContext } from '../../request-context';
 import { MockStore } from '../../storage/mock';
+import { ChunkFrom } from '../../stream/types';
 import { createEventedEngineTestSuite } from '../test-utils/evented-engine-suite';
 import { WorkflowEventProcessor } from './workflow-event-processor';
 import { createStep, createWorkflow } from '.';
@@ -515,6 +519,144 @@ describe('Workflow (Evented Engine Specific)', () => {
     } finally {
       await mastra.stopWorkers();
     }
+  });
+
+  describe('processor chain abort signal (#29208)', () => {
+    // Real brokers JSON round-trip events, which turns an AbortSignal into `{}`.
+    // The outputStream phase is used because a MessageList does not survive that round trip either.
+    class SerializingPubSub extends EventEmitterPubSub {
+      async publish(topic: string, event: any) {
+        return super.publish(topic, JSON.parse(JSON.stringify(event)));
+      }
+    }
+
+    const setup = (
+      id: string,
+      onSecond?: () => Promise<void>,
+      pubsub: EventEmitterPubSub = new SerializingPubSub(),
+    ) => {
+      const received: Array<AbortSignal | undefined> = [];
+      const recorder = (stepId: string, wait?: () => Promise<void>): Processor => ({
+        id: stepId,
+        processOutputStream: async ({ part, abortSignal }) => {
+          received.push(abortSignal);
+          await wait?.();
+          return part;
+        },
+      });
+      const workflow = createWorkflow({
+        id,
+        inputSchema: ProcessorStepSchema,
+        outputSchema: ProcessorStepSchema,
+        type: 'processor',
+        options: { validateInputs: false },
+      })
+        .then(createStep(recorder('first')))
+        .then(createStep(recorder('second', onSecond)))
+        .commit();
+      const mastra = new Mastra({
+        workflows: { [id]: workflow },
+        storage: testStorage,
+        pubsub,
+      });
+      return { received, workflow, mastra };
+    };
+    const inputData = (signal?: AbortSignal) =>
+      ({
+        phase: 'outputStream',
+        part: { type: 'text-delta', payload: { id: '1', text: 'hi' } },
+        streamParts: [],
+        abortSignal: signal,
+      }) as any;
+
+    it("passes the caller's live signal to every processor run by the processor runner", async () => {
+      // The runner's payload also carries a processorStates Map, which a serializing pubsub
+      // breaks before any processor runs, so this covers the runner wiring in-process.
+      const { received, workflow, mastra } = setup(
+        'evented-processor-abort-signal-chain',
+        undefined,
+        new EventEmitterPubSub(),
+      );
+      await mastra.startWorkers();
+      try {
+        const controller = new AbortController();
+        const runner = new ProcessorRunner({ logger: noopLogger, agentName: 'agent', outputProcessors: [workflow] });
+        const result = await runner.processPart(
+          { type: 'text-delta', runId: 'run', from: ChunkFrom.AGENT, payload: { id: '1', text: 'hi' } },
+          new Map(),
+          undefined,
+          undefined,
+          undefined,
+          0,
+          undefined,
+          controller.signal,
+        );
+
+        expect(result.blocked).toBe(false);
+        expect(received).toHaveLength(2);
+        expect(received.map(s => s?.aborted)).toEqual([false, false]);
+        controller.abort();
+        expect(received.map(s => s?.aborted)).toEqual([true, true]);
+      } finally {
+        await mastra.stopWorkers();
+      }
+    });
+
+    it('aborts the processor signal when the run is cancelled while a caller signal is set', async () => {
+      let secondStarted!: () => void;
+      const started = new Promise<void>(resolve => (secondStarted = resolve));
+      let secondSignal: AbortSignal | undefined;
+      const { received, workflow, mastra } = setup(
+        'evented-processor-abort-signal-caller-and-cancel',
+        async () => {
+          secondSignal = received[1];
+          secondStarted();
+          await new Promise<void>(resolve => secondSignal!.addEventListener('abort', () => resolve(), { once: true }));
+        },
+        new EventEmitterPubSub(),
+      );
+      await mastra.startWorkers();
+      try {
+        const caller = new AbortController();
+        const run = await workflow.createRun();
+        mastra.__createRunScope(run.runId).set(PROCESSOR_ABORT_SIGNAL, caller.signal);
+        const result = run.start({ inputData: inputData(caller.signal) });
+        await started;
+
+        expect(secondSignal!.aborted).toBe(false);
+        await run.cancel();
+        expect(secondSignal!.aborted).toBe(true);
+        expect(caller.signal.aborted).toBe(false);
+        await result;
+      } finally {
+        await mastra.stopWorkers();
+      }
+    });
+
+    it('gives the next processor a signal that aborts when the run is cancelled', async () => {
+      let secondStarted!: () => void;
+      const started = new Promise<void>(resolve => (secondStarted = resolve));
+      let secondSignal: AbortSignal | undefined;
+      const { received, workflow, mastra } = setup('evented-processor-abort-signal-cancel', async () => {
+        secondSignal = received[1];
+        secondStarted();
+        await new Promise<void>(resolve => secondSignal!.addEventListener('abort', () => resolve(), { once: true }));
+      });
+      await mastra.startWorkers();
+      try {
+        const run = await workflow.createRun();
+        const result = run.start({ inputData: inputData(new AbortController().signal) });
+        await started;
+
+        expect(secondSignal).toBeInstanceOf(AbortSignal);
+        expect(secondSignal!.aborted).toBe(false);
+        await run.cancel();
+        expect(secondSignal!.aborted).toBe(true);
+        await result;
+      } finally {
+        await mastra.stopWorkers();
+      }
+    });
   });
 
   // Note: Streaming Legacy tests removed - they duplicated Streaming tests.
@@ -1392,7 +1534,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         expect(result.type).toBe('return');
         await expect(result.value).resolves.toMatchObject(expected);
       };
-      const leases = vi.spyOn(pubsub, 'acquireLease');
       const publish = vi.spyOn(pubsub, 'publish');
       const mastra = new Mastra({
         logger: false,
@@ -1419,7 +1560,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         requestContext,
         emitter,
         deliveries,
-        leases,
         pubsub,
         waitForDelivery,
         effects: () => effects,
@@ -1515,10 +1655,6 @@ describe('Workflow (Evented Engine Specific)', () => {
           const delivery = fixture.deliveries.find(event => event.data.executionPath?.length === 2)!;
           await fixture.waitForDelivery(delivery, 1);
           fixture.policy.allowed = false;
-          const lease = fixture.leases.mock.calls.find(
-            ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-          )!;
-          await fixture.pubsub.releaseLease(lease[0], lease[1]);
           fixture.emitter.emit('workflows', delivery);
           await fixture.waitForDelivery(delivery, 2);
           const snapshot = await store.loadWorkflowSnapshot({
@@ -1542,7 +1678,7 @@ describe('Workflow (Evented Engine Specific)', () => {
       15000,
     );
 
-    it('does not fail an authorized foreach child after lease expiry', async () => {
+    it('does not fail an authorized foreach child when its step is redelivered', async () => {
       const effect = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
       const fixture = await setup({
@@ -1560,10 +1696,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         await entered.promise;
         fixture.policy.allowed = false;
         const delivery = fixture.deliveries.find(event => event.data.executionPath?.length === 2)!;
-        const lease = fixture.leases.mock.calls.find(
-          ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-        )!;
-        await fixture.pubsub.releaseLease(lease[0], lease[1]);
         fixture.emitter.emit('workflows', delivery);
         await fixture.waitForDelivery(delivery, 2);
         const store = (await fixture.storage.getStore('workflows'))!;
@@ -1687,11 +1819,6 @@ describe('Workflow (Evented Engine Specific)', () => {
           fixture.policy.allowed = false;
           fixture.fga.require.mockClear();
           fixture.publish.mockClear();
-          // Model redelivery after the transport's execution lease expires.
-          const lease = fixture.leases.mock.calls.find(
-            ([key]) => key === `workflow-step-run:${delivery!.runId}:${delivery!.id}`,
-          )!;
-          await fixture.pubsub.releaseLease(lease[0], lease[1]);
           fixture.emitter.emit('workflows', delivery);
           await fixture.waitForDelivery(delivery!, 2);
           expect(fixture.fga.require).not.toHaveBeenCalled();
@@ -1721,11 +1848,6 @@ describe('Workflow (Evented Engine Specific)', () => {
             throw new Error('Access revoked during concurrent delivery');
           });
           const delivery = fixture.deliveries.find(event => event.data.workflowId === fixture.parent.id)!;
-          // Model redelivery after the transport's execution lease expires.
-          const lease = fixture.leases.mock.calls.find(
-            ([key]) => key === `workflow-step-run:${delivery!.runId}:${delivery!.id}`,
-          )!;
-          await fixture.pubsub.releaseLease(lease[0], lease[1]);
           fixture.emitter.emit('workflows', delivery);
           await vi.waitFor(() => expect(fixture.fga.require).toHaveBeenCalledTimes(2));
           effect.resolve();
@@ -1751,7 +1873,7 @@ describe('Workflow (Evented Engine Specific)', () => {
       15000,
     );
 
-    it('does not fail an authorized child that is still running after lease expiry', async () => {
+    it('does not fail an authorized child that is still running when its step is redelivered', async () => {
       const effect = Promise.withResolvers<void>();
       const entered = Promise.withResolvers<void>();
       const fixture = await setup({
@@ -1765,10 +1887,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         await entered.promise;
         fixture.policy.allowed = false;
         const delivery = fixture.deliveries.find(event => event.data.workflowId === fixture.parent.id)!;
-        const lease = fixture.leases.mock.calls.find(
-          ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-        )!;
-        await fixture.pubsub.releaseLease(lease[0], lease[1]);
         fixture.emitter.emit('workflows', delivery);
         await vi.waitFor(() => expect(fixture.fga.require).toHaveBeenCalledTimes(2));
         await fixture.waitForDelivery(delivery, 2);
@@ -1799,10 +1917,6 @@ describe('Workflow (Evented Engine Specific)', () => {
         await vi.waitFor(() => expect(fixture.fga.require).toHaveBeenCalledTimes(1));
         fixture.policy.allowed = false;
         const delivery = fixture.deliveries.find(event => event.data.workflowId === fixture.parent.id)!;
-        const lease = fixture.leases.mock.calls.find(
-          ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-        )!;
-        await fixture.pubsub.releaseLease(lease[0], lease[1]);
         fixture.emitter.emit('workflows', delivery);
         await expect(starting).resolves.toMatchObject({ status: 'failed' });
         authorization.resolve();
@@ -1932,10 +2046,6 @@ describe('Workflow (Evented Engine Specific)', () => {
           await entered.promise;
           fixture.policy.allowed = false;
           const delivery = fixture.deliveries.find(event => event.data.workflowId === fixture.parent.id)!;
-          const lease = fixture.leases.mock.calls.find(
-            ([key]) => key === `workflow-step-run:${delivery.runId}:${delivery.id}`,
-          )!;
-          await fixture.pubsub.releaseLease(lease[0], lease[1]);
           fixture.emitter.emit('workflows', delivery);
           await fixture.waitForDelivery(delivery, 2);
           const snapshot = await store.loadWorkflowSnapshot({
