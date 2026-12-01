@@ -560,6 +560,8 @@ const CONTROLLER_ID = 'code';
 const SWEEP_INTERVAL_MS = 60_000;
 /** How long shutdown waits for a sweep going to finish. */
 const SWEEP_DRAIN_MS = 10_000;
+/** How often an engine that adopts cards walks every open card again, past the walk at boot. */
+const ADOPTION_INTERVAL_MS = 5 * 60_000;
 
 /**
  * Providers whose sandbox a session's agent may recreate itself. Each needs
@@ -3026,25 +3028,39 @@ export class MastraFactory {
     };
   }
 
-  /** In the background, cards filed under another engine before this boot get board runs. */
+  /**
+   * In the background, cards filed under another engine get board runs: at boot, then every few
+   * minutes, which takes on the cards processes on an engine that keeps no records moved or filed
+   * meanwhile (the replicas a rolling deploy onto this engine hasn't replaced yet).
+   */
   #startAdoption(): void {
     const adopt = this.#adoptOpenCards;
     this.#adoptOpenCards = undefined;
     if (!adopt) return;
     const stopped = new AbortController();
-    const adopting = adopt(stopped.signal)
-      .then(({ adopted, skipped, failed }) => {
-        if (adopted > 0 || failed > 0) {
-          console.info(
-            `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
-          );
-        }
-      })
-      .catch(error =>
-        console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
-      );
-    // Shutdown adopts no further card, and waits for the ones being adopted.
+    let adopting: Promise<void> | undefined;
+    const walk = () => {
+      // A walk slower than the interval isn't stacked up behind by the next.
+      if (adopting || stopped.signal.aborted) return;
+      adopting = adopt(stopped.signal)
+        .then(({ adopted, skipped, failed }) => {
+          if (adopted > 0 || failed > 0) {
+            console.info(
+              `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
+            );
+          }
+        })
+        .catch(error =>
+          console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
+        )
+        .finally(() => (adopting = undefined));
+    };
+    walk();
+    const timer = setInterval(walk, ADOPTION_INTERVAL_MS);
+    timer.unref();
+    // Shutdown starts no walk and adopts no further card, and waits for the ones being adopted.
     this.#stopAdoption = async () => {
+      clearInterval(timer);
       stopped.abort();
       await adopting;
     };
