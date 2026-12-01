@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import net from 'node:net';
+import type { AddressInfo } from 'node:net';
 import type { Event, EventCallback } from '@mastra/core/events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { REDIS_URL } from '../test-fixtures/harness';
@@ -67,5 +69,98 @@ describe('redis-streams unsubscribe latency', () => {
     await stop;
 
     expect(delivered).toEqual(Array.from({ length: 10 }, (_, i) => String(i)));
+  });
+
+  /**
+   * A TCP proxy in front of the test Redis, so a test can cut connections the
+   * way a network outage would. Connections are recorded in the order the
+   * pubsub opens them. With `refuse` set, a reconnect is accepted but never
+   * answered, like an unreachable host: node-redis then holds the client in
+   * its reconnecting state and queues new commands instead of failing them.
+   */
+  async function startProxy() {
+    const target = new URL(REDIS_URL);
+    const connections: net.Socket[] = [];
+    const sockets = new Set<net.Socket>();
+    const state = { refuse: false };
+    const server = net.createServer(client => {
+      if (state.refuse) {
+        sockets.add(client);
+        return;
+      }
+      const upstream = net.connect(Number(target.port || 6379), target.hostname);
+      sockets.add(client).add(upstream);
+      connections.push(client);
+      client.pipe(upstream).pipe(client);
+      const close = () => {
+        client.destroy();
+        upstream.destroy();
+      };
+      client.on('error', close).on('close', close);
+      upstream.on('error', close).on('close', close);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    return {
+      url: `redis://127.0.0.1:${port}`,
+      connections,
+      state,
+      async close() {
+        state.refuse = true;
+        for (const socket of sockets) socket.destroy();
+        await new Promise(resolve => server.close(resolve));
+      },
+    };
+  }
+
+  // #30708 sent CLIENT UNBLOCK on a reconnecting writer, where node-redis queues
+  // it until the writer is back; unsubscribe then hung for the whole outage.
+  describe('during an outage', () => {
+    let proxy: Awaited<ReturnType<typeof startProxy>> | undefined;
+
+    afterEach(async () => {
+      await proxy?.close();
+      proxy = undefined;
+    });
+
+    it('releases a grouped subscription promptly when every connection is down', async () => {
+      proxy = await startProxy();
+      const ps = createPubSub({ url: proxy.url, reclaimIntervalMs: 0 });
+      const topic = `outage-${randomUUID()}`;
+      const cb = vi.fn();
+      await ps.subscribe(topic, cb, { group: 'workers' });
+      await new Promise(resolve => setTimeout(resolve, 150));
+
+      proxy.state.refuse = true;
+      for (const socket of proxy.connections) socket.destroy();
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      const start = Date.now();
+      await ps.unsubscribe(topic, cb);
+      expect(Date.now() - start).toBeLessThan(500);
+    });
+
+    it('does not hang a grouped unsubscribe while only the writer is down', async () => {
+      proxy = await startProxy();
+      const ps = createPubSub({ url: proxy.url, reclaimIntervalMs: 0 });
+      const topic = `outage-writer-${randomUUID()}`;
+      const cb = vi.fn();
+      await ps.subscribe(topic, cb, { group: 'workers' });
+      await new Promise(resolve => setTimeout(resolve, 150));
+
+      // The writer connects first (XGROUP CREATE), then the reader.
+      expect(proxy.connections).toHaveLength(2);
+      proxy.state.refuse = true;
+      proxy.connections[0]!.destroy();
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      const start = Date.now();
+      await ps.unsubscribe(topic, cb);
+      // With no writer to unblock it, stop waits out the rest of the 1000ms
+      // block at most, as before the unblock existed; it must not wait for the
+      // writer to come back.
+      expect(Date.now() - start).toBeLessThan(1500);
+      await expect.poll(() => proxy!.connections[1]!.destroyed).toBe(true);
+    });
   });
 });
