@@ -243,6 +243,10 @@ export async function executeParallel(
       const stepId = getSingleStepEntryId(step);
       const currStepResult = stepResults[stepId];
       if (currStepResult && currStepResult.status !== 'running') {
+        if (currStepResult.status === 'suspended') {
+          // An arm a restart skips is still suspended; record it as a resumed block does.
+          executionContext.suspendedPaths[stepId] = [...executionContext.executionPath, i];
+        }
         return currStepResult;
       }
       if (!currStepResult && (perStep || timeTravel)) {

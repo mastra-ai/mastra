@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { Mastra } from '../mastra';
+import { cloneRunData } from '../storage/domains/workflows/inmemory';
 import { MockStore } from '../storage/mock';
 import { createWorkflow } from './create';
 import { createWorkflowStateReader } from './state-reader';
@@ -217,3 +218,111 @@ describe('resume labels of still-suspended steps survive a partial resume', () =
     });
   });
 });
+
+const RUN_TABLES = ['workflows', 'workflowRunHeaders', 'workflowRunEntries'] as const;
+type RunTables = Record<(typeof RUN_TABLES)[number], Map<string, any>>;
+
+async function runTablesOf(storage: MockStore): Promise<RunTables> {
+  return ((await storage.getStore('workflows')) as any).db;
+}
+
+function copyRunTables(tables: RunTables): RunTables {
+  return Object.fromEntries(RUN_TABLES.map(table => [table, cloneRunData(tables[table])])) as RunTables;
+}
+
+function restoreRunTables(tables: RunTables, copy: RunTables) {
+  for (const table of RUN_TABLES) {
+    tables[table].clear();
+    for (const [key, value] of copy[table]) tables[table].set(key, value);
+  }
+}
+
+describe.each([1, 2] as const)(
+  'resume labels survive restart() after a crash mid-resume (storage v%s)',
+  storageVersion => {
+    /** `a` hangs (the process "dies") when `crash` is given and `a` is resumed. */
+    function build(id: string, stepIds: string[], crash?: () => Promise<void>) {
+      const steps = stepIds.map(stepId =>
+        createStep({
+          id: stepId,
+          ...approvalSchemas,
+          execute: async ({ resumeData, suspend }) => {
+            if (!resumeData) {
+              await suspend({ step: stepId }, { resumeLabel: `approve-${stepId}` });
+              return { approvedBy: '' };
+            }
+            if (stepId === 'a' && crash) {
+              await crash();
+              await new Promise(() => {});
+            }
+            return { approvedBy: resumeData.approvedBy };
+          },
+        }),
+      );
+      const workflow = createWorkflow({
+        id,
+        inputSchema: z.object({}),
+        outputSchema: z.any(),
+        steps,
+        options: { validateInputs: false, storageVersion },
+      });
+      return (steps.length > 1 ? workflow.parallel(steps) : workflow.then(steps[0]!)).commit();
+    }
+
+    async function crashMidResumeOfA(id: string, stepIds: string[]) {
+      const storage = new MockStore();
+      let crashTables: RunTables | undefined;
+      let crashed!: () => void;
+      const crashReached = new Promise<void>(resolve => (crashed = resolve));
+      const first = build(id, stepIds, async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        crashTables = copyRunTables(await runTablesOf(storage));
+        crashed();
+      });
+      new Mastra({ logger: false, storage, workflows: { [id]: first } });
+
+      const run = await first.createRun();
+      expect((await run.start({ inputData: {} })).status).toBe('suspended');
+      void run.resume({ label: 'approve-a', resumeData: { approvedBy: 'alice' } });
+      await crashReached;
+
+      const freshStorage = new MockStore();
+      const second = build(id, stepIds);
+      new Mastra({ logger: false, storage: freshStorage, workflows: { [id]: second } });
+      restoreRunTables(await runTablesOf(freshStorage), crashTables!);
+      const checkpoint = await (await freshStorage.getStore('workflows'))!.loadWorkflowSnapshot({
+        workflowName: id,
+        runId: run.runId,
+      });
+      expect(checkpoint?.status).toBe('running');
+      return { workflow: second, runId: run.runId, checkpoint };
+    }
+
+    it('keeps the label of a sibling that is still suspended', async () => {
+      const { workflow, runId, checkpoint } = await crashMidResumeOfA(`restart-labels-v${storageVersion}`, ['a', 'b']);
+      expect(Object.keys(checkpoint?.resumeLabels ?? {})).toEqual(['approve-b']);
+
+      const restarted = await (await workflow.createRun({ runId })).restart();
+      expect(restarted.status).toBe('suspended');
+      expect((await readLabels(workflow, runId)).labels).toEqual(['approve-b']);
+
+      const { reader } = await readLabels(workflow, runId);
+      const resumed = await (
+        await workflow.createRun({ runId })
+      ).resume({ step: reader.getResumeLabel('approve-b')!.stepId, resumeData: { approvedBy: 'bob' } });
+      expect(resumed.status).toBe('success');
+      if (resumed.status === 'success') {
+        expect(resumed.result).toEqual({ a: { approvedBy: 'alice' }, b: { approvedBy: 'bob' } });
+      }
+      expect((await readLabels(workflow, runId)).labels).toEqual([]);
+    });
+
+    it('leaves no label behind when the restarted run finishes', async () => {
+      const { workflow, runId } = await crashMidResumeOfA(`restart-labels-single-v${storageVersion}`, ['a']);
+
+      const restarted = await (await workflow.createRun({ runId })).restart();
+      expect(restarted.status).toBe('success');
+      expect((await readLabels(workflow, runId)).labels).toEqual([]);
+    });
+  },
+);

@@ -1036,10 +1036,13 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       let currentRequestContext = params.requestContext;
       // Labels of steps that stay suspended: a skipped sibling never registers its label again.
       // The resumed step registers its own again if it suspends (foreach and nested workflow
-      // steps restore their parked iterations and steps the same way).
-      const carriedResumeLabels: Record<string, WorkflowResumeLabel> = Object.fromEntries(
-        Object.entries(resume?.resumeLabels ?? {}).filter(([, value]) => value.stepId !== resume?.steps[0]),
-      );
+      // steps restore their parked iterations and steps the same way). A restart carries every
+      // stored label: a step resumed before the crash already dropped its own.
+      const carriedResumeLabels: Record<string, WorkflowResumeLabel> = resume
+        ? Object.fromEntries(
+            Object.entries(resume.resumeLabels ?? {}).filter(([, value]) => value.stepId !== resume.steps[0]),
+          )
+        : { ...restart?.resumeLabels };
 
       if (journal && !resume && !restart) {
         // The checkpoint replaces everything stored for the run, so it's written before any step
