@@ -1,5 +1,25 @@
 # @mastra/playground-ui
 
+## 72.0.0-alpha.20
+
+### Minor Changes
+
+- Added `closeOnCommit` to `FilterBar.Input`. When set, the list closes once a condition is committed instead of reopening on the fields, for bars that mostly take a single condition. Focus stays in the input, and typing or ArrowDown reopens the list. ([#32114](https://github.com/mastra-ai/mastra/pull/32114))
+
+  ```tsx
+  <FilterBar.Input placeholder="Add a condition" closeOnCommit />
+  ```
+
+### Patch Changes
+
+- Fixed dashboards rounding small non-integer numbers: a count under a thousand now keeps up to two decimals (an average score of 0.85 reads `0.85`, not `1`), on values, tooltips and y-axis ticks. Table value columns also accept the `score` format, shown with two decimals like scores elsewhere. ([#32113](https://github.com/mastra-ai/mastra/pull/32113))
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`f12a15f`](https://github.com/mastra-ai/mastra/commit/f12a15f4c07576d8dbe2ad05f48bba706b8bb79f), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`ee7b9f1`](https://github.com/mastra-ai/mastra/commit/ee7b9f1d9716bed163f1ff53ae4657d3e69f3c83)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/react@1.17.0-alpha.19
+  - @mastra/client-js@1.63.0-alpha.19
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
 ## 72.0.0-alpha.19
 
 ### Patch Changes

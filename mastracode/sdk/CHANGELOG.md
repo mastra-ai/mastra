@@ -1,5 +1,27 @@
 # @mastra/code-sdk
 
+## 1.22.0-alpha.19
+
+### Patch Changes
+
+- Plugin skills are now listed by plugin name (`plugin:<plugin>/<skill>/SKILL.md`) in the skills catalog, and plugin skill folders are named by plugin in the filesystem instructions, instead of by their install path. A plugin installed per release (for example under `releases/<plugin>/<sha>/`) no longer changes the system prompt on every release, so Anthropic's prompt cache keeps its prefix across releases. Access is unchanged: the folders stay allowed, and the `skill` and `skill_read` tools resolve the listed location to the skill this session loaded. Activating a plugin skill now ends with a `Skill folder:` line naming its folder, so its scripts can still be run; that line lands in the conversation, not the system prompt. ([#32055](https://github.com/mastra-ai/mastra/pull/32055))
+
+  The code agent no longer adds its own skills catalog when the processors you configure already provide one (a skills processor, or on-demand skill discovery), the same rule the Agent's default follows.
+
+- Send the `x-opencode-session` header automatically for `opencode-go` models, so OpenCode Go inference no longer fails with a 400 `MissingSessionID`. A non-empty session header you set is used as-is (matched case-insensitively, and empty values are ignored), otherwise the call-time `x-thread-id` supplies the session for both generation and streaming, otherwise the model-resolution `x-thread-id` is reused, and otherwise a UUID is generated once per resolved model and reused from that model's cache entry. The `@mastra/code-sdk` release also raises its `@mastra/core` peer dependency floor to `>=1.87.0-alpha.18`, the first Core release that sends this header, so upgrading `@mastra/code-sdk` may need `@mastra/core` at `>=1.87.0-alpha.18` in the same step. ([#32060](https://github.com/mastra-ai/mastra/pull/32060))
+
+  Fixes #31918.
+
+- Fixed runs woken by a notification or signal sending the model a different tool list and system prompt than a normal turn. A woken run now gets `ask_user`, `submit_plan` and the other controller tools, its mode's tool allowlist (plan mode hides the same tools), and its mode's instructions. Before, each wake rewrote the cached prompt prefix, and the next normal turn rewrote it back. ([#32051](https://github.com/mastra-ai/mastra/pull/32051))
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`7f037cb`](https://github.com/mastra-ai/mastra/commit/7f037cbb099b489e7b365cef2c3a5f272b65055d), [`49cdb9d`](https://github.com/mastra-ai/mastra/commit/49cdb9d01b6af26f115944abfe1ce3d50b87f155), [`817595f`](https://github.com/mastra-ai/mastra/commit/817595feda02a3dbf7dfa1be376ff2be44c64df4), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`ee7b9f1`](https://github.com/mastra-ai/mastra/commit/ee7b9f1d9716bed163f1ff53ae4657d3e69f3c83)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/voice-deepgram@0.13.6-alpha.0
+  - @mastra/libsql@1.33.0-alpha.7
+  - @mastra/pg@1.39.0-alpha.8
+  - @mastra/client-js@1.63.0-alpha.19
+  - @mastra/mcp@2.12.0-alpha.2
+
 ## 1.22.0-alpha.18
 
 ### Patch Changes

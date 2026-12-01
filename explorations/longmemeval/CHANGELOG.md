@@ -1,5 +1,14 @@
 # @mastra/longmemeval
 
+## 1.1.46-alpha.19
+
+### Patch Changes
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`49cdb9d`](https://github.com/mastra-ai/mastra/commit/49cdb9d01b6af26f115944abfe1ce3d50b87f155), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/libsql@1.33.0-alpha.7
+  - @mastra/rag@2.8.3-alpha.4
+
 ## 1.1.46-alpha.18
 
 ### Patch Changes

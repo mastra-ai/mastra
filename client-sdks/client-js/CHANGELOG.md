@@ -1,5 +1,16 @@
 # @mastra/client-js
 
+## 1.63.0-alpha.19
+
+### Minor Changes
+
+- The integration connections list now shows admins each connection owner's name and avatar instead of a raw user ID. When the configured auth provider can look users up, `GET /tool-providers/:providerId/connections` adds an optional `author` object (`id`, `name`, `email`, `avatarUrl`) to each connection. Connections whose owner can't be resolved keep only `authorId`. ([#31948](https://github.com/mastra-ai/mastra/pull/31948))
+
+### Patch Changes
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88)]:
+  - @mastra/core@1.87.0-alpha.19
+
 ## 1.63.0-alpha.18
 
 ### Patch Changes

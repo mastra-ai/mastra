@@ -1,5 +1,20 @@
 # mastracode
 
+## 0.51.0-alpha.20
+
+### Patch Changes
+
+- Plugin skills are now listed by plugin name (`plugin:<plugin>/<skill>/SKILL.md`) in the skills catalog, and plugin skill folders are named by plugin in the filesystem instructions, instead of by their install path. A plugin installed per release (for example under `releases/<plugin>/<sha>/`) no longer changes the system prompt on every release, so Anthropic's prompt cache keeps its prefix across releases. Access is unchanged: the folders stay allowed, and the `skill` and `skill_read` tools resolve the listed location to the skill this session loaded. Activating a plugin skill now ends with a `Skill folder:` line naming its folder, so its scripts can still be run; that line lands in the conversation, not the system prompt. ([#32055](https://github.com/mastra-ai/mastra/pull/32055))
+
+  The code agent no longer adds its own skills catalog when the processors you configure already provide one (a skills processor, or on-demand skill discovery), the same rule the Agent's default follows.
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`49cdb9d`](https://github.com/mastra-ai/mastra/commit/49cdb9d01b6af26f115944abfe1ce3d50b87f155), [`817595f`](https://github.com/mastra-ai/mastra/commit/817595feda02a3dbf7dfa1be376ff2be44c64df4), [`f12a6d1`](https://github.com/mastra-ai/mastra/commit/f12a6d1d53c44662683956a5eaf9af9111ce4c80), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`52e24bb`](https://github.com/mastra-ai/mastra/commit/52e24bbdc13b0f3f91161026c5d9aa27cb58ecc6)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/libsql@1.33.0-alpha.7
+  - @mastra/pg@1.39.0-alpha.8
+  - @mastra/code-sdk@1.22.0-alpha.19
+  - @mastra/mcp@2.12.0-alpha.2
+
 ## 0.51.0-alpha.19
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @mastra/hono
 
+## 1.7.29-alpha.19
+
+### Patch Changes
+
+- Updated dependencies [[`44bebdf`](https://github.com/mastra-ai/mastra/commit/44bebdf83f6d6904b2ab5c095d25c67040429bfa), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`ee7b9f1`](https://github.com/mastra-ai/mastra/commit/ee7b9f1d9716bed163f1ff53ae4657d3e69f3c83), [`414c518`](https://github.com/mastra-ai/mastra/commit/414c5187273239b3803543a7fca69fc70649cf4d)]:
+  - @mastra/server@1.87.0-alpha.19
+  - @mastra/core@1.87.0-alpha.19
+
 ## 1.7.29-alpha.18
 
 ### Patch Changes

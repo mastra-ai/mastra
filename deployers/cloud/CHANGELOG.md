@@ -1,5 +1,13 @@
 # @mastra/deployer-cloud
 
+## 1.87.0-alpha.19
+
+### Patch Changes
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/deployer@1.87.0-alpha.19
+
 ## 1.87.0-alpha.18
 
 ### Patch Changes

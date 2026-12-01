@@ -1,5 +1,21 @@
 # mastra
 
+## 1.41.0-alpha.19
+
+### Minor Changes
+
+- Added support for templates in a folder of a GitHub repository. Pass the folder to `--template` in degit format, `<owner>/<repository>[/<path>][#<ref>]`. Only that folder is installed, so it must be a standalone Mastra project. ([#32106](https://github.com/mastra-ai/mastra/pull/32106))
+
+  ```bash
+  npx create-mastra@latest my-app --template mastra-ai/mastra/templates/template-agent-harness#main
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/deployer@1.87.0-alpha.19
+
 ## 1.41.0-alpha.18
 
 ### Patch Changes

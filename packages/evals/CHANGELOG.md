@@ -1,5 +1,20 @@
 # @mastra/evals
 
+## 1.10.13-alpha.3
+
+### Patch Changes
+
+- Fixed nine built-in code scorers crashing when attached to a workflow step: content similarity, keyword coverage, textual difference, tone, and the `includes`, `excludes`, `equals`, `matches` and `similarity` checks. They now score the text in the step's input and output values, and the score is saved. ([#32098](https://github.com/mastra-ai/mastra/pull/32098))
+
+  In multi-turn `runEvals`, content similarity no longer crashes, and the content similarity, keyword coverage, textual difference and completeness scorers now compare the first turn's message with every turn's reply.
+
+- Fixed the completeness scorer throwing `Cannot read properties of undefined (reading 'some')` when attached to a workflow step. It now scores the text in the step's input and output values, whatever their field names, and the score is saved. ([#31990](https://github.com/mastra-ai/mastra/pull/31990))
+
+- Fixed the rubric scorer so every configured criterion is graded, with a criterion the judge leaves out counted as not satisfied. A scorer with no rubric still passes by default. ([#31987](https://github.com/mastra-ai/mastra/pull/31987))
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88)]:
+  - @mastra/core@1.87.0-alpha.19
+
 ## 1.10.13-alpha.2
 
 ### Patch Changes

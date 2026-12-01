@@ -1,5 +1,22 @@
 # @mastra/server
 
+## 1.87.0-alpha.19
+
+### Minor Changes
+
+- The integration connections list now shows admins each connection owner's name and avatar instead of a raw user ID. When the configured auth provider can look users up, `GET /tool-providers/:providerId/connections` adds an optional `author` object (`id`, `name`, `email`, `avatarUrl`) to each connection. Connections whose owner can't be resolved keep only `authorId`. ([#31948](https://github.com/mastra-ai/mastra/pull/31948))
+
+### Patch Changes
+
+- Keep custom-route abort signals alive after production bundling so client disconnects still stop streamed agent runs. Fixes #31937. ([#32083](https://github.com/mastra-ai/mastra/pull/32083))
+
+- Fixed the scorers list showing a scorer twice when it is used on a workflow step. Studio's Scorers page and the experiment scorer picker now show one entry per scorer, with its workflow links. ([#31991](https://github.com/mastra-ai/mastra/pull/31991))
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`c9ecc93`](https://github.com/mastra-ai/mastra/commit/c9ecc933909d2ff384f0ac4b97a809e878ea93fa), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/mcp-apps-components@0.3.1-alpha.0
+  - @mastra/mcp@2.12.0-alpha.2
+
 ## 1.87.0-alpha.18
 
 ### Patch Changes

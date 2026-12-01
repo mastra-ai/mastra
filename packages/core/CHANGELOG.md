@@ -1,5 +1,17 @@
 # @mastra/core
 
+## 1.87.0-alpha.19
+
+### Patch Changes
+
+- Fixed dataset experiment scores for agent targets so they carry the agent run's span id and show on the item's trace in Studio, like live scores do. ([#31992](https://github.com/mastra-ai/mastra/pull/31992))
+
+- `@mastra/core` now ships the official `mastra` agent skill in its npm package under `skills/mastra`, so skills tooling such as pnpm's agent-skills support and `npx skills experimental_sync` can pick it up from your installed dependencies. The skill is kept in sync with github.com/mastra-ai/skills. ([#31966](https://github.com/mastra-ai/mastra/pull/31966))
+
+- Send the `x-opencode-session` header automatically for `opencode-go` models, so OpenCode Go inference no longer fails with a 400 `MissingSessionID`. A non-empty session header you set is used as-is (matched case-insensitively, and empty values are ignored), otherwise the call-time `x-thread-id` supplies the session for both generation and streaming, otherwise the model-resolution `x-thread-id` is reused, and otherwise a UUID is generated once per resolved model and reused from that model's cache entry. The `@mastra/code-sdk` release also raises its `@mastra/core` peer dependency floor to `>=1.87.0-alpha.18`, the first Core release that sends this header, so upgrading `@mastra/code-sdk` may need `@mastra/core` at `>=1.87.0-alpha.18` in the same step. ([#32060](https://github.com/mastra-ai/mastra/pull/32060))
+
+  Fixes #31918.
+
 ## 1.87.0-alpha.18
 
 ### Minor Changes

@@ -1,5 +1,29 @@
 # @mastra/factory
 
+## 0.32.0-alpha.19
+
+### Minor Changes
+
+- Adoption onto the workflow board engine now matches the state cards are really in, across restarts, rolling deploys and switches back to the default engine. Factory checks open cards again every five minutes and takes on any card its run doesn't hold on its board and in its phase. After a stretch on the default engine it takes every open card on afresh, while a deployment already on the workflow engine keeps its cards' records when it upgrades. A card is adopted by its own phase's run, keeps the moves and run ends its run already heard, and one project's unreadable cards no longer stop the others. A walk that adopts nothing costs two queries. ([#32046](https://github.com/mastra-ai/mastra/pull/32046))
+
+  ```ts
+  import { MastraFactory, createWorkflowBoardEngine } from '@mastra/factory';
+
+  // Switching back and forth is safe: each switch to this engine takes open cards on afresh.
+  const factory = new MastraFactory({ storage, boardEngine: createWorkflowBoardEngine });
+  ```
+
+  A custom engine can let the walk skip cards it holds through the new optional `holdsWhereTheyAre()` member, and reads whether a card's session holds a run parked on a person's answer through `context.runs.parked({ ...card, role })`, where `role` is the session context of the card's phase.
+
+### Patch Changes
+
+- Updated dependencies [[`aeb2e2e`](https://github.com/mastra-ai/mastra/commit/aeb2e2e0d8f6994857bf1632ce905ad0ed47b418), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`f5a0e03`](https://github.com/mastra-ai/mastra/commit/f5a0e03b30844c1e84c20007fe8a1df39e477fbb), [`f12a6d1`](https://github.com/mastra-ai/mastra/commit/f12a6d1d53c44662683956a5eaf9af9111ce4c80), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`52e24bb`](https://github.com/mastra-ai/mastra/commit/52e24bbdc13b0f3f91161026c5d9aa27cb58ecc6)]:
+  - @mastra/auth-studio@1.5.0-alpha.1
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/platform-workspace@1.15.0-alpha.4
+  - @mastra/code-sdk@1.22.0-alpha.19
+  - @mastra/mcp@2.12.0-alpha.2
+
 ## 0.32.0-alpha.18
 
 ### Patch Changes

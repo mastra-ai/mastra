@@ -1,5 +1,15 @@
 # @mastra/e2b-desktop
 
+## 0.1.16-alpha.1
+
+### Patch Changes
+
+- Updated the `glob` dependency to 14.0.6. ([#32068](https://github.com/mastra-ai/mastra/pull/32068))
+
+- Updated dependencies [[`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`f5a0e03`](https://github.com/mastra-ai/mastra/commit/f5a0e03b30844c1e84c20007fe8a1df39e477fbb), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/e2b@0.18.2-alpha.3
+
 ## 0.1.16-alpha.0
 
 ### Patch Changes
