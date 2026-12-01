@@ -7,7 +7,7 @@ Added `ProgressStatus`, a status line for long waits such as provisioning, deplo
 ```tsx
 import { ProgressStatus } from '@mastra/playground-ui/components/ProgressStatus';
 
-// Sentences shown in order, every 3 seconds, holding on the last
+// Sentences shown in order, every 3 seconds, holding on the last (or `order="loop"` / `order="shuffle"`)
 <ProgressStatus messages={['Creating a database…', 'Applying migrations…', 'Almost there…']} />
 
 // One sentence from real progress: it rolls whenever it changes

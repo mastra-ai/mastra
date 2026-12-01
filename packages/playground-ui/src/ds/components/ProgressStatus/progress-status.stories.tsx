@@ -33,6 +33,11 @@ type Story = StoryObj<typeof ProgressStatus>;
 /** Steps one after another, holding on the last: for a wait whose stages are known but not reported. */
 export const Sequence: Story = {};
 
+/** Goes through the messages in order and starts over: for a wait that repeats the same stages, such as a deploy. */
+export const Loop: Story = {
+  args: { order: 'loop' },
+};
+
 /** Picks another message at random every interval: for a wait with no real stages, such as an experiment run. */
 export const Shuffle: Story = {
   args: {

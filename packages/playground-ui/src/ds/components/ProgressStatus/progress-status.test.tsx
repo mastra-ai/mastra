@@ -38,6 +38,15 @@ describe('ProgressStatus', () => {
     expect(said()).toBe(steps[2]);
   });
 
+  it('loops through the messages in order', () => {
+    render(<ProgressStatus messages={steps} intervalMs={1000} order="loop" />);
+
+    advance(2000);
+    expect(said()).toBe(steps[2]);
+    advance(1000);
+    expect(said()).toBe(steps[0]);
+  });
+
   it('shuffles to another message after each interval, never repeating the one shown', () => {
     render(<ProgressStatus messages={steps} intervalMs={1000} order="shuffle" />);
 

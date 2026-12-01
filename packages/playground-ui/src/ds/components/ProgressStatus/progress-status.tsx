@@ -5,7 +5,7 @@ import { RollingText } from '@/ds/components/RollingText';
 import { Spinner } from '@/ds/components/Spinner';
 import { cn } from '@/lib/utils';
 
-export type ProgressStatusOrder = 'sequence' | 'shuffle';
+export type ProgressStatusOrder = 'sequence' | 'loop' | 'shuffle';
 
 export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'children'> {
   /**
@@ -15,8 +15,10 @@ export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'child
   messages: string | readonly string[];
   /** How long each of several messages stays up. */
   intervalMs?: number;
-  /** `sequence` goes through the messages in order and stays on the last; `shuffle` starts on the first and then keeps
-   * picking another at random. */
+  /**
+   * `sequence` goes through the messages in order and stays on the last; `loop` goes through them in order and starts
+   * over; `shuffle` starts on the first and then keeps picking another at random.
+   */
   order?: ProgressStatusOrder;
   /** Shown before the text. Defaults to a small spinner; `false` leaves it out, e.g. when the page shows one already. */
   icon?: ReactNode | false;
@@ -29,6 +31,7 @@ const randomIndex = (count: number) => Math.floor(Math.random() * count);
 function nextIndex(current: number, count: number, order: ProgressStatusOrder): number {
   // Skips ahead by 1 to count - 1, so the next pick is random but never the current message.
   if (order === 'shuffle') return (current + 1 + randomIndex(count - 1)) % count;
+  if (order === 'loop') return (current + 1) % count;
   return Math.min(current + 1, count - 1);
 }
 
