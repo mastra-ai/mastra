@@ -24,7 +24,7 @@ type Issue = { message: string; path?: PropertyKey[] };
 type Captured<T> = { output: T; warnings: string[]; errors: string[]; crashed?: string };
 type Validation = { isPromise: boolean; result: { value?: unknown; issues?: Issue[] } };
 
-const fixture = join(import.meta.dirname, '__fixtures__', 'json-schema-worker', 'index.ts');
+const fixture = join(import.meta.dirname, '__tests__', 'fixtures', 'json-schema-worker', 'index.ts');
 
 /** A real MCP server in Node, speaking the wire protocol, so the Worker's MCPClient validates real responses. */
 function startMcpServer(): Promise<HttpServer> {

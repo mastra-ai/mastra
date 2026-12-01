@@ -1,4 +1,4 @@
-// Runs in workerd (see ../../workerd-json-schema-validation.test.ts). Workers forbid code generation from
+// Runs in workerd (see ../../../workerd-json-schema-validation.test.ts). Workers forbid code generation from
 // strings while handling a request, so every validation below runs inside `fetch`.
 import { jsonSchema, tool as aiTool } from '@internal/ai-v6';
 import { Agent } from '@mastra/core/agent';
