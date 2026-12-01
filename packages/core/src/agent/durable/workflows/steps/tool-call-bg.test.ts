@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
+import { TOOL_ABORT_NOTICE } from '../../../../loop/shared/tool-abort-grace';
+import { MastraTimeoutError } from '../../../../loop/timeout';
 import { BACKGROUND_WORK_CONTEXT } from '../../../../processors/background-work-signals';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import { globalRunRegistry } from '../../run-registry';
@@ -9,7 +11,8 @@ vi.mock('../../../../background-tasks/create', () => ({
   createBackgroundTask: vi.fn(),
 }));
 
-vi.mock('../../../../background-tasks/resolve-config', () => ({
+vi.mock('../../../../background-tasks/resolve-config', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../../background-tasks/resolve-config')>()),
   resolveBackgroundConfig: vi.fn(),
 }));
 
@@ -202,7 +205,7 @@ describe('durable tool-call background task dispatch', () => {
 
     const result = await executeStep(pubsub, initData);
 
-    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: undefined });
+    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal) });
     expect(result.result).toEqual(authoritativeResult);
     expect(result.providerMetadata).toMatchObject({
       mastra: { backgroundTask: { taskId: 'task-awaited', status: 'completed' } },
@@ -210,7 +213,7 @@ describe('durable tool-call background task dispatch', () => {
     expect(messageList.updateToolInvocation).toHaveBeenCalledTimes(1);
   });
 
-  it('stops awaiting background work when the durable run is aborted', async () => {
+  it.each(['abort', 'deadline'] as const)('preserves the run %s outcome while awaiting background work', async stop => {
     const pubsub = mockPubsub();
     const abortController = new AbortController();
     setupRegistry({ abortSignal: abortController.signal });
@@ -241,9 +244,48 @@ describe('durable tool-call background task dispatch', () => {
 
     const execution = executeStep(pubsub, initData);
     await vi.waitFor(() => expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: abortController.signal }));
-    abortController.abort(new Error('durable run aborted'));
+    abortController.abort(
+      stop === 'deadline'
+        ? new MastraTimeoutError({ timeoutType: 'total', timeoutMs: 100 })
+        : new Error('durable run aborted'),
+    );
 
-    await expect(execution).rejects.toThrow('durable run aborted');
+    await expect(execution).resolves.toMatchObject({
+      ...baseInput(),
+      result: TOOL_ABORT_NOTICE,
+      aborted: true,
+      ...(stop === 'deadline' ? { deadlineTimeout: { timeoutType: 'total', timeoutMs: 100 } } : { runAborted: true }),
+    });
+  });
+
+  it.each([false, true])('propagates unrelated background wait errors when the run is aborted: %s', async aborted => {
+    const pubsub = mockPubsub();
+    const abortController = new AbortController();
+    setupRegistry({ abortSignal: abortController.signal });
+    const waitError = new Error('background wait failed');
+
+    vi.mocked(resolveBackgroundConfig).mockReturnValue({
+      runInBackground: true,
+      disposition: 'awaited',
+      timeoutMs: 30_000,
+      maxRetries: 0,
+    } as any);
+
+    const waitForCompletion = vi.fn(async () => {
+      if (aborted) abortController.abort(new Error('durable run aborted'));
+      throw waitError;
+    });
+    vi.mocked(createBackgroundTask).mockReturnValue({
+      dispatch: vi.fn().mockResolvedValue({ task: { id: 'task-wait-error' }, fallbackToSync: false }),
+      checkIfExisting: vi.fn().mockResolvedValue(undefined),
+      checkIfRunning: vi.fn().mockResolvedValue(false),
+      restart: vi.fn(),
+      task: { id: 'task-wait-error' },
+      cancel: vi.fn(),
+      waitForCompletion,
+    } as any);
+
+    await expect(executeStep(pubsub, makeInitData())).rejects.toBe(waitError);
   });
 
   it('reconciles an awaited task that completed before workflow replay without dispatching a duplicate', async () => {
@@ -295,7 +337,7 @@ describe('durable tool-call background task dispatch', () => {
 
     expect(dispatch).not.toHaveBeenCalled();
     expect(checkIfRunning).not.toHaveBeenCalled();
-    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: undefined });
+    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal) });
     expect(result.result).toEqual(authoritativeResult);
     expect(result.providerMetadata).toMatchObject({
       mastra: { backgroundTask: { taskId: terminalTask.id, status: 'completed' } },
@@ -795,7 +837,7 @@ describe('durable tool-call background task dispatch', () => {
 
     const result = await executeStep(pubsub, initData, undefined, testCase.resumeData);
 
-    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: undefined });
+    expect(waitForCompletion).toHaveBeenCalledWith({ abortSignal: expect.any(AbortSignal) });
     expect(result.result).toEqual(authoritativeResult);
     expect(result.providerMetadata).toMatchObject({
       mastra: { backgroundTask: { taskId, status: 'completed' } },
@@ -1476,5 +1518,57 @@ describe('durable tool-call background resume with falsy payload (#22363 parity)
     expect(resume).not.toHaveBeenCalled();
     expect(dispatch).toHaveBeenCalled();
     expect(result.result).toContain('Background task started');
+  });
+});
+
+describe('durable tool-call model override policy (#31614, #31612)', () => {
+  const captureOverrides = () => {
+    const seen: unknown[] = [];
+    vi.mocked(resolveBackgroundConfig).mockImplementation((opts: any) => {
+      seen.push(opts.llmBgOverrides);
+      return { runInBackground: false, disposition: 'foreground', timeoutMs: 30_000, maxRetries: 0 } as any;
+    });
+    return seen;
+  };
+
+  // An agent-wide `modelOverrides: false` (tools: 'all') must drop a stray
+  // `_background` before the dispatch ladder, so a policy that also applies to
+  // the regular loop applies identically in the durable path. The override is
+  // stripped, so the resolved config sees no per-call override and the tool
+  // receives args without the internal key.
+  it('strips a disallowed `_background` override before the dispatch ladder', async () => {
+    const pubsub = mockPubsub();
+    const { entry } = setupRegistry({
+      backgroundTasksConfig: { tools: 'all', modelOverrides: false },
+    });
+    const initData = makeInitData();
+    const seen = captureOverrides();
+
+    await executeStep(pubsub, initData, {
+      toolCallId: TOOL_CALL_ID,
+      toolName: TOOL_NAME,
+      args: { topic: 'quantum', _background: { enabled: true } },
+    });
+
+    expect(seen).toEqual([undefined]);
+    expect(entry.tools[TOOL_NAME].execute).toHaveBeenCalledWith({ topic: 'quantum' }, expect.anything());
+  });
+
+  // Control: without an agent-wide override opt-out the same `_background`
+  // reaches the dispatch ladder, proving the previous test exercises the new
+  // policy rather than the pre-existing `_background` stripping.
+  it('honors an allowed `_background` override', async () => {
+    const pubsub = mockPubsub();
+    setupRegistry();
+    const initData = makeInitData();
+    const seen = captureOverrides();
+
+    await executeStep(pubsub, initData, {
+      toolCallId: TOOL_CALL_ID,
+      toolName: TOOL_NAME,
+      args: { topic: 'quantum', _background: { enabled: true } },
+    });
+
+    expect(seen).toEqual([{ enabled: true }]);
   });
 });

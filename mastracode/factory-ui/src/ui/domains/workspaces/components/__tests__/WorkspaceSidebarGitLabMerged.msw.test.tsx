@@ -5,9 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import type { PullRequestSubscription } from '../../../factory/services/githubSubscriptions';
-import type { WorkItemSessionRef } from '../../../factory/services/workItems';
+import type { WorkItemSessionRef } from '@internal/factory-contract';
 import type { FactoryUserSession } from '../../services/user-sessions';
 import { SessionsSection } from '../SessionsSection';
 import { LIVE_SESSION, testChatSession } from './fixtures/sessionsSection';
@@ -84,6 +84,7 @@ function stubSidebar(status: PullRequestSubscription['status']) {
         pullRequestNumber: MERGE_REQUEST_IID,
         status,
         url: `https://gitlab.com/${PROJECT_PATH}/-/merge_requests/${MERGE_REQUEST_IID}`,
+        updatedAt: '2026-07-22T00:00:00.000Z',
       };
       const matches = url.searchParams.get('threadId') === 'review-thread';
       return HttpResponse.json({ subscriptions: matches ? [subscription] : [] });

@@ -12,9 +12,11 @@ import {
   resolveObservabilityContext,
 } from '../../observability';
 import type { ObservabilityContext, Span } from '../../observability';
+import { getSpanErrorOrigin, setSpanErrorOrigin } from '../../observability/error-count';
 import { executeWithContext } from '../../observability/utils';
 import { ToolStream } from '../../tools/stream';
 import type { DynamicArgument } from '../../types';
+import { resolveDynamicArgument } from '../../utils/dynamic-argument';
 import {
   HAND_BACK_STATE_SYMBOL,
   PARENT_STATE_SYMBOL,
@@ -38,9 +40,11 @@ import type {
   WorkflowResumeLabel,
 } from '../types';
 import {
+  applyStateDelta,
   validateStepInput,
   createDeprecationProxy,
   defineLazyWriter,
+  defineStateAccessors,
   omitPriorCompletionFields,
   runCountDeprecationMessage,
   validateStepResumeData,
@@ -148,6 +152,9 @@ export async function executeStep(
       step,
     });
 
+  // The step this resume targets, whether or not it carried a payload (issue #31873).
+  const isResumeTarget = resume?.steps[0] === step.id;
+
   let resumeDataToUse: unknown;
   if (timeTravelResumeData !== undefined && !timeTravelResumeValidationError) {
     resumeDataToUse = timeTravelResumeData;
@@ -156,18 +163,42 @@ export async function executeStep(
       stepId: step.id,
       error: timeTravelResumeValidationError.message,
     });
-  } else if (resume?.steps[0] === step.id) {
+  } else if (isResumeTarget) {
     resumeDataToUse = resume?.resumePayload;
   } else if (restart?.activeStepsPath?.[step.id] && stepResults[step.id]?.status === 'running') {
     // A resumed step that was in flight when the process died re-runs with its original resume data.
     resumeDataToUse = (stepResults[step.id] as { resumePayload?: unknown }).resumePayload;
   }
 
-  // Extract suspend data if this step was previously suspended
-  // A resumed step re-run after a crash is stored as 'running' but still carries its suspendPayload.
   const priorStatus = stepResults[step.id]?.status;
+  const hasResumeData = resumeDataToUse !== undefined;
+  const isForeachIteration = executionContext.foreachIndex !== undefined;
+
+  // A resume with no `resumeData` (e.g. `run.resume({ step })`) still records its start so a
+  // crash/restart resumes from it instead of replaying the suspension (issue #31873). During a
+  // `restart()` the original `resume` object is gone, so the same call shape is recognized from
+  // the persisted evidence: the resumed step is in flight (`running`) and kept its `suspendPayload`.
+  // A nested workflow step is excluded: its parent re-enters it to continue a run whose nested
+  // child was resumed, the nested run holds the parent's lease until it finishes, and recording
+  // that re-entry would flip the parent's persisted status to `running` before the hand-back.
+  const isPayloadFreeResumeTarget =
+    step.component !== 'WORKFLOW' &&
+    !isForeachIteration &&
+    (isResumeTarget ||
+      (restart?.activeStepsPath?.[step.id] !== undefined &&
+        priorStatus === 'running' &&
+        stepResults[step.id]?.suspendPayload !== undefined));
+
+  // Whether this start write may overwrite the stored `suspended` snapshot with `running`.
+  // A foreach iteration keeps the existing per-iteration handling, so the exception never applies
+  // there (a resume carrying data still must not overwrite the suspended step record early).
+  const recordResumedStepStartException = (hasResumeData || isPayloadFreeResumeTarget) && !isForeachIteration;
+
+  // Extract suspend data if this step was previously suspended. A payload-free resume of a
+  // step stored as `running` must keep reading its `suspendPayload`, exactly as a resume with
+  // data does, so a restart after another crash still restores the original suspend data.
   let suspendDataToUse =
-    priorStatus === 'suspended' || (priorStatus === 'running' && resumeDataToUse !== undefined)
+    priorStatus === 'suspended' || (priorStatus === 'running' && (hasResumeData || isPayloadFreeResumeTarget))
       ? stepResults[step.id]?.suspendPayload
       : undefined;
 
@@ -191,7 +222,6 @@ export async function executeStep(
     suspendDataToUse = userSuspendData;
   }
 
-  const hasResumeData = resumeDataToUse !== undefined;
   const startTime = hasResumeData ? undefined : Date.now();
   const resumeTime = hasResumeData ? Date.now() : undefined;
 
@@ -201,7 +231,8 @@ export async function executeStep(
     ...omitForeachProgress(omitPriorCompletionFields((stepResults[step.id] ?? {}) as Record<string, unknown>)),
     ...(hasResumeData ? { resumePayload: resumeDataToUse } : { payload: inputData, resumePayload: undefined }),
     // Keep the suspend payload while the resumed step runs so a restart after a crash still sees it.
-    ...(hasResumeData && stepResults[step.id]?.suspendPayload !== undefined
+    // A payload-free resume records its start too, so the payload has to stay on that record.
+    ...((hasResumeData || isPayloadFreeResumeTarget) && stepResults[step.id]?.suspendPayload !== undefined
       ? { suspendPayload: stepResults[step.id]?.suspendPayload }
       : {}),
     ...(startTime ? { startedAt: startTime } : {}),
@@ -266,7 +297,7 @@ export async function executeStep(
       workflowStatus: 'running',
       requestContext,
       phase: 'start',
-      recordResumedStepStart: resumeDataToUse !== undefined && executionContext.foreachIndex === undefined,
+      recordResumedStepStart: recordResumedStepStartException,
       // A foreach's iterations all run this step, so their writes would name the same step at the
       // same time. Its result is written when the foreach ends. A loop runs one iteration at a time
       // and can't be a parallel or branch arm, so nothing else of the run is in flight here: the
@@ -326,13 +357,15 @@ export async function executeStep(
       // End the step span with the nested workflow result
       if (stepSpan) {
         if (workflowResult.status === 'failed') {
+          const failure = getErrorFromUnknown(workflowResult.error, { supportSerialization: false });
+          const origin = getSpanErrorOrigin(workflowResult.error);
+          if (origin) setSpanErrorOrigin(failure, origin);
           await engine.errorStepSpan({
             span: stepSpan as Span<SpanType.WORKFLOW_STEP>,
             operationId: `workflow.${workflowId}.run.${runId}.step.${step.id}.span.error`,
             errorOptions: {
               ...workflowTermination(workflowResult),
-              error:
-                workflowResult.error instanceof Error ? workflowResult.error : new Error(String(workflowResult.error)),
+              error: failure,
               attributes: { status: 'failed' },
             },
           });
@@ -412,6 +445,7 @@ export async function executeStep(
         resumeLabels: Record<string, WorkflowResumeLabel>;
         stateUpdate: any;
         stateBase?: Record<string, unknown>;
+        stateDelta?: Record<string, unknown>;
         requestContextUpdate: Record<string, any> | null;
       } = {
         suspendedPaths: {},
@@ -507,6 +541,7 @@ export async function executeStep(
         };
       }
 
+      // A nested run hands back its state with the version of this run's state it started from.
       const setState = async (state: any, base?: Record<string, unknown>) => {
         const { stateData, validationError: stateValidationError } = await validateStepStateData({
           stateData: state,
@@ -517,7 +552,57 @@ export async function executeStep(
           throw stateValidationError;
         }
         contextMutations.stateUpdate = stateData;
+        // Replacing the pending state also drops pending updateState changes, so an earlier update
+        // can't override this call when the step's mutations are applied.
+        contextMutations.stateDelta = undefined;
         contextMutations.stateBase = base;
+      };
+
+      // The state as this step sees it, with its own setState and updateState changes, in call order:
+      // the pending state replaces what earlier calls left, then the delta applies on top.
+      const stateView = (): Record<string, any> => {
+        const base = contextMutations.stateUpdate
+          ? { ...executionContext.state, ...contextMutations.stateUpdate }
+          : executionContext.state;
+        if (!contextMutations.stateDelta) return base;
+        const view = { ...base };
+        applyStateDelta(view, contextMutations.stateDelta);
+        return view;
+      };
+
+      const mergeIntoStateView = (update: Record<string, unknown> | null | undefined) => {
+        const changes = update ?? {};
+        const merged = { ...stateView() };
+        applyStateDelta(merged, changes);
+        return { changes, merged };
+      };
+
+      // updateState merges its top-level keys into the state and validates the result.
+      // Only the keys it was given change: a key the step's stateSchema strips isn't set.
+      const updateState = async (update: Record<string, unknown> | null | undefined) => {
+        const { changes, merged } = mergeIntoStateView(update);
+        const { stateData, validationError: stateValidationError } = await validateStepStateData({
+          stateData: merged,
+          step,
+          validateInputs: engine.options?.validateInputs ?? true,
+        });
+        if (stateValidationError) {
+          throw stateValidationError;
+        }
+        // Record only the given keys, so a key set to undefined is removed when the step's mutations
+        // are applied instead of becoming an own property that holds undefined.
+        const delta = { ...contextMutations.stateDelta };
+        for (const [key, value] of Object.entries(changes)) {
+          if (value === undefined) delta[key] = undefined;
+          else if (Object.prototype.hasOwnProperty.call(stateData, key)) delta[key] = stateData[key];
+        }
+        contextMutations.stateDelta = delta;
+      };
+
+      // A nested run hands back its whole state, so its partial update is merged first.
+      const updateNestedState = async (update: Record<string, unknown> | null | undefined) => {
+        const { merged } = mergeIntoStateView(update);
+        await setState(merged);
       };
 
       const stepParams = {
@@ -532,7 +617,9 @@ export async function executeStep(
         actor,
         inputData,
         state: executionContext.state,
+        // A nested workflow hands back its state through the internal path, as on v1.
         setState: (state: any) => setState(state),
+        updateState: (state: any) => (isNestedWorkflow ? updateNestedState(state) : updateState(state)),
         retryCount,
         resumeData: resumeDataToUse,
         suspendData: suspendDataToUse,
@@ -628,7 +715,7 @@ export async function executeStep(
       };
       const output = await runStep(
         defineLazyWriter(
-          stepParams,
+          defineStateAccessors(stepParams, stateView, !!journal && !isNestedWorkflow),
           () =>
             new ToolStream(
               {
@@ -758,6 +845,7 @@ export async function executeStep(
           : executionContext.state,
       }),
       stateBase: stepRetryResult.ok ? stepRetryResult.result.contextMutations.stateBase : undefined,
+      stateDelta: stepRetryResult.ok ? stepRetryResult.result.contextMutations.stateDelta : undefined,
     },
     // Serialize requestContext only for engines that restore it from
     // serialized results (Inngest memoization); the default engine keeps
@@ -788,9 +876,7 @@ export async function runScorersForStep(params: RunScorersParams): Promise<void>
   let scorersToUse = scorers;
   if (typeof scorersToUse === 'function') {
     try {
-      scorersToUse = await scorersToUse({
-        requestContext: requestContext,
-      });
+      scorersToUse = await resolveDynamicArgument(scorersToUse, { requestContext });
     } catch (e) {
       const errorInstance = getErrorFromUnknown(e, { serializeStack: false });
       const mastraError = new MastraError(

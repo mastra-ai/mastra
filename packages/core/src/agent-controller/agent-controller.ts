@@ -25,9 +25,15 @@ import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '..
 import type { MastraCompositeStore } from '../storage/base';
 import type { MemoryStorage } from '../storage/domains/memory/base';
 import { InMemoryMemory } from '../storage/domains/memory/inmemory';
-import type { ObservationalMemoryRecord, StorageListMessagesInput, StorageListMessagesOutput } from '../storage/types';
+import type {
+  ObservationalMemoryRecord,
+  StorageCloneThreadInput,
+  StorageListMessagesInput,
+  StorageListMessagesOutput,
+} from '../storage/types';
 import { validateStorageMetadataFilter } from '../storage/utils';
 import type { DynamicArgument } from '../types';
+import { resolveDynamicArgument } from '../utils/dynamic-argument';
 import type { Workspace } from '../workspace/workspace';
 
 import { SessionNotStartedError } from './errors';
@@ -40,6 +46,7 @@ import {
   THREAD_OWNER_ID_CONTEXT_KEY,
   isReservedThreadMetadataKey,
   migratePersistedModelSelection,
+  readPermissionRules,
   runModelPersistenceOperation,
 } from './session';
 import type { SessionState, SharedRunOptions, ThreadDataStore } from './session';
@@ -69,6 +76,8 @@ import type {
   ToolCategory,
 } from './types';
 import { createEmptyTokenUsage } from './types';
+import type { ControllerRunBinding } from './worker-run-binding';
+import { CONTROLLER_RUN_BINDING_KEY, restoredWorkerControllerContexts } from './worker-run-binding';
 
 function validateModes(modes: AgentControllerMode[]): void {
   const modeIds = new Set<string>();
@@ -125,7 +134,7 @@ const FABLE_FALLBACK_MODEL = 'claude-opus-4-8';
  * capped and ends with `reason:"complete"` after a few steps — the agent stops
  * mid-task even though it promised to continue. See {@link buildSharedRunOptions}.
  */
-const CONTROLLER_MAX_STEPS = 1000;
+const DEFAULT_CONTROLLER_MAX_STEPS = 1000;
 
 /**
  * Returns Anthropic `providerOptions` that enable a server-side fallback to
@@ -286,9 +295,13 @@ export class AgentController<TState = {}> {
       this.#channels.__setController(this);
     }
     // Gateway manager merges configured gateways with the router defaults
-    // (custom takes precedence). Shared by listAvailableModels,
-    // getCurrentModelAuthStatus, and the OM model resolver.
-    this.#gatewayManager = new GatewayManager([...(config.gateways ?? []), ...defaultGateways]);
+    // (custom takes precedence) unless the host opts out of the defaults.
+    // Shared by listAvailableModels, getCurrentModelAuthStatus, and the OM
+    // model resolver.
+    this.#gatewayManager = new GatewayManager([
+      ...(config.gateways ?? []),
+      ...(config.includeDefaultGateways === false ? [] : defaultGateways),
+    ]);
     // The router defaults list the same models whatever the credentials (and
     // models.dev and Netlify download them), so they refresh in the background
     // on a slower schedule.
@@ -462,7 +475,7 @@ export class AgentController<TState = {}> {
             AGENTIC_EXECUTION_WORKFLOW_ID,
             DurableStepIds.AGENTIC_LOOP,
             DurableStepIds.AGENTIC_EXECUTION,
-          ].map(workflowName => workflowsStore?.deleteWorkflowRunById({ runId, workflowName, storageVersion: 1 })),
+          ].map(workflowName => workflowsStore?.deleteWorkflowRunById({ runId, workflowName })),
         );
       },
       // History lets the runtime skip retained run parts that storage already
@@ -476,7 +489,7 @@ export class AgentController<TState = {}> {
         }),
       buildStreamOptions: input => this.buildAgentMessageStreamOptions({ session, ...input }),
       buildSharedRunOptions: requestContext => this.buildSharedRunOptions(session, requestContext),
-      resolveModeActiveTools: modeId => this.resolveModeActiveTools(session, modeId),
+      resolveModeActiveTools: (modeId, requestContext) => this.resolveModeActiveTools(session, modeId, requestContext),
       onSessionDeleted: listener =>
         this.onSessionDeleted(deleted => {
           if (deleted === session) listener();
@@ -534,6 +547,7 @@ export class AgentController<TState = {}> {
    * @param resourceId - Memory resource to bind this session to. Defaults to the controller `resourceId` or `id`.
    * @param createInitialThread - Create a thread when no existing thread matches. Defaults to true.
    * @param resumeOnly - Only return a live session or recover one from a stored thread; never start a new conversation.
+   * @param resumeLatestThread - Bind the most recent matching thread when no `threadId` is given. Defaults to true.
    */
   async createSession({
     resourceId,
@@ -543,6 +557,7 @@ export class AgentController<TState = {}> {
     threadId,
     createInitialThread = true,
     resumeOnly = false,
+    resumeLatestThread = true,
     workspace,
     browser,
     requestContext,
@@ -570,6 +585,12 @@ export class AgentController<TState = {}> {
      * caller never asked for.
      */
     resumeOnly?: boolean;
+    /**
+     * Bind the most recent thread in this session's scope when no `threadId` is given. Set false to start
+     * a new conversation instead: a new thread, or none until first use when `createInitialThread` is false.
+     * Applies only when the session is created; a live session keeps its current thread.
+     */
+    resumeLatestThread?: boolean;
     workspace?: Workspace;
     browser?: MastraBrowser;
     requestContext?: RequestContext;
@@ -676,6 +697,7 @@ export class AgentController<TState = {}> {
         threadId,
         createInitialThread: resumeOnly ? false : createInitialThread,
         resumeOnly,
+        resumeLatestThread,
         workspace,
         browser,
         requestContext,
@@ -709,6 +731,7 @@ export class AgentController<TState = {}> {
       threadId?: string;
       createInitialThread?: boolean;
       resumeOnly?: boolean;
+      resumeLatestThread?: boolean;
       workspace?: Workspace;
       browser?: MastraBrowser;
       requestContext?: RequestContext;
@@ -777,12 +800,18 @@ export class AgentController<TState = {}> {
 
     let workspaceToConnect = overrides?.workspace ?? this.workspace;
     if (typeof workspaceToConnect === 'function') {
-      workspaceToConnect = await workspaceToConnect({ requestContext, mastra: this.getMastra() });
+      workspaceToConnect = await resolveDynamicArgument(workspaceToConnect, {
+        requestContext,
+        mastra: this.getMastra(),
+      });
     }
 
     let browserToConnect = overrides?.browser ?? this.browser;
     if (typeof browserToConnect === 'function') {
-      browserToConnect = await browserToConnect({ requestContext, mastra: this.getMastra() });
+      browserToConnect = await resolveDynamicArgument(browserToConnect, {
+        requestContext,
+        mastra: this.getMastra(),
+      });
     }
 
     const session = this.#wireSession(
@@ -813,6 +842,8 @@ export class AgentController<TState = {}> {
       } else {
         await session.thread.create({ id: overrides.threadId, requestContext });
       }
+    } else if (overrides?.resumeLatestThread === false && !overrides.resumeOnly) {
+      if (overrides.createInitialThread !== false) await session.thread.create({ requestContext });
     } else {
       // Same scope `thread.create()` stamps, matched strictly: a thread outside
       // this session's scope — including one carrying no scope at all — belongs
@@ -934,6 +965,8 @@ export class AgentController<TState = {}> {
       this.#sessionDeletionPromises.set(session, deletion.tolerantPromise!);
       session.abort({ localOnly: true });
       try {
+        // Unbinding supersedes the abort's deferred teardown, so let it finish first.
+        await session.abortSettled();
         await session.thread.clearAndReleaseLock();
       } finally {
         // Notify inside the finally: even when lock release fails the session
@@ -1057,7 +1090,9 @@ export class AgentController<TState = {}> {
     if (sessionWorkspace) return sessionWorkspace;
     if (typeof this.workspace !== 'function') return this.workspace ?? undefined;
     const ctx = await this.buildRequestContext(session, requestContext);
-    return (await this.workspace({ requestContext: ctx, mastra: this.getMastra() })) ?? undefined;
+    return (
+      (await resolveDynamicArgument(this.workspace, { requestContext: ctx, mastra: this.getMastra() })) ?? undefined
+    );
   }
 
   /**
@@ -1155,6 +1190,7 @@ export class AgentController<TState = {}> {
         ...(this.config.observability ? { observability: this.config.observability } : {}),
         ...(gateways ? { gateways } : {}),
       });
+      this.#internalMastra.__setStandaloneAgentController(this);
       await this.#internalMastra.getStorage()!.init();
     } else if (this.#externalMastra) {
       // Registered on a parent Mastra: don't build an internal Mastra, but make
@@ -1239,8 +1275,8 @@ export class AgentController<TState = {}> {
       hasStorage: () => !!this.#resolveStorage(),
       saveThread: ({ thread }) => this.persistThreadRow(thread),
       deleteThread: ({ threadId, requestContext }) => this.deleteThreadRow({ session, threadId, requestContext }),
-      cloneThread: ({ sourceThreadId, resourceId, title, metadata, requestContext }) =>
-        this.cloneThreadRow({ session, sourceThreadId, resourceId, title, metadata, requestContext }),
+      cloneThread: ({ sourceThreadId, resourceId, title, metadata, options, requestContext }) =>
+        this.cloneThreadRow({ session, sourceThreadId, resourceId, title, metadata, options, requestContext }),
       acquireLock: threadId => this.config.threadLock?.acquire(threadId) ?? Promise.resolve(),
       releaseLock: threadId => this.config.threadLock?.release(threadId) ?? Promise.resolve(),
       getModeIds: () => this.config.modes.map(m => m.id),
@@ -1300,6 +1336,7 @@ export class AgentController<TState = {}> {
     resourceId,
     title,
     metadata,
+    options,
     requestContext,
   }: {
     session: Session<TState>;
@@ -1307,9 +1344,19 @@ export class AgentController<TState = {}> {
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
+    options?: StorageCloneThreadInput['options'];
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread> {
     const storage = this.#resolveStorage();
+    const { contextWindowOnly, ...storageOptions } = options ?? {};
+    if (
+      contextWindowOnly &&
+      (storageOptions.messageFilter !== undefined || storageOptions.messageLimit !== undefined)
+    ) {
+      throw new Error(
+        'contextWindowOnly copies only the messages in the context window and cannot be combined with messageFilter or messageLimit',
+      );
+    }
     const callerMemory = this.config.memory ? await this.resolveMemory(session, requestContext) : undefined;
     const memory = callerMemory ? callerMemory : storage ? await storage.getStore('memory') : undefined;
     if (!memory) {
@@ -1318,7 +1365,16 @@ export class AgentController<TState = {}> {
       );
     }
 
-    const result = await memory.cloneThread({ sourceThreadId, resourceId, title, metadata });
+    // Memory reads contextWindowOnly itself; raw storage has no observations, so it copies every
+    // message and never sees the option.
+    const cloneOptions = callerMemory ? options : options && storageOptions;
+    const result = await memory.cloneThread({
+      sourceThreadId,
+      resourceId,
+      title,
+      metadata,
+      ...(cloneOptions ? { options: cloneOptions } : {}),
+    });
     const cloned: AgentControllerThread = {
       id: result.thread.id,
       resourceId: result.thread.resourceId,
@@ -1706,9 +1762,10 @@ export class AgentController<TState = {}> {
     }
 
     // Register the agent on the resolved Mastra (the parent when registered,
-    // otherwise the internal one). Re-bind when the agent currently has no
-    // Mastra OR is bound to a different instance — e.g. an agent that built its
-    // own internal Mastra before this AgentController was registered on a parent.
+    // otherwise the internal one); with `registerAgents: false` only attach it.
+    // Re-bind when the agent currently has no Mastra OR is bound to a different
+    // instance — e.g. an agent that built its own internal Mastra before this
+    // AgentController was registered on a parent.
     // Done before workspace/browser propagation so that addAgent — which may
     // resolve agent.getWorkspace() — does not prematurely invoke a workspace
     // factory before the per-session request context is available.
@@ -1719,7 +1776,10 @@ export class AgentController<TState = {}> {
       if (this.#applicationPubSub && !agent.hasOwnPubSub()) {
         agent.__setPubSub(mastra === this.#internalMastra ? this.#applicationPubSub : mastra.pubsub);
       }
-      if (!mastra.listAgents()[agent.id]) {
+      if (this.config.registerAgents === false) {
+        agent.__registerPrimitives({ logger: mastra.getLogger(), storage: mastra.getStorage() });
+        agent.__registerMastra(mastra);
+      } else if (!mastra.listAgents()[agent.id]) {
         mastra.addAgent(agent);
       }
     }
@@ -2165,8 +2225,15 @@ export class AgentController<TState = {}> {
    * The returned list uses the same exposed tool names the execution pipeline
    * checks against (e.g. `view`, `write_file`, `ask_user`), which matches the
    * names workspace tools are renamed to via `TOOL_NAME_OVERRIDES`.
+   *
+   * Pass the run's `requestContext` to filter with the rules of the run's own
+   * thread rather than the thread the session currently holds.
    */
-  private resolveModeActiveTools(session: Session<TState>, modeId?: string): string[] | undefined {
+  private resolveModeActiveTools(
+    session: Session<TState>,
+    modeId?: string,
+    requestContext?: RequestContext,
+  ): string[] | undefined {
     // An unknown explicit mode throws rather than falling back to the live mode's tools.
     const currentMode = modeId ? session.mode.resolveId(modeId) : session.mode.resolve();
     const availableTools = currentMode?.availableTools;
@@ -2177,7 +2244,7 @@ export class AgentController<TState = {}> {
       return [];
     }
 
-    const permissionRules = session.permissions.getRules();
+    const permissionRules = readPermissionRules(session.__getRunState(requestContext).state);
     const deniedTools = new Set(
       Object.entries(permissionRules.tools)
         .filter(([, policy]) => policy === 'deny')
@@ -2310,12 +2377,21 @@ export class AgentController<TState = {}> {
       ...(callTimeInstructions && { instructions: callTimeInstructions }),
     };
     streamOptions.toolsets = await this.buildToolsets(session, requestContext);
+    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, {
+      controllerId: this.id,
+      agentId: this.getCurrentAgent(session).id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId: runThreadId,
+      modeId,
+    } satisfies ControllerRunBinding);
 
     // Apply mode-level tool visibility via `activeTools` — the same mechanism
     // the execution pipeline already enforces at tool-call time.  Only set
     // when the helper returns a concrete list so modes without
     // `availableTools` keep unrestricted behaviour.
-    const activeTools = this.resolveModeActiveTools(session);
+    const activeTools = this.resolveModeActiveTools(session, undefined, requestContext);
     if (activeTools !== undefined) {
       streamOptions.activeTools = activeTools;
     }
@@ -2350,15 +2426,27 @@ export class AgentController<TState = {}> {
     const channelAutoApprove =
       this.#channels?.__isAutoApproveResource(context?.resourceId ?? session.identity.getResourceId()) === true;
     const shared: SharedRunOptions = {
-      maxSteps: CONTROLLER_MAX_STEPS,
+      maxSteps: this.config.maxSteps ?? DEFAULT_CONTROLLER_MAX_STEPS,
       savePerStep: false,
-      requireToolApproval: !isYolo && !channelAutoApprove,
+      // Evaluated per call, so a tool the session already allows runs without
+      // pausing for an approval the session would answer itself. `deny` still
+      // reaches the approval gate, where the run engine declines it.
+      requireToolApproval:
+        isYolo || channelAutoApprove
+          ? false
+          : ({ toolName }: { toolName: string }) => session.resolveToolApproval(toolName, requestContext) !== 'allow',
+      // Only the tools a step actually calls decide whether it runs sequentially,
+      // so calls that need no approval and cannot suspend run in parallel.
+      toolCallConcurrency: { strategy: 'called' },
       onStepFinish: this.createUsageRecorder(context?.threadId ?? session.thread.getId()),
     };
 
     // Auto-enable Anthropic server-side fallbacks for fable-5 so a classifier
     // block is transparently retried on the fallback model instead of failing.
-    const fableFallback = buildFableFallbackProviderOptions(context?.session.modelId ?? session.model.get());
+    const fableFallback =
+      this.config.modelFallbacks === false
+        ? undefined
+        : buildFableFallbackProviderOptions(context?.session.modelId ?? session.model.get());
     if (fableFallback) {
       shared.providerOptions = { anthropic: { ...fableFallback.anthropic } };
     }
@@ -2497,8 +2585,7 @@ export class AgentController<TState = {}> {
     // Resolve user-configured controller tools (needed for both the controller toolset and subagent allowedControllerTools)
     let resolvedControllerTools: ToolsInput | undefined = undefined;
     if (this.config.tools) {
-      const tools =
-        typeof this.config.tools === 'function' ? await this.config.tools({ requestContext }) : this.config.tools;
+      const tools = await resolveDynamicArgument(this.config.tools, { requestContext });
       if (tools) {
         resolvedControllerTools = { ...tools };
       }
@@ -2570,7 +2657,7 @@ export class AgentController<TState = {}> {
       }
     }
 
-    const permissionRules = session.permissions.getRules();
+    const permissionRules = readPermissionRules(session.__getRunState(requestContext).state);
     for (const [toolId, policy] of Object.entries(permissionRules.tools)) {
       if (policy === 'deny') {
         delete builtInTools[toolId];
@@ -2601,6 +2688,52 @@ export class AgentController<TState = {}> {
     }
 
     return result;
+  }
+
+  /** @internal Restore the run's execution view without opening an interactive session. */
+  async __restoreWorkerRequestContext(
+    requestContext: RequestContext,
+    binding: ControllerRunBinding,
+    abortSignal: AbortSignal,
+    runId: string | undefined,
+  ): Promise<RequestContext> {
+    const { sessionId, resourceId, threadId, ownerId, modeId } = binding;
+    const thread = await this.queryThreadById({ threadId });
+    const mode = this.config.modes.find(candidate => candidate.id === modeId);
+    if (!thread || thread.resourceId !== resourceId || !mode || this.getAgentForMode(mode).id !== binding.agentId) {
+      throw new Error('Cannot restore controller context for this durable run');
+    }
+    const previous = runId ? this.getMastra()?.__getRunScope(runId)?.get(this.#executionViewKey) : undefined;
+    const session =
+      previous?.session.identity.getId() === sessionId &&
+      previous.view.resourceId === resourceId &&
+      previous.view.threadId === threadId
+        ? previous.session
+        : this.#wireSession(
+            new Session({
+              id: sessionId,
+              resourceId,
+              ownerId,
+              state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
+            }),
+          );
+    const restored = await this.buildRequestContext(session, requestContext, {
+      resourceId,
+      threadId,
+      modeId,
+      runId,
+      abortSignal,
+    });
+    const context = restored.get('controller') as AgentControllerRequestContext<TState>;
+    restoredWorkerControllerContexts.add(context);
+    return restored;
+  }
+
+  /** @internal Rebuild worker tools from the controller's local configuration. */
+  async __restoreWorkerToolsets(requestContext: RequestContext): Promise<ToolsetsInput | undefined> {
+    const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    const execution = context && this.#executionViews.get(context);
+    if (execution) return this.buildToolsets(execution.session, requestContext);
   }
 
   /**
@@ -2746,7 +2879,7 @@ export class AgentController<TState = {}> {
       return mem;
     }
     const requestContext = await this.buildRequestContext(session, callerContext);
-    const resolved = await Promise.resolve(mem({ requestContext }));
+    const resolved = await resolveDynamicArgument(mem, { requestContext, mastra: this.getMastra() });
     if (!resolved) {
       throw new Error('Dynamic memory factory returned empty value');
     }
@@ -2880,6 +3013,7 @@ export class AgentController<TState = {}> {
     // The AgentController owns no session; per-session teardown (thread-subscription
     // cleanup) is the caller's responsibility via `session.thread.*`. Here we
     // only tear down AgentController-shared resources.
+    this.#internalMastra?.__unregisterHooks();
     await this.stopIntervals();
   }
 

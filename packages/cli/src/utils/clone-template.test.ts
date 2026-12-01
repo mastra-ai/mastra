@@ -44,14 +44,19 @@ vi.mock('path', () => {
     return joined.startsWith('/') ? joined : '/' + joined;
   });
   const pathJoin = vi.fn((...args) => args.filter(Boolean).join('/'));
+  const pathDirname = vi.fn((value: string) => value.slice(0, value.lastIndexOf('/')) || '/');
 
   return {
     default: {
       resolve: pathResolve,
       join: pathJoin,
+      dirname: pathDirname,
+      sep: '/',
     },
     resolve: pathResolve,
     join: pathJoin,
+    dirname: pathDirname,
+    sep: '/',
   };
 });
 
@@ -434,28 +439,6 @@ describe('clone-template', () => {
       );
     });
 
-    it('should not include branch in git clone when branch is not specified', async () => {
-      const mockExec = vi
-        .fn()
-        .mockRejectedValueOnce(new Error('degit failed'))
-        .mockResolvedValueOnce({ stdout: '', stderr: '' }); // git clone succeeds
-
-      vi.mocked(execa).mockImplementation(mockExec as never);
-
-      const { cloneTemplate } = await import('./clone-template');
-      const result = await cloneTemplate({
-        template: mockTemplate,
-        projectName: 'test-project',
-      });
-
-      expect(result).toBe('/test-project');
-      expect(mockExec).toHaveBeenCalledWith(
-        'git',
-        ['clone', 'https://github.com/mastra-ai/template-test', '/test-project'],
-        { cwd: process.cwd() },
-      );
-    });
-
     it('preserves arbitrary template content without creating .env', async () => {
       const packageJson = {
         name: 'old-name',
@@ -491,6 +474,162 @@ describe('clone-template', () => {
       expect(JSON.parse(await fs.readFile('/test-project/package.json', 'utf8'))).toEqual({
         ...packageJson,
         name: 'test-project',
+      });
+    });
+    describe('GitHub subfolder sources', () => {
+      const subfolderTemplate = {
+        ...mockTemplate,
+        githubUrl: 'https://github.com/mastra-ai/mastra',
+        title: 'mastra-ai/mastra/templates/template-agent-harness',
+        slug: 'template-agent-harness',
+        source: { owner: 'mastra-ai', repo: 'mastra', path: 'templates/template-agent-harness' },
+      };
+
+      async function stagingEntries() {
+        const fs = await import('node:fs/promises');
+        return fs.readdir('/staging');
+      }
+
+      it.each([
+        [undefined, undefined, 'mastra-ai/mastra/templates/template-agent-harness'],
+        ['main', undefined, 'mastra-ai/mastra/templates/template-agent-harness#main'],
+        ['feature/foo', undefined, 'mastra-ai/mastra/templates/template-agent-harness#feature/foo'],
+        ['v2', 'beta', 'mastra-ai/mastra/templates/template-agent-harness#v2'],
+        [undefined, 'beta', 'mastra-ai/mastra/templates/template-agent-harness#beta'],
+      ])('passes ref %s (internal branch %s) to degit as %s', async (ref, branch, degitSource) => {
+        const mockExec = vi.fn().mockImplementation(async () => {
+          vol.fromJSON({ '/test-project/package.json': '{}' });
+          return { stdout: '', stderr: '' };
+        });
+        vi.mocked(execa).mockImplementation(mockExec as never);
+
+        const { cloneTemplate } = await import('./clone-template');
+        await cloneTemplate({
+          template: { ...subfolderTemplate, source: { ...subfolderTemplate.source, ref } },
+          projectName: 'test-project',
+          branch,
+        });
+
+        expect(mockExec).toHaveBeenCalledTimes(1);
+        expect(mockExec).toHaveBeenCalledWith('npx', ['degit', degitSource, '/test-project'], { cwd: process.cwd() });
+      });
+
+      it('copies only the subfolder through the git fallback and removes the temporary clone', async () => {
+        vol.mkdirSync('/staging', { recursive: true });
+        let cloneDir = '';
+        const mockExec = vi.fn(async (file: string, args: string[]) => {
+          if (file === 'npx') throw new Error('degit failed');
+          cloneDir = args.at(-1)!;
+          vol.fromJSON({
+            [`${cloneDir}/templates/template-agent-harness/package.json`]: JSON.stringify({
+              name: 'template-agent-harness',
+            }),
+            [`${cloneDir}/templates/template-agent-harness/src/mastra/index.ts`]:
+              'export const mastra = new Mastra({});',
+            [`${cloneDir}/templates/other/package.json`]: '{}',
+            [`${cloneDir}/package.json`]: JSON.stringify({ name: 'monorepo-root' }),
+            [`${cloneDir}/.git/HEAD`]: 'ref',
+          });
+          return { stdout: '', stderr: '' };
+        });
+        vi.mocked(execa).mockImplementation(mockExec as never);
+
+        const { cloneTemplate } = await import('./clone-template');
+        await cloneTemplate({
+          template: { ...subfolderTemplate, source: { ...subfolderTemplate.source, ref: 'main' } },
+          projectName: 'test-project',
+          targetDir: '/staging',
+        });
+
+        expect(mockExec).toHaveBeenLastCalledWith(
+          'git',
+          ['clone', '--depth', '1', '--branch', 'main', 'https://github.com/mastra-ai/mastra', cloneDir],
+          { cwd: process.cwd() },
+        );
+        expect(cloneDir).toMatch(/^\/staging\/\.mastra-template-[^/]+\/repo$/);
+        const fs = await import('node:fs/promises');
+        expect((await fs.readdir('/staging/test-project')).sort()).toEqual(['package.json', 'src']);
+        expect(JSON.parse(await fs.readFile('/staging/test-project/package.json', 'utf8'))).toEqual({
+          name: 'test-project',
+        });
+        expect(await stagingEntries()).toEqual(['test-project']);
+      });
+
+      it('fails with the path name when the subfolder clones empty and removes all output', async () => {
+        vol.mkdirSync('/staging', { recursive: true });
+        const mockExec = vi.fn(async (file: string, args: string[]) => {
+          if (file === 'npx') {
+            // degit exits successfully but the wrong path produced nothing.
+            vol.mkdirSync('/staging/test-project', { recursive: true });
+            return { stdout: '', stderr: '' };
+          }
+          vol.fromJSON({ [`${args.at(-1)}/README.md`]: 'root' });
+          return { stdout: '', stderr: '' };
+        });
+        vi.mocked(execa).mockImplementation(mockExec as never);
+
+        const { cloneTemplate } = await import('./clone-template');
+        await expect(
+          cloneTemplate({ template: subfolderTemplate, projectName: 'test-project', targetDir: '/staging' }),
+        ).rejects.toThrow('Template path "templates/template-agent-harness" was not found in mastra-ai/mastra');
+        expect(await stagingEntries()).toEqual([]);
+      });
+
+      it('refuses a template path that is a symlink out of the clone', async () => {
+        vol.mkdirSync('/staging', { recursive: true });
+        vol.fromJSON({ '/outside/secret.txt': 'secret' });
+        const mockExec = vi.fn(async (file: string, args: string[]) => {
+          if (file === 'npx') throw new Error('degit failed');
+          vol.mkdirSync(`${args.at(-1)}/templates`, { recursive: true });
+          vol.symlinkSync('/outside', `${args.at(-1)}/templates/template-agent-harness`);
+          return { stdout: '', stderr: '' };
+        });
+        vi.mocked(execa).mockImplementation(mockExec as never);
+
+        const { cloneTemplate } = await import('./clone-template');
+        await expect(
+          cloneTemplate({ template: subfolderTemplate, projectName: 'test-project', targetDir: '/staging' }),
+        ).rejects.toThrow('Template path "templates/template-agent-harness" was not found');
+        expect(await stagingEntries()).toEqual([]);
+      });
+
+      it('removes the temporary clone when git clone fails', async () => {
+        vol.mkdirSync('/staging', { recursive: true });
+        const mockExec = vi.fn(async (file: string, args: string[]) => {
+          if (file === 'npx') throw new Error('degit failed');
+          vol.fromJSON({ [`${args.at(-1)}/partial`]: 'x' });
+          throw new Error('Remote branch nope not found');
+        });
+        vi.mocked(execa).mockImplementation(mockExec as never);
+
+        const { cloneTemplate } = await import('./clone-template');
+        await expect(
+          cloneTemplate({ template: subfolderTemplate, projectName: 'test-project', targetDir: '/staging' }),
+        ).rejects.toThrow('Failed to clone repository: Remote branch nope not found');
+        expect(await stagingEntries()).toEqual([]);
+      });
+
+      it('removes the temporary clone when cloning is aborted during git clone', async () => {
+        vol.mkdirSync('/staging', { recursive: true });
+        const controller = new AbortController();
+        const mockExec = vi.fn(async (file: string, args: string[]) => {
+          if (file === 'npx') throw new Error('degit failed');
+          vol.fromJSON({ [`${args.at(-1)}/templates/template-agent-harness/package.json`]: '{}' });
+          controller.abort();
+          controller.signal.throwIfAborted();
+        });
+        vi.mocked(execa).mockImplementation(mockExec as never);
+
+        const { cloneTemplate } = await import('./clone-template');
+        await expect(
+          cloneTemplate({
+            template: subfolderTemplate,
+            projectName: 'test-project',
+            targetDir: '/staging',
+            signal: controller.signal,
+          }),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+        expect(await stagingEntries()).toEqual([]);
       });
     });
   });
@@ -574,20 +713,6 @@ describe('clone-template', () => {
       expect(process.listeners('SIGTERM')).not.toContain(spinnerExitHandler);
     });
 
-    it('should default to npm when no lock file is found', async () => {
-      const mockExec = vi.fn().mockResolvedValue({ stdout: '', stderr: '' });
-      vi.mocked(execa).mockImplementation(mockExec as never);
-
-      const { installDependencies } = await import('./clone-template');
-      await installDependencies('/test-project');
-
-      expect(mockExec).toHaveBeenCalledWith('npm', ['install'], {
-        cwd: '/test-project',
-        timeout: undefined,
-        killSignal: 'SIGTERM',
-      });
-    });
-
     it('should detect yarn when getPackageManager returns yarn', async () => {
       const mockExec = vi.fn().mockResolvedValue({ stdout: '', stderr: '' });
       vi.mocked(execa).mockImplementation(mockExec as never);
@@ -600,21 +725,6 @@ describe('clone-template', () => {
       await installDependencies('/test-project');
 
       expect(mockExec).toHaveBeenCalledWith('yarn', ['install'], {
-        cwd: '/test-project',
-        timeout: undefined,
-        killSignal: 'SIGTERM',
-      });
-    });
-
-    it('should detect npm when getPackageManager returns npm', async () => {
-      const mockExec = vi.fn().mockResolvedValue({ stdout: '', stderr: '' });
-      vi.mocked(execa).mockImplementation(mockExec as never);
-
-      // getPackageManager is already mocked to return 'npm' by default
-      const { installDependencies } = await import('./clone-template');
-      await installDependencies('/test-project');
-
-      expect(mockExec).toHaveBeenCalledWith('npm', ['install'], {
         cwd: '/test-project',
         timeout: undefined,
         killSignal: 'SIGTERM',

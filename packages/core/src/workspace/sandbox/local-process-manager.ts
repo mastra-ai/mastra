@@ -387,15 +387,18 @@ export class LocalProcessManager extends SandboxProcessManager<LocalSandbox> {
       /^(sh|sh\.exe)$/i.test(path.win32.basename(invocation.command)) &&
       invocation.args[0] === '-c' &&
       invocation.args.length >= 2;
-    const wrapped = directShell
-      ? {
-          command: usesBash && /^sh(\.exe)?$/i.test(invocation.command) ? posixShell : invocation.command,
-          args: invocation.args,
-        }
-      : usesBash && invocation
-        ? // Quote the program too: bash reads the backslashes in C:\tools\node.exe as escapes.
-          { command: [invocation.command, ...invocation.args].map(shellQuote).join(' '), args: [] }
-        : this.sandbox.wrapCommandForIsolation(withRaisedOomScore(command));
+    const commandShell = this.sandbox.commandShell;
+    const wrapped = commandShell
+      ? { command: commandShell, args: ['-c', withRaisedOomScore(command)] }
+      : directShell
+        ? {
+            command: usesBash && /^sh(\.exe)?$/i.test(invocation.command) ? posixShell : invocation.command,
+            args: invocation.args,
+          }
+        : usesBash && invocation
+          ? // Quote the program too: bash reads the backslashes in C:\tools\node.exe as escapes.
+            { command: [invocation.command, ...invocation.args].map(shellQuote).join(' '), args: [] }
+          : this.sandbox.wrapCommandForIsolation(withRaisedOomScore(command));
 
     // Base options shared across all platforms.
     //
@@ -443,7 +446,7 @@ export class LocalProcessManager extends SandboxProcessManager<LocalSandbox> {
       execaOptions = {
         ...baseOptions,
         detached: true,
-        shell: this.sandbox.isolation === 'none',
+        shell: !commandShell && this.sandbox.isolation === 'none',
       };
     }
 

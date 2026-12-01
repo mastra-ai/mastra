@@ -1,0 +1,41 @@
+{
+  "attachment": ["gemma-4-31b:web", "gpt-5-6-luna", "kimi-k2.7-code:web"],
+  "temperature": [
+    "MiniMax-M2.7:web",
+    "deepseek-v4-flash:web",
+    "gemma-4-31b:web",
+    "gpt-5-6-luna",
+    "gpt-oss-120b",
+    "qwen3-235b:web",
+    "qwen3-coder-480b-a35b-instruct",
+    "z-ai-glm-5-3-flash"
+  ],
+  "reasoning": {
+    "deepseek-v4-flash:web": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen3-235b:web": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "gpt-5-6-luna": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "z-ai-glm-5-3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ]
+  }
+}

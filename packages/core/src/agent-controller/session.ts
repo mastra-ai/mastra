@@ -32,7 +32,7 @@ import type { TracingContext, TracingOptions } from '../observability';
 import { RequestContext } from '../request-context';
 import { toStandardSchema } from '../schema';
 import type { PublicSchema, StandardSchemaWithJSON } from '../schema';
-import type { StorageListMessagesOutput } from '../storage/types';
+import type { StorageCloneThreadInput, StorageListMessagesOutput } from '../storage/types';
 import type { SubmitPlanResumeData } from '../tools/builtin/submit-plan';
 import { safeStringify } from '../utils';
 import { Workspace } from '../workspace';
@@ -112,6 +112,8 @@ export interface ThreadSettingsStore {
 /** Process-local listener awaited before a terminal agent event is emitted. */
 export type SessionBeforeAgentEndListener = (
   event: Extract<AgentControllerEvent, { type: 'agent_end' }>,
+  /** The run that is ending; the session may already track another one. */
+  context: { runId: string | null },
 ) => void | Promise<void>;
 
 /** Options for {@link Session.sendNotificationSignal}. */
@@ -399,6 +401,8 @@ export interface ThreadDataStore {
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
+    /** Which of the source thread's messages to copy; all of them when left out. */
+    options?: StorageCloneThreadInput['options'];
     /** The caller's context, so a dynamic memory resolves for the caller's user. */
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread>;
@@ -469,9 +473,10 @@ export interface SessionMachinery {
    * The `activeTools` allowlist of `modeId` (the session's current mode when
    * omitted or unknown), or `undefined` when the mode does not restrict tools.
    * Resumes pass the suspended run's mode so the continuation sees the same
-   * tools as the initial stream.
+   * tools as the initial stream, and the run's request context so tools denied
+   * on the run's own thread are filtered out.
    */
-  resolveModeActiveTools(modeId?: string): string[] | undefined;
+  resolveModeActiveTools(modeId?: string, requestContext?: RequestContext): string[] | undefined;
   onSessionDeleted?(listener: () => void): () => void;
   /** Resolve the toolset (built-in controller  tools + user/subagent tools) for a run. */
   buildToolsets(requestContext: RequestContext): Promise<ToolsetsInput>;
@@ -788,6 +793,10 @@ export class SessionThread {
     threadId: string;
     expectedResourceId: string;
     expectedProjectPath: string;
+    /** Metadata for the clone in place of the source thread's. */
+    metadata?: Record<string, unknown>;
+    /** Which of the source thread's messages to copy; all of them when left out. */
+    options?: StorageCloneThreadInput['options'];
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread> {
     return this.#runLifecycle(() => this.#cloneToCurrentResource(options));
@@ -797,11 +806,15 @@ export class SessionThread {
     threadId,
     expectedResourceId,
     expectedProjectPath,
+    metadata,
+    options,
     requestContext,
   }: {
     threadId: string;
     expectedResourceId: string;
     expectedProjectPath: string;
+    metadata?: Record<string, unknown>;
+    options?: StorageCloneThreadInput['options'];
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread> {
     if (!this.#store?.hasStorage()) {
@@ -820,7 +833,8 @@ export class SessionThread {
       sourceThreadId: thread.id,
       resourceId: this.#getResourceId(),
       title: thread.title,
-      metadata: thread.metadata,
+      metadata: metadata ?? thread.metadata,
+      options,
       requestContext,
     });
   }
@@ -1180,6 +1194,10 @@ export class SessionThread {
       sourceThreadId?: string;
       title?: string;
       resourceId?: string;
+      /** Metadata for the clone. */
+      metadata?: Record<string, unknown>;
+      /** Which of the source thread's messages to copy; all of them when left out. */
+      options?: StorageCloneThreadInput['options'];
       requestContext?: RequestContext;
     } = {},
   ): Promise<AgentControllerThread> {
@@ -1190,11 +1208,15 @@ export class SessionThread {
     sourceThreadId,
     title,
     resourceId,
+    metadata,
+    options,
     requestContext,
   }: {
     sourceThreadId?: string;
     title?: string;
     resourceId?: string;
+    metadata?: Record<string, unknown>;
+    options?: StorageCloneThreadInput['options'];
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread> {
     const sourceId = sourceThreadId ?? this.#threadId;
@@ -1209,6 +1231,8 @@ export class SessionThread {
       sourceThreadId: sourceId,
       resourceId: resourceId ?? this.#owner.identity.getResourceId(),
       title,
+      metadata,
+      options,
       requestContext,
     });
   }
@@ -1218,12 +1242,14 @@ export class SessionThread {
     resourceId,
     title,
     metadata,
+    options,
     requestContext,
   }: {
     sourceThreadId: string;
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
+    options?: StorageCloneThreadInput['options'];
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread> {
     const session = this.#owner;
@@ -1238,6 +1264,7 @@ export class SessionThread {
       resourceId,
       title,
       metadata: { ...metadata, ownerId, createdBy: ownerId },
+      ...(options ? { options } : {}),
       requestContext,
     });
 
@@ -1339,6 +1366,13 @@ export class SessionThread {
     await this.#requireOwnedThread({ threadId });
 
     const isDeletingCurrentThread = this.#threadId === threadId;
+
+    if (isDeletingCurrentThread) {
+      // The run ends with its thread: stop it and give it a bounded wait to end while the row exists, so a run that
+      // ends in time has saved before the delete.
+      session.abort();
+      await session.abortSettled({ untilIdle: true });
+    }
 
     await store.deleteThread({ threadId, requestContext });
     session.suspensions.deleteForThread({ threadId });
@@ -1776,6 +1810,26 @@ export function getSuspensionAddressKey({ resourceId, threadId, runId, toolCallI
   return JSON.stringify([resourceId, threadId, runId, toolCallId]);
 }
 
+/** Whether a resume failed because the agent no longer holds the suspended call. */
+function isUnresumableRun(error: unknown): boolean {
+  return error instanceof MastraError && error.id === 'AGENT_SEND_STREAM_RESUME_NO_SUSPENDED_THREAD_RUN';
+}
+
+/** The calls of a run the agent still holds in storage, or undefined when storage cannot say. */
+async function storedToolCallIds(
+  agent: { listSuspendedRuns?: Agent['listSuspendedRuns'] },
+  { threadId, resourceId, runId }: SuspensionAddress,
+): Promise<Set<string> | undefined> {
+  if (typeof agent.listSuspendedRuns !== 'function') return undefined;
+  try {
+    const { runs } = await agent.listSuspendedRuns({ threadId, resourceId });
+    const calls = runs.find(run => run.runId === runId)?.toolCalls ?? [];
+    return new Set(calls.flatMap(call => (call.toolCallId ? [call.toolCallId] : [])));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Owns the session's parked tool suspensions: tool calls paused via the native
  * tool-suspension primitive (e.g. `ask_user` / `request_access` / `submit_plan`)
@@ -1886,6 +1940,24 @@ export class SessionSuspensions {
       }
     }
     return dropped;
+  }
+
+  /** The suspensions parked on a run, as copies. */
+  listForRun({
+    resourceId,
+    threadId,
+    runId,
+  }: {
+    resourceId: string;
+    threadId: string;
+    runId: string;
+  }): PendingSuspension[] {
+    return [...this.#pending.values()]
+      .filter(
+        suspension =>
+          suspension.resourceId === resourceId && suspension.threadId === threadId && suspension.runId === runId,
+      )
+      .map(suspension => ({ ...suspension }));
   }
 
   /** Discard the in-memory suspension mirror for a deleted thread. */
@@ -2923,6 +2995,12 @@ class SessionOM {
   }
 }
 
+/** The permission rules held in a session state snapshot, or empty rules when none are set. */
+export function readPermissionRules(state: Readonly<Record<string, unknown>> | undefined): PermissionRules {
+  const rules = state?.permissionRules as PermissionRules | undefined;
+  return rules ?? { categories: {}, tools: {} };
+}
+
 /**
  * Owns the session's tool-permission rules: the per-category and per-tool
  * approval policies persisted in session state under `permissionRules`. The
@@ -2951,8 +3029,7 @@ class SessionPermissions {
 
   /** The current permission rules, or empty rules when none are set. */
   getRules(): PermissionRules {
-    const rules = this.#getState?.().permissionRules as PermissionRules | undefined;
-    return rules ?? { categories: {}, tools: {} };
+    return readPermissionRules(this.#getState?.());
   }
 
   /** Set the approval policy for a tool category. Resolves once persisted. */
@@ -4097,6 +4174,7 @@ export class SessionBus {
    * workspace ready or error state.
    */
   #lastWorkspaceEvents: AgentControllerEvent[] = [];
+  #lastOmStatus: Extract<AgentControllerEvent, { type: 'om_status' }> | undefined;
 
   /** Attach the display-state reducer the bus folds events into. Set once by the Session. */
   setDisplayState(displayState: SessionDisplayState): void {
@@ -4130,6 +4208,17 @@ export class SessionBus {
     return this.#listeners.length > 0;
   }
 
+  /** See {@link Session.initialStateEvents}. */
+  initialStateEvents(): AgentControllerEvent[] {
+    const events: AgentControllerEvent[] = [];
+    const { isRunning, currentMessage } = this.#displayState?.get() ?? {};
+    if (isRunning && currentMessage) {
+      events.push({ type: 'message_start', message: structuredClone(currentMessage) });
+    }
+    if (this.#lastOmStatus) events.push(this.#lastOmStatus);
+    return events;
+  }
+
   emit(event: AgentControllerEvent): void {
     if (
       event.type === 'workspace_status_changed' ||
@@ -4141,6 +4230,15 @@ export class SessionBus {
       } else {
         this.#lastWorkspaceEvents.push(event);
       }
+    }
+    if (event.type === 'om_status') {
+      this.#lastOmStatus = event;
+    } else if (
+      event.type === 'thread_changed' ||
+      event.type === 'thread_created' ||
+      (event.type === 'thread_deleted' && event.threadId === this.#lastOmStatus?.threadId)
+    ) {
+      this.#lastOmStatus = undefined;
     }
     this.#displayState?.apply(event);
 
@@ -4239,7 +4337,10 @@ export class Session<TState = unknown> {
   #localOnlyAbort = false;
   /** Settles once the previous `sendMessage` carrying scopes is admitted, so scoped messages start in send order. */
   #scopedSendTail: Promise<void> = Promise.resolve();
-  #deferredAbortOrigin: { bindingGeneration: number; localOnly: boolean } | undefined;
+  /** `settle` travels with the origin, so a late completion of an older abort cannot end the wait for a newer one. */
+  #deferredAbortOrigin: { bindingGeneration: number; localOnly: boolean; settle?: () => void } | undefined;
+  /** The part of the last abort that runs after `abortRun` returns: denying what the run waited on, then its teardown. */
+  #abortSettlement: Promise<unknown> = Promise.resolve();
   /** Thread-settings persistence handle, injected by the AgentController via {@link setStore}. */
   #store: ThreadSettingsStore | undefined;
   /** Resolves a tool name to its category, injected by the AgentController via {@link setCategoryResolver} (the category map is AgentController config). */
@@ -4398,6 +4499,25 @@ export class Session<TState = unknown> {
   }
 
   /**
+   * Resolve the effective memory for this session's current mode and thread without
+   * starting an agent run. Dynamic factories receive the same session-bound request
+   * context and settings as a turn; returns undefined when memory is not configured.
+   *
+   * Resolve again after changing the selected thread, mode, or memory settings.
+   *
+   * @example
+   * ```ts
+   * const memory = await session.getMemory({ requestContext });
+   * // Prepare or inspect memory before sending the first message.
+   * ```
+   */
+  async getMemory({ requestContext }: { requestContext?: RequestContext } = {}): Promise<MastraMemory | undefined> {
+    return this.machinery.getAgent().getMemory({
+      requestContext: await this.machinery.buildRequestContext(requestContext),
+    });
+  }
+
+  /**
    * The scope this session's threads carry: what `thread.create()` stamps and
    * what thread selection filters on. Both must read it here — computing it on
    * each side is what let selection drift off the controller-global state while
@@ -4437,6 +4557,23 @@ export class Session<TState = unknown> {
     return this.#bus.subscribe(listener);
   }
 
+  /**
+   * The session's current state as events, for a subscriber that joins without
+   * `display_state_changed` snapshots: the message being streamed, as
+   * `message_start` so later `message_update` deltas apply to it, the active
+   * thread's latest `om_status`, and its token total as a `usage_update` with
+   * no step usage. Never emitted on the bus: deliver them to the joining
+   * subscriber only, right before {@link subscribe} in the same synchronous
+   * block, so no live event lands between.
+   */
+  initialStateEvents(): AgentControllerEvent[] {
+    const total = this.getTokenUsage();
+    return [
+      ...this.#bus.initialStateEvents(),
+      ...(total.totalTokens > 0 ? [{ type: 'usage_update' as const, usage: createEmptyTokenUsage(), total }] : []),
+    ];
+  }
+
   /** Subscribe to work that must complete before the terminal agent event is exposed. */
   onBeforeAgentEnd(listener: SessionBeforeAgentEndListener): () => void {
     this.#beforeAgentEndListeners.add(listener);
@@ -4446,20 +4583,21 @@ export class Session<TState = unknown> {
   /** Await terminal hooks, then emit the terminal event to subscribers. */
   async finishAgentRun(
     reason: NonNullable<Extract<AgentControllerEvent, { type: 'agent_end' }>['reason']>,
-    { abortReason }: { abortReason?: string } = {},
+    { abortReason, runId: endingRunId }: { abortReason?: string; runId?: string } = {},
   ): Promise<void> {
     const event = { type: 'agent_end', reason, ...(abortReason ? { abortReason } : {}) } as const;
-    const runId = this.run.getRunId();
+    const runId = endingRunId ?? this.run.getRunId();
+    // A listener may move the tracked run on, and another run may end while one
+    // awaits, so each listener gets this run's id rather than a shared slot.
     for (const listener of this.#beforeAgentEndListeners) {
       try {
-        await listener(event);
+        await listener(event, { runId });
       } catch (error) {
         console.error('Error in before-agent-end listener:', error);
       }
     }
     if (reason !== 'suspended' && runId) this.#threadOwnerIdsByRunId.delete(runId);
-    // The display state clears the ending run's prompts; a listener above may
-    // already have moved the tracked run on, so hand it the run that ended.
+    // The display state clears the ending run's prompts during this synchronous emit.
     this.#endingRunId = runId;
     try {
       this.emit(event);
@@ -4479,8 +4617,7 @@ export class Session<TState = unknown> {
     const completion = new Promise<void>(resolve => {
       resolveCompletion = resolve;
     });
-    const unsubscribe = this.onBeforeAgentEnd(() => {
-      const endingRunId = this.run.getRunId();
+    const unsubscribe = this.onBeforeAgentEnd((_event, { runId: endingRunId }) => {
       if (!endingRunId) return;
       completedRunIds.add(endingRunId);
       if (endingRunId === runId) resolveCompletion();
@@ -4696,18 +4833,26 @@ export class Session<TState = unknown> {
       this.run.requestAbort({ deferSignal: true });
       // The engine completes this teardown after its decline await; a rebind can
       // start a successor run in that window, so bind it to this binding too.
-      this.#deferredAbortOrigin = { bindingGeneration: this.run.bindingGeneration(), localOnly: this.#localOnlyAbort };
+      let settle!: () => void;
+      const completed = new Promise<void>(resolve => (settle = resolve));
+      this.#deferredAbortOrigin = {
+        bindingGeneration: this.run.bindingGeneration(),
+        localOnly: this.#localOnlyAbort,
+        settle,
+      };
       if (suspendedToolCalls.length === 0) {
+        this.#abortSettlement = completed;
         this.#releaseApprovalGates({ threadId: abortThreadId });
         return;
       }
-      void this.runEngine
+      const settling = this.runEngine
         .settleSuspendedToolCallsAsDenied(suspendedToolCalls)
         .catch(error => this.emit({ type: 'error', error: getErrorFromUnknown(error) }))
         .finally(() => {
           this.#releaseApprovalGates({ threadId: abortThreadId });
-          void this.#releaseSuspendedRuns(suspendedToolCalls, gatedRunId);
+          return this.#releaseSuspendedRuns(suspendedToolCalls, gatedRunId);
         });
+      this.#abortSettlement = Promise.allSettled([settling, completed]);
       return;
     }
 
@@ -4719,20 +4864,38 @@ export class Session<TState = unknown> {
       // and start a successor run before it lands. Bind the teardown to this
       // binding and abort mode so it cannot abort that successor.
       const origin = { bindingGeneration: this.run.bindingGeneration(), localOnly: this.#localOnlyAbort };
-      void this.runEngine
+      this.#abortSettlement = this.runEngine
         .settleSuspendedToolCallsAsDenied(suspendedToolCalls)
         .catch(error => this.emit({ type: 'error', error: getErrorFromUnknown(error) }))
         .finally(() => {
           this.completeDeferredAbort(origin);
           // Release only after the teardown: a parked run's snapshot is kept so a
           // later resume can find it, and this abort makes the run terminal.
-          void this.#releaseSuspendedRuns(suspendedToolCalls);
-        });
+          return this.#releaseSuspendedRuns(suspendedToolCalls);
+        })
+        .catch(() => {});
       return;
     }
 
+    this.#abortSettlement = Promise.resolve();
     this.stream.abort({ localOnly: this.#localOnlyAbort });
     this.run.requestAbort();
+  }
+
+  /**
+   * @internal Resolves once the last abort has denied what its run waited on and fired its deferred teardown, and
+   * with `untilIdle` also once the stream is idle. Gives up after `timeoutMs`, which is about as long as the run
+   * engine's abort grace.
+   */
+  async abortSettled({
+    untilIdle = false,
+    timeoutMs = 5_000,
+  }: { untilIdle?: boolean; timeoutMs?: number } = {}): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.#abortSettlement, new Promise<void>(resolve => (timer = setTimeout(resolve, timeoutMs)))]);
+    clearTimeout(timer);
+    if (untilIdle) await this.waitForStreamIdle(Math.max(0, deadline - Date.now()));
   }
 
   async #releaseSuspendedRuns(suspendedToolCalls: Array<{ runId: string }>, liveRunId?: string | null): Promise<void> {
@@ -4753,7 +4916,7 @@ export class Session<TState = unknown> {
    * claims it as soon as the gate releases, so a later abort of another run
    * cannot overwrite the origin this run's teardown is checked against.
    */
-  takeDeferredAbortOrigin(): { bindingGeneration: number; localOnly: boolean } | undefined {
+  takeDeferredAbortOrigin(): { bindingGeneration: number; localOnly: boolean; settle?: () => void } | undefined {
     const origin = this.#deferredAbortOrigin;
     this.#deferredAbortOrigin = undefined;
     return origin;
@@ -4769,7 +4932,9 @@ export class Session<TState = unknown> {
    * run state. (The abort-requested flag is not a usable guard: the denial's
    * own resumed run resets it before settlement resolves.)
    */
-  completeDeferredAbort(origin?: { bindingGeneration: number; localOnly: boolean }): void {
+  completeDeferredAbort(origin?: { bindingGeneration: number; localOnly: boolean; settle?: () => void }): void {
+    // Settle even when the teardown is skipped below: the abort has done all it will.
+    origin?.settle?.();
     if (origin && this.run.bindingGeneration() !== origin.bindingGeneration) return;
     this.stream.abort({ localOnly: origin?.localOnly ?? this.#localOnlyAbort });
     this.run.requestAbort();
@@ -4801,13 +4966,20 @@ export class Session<TState = unknown> {
    * grant, then the tool's category grant/policy, falling back to "ask". Pure
    * session state plus the injected category resolver.
    *
-   * Grants are checked against `threadId` (default: the current thread) plus the
-   * session-wide bucket, so a grant made from one thread's approval prompt is
-   * not inherited by every other thread in the session.
+   * `scope` names the thread whose rules and grants apply. Pass a thread id to
+   * read that thread's grants against the session's current rules, or a run's
+   * request context to use the rules of the thread that run belongs to, which
+   * may not be the thread the session currently holds. Grants are checked
+   * against that thread (default: the current thread) plus the session-wide
+   * bucket, so a grant made from one thread's approval prompt is not inherited
+   * by every other thread in the session.
    */
-  resolveToolApproval(toolName: string, threadId?: string): PermissionPolicy {
-    const state = this.state.get() as Record<string, unknown>;
-    const rules = this.permissions.getRules();
+  resolveToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
+    const { threadId, state } =
+      typeof scope === 'string' || scope === undefined
+        ? { threadId: scope, state: this.state.get() as Record<string, unknown> }
+        : this.__getRunState(scope);
+    const rules = readPermissionRules(state);
 
     const toolPolicy = rules.tools[toolName];
     if (toolPolicy === 'deny') return 'deny';
@@ -4826,6 +4998,24 @@ export class Session<TState = unknown> {
     }
 
     return 'ask';
+  }
+
+  /**
+   * @internal The thread and session state a run sees. Rules are thread-scoped
+   * state, so a run on a thread the session no longer holds reads its own
+   * thread's view from its request context. A run on the current thread reads
+   * the live state, which also covers a view whose source was released while
+   * the run was parked.
+   */
+  __getRunState(requestContext: RequestContext | undefined): {
+    threadId: string | undefined;
+    state: Record<string, unknown>;
+  } {
+    const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    const threadId = context?.threadId ?? this.thread.getId() ?? undefined;
+    const active = context?.isThreadActive ? context.isThreadActive() : threadId === (this.thread.getId() ?? undefined);
+    if (!context || active) return { threadId, state: this.state.get() as Record<string, unknown> };
+    return { threadId, state: (context.getState?.() ?? context.state ?? {}) as Record<string, unknown> };
   }
 
   /**
@@ -4947,6 +5137,8 @@ export class Session<TState = unknown> {
    * process reopening a run parked elsewhere) would leave the call waiting for
    * a click. Covers gates parked on this session and approvals stored with the
    * current thread's suspended runs. Calls still resolving to `ask` stay parked.
+   * A stored approval is only approved when a saved rule allows its tool, see
+   * `#savedRulesAllow`.
    */
   #parkedApprovalsCheck: Promise<void> = Promise.resolve();
   // Persisted calls this session already answered, so a later re-check (another
@@ -4977,6 +5169,18 @@ export class Session<TState = unknown> {
       // must not fail session creation or a rule write that already landed.
       console.error('Re-checking parked tool approvals against the current policy failed:', error);
     }
+  }
+
+  /**
+   * Whether the active thread's saved rules allow a tool, leaving out
+   * auto-approve and grants. Those live in session memory, so a session rebuilt
+   * after a restart, or opened by another process, holds the host's defaults
+   * for them, which the user may have changed before the call was parked.
+   */
+  #savedRulesAllow(toolName: string): boolean {
+    const rules = this.permissions.getRules();
+    const category = this.#resolveCategory?.(toolName);
+    return (rules.tools[toolName] ?? (category ? rules.categories[category] : undefined)) === 'allow';
   }
 
   async #applyToolPolicyToParkedApprovals(): Promise<void> {
@@ -5018,6 +5222,8 @@ export class Session<TState = unknown> {
         if (handled.has(key) || this.#answeredParkedApprovals.has(key)) continue;
         const policy = this.resolveToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
+        // A stored approval waits for the user's answer or a saved rule.
+        if (policy === 'allow' && !this.#savedRulesAllow(toolName)) continue;
         handled.add(key);
         this.#answeredParkedApprovals.add(key);
         const identity = {
@@ -5991,6 +6197,14 @@ export class Session<TState = unknown> {
   #suspensionAgents = new WeakMap<PendingSuspension, Agent>();
   #threadOwnerIdsByRunId = new Map<string, string>();
 
+  /** @internal Keep the owning agent with the parked call after its execution scope is released. */
+  __registerStreamSuspension(suspension: PendingSuspension, agent?: Agent): void {
+    const previous = this.suspensions.get(suspension);
+    const owner = (previous && this.#suspensionAgents.get(previous)) ?? agent;
+    this.suspensions.register(suspension);
+    if (owner) this.#suspensionAgents.set(this.suspensions.get(suspension)!, owner);
+  }
+
   /** @internal Capture the trusted owner snapshot while processing a run's stream. */
   __captureRunThreadOwnerId(runId: string, requestContext: RequestContext): void {
     const threadOwnerId = requestContext.getRaw(THREAD_OWNER_ID_CONTEXT_KEY);
@@ -6221,8 +6435,18 @@ export class Session<TState = unknown> {
         address.threadId === this.thread.getId() && address.resourceId === this.identity.getResourceId();
       if (!sourceIsActive) throw err;
       this.emit({ type: 'error', error: err });
-      if (!this.suspensions.has(address) && this.getCurrentRunId() === address.runId)
-        await this.finishAgentRun('error');
+      // The run tracker may already be reset by the failed start, so name the
+      // ending run; otherwise the display would drop other runs' prompts too.
+      // A run the agent still holds other calls of stays parked for them.
+      // Another answer may have resumed the run meanwhile; that continuation owns its end.
+      const runStillParked = isUnresumableRun(error) && this.suspensions.listForRun(address).length > 0;
+      if (
+        !this.suspensions.has(address) &&
+        !runStillParked &&
+        !this.run.isRunning() &&
+        this.getCurrentRunId() === address.runId
+      )
+        await this.finishAgentRun('error', { runId: address.runId });
     }
   }
 
@@ -6430,18 +6654,18 @@ export class Session<TState = unknown> {
       abortSignal,
       execution: true,
     });
-    const isYolo = (this.state.get() as Record<string, unknown>).yolo === true;
     const runModeId = await this.resolveSuspendedRunModeId(agent, runId, requestContext);
     const toolsets = await this.machinery.buildToolsets(requestContext);
-    const activeTools = this.machinery.resolveModeActiveTools(runModeId);
+    const activeTools = this.machinery.resolveModeActiveTools(runModeId, requestContext);
     onDispatch?.();
+    // The approval policy rides in the shared stream options; a top-level value
+    // would override it for the rest of the run.
     await agent.sendToolApproval({
       threadId,
       resourceId,
       runId,
       toolCallId,
       approved: true,
-      requireToolApproval: !isYolo,
       memory: { thread: threadId, resource: resourceId },
       abortSignal,
       requestContext,
@@ -6521,11 +6745,12 @@ export class Session<TState = unknown> {
       abortSignal,
       execution: true,
     });
-    const isYolo = (this.state.get() as Record<string, unknown>).yolo === true;
     const runModeId = await this.resolveSuspendedRunModeId(agent, runId, requestContext);
     const toolsets = await this.machinery.buildToolsets(requestContext);
-    const activeTools = this.machinery.resolveModeActiveTools(runModeId);
+    const activeTools = this.machinery.resolveModeActiveTools(runModeId, requestContext);
     onDispatch?.();
+    // The approval policy rides in the shared stream options; a top-level value
+    // would override it for the rest of the run.
     await agent.sendToolApproval({
       threadId,
       resourceId,
@@ -6533,7 +6758,6 @@ export class Session<TState = unknown> {
       toolCallId,
       approved: false,
       declineContext,
-      requireToolApproval: !isYolo,
       memory: { thread: threadId, resource: resourceId },
       abortSignal,
       requestContext,
@@ -6622,7 +6846,11 @@ export class Session<TState = unknown> {
     const promise = (async () => {
       try {
         for await (const chunk of subscription.stream) {
-          if (subscription.__getCurrentRunRequestContext?.()?.get(markerKey) !== attempt) continue;
+          const marker = subscription.__getCurrentRunRequestContext?.()?.get(markerKey);
+          // Durable runs deliver their last chunks after the run's request context is released.
+          // Once this attempt's run has streamed, its remaining chunks still belong to it.
+          const releasedRunChunk = dispatched && marker === undefined && chunk.runId === address.runId;
+          if (marker !== attempt && !releasedRunChunk) continue;
           if (chunk.runId && chunk.runId !== address.runId) continue;
           dispatched = true;
           if (chunk.type === 'tool-call-approval') {
@@ -6635,7 +6863,7 @@ export class Session<TState = unknown> {
             const ownedCalls = runScope?.get(SOURCE_APPROVAL_CALLS_KEY) ?? new Set<string>();
             ownedCalls.add(next.toolCallId);
             runScope?.set(SOURCE_APPROVAL_CALLS_KEY, ownedCalls);
-            const policy = this.resolveToolApproval(chunk.payload.toolName, address.threadId);
+            const policy = this.resolveToolApproval(chunk.payload.toolName, requestContext);
             const decision: Promise<ApprovalGateResolution> =
               policy === 'ask'
                 ? this.approval.arm({ ...next, toolName: chunk.payload.toolName })
@@ -6783,12 +7011,10 @@ export class Session<TState = unknown> {
    * Re-supplies the shared run budget so the resumed run doesn't stop mid-task
    * on the agent's small default maxSteps.
    *
-   * Interactive builtins (`ask_user`, `request_access`) are exempted from the
-   * approval re-check on resume: their resume schema is `z.string()` /
-   * `z.array(z.string())` which cannot carry the `{ approved }` field the
-   * approval gate demands, so re-entering the approval branch would always
-   * reject the answer. The caller already handled approval (setForTool policy,
-   * yolo mode, or a prior explicit approval gate).
+   * The continuation keeps the run's approval policy. The resumed call itself
+   * is not gated again: the loop only gates calls that have not run yet or that
+   * were parked for approval, so an `ask_user` answer reaches the model as-is
+   * while later calls in the run still go through approval.
    */
   async resumeToolCall(input: {
     resumeData: any;
@@ -6855,16 +7081,8 @@ export class Session<TState = unknown> {
       this.suspensions.delete(address);
       this.displayState.deletePendingSuspension(address);
       const sharedOptions = this.machinery.buildSharedRunOptions(requestContext);
-      // Interactive builtins suspend to collect user input, not for approval.
-      // The resume data is the user's answer (a bare string), which the approval
-      // re-check would reject because it cannot carry an `{ approved }` field.
-      // Exempt these tools so the answer reaches the model as-is.
-      const isInteractive = suspension.toolName === 'ask_user' || suspension.toolName === 'request_access';
-      if (isInteractive) {
-        sharedOptions.requireToolApproval = false;
-      }
       sharedOptions.onStepFinish = this.#resumeUsageRecorder(agent, suspension.runId, requestContext);
-      const activeTools = this.machinery.resolveModeActiveTools(modeId);
+      const activeTools = this.machinery.resolveModeActiveTools(modeId, requestContext);
       await agent.sendStreamResume({
         threadId,
         resourceId,
@@ -6890,7 +7108,25 @@ export class Session<TState = unknown> {
     } catch (error) {
       // The resume never dispatched, so keep dropping the aborted run's trailing chunks.
       restoreAbortedRun?.();
-      if (!observer?.dispatched()) {
+      if (!observer?.dispatched() && isUnresumableRun(error)) {
+        // The agent no longer holds this call (another runtime answered it, or the
+        // run was lost). Re-parking would leave a prompt that every answer fails on,
+        // so retract it, along with the run's other prompts the agent no longer holds.
+        // The answered prompt was already dropped before the resume.
+        // Siblings parked after this point belong to a later continuation and stay.
+        // When storage cannot say which calls the agent holds, keep every sibling.
+        const reason = getErrorFromUnknown(error).message;
+        const siblings = this.suspensions.listForRun(address);
+        const held = siblings.length > 0 ? await storedToolCallIds(agent, address) : undefined;
+        this.emit({ type: 'tool_suspension_cancelled', ...address, toolName: suspension.toolName, reason });
+        if (held) {
+          for (const sibling of siblings) {
+            if (held.has(sibling.toolCallId) || !this.suspensions.has(sibling)) continue;
+            this.suspensions.delete(sibling);
+            this.emit({ type: 'tool_suspension_cancelled', ...sibling, reason });
+          }
+        }
+      } else if (!observer?.dispatched()) {
         this.suspensions.register({ ...address, toolName: suspension.toolName });
         this.#suspensionAgents.set(this.suspensions.get(address)!, agent);
         if (prompt && sourceIsActive()) this.displayState.apply({ type: 'tool_suspended', ...prompt });

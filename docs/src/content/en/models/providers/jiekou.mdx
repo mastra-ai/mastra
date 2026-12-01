@@ -7,7 +7,7 @@ description: "Browse Jiekou.AI model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/jiekou.svg" alt="Jiekou.AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Jiekou.AI
 
-Access 61 Jiekou.AI models through Mastra's model router. Authentication is handled automatically using the `JIEKOU_API_KEY` environment variable.
+Access 38 Jiekou.AI models through Mastra's model router. Authentication is handled automatically using the `JIEKOU_API_KEY` environment variable.
 
 Learn more in the [Jiekou.AI documentation](https://docs.jiekou.ai/docs/support/quickstart?utm_source=github_models.dev).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "jiekou/baidu/ernie-4.5-300b-a47b-paddle"
+  model: "jiekou/claude-haiku-4-5-20251001"
 });
 
 // Generate a response
@@ -45,30 +45,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
-  {
-    "model": "jiekou/baidu/ernie-4.5-300b-a47b-paddle",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 123000,
-    "maxOutput": 12000,
-    "inputCost": 0.28,
-    "outputCost": 1.1
-  },
-  {
-    "model": "jiekou/baidu/ernie-4.5-vl-424b-a47b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 123000,
-    "maxOutput": 16000,
-    "inputCost": 0.42,
-    "outputCost": 1.25
-  },
   {
     "model": "jiekou/claude-haiku-4-5-20251001",
     "imageInput": true,
@@ -118,102 +94,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 15
   },
   {
-    "model": "jiekou/deepseek/deepseek-r1-0528",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 163840,
-    "maxOutput": 32768,
-    "inputCost": 0.7,
-    "outputCost": 2.5
-  },
-  {
-    "model": "jiekou/deepseek/deepseek-v3-0324",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 163840,
-    "maxOutput": 163840,
-    "inputCost": 0.28,
-    "outputCost": 1.14
-  },
-  {
-    "model": "jiekou/deepseek/deepseek-v3.1",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 163840,
-    "maxOutput": 32768,
-    "inputCost": 0.27,
-    "outputCost": 1
-  },
-  {
-    "model": "jiekou/gemini-2.5-flash",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65535,
-    "inputCost": 0.285,
-    "outputCost": 2.375
-  },
-  {
-    "model": "jiekou/gemini-2.5-flash-lite",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65535,
-    "inputCost": 0.095,
-    "outputCost": 0.38
-  },
-  {
-    "model": "jiekou/gemini-2.5-flash-preview-05-20",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 0.1425,
-    "outputCost": 3.325
-  },
-  {
-    "model": "jiekou/gemini-2.5-pro",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65535,
-    "inputCost": 1.1875,
-    "outputCost": 9.5
-  },
-  {
-    "model": "jiekou/gemini-2.5-pro-preview-06-05",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 1.1875,
-    "outputCost": 9.5
-  },
-  {
     "model": "jiekou/gemini-3-flash-preview",
     "imageInput": true,
     "audioInput": true,
@@ -224,18 +104,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65536,
     "inputCost": 0.475,
     "outputCost": 2.85
-  },
-  {
-    "model": "jiekou/gpt-5-codex",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 1.1875,
-    "outputCost": 9.5
   },
   {
     "model": "jiekou/gpt-5-mini",
@@ -287,18 +155,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "jiekou/gpt-5.1-codex",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 1.1875,
-    "outputCost": 9.5
-  },
-  {
-    "model": "jiekou/gpt-5.1-codex-max",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -476,18 +332,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 100000,
     "inputCost": 9.5,
     "outputCost": 38
-  },
-  {
-    "model": "jiekou/o3-mini",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 1.045,
-    "outputCost": 4.18
   },
   {
     "model": "jiekou/qwen/qwen3-235b-a22b-fp8",
@@ -674,7 +518,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://api.jiekou.ai/openai",
-    id: "jiekou/baidu/ernie-4.5-300b-a47b-paddle",
+    id: "jiekou/claude-haiku-4-5-20251001",
     apiKey: process.env.JIEKOU_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -695,7 +539,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "jiekou/zai-org/glm-4.7-flash"
-      : "jiekou/baidu/ernie-4.5-300b-a47b-paddle";
+      : "jiekou/claude-haiku-4-5-20251001";
   }
 });
 ```

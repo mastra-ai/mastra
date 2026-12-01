@@ -4,22 +4,37 @@ const { discoverWorkspacePackages, selectWorkspacePackages } = require('./ci-rou
 const { dependencyAffectedTests } = require('./dependency-test-routing.cjs');
 const { experimentWorkerE2eChanged } = require('./experiment-worker-routing.cjs');
 const { studioE2eChanged } = require('./studio-e2e-routing.cjs');
+const { loadTiers, selectJobs, selectUnitTests } = require('../../scripts/test-tiers/select.mjs');
 
 // Prebuild's test routing: which tests and suites a diff needs. Run by the
 // "Compute affected test files" step in .github/workflows/prebuild.yml.
 
 const ROUTING_FILES = ['.github/workflows/prebuild.yml', '.github/scripts/select-affected-tests.cjs'];
 const EXPERIMENT_ENTRY_FILES = ['packages/cli/src/commands/index.ts', 'packages/cli/src/index.ts'];
-const UNIT_SHARD_THRESHOLD = 500;
+// Affected selections lean on heavy core suites and run ~300 files in about seven minutes per job.
+const UNIT_FILES_PER_SHARD = 300;
+const MAX_UNIT_SHARDS = 8;
 const WORKSPACE_DOCKER_PACKAGES = ['s3', 'gcs', 'azure'];
 const TEST_FILE_RE = /\.(?:test|spec)(?:-d)?\.tsx?$/;
 const FIXTURE_RE = /__fixtures__|\/fixtures\//;
+// Jobs of e2e-tests.yml tiered as a whole (job:e2e/<name>); experiments is tiered on its own.
+const E2E_TIER_JOBS = [
+  'monorepo',
+  'kitchen-sink',
+  'deployers',
+  'create-mastra',
+  'commonjs',
+  'no-bundling',
+  'mcp-compat',
+  'client-js',
+  'type-check',
+];
 
+// Must match the `e2e:<dir>/*` projects in test-suite.yml's e2e-test matrix, or the file runs nowhere.
 const isPackageE2eTest = file =>
-  file.startsWith('packages/') &&
-  (file.includes('.e2e.') ||
-    file.startsWith('packages/evals/src/scorers/llm/') ||
-    file.startsWith('packages/rag/src/'));
+  ((file.startsWith('packages/') || file.startsWith('client-sdks/')) && file.includes('.e2e.')) ||
+  file.startsWith('packages/evals/src/scorers/llm/') ||
+  file.startsWith('packages/rag/src/');
 const isExternalE2eTest = file => file.startsWith('e2e-tests/') || file.startsWith('packages/playground/e2e/');
 
 /**
@@ -31,9 +46,19 @@ const isExternalE2eTest = file => file.startsWith('e2e-tests/') || file.startsWi
  *   fullSuite: boolean,
  *   workspacePackages: ReturnType<typeof discoverWorkspacePackages>,
  *   experimentEntryDiff?: string,
+ *   tiers?: { tiers: object | null, problem?: string | null, fullTestsLabel: boolean },
+ *   storeNames?: string[],
  * }} input
  */
-function routeTests({ changedFiles, affectedTests, fullSuite, workspacePackages, experimentEntryDiff = '' }) {
+function routeTests({
+  changedFiles,
+  affectedTests,
+  fullSuite,
+  workspacePackages,
+  experimentEntryDiff = '',
+  tiers = { tiers: null, problem: 'no tiers given', fullTestsLabel: false },
+  storeNames = [],
+}) {
   const codeFiles = changedFiles.filter(file => !file.endsWith('.md'));
   const changed = predicate => codeFiles.some(predicate);
   const affected = predicate => affectedTests.some(predicate);
@@ -80,15 +105,12 @@ function routeTests({ changedFiles, affectedTests, fullSuite, workspacePackages,
           file === '.github/workflows/e2e-tests.yml',
       ),
     experiment_worker_e2e_changed: fullSuite || experimentWorkerE2eChanged(codeFiles, experimentEntryDiff),
+    // Only Mastra Code's own changes (or the full-tests label) start its E2E; core and dependency
+    // changes reach Mastra Code through its unit tests in the affected-unit job.
     mastracode_e2e_changed:
       fullSuite ||
-      lockfileChanged ||
-      changed(
-        file =>
-          file.startsWith('mastracode/') ||
-          file.startsWith('packages/core/') ||
-          file === '.github/workflows/mastracode-e2e.yml',
-      ),
+      tiers.fullTestsLabel ||
+      changed(file => file.startsWith('mastracode/') || file === '.github/workflows/mastracode-e2e.yml'),
     // The worker-takeover suite drives real child processes against Redis streams and a
     // Postgres workflow store; it only exercises the paths that matter when lease
     // ownership, evented delivery, or the workflow store change.
@@ -109,20 +131,73 @@ function routeTests({ changedFiles, affectedTests, fullSuite, workspacePackages,
       ),
   };
 
+  // Test tiers (scripts/test-tiers/select.mjs): drop `out` files and skip `out` jobs unless
+  // this is a full suite, the PR has the full-tests label, or the PR edits the file or the
+  // job's own paths. Any problem with tiers.json drops nothing.
+  const tierInput = { ...tiers, changedFiles, fullSuite };
   // The full suite runs every test itself, so it carries no selection.
-  const unitTestFiles = fullSuite
-    ? []
-    : affectedTests.filter(file => !isPackageE2eTest(file) && !isExternalE2eTest(file));
+  const unitTiers = selectUnitTests({
+    files: fullSuite ? [] : affectedTests.filter(file => !isPackageE2eTest(file) && !isExternalE2eTest(file)),
+    ...tierInput,
+  });
+  const e2eTiers = selectUnitTests({ files: fullSuite ? [] : affectedTests.filter(isPackageE2eTest), ...tierInput });
+  const unitTestFiles = unitTiers.kept;
+
+  const workspaceDockerPackages = workspaceSelection.packages.filter(pkg => WORKSPACE_DOCKER_PACKAGES.includes(pkg));
+  const jobs = selectJobs({
+    keys: [
+      ...storeNames.map(name => `job:store/${name}`),
+      'job:memory',
+      ...workspaceSelection.packages.map(name => `job:workspace-unit/${name}`),
+      ...workspaceDockerPackages.map(name => `job:workspace-docker/${name}`),
+      ...E2E_TIER_JOBS.map(name => `job:e2e/${name}`),
+      'job:e2e/experiments',
+      'job:mastracode-e2e',
+      'job:mastracode-om',
+    ],
+    ...tierInput,
+  });
+  const runs = key => !jobs.skipped.includes(key);
+  // The workspace-tests job runs only when the PR edits workspaces/ or its routing, or has the
+  // full-tests label; packages that upstream changes reach still run their unit tests in the
+  // affected-unit job.
+  const workspacesEdited =
+    tiers.fullTestsLabel ||
+    workspaceSelection.reason !== 'affected-packages' ||
+    changed(file => file.startsWith('workspaces/'));
+  // A gate whose every job is skipped turns off, so its workflow doesn't start at all.
+  const workspaceUnitRun = workspacesEdited
+    ? workspaceSelection.packages.filter(name => runs(`job:workspace-unit/${name}`))
+    : [];
+  const workspaceDockerRun = workspacesEdited
+    ? workspaceDockerPackages.filter(name => runs(`job:workspace-docker/${name}`))
+    : [];
+  flags.stores_changed &&= storeNames.length === 0 || storeNames.some(name => runs(`job:store/${name}`));
+  flags.memory_changed &&= runs('job:memory');
+  // e2e_changed stays as routed: E2E npm import is not tiered, so the workflow always has a job to run.
+  flags.experiment_worker_e2e_changed &&= runs('job:e2e/experiments');
+  flags.mastracode_e2e_changed &&= runs('job:mastracode-e2e') || runs('job:mastracode-om');
+  flags.workspaces_changed = workspaceUnitRun.length + workspaceDockerRun.length > 0;
 
   return {
     runFull: fullSuite,
     unitTestFiles,
-    // Core-touching PRs select 2,000+ unit files, which runs past the job's cap on one
-    // machine. Lists that large run on three; narrow PRs stay one job.
-    unitShards: unitTestFiles.length >= UNIT_SHARD_THRESHOLD ? [1, 2, 3] : [1],
-    e2eTestFiles: fullSuite ? [] : affectedTests.filter(isPackageE2eTest),
+    // One job per ~300 files, capped at eight, so core-touching PRs (2,000+ files) don't run on one machine.
+    unitShards: Array.from(
+      { length: Math.min(MAX_UNIT_SHARDS, Math.max(1, Math.ceil(unitTestFiles.length / UNIT_FILES_PER_SHARD))) },
+      (_, i) => i + 1,
+    ),
+    e2eTestFiles: e2eTiers.kept,
     workspaceSelection,
-    workspaceDockerPackages: workspaceSelection.packages.filter(pkg => WORKSPACE_DOCKER_PACKAGES.includes(pkg)),
+    workspaceDockerPackages,
+    // What the workspace-tests job runs; workspaceSelection stays whole for the cloud tests.
+    workspaceUnitRun,
+    workspaceDockerRun,
+    tiers: {
+      reason: unitTiers.reason,
+      droppedFiles: [...unitTiers.dropped, ...e2eTiers.dropped],
+      skippedJobs: jobs.skipped,
+    },
     flags,
   };
 }
@@ -143,7 +218,12 @@ function diffLockfiles(git, { baseSha, headSha, changedFiles }) {
 }
 
 function main() {
-  const { BASE_SHA, HEAD_SHA, FULL_SUITE, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
+  const { BASE_SHA, HEAD_SHA, FULL_SUITE, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, TIERS_PATH, FULL_TESTS_LABEL } =
+    process.env;
+  // A shallow checkout of the PR merge commit diffs against its first parent instead
+  // (prebuild.yml); BASE_SHA and HEAD_SHA still identify the PR in the artifact.
+  const diffBase = process.env.DIFF_BASE || BASE_SHA;
+  const diffHead = process.env.DIFF_HEAD || HEAD_SHA;
   const requestedFullSuite = FULL_SUITE === 'true';
   const git = (...args) => execFileSync('git', args, { encoding: 'utf-8', maxBuffer: 1 << 28 });
   const lines = text => text.split(/\r?\n/).filter(Boolean);
@@ -151,7 +231,7 @@ function main() {
   const outDir = '/tmp/affected-outputs';
 
   // The full suite ignores the diff, and a workflow_call has no PR base to diff against.
-  const range = `${BASE_SHA}...${HEAD_SHA}`;
+  const range = `${diffBase}...${diffHead}`;
   const changedFiles = requestedFullSuite ? [] : lines(git('diff', '--name-only', range));
   const addedOrRemovedFiles = requestedFullSuite
     ? []
@@ -183,7 +263,7 @@ function main() {
     : dependencyAffectedTests({
         changedFiles,
         addedOrRemovedFiles,
-        ...diffLockfiles(git, { baseSha: BASE_SHA, headSha: HEAD_SHA, changedFiles }),
+        ...diffLockfiles(git, { baseSha: diffBase, headSha: diffHead, changedFiles }),
         testFiles,
         readTest: file => fs.readFileSync(file, 'utf-8'),
       });
@@ -204,6 +284,14 @@ function main() {
     fullSuite: requestedFullSuite || Boolean(dependencySelection?.runFull),
     workspacePackages: discoverWorkspacePackages(),
     experimentEntryDiff: changedEntryFiles.length ? git('diff', '--unified=0', range, '--', ...changedEntryFiles) : '',
+    tiers: {
+      ...(TIERS_PATH ? loadTiers(TIERS_PATH) : { tiers: null, problem: 'TIERS_PATH not set' }),
+      fullTestsLabel: FULL_TESTS_LABEL === 'true',
+    },
+    storeNames: fs
+      .readdirSync('stores', { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && entry.name !== '_test-utils')
+      .map(entry => entry.name),
   });
 
   const { workspaceSelection } = routing;
@@ -214,8 +302,9 @@ function main() {
     // output only says whether there is one.
     has_unit_tests: routing.unitTestFiles.length > 0,
     unit_shards: JSON.stringify(routing.unitShards),
-    workspace_packages: JSON.stringify(workspaceSelection.packages),
-    workspace_docker_packages: JSON.stringify(routing.workspaceDockerPackages),
+    workspace_packages: JSON.stringify(routing.workspaceUnitRun),
+    workspace_docker_packages: JSON.stringify(routing.workspaceDockerRun),
+    tier_skip_jobs: JSON.stringify(routing.tiers.skippedJobs),
   };
   fs.appendFileSync(
     GITHUB_OUTPUT,
@@ -228,10 +317,21 @@ function main() {
   // Read by test-suite.yml (unit list) and secrets.test-workspaces.yml (the rest).
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(`${outDir}/unit_test_files.txt`, routing.unitTestFiles.map(file => `${file}\n`).join(''));
-  fs.writeFileSync(`${outDir}/workspace_packages.json`, `${outputs.workspace_packages}\n`);
+  // The cloud workspace tests tier their own packages (secrets.test-workspaces.yml).
+  fs.writeFileSync(`${outDir}/workspace_packages.json`, `${JSON.stringify(workspaceSelection.packages)}\n`);
   fs.writeFileSync(`${outDir}/base_sha.txt`, `${BASE_SHA}\n`);
   fs.writeFileSync(`${outDir}/head_sha.txt`, `${HEAD_SHA}\n`);
 
+  const { droppedFiles, skippedJobs, reason } = routing.tiers;
+  console.error(`Tier filter: dropped ${droppedFiles.length} files, skipped ${skippedJobs.length} jobs (${reason})`);
+  summary(
+    `## Test tier filter\n\n- ${reason}\n- Dropped ${droppedFiles.length} test files (add the \`full-tests\` label and re-run to run them)\n` +
+      `- Skipped ${skippedJobs.length} jobs${skippedJobs.length ? `: ${skippedJobs.map(key => `\`${key}\``).join(', ')}` : ''}\n` +
+      (droppedFiles.length
+        ? `\n<details><summary>Dropped files</summary>\n\n${droppedFiles.map(file => `- \`${file}\``).join('\n')}\n\n</details>\n`
+        : '') +
+      '\n',
+  );
   const packages = workspaceSelection.packages.map(pkg => `\`${pkg}\``).join(', ') || 'none';
   summary(`## Workspace test routing\n\n- Reason: \`${workspaceSelection.reason}\`\n- Packages: ${packages}\n`);
   console.error(`Affected: ${affectedTests.length}/${testFiles.length} tests`);

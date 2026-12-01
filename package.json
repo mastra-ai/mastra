@@ -6,6 +6,7 @@
     "@changesets/cli": "^2.31.1",
     "@clack/core": "^1.5.1",
     "@clack/prompts": "^1.8.1",
+    "@internal/lint": "workspace:*",
     "@types/node": "22.19.15",
     "@types/semver": "^7.8.0",
     "@vitest/coverage-v8": "catalog:",
@@ -37,7 +38,7 @@
   "scripts": {
     "changeset": "pnpm --filter @internal/changeset-cli start",
     "changeset-cli": "changeset",
-    "check:core-imports": "tsx scripts/check-core-imports.ts",
+    "check:core-imports": "node --test scripts/check-core-imports.test.mjs && tsc -p scripts/tsconfig.check-core-imports.json && tsx scripts/check-core-imports.ts",
     "ci:publish": "pnpm publish -r",
     "build": "pnpm turbo build --filter \"!./examples/*\" --filter \"!./examples/**/*\"",
     "build:server-adapters": "pnpm turbo build --filter \"./server-adapters/*\"",
