@@ -13,6 +13,8 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
+  CommandItemText,
+  CommandKeyHints,
   CommandList,
   CommandSeparator,
   CommandShortcut,
@@ -193,11 +195,7 @@ export const WithDialog: Story = {
     return (
       <>
         <p className="mb-4 text-body text-muted-foreground">
-          Press{' '}
-          <kbd className="pointer-events-none inline-flex h-5 items-center gap-1 rounded border border-border bg-muted px-1.5 font-mono text-meta text-foreground select-none">
-            <span className="text-caption">⌘</span>K
-          </kbd>{' '}
-          or click the button below
+          Press <Kbd size="sm">⌘K</Kbd> or click the button below
         </p>
         <Button onClick={() => setOpen(true)}>Open command palette</Button>
         <CommandDialog open={open} onOpenChange={setOpen}>
@@ -473,4 +471,45 @@ export const InsetFiltered: Story = {
 
 export const InsetNoResults: Story = {
   render: () => <InsetStory initialSearch="how do I add memory" />,
+};
+
+/** Results rank by match: type `ship` and Shipyard leads, though Mothership comes first in the source. */
+export const RankedSearch: Story = {
+  render: function RankedSearchStory() {
+    const [open, setOpen] = React.useState(true);
+    const projects = [
+      { id: 'p1', name: 'Mothership', repository: 'acme/mothership' },
+      { id: 'p2', name: 'Shipyard', repository: 'acme/shipyard' },
+      { id: 'p3', name: 'Relationship CRM', repository: 'acme/crm' },
+    ];
+
+    return (
+      <>
+        <Button onClick={() => setOpen(true)}>Open search</Button>
+        <CommandDialog
+          open={open}
+          onOpenChange={setOpen}
+          variant="inset"
+          size="lg"
+          showOverlay
+          footer={<CommandKeyHints />}
+          commandLabel="Search projects"
+        >
+          <CommandInput placeholder="Try “ship”" />
+          <CommandList scrollArea scrollAreaViewportClassName="max-h-dropdown">
+            <CommandEmpty>No projects match.</CommandEmpty>
+            <CommandGroup heading="Projects">
+              {projects.map(project => (
+                <CommandItem key={project.id} value={`${project.name} ${project.id}`} keywords={['project']}>
+                  <IconFolder1 className={iconClassName} />
+                  <CommandItemText title={project.name} description={project.repository} />
+                  {project.id === 'p1' && <CommandShortcut>Current</CommandShortcut>}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </CommandDialog>
+      </>
+    );
+  },
 };

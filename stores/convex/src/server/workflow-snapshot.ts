@@ -143,5 +143,5 @@ export function mergeWorkflowStepResult({
   }
 
   snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
-  return JSON.parse(JSON.stringify(snapshot.context));
+  return snapshot.context;
 }

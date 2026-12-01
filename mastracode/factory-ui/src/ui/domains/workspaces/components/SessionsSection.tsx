@@ -1,4 +1,5 @@
-import { SESSION_ROW_WINDOW } from '@mastra/factory/session/session-row-query';
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
+import { SESSION_ROW_WINDOW } from '@internal/factory-contract';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { Sidebar, useMaybeSidebarState } from '@mastra/playground-ui/components/Sidebar';
@@ -10,13 +11,12 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { useParams } from 'react-router';
 
-import { useBoardCatalog } from '../../../../hooks/useBoardCatalog';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useRouteSessionId } from '../../../../hooks/useRouteSessionId';
 import { useSessionPullRequestSubscriptions } from '../../../../hooks/useSessionPullRequestSubscriptions';
 import { useSessionRowsQuery } from '../../../../hooks/useSessionRows';
-import { useChatSessionContext } from '../../chat/context/useChatSessionContext';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { useOpenNewUserSession } from '../hooks/useOpenNewUserSession';
 import { usePinnedSessions } from '../hooks/usePinnedSessions';
 import { useSessionDeletion } from '../hooks/useSessionDeletion';
@@ -220,7 +220,7 @@ export function SessionsSection() {
       </Sidebar.NavHeader>
 
       <div className="flex flex-col gap-4">
-        {!response && !loadFailed && <SidebarNavigationSkeleton label="Loading sessions" />}
+        {!response && !loadFailed && <SidebarNavigationSkeleton label="Loading sessions" description={!view.compact} />}
         {groups.map(group => (
           <SessionGroupList
             key={group.key}

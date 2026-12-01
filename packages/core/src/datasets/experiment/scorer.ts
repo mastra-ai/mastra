@@ -1,3 +1,4 @@
+import { MastraError } from '../../error/index.js';
 import { ScorerRunError } from '../../evals/base';
 import type { MastraScorer, ScorerStepName } from '../../evals/base';
 import { flushBeforeTraceRead } from '../../evals/flush-before-trace-read';
@@ -16,7 +17,7 @@ import type { CorrelationContext } from '../../observability';
 import type { MastraCompositeStore } from '../../storage/base';
 import type { TargetType } from '../../storage/types';
 import type { StepResult } from '../../workflows';
-import type { ScorerResult } from './types';
+import type { ExperimentConfig, ScorerResult } from './types';
 
 function toScorerTargetEntityType(targetType?: TargetType): EntityType | undefined {
   switch (targetType) {
@@ -65,55 +66,183 @@ export function resolveScorers(
 }
 
 export const EXPERIMENT_ITEM_SCORER_NOT_FOUND = 'EXPERIMENT_ITEM_SCORER_NOT_FOUND';
+export const EXPERIMENT_SCORER_NOT_FOUND = 'EXPERIMENT_SCORER_NOT_FOUND';
 
 type ResolvedScorer = MastraScorer<any, any, any, any>;
 
-export interface ItemScorerResolution {
+export interface ScorerResolution {
+  /** Resolved scorers in input order, deduplicated by id. */
   scorers: ResolvedScorer[];
   missingIds: string[];
 }
 
+export type ScorerResolver = (scorers: (ResolvedScorer | string)[]) => Promise<ScorerResolution>;
+
+/** Stored-scorer versions pinned on an experiment, keyed by scorer id. */
+export type ScorerVersions = Record<string, string>;
+
+/** Version ids of scorers built from a pinned stored version, recorded on their score rows. */
+const pinnedScorerVersionIds = new WeakMap<ResolvedScorer, string>();
+
 /**
- * Create a run-scoped resolver for item scorer IDs. Resolutions, including misses,
- * are cached so concurrent items hydrate a stored scorer at most once per run.
+ * Build a stored scorer at a specific version without registering it, so a
+ * pinned (possibly older) version never replaces the current one in Mastra's registry.
  */
-export function createItemScorerResolver(mastra: Mastra): (scorerIds: string[]) => Promise<ItemScorerResolution> {
+async function loadPinnedScorer(mastra: Mastra, scorerId: string, versionId: string): Promise<ResolvedScorer | null> {
+  const editor = mastra.getEditor?.();
+  const store = await mastra.getStorage()?.getStore('scorerDefinitions');
+  if (!editor || !store) return null;
+  const definition = await store.getByIdResolved(scorerId, { versionId });
+  if (definition?.resolvedVersionId !== versionId) return null;
+  const scorer = editor.scorer.resolve(definition);
+  if (scorer) pinnedScorerVersionIds.set(scorer, versionId);
+  return scorer;
+}
+
+/**
+ * Create a run-scoped scorer resolver. Instances pass through. String ids
+ * pinned in `scorerVersions` load that stored version; other ids are looked up
+ * in Mastra's registry, then loaded as stored scorers through the editor (which
+ * registers them). Resolutions, including misses, are cached so concurrent items
+ * load a stored scorer at most once per run.
+ *
+ * Only a scorer that doesn't exist is reported in `missingIds`. A failed lookup
+ * (for example, storage being unavailable) rejects with its own error and isn't
+ * cached, so it isn't mistaken for a bad scorer ID.
+ */
+export function createScorerResolver(mastra: Mastra, scorerVersions?: ScorerVersions | null): ScorerResolver {
   const resolutionCache = new Map<string, Promise<ResolvedScorer | null>>();
 
   const resolveById = (scorerId: string): Promise<ResolvedScorer | null> => {
     const cached = resolutionCache.get(scorerId);
     if (cached) return cached;
 
-    const resolution = (async () => {
-      let scorer = getItemScorerById(mastra, scorerId);
-      if (scorer) return scorer;
+    const pinnedVersionId =
+      scorerVersions && Object.hasOwn(scorerVersions, scorerId) ? scorerVersions[scorerId] : undefined;
+    const resolution = pinnedVersionId
+      ? loadPinnedScorer(mastra, scorerId, pinnedVersionId)
+      : (async () => {
+          let scorer = getItemScorerById(mastra, scorerId);
+          if (scorer) return scorer;
 
-      const editor = mastra.getEditor?.();
-      if (editor) {
-        try {
-          await editor.scorer.getById(scorerId);
-        } catch {
-          // A missing or unavailable stored scorer is handled as an unresolved item reference below.
-        }
-        scorer = getItemScorerById(mastra, scorerId);
-      }
+          const editor = mastra.getEditor?.();
+          if (editor) {
+            await editor.scorer.getById(scorerId);
+            scorer = getItemScorerById(mastra, scorerId);
+          }
 
-      return scorer;
-    })();
+          return scorer;
+        })();
 
     resolutionCache.set(scorerId, resolution);
+    resolution.catch(() => resolutionCache.delete(scorerId));
     return resolution;
   };
 
-  return async scorerIds => {
-    const uniqueIds = [...new Set(scorerIds)];
-    const resolved = await Promise.all(uniqueIds.map(async id => ({ id, scorer: await resolveById(id) })));
+  return async entries => {
+    const seen = new Set<string>();
+    const unique = entries.filter(entry => {
+      if (typeof entry !== 'string') return true;
+      if (seen.has(entry)) return false;
+      seen.add(entry);
+      return true;
+    });
+    const resolved = await Promise.all(
+      unique.map(async entry =>
+        typeof entry === 'string' ? { id: entry, scorer: await resolveById(entry) } : { id: entry.id, scorer: entry },
+      ),
+    );
 
     return {
       scorers: resolved.flatMap(({ scorer }) => (scorer ? [scorer] : [])),
       missingIds: resolved.flatMap(({ id, scorer }) => (scorer ? [] : [id])),
     };
   };
+}
+
+/**
+ * Pin the current version of every stored scorer among `scorerIds`, so all
+ * items of an experiment are scored by the same definition even if the stored
+ * scorer is edited mid-run. Ids served by a code scorer are not pinned.
+ */
+export async function pinStoredScorerVersions(
+  mastra: Mastra,
+  scorerIds: Iterable<string>,
+): Promise<ScorerVersions | null> {
+  const store = mastra.getEditor?.() ? await mastra.getStorage()?.getStore('scorerDefinitions') : undefined;
+  if (!store) return null;
+
+  const pins: ScorerVersions = {};
+  for (const scorerId of new Set(scorerIds)) {
+    const registered = getItemScorerById(mastra, scorerId);
+    if (registered && registered.source !== 'stored') continue;
+    const definition = await store.getByIdResolved(scorerId);
+    if (definition?.resolvedVersionId) pins[scorerId] = definition.resolvedVersionId;
+  }
+  return Object.keys(pins).length > 0 ? pins : null;
+}
+
+/**
+ * The item error for scorer ids that can't be resolved during a run (e.g. a
+ * stored scorer deleted after the experiment started). `null` when none are missing.
+ */
+export function itemScorerNotFoundError(
+  source: 'Experiment' | 'Item' | 'Dataset',
+  missingIds: string[],
+): { code: string; message: string } | null {
+  if (missingIds.length === 0) return null;
+  return {
+    code: EXPERIMENT_ITEM_SCORER_NOT_FOUND,
+    message: `${source} scorer configuration references unregistered scorer IDs: ${missingIds.join(', ')}`,
+  };
+}
+
+export function experimentScorerNotFoundError(missingIds: string[]): MastraError {
+  return new MastraError({
+    id: EXPERIMENT_SCORER_NOT_FOUND,
+    text: `Experiment scorers not found: ${missingIds.join(', ')}`,
+    domain: 'STORAGE',
+    category: 'USER',
+  });
+}
+
+/** Split a run-level scorer config (flat array or categorized) into flat scorers and step scorers. */
+export function flattenScorerConfig(scorers: ExperimentConfig['scorers']): {
+  flat: (ResolvedScorer | string)[];
+  steps?: Record<string, (ResolvedScorer | string)[]>;
+} {
+  if (scorers === undefined) return { flat: [] };
+  if (Array.isArray(scorers)) return { flat: scorers };
+  return {
+    flat: [
+      ...(('agent' in scorers && scorers.agent) || []),
+      ...(('workflow' in scorers && scorers.workflow) || []),
+      ...(('trajectory' in scorers && scorers.trajectory) || []),
+    ],
+    steps: ('steps' in scorers && scorers.steps) || undefined,
+  };
+}
+
+/** Every scorer id in a run-level `scorers` config, including workflow step scorers. */
+export function runLevelScorerIds(scorers: ExperimentConfig['scorers']): string[] {
+  const { flat, steps } = flattenScorerConfig(scorers);
+  return [...flat, ...Object.values(steps ?? {}).flat()].filter(
+    (scorer): scorer is string => typeof scorer === 'string',
+  );
+}
+
+/**
+ * Throw {@link EXPERIMENT_SCORER_NOT_FOUND} when any run-level scorer id can't
+ * be resolved, so a typo or deleted stored scorer fails before an experiment is created.
+ */
+export async function assertExperimentScorersExist(
+  mastra: Mastra,
+  scorers: ExperimentConfig['scorers'],
+): Promise<void> {
+  const ids = runLevelScorerIds(scorers);
+  if (ids.length === 0) return;
+  const { missingIds } = await createScorerResolver(mastra)(ids);
+  if (missingIds.length > 0) throw experimentScorerNotFoundError(missingIds);
 }
 
 /**
@@ -267,11 +396,13 @@ export async function runScorersForItem(
             source: 'TEST',
             runId,
             traceId,
+            ...(workflowData?.spanId ? { spanId: workflowData.spanId } : {}),
             scorer: {
               id: scorer.id,
               name: scorer.name,
               description: scorer.description ?? '',
               hasJudge: !!scorer.judge,
+              ...(pinnedScorerVersionIds.has(scorer) ? { versionId: pinnedScorerVersionIds.get(scorer) } : {}),
             },
             entity: {
               id: targetId,
@@ -474,24 +605,6 @@ async function runScorerSafe(
 }
 
 /**
- * Resolve step-scoped scorers from a `Record<stepId, (MastraScorer | string)[]>`.
- * String IDs are looked up from Mastra's scorer registry; missing IDs are skipped
- * with a warning (matching `resolveScorers`).
- */
-export function resolveStepScorers(
-  mastra: Mastra,
-  stepsConfig?: Record<string, (MastraScorer<any, any, any, any> | string)[]>,
-): Record<string, MastraScorer<any, any, any, any>[]> {
-  if (!stepsConfig) return {};
-  const resolved: Record<string, MastraScorer<any, any, any, any>[]> = {};
-  for (const [stepId, scorers] of Object.entries(stepsConfig)) {
-    const stepScorers = resolveScorers(mastra, scorers);
-    if (stepScorers.length > 0) resolved[stepId] = stepScorers;
-  }
-  return resolved;
-}
-
-/**
  * Run step-scoped scorers for a single workflow item. Mirrors the per-step
  * dispatch in `runEvals`: each scorer runs against `stepResult.payload` and
  * `stepResult.output`, with `targetScope: 'span'` and
@@ -608,6 +721,7 @@ export async function runStepScorersForItem(
                   name: scorer.name,
                   description: scorer.description ?? '',
                   hasJudge: !!scorer.judge,
+                  ...(pinnedScorerVersionIds.has(scorer) ? { versionId: pinnedScorerVersionIds.get(scorer) } : {}),
                 },
                 entity: {
                   id: targetId,

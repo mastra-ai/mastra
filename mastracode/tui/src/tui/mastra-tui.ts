@@ -7,9 +7,10 @@ import type { ChildProcess } from 'node:child_process';
 import type { Component } from '@earendil-works/pi-tui';
 import type { BackgroundCompletionEvent } from '@mastra/code-sdk/agents/background-completion-events';
 import { onEmbedderPackageMissing } from '@mastra/code-sdk/agents/fastembed-subprocess';
-import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/auth/account-rotation-processor';
-import type { PendingModelFallback } from '@mastra/code-sdk/auth/account-rotation-processor';
+import { pluginSkillRootsOf } from '@mastra/code-sdk/agents/plugin-skill-roots';
 import { getOAuthProviders } from '@mastra/code-sdk/auth/storage';
+import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
+import type { PendingModelFallback } from '@mastra/code-sdk/model-fallback';
 import {
   getAvailableModePacks,
   ONBOARDING_VERSION,
@@ -44,7 +45,8 @@ import {
 } from './background-activity.js';
 import type { BackgroundActivity } from './background-activity.js';
 import { insertChatComponentWithBoundarySpacing } from './chat-boundary-reconciliation.js';
-import { dispatchSlashCommand } from './command-dispatch.js';
+import { withFastEntries } from './codex-fast-entries.js';
+import { dispatchSlashCommand, menuCommandName } from './command-dispatch.js';
 import { sendGoalReminder, setGoalWithDefaults } from './commands/goal.js';
 import { showThreadLockPrompt } from './commands/threads.js';
 import type { SlashCommandContext } from './commands/types.js';
@@ -93,7 +95,7 @@ import type { MastraTUIOptions, TUIState } from './state.js';
 import { createTUIState, getGithubPrSubscriptionsFromMetadata } from './state.js';
 import { updateStatusLine } from './status-line.js';
 import { theme } from './theme.js';
-import { resumeThreadOnStartup } from './thread-startup.js';
+import { resumeThreadOnStartup, startNewThreadOnStartup } from './thread-startup.js';
 import { setCurrentThreadTitle } from './thread-title.js';
 import { offerUpdate } from './update-flow.js';
 
@@ -776,6 +778,7 @@ export class MastraTUI {
     const activePlugins = plugins.filter(plugin => plugin.status === 'active');
     this.state.session.state.set({
       pluginSkillPaths: activePlugins.flatMap(plugin => plugin.skillPaths ?? []),
+      pluginSkillRoots: pluginSkillRootsOf(activePlugins),
       pluginCommandPaths: activePlugins.flatMap(plugin => plugin.commandPaths ?? []),
       pluginInstructions: activePlugins.flatMap(plugin => (plugin.instructions ? [plugin.instructions] : [])),
     });
@@ -845,11 +848,9 @@ export class MastraTUI {
     this.state.ui.start();
 
     // Resume the latest unlocked thread for this directory.
-    const startupResumeIssue = await resumeThreadOnStartup(
-      this.state,
-      this.state.options.resumeThreadId,
-      () => !this.stopped,
-    );
+    const startupResumeIssue = this.state.options.startNewThread
+      ? await startNewThreadOnStartup(this.state)
+      : await resumeThreadOnStartup(this.state, this.state.options.resumeThreadId, () => !this.stopped);
     if (this.stopped) return;
     // A --pack startup applies to whatever thread startup selected, including a
     // resumed one — it overrides the thread's sticky pack for this session.
@@ -1570,7 +1571,9 @@ export class MastraTUI {
   }
 
   private async handleSlashCommand(input: string): Promise<boolean> {
-    return dispatchSlashCommand(input, this.state, () => this.buildCommandContext());
+    const dispatch = () => dispatchSlashCommand(input, this.state, () => this.buildCommandContext());
+    const menu = menuCommandName(input);
+    return menu ? this.state.promptSlot.runMenuCommand(menu, dispatch) : dispatch();
   }
 
   // ===========================================================================
@@ -1719,7 +1722,10 @@ export class MastraTUI {
           });
         },
         onSelectModel: async (title: string, modeColor?: string): Promise<string | undefined> => {
-          const availableModels = await this.state.controller.listAvailableModels();
+          const availableModels = withFastEntries(await this.state.controller.listAvailableModels(), {
+            authStorage: this.state.authStorage,
+            factory: this.state.factory,
+          });
           if (this.stopped || availableModels.length === 0) return undefined;
 
           return new Promise<string | undefined>(resolveModel => {
@@ -1728,7 +1734,6 @@ export class MastraTUI {
               models: availableModels,
               currentModelId: undefined,
               title,
-              titleColor: modeColor,
               onSelect: async (model: ModelItem) => {
                 this.state.ui.hideOverlay();
                 await promptForApiKeyIfNeeded(this.state.ui, model, this.state.authStorage);
@@ -1749,6 +1754,7 @@ export class MastraTUI {
       this.state.activeOnboarding = component;
       // Setup takes over the whole terminal (the component centers itself and fills every row).
       showModalOverlay(this.state.ui, component, {
+        fullscreen: true,
         widthPercent: 1,
         maxWidth: 10_000,
         maxHeight: '100%',

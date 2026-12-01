@@ -6,7 +6,7 @@ import {
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 
 import { useSandboxEnvMutations, useSandboxEnvsQuery } from '../../../../../hooks/useSandboxEnvs';
-import { relativeTime } from '../../../../../lib/date/relativeTime';
+import { relativeTime } from '@mastra/playground-ui/domains/factory';
 
 /** Opens the add dialog; rendered as the Environment variables subsection action. */
 export function AddSandboxEnvButton({ factoryId }: { factoryId: string }) {
@@ -30,7 +30,7 @@ export function SandboxEnvsBlock({ factoryId }: { factoryId: string }) {
     const message = envsQuery.error instanceof Error ? envsQuery.error.message : 'Failed to load environment variables';
     return <Notice variant="destructive">{message}</Notice>;
   }
-  if (!envsQuery.data) return <Skeleton className="h-16 w-full" />;
+  if (!envsQuery.data) return <Skeleton className="h-16 w-full motion-reduce:before:animate-none" />;
 
   return (
     <SandboxEnvList
