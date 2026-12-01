@@ -277,6 +277,9 @@ describe('credential store provider registry', () => {
     }
   });
 
+  // Guard, not a regression test: it passes on main, which never installs on failure. It stops a fix
+  // that installs a failed lookup's outcome unconditionally (the patch proposed in #32061) from
+  // letting an older failure revoke a newer success.
   it('keeps a newer successful preparation when an older overlapping one fails afterwards', async () => {
     const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'user' as const };
     const store = fakeStore({});
