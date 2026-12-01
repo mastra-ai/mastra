@@ -74,7 +74,15 @@ export function ScorerEditSidebar({
               name="model.provider"
               control={control}
               render={({ field }) => (
-                <LLMProviders value={field.value} onValueChange={field.onChange} container={formRef} />
+                <LLMProviders
+                  value={field.value}
+                  onValueChange={provider => {
+                    // The model belongs to the previous provider.
+                    if (provider !== field.value) form.setValue('model.name', '', { shouldDirty: true });
+                    field.onChange(provider);
+                  }}
+                  container={formRef}
+                />
               )}
             />
             <FieldError>{errors.model?.provider?.message}</FieldError>

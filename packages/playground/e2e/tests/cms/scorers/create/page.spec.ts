@@ -150,23 +150,15 @@ test.describe('CMS create scorer page', () => {
     });
   });
 
-  test.describe('when the scorer provider is not selected', () => {
+  test.describe('when the scorer form opens', () => {
     test.beforeEach(async ({ page }) => {
       await page.goto('/cms/scorers/create');
     });
 
-    test('shows validation error when provider is not selected', async ({ page }) => {
-      await fillScorerFields(page, {
-        name: uniqueScorerName(),
-        description: 'Test description',
-        instructions: 'Test instructions',
-      });
-
-      await page.getByRole('button', { name: 'Create scorer' }).click();
-
-      await expect(page.getByText(/provider is required/i).or(page.getByText(/fill in all required/i))).toBeVisible({
-        timeout: 5000,
-      });
+    test('starts on a Mastra Gateway model', async ({ page }) => {
+      const comboboxes = page.getByRole('combobox');
+      await expect(comboboxes.nth(0)).toHaveValue('Gateway');
+      await expect(comboboxes.nth(1)).toHaveValue('openai/gpt-5-mini');
     });
   });
 
