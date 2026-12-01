@@ -2476,7 +2476,7 @@ export class AgentChannels {
 
     // `Mastra` starts initialization without awaiting it, so a run that starts right after the
     // agent is registered (a signal or schedule wake) can get here first.
-    if (this.initPromise) await this.initPromise.catch(() => {});
+    if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
     const chat = this.chat;
     if (!chat) return null;
 
