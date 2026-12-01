@@ -2405,6 +2405,17 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const writer = `agent:${agentId}`;
       const activity = { ...run.provenance, author: writer };
 
+      // Embeds an item, then re-reads it: a remove that committed before the vector write has
+      // already dropped its vector, so drop the one this write just put back.
+      const embedItem = async (sequenceId: string, item: KnowledgeSequenceItemRecord) => {
+        if (!host.semantic) return;
+        await embed(host, index => index.indexItems(sequenceId, [item]), itemEmbedFailed(item));
+        const now = (await sequences.getItemsByExternalId({ sequenceId, externalIds: [item.externalId] })).get(
+          item.externalId,
+        );
+        if (!now || now.deletedAt) await embed(host, index => index.removeItems(sequenceId, [item.id]), UNEMBED_FAILED);
+      };
+
       // The sequence page a ref names, refusing one that isn't a sequence.
       const sequencePage = async (ref: string) => {
         const page = await run.page(ref);
@@ -2487,7 +2498,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           ],
           activity,
         });
-        await embed(host, index => index.indexItems(page.id, [result!.item]), itemEmbedFailed(result!.item));
+        await embedItem(page.id, result!.item);
         const out = await summary(page, result!.item);
         // Says where a reply to a reply landed.
         return rooted
@@ -2535,7 +2546,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         ],
         activity,
       });
-      await embed(host, index => index.indexItems(page.id, [result!.item]), itemEmbedFailed(result!.item));
+      await embedItem(page.id, result!.item);
       return { item: await summary(page, result!.item) };
     },
   });

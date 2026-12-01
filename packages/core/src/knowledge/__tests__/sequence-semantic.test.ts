@@ -108,6 +108,38 @@ describe('Knowledge semantic search over sequence items', () => {
     ]);
   });
 
+  it('leaves no vector for an item removed while its edit was embedding', async () => {
+    const inner = conceptEmbedder(embedder);
+    let pause: (() => Promise<void>) | undefined;
+    knowledge = new Knowledge({
+      storage,
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      vector,
+      embedder: {
+        ...inner,
+        doEmbed: async (options: never) => {
+          const hook = pause;
+          pause = undefined;
+          await hook?.();
+          return (inner.doEmbed as (o: never) => Promise<unknown>)(options);
+        },
+      } as never,
+    });
+    (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+    const support = await log('Support log');
+    const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
+    const itemVectors = () => vector.ids().filter(id => id.startsWith('item:'));
+    expect(itemVectors()).toHaveLength(1);
+
+    // The edit has committed version 2; the remove lands before its vector write.
+    pause = async () => {
+      await acme()('knowledge_sequence', { op: 'remove', item: a.ref, version: 2 });
+    };
+    await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 1, body: 'Refund issued' });
+    expect(itemVectors()).toEqual([]);
+  });
+
   it("hides a deleted sequence page's items with no reindex", async () => {
     // The run owns its resource scope, so it may delete the page there.
     const support = await log('Support log', 'resource:u-acme');

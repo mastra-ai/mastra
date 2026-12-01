@@ -68,7 +68,7 @@ Keyword results are ranked in this order:
 
 Access checks and `scope` filter results before ranking. `limit` applies after it. With `vector` and `embedder` on the Knowledge instance, keyword and semantic results are merged by rank, so this order no longer holds.
 
-Sequence items match by keyword only, never by meaning. An item matches when its title, body, a link's title or a text property contains at least one of the words. A child page's item matches on the page's name. Items rank by how many words they contain, then newest first (or by position, in a sequence ordered by position), and join the page and note results by rank. With `in`, `since`, `until`, `types` or `untyped`, a search returns only items.
+Sequence items match by keyword, and by meaning when the Knowledge instance has `vector` and `embedder`. By keyword, an item matches when its title, body, a link's title or a text property contains at least one of the words. A child page's item matches on the page's name. Items rank by how many words they contain, then newest first (or by position, in a sequence ordered by position), and join the page and note results by rank. With `in`, `since`, `until`, `types` or `untyped`, a search returns only items.
 
 <PropertiesTable
   content={[
