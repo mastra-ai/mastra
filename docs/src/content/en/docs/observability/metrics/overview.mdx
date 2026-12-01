@@ -1,6 +1,6 @@
 ---
 title: "Metrics"
-description: "Collect automatic duration, token usage, and cost metrics from Mastra traces, emit custom metrics from tools and workflow steps, store them in supported databases, and analyze them in Studio."
+description: "Collect automatic duration, token usage, and cost metrics from Mastra traces, emit custom metrics, store them in supported databases, and analyze them in Studio or the Mastra platform."
 packages:
   - "@mastra/observability"
 ---
@@ -83,6 +83,10 @@ export const mastra = new Mastra({
 
 Emit your own metrics with `metrics.emit()`. Tools, workflow steps, processors, and scorer steps receive a `metrics` context scoped to the span of the current operation. Each metric they emit carries that trace and span. For code that runs outside a traced operation, use [`mastra.metrics`](#emit-metrics-outside-a-traced-operation). Custom metrics go to the same exporters and storage as automatic metrics.
 
+Mastra drops negative, `NaN`, and infinite values. When observability isn't configured, `emit()` does nothing.
+
+### Emit metrics from a tool
+
 In a tool, read `metrics` from the execution context:
 
 ```ts title="src/mastra/tools/lookup-order.ts"
@@ -105,6 +109,8 @@ export const lookupOrder = createTool({
 })
 ```
 
+### Emit metrics from a workflow step
+
 In a workflow step, read `metrics` from the `execute` parameters:
 
 ```ts title="src/mastra/workflows/process-order.ts"
@@ -123,6 +129,8 @@ const chargeCard = createStep({
 })
 ```
 
+### Emit metrics from a processor
+
 In a processor, read `metrics` from the method arguments. Every processor method, such as `processInput()`, `processOutputResult()`, and `processOutputStream()`, receives it, scoped to that processor's span:
 
 ```ts title="src/mastra/processors/input-size.ts"
@@ -138,6 +146,8 @@ export class InputSizeProcessor implements Processor {
   }
 }
 ```
+
+### Emit metrics from a scorer
 
 In a scorer, read `metrics` from the step function's context. The `preprocess`, `analyze`, `generateScore`, and `generateReason` steps each receive it, scoped to that step's span:
 
@@ -159,8 +169,6 @@ export const conciseScorer = createScorer({
   return text.length <= 2000 ? 1 : 0
 })
 ```
-
-Mastra drops negative, `NaN`, and infinite values. When observability isn't configured, `emit()` does nothing.
 
 ### Emit metrics outside a traced operation
 
@@ -186,7 +194,9 @@ See the [`MetricsContext` reference](/reference/observability/metrics/metrics-co
 
 ## View and query metrics
 
-Use the [Studio observability dashboard](/docs/studio/observability) to inspect KPI cards, breakdowns, and time-series charts. For custom dashboards and analysis, use the observability store, `@mastra/client-js`, HTTP endpoints, or CLI described in the [Metric queries reference](/reference/observability/metrics/queries). To query a custom metric, pass the name you gave to `emit()`.
+Use the [Studio observability dashboard](/docs/studio/observability) to inspect automatic metrics in KPI cards, breakdowns, and time-series charts. Custom metrics are available to view in the Mastra platform, not Studio.
+
+To query automatic or custom metrics yourself, use the observability store, `@mastra/client-js`, HTTP endpoints, or CLI described in the [Metric queries reference](/reference/observability/metrics/queries). To query a custom metric, pass the name you gave to `emit()`.
 
 In production, always include a timestamp range in metric queries. Time bounds limit the data scanned and allow partitioned backends to skip unrelated partitions or chunks.
 
