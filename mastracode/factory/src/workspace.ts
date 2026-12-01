@@ -517,7 +517,12 @@ function createFactorySkillExtension(
   };
 }
 
-function isActiveReviewBinding(
+/**
+ * The single rule for "is this an active Review session of this org". The
+ * sandbox's `gh` credential choice and the brokered review tool both decide
+ * from it, so the two cannot drift apart on who signs a review.
+ */
+export function isActiveReviewBinding(
   runBinding: { role: string; status: string; orgId: string } | null | undefined,
   orgId: string | undefined,
 ): boolean {
