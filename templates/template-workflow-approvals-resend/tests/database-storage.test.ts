@@ -96,7 +96,10 @@ test(
     const client = database.client as {
       execute(input: string | { sql: string }): Promise<{ rows: Array<{ name: string }> }>;
     };
+    await new ApprovalRepository(storage).initialize();
     const execute = client.execute.bind(client);
+    // The short deadlines cover the injected index stall, not SQLite collection setup or DDL.
+    t.mock.method(storage, 'ensureCollections', async () => {});
     let indexAttempts = 0;
     let rejectStale!: (error: Error) => void;
     t.mock.method(client, 'execute', (input: Parameters<typeof execute>[0]) => {
@@ -106,6 +109,7 @@ test(
       ) {
         indexAttempts++;
         if (indexAttempts === 1) return new Promise<never>((_, reject) => (rejectStale = reject));
+        return Promise.resolve({ rows: [] });
       }
       return execute(input);
     });
