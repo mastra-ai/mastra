@@ -660,19 +660,31 @@ describe('project skill edit routes', () => {
       mountApiRoutes(app as never, routes);
       return app.request(path, init);
     };
-    const save = (user: TestAuthUser, projectId: string, name: string, content: string) =>
+    const save = (
+      user: TestAuthUser,
+      projectId: string,
+      name: string,
+      content: string,
+      files?: Record<string, string>,
+    ) =>
       request(user, `/web/factory/projects/${projectId}/skills/${name}`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, files }),
       });
     const revert = (user: TestAuthUser, projectId: string, name: string) =>
       request(user, `/web/factory/projects/${projectId}/skills/${name}`, { method: 'DELETE' });
-    const create = (user: TestAuthUser, projectId: string, name: string, content: string) =>
+    const create = (
+      user: TestAuthUser,
+      projectId: string,
+      name: string,
+      content: string,
+      files?: Record<string, string>,
+    ) =>
       request(user, `/web/factory/projects/${projectId}/skills`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name, content }),
+        body: JSON.stringify({ name, content, files }),
       });
     const list = async (user: TestAuthUser, projectId: string) => {
       const response = await request(user, `/web/factory/skills?projectId=${projectId}`);
@@ -687,6 +699,7 @@ describe('project skill edit routes', () => {
           edited?: { updatedBy: string; updatedAt: string };
           created?: { updatedBy: string; updatedAt: string };
           originalChanged?: boolean;
+          files?: Record<string, string>;
         }[];
       };
     };
@@ -730,6 +743,54 @@ describe('project skill edit routes', () => {
       expect(await auditActions()).toEqual([
         { action: 'factory.skill.created', project: projectA.id, targets: [{ type: 'skill', id: 'release-notes' }] },
       ]);
+    });
+
+    it("stores a created skill's files, keeps them through a save without files, and replaces them with one", async () => {
+      const { projectA, create, save, skill } = await setup();
+      const files = { 'references/checks/preflight.md': '- tests pass', 'scripts/tag.sh': 'git tag "$1"' };
+      const response = await create(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes'), files);
+      expect(response.status).toBe(201);
+      expect(((await response.json()) as { skill: unknown }).skill).toMatchObject({ files });
+
+      expect((await save(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes v2'))).status).toBe(200);
+      expect(await skill(ADMIN, projectA.id, 'release-notes')).toMatchObject({ content: '# Notes v2', files });
+
+      const replaced = { 'assets/template.md': '# Release' };
+      expect((await save(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes v3'), replaced)).status).toBe(200);
+      expect((await skill(ADMIN, projectA.id, 'release-notes')).files).toEqual(replaced);
+    });
+
+    it.each([
+      ['outside the skill folders', { 'notes.md': 'x' }],
+      ['escaping the skill', { 'references/../../secret.md': 'x' }],
+      ['absolute', { '/references/a.md': 'x' }],
+      ['naming a folder', { 'references/': 'x' }],
+      ['both a file and a folder', { 'references/a': 'x', 'references/a/b.md': 'y' }],
+      ['both a file and a folder further up', { 'references/a': 'x', 'references/a/b/c.md': 'y' }],
+    ])('rejects files with a path %s', async (_case, files) => {
+      const { projectA, create, list } = await setup();
+      const response = await create(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes'), files);
+      expect(response.status).toBe(400);
+      expect((await list(ADMIN, projectA.id)).skills.map(s => s.name)).not.toContain('release-notes');
+    });
+
+    // Comparing every path with every other one would hold the shared server for seconds on a body this size.
+    it('turns down a request with far too many files without slowing the server', async () => {
+      const { projectA, create } = await setup();
+      const files = Object.fromEntries(Array.from({ length: 40_000 }, (_, i) => [`references/note-${i}.md`, '']));
+      const started = performance.now();
+      const response = await create(ADMIN, projectA.id, 'release-notes', releaseNotes('# Notes'), files);
+      expect(response.status).toBe(400);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    });
+
+    it('refuses files on an edit of an app skill, which keeps the original’s', async () => {
+      const { projectA, save, skill } = await setup();
+      const response = await save(ADMIN, projectA.id, 'factory-plan', editedPlan('# Ours'), {
+        'references/extra.md': 'x',
+      });
+      expect(response.status).toBe(400);
+      expect((await skill(ADMIN, projectA.id, 'factory-plan')).edited).toBeUndefined();
     });
 
     it('creates a skill with an all-digit name when the SKILL.md quotes it, as the settings editor writes it', async () => {

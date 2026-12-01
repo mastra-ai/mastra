@@ -25,6 +25,18 @@ Saved skills belong to the Factory project. They apply on the next scan, so you 
 
 Editing a built-in skill stores an override for this Factory project. Revert it to go back to the original instructions. A skill the project created can be deleted.
 
+## Add files to a skill
+
+A skill the project created can bundle text files that agents read when they use the skill, such as checklists, scripts, or templates. Open the skill's page and select **Add file** under **Files**. Each path starts with the folder the file belongs in:
+
+- `references/`: Supporting documentation, such as `references/checklist.md`.
+- `scripts/`: Scripts the agent can read and run, such as `scripts/tag-release.sh`.
+- `assets/`: Templates and other files, such as `assets/release-notes.md`.
+
+Use `/` for nested folders, such as `references/languages/typescript.md`. A skill holds up to 50 files and 1,000,000 characters across them. Files are saved with the skill's instructions.
+
+Built-in skills and skills from files keep their own files. Editing one in the UI only changes its `SKILL.md`.
+
 ## Add a skill file
 
 `npm create factory` doesn't create the custom skills directory. Create a directory for the skill and add a `SKILL.md` file at:

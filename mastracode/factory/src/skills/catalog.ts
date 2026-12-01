@@ -48,6 +48,8 @@ export interface FactorySkillInfo {
   edited?: { updatedBy: string; updatedAt: string };
   /** Set for a skill the project created (`origin: 'project'`): who saved it last, and when. */
   created?: { updatedBy: string; updatedAt: string };
+  /** A created skill's other files by skill-relative path (`references/…`, `scripts/…`, `assets/…`). */
+  files?: Record<string, string>;
   /** True when the code, folder, or bundled SKILL.md changed since the project's edit was made. */
   originalChanged?: boolean;
 }
@@ -135,6 +137,7 @@ export function createdSkillInfo(created: SkillOverrideRecord): FactorySkillInfo
     origin: 'project',
     builtIn: false,
     created: { updatedBy: created.updatedBy, updatedAt: created.updatedAt.toISOString() },
+    files: created.files,
   };
 }
 

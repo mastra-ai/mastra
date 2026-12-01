@@ -1,12 +1,15 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import type { FactorySkillInfo } from '../../../../../api/types';
 import { useFactorySkillEditMutation } from '../../../../../hooks/useFactorySkills';
 import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import { DiscardChangesDialog } from '../DiscardChangesDialog';
+import { SkillFiles } from './SkillFiles';
+import { sameSkillFiles, skillFileList, skillFileRecord, skillFilesProblem } from './skillFileDraft';
+import type { SkillFile } from './skillFileDraft';
 import { composeSkillMarkdown } from './skillMarkdown';
 import { SkillBadges } from '@mastra/playground-ui/domains/factory';
 import { SkillEditor as SharedSkillEditor } from '@mastra/playground-ui/domains/skills/skill-editor';
@@ -28,14 +31,24 @@ export function SkillEditor({
   const remove = useFactorySkillEditMutation(factoryId);
   const pending = save.isPending || remove.isPending;
   const edits = useSkillEdits({ description: skill.description, instructions: skill.content }, { pending });
+  // Only a skill this Factory created has files of its own; an edit keeps the original's.
+  const hasFiles = skill.origin === 'project';
+  const savedFiles = useMemo(() => skillFileList(skill.files), [skill.files]);
+  const [editedFiles, setEditedFiles] = useState<SkillFile[]>();
+  const files = editedFiles ?? savedFiles;
+  const filesChanged = hasFiles && !sameSkillFiles(files, savedFiles);
+  // Like the text fields: files edited back to the saved ones stop being a draft, unless a save is in flight.
+  const setFiles = (next: SkillFile[]) =>
+    setEditedFiles(!pending && sameSkillFiles(next, savedFiles) ? undefined : next);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const deleteButton = useRef<HTMLButtonElement>(null);
-  const changed = canEdit && edits.changed;
+  const changed = canEdit && (edits.changed || filesChanged);
   const { blocker, leave } = useLeaveGuard(changed);
   const revertable = canEdit && Boolean(skill.edited);
   const deletable = canEdit && skill.origin === 'project';
 
-  const submit = (sent: SavedSkill) =>
+  const submit = (sent: SavedSkill) => {
+    const sentFiles = files;
     save.mutate(
       {
         name: skill.name,
@@ -45,9 +58,17 @@ export function SkillEditor({
           frontmatter: skill.frontmatter,
           instructions: sent.instructions,
         }),
+        ...(hasFiles ? { files: skillFileRecord(sentFiles) } : {}),
       },
-      { onSuccess: edits.keepEditsMadeSince(sent) },
+      {
+        onSuccess: () => {
+          edits.keepEditsMadeSince(sent)();
+          // Keeps files edited while the save ran.
+          setEditedFiles(current => (current === sentFiles ? undefined : current));
+        },
+      },
     );
+  };
   const revert = () =>
     remove.mutate(
       { name: skill.name, content: null },
@@ -69,7 +90,12 @@ export function SkillEditor({
         busy={remove.isPending}
         error={save.error?.message}
         onSave={submit}
-        onDiscard={save.reset}
+        onDiscard={() => {
+          setEditedFiles(undefined);
+          save.reset();
+        }}
+        dirty={filesChanged}
+        problem={hasFiles ? skillFilesProblem(files) : undefined}
         notices={
           <>
             <div className="flex min-h-8 flex-wrap items-center gap-2 empty:hidden">
@@ -146,7 +172,9 @@ export function SkillEditor({
             )}
           </>
         }
-      />
+      >
+        {hasFiles && <SkillFiles files={files} readOnly={!canEdit} onChange={setFiles} />}
+      </SharedSkillEditor>
 
       <DiscardChangesDialog
         blocker={blocker}

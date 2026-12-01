@@ -274,11 +274,20 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
           400,
         );
       }
+      if (original && request.data.files) {
+        return c.json(
+          {
+            error: 'invalid_skill',
+            message: 'Only skills the project created can have files. Edits keep the original’s.',
+          },
+          400,
+        );
+      }
       const write = { ...scope, content: request.data.content, updatedBy: access.userId };
       // A created skill is only updated while it exists, so a save racing a delete doesn't bring it back.
       const saved = original
         ? await overrides!.storage.upsert({ ...write, baseHash: hashSkillContent(original.raw), kind: 'edit' })
-        : await overrides!.storage.updateCreated(write);
+        : await overrides!.storage.updateCreated({ ...write, files: request.data.files });
       if (!saved) return c.json({ error: 'not_found', message: `Skill "${name}" not found.` }, 404);
       await overrides!.audit.emit({
         context: c,
@@ -319,7 +328,7 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
           400,
         );
       }
-      const { name, content } = request.data;
+      const { name, content, files } = request.data;
       const exists = { error: 'skill_exists', message: `A skill named "${name}" already exists. Edit it instead.` };
       if ((await readFactorySkillOriginals(this.deps.skills)).has(name)) return c.json(exists, 409);
       await overrides!.storage.ensureReady();
@@ -328,6 +337,7 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
         projectId: access.projectId,
         skillName: name,
         content,
+        files,
         updatedBy: access.userId,
       });
       if (!created) return c.json(exists, 409);
