@@ -2179,13 +2179,12 @@ export class AgentThreadStreamRuntime {
     // (Redis, in-memory) swap the key gap-free; backends that can't be atomic
     // implement it as release+acquire internally and own that race cost.
     const toOwner = this.#threadLeaseOwner(resolved, toRunId);
-    const held = await leaseProvider
-      .transferLease(key, fromOwner ?? this.#threadLeaseOwner(resolved, fromRunId), toOwner, AGENT_THREAD_LEASE_TTL_MS)
-      .catch(() => false);
-    // Move the renewal timer to the new owner regardless: the old timer is
-    // owner-guarded and would only no-op now, and the new owner needs its
-    // own keep-alive for long drains.
-    this.#stopLeaseRenewal(resolved, fromRunId);
+    const from = fromOwner ?? this.#threadLeaseOwner(resolved, fromRunId);
+    const held = await leaseProvider.transferLease(key, from, toOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false);
+    // Move the renewal timer to the new owner. A failed transfer stops only the renewal of the owner it tried to
+    // move, never one the run took the lease under since.
+    if (held || this.#getState(resolved).leaseOwners.get(fromRunId) === from)
+      this.#stopLeaseRenewal(resolved, fromRunId);
     if (held) {
       this.#startLeaseRenewal(resolved, key, toRunId, toOwner);
     }
@@ -5196,15 +5195,22 @@ export class AgentThreadStreamRuntime {
     // Read before the release, which forgets the owner the run holds the lease under.
     const leaseOwner = run.leaseOwner ?? this.#threadLeaseOwner(pubsub, run.runId);
     // The run's worker can take the lease back until it settles the run, so a sender in another process may be refused
-    // the lease and forward to this run. Keep listening until a lease it took back would have expired.
-    clearTimeout(state.recentlyEndedStoredRunTimers.get(key));
-    const timer = setTimeout(() => {
-      if (state.recentlyEndedStoredRunTimers.get(key) !== timer) return;
-      state.recentlyEndedStoredRunTimers.delete(key);
-      this.#releaseUnusedThreadControlSubscription(state, key);
-    }, AGENT_THREAD_LEASE_TTL_MS);
-    timer.unref?.();
-    state.recentlyEndedStoredRunTimers.set(key, timer);
+    // the lease and forward to this run. Keep listening while the run holds the lease, checking once per lease TTL.
+    const leaseProvider = this.#getLeaseProvider(this.#getPubSub(pubsub));
+    const listen = () => {
+      clearTimeout(state.recentlyEndedStoredRunTimers.get(key));
+      const timer = setTimeout(async () => {
+        if (state.recentlyEndedStoredRunTimers.get(key) !== timer) return;
+        const owner = await leaseProvider.getLeaseOwner(key).catch(() => undefined);
+        if (state.recentlyEndedStoredRunTimers.get(key) !== timer) return;
+        if (owner && threadLeaseRunId(owner) === run.runId) return listen();
+        state.recentlyEndedStoredRunTimers.delete(key);
+        this.#releaseUnusedThreadControlSubscription(state, key);
+      }, AGENT_THREAD_LEASE_TTL_MS);
+      timer.unref?.();
+      state.recentlyEndedStoredRunTimers.set(key, timer);
+    };
+    listen();
     this.#releaseThreadLease(pubsub, key, run.runId, leaseOwner);
     // Only what a follow-up start and a late forward read, not the run's record.
     const { agent, streamOptions, runId, resourceId, threadId, signalsStore, resolveSignalsStore } = run;

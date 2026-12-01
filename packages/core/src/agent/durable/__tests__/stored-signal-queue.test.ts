@@ -24,6 +24,7 @@ import { InMemoryMemory } from '../../../storage/domains/memory/inmemory';
 import { createTool } from '../../../tools';
 import { warnUnsharedAgentSignals } from '../../../workflows/evented/setup-warning';
 import { Agent } from '../../agent';
+import { AGENT_LEASE_TTL_MS as AGENT_THREAD_LEASE_TTL_MS } from '../../run-ownership';
 import { createSignal } from '../../signals';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { agentThreadStreamTopic } from '../../thread-stream-topic';
@@ -1712,6 +1713,46 @@ describe('signals a run consumed and memory never saved', () => {
       expect(occurrences(prompts[2], 'SENT_BEFORE_SETTLE')).toBe(1);
     },
   );
+
+  // The run's process keeps listening for messages forwarded to it for as long as its worker holds the lease, even when
+  // the settle takes longer than one lease TTL.
+  it('starts the next turn with a message sent from another process while a slow settle keeps the ended run on its lease', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    // The worker's release of the run's lease waits until the test lets the settle land.
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => (settle = resolve));
+    const release = pubsub.releaseLease.bind(pubsub);
+    vi.spyOn(pubsub, 'releaseLease').mockImplementation(async (leaseKey, owner) =>
+      owner === endedOwner ? (await settled, release(leaseKey, owner)) : release(leaseKey, owner),
+    );
+    toolGate.release();
+    await done;
+    // As in the tests above, the run is still the thread's signal run until the settle lands.
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    await vi.advanceTimersByTimeAsync(2 * AGENT_THREAD_LEASE_TTL_MS + 100);
+    expect(await pubsub.getLeaseOwner(key)).toBe(endedOwner);
+
+    const sent = new AgentThreadStreamRuntime().sendSignal(
+      agent,
+      { type: 'user', contents: 'SENT_DURING_SLOW_SETTLE' },
+      { ...scope, ifIdle: { behavior: 'wake' } },
+      pubsub,
+    );
+    await sent.accepted;
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    settle();
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_DURING_SLOW_SETTLE')).toBe(1);
+    vi.useRealTimers();
+  });
 
   // Only a run whose lease carries its execution generation can be taken over by a newer one.
   it.each([
