@@ -2,4 +2,6 @@
 'mastra': minor
 ---
 
-New LLM judge scorers and the Review queue's Analyze dialog in Studio now start on a Mastra Gateway model (`mastra/openai/gpt-5-mini`), so they run without provider keys. An admin's default model still wins, and a model you pick is never replaced. When the Gateway isn't set up, a notice under the model says how to set it up.
+Every model picker in Studio is now the one the chat uses: one field for provider and model, the Mastra Gateway listed first as recommended, and a notice when the picked model can't run yet, with a guide to set it up. That covers new experiments, LLM judge scorers, the Review queue's Analyze dialog, an agent's model and its observational memory models in the agent editor, and the model list on an agent's page.
+
+New LLM judge scorers and the Analyze dialog start on a Mastra Gateway model (`mastra/openai/gpt-5-mini`), so they run without provider keys. An admin's default model still wins, and a model you pick is never replaced.

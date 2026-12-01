@@ -1,7 +1,4 @@
-export { LLMProviders } from './llm-providers';
-export type { LLMProvidersProps } from './llm-providers';
-
-export { LLMModels } from './llm-models';
-export type { LLMModelsProps } from './llm-models';
+export { ModelField } from './model-field';
+export type { ModelFieldProps, ModelFieldValue } from './model-field';
 
 export { ProviderSetupNotice } from './provider-setup-notice';

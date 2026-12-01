@@ -11,8 +11,8 @@ import { renderHookWithProviders, renderWithProviders, TEST_BASE_URL } from '@/t
 
 const noPolicy = buildBuilderSettings({ enabled: false, modelPolicy: { active: false } });
 
-const providerField = () => screen.findByRole('combobox', { name: /provider/i });
-const modelField = () => screen.getByRole('combobox', { name: /model/i });
+/** The model picker's trigger: its title is the picked `provider/model`. */
+const modelTrigger = () => screen.findByRole('button', { name: /^Model:/ });
 
 describe('ScorerCreateContent', () => {
   it('starts a new LLM judge on a Mastra Gateway model', async () => {
@@ -23,8 +23,7 @@ describe('ScorerCreateContent', () => {
     );
     renderWithProviders(<ScorerCreateContent />, { router: true });
 
-    await waitFor(async () => expect(await providerField()).toHaveProperty('value', 'Gateway'));
-    expect(modelField()).toHaveProperty('value', 'openai/gpt-5-mini');
+    await waitFor(async () => expect((await modelTrigger()).title).toBe('mastra/openai/gpt-5-mini'));
   });
 
   it("doesn't fill a model in after a provider was picked before the default arrived", async () => {

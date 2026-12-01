@@ -39,7 +39,7 @@ import { useState, useMemo, useCallback, useEffect } from 'react';
 import { ProposalTag } from './proposal-tag';
 import { useAgentModelChoice } from '@/domains/datasets/components/experiment-trigger/use-agent-model-choice';
 import { StudioExperimentResultDetail } from '@/domains/experiments/components/studio-experiment-result-detail';
-import { LLMProviders, LLMModels, ProviderSetupNotice, useDefaultModel } from '@/domains/llm';
+import { ModelField, useDefaultModel } from '@/domains/llm';
 import { BulkTagPicker } from '@/domains/shared/components/bulk-tag-picker';
 
 const REVIEW_LIST_COLUMNS = [
@@ -580,17 +580,13 @@ export function DatasetReview({
             <DialogDescription>Use an LLM to automatically suggest tags for the selected items.</DialogDescription>
           </DialogHeader>
           <DialogBody>
-            <div className="grid grid-cols-2 gap-2">
-              <Field className="gap-1">
-                <FieldLabel>Provider</FieldLabel>
-                <LLMProviders value={analyzeProvider} onValueChange={analyzeModelChoice.setProvider} />
-              </Field>
-              <Field className="gap-1">
-                <FieldLabel>Model</FieldLabel>
-                <LLMModels llmId={analyzeProvider} value={analyzeModel} onValueChange={analyzeModelChoice.setModelId} />
-              </Field>
-            </div>
-            <ProviderSetupNotice provider={analyzeProvider} />
+            <Field className="gap-1">
+              <FieldLabel>Model</FieldLabel>
+              <ModelField
+                value={{ provider: analyzeProvider, model: analyzeModel }}
+                onValueChange={({ provider, model }) => analyzeModelChoice.setModel({ provider, modelId: model })}
+              />
+            </Field>
             <Txt variant="meta" tone="muted">
               {selectedItemIds.size} item{selectedItemIds.size !== 1 ? 's' : ''} will be analyzed
             </Txt>
