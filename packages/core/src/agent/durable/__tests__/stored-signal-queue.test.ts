@@ -1699,7 +1699,11 @@ describe('signals a run consumed and memory never saved', () => {
       const sent = fromOtherProcess
         ? new AgentThreadStreamRuntime().sendSignal(agent, signal, { ...scope, ifIdle: { behavior: 'wake' } }, pubsub)
         : agent.sendSignal(signal, scope);
-      await sent.accepted;
+      const accepted = await sent.accepted;
+      // A process that saw the run end starts the next turn itself, and says so. Acknowledging delivery to the
+      // ended run would tell callers that retry undelivered input after the run ends to send it again.
+      if (!fromOtherProcess) expect(accepted).toMatchObject({ action: 'wake' });
+      expect(accepted).not.toMatchObject({ action: 'wake', runId: stream.runId });
       // The settle lands: it closes the run's signals and releases the lease it held.
       await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
       await pubsub.releaseLease(key, endedOwner);

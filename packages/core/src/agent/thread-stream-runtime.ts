@@ -9710,13 +9710,23 @@ export class AgentThreadStreamRuntime {
       // but failing closed would silently drop user messages on any Redis blip which
       // is the worse failure mode. Lease TTL + renewal still bound the duplicate
       // window to a single run, and the next clean acquireLease re-serializes callers.
-      const lease = await this.#waitForRetakeOwner(
+      let lease = await this.#waitForRetakeOwner(
         leaseProvider,
         reservedKey,
         await leaseProvider
           .acquireLease(reservedKey, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
           .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined })),
       );
+      // A run that ended here can hold the lease until its worker settles it. The message is for the next turn, so
+      // take the lease over from the ended run's exact owner and start that turn, rather than acknowledge delivery to
+      // a run that has ended (COR-1676). The worker's later owner-conditional release then frees nothing.
+      const endedHere = state.storedSignals.endedRun(reservedKey)?.run.runId;
+      if (!lease.acquired && lease.owner && endedHere && threadLeaseRunId(lease.owner) === endedHere) {
+        const taken = await leaseProvider
+          .transferLease(reservedKey, lease.owner, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
+          .catch(() => false);
+        if (taken) lease = { acquired: true, owner: reservedRunId };
+      }
 
       if (!lease.acquired) {
         // Lost the wake race to another process. Roll back our optimistic local reservation
