@@ -3,7 +3,7 @@ import type { LinkInput } from './service.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from './submission.ts';
 
 export const submissionUnconfirmed =
-  'We could not confirm whether your decision was recorded. Open the original link in your email to check its status.';
+  'We could not confirm whether your decision was recorded. Open the original link in your email to check its status. If the link has expired, contact the workflow operator to check the run and its approval record.';
 const SUBMISSION_TIMEOUT_MS = 15_000;
 
 const styles = `

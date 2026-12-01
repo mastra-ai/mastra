@@ -117,7 +117,7 @@ test('a stalled confirmation response directs the reviewer back to the original 
   assert.deepEqual(browser.responseStatuses, [202], 'The response headers arrived before the body stalled');
   assert.equal(
     browser.document.getElementById('status')!.textContent,
-    'We could not confirm whether your decision was recorded. Open the original link in your email to check its status.',
+    'We could not confirm whether your decision was recorded. Open the original link in your email to check its status. If the link has expired, contact the workflow operator to check the run and its approval record.',
   );
   assert.equal(browser.current.search, '');
   assert.equal(browser.document.querySelector('main')!.dataset.state, 'notice');
