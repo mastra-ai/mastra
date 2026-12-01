@@ -257,8 +257,21 @@ export function getSuspendedStepPaths(snapshot: WorkflowRunState | null | undefi
 
 type SnapshotLoader = (args: { workflowName: string; runId: string }) => Promise<WorkflowRunState | null>;
 
-/** How many nested workflow levels the ambiguity check follows before it stops looking further down. */
-const MAX_NESTED_RESUME_DEPTH = 10;
+/**
+ * Whether a step of a snapshot runs as a foreach. A foreach result keeps one payload per iteration
+ * under `foreachOutput`, and its resumes pick an iteration instead. A nested workflow step can carry
+ * `foreachOutput` too, forwarded from a foreach further down, so the step graph decides rather than
+ * the payload; only a snapshot without a graph falls back to the payload.
+ */
+function isForeachStep(snapshot: WorkflowRunState, stepId: string, meta: Record<string, any>): boolean {
+  const graph = snapshot.serializedStepGraph;
+  if (!Array.isArray(graph) || graph.length === 0) {
+    return Boolean(meta.foreachOutput);
+  }
+  return graph.some(
+    entry => entry.type === 'foreach' && ('step' in entry.step ? entry.step.step.id : entry.step.id) === stepId,
+  );
+}
 
 /**
  * The suspended leaf steps of a snapshot that a resume path prefix can reach, following each
@@ -269,7 +282,6 @@ async function collectSuspendedLeafPaths(
   snapshot: WorkflowRunState,
   prefix: string[],
   loadSnapshot: SnapshotLoader,
-  depth: number,
 ): Promise<string[][]> {
   const [head, ...rest] = prefix;
   const leaves: string[][] = [];
@@ -282,10 +294,8 @@ async function collectSuspendedLeafPaths(
 
     const meta = (snapshot.context?.[stepId] as { suspendPayload?: { __workflow_meta?: Record<string, any> } })
       ?.suspendPayload?.__workflow_meta;
-    // A foreach result keeps one payload per iteration under `foreachOutput`, and those resumes pick
-    // an iteration instead, so it is not followed.
     const nestedSnapshot =
-      meta?.runId && !meta.foreachOutput && depth < MAX_NESTED_RESUME_DEPTH
+      meta?.runId && !isForeachStep(snapshot, stepId, meta)
         ? await loadSnapshot({ workflowName: stepId, runId: meta.runId })
         : null;
 
@@ -294,7 +304,7 @@ async function collectSuspendedLeafPaths(
       continue;
     }
 
-    const nestedLeaves = await collectSuspendedLeafPaths(nestedSnapshot, rest, loadSnapshot, depth + 1);
+    const nestedLeaves = await collectSuspendedLeafPaths(nestedSnapshot, rest, loadSnapshot);
     leaves.push(...nestedLeaves.map(path => [stepId, ...path]));
   }
 
@@ -344,7 +354,7 @@ export async function assertNestedResumeIsUnambiguous({
     return;
   }
 
-  const leafPaths = await collectSuspendedLeafPaths(snapshot, selectedPath, loadSnapshot, 0);
+  const leafPaths = await collectSuspendedLeafPaths(snapshot, selectedPath, loadSnapshot);
   if (leafPaths.length < 2) {
     return;
   }

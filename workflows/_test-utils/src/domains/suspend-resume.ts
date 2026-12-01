@@ -1089,6 +1089,79 @@ export function createSuspendResumeWorkflows(ctx: WorkflowCreatorContext) {
     };
   }
 
+  // Test: a nested workflow holding a suspended foreach next to another suspended step is ambiguous
+  {
+    const gateBAction = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
+      if (!resumeData) {
+        return await suspend({ waitingFor: 'b' });
+      }
+      return { approvedBy: 'b' };
+    });
+    const itemGateAction = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
+      if (!resumeData) {
+        return await suspend({ waitingFor: 'item' });
+      }
+      return { approvedBy: 'item' };
+    });
+
+    const gateB = createStep({
+      id: 'foreach-mix-gate-b',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      execute: gateBAction,
+    });
+    const items = createStep({
+      id: 'foreach-mix-items',
+      inputSchema: z.any(),
+      outputSchema: z.array(z.object({ n: z.number() })),
+      execute: async () => [{ n: 1 }, { n: 2 }],
+    });
+    const itemGate = createStep({
+      id: 'foreach-mix-item-gate',
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.any(),
+      execute: itemGateAction,
+    });
+
+    const foreachWorkflow = createWorkflow({
+      id: 'foreach-mix-fe',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    })
+      .then(items)
+      .foreach(itemGate)
+      .commit();
+
+    const reviewWorkflow = createWorkflow({
+      id: 'foreach-mix-review',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    })
+      .parallel([gateB, foreachWorkflow])
+      .commit();
+
+    const outer = createWorkflow({
+      id: 'nested-foreach-mix-workflow',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    });
+
+    outer.then(reviewWorkflow).commit();
+
+    workflows['nested-foreach-mix-workflow'] = {
+      workflow: outer,
+      nestedWorkflowId: 'foreach-mix-review',
+      mocks: { gateBAction, itemGateAction },
+      resetMocks: () => {
+        gateBAction.mockClear();
+        itemGateAction.mockClear();
+      },
+    };
+  }
+
   // Test: a nested workflow with a single suspended step still resumes without naming it
   {
     const singleAction = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
@@ -4423,6 +4496,33 @@ export function createSuspendResumeTests(ctx: WorkflowTestContext, registry?: Wo
         expect(afterA.status).toBe('suspended');
         const afterB = await ctx.resume!(workflow, { runId, step: leafBPath, resumeData: {} });
         expect(afterB.status).toBe('success');
+      },
+    );
+
+    it.skipIf(ctx.skipTests.resumeNestedLabelPath || !ctx.resume || !ctx.getStorage)(
+      'should reject a nested resume when a suspended foreach sits next to another suspended step',
+      async () => {
+        const { workflow, nestedWorkflowId, mocks, resetMocks } = registry!['nested-foreach-mix-workflow']!;
+        resetMocks?.();
+
+        const runId = `nested-foreach-mix-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const startResult = await execute(workflow, {}, { runId });
+        expect(startResult.status).toBe('suspended');
+
+        await expect(ctx.resume!(workflow, { runId, step: nestedWorkflowId, resumeData: {} })).rejects.toThrow(
+          /Multiple suspended steps/,
+        );
+        expect(mocks.gateBAction).toHaveBeenCalledTimes(1);
+
+        // The run is still suspended, so naming the inner step resumes just that one.
+        const afterB = await ctx.resume!(workflow, {
+          runId,
+          step: [nestedWorkflowId, 'foreach-mix-gate-b'],
+          resumeData: {},
+        });
+        expect(afterB.status).toBe('suspended');
+        expect(mocks.gateBAction).toHaveBeenCalledTimes(2);
       },
     );
 
