@@ -261,6 +261,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/amd-tokenlab',
+          label: 'AMD Token Lab',
+        },
+        {
+          type: 'doc',
           id: 'providers/anonrouter',
           label: 'AnonRouter',
         },
