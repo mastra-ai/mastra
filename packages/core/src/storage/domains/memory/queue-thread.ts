@@ -34,6 +34,17 @@ export function takenQueueThreadId(threadId: string): string {
   return TAKEN_QUEUE_THREAD_PREFIX + threadId;
 }
 
+const QUEUED_QUEUE_THREAD_PREFIX = `${QUEUE_THREAD_PREFIX}queued:`;
+
+/**
+ * The thread id that holds the signals sent to `threadId` with `queued`, which wait for the run
+ * in flight to end before they become pending.
+ * @experimental
+ */
+export function queuedQueueThreadId(threadId: string): string {
+  return QUEUED_QUEUE_THREAD_PREFIX + threadId;
+}
+
 /**
  * Whether `threadId` is one of the reserved queue thread ids.
  * @experimental

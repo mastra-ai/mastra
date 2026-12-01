@@ -88,6 +88,14 @@ export abstract class MemoryStorage extends StorageDomain {
   readonly supportsPendingSignals?: boolean = false;
 
   /**
+   * Whether this adapter accepts `queued: true` on `enqueuePendingSignal` and
+   * keeps queued rows out of claims until the signal run that was current at
+   * enqueue ends. Requires `supportsPendingSignals`.
+   * @experimental
+   */
+  readonly supportsQueuedSignals?: boolean = false;
+
+  /**
    * Whether every process of a deployment reads and writes the same pending
    * signal rows. Defaults to `supportsPendingSignals`. An adapter whose rows
    * live in one process must override it to return false.
@@ -388,7 +396,9 @@ export abstract class MemoryStorage extends StorageDomain {
 
   /**
    * Record `runId` as the thread's signal run, replacing any previous one.
-   * Changes no message. Records nothing when the thread does not exist.
+   * When it replaces a different run, the thread's queued rows move to
+   * pending, since the run they waited for is gone. Changes no message.
+   * Records nothing when the thread does not exist.
    * @experimental
    */
   async setSignalRun(_args: { threadId: string; runId: string }): Promise<void> {
@@ -419,11 +429,17 @@ export abstract class MemoryStorage extends StorageDomain {
    * nothing is written. Otherwise the row is inserted as pending with the
    * message's `createdAt` and without its `resourceId`. Both cases answer
    * `accepted`.
+   *
+   * With `queued` (requires `supportsQueuedSignals`), the row is inserted as
+   * queued when the thread has a signal run, and as pending otherwise. A
+   * queued row is not claimed; it moves to pending when that run closes or
+   * another run replaces it, so it waits for the run in flight to end.
    * @experimental
    */
   async enqueuePendingSignal(_args: {
     message: MastraDBMessage;
     toRunId?: string;
+    queued?: boolean;
   }): Promise<PendingSignalEnqueueResult> {
     throw pendingSignalsNotSupportedError(this.constructor.name);
   }
@@ -448,8 +464,8 @@ export abstract class MemoryStorage extends StorageDomain {
 
   /**
    * Delete the thread's taken rows whose id is in `consumedIds`. Then, if the
-   * thread's signal run is still `runId`, move its other taken rows back to
-   * pending and clear the signal run. A close that comes after another run
+   * thread's signal run is still `runId`, move its other taken rows and its
+   * queued rows to pending and clear the signal run. A close that comes after another run
    * became the signal run deletes only what it consumed and leaves the other
    * taken rows to that run. Pending rows and messages are untouched. The
    * delete goes by id, so repeating a close changes nothing while no consumed
@@ -461,8 +477,8 @@ export abstract class MemoryStorage extends StorageDomain {
   }
 
   /**
-   * Delete the thread's pending rows named in `ids`. Taken rows, messages and
-   * unknown ids are skipped. Returns the ids deleted, in the order given.
+   * Delete the thread's pending and queued rows named in `ids`. Taken rows,
+   * messages and unknown ids are skipped. Returns the ids deleted, in the order given.
    *
    * With `forRunId`, the caller acts for that run: when the thread's signal
    * run is another run, nothing is deleted and nothing is returned. When it
@@ -475,7 +491,8 @@ export abstract class MemoryStorage extends StorageDomain {
   }
 
   /**
-   * The thread's pending rows. Without a thread row, they carry no `resourceId`.
+   * The thread's pending and queued rows. Without a thread row, they carry no
+   * `resourceId`.
    * @experimental
    */
   async listPendingSignals(_args: { threadId: string }): Promise<MastraDBMessage[]> {

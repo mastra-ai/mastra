@@ -318,11 +318,11 @@ describe('LibSQL pending signals', () => {
         const onMessages = statements.filter(({ sql }) =>
           /^\s*(SELECT|UPDATE|DELETE)[\s\S]*"mastra_messages"/.test(sql),
         );
-        // Pending and taken rows are found through either thread index under their own thread id.
+        // Pending, taken and queued rows are found through either thread index under their own thread id.
         const byThread =
           /SEARCH mastra_messages USING (COVERING )?INDEX idx_messages_thread_(resource_)?created_at \(thread_id=\?/;
-        // Claim: take and read. Close: delete and give back. Cancel: select and delete. List: select.
-        expect(onMessages).toHaveLength(7);
+        // Claim: take and read. Close: delete, give back and release queued. Cancel: select and delete. List: select.
+        expect(onMessages).toHaveLength(8);
         for (const { sql, args } of onMessages) {
           const plan = await client.execute({ sql: `EXPLAIN QUERY PLAN ${sql}`, args: args as never });
           const details = plan.rows.map(row => String(row.detail)).join('\n');
@@ -569,7 +569,7 @@ describe('LibSQL pending signals', () => {
       let sent: { id: string; result: string } | undefined;
       // Sends from another connection right after the statement that deletes the thread's messages.
       const { client } = recordingClient(url, async ({ sql }) => {
-        if (sent || !/^DELETE FROM mastra_messages WHERE thread_id IN \(\?, \?, \?\)$/.test(sql)) return;
+        if (sent || !/^DELETE FROM mastra_messages WHERE thread_id IN \(\?, \?, \?, \?\)$/.test(sql)) return;
         const message = signalFor(thread);
         sent = { id: message.id, result: await peer.memory.enqueuePendingSignal({ message, toRunId: runId }) };
       });
