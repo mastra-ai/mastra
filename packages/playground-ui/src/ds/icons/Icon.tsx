@@ -15,7 +15,12 @@ export interface IconProps extends HTMLAttributes<HTMLSpanElement> {
 // sit on the text baseline, making the wrapper taller and the glyph sit low in it.
 export const Icon = ({ children, className, size = 'md', ...props }: IconProps) => {
   return (
-    <span data-slot="icon" className={cn('block [&>svg]:block', iconSizeClasses[size], className)} {...props}>
+    <span
+      data-slot="icon"
+      data-size={size}
+      className={cn('block [&>svg]:block', iconSizeClasses[size], className)}
+      {...props}
+    >
       {children}
     </span>
   );

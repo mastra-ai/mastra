@@ -9,14 +9,24 @@
     box-shadow 0s var(--button-loading-delay);
 }
 
-/* A spinner in a button's icon slot is sized to the label, not to the icon it stands in for. Labels are 13px at every
- * rung, so one size and stroke fit them all, whatever `size` the Spinner was given: the small Spinner as ProgressStatus
- * shows it. It sits centred in the icon's box. */
+/* A spinner in a button's icon slot is drawn at the label's size, not the icon's. Labels are 13px at every rung, so one
+ * size and stroke fit them all, whatever `size` or `variant` the Spinner was given: the small Spinner as ProgressStatus
+ * shows it. Its box stays the icon's, padded in to 16px, so swapping an icon for a spinner moves nothing. */
 :is(button, a) > :is([data-slot='icon'], [data-slot='button-icon'], [data-slot='button-icon-end']) > .spinner {
   --spinner-stroke: 2.8;
+  --spinner-pulse-ring-stroke: 2.4;
+}
 
-  width: var(--spacing-icon-sm);
-  height: var(--spacing-icon-sm);
+:is(button, a)
+  > :is([data-slot='icon'], [data-slot='button-icon'], [data-slot='button-icon-end'])[data-size='md']
+  > .spinner {
+  padding: calc((var(--spacing-icon-md) - var(--spacing-icon-sm)) / 2);
+}
+
+:is(button, a)
+  > :is([data-slot='icon'], [data-slot='button-icon'], [data-slot='button-icon-end'])[data-size='lg']
+  > .spinner {
+  padding: calc((var(--spacing-icon-lg) - var(--spacing-icon-sm)) / 2);
 }
 
 /* The loader lies over the icon, which keeps its box: nothing moves. */

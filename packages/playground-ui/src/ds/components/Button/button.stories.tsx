@@ -68,7 +68,9 @@ async function expectSpinnersCentered({ canvasElement }: { canvasElement: HTMLEl
     const s = spinner.getBoundingClientRect();
     const b = button.getBoundingClientRect();
     await expect(Math.abs(s.top + s.height / 2 - (b.top + b.height / 2))).toBeLessThanOrEqual(0.5);
-    await expect(spinner.clientWidth).toBe(16);
+    // The ring is drawn in the content box: the padding takes the icon's box down to the label's size.
+    const style = getComputedStyle(spinner);
+    await expect(spinner.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)).toBe(16);
   }
 }
 
