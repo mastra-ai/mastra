@@ -7,7 +7,7 @@ description: "Browse Alibaba (China) model IDs, capabilities, context windows, a
 
 # <img src="https://models.dev/logos/alibaba-cn.svg" alt="Alibaba (China) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Alibaba (China)
 
-Access 69 Alibaba (China) models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
+Access 58 Alibaba (China) models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
 
 Learn more in the [Alibaba (China) documentation](https://www.alibabacloud.com/help/en/model-studio/models).
 
@@ -54,44 +54,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.299808,
-    "outputCost": 0.899425
-  },
-  {
-    "model": "alibaba-cn/deepseek-r1-distill-llama-70b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": true,
-    "contextWindow": 32768,
-    "maxOutput": 16384,
-    "inputCost": 0.287,
-    "outputCost": 0.861
-  },
-  {
-    "model": "alibaba-cn/deepseek-r1-distill-qwen-1-5b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": true,
-    "contextWindow": 32768,
-    "maxOutput": 16384,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
-    "model": "alibaba-cn/deepseek-v3.2",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 65536,
-    "inputCost": 0.299433,
-    "outputCost": 0.449149
+    "inputCost": 0.075031,
+    "outputCost": 0.225093
   },
   {
     "model": "alibaba-cn/deepseek-v4-flash-0731",
@@ -148,8 +112,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 202752,
-    "maxOutput": 128000,
+    "contextWindow": 202745,
+    "maxOutput": 131072,
     "inputCost": 0.825,
     "outputCost": 3.301
   },
@@ -197,7 +161,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 32768,
+    "maxOutput": 98304,
     "inputCost": 0.574,
     "outputCost": 3.011
   },
@@ -250,16 +214,16 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 20.361418
   },
   {
-    "model": "alibaba-cn/kimi/kimi-k2.5",
+    "model": "alibaba-cn/kimi/kimi-k3.1-pro-highspeed",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": true,
+    "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.6,
-    "outputCost": 3
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 3.895136,
+    "outputCost": 20.374556
   },
   {
     "model": "alibaba-cn/MiniMax-M2.5",
@@ -269,9 +233,21 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 204800,
-    "maxOutput": 131072,
+    "maxOutput": 32768,
     "inputCost": 0.3,
     "outputCost": 1.2
+  },
+  {
+    "model": "alibaba-cn/MiniMax/MiniMax-M2.1",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 204800,
+    "maxOutput": 131072,
+    "inputCost": 0.314607,
+    "outputCost": 1.258428
   },
   {
     "model": "alibaba-cn/MiniMax/MiniMax-M2.7",
@@ -282,8 +258,32 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 204800,
     "maxOutput": 131072,
-    "inputCost": 0.3,
-    "outputCost": 1.2
+    "inputCost": 0.31513,
+    "outputCost": 1.260521
+  },
+  {
+    "model": "alibaba-cn/MiniMax/MiniMax-M3",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 512000,
+    "inputCost": 0.314607,
+    "outputCost": 1.258428
+  },
+  {
+    "model": "alibaba-cn/MiniMax/MiniMax-M3.1-Flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 512000,
+    "inputCost": 0.149813,
+    "outputCost": 0.599252
   },
   {
     "model": "alibaba-cn/qwen-deep-research",
@@ -340,7 +340,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": false,
-    "contextWindow": 131072,
+    "contextWindow": 32768,
     "maxOutput": 8192,
     "inputCost": 0.345,
     "outputCost": 1.377
@@ -570,8 +570,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.276,
-    "outputCost": 1.101
+    "inputCost": 0.2208,
+    "outputCost": 0.8808
   },
   {
     "model": "alibaba-cn/qwen3.8-flash",
@@ -670,6 +670,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.42
   },
   {
+    "model": "alibaba-cn/stepfun/step-3.7-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.202247,
+    "outputCost": 1.213485
+  },
+  {
     "model": "alibaba-cn/tongyi-intent-detect-v3",
     "imageInput": false,
     "audioInput": false,
@@ -680,6 +692,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1024,
     "inputCost": 0.058,
     "outputCost": 0.144
+  },
+  {
+    "model": "alibaba-cn/xiaomi/mimo-v2.6-pro-ultraspeed",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 4.494387,
+    "outputCost": 8.988775
+  },
+  {
+    "model": "alibaba-cn/ZHIPU/GLM-5.3-Flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.11985,
+    "outputCost": 0.419476
   }
 ]}
 />
@@ -718,7 +754,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "alibaba-cn/tongyi-intent-detect-v3"
+      ? "alibaba-cn/xiaomi/mimo-v2.6-pro-ultraspeed"
       : "alibaba-cn/MiniMax-M2.5";
   }
 });

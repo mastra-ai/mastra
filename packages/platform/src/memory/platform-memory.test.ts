@@ -389,6 +389,41 @@ describe('PlatformMemory', () => {
     expect(stored.content.metadata).toEqual({ signal });
   });
 
+  it('saves a signal with its type and metadata, and skips transient signals', async () => {
+    const { memory } = agentWith([]);
+    const signal = { id: 'sig_2', type: 'notification', tagName: 'run-failed' };
+    const base = { threadId: 'thread_save_sig', resourceId: 'user_1', createdAt: new Date() };
+    await memory.saveMessages({
+      messages: [
+        {
+          ...base,
+          id: 'sig_2',
+          role: 'signal',
+          type: 'run-failed',
+          content: { format: 2, parts: [{ type: 'text', text: 'This run stopped.' }], metadata: { signal } },
+        },
+        {
+          ...base,
+          id: 'sig_3',
+          role: 'signal',
+          type: 'notification',
+          content: {
+            format: 2,
+            parts: [{ type: 'text', text: 'typing' }],
+            metadata: { signal: { ...signal, id: 'sig_3', transient: true } },
+          },
+        },
+      ],
+    });
+
+    const recalled = await memory.recall({ threadId: 'thread_save_sig' });
+    expect(recalled.messages.map(m => m.id)).toEqual(['sig_2']);
+    const stored = recalled.messages[0]!;
+    expect(stored.role).toBe('signal');
+    expect(stored.type).toBe('run-failed');
+    expect(stored.content.metadata).toEqual({ signal });
+  });
+
   it("keeps a read-only run read-only but still gives it the thread's stored context", async () => {
     const prompts: any[] = [];
     const { agent } = agentWith(prompts);

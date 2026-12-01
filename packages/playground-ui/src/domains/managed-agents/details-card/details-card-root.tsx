@@ -26,7 +26,7 @@ export function DetailsCardRoot({ onClose, isLoading, children }: DetailsCardPro
       )}
     >
       <div className="flex min-h-10 items-center justify-between border-b border-surface-rim pr-2 pl-4">
-        <Txt as="h2" variant="label" tone="ink">
+        <Txt as="h2" variant="subheading" tone="ink">
           Details
         </Txt>
         {onClose ? (
@@ -48,7 +48,7 @@ export function DetailsCardRoot({ onClose, isLoading, children }: DetailsCardPro
           <Skeleton className="h-4 w-2/3" />
         </div>
       ) : (
-        children
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</div>
       )}
     </aside>
   );

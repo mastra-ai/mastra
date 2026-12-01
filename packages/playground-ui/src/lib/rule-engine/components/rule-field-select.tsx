@@ -40,7 +40,7 @@ type FieldLevelSelectProps = {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
-  className?: string;
+  label: string;
 };
 
 const FieldLevelSelect: React.FC<FieldLevelSelectProps> = ({
@@ -48,29 +48,26 @@ const FieldLevelSelect: React.FC<FieldLevelSelectProps> = ({
   value,
   onChange,
   placeholder = 'Select field',
-  className,
+  label,
 }) => {
   return (
-    <div className={cn('relative', className)}>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className="bg-muted text-foreground" size="sm">
-          <SelectValue placeholder={placeholder} />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map(option => (
-            <SelectItem key={option.path} value={option.path}>
-              <span className="flex items-center gap-2">
-                <Icon size="xs" className="text-muted-foreground">
-                  {getFieldTypeIcon(option.type)}
-                </Icon>
-                {option.label}
-                {option.hasChildren && <span className="text-muted-foreground">...</span>}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger size="sm" aria-label={label} className="w-fit max-w-full min-w-0">
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(option => (
+          <SelectItem key={option.path} value={option.path}>
+            <span className="flex items-center gap-2">
+              <Icon size="xs" className="text-muted-foreground">
+                {getFieldTypeIcon(option.type)}
+              </Icon>
+              {option.label}
+            </span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 };
 
@@ -145,15 +142,20 @@ export const RuleFieldSelect: React.FC<RuleFieldSelectProps> = ({ schema, value,
   }
 
   return (
-    <div className={cn('flex items-center gap-1', className)}>
+    <div className={cn('flex max-w-full min-w-0 flex-wrap items-center gap-1', className)}>
       {selectors.map((selector, index) => (
         <React.Fragment key={`${selector.basePath}-${index}`}>
-          {index > 0 && <span className="text-muted-foreground">.</span>}
+          {index > 0 && (
+            <Txt as="span" variant="body-sm" tone="muted">
+              .
+            </Txt>
+          )}
           <FieldLevelSelect
             options={selector.options}
             value={selector.value}
             onChange={newValue => handleChange(index, newValue)}
             placeholder={index === 0 ? 'Select field' : 'Select property'}
+            label={index === 0 ? 'Field' : 'Property'}
           />
         </React.Fragment>
       ))}

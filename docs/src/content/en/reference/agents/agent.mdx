@@ -1045,6 +1045,35 @@ SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[]
     description: 'Workflows that the agent can execute. Can be static or dynamically resolved.',
   },
   {
+    name: 'workspace',
+    type: 'Workspace | ({ requestContext: RequestContext, mastra?: Mastra }) => Workspace | undefined | Promise<Workspace | undefined>',
+    isOptional: true,
+    description:
+      'Workspace that gives the agent filesystem, sandbox, and skill tools. Mastra adds the workspace tools to the agent automatically. Can be static or resolved per request. When omitted, the agent uses the workspace registered on the Mastra instance, if any. See [Sandboxes and filesystems](/docs/sandbox/overview) and the [`Workspace` reference](/reference/workspace/workspace-class).',
+  },
+  {
+    name: 'skills',
+    type: 'SkillInput[] | ({ requestContext: RequestContext }) => SkillInput[] | Promise<SkillInput[]>',
+    isOptional: true,
+    description:
+      'Skills the model can load on demand. Each `SkillInput` is either a path to a directory that contains a `SKILL.md` file or a skill created with `createSkill()` from `@mastra/core/skills`. Can be static or resolved per request. Agent skills work without a workspace. When the workspace also has skills, Mastra merges both lists, and the agent skill wins when two skills share a name. See [Agent skills](/docs/skills) and [Filesystem-backed skills](/docs/sandbox/skills).',
+  },
+  {
+    name: 'skillsFormat',
+    type: "'xml' | 'json' | 'markdown'",
+    isOptional: true,
+    defaultValue: "'xml'",
+    description:
+      'Format of the skills list that Mastra adds to the system message. Applies to both agent skills and workspace skills.',
+  },
+  {
+    name: 'browser',
+    type: 'MastraBrowser',
+    isOptional: true,
+    description:
+      'Browser provider whose tools Mastra adds to the agent. The agent exposes it as `agent.browser`. Must be an SDK provider, such as `AgentBrowser` or `StagehandBrowser`. The constructor throws for CLI providers such as `BrowserViewer`, so configure those on the workspace instead. A browser set here takes precedence over the workspace browser. See [Browser](/docs/browser) and the [`MastraBrowser` reference](/reference/browser/mastra-browser).',
+  },
+  {
     name: 'defaultOptions',
     type: 'AgentExecutionOptions | ({ requestContext: RequestContext }) => AgentExecutionOptions | Promise<AgentExecutionOptions>',
     isOptional: true,
