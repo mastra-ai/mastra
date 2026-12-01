@@ -2075,7 +2075,7 @@ process.once('SIGTERM', async () => {
 })
 ```
 
-The default hooks are shared across the process: the first client that registers them installs them, and the last one to disconnect removes them again. While any of those clients is connected, `SIGINT` or `SIGTERM` disconnects its servers and ends the process; after the last of them disconnects, a later signal reaches your own handlers and can finish their cleanup. Set `registerProcessHooks: false` on every `MCPClient` in the process before connecting if your application should own shutdown even while clients are connected.
+The default hooks are shared across the process: the first client that registers them installs them, and the last one to disconnect removes them again. A connected client keeps the shutdown behavior above: `SIGINT` and `SIGTERM` disconnect its servers and end the process. After the last client disconnects, the listeners are gone and a later `SIGTERM` runs your own handler to completion. Set `registerProcessHooks: false` on every `MCPClient` in the process before connecting if your application should own shutdown even while clients are connected.
 
 With hooks disabled, your application is responsible for closing MCP connections. In a Mastra server, coordinate `disconnect()` with your server's shutdown lifecycle so in-flight requests can finish using the client.
 
