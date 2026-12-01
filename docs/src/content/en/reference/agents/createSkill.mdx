@@ -88,7 +88,7 @@ The skill holds every bundled file in memory for as long as it exists. A [filesy
     type: 'Record<string, string | Uint8Array>',
     isOptional: true,
     description:
-      'Templates, images, or other files the agent can read with the `skill_read` tool. Keys are paths inside `assets/`. Values can be text or binary. `skill_read` returns supported images and PDFs up to 10 MiB to the model as media. Larger binary files come back as a short note with their size.',
+      'Templates, images, or other files the agent can read with the `skill_read` tool. Keys are paths inside `assets/`. Values can be text or binary. `skill_read` returns supported images and PDFs up to 10 MiB to the model as media. Other binary files, such as ZIP archives, and media over 10 MiB come back as their path and size only.',
   },
   {
     name: 'license',
@@ -139,7 +139,7 @@ The skill is assigned a synthetic path of `inline/<name>` (e.g., `inline/code-re
 
 - `name` is required and must be a valid slug
 - `description` is required
-- Keys in `references`, `scripts`, and `assets` must be relative file paths separated by `/`, without empty, `.`, or `..` segments. A key can't also be the directory of another key
+- Keys in `references`, `scripts`, and `assets` must be relative file paths separated by `/`, without empty, `.`, or `..` segments, and can't start with a drive letter such as `C:`. A key can't also be the directory of another key
 
 If validation fails, an `Error` is thrown with details about the invalid fields.
 

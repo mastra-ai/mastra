@@ -18,3 +18,5 @@ const release = createSkill({
   assets: { 'logo.png': readFileSync('./logo.png') },
 });
 ```
+
+`createSkill()` now checks every key in `references`, `scripts`, and `assets`. A key must be a relative path separated by `/`, with no empty, `.`, or `..` segments and no drive letter such as `C:`. A key also can't be the folder of another key. Rename any reference key that breaks these rules, since `createSkill()` now throws for it.
