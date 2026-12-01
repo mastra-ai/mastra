@@ -117,5 +117,10 @@ import { mastra } from './src/mastra/index.ts'
 
 const agent = mastra.getAgentById('weather-agent')
 const response = await agent.generate('Weather in SF')
+// The agent's final answer
 console.log(response.text)
+// Names of the tools the agent called in this run, as keys of the agent's tools object
+console.log(response.toolCalls.map(call => call.payload.toolName))
 ```
+
+The last `console.log` prints `[ 'weatherTool' ]` when the agent called the tool once, with one entry per call. To log every tool call that runs, including failed ones, add an [`afterToolCall` hook](/docs/agents/tools#run-logic-around-tool-calls) to the agent. Calls that a `beforeToolCall` hook blocks never run, so they aren't logged, and provider-executed tools such as web search don't trigger the hook.
