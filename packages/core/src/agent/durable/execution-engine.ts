@@ -52,6 +52,7 @@ import type {
   DurableAgenticWorkflowInput,
   DurableToolCallInput,
 } from './types';
+import { readRunThread } from './utils/run-thread';
 import {
   createDurableAgenticWorkflow,
   defaultShouldPersistSnapshot,
@@ -458,12 +459,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   untrackedRunLiveness(runId: string, workflowInput: DurableAgenticWorkflowInput) {
-    const memoryInfo = (
-      workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
-    )?.memoryInfo;
-    const threadId = workflowInput.state?.threadId ?? memoryInfo?.threadId;
+    const { threadId, resourceId } = readRunThread(workflowInput);
     if (!threadId) return undefined;
-    const resourceId = workflowInput.state?.resourceId ?? memoryInfo?.resourceId;
     return {
       isLive: (threadPubSub: PubSub | undefined) =>
         agentThreadStreamRuntime.isRunHoldingThreadLease(threadPubSub, runId, threadId, resourceId),
