@@ -44,8 +44,11 @@ describe('mastra browsers', () => {
     expect((await cli.json<{ id: string }[]>(['browsers', 'list'])).map(s => s.id)).toEqual([id]);
     expect(await cli.json(['browsers', 'show', id])).toMatchObject({ id, status: 'running' });
 
-    const watch = await cli.json<{ url: string }>(['browsers', 'live-view', id]);
-    expect(watch.url).toContain('readOnly=true');
+    const watch = await cli.run(['browsers', 'live-view', id]);
+    expect(watch.exitCode).toBe(1);
+    expect(watch.stderr.trim()).toBe(
+      "Error: This browser's live view always lets the viewer click and type. Pass --interactive to get its URL.",
+    );
     const drive = await cli.json<{ url: string }>(['browsers', 'live-view', id, '--interactive']);
     expect(drive.url).toContain('readOnly=false');
     expect((await cli.json<{ url: string }>(['browsers', 'cdp-url', id, '--ttl', '60'])).url).toContain('ttl=60');

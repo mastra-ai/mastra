@@ -202,6 +202,12 @@ export async function startPlatformApi() {
       }
       if (action === '/live-view') {
         const readOnly = body?.readOnly ?? true;
+        // Like Browserbase: capabilities report no read-only live view, so asking for one is refused.
+        if (readOnly) {
+          return send(400, {
+            error: { type: 'capability_unsupported', message: 'Browser provider does not support read-only live view' },
+          });
+        }
         return send(200, { url: `https://live.example/${sessionId}?readOnly=${readOnly}`, expiresAt: null });
       }
       if (action === '/activity') {

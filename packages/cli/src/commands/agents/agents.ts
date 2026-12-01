@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
+import { noopLogger } from '@mastra/core/logger';
 import type { PlatformAgent } from '@mastra/platform';
 import type { Command } from 'commander';
 import pc from 'picocolors';
@@ -259,6 +260,8 @@ async function streamReply(
   thread: string | undefined,
   write: boolean,
 ): Promise<string> {
+  // A failed run rejects and the CLI prints that error; the agent's own log of it would repeat it.
+  agent.__setLogger(noopLogger);
   const response = await agent.stream(message, {
     resourceId: resource,
     ...(thread ? { memory: { thread, resource } } : {}),
