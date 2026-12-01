@@ -1,3 +1,4 @@
+import { useBoardAgents } from '@mastra/react/hooks/factory';
 import {
   PhaseSettingsPanel,
   DEFAULT_SESSION,
@@ -69,6 +70,7 @@ export function PhasePanel({
   onClose: () => void;
 }) {
   const host = useBoardSettingsHost();
+  const agents = useBoardAgents(factoryId).data;
   const sources = host.sourceSuggestions;
   const exitToolId = phase.exitTool?.id ?? '';
   const skillName = phase.runner?.skill;
@@ -90,6 +92,7 @@ export function PhasePanel({
       nextPhases={nextPhasesOf(phase, phases)}
       requiredNextPhases={requiredNextPhases}
       kindLocked={kindLocked}
+      agents={agents}
       skills={skills}
       skillsEditable={skillsEditable}
       skillHref={skillName ? host.skillHref(skillName) : undefined}

@@ -4,6 +4,7 @@ import type { BoardPhaseKind } from '../../board/board-icons';
 import { MAX_PHASE_INSTRUCTIONS, MAX_PHASE_OBJECTIVE, phaseGoalRunsValid } from '../../board/phase-run-fields';
 import { SidePanel } from '../canvas-frame';
 import { LimitCount, PanelRow, PanelSection } from '../panel-parts';
+import { PhaseAgent } from './phase-agent';
 import { PhaseHeader } from './phase-header';
 import { PhaseMovesPicker } from './phase-moves-picker';
 import { PhaseOutcomesList } from './phase-outcomes-list';
@@ -12,6 +13,7 @@ import { PhaseRunsPanel } from './phase-runs-panel';
 import type { PhaseToolOption } from './phase-runs-panel';
 import { PhaseSkill } from './phase-skill';
 import type {
+  PanelAgent,
   PanelPhase,
   PanelPhaseOutcome,
   PanelPhaseRunner,
@@ -42,6 +44,8 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   requiredNextPhases: readonly string[];
   /** The first phase, or one Factory's code declares: it keeps its kind. */
   kindLocked: boolean;
+  /** The agents a phase can name, the default first. Without them the panel offers no agent to pick. */
+  agents?: readonly PanelAgent[];
   /** The factory's skills; undefined until they load, so a skill is never flagged missing early. */
   skills: readonly PanelSkill[] | undefined;
   /** Whether the user may edit the factory's skills, which is separate from editing the board. */
@@ -102,6 +106,7 @@ export function PhaseSettingsPanel<Tool extends string>({
   nextPhases,
   requiredNextPhases,
   kindLocked,
+  agents,
   skills,
   skillsEditable,
   skillHref,
@@ -223,6 +228,13 @@ export function PhaseSettingsPanel<Tool extends string>({
           </PanelSection>
 
           <PanelSection icon={<IconRobot />} title="Agent runs">
+            <PhaseAgent
+              phaseName={phase.name}
+              agentId={phase.runner?.agentId}
+              agents={agents}
+              disabled={disabled}
+              onChange={agentId => onRunner({ agentId })}
+            />
             <PhaseSkill
               phaseName={phase.name}
               skillName={phase.runner?.skill}
