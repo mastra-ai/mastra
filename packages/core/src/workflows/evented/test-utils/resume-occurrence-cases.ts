@@ -397,6 +397,22 @@ export function describeResumeOccurrenceCases({
           }
           return publish(topic, event, options);
         });
+        // Both copies claim the step as the resume left it: neither claim is written before the
+        // other copy reads the run. Otherwise the repeated resume's copy, already on its way, can
+        // finish the step before the held copy is read, and on storage v2 the held copy then
+        // expects that finished occurrence and runs the step again (COR-1666).
+        const store = (await storage.getStore('workflows'))!;
+        const method = storageVersion === 1 ? 'updateWorkflowResults' : 'appendWorkflowRunEntries';
+        const write = (store[method] as (args: any) => Promise<any>).bind(store);
+        const bothClaiming = deferred();
+        let claims = 0;
+        const claimed = vi.spyOn(store, method).mockImplementation(async (args: any) => {
+          if (args.runId === runId && args.startGuard?.resumeClaim) {
+            if (++claims === 2) bothClaiming.resolve();
+            await bothClaiming.promise;
+          }
+          return write(args);
+        });
         try {
           const run = await wf.workflow.createRun();
           expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
@@ -415,7 +431,10 @@ export function describeResumeOccurrenceCases({
           await drainHandlers();
           expect(stepRunsSince(driver, from, run.runId, '0')).toHaveLength(2);
           expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
+          expect(claims).toBe(2);
         } finally {
+          bothClaiming.resolve();
+          claimed.mockRestore();
           interceptor.mockRestore();
           await releaseFirst?.();
         }
