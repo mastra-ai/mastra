@@ -1112,11 +1112,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       if (value !== undefined) (baseState as Record<string, unknown>)[key] = value;
     }
     // Permission rules belong to each thread. A woken thread the session isn't
-    // holding is judged by its own saved rules. Without saved rules it uses the
-    // initial rules, as core does for a thread it opens.
+    // holding is judged by its own saved rules, with current defaults filling
+    // categories and tool policies missing from legacy metadata.
     if (session.thread.getId() !== threadId) {
-      baseState.permissionRules =
-        (metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined) ?? initialPermissionRules;
+      const persistedPermissionRules = metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined;
+      baseState.permissionRules = {
+        categories: { ...initialPermissionRules.categories, ...persistedPermissionRules?.categories },
+        tools: { ...initialPermissionRules.tools, ...persistedPermissionRules?.tools },
+      };
     }
     let notificationState = baseState;
     const getNotificationState = () => ({ ...notificationState });

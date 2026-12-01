@@ -2646,12 +2646,29 @@ describe('createMastraCode', () => {
     expect(hasGithub).toBe(false);
   });
 
-  it('uses Mastra Code permission defaults when a woken thread has no saved rules', async () => {
+  it.each([
+    {
+      name: 'empty legacy rules',
+      savedRules: { categories: {}, tools: {} },
+      expectedRules: {
+        categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' },
+        tools: {},
+      },
+    },
+    {
+      name: 'partial legacy rules',
+      savedRules: { categories: { read: 'deny' }, tools: { execute_command: 'allow' } },
+      expectedRules: {
+        categories: { read: 'deny', edit: 'ask', execute: 'ask', mcp: 'ask' },
+        tools: { execute_command: 'allow' },
+      },
+    },
+  ])('applies Mastra Code permission defaults to woken threads with $name', async ({ savedRules, expectedRules }) => {
     controllerGetCurrentThreadIdMock.mockReturnValue('active-thread');
     controllerStateMock = {
       permissionRules: { categories: { edit: 'allow' }, tools: {} },
     };
-    controllerThreadMetadataMock = {};
+    controllerThreadMetadataMock = { permissionRules: savedRules };
     const { createMastraCode } = await import('../index.js');
     await createMastraCode();
     const codeAgentConfig = agentConstructorMock.mock.calls
@@ -2670,10 +2687,7 @@ describe('createMastraCode', () => {
       now: new Date('2026-09-15T00:00:00.000Z'),
     });
 
-    expect(decision.streamOptions.requestContext.get('controller').getState().permissionRules).toEqual({
-      categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' },
-      tools: {},
-    });
+    expect(decision.streamOptions.requestContext.get('controller').getState().permissionRules).toEqual(expectedRules);
   });
 
   it('binds deferred-notification model, state, and fallback persistence to the target thread', async () => {
