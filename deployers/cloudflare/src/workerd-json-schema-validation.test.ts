@@ -104,6 +104,7 @@ describe('JSON Schema validation in workerd', () => {
     toolCase('case:workflow-invalid', 'workflow-workflowTest', { inputData: { test: 123 } });
     toolCase('case:refined-valid', 'refined', { from: 1, to: 3 });
     toolCase('case:refined-invalid', 'refined', { from: 'one', to: 3 });
+    toolCase('case:refined-backwards', 'refined', { from: 3, to: 1 });
     toolCase('case:json-valid', 'jsonSchemaTool', { name: 'Ada', age: 36 });
     toolCase('case:json-invalid', 'jsonSchemaTool', { name: 'Ada', age: 'old' });
     toolCase('case:ai-sdk-valid', 'aiSdkTool', { a: 1, b: 2 });
@@ -257,6 +258,10 @@ describe('JSON Schema validation in workerd', () => {
       expect(invalid).toMatchObject({ error: true });
       expect(invalid.message).toContain('from');
       expect(invalid.message).not.toContain(CODEGEN_ERROR);
+      // Well-typed input that only the refinement rejects.
+      const backwards = await runAgent('case:refined-backwards');
+      expect(backwards).toMatchObject({ error: true });
+      expect(backwards.message).toContain('to must not be before from');
     });
 
     it('runs a tool whose inputSchema is JSON Schema', async () => {

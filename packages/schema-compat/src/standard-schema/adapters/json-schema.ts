@@ -163,7 +163,12 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
     if (!interpreter) {
       // Only reached in a runtime without code generation that is not Cloudflare Workers, where the
       // interpreter was not preloaded. Callers that require synchronous validation (tool input) reject this.
-      return loadInterpreter().then(() => this.#validateWithInterpreter(value));
+      return loadInterpreter()
+        .then(() => this.#validateWithInterpreter(value))
+        .catch(error => {
+          const message = error instanceof Error ? error.message : 'Unknown validation error';
+          return { issues: [{ message: `Schema validation error: ${message}` }] };
+        });
     }
     if (!this.#interpreterCache) {
       warnDroppedAjvOptions(Object.keys(this.#options.ajvOptions ?? {}));

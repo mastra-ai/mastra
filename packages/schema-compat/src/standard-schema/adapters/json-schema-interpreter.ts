@@ -41,10 +41,17 @@ export function markCodeGenerationUnavailable(): void {
  * throws in some browser worker locations.
  */
 export function loadInterpreter(): Promise<CfWorkerModule> {
-  interpreterLoad ??= import('@cfworker/json-schema').then(module => {
-    interpreterModule = module;
-    return module;
-  });
+  interpreterLoad ??= import('@cfworker/json-schema').then(
+    module => {
+      interpreterModule = module;
+      return module;
+    },
+    error => {
+      // Let a later call retry the import instead of failing forever.
+      interpreterLoad = undefined;
+      throw error;
+    },
+  );
   return interpreterLoad;
 }
 

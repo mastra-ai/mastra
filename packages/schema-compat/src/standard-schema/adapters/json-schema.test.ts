@@ -466,3 +466,77 @@ describe('interpreter issues', () => {
     ]);
   });
 });
+
+describe('interpreter fallback with the real @cfworker/json-schema', () => {
+  const schema: JSONSchema7 = {
+    type: 'object',
+    properties: {
+      tags: { type: 'array', items: { type: 'number' } },
+      id: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+    },
+    required: ['id'],
+    additionalProperties: false,
+  };
+
+  it('maps real interpreter errors through toIssues', async () => {
+    const { Validator } = await import('@cfworker/json-schema');
+    const result = new Validator(schema as Record<string, unknown>, '7', false).validate({
+      tags: [1, 'two'],
+      id: true,
+      extra: 1,
+    });
+    expect(result.valid).toBe(false);
+    const issues = toIssues(result.errors);
+    expect(issues.map(issue => issue.path)).toEqual(expect.arrayContaining([['tags', 1], ['id'], []]));
+    expect(issues.find(issue => issue.path?.[0] === 'tags')?.message).toMatch(/Expected "number"/);
+  });
+
+  it('validates with the interpreter when Ajv cannot compile', async () => {
+    // The code-generation flag is process-wide, so use fresh modules and drop them afterwards.
+    vi.resetModules();
+    const { Ajv } = await import('ajv');
+    const compile = vi.spyOn(Object.getPrototypeOf(Ajv.prototype), 'compile').mockImplementation(() => {
+      throw new EvalError('Code generation from strings disallowed for this context');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { toStandardSchema: freshToStandardSchema } = await import('./json-schema');
+      const standard = freshToStandardSchema(schema)['~standard'];
+
+      expect(await standard.validate({ tags: [1, 2], id: 'a' })).toEqual({ value: { tags: [1, 2], id: 'a' } });
+      const invalid = await standard.validate({ tags: [1, 'two'], id: true, extra: 1 });
+      expect(invalid.issues?.map(issue => issue.path)).toEqual(expect.arrayContaining([['tags', 1], ['id'], []]));
+      expect(compile).toHaveBeenCalled();
+    } finally {
+      compile.mockRestore();
+      warn.mockRestore();
+      vi.resetModules();
+    }
+  });
+});
+
+describe('interpreter load failure', () => {
+  it('returns a validation issue instead of rejecting', async () => {
+    // The interpreter reads `self.location` at import time, which throws in some browser worker locations.
+    vi.resetModules();
+    vi.doMock('@cfworker/json-schema', () => {
+      throw new Error('self.location is not available');
+    });
+    try {
+      const interpreter = await import('./json-schema-interpreter');
+      const adapter = await import('./json-schema');
+      interpreter.markCodeGenerationUnavailable();
+
+      const result = await adapter.toStandardSchema({ type: 'string' })['~standard'].validate('ok');
+      expect(result.issues).toHaveLength(1);
+      expect(result.issues?.[0]?.message).toMatch(/^Schema validation error: /);
+
+      // The failed import isn't cached: once the interpreter loads, validation works again.
+      vi.doUnmock('@cfworker/json-schema');
+      expect(await adapter.toStandardSchema({ type: 'string' })['~standard'].validate('ok')).toEqual({ value: 'ok' });
+    } finally {
+      vi.doUnmock('@cfworker/json-schema');
+      vi.resetModules();
+    }
+  });
+});

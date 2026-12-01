@@ -407,7 +407,7 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
 
 ## Validation on Cloudflare Workers
 
-Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile the JSON Schemas MCP tools advertise. There, `MCPClient` validates tool input and structured output with the `@cfworker/json-schema` interpreter instead, unless you pass your own `jsonSchemaValidator`. The interpreter matches Ajv except in two known cases: it accepts `0.3` as a multiple of `0.1`, and it accepts `a@b` as an `email`.
+Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile the JSON Schemas MCP tools advertise. There, `MCPClient` validates tool input and structured output with the `@cfworker/json-schema` interpreter instead. A `jsonSchemaValidator` you pass replaces the interpreter for structured output only. Tool input is always validated by Mastra. The interpreter matches Ajv except in two known cases: it accepts `0.3` as a multiple of `0.1`, and it accepts `a@b` as an `email`.
 
 ## Tool approval
 
