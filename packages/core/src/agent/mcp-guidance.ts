@@ -1,4 +1,6 @@
+import type { RequestContext } from '../request-context';
 import type { McpMetadata } from '../tools/types';
+import type { ToolsetsInput, ToolsInput } from './types';
 
 const DEFAULT_INSTRUCTIONS_MAX_LENGTH = 512;
 
@@ -60,4 +62,37 @@ export function buildMcpServerGuidance(tools: Array<{ mcpMetadata?: McpMetadata 
     .filter((entry): entry is string => Boolean(entry));
 
   return guidance.length > 0 ? guidance.join('\n\n') : undefined;
+}
+
+/**
+ * Builds the MCP server guidance for a run from the agent's tools plus the
+ * call's toolsets and client tools.
+ */
+export async function getMcpServerGuidance({
+  agent,
+  requestContext,
+  toolsets,
+  clientTools,
+}: {
+  agent: { listTools(opts: { requestContext: RequestContext; resolveWebSearch: false }): Promise<ToolsInput> };
+  requestContext: RequestContext;
+  toolsets?: ToolsetsInput;
+  clientTools?: ToolsInput;
+}): Promise<string | undefined> {
+  const tools: Array<{ mcpMetadata?: McpMetadata } | undefined> = [];
+
+  const assignedTools = await agent.listTools({ requestContext, resolveWebSearch: false });
+  tools.push(...(Object.values(assignedTools || {}) as { mcpMetadata?: McpMetadata }[]));
+
+  for (const toolset of Object.values(toolsets || {})) {
+    tools.push(...(Object.values(toolset || {}) as { mcpMetadata?: McpMetadata }[]));
+  }
+
+  tools.push(...(Object.values(clientTools || {}) as { mcpMetadata?: McpMetadata }[]));
+
+  if (tools.length === 0) {
+    return undefined;
+  }
+
+  return buildMcpServerGuidance(tools);
 }
