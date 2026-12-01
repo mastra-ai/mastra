@@ -13759,7 +13759,7 @@ export class Agent<
       this.logger,
       this.guardrailLogger,
     );
-    if (entry) entry.eventedExecution = sharedExecution;
+    if (entry) entry.sharedExecution = sharedExecution;
 
     // Populate the run row's resourceId column so storage-level resource
     // filters (listSuspendedRuns / listActiveRuns) can narrow the query,

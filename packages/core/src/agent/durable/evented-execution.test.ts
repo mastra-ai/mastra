@@ -224,7 +224,7 @@ it('detaches a registered shared coordinator on API shutdown without releasing i
   try {
     setRunRegistryEntry(
       'shutdown-run',
-      { tools: {}, model: 'openai/gpt-4o', executionFence: fence, eventedExecution: true },
+      { tools: {}, model: 'openai/gpt-4o', executionFence: fence, sharedExecution: true },
       mastra,
     );
     await abandonDurableAgentExecutions(mastra);
@@ -300,7 +300,7 @@ async function startSuspendingSharedRun(args: { pubsub: PubSub; storage: InMemor
   const lost = vi.fn();
   coordinator.onLost(lost);
   participant?.onLost(lost);
-  const sharedExecution = getRunRegistryEntry(runId, mastra)?.eventedExecution === true;
+  const sharedExecution = getRunRegistryEntry(runId, mastra)?.sharedExecution === true;
   return {
     agent,
     runId,

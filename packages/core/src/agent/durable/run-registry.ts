@@ -276,11 +276,11 @@ export function getActiveDurableAgentWorkflowExecutions(mastra: Mastra): Promise
 }
 
 /**
- * Whether shutdown only detaches `mastra` from this durable-agent execution rather than abandoning it: an evented
+ * Whether shutdown only detaches `mastra` from this durable-agent execution rather than abandoning it: a shared
  * execution behind a broker, which another process may be executing.
  */
 function detachesOnShutdown(mastra: Mastra, entry: RunRegistryEntry): boolean {
-  return !!entry.eventedExecution && reachesOtherProcesses(mastra.pubsub);
+  return !!entry.sharedExecution && reachesOtherProcesses(mastra.pubsub);
 }
 
 export function isDurableAgentExecutionDetached(mastra: Mastra, runId: string): boolean {

@@ -1141,8 +1141,8 @@ export interface RunRegistryEntry {
    * that execution segment ends.
    */
   executionFence?: ExecutionFence;
-  /** The evented engine may dispatch this execution to another process. */
-  eventedExecution?: boolean;
+  /** The engine may dispatch this execution to workers in another process. */
+  sharedExecution?: boolean;
   /**
    * Tool call resumed by the `resume()` currently driving this run in this
    * process. Its in-flight marker is cleared when the segment suspends again.
