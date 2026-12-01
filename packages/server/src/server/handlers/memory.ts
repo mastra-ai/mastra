@@ -1810,27 +1810,18 @@ export const SAVE_MESSAGES_ROUTE = createRoute({
 });
 
 /**
- * Thread settings the agent controller saves on thread metadata. Clients
- * writing thread metadata must not be able to set them, or a metadata write
- * could turn an approval gate off (`permissionRules`) or erase a thread's
- * memory isolation (`isolatedMemory`).
- */
-const SERVER_OWNED_THREAD_METADATA_KEYS = ['permissionRules', 'isolatedMemory'] as const;
-
-/**
- * Drops server-owned keys from client input and carries over their stored values, if any.
- * Returns `undefined` only when the client sent no metadata and there is nothing stored to keep.
+ * Tool-approval rules are saved on thread metadata by the agent controller.
+ * Clients writing thread metadata must not be able to set them, or a metadata
+ * write could turn an approval gate off. Drops the key from client input and
+ * carries over the stored value, if any.
  */
 function withServerOwnedThreadMetadata(
   metadata: Record<string, unknown> | undefined,
   stored?: Record<string, unknown> | null,
 ): Record<string, unknown> | undefined {
-  const result: Record<string, unknown> = { ...metadata };
-  for (const key of SERVER_OWNED_THREAD_METADATA_KEYS) {
-    delete result[key];
-    if (stored && key in stored) result[key] = stored[key];
-  }
-  return metadata === undefined && Object.keys(result).length === 0 ? undefined : result;
+  if (metadata === undefined) return undefined;
+  const { permissionRules: _ignored, ...rest } = metadata;
+  return stored && 'permissionRules' in stored ? { ...rest, permissionRules: stored.permissionRules } : rest;
 }
 
 export const CREATE_THREAD_ROUTE = createRoute({
@@ -1984,16 +1975,10 @@ export const UPDATE_THREAD_ROUTE = createRoute({
         permission: MastraFGAPermissions.MEMORY_WRITE,
       });
 
-      // Metadata is written back whole, so take it from a read just before the save: a server-owned
-      // value such as isolatedMemory written while access was checked must not be lost.
-      const latest = await memory.getThreadById({ threadId: effectiveThreadId! });
-      if (!latest || latest.resourceId !== thread.resourceId) {
-        throw new HTTPException(404, { message: 'Thread not found' });
-      }
       const updatedThread = {
-        ...latest,
-        title: title !== undefined ? title : latest.title,
-        metadata: metadata !== undefined ? withServerOwnedThreadMetadata(metadata, latest.metadata) : latest.metadata,
+        ...thread,
+        title: title !== undefined ? title : thread.title,
+        metadata: metadata !== undefined ? withServerOwnedThreadMetadata(metadata, thread.metadata) : thread.metadata,
         // Don't allow changing resourceId if effectiveResourceId is set (prevents reassigning threads)
         resourceId: effectiveResourceId || resourceId || thread.resourceId,
         createdAt: thread.createdAt,

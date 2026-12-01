@@ -124,7 +124,6 @@ import { getToolCategory } from './permissions.js';
 import { PluginManager } from './plugins/manager.js';
 import { PluginSignalLane } from './plugins/signal-lane.js';
 import type { PluginProcessorEntries } from './plugins/types.js';
-import { isolatedKnowledgeProcessors } from './processors/isolated-knowledge.js';
 import { PlanRejectionAbortProcessor } from './processors/plan-rejection-abort.js';
 import { RouteAwareStreamErrorRetryProcessor } from './processors/route-aware-stream-error-retry.js';
 import { createAmazonBedrockGateway } from './providers/amazon-bedrock-gateway.js';
@@ -1110,8 +1109,6 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       Array.isArray(persistedSandboxPaths) && persistedSandboxPaths.every(path => typeof path === 'string')
         ? persistedSandboxPaths
         : [];
-    if (metadata?.isolatedMemory === true) baseState.isolatedMemory = true;
-    else delete baseState.isolatedMemory;
     const persistedStateKeys = ['thinkingLevel', 'notifications', 'modelRoute', MODEL_FALLBACK_STATE_KEY] as const;
     for (const key of persistedStateKeys) {
       const value = metadata?.[key];
@@ -1294,7 +1291,6 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // the resolver below: the resolver runs before every LLM call, and rebuilding
   // stateful processors per request would reset them.
   const staticConfiguredInputProcessors = Array.isArray(config?.inputProcessors) ? config.inputProcessors : [];
-  const knowledgeToolNames = new Set(knowledge ? Object.keys(knowledge.createTools()) : []);
   const mastraCodeInputProcessors: InputProcessor[] = [
     ...staticConfiguredInputProcessors,
     new PlanRejectionAbortProcessor(),
@@ -1592,7 +1588,6 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         const rest = [
           ...configured,
           ...mastraCodeInputProcessors,
-          ...(knowledge ? isolatedKnowledgeProcessors(requestContext, knowledgeToolNames) : []),
           // Input-lane notice ONLY (no processAPIError — see the class doc): the
           // runner walks input processors first in runProcessAPIError, so an
           // input-lane processAPIError would rotate before transient retries run.

@@ -12,33 +12,21 @@ export function parseResumeThreadId(args: string[]): string | undefined {
 }
 
 /**
- * Removes a boolean option from argv and reports whether it was passed. Parsed with the headless
+ * Removes the `--new` option from argv and reports whether it was passed. Parsed with the headless
  * option table, so an option value such as `--prompt --new` and arguments after `--` stay.
  */
-function takeBooleanOption(argv: string[], name: string): { argv: string[]; present: boolean } {
+export function takeNewThreadFlag(argv: string[]): { argv: string[]; startNewThread: boolean } {
   const { tokens } = parseArgs({
     args: argv.slice(2),
-    options: { ...buildParseArgsOptions(), [name]: { type: 'boolean' } },
+    options: { ...buildParseArgsOptions(), new: { type: 'boolean' } },
     strict: false,
     allowPositionals: true,
     tokens: true,
   });
   const flagIndexes = new Set(
-    tokens.filter(token => token.kind === 'option' && token.name === name).map(token => token.index + 2),
+    tokens.filter(token => token.kind === 'option' && token.name === 'new').map(token => token.index + 2),
   );
-  return { argv: argv.filter((_, index) => !flagIndexes.has(index)), present: flagIndexes.size > 0 };
-}
-
-/** Removes the `--new` option from argv and reports whether it was passed. */
-export function takeNewThreadFlag(argv: string[]): { argv: string[]; startNewThread: boolean } {
-  const { argv: rest, present } = takeBooleanOption(argv, 'new');
-  return { argv: rest, startNewThread: present };
-}
-
-/** Removes the `--isolated` option (`--new --isolated`) from argv and reports whether it was passed. */
-export function takeIsolatedFlag(argv: string[]): { argv: string[]; isolated: boolean } {
-  const { argv: rest, present } = takeBooleanOption(argv, 'isolated');
-  return { argv: rest, isolated: present };
+  return { argv: argv.filter((_, index) => !flagIndexes.has(index)), startNewThread: flagIndexes.size > 0 };
 }
 
 export function shouldRunHeadless(

@@ -73,7 +73,6 @@ const RESERVED_THREAD_METADATA_KEYS = {
   thinkingLevel: true,
   notifications: true,
   permissionRules: true,
-  isolatedMemory: true,
 } satisfies Record<ReservedThreadMetadataKey, true>;
 
 function isReservedThreadMetadataKey(key: string): boolean {

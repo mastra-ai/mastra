@@ -25,7 +25,7 @@ interface HelpEntry {
 
 function getCommands(modes: number): HelpEntry[] {
   const cmds: HelpEntry[] = [
-    { key: '/new', description: 'Start a new thread (--isolated: no memory of earlier threads)' },
+    { key: '/new', description: 'Start a new thread' },
     { key: '/clone', description: 'Clone the current thread' },
     { key: '/threads', description: 'Switch between threads' },
     { key: '/resume', description: 'Alias for /threads' },

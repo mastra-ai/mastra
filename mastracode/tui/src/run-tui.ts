@@ -46,7 +46,6 @@ import {
   parseResumeThreadId,
   shouldRejectResumeWithoutTTY,
   shouldRunHeadless,
-  takeIsolatedFlag,
   takeNewThreadFlag,
 } from './resume-command.js';
 import { applyThemePreference, normalizeThemePreference } from './tui/commands/theme.js';
@@ -107,19 +106,8 @@ async function tuiMain(
   resumeThreadId?: string,
   startupPackId?: string,
   startNewThread = false,
-  isolatedThread = false,
 ) {
   const settings = loadSettings();
-  const factoryActive = Boolean(
-    settings.factory && settings.factory.active !== false && !isTruthyEnv('MASTRACODE_LOCAL'),
-  );
-  if (factoryActive && isolatedThread) {
-    process.stderr.write(
-      '--isolated starts a local thread with no memory of earlier threads, which Factory mode does not support. Set MASTRACODE_LOCAL=1 to run locally.\n',
-    );
-    process.exitCode = 1;
-    return;
-  }
   processMemoryDiagnostics = await startTuiProcessMemoryDiagnostics(process.env, warning => {
     console.info(`⚠ ${warning}`);
   });
@@ -133,7 +121,7 @@ async function tuiMain(
   await applyThemePreference(themeMode);
 
   analytics = createMastraCodeAnalytics({ version: getCurrentVersion() });
-  if (settings.factory && factoryActive) {
+  if (settings.factory && settings.factory.active !== false && !isTruthyEnv('MASTRACODE_LOCAL')) {
     const ignored = [
       resumeThreadId && 'thread resume',
       startupPackId && 'model pack',
@@ -150,7 +138,7 @@ async function tuiMain(
       );
     }
   }
-  return bootLocal(settings, themeMode, startupMessage, resumeThreadId, startupPackId, startNewThread, isolatedThread);
+  return bootLocal(settings, themeMode, startupMessage, resumeThreadId, startupPackId, startNewThread);
 }
 
 /**
@@ -211,7 +199,6 @@ async function bootLocal(
   resumeThreadId?: string,
   startupPackId?: string,
   startNewThread = false,
-  isolatedThread = false,
 ) {
   let browserPromise: ReturnType<typeof createBrowserFromSettings> | undefined;
   const loadBrowser = (chatModelId: string | undefined) => {
@@ -288,7 +275,6 @@ async function bootLocal(
     ...(startupPackId ? { initialPackId: startupPackId } : {}),
     ...(resumeThreadId ? { resumeThreadId } : {}),
     ...(startNewThread ? { startNewThread } : {}),
-    ...(isolatedThread ? { startIsolatedThread: true } : {}),
     githubSignals: result.githubSignals,
     backgroundToolsEnabled: result.backgroundToolsEnabled,
     backgroundCompletionEvents: result.backgroundCompletionEvents,
@@ -611,13 +597,7 @@ async function main() {
   }
   if (initialPrompt.flag) process.argv = initialPrompt.argv;
   const newThreadFlag = takeNewThreadFlag(initialPrompt.flag ? initialPrompt.argv : packFlag.argv);
-  const isolatedFlag = takeIsolatedFlag(newThreadFlag.argv);
-  const tuiArgv = isolatedFlag.argv;
-  if (isolatedFlag.isolated && !newThreadFlag.startNewThread) {
-    process.stderr.write('--isolated starts a new thread with no memory of earlier threads; pass it with --new.\n');
-    process.exitCode = 1;
-    return;
-  }
+  const tuiArgv = newThreadFlag.argv;
   // The flag only means something to the interactive TUI. Paths that can't run
   // it reject the flag instead of dropping the prompt; an env var prompt is
   // just ignored there.
@@ -725,7 +705,6 @@ async function main() {
     resumeThreadId,
     startupPackId,
     newThreadFlag.startNewThread,
-    isolatedFlag.isolated,
   );
 }
 

@@ -67,7 +67,6 @@ import { applyCurrentThreadPack, listResolvableModePacks } from './model-packs/a
 import type { OnboardingResult } from './onboarding-inline.js';
 import { OnboardingInlineComponent } from './onboarding-inline.js';
 import { showModalOverlay } from './overlay.js';
-import { createThreadForRequest, pendingThreadRequest } from './pending-thread.js';
 import { promptForApiKeyIfNeeded } from './prompt-api-key.js';
 
 import {
@@ -92,7 +91,7 @@ import {
   renderExistingTasks,
 } from './setup.js';
 import { handleShellPassthrough } from './shell.js';
-import type { MastraTUIOptions, PendingThreadRequest, TUIState } from './state.js';
+import type { MastraTUIOptions, TUIState } from './state.js';
 import { createTUIState, getGithubPrSubscriptionsFromMetadata } from './state.js';
 import { updateStatusLine } from './status-line.js';
 import { theme } from './theme.js';
@@ -487,8 +486,6 @@ export class MastraTUI {
       const { content, images } = consumePendingImages(userInput, this.state.pendingImages);
       this.state.pendingImages = [];
 
-      // Taken before the async prompt hook, so a /new issued while it runs can't move this prompt.
-      const threadRequest = this.currentThreadRequest();
       const optimisticMessageId = this.renderOptimisticUserMessage(content, images);
       const allowed = await this.runUserPromptHook(userInput);
       if (this.stopped) return;
@@ -497,7 +494,7 @@ export class MastraTUI {
         return;
       }
 
-      this.sendOptimisticSignal(content, images, optimisticMessageId, pendingNewThread, threadRequest);
+      this.sendOptimisticSignal(content, images, optimisticMessageId, pendingNewThread);
     } catch (error) {
       showSessionError(this.state, error);
     }
@@ -569,13 +566,24 @@ export class MastraTUI {
     this.state.messageComponentsById.set(signalId, component);
   }
 
-  private currentThreadRequest(): PendingThreadRequest | undefined {
-    return this.state.pendingNewThread ? pendingThreadRequest(this.state) : undefined;
-  }
-
-  private createPendingNewThread(request = this.currentThreadRequest()): Promise<void> | undefined {
-    if (!request) return this.state.pendingNewThreadCreation;
-    return createThreadForRequest(this.state, request);
+  private createPendingNewThread(): Promise<void> | undefined {
+    if (this.state.pendingNewThreadCreation) return this.state.pendingNewThreadCreation;
+    if (!this.state.pendingNewThread) return undefined;
+    this.state.pendingNewThread = false;
+    const creation = this.state.session.thread.create().then(
+      () => undefined,
+      (error: unknown) => {
+        this.state.pendingNewThread = true;
+        throw error;
+      },
+    );
+    // Later submissions wait for this same creation instead of creating another thread.
+    this.state.pendingNewThreadCreation = creation;
+    const clear = () => {
+      if (this.state.pendingNewThreadCreation === creation) this.state.pendingNewThreadCreation = undefined;
+    };
+    creation.then(clear, clear);
+    return creation;
   }
 
   private sendOptimisticSignal(
@@ -583,7 +591,6 @@ export class MastraTUI {
     images: Array<{ data: string; mimeType: string }> | undefined,
     optimisticMessageId: string,
     pendingNewThread: boolean,
-    threadRequest = this.currentThreadRequest(),
   ): void {
     const send = () => {
       this.clearStatusTimingTicker();
@@ -606,7 +613,7 @@ export class MastraTUI {
       });
     };
 
-    const pendingThread = this.createPendingNewThread(threadRequest);
+    const pendingThread = this.createPendingNewThread();
     if (!pendingThread) {
       send();
       return;

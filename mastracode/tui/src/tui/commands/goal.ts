@@ -22,7 +22,6 @@ import type { ModelItem } from '../components/model-selector.js';
 import { DEFAULT_MAX_TURNS } from '../goal-manager.js';
 import type { GoalState } from '../goal-manager.js';
 import { showModalOverlay } from '../overlay.js';
-import { createPendingThread } from '../pending-thread.js';
 import { promptForApiKeyIfNeeded } from '../prompt-api-key.js';
 import { requireLocal } from '../runtime.js';
 import { stripControlChars } from '../sanitize-ansi.js';
@@ -371,7 +370,7 @@ async function setGoal(
   let goal: Awaited<ReturnType<typeof goalManager.setGoal>>;
   try {
     if (state.pendingNewThread) {
-      await createPendingThread(state);
+      await state.session.thread.create();
       state.pendingNewThread = false;
     }
 

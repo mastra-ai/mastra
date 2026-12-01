@@ -420,7 +420,7 @@ function detectFdPath(): string | null {
 
 export function setupAutocomplete(state: TUIState): void {
   const slashCommands: SlashCommand[] = [
-    { name: 'new', description: 'Start a new thread (--isolated: no memory of earlier threads)' },
+    { name: 'new', description: 'Start a new thread' },
     { name: 'clone', description: 'Clone the current thread' },
     { name: 'thread', description: 'Show current thread info' },
     { name: 'threads', description: 'Switch between threads' },

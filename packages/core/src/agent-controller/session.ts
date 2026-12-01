@@ -160,8 +160,7 @@ export const ABORTED_BY_USER_REASON = 'Aborted by the user';
  * preferences that must survive a host restart (sessions themselves are
  * in-memory only).
  */
-const ISOLATED_MEMORY_KEY = 'isolatedMemory';
-const PERSISTED_STATE_KEYS = ['thinkingLevel', 'notifications', 'permissionRules', ISOLATED_MEMORY_KEY] as const;
+const PERSISTED_STATE_KEYS = ['thinkingLevel', 'notifications', 'permissionRules'] as const;
 const OM_STATE_KEYS = [
   'observerModelId',
   'reflectorModelId',
@@ -899,38 +898,14 @@ export class SessionThread {
     await this.setSettingOn({ threadId: this.#threadId, key, value });
   }
 
-  /**
-   * @internal `isolatedMemory` only starts a thread: turning it on for a thread that already has
-   * messages would leave its recalled history in place, so that is rejected.
-   */
-  async assertCanIsolateMemory({ threadId }: { threadId: string }): Promise<void> {
-    const store = this.#store;
-    if (!store?.hasStorage()) return;
-    if ((await store.getMetadata({ threadId, key: ISOLATED_MEMORY_KEY })) === true) return;
-    const { messages } = await store.listMessages({ threadId, limit: 1 });
-    if (messages.length > 0) {
-      throw new Error(
-        `Cannot turn on isolatedMemory for thread ${threadId} because it already has messages. Create a new thread with thread.create({ isolatedMemory: true }) instead.`,
-      );
-    }
-  }
-
   /** Persist a setting to a specific thread, regardless of the current binding. */
   async setSettingOn({ threadId, key, value }: { threadId: string; key: string; value: unknown }): Promise<void> {
-    const store = this.#store;
-    if (!store) return;
-    const isolating = key === ISOLATED_MEMORY_KEY && value === true;
-    if (isolating) await this.assertCanIsolateMemory({ threadId });
+    if (!this.#store) return;
     if (value === undefined) {
-      await store.deleteMetadata({ threadId, key });
+      await this.#store.deleteMetadata({ threadId, key });
       return;
     }
-    await store.setMetadata({ threadId, key, value });
-    // Metadata writes swallow storage errors, so isolation is read back: it must never be reported on
-    // while the stored thread is still ordinary.
-    if (isolating && store.hasStorage() && (await store.getById({ threadId }))?.metadata?.[key] !== true) {
-      throw new Error(`Could not save isolatedMemory for thread ${threadId}.`);
-    }
+    await this.#store.setMetadata({ threadId, key, value });
   }
 
   /** Delete a setting (metadata value) for the active thread. */
@@ -1067,14 +1042,9 @@ export class SessionThread {
     this.cleanupSubscription();
   }
 
-  /**
-   * Create a new thread, bind the session to it, and rebind the agent stream.
-   *
-   * `isolatedMemory: true` is written in the thread's first insert, so no reader ever sees the
-   * thread without it. Setting it later through `state.set` is rejected once the thread has messages.
-   */
+  /** Create a new thread, bind the session to it, and rebind the agent stream. */
   create(
-    options: { title?: string; id?: string; requestContext?: RequestContext; isolatedMemory?: boolean } = {},
+    options: { title?: string; id?: string; requestContext?: RequestContext } = {},
   ): Promise<AgentControllerThread> {
     return this.#runLifecycle(() => this.#create(options));
   }
@@ -1083,19 +1053,13 @@ export class SessionThread {
     title,
     id,
     requestContext,
-    isolatedMemory,
   }: {
     title?: string;
     id?: string;
     requestContext?: RequestContext;
-    isolatedMemory?: boolean;
   }): Promise<AgentControllerThread> {
     const session = this.#owner;
     const store = this.#store;
-    if (isolatedMemory && id) await this.assertCanIsolateMemory({ threadId: id });
-    // Reusing the id of an isolated thread must not save replacement metadata without the flag.
-    const existing = id && !isolatedMemory && store?.hasStorage() ? await store.getById({ threadId: id }) : null;
-    const isolated = isolatedMemory === true || existing?.metadata?.[ISOLATED_MEMORY_KEY] === true;
     const now = new Date();
     const thread: AgentControllerThread = {
       id: id ?? session.machinery.generateId(),
@@ -1118,8 +1082,6 @@ export class SessionThread {
         if (state[key] !== undefined) metadata[key] = state[key];
       }
     }
-    if (isolated) metadata[ISOLATED_MEMORY_KEY] = true;
-    else if (id && metadata[ISOLATED_MEMORY_KEY] === true) await this.assertCanIsolateMemory({ threadId: id });
     if (modelId) {
       metadata.currentModelId = modelId;
       metadata[MODEL_PERSISTENCE_VERSION_KEY] = MODEL_PERSISTENCE_VERSION;
@@ -1189,14 +1151,7 @@ export class SessionThread {
     }
 
     this.cleanupSubscription();
-    const bindingGeneration = this.#set({ threadId: thread.id, preserveStartupSelection });
-    if (isolated) {
-      await (session.state as SessionState).hydrate(
-        { [ISOLATED_MEMORY_KEY]: true },
-        () => this.#isCurrentBinding(thread.id, bindingGeneration),
-        true,
-      );
-    }
+    this.#set({ threadId: thread.id, preserveStartupSelection });
 
     if (modelId) {
       session.model.set({ modelId });
@@ -3241,7 +3196,6 @@ class SessionState<TState = unknown> {
     capturePersistSetting?: () => PersistSettingFn | undefined,
     getBinding: () => { resourceId: string; threadId: string | null } = () => ({ resourceId: '', threadId: null }),
     private readonly getSelection: () => { modeId: string; modelId: string } = () => ({ modeId: '', modelId: '' }),
-    private readonly assertCanIsolateMemory: (threadId: string) => Promise<void> = async () => {},
   ) {
     this.#schema = stateSchema ? toStandardSchema(stateSchema) : undefined;
     this.#initialState = {
@@ -3391,9 +3345,7 @@ class SessionState<TState = unknown> {
   ): Promise<boolean> {
     if (shouldApply && !shouldApply()) return false;
     const changedKeys = Object.keys(updates as Record<string, unknown>);
-    const previousState = this.#read(source) as Record<string, unknown>;
-    const newState = { ...previousState, ...(updates as Record<string, unknown>) };
-    let isolationPersisted = false;
+    const newState = { ...this.#read(source), ...(updates as Record<string, unknown>) };
     let validatedState: TState;
 
     if (this.#schema) {
@@ -3405,23 +3357,6 @@ class SessionState<TState = unknown> {
       validatedState = result.value as TState;
     } else {
       validatedState = newState as TState;
-    }
-
-    if (
-      !hydrating &&
-      source.threadId &&
-      (validatedState as Record<string, unknown>)[ISOLATED_MEMORY_KEY] === true &&
-      (changedKeys.includes(ISOLATED_MEMORY_KEY) || previousState[ISOLATED_MEMORY_KEY] !== true)
-    ) {
-      await this.assertCanIsolateMemory(source.threadId);
-      if (!changedKeys.includes(ISOLATED_MEMORY_KEY)) changedKeys.push(ISOLATED_MEMORY_KEY);
-      // Turning isolation on is stored before the live state reports it, and a failed save rejects
-      // the update instead of leaving an isolated live view over an ordinary stored thread.
-      if (persistSetting && previousState[ISOLATED_MEMORY_KEY] !== true) {
-        if (shouldApply && !shouldApply()) return false;
-        await persistSetting({ key: ISOLATED_MEMORY_KEY, value: true });
-        isolationPersisted = true;
-      }
     }
 
     // Re-check after async schema validation, immediately before mutating the
@@ -3455,9 +3390,7 @@ class SessionState<TState = unknown> {
     }
 
     const persistedValues: Record<string, unknown> = {};
-    for (const key of changedKeys) {
-      if (!(isolationPersisted && key === ISOLATED_MEMORY_KEY)) persistedValues[key] = state[key];
-    }
+    for (const key of changedKeys) persistedValues[key] = state[key];
     await this.#persistSettings(persistedValues as Partial<TState>, persistSetting);
     return true;
   }
@@ -3477,20 +3410,15 @@ class SessionState<TState = unknown> {
     if (changedKeys.length > 0) this.#bus.emit({ type: 'state_changed', state: after, changedKeys });
   }
 
-  /**
-   * Hydration must not overwrite successful writes held by a warm source view, unless `overwrite` says the
-   * stored values are authoritative, as for a thread created over an existing id.
-   */
-  hydrate(updates: Partial<TState>, shouldApply: () => boolean, overwrite = false): Promise<boolean> {
+  /** Hydration must not overwrite successful writes held by a warm source view. */
+  hydrate(updates: Partial<TState>, shouldApply: () => boolean): Promise<boolean> {
     const source = this.#source;
     return this.#enqueue(source, async () => {
       const pending = Object.fromEntries(
-        Object.entries(updates as Record<string, unknown>).filter(([key]) => overwrite || !source.writtenKeys.has(key)),
+        Object.entries(updates as Record<string, unknown>).filter(([key]) => !source.writtenKeys.has(key)),
       ) as Partial<TState>;
       if (Object.keys(pending).length === 0) return false;
-      const applied = await this.apply(source, pending, undefined, shouldApply, undefined, undefined, true);
-      if (applied && overwrite) for (const key of Object.keys(pending)) source.writtenKeys.delete(key);
-      return applied;
+      return this.apply(source, pending, undefined, shouldApply, undefined, undefined, true);
     });
   }
 
@@ -4513,7 +4441,6 @@ export class Session<TState = unknown> {
       },
       () => ({ resourceId: this.identity.getResourceId(), threadId: this.thread.getId() }),
       () => ({ modeId: this.mode.get(), modelId: this.model.get() }),
-      threadId => this.thread.assertCanIsolateMemory({ threadId }),
     );
     this.state = sessionState;
     this.model = new SessionModel(

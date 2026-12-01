@@ -96,15 +96,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
   async prepare() {
     const { record, threadId: currentThreadId, messages: currentThreadMessages } = this.opts;
 
-    const { threads: resourceThreads } = await this.storage.listThreads({ filter: { resourceId: this.resourceId } });
-    // A thread marked `isolatedMemory` keeps its memory to itself, so a sibling's shared observer
-    // must not batch it or its messages: the output would be written with the resource's context.
-    const isolatedThreadIds = new Set(
-      resourceThreads
-        .filter(thread => thread.id !== currentThreadId && thread.metadata?.isolatedMemory === true)
-        .map(thread => thread.id),
-    );
-    const allThreads = resourceThreads.filter(thread => !isolatedThreadIds.has(thread.id));
+    const { threads: allThreads } = await this.storage.listThreads({ filter: { resourceId: this.resourceId } });
     const threadMetadataMap = new Map<string, { lastObservedAt?: string }>();
 
     for (const thread of allThreads) {
@@ -132,25 +124,6 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       }
     }
 
-    // The listing is a snapshot, and listThreads is paged while the current context can hold messages
-    // from any thread of the resource. Isolation is set before a thread's first message, so re-reading
-    // each source thread after its messages were read catches a flag set since the snapshot.
-    const sourceThreadIds = new Set([
-      ...this.messagesByThread.keys(),
-      ...currentThreadMessages.map(msg => msg.threadId).filter((id): id is string => !!id),
-    ]);
-    sourceThreadIds.delete(currentThreadId);
-    await Promise.all(
-      [...sourceThreadIds]
-        .filter(threadId => !isolatedThreadIds.has(threadId))
-        .map(async threadId => {
-          const thread = await this.storage.getThreadById({ threadId });
-          if (thread?.metadata?.isolatedMemory !== true) return;
-          isolatedThreadIds.add(threadId);
-          this.messagesByThread.delete(threadId);
-        }),
-    );
-
     if (currentThreadMessages.length > 0) {
       const existingCurrentThreadMsgs = this.messagesByThread.get(currentThreadId) ?? [];
       const messageMap = new Map<string, MastraDBMessage>();
@@ -159,7 +132,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
         if (msg.id) messageMap.set(msg.id, msg);
       }
       for (const msg of currentThreadMessages) {
-        if (msg.id && !(msg.threadId && isolatedThreadIds.has(msg.threadId))) messageMap.set(msg.id, msg);
+        if (msg.id) messageMap.set(msg.id, msg);
       }
 
       this.messagesByThread.set(currentThreadId, Array.from(messageMap.values()));
