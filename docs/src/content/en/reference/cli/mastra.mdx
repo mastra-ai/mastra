@@ -1156,10 +1156,10 @@ Manages the organization's projects.
 ```bash
 mastra projects list
 mastra projects create "Support Desk" --region eu
-mastra projects delete <project>
+mastra projects delete <project> [--yes]
 ```
 
-`projects create` prints the new project's ID as `MASTRA_PROJECT_ID`. `projects delete` takes the project's ID or slug and deletes the project and everything in it.
+`projects create` prints the new project's ID as `MASTRA_PROJECT_ID`. `projects delete` takes the project's ID or slug and deletes the project and everything in it. It asks you to confirm first. Pass `--yes` to skip the prompt, which scripts and CI need.
 
 ## `mastra agents`
 
@@ -1359,7 +1359,7 @@ mastra browsers end <sessionId>
 
 A session ends after `--idle-timeout` seconds without a connection (default 300), after `--max-duration` seconds, or with `browsers end`. `browsers create` also accepts `--stealth`, where the provider supports it.
 
-`browsers live-view` prints a URL to watch the session. Pass `--interactive` to let the viewer interact with the page as well. `browsers cdp-url` prints a Chrome DevTools Protocol URL that tools such as Playwright can connect to. Anyone with either URL can reach the browser until it expires.
+`browsers live-view` prints a URL to watch the session. Pass `--interactive` to let the viewer interact with the page as well. Some providers, such as Browserbase, only offer an interactive live view, so they need `--interactive`. `browsers cdp-url` prints a Chrome DevTools Protocol URL that tools such as Playwright can connect to. Anyone with either URL can reach the browser until it expires.
 
 `browsers list` hides ended and failed sessions unless you pass `--all`. `browsers show`, `browsers usage --days <days>`, and `browsers capabilities` print a session, the environment's browser usage, and what hosted browsers support in the project.
 

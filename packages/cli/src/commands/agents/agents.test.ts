@@ -190,7 +190,8 @@ describe('mastra agents', () => {
     const result = await cli.run(['agents', 'run', agent.id, 'Are you overloaded?', '--resource', 'user-1']);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain('Let me ');
-    expect(result.stderr).toContain('Model provider overloaded');
+    // Just the reason, once: not the agent's own log of the failure as well.
+    expect(result.stderr.trim()).toBe('Error: Model provider overloaded');
   }, 120_000);
 
   it('asks for a project when none is given, set or linked', async () => {
