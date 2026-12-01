@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { TABLE_THREADS } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PostgresStore } from '..';
-import { generateIndexSQL } from './index';
+import { PoolAdapter } from '../client';
+import { PgDB, generateIndexSQL } from './index';
 
 const connectionString = process.env.DB_URL || 'postgresql://postgres:postgres@localhost:5434/mastra';
 const schemaName = `opclass_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
@@ -61,6 +63,31 @@ describe('index DDL with an operator class', () => {
       expect(await indexDefinition('threads_title_pattern_idx')).toContain('(title text_pattern_ops DESC)');
     } finally {
       await store.close();
+    }
+  });
+});
+
+// #31238 normalizes generated *default* index names that overflow 63 bytes, but it must not
+// start accepting oversized *custom* names: those are still validated on the raw name.
+describe('oversized custom index names', () => {
+  const oversized = 'c'.repeat(64);
+
+  it('rejects an oversized custom index name when generating DDL', () => {
+    expect(() => generateIndexSQL({ name: oversized, table: TABLE_THREADS, columns: ['id'] }, schemaName)).toThrow(
+      /Invalid index name/,
+    );
+  });
+
+  it('rejects an oversized custom index name at creation', async () => {
+    const pool = new Pool({ connectionString });
+    const db = new PgDB({ client: new PoolAdapter(pool), schemaName: 'public' });
+
+    try {
+      await expect(db.createIndex({ name: oversized, table: TABLE_THREADS, columns: ['id'] })).rejects.toThrow(
+        /Invalid index name/,
+      );
+    } finally {
+      await pool.end();
     }
   });
 });

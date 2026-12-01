@@ -627,9 +627,11 @@ describe('reaction guidance reaches the model only with the reaction tool', () =
 describe('generative UI through the agent loop', () => {
   it('gives the model render_card and posts the card it calls with', async () => {
     const posted: any[] = [];
+    // A render context as it lives on the request context: it carries the chat drivers, so it is never a JSON husk.
     const render = {
       platform: 'slack',
       generativeUI: true,
+      wrapStream: (stream: unknown) => stream,
       chatThread: {
         post: async (card: unknown) => {
           posted.push(card);
@@ -699,5 +701,92 @@ describe('generative UI through the agent loop', () => {
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({ type: 'card', title: 'Deploy' });
     expect((await result.toolResults)[0]?.payload.result).toEqual({ ok: true, messageId: 'card-1' });
+  });
+});
+
+describe('reply mode through the agent loop', () => {
+  /** Slack thread with reply text hidden: only `reply_in_thread` reaches it. */
+  async function slackRun(steps: Array<'read' | 'reply' | { text: string }>) {
+    const posted: unknown[] = [];
+    const adapter = createMockAdapter('slack');
+    const channels = new AgentChannels({
+      adapters: { slack: { adapter, replyMode: 'tool', streaming: false } as any },
+    });
+    const chatThread = {
+      id: 'slack:C1:1.0',
+      adapter,
+      post: async (message: unknown) => (posted.push(message), { id: `m-${posted.length}` }),
+      startTyping: async () => {},
+    };
+    const render = (channels as any)._buildRenderContext(chatThread, 'slack', {});
+    let call = 0;
+    const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+    const agent = new Agent({
+      id: 'reply-mode-loop',
+      name: 'reply-mode-loop',
+      instructions: 'You are a test agent',
+      tools: {
+        read_agent_thread: createTool({
+          id: 'read_agent_thread',
+          description: 'Read a teammate thread',
+          inputSchema: z.object({}),
+          execute: async () => ({ status: 'Pablo acked all three tasks' }),
+        }),
+      },
+      model: new MockLanguageModelV2({
+        doStream: async () => {
+          const step = steps[call++] ?? { text: '' };
+          const body =
+            step === 'read'
+              ? [{ type: 'tool-call' as const, toolCallId: `c${call}`, toolName: 'read_agent_thread', input: '{}' }]
+              : step === 'reply'
+                ? [
+                    {
+                      type: 'tool-call' as const,
+                      toolCallId: `c${call}`,
+                      toolName: 'reply_in_thread',
+                      input: JSON.stringify({ text: 'Replied via tool' }),
+                    },
+                  ]
+                : [
+                    { type: 'text-start' as const, id: `t${call}` },
+                    { type: 'text-delta' as const, id: `t${call}`, delta: step.text },
+                    { type: 'text-end' as const, id: `t${call}` },
+                  ];
+          const done = typeof step === 'object';
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'response-metadata', id: 'id-0', modelId: 'mock', timestamp: new Date(0) },
+              ...body,
+              { type: 'finish', finishReason: done ? 'stop' : 'tool-calls', usage },
+            ]),
+          };
+        },
+      }),
+    });
+    agent.setChannels(channels);
+
+    const requestContext = new RequestContext();
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
+    const result = await agent.stream('HAS HE', { requestContext, maxSteps: 5 });
+    await result.consumeStream();
+    return { posted, text: await result.text };
+  }
+
+  it('reaches the thread when the model answers in plain text after reading a thread', async () => {
+    const { posted, text } = await slackRun(['read', { text: 'Yes — Pablo acked all three tasks.' }]);
+
+    expect(text).toContain('Pablo acked');
+    expect(posted).toEqual([{ markdown: 'Yes — Pablo acked all three tasks.' }]);
+  });
+
+  it('posts once when the model replies with the tool', async () => {
+    const { posted } = await slackRun(['read', 'reply', { text: 'Relayed.' }]);
+
+    expect(posted).toEqual([{ markdown: 'Replied via tool' }]);
   });
 });

@@ -762,45 +762,9 @@ export class DurableAgent<
     return this.#storageVersion === 2;
   }
 
-  /**
-   * Warns once when `storageVersion: 2` is set but the registered store can't
-   * store version 2 runs. The loop workflow's `autoStorageVersion` then stores
-   * new runs as version 1. An agent with no registered store isn't warned.
-   */
-  #warnIfStorageVersionUnsupported(): void {
-    if (this.#storageVersion !== 2) return;
-    // Read `stores` directly: getWorkflow() is synchronous.
-    const storage = this.#mastra?.getStorage();
-    const workflowsStore = storage?.stores?.workflows;
-    if (workflowsStore && !workflowsStore.supportsRunJournal()) {
-      this.guardrailLogger?.warn(
-        `DurableAgent '${this.id}' sets storageVersion: 2, which ${storage?.name ?? 'the configured'} storage ` +
-          `doesn't support yet; storing new runs as version 1.`,
-      );
-    }
-  }
-
   // ===========================================================================
   // Public API
   // ===========================================================================
-
-  /**
-   * Subscribe to a run's raw AgentStreamEvents, filtering out events from
-   * executions that lost ownership and takeover markers. Callers must map
-   * these events to the public frame contract produced by stream-adapter.ts's
-   * createDurableAgentStream before sending them to clients; raw event
-   * envelopes are not public stream frames. Resolves once subscribed, with
-   * a function that unsubscribes.
-   *
-   * @internal
-   */
-  __subscribeToRunStream(
-    runId: string,
-    options: { offset?: number; onComplete?: () => void },
-    onEvent: (event: AgentStreamEvent) => void,
-  ): Promise<() => Promise<void>> {
-    return this.subscribeToDurableRunStream(runId, options, onEvent);
-  }
 
   /**
    * Get the workflow instance for direct execution.
@@ -808,7 +772,6 @@ export class DurableAgent<
    * getAgentById in execution steps).
    */
   getWorkflow(): ReturnType<typeof createDurableAgenticWorkflow> {
-    if (!this.executionEngine.workflow) this.#warnIfStorageVersionUnsupported();
     return (
       this.executionEngine.workflow ??
       this.executionEngine.getWorkflow({

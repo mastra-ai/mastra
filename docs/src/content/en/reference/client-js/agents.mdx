@@ -418,6 +418,13 @@ const { messages, initialHistoryPagination } = useChat({
     description:
       'Reconnects the subscription stream after it closes or a reconnect request fails. `true` retries indefinitely with a one-second delay. A 4xx (other than `408` and `429`) or `501` response stops reconnecting and rejects with that error.',
   },
+  {
+    name: 'processDataStream().idleTimeoutMs',
+    type: 'number',
+    isOptional: true,
+    description:
+      'Closes the subscription stream when it sends nothing, heartbeats included, for this many milliseconds. `processDataStream()` then rejects, or reconnects with `reconnect`. The Mastra server sends a heartbeat every 25 seconds on an idle thread stream, so `60_000` detects a connection that stopped without closing. Without it, `processDataStream()` waits however long the stream stays silent.',
+  },
 ]}
 />
 
@@ -437,17 +444,18 @@ const { aborted } = await agent.abortRun(runId)
 
 <PropertiesTable content={[{ name: 'runId', type: 'string', description: 'ID of the durable run to cancel.' }]} />
 
-Returns `{ aborted: boolean }`. A remote abort request is asynchronous, so `true` doesn't confirm that the worker has stopped. Unknown or completed runs return `false`. This method requires a durable agent and Agent execution permission. Run ownership checks apply. Runs with memory threads also require `memory:write` permission when fine-grained authorization is enabled. Non-durable agents return HTTP 501.
+Returns `{ aborted: boolean; reason?: 'finished' }`. A remote abort request is asynchronous, so `true` doesn't confirm that the worker has stopped. An unknown or expired run on a non-durable agent that supports run-scoped cancellation returns HTTP 404. A durable run whose missing or expired record can't confirm a finished run stays `{ aborted: false }`. When the server can read the target run's record and confirm it already finished, the response carries `reason: 'finished'` so callers can stop retrying instead of waiting out their own cancellation timeout. When a durable run's finished record can't be confirmed, the response stays `{ aborted: false }` and callers should keep their bounded retry. This method requires a durable agent and Agent execution permission. Run ownership checks apply. Runs with memory threads also require `memory:write` permission when fine-grained authorization is enabled. Non-durable agents that don't support run-scoped cancellation return HTTP 501.
 
 ### `abortThread()`
 
-Requests cancellation of the thread's active run. Set `clearPendingSignals: true` to clear pending signals before aborting.
+Requests cancellation of the thread's active run. Set `clearPendingSignals: true` to clear pending signals before aborting. Pass `expectedRunId` to target a specific run and to let the server confirm that the exact named run already finished.
 
 ```typescript
 const { aborted } = await agent.abortThread({
   resourceId: 'user-123',
   threadId: 'thread-abc',
   clearPendingSignals: true,
+  expectedRunId: 'run-xyz',
 })
 ```
 
@@ -463,10 +471,17 @@ const { aborted } = await agent.abortThread({
     description:
       'Clear pending signals across Agents sharing the thread before aborting. Continuations from continueWithMessages() are excluded.',
   },
+  {
+    name: 'expectedRunId',
+    type: 'string',
+    isOptional: true,
+    description:
+      'The run the caller means to abort. The server only reports a finished run back when the run record belongs to this thread (and to the caller’s resource, when the record carries one).',
+  },
 ]}
 />
 
-Returns `{ aborted: boolean }`. For a remote active owner, `aborted: true` means the request was sent, not acknowledged. Clear-on-abort affects the receiving server's local queues and is forwarded to the active owner. It isn't a global queue clear. Local pending signals are still cleared if no active run is found and `aborted` is `false`.
+Returns `{ aborted: boolean; reason?: 'finished' }`. For a remote active owner, `aborted: true` means the request was sent, not acknowledged. When `expectedRunId` is set and the server can read that exact run's record and confirm it already finished on this thread (the record's `threadId` matches and its `resourceId`, when present, matches the caller's), the response carries `reason: 'finished'` so callers can stop retrying instead of waiting out their own cancellation timeout. A record on another thread or resource, a run that hasn't finished, or an unreadable record stays `{ aborted: false }`, and callers should keep their bounded retry. Clear-on-abort affects the receiving server's local queues and is forwarded to the active owner, and the process that holds the run also deletes its [stored signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) that the run hasn't taken. It isn't a global queue clear, and the response doesn't wait for the deletes in storage. Local pending signals are still cleared if no active run is found and `aborted` is `false`.
 
 ### `cancelQueuedMessages()`
 
@@ -492,7 +507,7 @@ const { cancelledSignalIds } = await agent.cancelQueuedMessages({
 ]}
 />
 
-Returns `{ cancelledSignalIds: string[] }` with each ID cancelled on the receiving server process once. The response doesn't include remote acknowledgements. Signals already handed to execution or another owner aren't included. Missing, empty, or oversized ID lists return HTTP 400. Thread ownership restrictions apply to both cancellation routes.
+Returns `{ cancelledSignalIds: string[] }` with each ID cancelled on the receiving server process once. For an evented agent whose run keeps its signals in [storage that keeps pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), the list also includes signals the server process cancelled in storage, in the cases [`Agent.cancelQueuedMessages()`](/reference/agents/agent#cancelqueuedmessagesoptions) lists. Remote acknowledgements aren't part of the response. Signals already handed to execution or another owner aren't included. Missing, empty, or oversized ID lists return HTTP 400. Thread ownership restrictions apply to both cancellation routes.
 
 The server publishes all requested IDs through its shared PubSub backend, even when none are pending on the receiving process. Other subscribed instances can then remove matching pending input, but this best-effort, asynchronous propagation doesn't confirm remote cancellation. Cancellation doesn't undo saved messages, state updates, notification records, or acceptance acknowledgements. It doesn't cancel continuations from `continueWithMessages()`.
 
@@ -999,7 +1014,7 @@ const agent = await mastraClient.createStoredAgent({
 
 #### Resumable streams for stored agents
 
-Set `durable` to configure [resumable streams](/docs/agents/resumable-streams) on the hydrated plain agent. Pass `true` to enable streams, `false` to disable them, or an object to tune stream cleanup:
+Set `durable` to configure [resumable streams](/docs/agents/resumable-streams) for the stored agent. Pass `true` to enable streams, `false` to disable them, or an object to tune stream cleanup:
 
 ```typescript
 const agent = await mastraClient.createStoredAgent({
@@ -1014,7 +1029,7 @@ const agent = await mastraClient.createStoredAgent({
 })
 ```
 
-Only serializable options are accepted, with cache and pubsub inherited from the server's `Mastra` instance. Existing stored agents with `durable: true` also use this field for resumable streams only. To retain durable execution and checkpoint recovery, register a code agent wrapped with `createDurableAgent({ agent })`.
+Stored agents accept only serializable options and inherit the server's cache and PubSub settings. You can't select an execution engine through `createStoredAgent()`, but stored agents can inherit the [server's engine default](/docs/harness/durable-agents#resumable-streams-for-stored-agents).
 
 ### `getStoredAgent()`
 

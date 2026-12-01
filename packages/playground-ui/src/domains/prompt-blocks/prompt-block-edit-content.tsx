@@ -195,15 +195,16 @@ export function PromptBlockEditContent({
               variant="default"
               size="sm"
               onClick={handlePublishVersion}
-              disabled={selectedVersionId === activeVersionId || isSubmitting}
+              disabled={selectedVersionId === activeVersionId}
+              loading={isSubmitting}
             >
-              {isSubmitting ? 'Publishing...' : 'Publish this version'}
+              Publish this version
             </Button>
           </div>
         </Notice>
       )}
       <Form className="h-full">
-        <PromptBlockEditMain form={form} formResetKey={formResetKey} />
+        <PromptBlockEditMain form={form} formResetKey={formResetKey} sourceKey={sourceKey} />
       </Form>
     </AgentEditLayout>
   );

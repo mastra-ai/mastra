@@ -209,11 +209,13 @@ export const FACTORY_API_ROUTE_METADATA = {
       "label",
       "limit",
       "linearProject",
+      "pullRequest",
       "q",
       "reviewer",
       "sort",
       "source",
       "teammate",
+      "trust",
       "window",
       "worked"
     ],
@@ -534,6 +536,24 @@ export const FACTORY_API_ROUTE_METADATA = {
     "hasQuery": true,
     "hasBody": false,
     "responseShape": {
+      "kind": "object-property",
+      "listProperty": "workItems"
+    }
+  },
+  "GET /web/factory/projects/:id/work-items/:workItemId/run-state": {
+    "contractKey": "workItemRunState",
+    "method": "GET",
+    "path": "/web/factory/projects/:id/work-items/:workItemId/run-state",
+    "description": "Show what a card is doing as its board's engine recorded it: phase, step state, probes, attempts, last outcome and why it needs attention",
+    "pathParams": [
+      "id",
+      "workItemId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
       "kind": "single"
     }
   },
@@ -634,8 +654,9 @@ export const FACTORY_API_ROUTE_METADATA = {
       "autoApprovePlans",
       "autoRunEnabled",
       "defaultModelId",
-      "defaultThinkingLevel",
+      "defaultModelPackId",
       "description",
+      "modelPacks",
       "modelScope",
       "name",
       "reviewTestChecksEnabled",
@@ -763,32 +784,17 @@ export const FACTORY_API_ROUTE_METADATA = {
     "contractKey": "projectCreate",
     "method": "POST",
     "path": "/web/factory/projects",
-    "description": "Create a Factory project",
+    "description": "Create a Factory project. Creating a second project in an organization is deprecated: each organization will have one Factory project.",
     "pathParams": [],
     "queryParams": [],
     "bodyParams": [
+      "defaultModelId",
       "description",
       "modelScope",
       "name"
     ],
     "hasQuery": false,
     "hasBody": true,
-    "responseShape": {
-      "kind": "single"
-    }
-  },
-  "POST /web/factory/projects/:id/apply-default-model": {
-    "contractKey": "projectApplyDefaultModel",
-    "method": "POST",
-    "path": "/web/factory/projects/:id/apply-default-model",
-    "description": "Start applying the Factory default model to running work and review threads in the background",
-    "pathParams": [
-      "id"
-    ],
-    "queryParams": [],
-    "bodyParams": [],
-    "hasQuery": false,
-    "hasBody": false,
     "responseShape": {
       "kind": "single"
     }
@@ -1125,6 +1131,7 @@ export const FACTORY_API_ROUTE_METADATA = {
     "queryParams": [],
     "bodyParams": [
       "content",
+      "files",
       "name"
     ],
     "hasQuery": false,
@@ -1185,7 +1192,7 @@ export const FACTORY_API_ROUTE_METADATA = {
     "contractKey": "workItemTransition",
     "method": "POST",
     "path": "/web/factory/projects/:id/work-items/:workItemId/transition",
-    "description": "Transition a work item with its expected revision; naming a board other than the card's moves it to that board's phase",
+    "description": "Transition a work item with its expected revision; naming a board other than the card's moves it to that board's phase. Answers 202 with an inputId when the board's engine settles the move later; the project's feed-events stream then carries a `move` frame for that inputId",
     "pathParams": [
       "id",
       "workItemId"
@@ -1255,7 +1262,8 @@ export const FACTORY_API_ROUTE_METADATA = {
     ],
     "queryParams": [],
     "bodyParams": [
-      "content"
+      "content",
+      "files"
     ],
     "hasQuery": false,
     "hasBody": true,
@@ -1851,6 +1859,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "role": {
                       "type": "string"
                     },
+                    "agentId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -1898,6 +1909,28 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "type": "string"
                       }
                     },
+                    "outcomes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "to": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "label",
+                          "to"
+                        ]
+                      }
+                    },
                     "transitions": {
                       "type": "array",
                       "items": {
@@ -1941,6 +1974,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
           }
         }
       },
@@ -2193,6 +2243,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -2286,6 +2339,36 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                             "factory_record_review_verdict",
                             "factory_review_source"
                           ]
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "outcomes": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "to": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "to"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       {
@@ -2599,6 +2682,12 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "$ref": "#/$defs/__schema0"
         },
         "label": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "trust": {
           "$ref": "#/$defs/__schema0"
         },
         "teammate": {
@@ -5630,6 +5719,84 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       ]
     }
   },
+  "GET /web/factory/projects/:id/work-items/:workItemId/run-state": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "workItemId": {
+          "$ref": "#/$defs/__schema0"
+        }
+      },
+      "required": [
+        "id",
+        "workItemId"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "runState": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "resting",
+                "awaiting_start",
+                "running",
+                "probing",
+                "awaiting_approval",
+                "needs_attention",
+                "terminal"
+              ]
+            },
+            "phase": {
+              "type": "string"
+            },
+            "probes": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "lastOutcome": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "attempts": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "failure": {
+              "type": "string"
+            },
+            "deadlineAt": {
+              "$ref": "#/$defs/__schema0"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        }
+      },
+      "$defs": {
+        "__schema0": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    }
+  },
   "GET /web/factory/projects/:id/work-items/:workItemId/session-repository": {
     "path": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5965,22 +6132,25 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "$ref": "#/$defs/__schema2"
         },
         "modelScope": {
-          "$ref": "#/$defs/__schema3"
-        },
-        "defaultThinkingLevel": {
           "$ref": "#/$defs/__schema4"
         },
-        "autoRunEnabled": {
+        "modelPacks": {
           "$ref": "#/$defs/__schema5"
         },
+        "defaultModelPackId": {
+          "$ref": "#/$defs/__schema11"
+        },
+        "autoRunEnabled": {
+          "$ref": "#/$defs/__schema12"
+        },
         "autoApprovePlans": {
-          "$ref": "#/$defs/__schema6"
+          "$ref": "#/$defs/__schema13"
         },
         "reviewTestChecksEnabled": {
-          "$ref": "#/$defs/__schema7"
+          "$ref": "#/$defs/__schema14"
         },
         "selfReviewEnabled": {
-          "$ref": "#/$defs/__schema8"
+          "$ref": "#/$defs/__schema15"
         }
       },
       "$defs": {
@@ -6001,17 +6171,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           ]
         },
         "__schema2": {
-          "anyOf": [
-            {
-              "type": "string",
-              "maxLength": 200
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/__schema3"
         },
         "__schema3": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\s/]+\\/\\S(?:.*\\S)?$"
+        },
+        "__schema4": {
           "type": "string",
           "enum": [
             "factory",
@@ -6019,27 +6186,88 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "hybrid"
           ]
         },
-        "__schema4": {
-          "type": "string",
-          "enum": [
-            "off",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ]
-        },
         "__schema5": {
-          "type": "boolean"
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema6"
+          }
         },
         "__schema6": {
-          "type": "boolean"
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema7"
+            },
+            "name": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "models": {
+              "$ref": "#/$defs/__schema9"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "models"
+          ]
         },
         "__schema7": {
-          "type": "boolean"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
         },
         "__schema8": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "__schema9": {
+          "minItems": 1,
+          "maxItems": 4,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema10"
+          }
+        },
+        "__schema10": {
+          "type": "object",
+          "properties": {
+            "modelId": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "thinkingLevel": {
+              "type": "string",
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "modelId",
+            "thinkingLevel"
+          ]
+        },
+        "__schema11": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "__schema12": {
+          "type": "boolean"
+        },
+        "__schema13": {
+          "type": "boolean"
+        },
+        "__schema14": {
+          "type": "boolean"
+        },
+        "__schema15": {
           "type": "boolean"
         }
       }
@@ -6142,6 +6370,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 {
                   "type": "object",
                   "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -6235,6 +6466,36 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "factory_record_review_verdict",
                       "factory_review_source"
                     ]
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outcomes": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "label",
+                      "to"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 {
@@ -6474,6 +6735,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -6567,6 +6831,36 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                             "factory_record_review_verdict",
                             "factory_review_source"
                           ]
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "outcomes": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "to": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "to"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       {
@@ -8215,6 +8509,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             }
           ]
         },
+        "defaultModelId": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\s/]+\\/\\S(?:.*\\S)?$"
+        },
         "modelScope": {
           "type": "string",
           "enum": [
@@ -8242,38 +8541,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       },
       "required": [
         "project"
-      ]
-    }
-  },
-  "POST /web/factory/projects/:id/apply-default-model": {
-    "path": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-        }
-      },
-      "required": [
-        "id"
-      ]
-    },
-    "response": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "modelId": {
-          "type": "string"
-        },
-        "status": {
-          "type": "string",
-          "const": "started"
-        }
-      },
-      "required": [
-        "modelId",
-        "status"
       ]
     }
   },
@@ -8601,6 +8868,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 {
                   "type": "object",
                   "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -8694,6 +8964,36 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "factory_record_review_verdict",
                       "factory_review_source"
                     ]
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outcomes": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "label",
+                      "to"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 {
@@ -8933,6 +9233,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -9026,6 +9329,36 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                             "factory_record_review_verdict",
                             "factory_review_source"
                           ]
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "outcomes": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "to": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "to"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       {
@@ -9377,6 +9710,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -9470,6 +9806,36 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                             "factory_record_review_verdict",
                             "factory_review_source"
                           ]
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "outcomes": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "to": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "to"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       {
@@ -12636,6 +13002,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "content": {
           "$ref": "#/$defs/__schema1"
+        },
+        "files": {
+          "$ref": "#/$defs/__schema2"
         }
       },
       "required": [
@@ -12652,6 +13021,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "__schema1": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 200000
+        },
+        "__schema2": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/__schema3"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema4"
+          }
+        },
+        "__schema3": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "__schema4": {
+          "type": "string",
           "maxLength": 200000
         }
       }
@@ -13290,6 +13676,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "properties": {
         "content": {
           "$ref": "#/$defs/__schema0"
+        },
+        "files": {
+          "$ref": "#/$defs/__schema1"
         }
       },
       "required": [
@@ -13300,6 +13689,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "__schema0": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 200000
+        },
+        "__schema1": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/__schema2"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema3"
+          }
+        },
+        "__schema2": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "__schema3": {
+          "type": "string",
           "maxLength": 200000
         }
       }
@@ -13463,6 +13869,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "sessionActivity": "GET /web/factory/projects/:id/session-activity",
   "sessionRows": "GET /web/factory/projects/:id/session-rows",
   "workItemList": "GET /web/factory/projects/:id/work-items",
+  "workItemRunState": "GET /web/factory/projects/:id/work-items/:workItemId/run-state",
   "workItemSessionRepository": "GET /web/factory/projects/:id/work-items/:workItemId/session-repository",
   "workItemActivity": "GET /web/factory/projects/:id/work-items/activity",
   "workItemFilterOptions": "GET /web/factory/projects/:id/work-items/filter-options",
@@ -13475,7 +13882,6 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "projectSandboxEnvUpdate": "PATCH /web/factory/projects/:id/sandbox-envs/:name",
   "workItemUpdate": "PATCH /web/factory/work-items/:id",
   "projectCreate": "POST /web/factory/projects",
-  "projectApplyDefaultModel": "POST /web/factory/projects/:id/apply-default-model",
   "attentionArchive": "POST /web/factory/projects/:id/attention/:kind/:sourceId/:occurrence/archive",
   "attentionRead": "POST /web/factory/projects/:id/attention/:kind/:sourceId/:occurrence/read",
   "attentionRestore": "POST /web/factory/projects/:id/attention/:kind/:sourceId/:occurrence/restore",

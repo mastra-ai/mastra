@@ -578,11 +578,21 @@ export class MastraAuthWorkos
       organizationId: authResponse.organizationId,
     };
 
-    // Create encrypted session cookie using AuthKit's encryption
+    // Create encrypted session cookie using AuthKit's encryption.
+    // AuthKit 0.9.x seals Date values itself (it passes `encode: JSON.stringify`),
+    // so the timestamps no longer have to be normalized for sealing. We still
+    // normalize them to ISO strings: the login-side fix shipped in 1.7.1 (#31652)
+    // and the sealed payload is a public boundary other code reads back, so its
+    // shape stays stable across the AuthKit upgrade.
     const sessionData = {
       accessToken: authResponse.accessToken,
       refreshToken: authResponse.refreshToken,
-      user: authResponse.user,
+      user: {
+        ...authResponse.user,
+        createdAt: authResponse.user.createdAt.toISOString(),
+        updatedAt: authResponse.user.updatedAt.toISOString(),
+        lastSignInAt: authResponse.user.lastSignInAt?.toISOString() ?? null,
+      },
       organizationId: authResponse.organizationId,
       impersonator: authResponse.impersonator,
     };

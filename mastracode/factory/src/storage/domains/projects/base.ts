@@ -1,3 +1,5 @@
+import { defaultModelPack, legacyModelPackSet, withDefaultModel } from '@internal/factory-contract';
+import type { ModelPack, ModelPackSet } from '@internal/factory-contract';
 import { isThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import { FactoryStorageDomain } from '@mastra/core/storage';
@@ -7,7 +9,7 @@ import { DEFAULT_THINKING_LEVEL } from '../../../default-thinking-level.js';
 import { stampNewProjectIntake } from '../boards/base.js';
 import { FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA } from '../boards/schemas.js';
 
-export const DEFAULT_BUILD_PUSH_DEBOUNCE_MINUTES = 10;
+export const DEFAULT_BUILD_PUSH_DEBOUNCE_MINUTES = 30;
 export const FACTORY_MODEL_SCOPES = ['factory', 'user', 'hybrid'] as const;
 export type FactoryModelScope = (typeof FACTORY_MODEL_SCOPES)[number];
 /** The single credential scope one session or run resolves from; `hybrid` is never effective. */
@@ -58,6 +60,8 @@ export interface FactoryProject {
   modelScope: FactoryModelScope;
   /** Thinking level for this Factory's sessions and runs that have not picked their own. */
   defaultThinkingLevel: ThinkingLevelSetting;
+  modelPacks: ModelPack[];
+  defaultModelPackId: string | null;
   /** Workspace root in the sandbox; linked repositories are checked out beneath it. */
   sandboxWorkingDirectory: string | null;
   /** Provider settings document validated by the configured FactorySandbox. Only keys the user set. */
@@ -68,6 +72,12 @@ export interface FactoryProject {
   activeTemplateId: string | null;
   /** Repository slug → commit the active template was built at. */
   activeTemplateHeads: Record<string, string> | null;
+  /**
+   * Fingerprint of the settings, repositories, setup commands and Build
+   * variables the active template was built with; `null` for a template pinned
+   * before it was recorded.
+   */
+  activeTemplateInputs: string | null;
   /** Provider build id of the most recent build attempt; its status is read live from the provider. */
   lastBuildId: string | null;
   /** Repository slug → commit the most recent build attempt pinned, so its status can be read back. */
@@ -90,6 +100,8 @@ export interface FactoryProject {
   buildOnPushEnabled: boolean;
   /** Minutes after a push-triggered attempt during which further pushes do not build. */
   buildPushDebounceMinutes: number;
+  /** The project's saved selection of Connect connections for Factory sessions; hosts decide how runs use it. */
+  connectConnectionIds: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -112,9 +124,9 @@ export interface CreateFactoryProjectInput {
 export interface UpdateFactoryProjectInput {
   name?: string;
   description?: string | null;
-  defaultModelId?: string | null;
+  defaultModelId?: string;
   modelScope?: FactoryModelScope;
-  defaultThinkingLevel?: ThinkingLevelSetting;
+  modelPackSet?: ModelPackSet;
   sandboxWorkingDirectory?: string | null;
   sandboxSettings?: Record<string, unknown> | null;
   workspaceSetupCommand?: string | null;
@@ -126,6 +138,7 @@ export interface UpdateFactoryProjectInput {
   lastBuildAttemptedAt?: Date | null;
   buildOnPushEnabled?: boolean;
   buildPushDebounceMinutes?: number;
+  connectConnectionIds?: string[];
 }
 
 export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
@@ -139,6 +152,8 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     default_model_id: { type: 'text', nullable: true },
     model_scope: { type: 'text', default: 'hybrid' },
     default_thinking_level: { type: 'text', default: DEFAULT_THINKING_LEVEL },
+    model_packs: { type: 'json', nullable: true },
+    default_model_pack_id: { type: 'text', nullable: true },
     // Retired project switch: no longer written. A phase starts on its own with `autoStart`; the
     // `auto-run-switch-v1` board migration reads it once to carry it into the project's boards.
     auto_run_enabled: { type: 'boolean', default: false },
@@ -147,6 +162,7 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     workspace_setup_command: { type: 'text', nullable: true },
     active_template_id: { type: 'text', nullable: true },
     active_template_heads: { type: 'json', nullable: true },
+    active_template_inputs: { type: 'text', nullable: true },
     last_build_id: { type: 'text', nullable: true },
     last_build_heads: { type: 'json', nullable: true },
     last_build_inputs: { type: 'text', nullable: true },
@@ -163,6 +179,7 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     self_review_enabled: { type: 'boolean', default: false },
     /** Set once the source-control domain has backfilled repository positions and environment membership. */
     environment_backfilled_at: { type: 'timestamp', nullable: true },
+    connect_connection_ids: { type: 'json', nullable: true },
     created_at: { type: 'timestamp' },
     updated_at: { type: 'timestamp' },
   },
@@ -178,12 +195,15 @@ interface FactoryProjectDbRow extends Record<string, unknown> {
   default_model_id: string | null;
   model_scope: string;
   default_thinking_level: string | null;
+  model_packs: ModelPack[] | null;
+  default_model_pack_id: string | null;
   auto_run_enabled: boolean;
   sandbox_working_directory: string | null;
   sandbox_settings: Record<string, unknown> | null;
   workspace_setup_command: string | null;
   active_template_id: string | null;
   active_template_heads: Record<string, string> | null;
+  active_template_inputs?: string | null;
   last_build_id: string | null;
   last_build_heads: Record<string, string> | null;
   last_build_inputs: string | null;
@@ -197,27 +217,54 @@ interface FactoryProjectDbRow extends Record<string, unknown> {
   build_push_debounce_minutes: number | null;
   self_review_enabled: boolean | null;
   environment_backfilled_at: Date | null;
+  connect_connection_ids: string[] | null;
   created_at: Date;
   updated_at: Date;
 }
 
+function nextModelPackColumns(current: FactoryProject, changes: UpdateFactoryProjectInput) {
+  const packs = changes.modelPackSet ?? {
+    modelPacks: current.modelPacks,
+    defaultModelPackId: current.defaultModelPackId,
+  };
+  const set =
+    changes.defaultModelId === undefined
+      ? packs
+      : withDefaultModel(packs, changes.defaultModelId, current.defaultThinkingLevel);
+  const first = defaultModelPack(set)?.models[0];
+  return {
+    model_packs: set.modelPacks,
+    default_model_pack_id: set.defaultModelPackId,
+    default_model_id: first?.modelId ?? null,
+    default_thinking_level: first?.thinkingLevel ?? current.defaultThinkingLevel,
+  };
+}
+
 function toFactoryProject(row: FactoryProjectDbRow): FactoryProject {
+  const columnThinkingLevel = isThinkingLevelSetting(row.default_thinking_level)
+    ? row.default_thinking_level
+    : DEFAULT_THINKING_LEVEL;
+  const modelPackSet = row.model_packs
+    ? { modelPacks: row.model_packs, defaultModelPackId: row.default_model_pack_id ?? null }
+    : legacyModelPackSet(row.default_model_id, columnThinkingLevel);
+  const first = defaultModelPack(modelPackSet)?.models[0];
   return {
     id: row.id,
     orgId: row.org_id,
     createdBy: row.created_by,
     name: row.name,
     description: row.description,
-    defaultModelId: row.default_model_id,
+    defaultModelId: first?.modelId ?? null,
     modelScope: row.model_scope === 'factory' || row.model_scope === 'user' ? row.model_scope : 'hybrid',
-    defaultThinkingLevel: isThinkingLevelSetting(row.default_thinking_level)
-      ? row.default_thinking_level
-      : DEFAULT_THINKING_LEVEL,
+    defaultThinkingLevel: first?.thinkingLevel ?? columnThinkingLevel,
+    modelPacks: modelPackSet.modelPacks,
+    defaultModelPackId: modelPackSet.defaultModelPackId,
     sandboxWorkingDirectory: row.sandbox_working_directory ?? null,
     sandboxSettings: row.sandbox_settings ?? null,
     workspaceSetupCommand: row.workspace_setup_command ?? null,
     activeTemplateId: row.active_template_id ?? null,
     activeTemplateHeads: row.active_template_heads ?? null,
+    activeTemplateInputs: row.active_template_inputs ?? null,
     lastBuildId: row.last_build_id ?? null,
     lastBuildHeads: row.last_build_heads ?? null,
     lastBuildInputs: row.last_build_inputs ?? null,
@@ -227,6 +274,7 @@ function toFactoryProject(row: FactoryProjectDbRow): FactoryProject {
     buildStartUncertainSince: row.build_start_uncertain_since ?? null,
     buildOnPushEnabled: row.build_on_push_enabled ?? false,
     buildPushDebounceMinutes: row.build_push_debounce_minutes ?? DEFAULT_BUILD_PUSH_DEBOUNCE_MINUTES,
+    connectConnectionIds: row.connect_connection_ids ?? [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -277,6 +325,8 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
         description: input.description ?? null,
         default_model_id: input.defaultModelId ?? null,
         model_scope: input.modelScope ?? 'hybrid',
+        // Written here because a database created earlier keeps its old column default.
+        build_push_debounce_minutes: DEFAULT_BUILD_PUSH_DEBOUNCE_MINUTES,
         created_at: now,
         updated_at: now,
       });
@@ -323,6 +373,16 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
     return { autoRunEnabled: Boolean(row.auto_run_enabled), selfReviewEnabled: Boolean(row.self_review_enabled) };
   }
 
+  /** The oldest project with this exact name, for hosts that key a project by name. */
+  async findByName({ orgId, name }: { orgId: string; name: string }): Promise<FactoryProject | null> {
+    const [row] = await this.#db.findMany<FactoryProjectDbRow>(
+      'factory_projects',
+      { org_id: orgId, name },
+      { orderBy: [['created_at', 'asc']], limit: 1 },
+    );
+    return row ? toFactoryProject(row) : null;
+  }
+
   async getById({ id }: { id: string }): Promise<FactoryProject | null> {
     const row = await this.#db.findOne<FactoryProjectDbRow>('factory_projects', { id });
     return row ? toFactoryProject(row) : null;
@@ -342,16 +402,15 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
   }): Promise<FactoryProject | null> {
     const update = (ops: FactoryStorageOps) =>
       ops.updateAtomic<FactoryProjectDbRow>('factory_projects', { org_id: orgId, id }, async current => {
-        const changes = typeof input === 'function' ? await input(toFactoryProject(current), ops) : input;
+        const project = toFactoryProject(current);
+        const changes = typeof input === 'function' ? await input(project, ops) : input;
         if (changes === null) return null;
+        const touchesModelPacks = changes.modelPackSet !== undefined || changes.defaultModelId !== undefined;
         return {
           ...(changes.name !== undefined ? { name: changes.name } : {}),
           ...(changes.description !== undefined ? { description: changes.description } : {}),
-          ...(changes.defaultModelId !== undefined ? { default_model_id: changes.defaultModelId } : {}),
           ...(changes.modelScope !== undefined ? { model_scope: changes.modelScope } : {}),
-          ...(changes.defaultThinkingLevel !== undefined
-            ? { default_thinking_level: changes.defaultThinkingLevel }
-            : {}),
+          ...(touchesModelPacks ? nextModelPackColumns(project, changes) : {}),
           ...(changes.sandboxWorkingDirectory !== undefined
             ? { sandbox_working_directory: changes.sandboxWorkingDirectory }
             : {}),
@@ -370,6 +429,9 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
           ...(changes.buildOnPushEnabled !== undefined ? { build_on_push_enabled: changes.buildOnPushEnabled } : {}),
           ...(changes.buildPushDebounceMinutes !== undefined
             ? { build_push_debounce_minutes: changes.buildPushDebounceMinutes }
+            : {}),
+          ...(changes.connectConnectionIds !== undefined
+            ? { connect_connection_ids: changes.connectConnectionIds }
             : {}),
           updated_at: new Date(),
         };
@@ -556,7 +618,13 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
       ops.updateAtomic<FactoryProjectDbRow>('factory_projects', { id }, current => {
         if (current.last_build_id !== buildId) return null;
         pinned = true;
-        return { active_template_id: templateId, active_template_heads: heads, updated_at: now };
+        // The build being pinned is the last one started, so its inputs are the recorded last ones.
+        return {
+          active_template_id: templateId,
+          active_template_heads: heads,
+          active_template_inputs: current.last_build_inputs ?? null,
+          updated_at: now,
+        };
       }),
     );
     return pinned;
