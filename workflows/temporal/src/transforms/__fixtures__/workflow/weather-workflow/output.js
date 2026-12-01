@@ -279,7 +279,7 @@ class TemporalExecutionEngine {
                 ...this.executionContext
               }]
             });
-            return childResult?.result ?? childResult;
+            return childResult !== null && typeof childResult === 'object' && 'result' in childResult ? childResult.result : childResult;
           });
         }
       case 'mapping':

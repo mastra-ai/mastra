@@ -272,7 +272,9 @@ export class TemporalExecutionEngine {
           const childResult = await executeChild(entry.workflowType, {
             args: [{ inputData, ...this.executionContext }],
           });
-          return childResult?.result ?? childResult;
+          return childResult !== null && typeof childResult === 'object' && 'result' in childResult
+            ? childResult.result
+            : childResult;
         });
       }
 
