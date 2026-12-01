@@ -517,17 +517,60 @@ describe('createSourceControlTools', () => {
     expect(setup.createPullRequest).not.toHaveBeenCalled();
   });
 
-  it('rejects checkout refresh outside a bound GitLab MR review session', async () => {
-    const setup = await fixture();
+  it('offers checkout refresh only in a bound GitLab merge-request review session', async () => {
+    const build = async (integrationId: string, branch?: string) => {
+      const setup = await fixture(integrationId);
+      if (branch) setup.storage.sessionsRows[0]!.branch = branch;
+      return createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: integrationId, storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+      });
+    };
+    const mrBranch = 'factory/gitlab-mr-17-abc123';
+
+    expect(await build('gitlab')).not.toHaveProperty('source_control_refresh_change_request_checkout');
+    expect(await build('github', mrBranch)).not.toHaveProperty('source_control_refresh_change_request_checkout');
+    const review = await build('gitlab', mrBranch);
+    expect(review).toHaveProperty('source_control_refresh_change_request_checkout');
+    expect(review).toHaveProperty('source_control_push_branch');
+  });
+
+  it('refreshes a bound GitLab merge-request checkout to the provider-reported head', async () => {
+    const branch = 'factory/gitlab-mr-17-abc123';
+    const newHead = 'b'.repeat(40);
+    const setup = await fixture('gitlab');
+    setup.storage.sessionsRows[0]!.branch = branch;
+    setup.getPullRequest.mockResolvedValue({ id: '17', state: 'open', merged: false, headSha: newHead } as never);
+    const executions: string[][] = [];
+    const sandbox = {
+      id: 'sandbox-1',
+      provider: 'custom',
+      workingDirectory: '/workspace',
+      executeCommand: vi.fn(async (_command: string, args: string[]) => {
+        executions.push(args);
+        if (args.includes('--show-current')) return { exitCode: 0, stdout: `${branch}\n`, stderr: '' };
+        if (args.includes('FETCH_HEAD') && args.includes('rev-parse')) {
+          return { exitCode: 0, stdout: `${newHead}\n`, stderr: '' };
+        }
+        if (args.includes('rev-parse')) return { exitCode: 0, stdout: `${'a'.repeat(40)}\n`, stderr: '' };
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }),
+    };
     const tools = await createSourceControlTools({
       requestContext: requestContext(),
       providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
       audit: setup.audit,
     });
-    await expect((tools.source_control_refresh_change_request_checkout!.execute as any)({})).rejects.toThrow(
-      'only available in a bound GitLab merge-request review session',
+
+    const result = await (tools.source_control_refresh_change_request_checkout!.execute as any)(
+      {},
+      { workspace: { sandbox } },
     );
-    expect(setup.getRepositoryTarget).not.toHaveBeenCalled();
+
+    expect(result).toEqual({ headSha: newHead, changed: true });
+    expect(setup.getPullRequest).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '17' }));
+    expect(executions).toContainEqual(expect.arrayContaining(['fetch', 'origin', 'refs/merge-requests/17/head']));
   });
 
   it('fails closed when a session exists in more than one provider partition', async () => {
@@ -961,6 +1004,131 @@ describe('createSourceControlTools', () => {
       const { setup, run } = await submit({ event: 'approve', body: `Verdict: approve\nReviewed head: ${head}\n` });
       await expect(run).resolves.toEqual({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
+    });
+  });
+
+  describe('the review connection a brokered verdict is posted with', () => {
+    const head = 'cd1e5903851234567890abcdef1234567890abcd';
+    const body = `Verdict: approve\nReviewed head: ${head}\n`;
+    const repositoryConnection = { type: 'oauth', accessToken: 'server-opaque-connection' };
+    const reviewerConnection = { type: 'oauth', accessToken: 'ghp_reviewer' };
+    const workItemWithoutReview: Parameters<typeof createSourceControlTools>[0]['workItem'] = {
+      selfReviewApprovedHead: async () => undefined,
+      recordRepository: async () => undefined,
+    };
+
+    async function reviewTools(
+      providerId: 'github' | 'gitlab',
+      workItem?: Parameters<typeof createSourceControlTools>[0]['workItem'],
+    ) {
+      const setup = await fixture(providerId);
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: providerId, storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+        ...(workItem ? { workItem } : {}),
+      });
+      return { setup, tools };
+    }
+
+    it('signs a GitHub verdict with the connection the session resolves, after checking the head', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(reviewConnection).toHaveBeenCalledWith({ providerId: 'github', orgId: 'org-1' });
+      // Head validation still reads the repository's own connection; only the
+      // final review carries the reviewer credential.
+      expect(setup.getPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: repositoryConnection, pullRequestId: '17' }),
+      );
+      expect(setup.createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: reviewerConnection, event: 'approve', commitId: head }),
+      );
+    });
+
+    it('posts as the repository connection when the session resolves no reviewer connection', async () => {
+      const reviewConnection = vi.fn(async () => undefined);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts as the repository connection when the session has no Work item', async () => {
+      const { setup, tools } = await reviewTools('github');
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts as the repository connection when the Work item offers no reviewer connection', async () => {
+      const { setup, tools } = await reviewTools('github', workItemWithoutReview);
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('never consults the reviewer connection for a non-GitHub provider', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('gitlab', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(reviewConnection).not.toHaveBeenCalled();
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts nothing when resolving the reviewer connection fails', async () => {
+      const reviewConnection = vi.fn(async () => {
+        throw new Error('The active review binding could not be read.');
+      });
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).rejects.toThrow(/review binding could not be read/);
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('never consults the reviewer connection for a stale reviewed head', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({
+          changeRequestId: 17,
+          event: 'approve',
+          body: `Verdict: approve\nReviewed head: ${'c'.repeat(40)}\n`,
+        }),
+      ).rejects.toThrow(/current change-request head/);
+      expect(reviewConnection).not.toHaveBeenCalled();
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('signs a request-changes verdict with the resolved reviewer connection too', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({
+          changeRequestId: 17,
+          event: 'request-changes',
+          body: `Verdict: request changes\nReviewed head: ${head}\n\nFix it.`,
+        }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: reviewerConnection, event: 'request-changes' }),
+      );
     });
   });
 

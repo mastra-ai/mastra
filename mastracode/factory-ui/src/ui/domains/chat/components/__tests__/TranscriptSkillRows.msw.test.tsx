@@ -4,9 +4,12 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
-import type { TimelineEntry } from '../../services/transcript';
-import { initialTranscript, transcriptReducer } from '../../services/transcript';
-import { TranscriptEntries } from '../Transcript';
+import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import {
+  initialTranscript,
+  transcriptReducer,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
 const CREATED_AT = new Date('2026-07-15T10:00:00.000Z');
 
@@ -261,20 +264,6 @@ describe('TranscriptEntries skill rows', () => {
     expect(screen.getByText('Hello, can you help me?')).toBeInTheDocument();
     // There should be no skill row.
     expect(screen.queryByRole('group', { name: /^Skill:/ })).not.toBeInTheDocument();
-  });
-
-  it('coerces role: signal with type: user through the reducer and renders skill row', () => {
-    const entry = entryViaReducer(userSignalDBMessage('sig-skill', SKILL_ENVELOPE));
-    renderEntries([entry]);
-
-    // The reducer should have coerced role to 'user'.
-    expect(entry.kind).toBe('message');
-    if (entry.kind === 'message') {
-      expect(entry.message.role).toBe('user');
-    }
-
-    // The skill row should render correctly.
-    expect(screen.getByRole('group', { name: 'Skill: understand-issue' })).toBeInTheDocument();
   });
 
   it('renders a typed skill signal as the skill row, with arguments and description', async () => {

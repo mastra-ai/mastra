@@ -31,6 +31,7 @@ import type { LanguageModelUsage, ProviderMetadata } from '../stream/types';
 import { residentStepResults } from '../workflows/run-journal';
 import type { OutputWriter } from '../workflows/types';
 import type { AnyWorkspace } from '../workspace/workspace';
+import { PROCESSOR_ABORT_SIGNAL } from './abort-signal-scope';
 import { isProcessorWorkflow } from './is-processor-workflow';
 import { createProcessorSendSignal, PROCESSOR_LATE_SIGNAL_SINK } from './send-signal';
 import type { ProcessorLateSignalSink } from './send-signal';
@@ -111,6 +112,8 @@ function getProcessableResponseMessages(messageList: MessageList): MastraDBMessa
  */
 export class ProcessorState<OUTPUT = undefined> {
   private inputAccumulatedText = '';
+  /** Stream parts that arrived before the current span opened. */
+  private inputChunkOffset = 0;
   private outputAccumulatedText = '';
   private outputChunkCount = 0;
   public customState: Record<string, unknown> = {};
@@ -123,6 +126,8 @@ export class ProcessorState<OUTPUT = undefined> {
    * share of that window.
    */
   public hookDurationMs = 0;
+  /** Set when the run's `finish` chunk ended the span, so no later chunk opens another. */
+  public finished = false;
 
   constructor(
     options?: {
@@ -140,10 +145,30 @@ export class ProcessorState<OUTPUT = undefined> {
       processor?: Pick<Processor, 'id' | 'spanType' | 'spanName' | 'spanAttributes'>;
     } & Partial<ObservabilityContext>,
   ) {
+    this.startSpan(options);
+  }
+
+  /**
+   * Opens the output stream span. A state can be created before there is a
+   * span to parent it (a data chunk sent before the first model step), so the
+   * runner calls this again once the stream has one. The state lives for the
+   * whole run, but each model step's stream ends the span when it closes, so
+   * the runner also opens a new one when a later step's chunks arrive.
+   */
+  startSpan(options?: ConstructorParameters<typeof ProcessorState>[0]): void {
     // Only create span if explicitly requested (legacy processors)
     // Workflow processors handle span creation in workflow.ts
-    if (!options?.createSpan || !options.processorName) {
+    if ((this.span && !this.span.endTime) || this.finished || !options?.createSpan || !options.processorName) {
       return;
+    }
+
+    // A span opened for a later step reports only that step's chunks and hook time.
+    if (this.span) {
+      this.inputChunkOffset = this.streamParts.length;
+      this.inputAccumulatedText = '';
+      this.outputChunkCount = 0;
+      this.outputAccumulatedText = '';
+      this.hookDurationMs = 0;
     }
 
     const processor = options.processor;
@@ -178,7 +203,7 @@ export class ProcessorState<OUTPUT = undefined> {
 
     if (this.span) {
       this.span.input = {
-        totalChunks: this.streamParts.length,
+        totalChunks: this.streamParts.length - this.inputChunkOffset,
         accumulatedText: this.inputAccumulatedText,
       };
     }
@@ -716,10 +741,14 @@ export class ProcessorRunner {
           }
         : undefined,
     );
-    // Workflow schemas strip unknown fields. Keep the live callback off
-    // step payloads so chained processors can recover it from their run.
-    const scope = this.lateSignalSink ? workflow.mastra?.__createRunScope(run.runId) : undefined;
+    // Workflow schemas strip unknown fields and serializing pubsubs drop live objects, so
+    // evented steps read these from the run scope, not step data. The default engine still
+    // reads `abortSignal` from step data. Evented steps abort on this signal or a cancel of the
+    // processor run. The scope only exists in the caller's process; an evented step on another
+    // worker falls back to that worker's run-cancel signal.
+    const scope = this.lateSignalSink || abortSignal ? workflow.mastra?.__createRunScope(run.runId) : undefined;
     if (this.lateSignalSink) scope?.set(PROCESSOR_LATE_SIGNAL_SINK, this.lateSignalSink);
+    if (abortSignal) scope?.set(PROCESSOR_ABORT_SIGNAL, abortSignal);
     const result = await (async () => {
       try {
         return await run.start({ inputData, ...observabilityContext, requestContext, outputWriter });
@@ -1064,14 +1093,17 @@ export class ProcessorRunner {
             // Get or create state for this processor
             let state = processorStates.get(processor.id);
             if (!state) {
-              state = new ProcessorState<OUTPUT>({
+              state = new ProcessorState<OUTPUT>();
+              processorStates.set(processor.id, state);
+            }
+            if ((!state.span || state.span.endTime) && observabilityContext?.tracingContext?.currentSpan) {
+              state.startSpan({
                 processorName: processor.name ?? processor.id,
                 ...observabilityContext,
                 processorIndex: index,
                 createSpan: true,
                 processor,
               });
-              processorStates.set(processor.id, state);
             }
 
             // Track input chunk (before processor transformation)
@@ -1136,6 +1168,7 @@ export class ProcessorRunner {
       // If this was a finish chunk, end all processor spans AFTER processing
       if (isFinishChunk) {
         for (const state of processorStates.values()) {
+          state.finished = true;
           if (state.span) {
             // Set output with accumulated text and chunk count from processor's output
             state.span.end({ output: state.getFinalOutput(), attributes: state.getFinalAttributes() });
@@ -1164,15 +1197,20 @@ export class ProcessorRunner {
        * `step-finish` chunk.
        */
       keepStepScopedSpans?: boolean;
+      /** End only the spans `keepStepScopedSpans` leaves open. */
+      stepScopedOnly?: boolean;
     },
   ): void {
     for (const state of processorStates.values()) {
-      state.span?.end({ output: state.getFinalOutput(), attributes: state.getFinalAttributes() });
+      if (!options?.stepScopedOnly) {
+        state.span?.end({ output: state.getFinalOutput(), attributes: state.getFinalAttributes() });
+      }
 
       for (const [key, value] of Object.entries(state.customState)) {
         if (key.startsWith('__outputStreamSpan_')) {
           const span = value as Span<SpanType.PROCESSOR_RUN> | undefined;
-          if (options?.keepStepScopedSpans && span?.parent?.type === SpanType.MODEL_STEP) {
+          const stepScoped = span?.parent?.type === SpanType.MODEL_STEP;
+          if (stepScoped ? options?.keepStepScopedSpans : options?.stepScopedOnly) {
             continue;
           }
           const durationKey = OUTPUT_STREAM_HOOK_DURATION_KEY_PREFIX + key.slice('__outputStreamSpan_'.length);

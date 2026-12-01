@@ -14,7 +14,7 @@ import type { MastraBase } from '../../base';
 import { Classifier } from '../../classifier';
 import type { ClassifierQuestions } from '../../classifier';
 import { RequestContext } from '../../di';
-import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
+import { ErrorCategory, ErrorDomain, MastraError, getErrorFromUnknown } from '../../error';
 import type { MastraScorers } from '../../evals';
 import type { Event } from '../../events';
 import { RegisteredLogger } from '../../logger';
@@ -34,21 +34,17 @@ import { initContextStorage } from '../../observability/context-storage';
 import { executionFailureTermination } from '../../observability/execution-outcome';
 import { executeWithContext } from '../../observability/utils';
 import type { OutputResult, Processor, ProcessorStreamWriter } from '../../processors';
-import {
-  ProcessorRunner,
-  ProcessorState,
-  ProcessorStepOutputSchema,
-  ProcessorStepSchema,
-  createProcessorSendSignal,
-} from '../../processors';
+import { PROCESSOR_ABORT_SIGNAL } from '../../processors/abort-signal-scope';
 import {
   OUTPUT_STREAM_HOOK_DURATION_KEY_PREFIX,
+  ProcessorRunner,
+  ProcessorState,
   endOutputStreamSpanAtStepEnd,
   endOutputStreamSpanOutsideStep,
   findOwnModelStepSpan,
 } from '../../processors/runner';
 import type { ProcessorLateSignalSink } from '../../processors/send-signal';
-import { PROCESSOR_LATE_SIGNAL_SINK } from '../../processors/send-signal';
+import { PROCESSOR_LATE_SIGNAL_SINK, createProcessorSendSignal } from '../../processors/send-signal';
 import {
   resolveProcessorSpanAttributes,
   resolveProcessorSpanName,
@@ -62,6 +58,7 @@ import {
   summarizeToolChoiceForSpan,
 } from '../../processors/span-payload';
 import type { ProcessorStepOutput } from '../../processors/step-schema';
+import { ProcessorStepOutputSchema, ProcessorStepSchema } from '../../processors/step-schema';
 import { withoutLiveRequestKeys } from '../../request-context';
 import { toStandardSchema } from '../../schema';
 import type { InferPublicSchema, InferStandardSchemaOutput, PublicSchema, StandardSchemaWithJSON } from '../../schema';
@@ -109,6 +106,7 @@ import type { AgentStepOptions } from '../workflow';
 import { EventedExecutionEngine } from './execution-engine';
 import { isTripwireChunk, createTripWireFromChunk, getTextDeltaFromChunk, withoutAuthToken } from './helpers';
 import type { TripwireChunk } from './helpers';
+import { warnUnsupportedEventedSetup } from './setup-warning';
 import { WorkflowEventProcessor } from './workflow-event-processor';
 
 export type EventedEngineType = {};
@@ -163,6 +161,7 @@ export function cloneStep<TStepId extends string>(
     scorers: step.scorers,
     metadata: step.metadata,
     component: step.component,
+    processorId: step.processorId,
   };
 }
 
@@ -726,7 +725,7 @@ function createStepFromProcessor<TProcessorId extends string>(
   unknown,
   unknown,
   DefaultEngineType
-> {
+> & { processorId: TProcessorId } {
   // Helper to map phase to entity type
   const getProcessorEntityType = (phase: string): EntityType => {
     switch (phase) {
@@ -792,6 +791,7 @@ function createStepFromProcessor<TProcessorId extends string>(
   // when it already implements StandardSchemaWithJSON.
   return {
     id: `processor:${processor.id}`,
+    processorId: processor.id,
     description: processor.name ?? `Processor ${processor.id}`,
     inputSchema: toStandardSchema(ProcessorStepSchema) as StandardSchemaWithJSON<z.infer<typeof ProcessorStepSchema>>,
     outputSchema: toStandardSchema(ProcessorStepOutputSchema) as StandardSchemaWithJSON<
@@ -807,14 +807,21 @@ function createStepFromProcessor<TProcessorId extends string>(
       metrics,
       mastra,
       runId: workflowRunId,
+      abortSignal: runAbortSignal,
     }) => {
       const observabilityContext = resolveObservabilityContext({ tracing, tracingContext, loggerVNext, metrics });
+      // Never read the signal from the payload: a serializing pubsub encodes it as `{}`.
+      // Abort on either the caller's signal or a cancel of this processor workflow run.
+      const scopedSignal = mastra?.__getRunScope(workflowRunId)?.get(PROCESSOR_ABORT_SIGNAL);
+      const abortSignal =
+        scopedSignal && runAbortSignal
+          ? AbortSignal.any([scopedSignal, runAbortSignal])
+          : (scopedSignal ?? runAbortSignal);
       // Cast to output type for easier property access - the discriminated union
       // ensures type safety at the schema level, but inside the execute function
       // we need access to all possible properties
       const input = inputData as ProcessorStepOutput & {
         processorStates?: Map<string, ProcessorState>;
-        abortSignal?: AbortSignal;
         lateSignalSink?: ProcessorLateSignalSink;
       };
       const {
@@ -854,8 +861,6 @@ function createStepFromProcessor<TProcessorId extends string>(
         providerExecuted,
         // Shared processor states map for accessing persisted state
         processorStates,
-        // Abort signal for cancelling in-flight processor work (e.g. OM observations)
-        abortSignal,
         // Receives sendSignal calls made after the creating durable step returned
         lateSignalSink,
       } = input;
@@ -1712,9 +1717,19 @@ function createStepFromProcessor<TProcessorId extends string>(
     unknown,
     unknown,
     DefaultEngineType
-  >;
+  > & { processorId: TProcessorId };
 }
 
+/**
+ * Builds a workflow on the evented execution engine: each step is an event on
+ * the Mastra host's pubsub, so any worker can run the next one.
+ *
+ * In one process it runs on any pubsub, including the default one. Running it
+ * on several processes needs a pubsub that redelivers unacknowledged events and
+ * a workflows store with step guards.
+ *
+ * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
+ */
 export function createWorkflow<
   TWorkflowId extends string = string,
   TInputSchema extends PublicSchema<any> = PublicSchema<any>,
@@ -1846,79 +1861,92 @@ export class EventedWorkflow<
       });
     }
 
-    const cachedRun = this.runs.get(runIdToUse);
-    const shouldPersistSnapshot = this.options?.shouldPersistSnapshot?.({
-      workflowStatus: cachedRun?.workflowRunStatus ?? 'pending',
-      stepResults: {},
-    });
+    // Internal workflows are left out: they run where they were registered, except an evented
+    // agent's loop, which the agent's execution engine checks.
+    if (!this.isInternal) warnUnsupportedEventedSetup(this.mastra, workflowsStore);
 
-    // A freshly-minted run for a workflow that never persists a snapshot cannot have
-    // a stored row, so this existence read would be a guaranteed miss. Skipping it
-    // avoids a storage round trip on every createRun for transient workflows (#19015).
-    const { storageVersion, existsInStorage, stored } = await this.resolveRunStorage({
-      runId: runIdToUse,
-      reopen: !!options?.runId,
-      cachedRun,
-      nestedRun,
-      lookUpStoredRun: !!shouldPersistSnapshot || !!options?.runId,
-    });
-
-    // Return a new Run instance with object parameters
-    const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion> =
-      cachedRun ??
-      new EventedRun({
-        workflowId: this.id,
-        runId: runIdToUse,
-        parentWorkflow: stored?.parentWorkflow,
-        resourceId: options?.resourceId,
-        isInternalWorkflow: this.isInternal,
-        executionEngine: this.executionEngine,
-        executionGraph: this.executionGraph,
-        serializedStepGraph: this.serializedStepGraph,
-        mastra: this.mastra,
-        retryConfig: this.retryConfig,
-        cleanup: () => this.runs.delete(runIdToUse),
-        workflowSteps: this.steps,
-        validateInputs: this.options?.validateInputs,
-        inputSchema: this.inputSchema,
-        stateSchema: this.stateSchema,
-        workflowEngineType: this.engineType,
-        tracingPolicy: this.options?.tracingPolicy,
-        storageVersion,
+    const open = async () => {
+      const cachedRun = this.liveRun(runIdToUse);
+      const shouldPersistSnapshot = this.options?.shouldPersistSnapshot?.({
+        workflowStatus: cachedRun?.workflowRunStatus ?? 'pending',
+        stepResults: {},
       });
 
-    this.runs.set(runIdToUse, run);
-
-    // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
-    if (stored) {
-      run.workflowRunStatus = stored.status;
-    }
-
-    if (!existsInStorage && shouldPersistSnapshot) {
-      const initialSnapshot: WorkflowRunState = {
+      // A freshly-minted run for a workflow that never persists a snapshot cannot have
+      // a stored row, so this existence read would be a guaranteed miss. Skipping it
+      // avoids a storage round trip on every createRun for transient workflows (#19015).
+      const { storageVersion, existsInStorage, stored } = await this.resolveRunStorage({
         runId: runIdToUse,
-        status: 'pending',
-        value: {},
-        context: {} as WorkflowRunState['context'],
-        activePaths: [],
-        serializedStepGraph: this.serializedStepGraph,
-        activeStepsPath: {},
-        suspendedPaths: {},
-        resumeLabels: {},
-        waitingPaths: {},
-        result: undefined,
-        error: undefined,
-        timestamp: Date.now(),
-      };
-      await run.runStorage.writeSnapshot(
-        this.options?.pruneSnapshot && run.storageVersion === 1
-          ? this.options.pruneSnapshot({ snapshot: initialSnapshot, workflowStatus: 'pending' })
-          : initialSnapshot,
-        options?.resourceId,
-      );
-    }
+        reopen: !!options?.runId,
+        cachedRun,
+        nestedRun,
+        lookUpStoredRun: !!shouldPersistSnapshot || !!options?.runId,
+      });
 
-    return run;
+      // Read again after the storage await: a held instance may have been evicted meanwhile.
+      const hooks = this.runCacheHooks(runIdToUse, () => run);
+      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion> =
+        this.liveRun(runIdToUse) ??
+        new EventedRun({
+          workflowId: this.id,
+          runId: runIdToUse,
+          parentWorkflow: stored?.parentWorkflow,
+          // A reopen without a resourceId keeps the one the run was stored under.
+          resourceId: options?.resourceId ?? stored?.resourceId,
+          isInternalWorkflow: this.isInternal,
+          executionEngine: this.executionEngine,
+          executionGraph: this.executionGraph,
+          serializedStepGraph: this.serializedStepGraph,
+          mastra: this.mastra,
+          retryConfig: this.retryConfig,
+          ...hooks,
+          workflowSteps: this.steps,
+          validateInputs: this.options?.validateInputs,
+          inputSchema: this.inputSchema,
+          stateSchema: this.stateSchema,
+          workflowEngineType: this.engineType,
+          tracingPolicy: this.options?.tracingPolicy,
+          storageVersion,
+        });
+
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
+
+      if (!existsInStorage && shouldPersistSnapshot) {
+        const initialSnapshot: WorkflowRunState = {
+          runId: runIdToUse,
+          status: 'pending',
+          value: {},
+          context: {} as WorkflowRunState['context'],
+          activePaths: [],
+          serializedStepGraph: this.serializedStepGraph,
+          activeStepsPath: {},
+          suspendedPaths: {},
+          resumeLabels: {},
+          waitingPaths: {},
+          result: undefined,
+          error: undefined,
+          timestamp: Date.now(),
+        };
+        await run.runStorage.writeSnapshot(
+          this.options?.pruneSnapshot && run.storageVersion === 1
+            ? this.options.pruneSnapshot({ snapshot: initialSnapshot, workflowStatus: 'pending' })
+            : initialSnapshot,
+          options?.resourceId,
+        );
+      }
+
+      return run;
+    };
+    // Only a caller-named run id can already have an instance; a minted one opens directly.
+    return options?.runId ? this.openRunOnce(runIdToUse, open) : open();
   }
 }
 
@@ -1945,6 +1973,7 @@ export class EventedRun<
       delay?: number;
     };
     cleanup?: () => void;
+    registration?: { evict(): void; reattach(): void };
     workflowSteps: Record<string, StepWithComponent>;
     validateInputs?: boolean;
     inputSchema?: StandardSchemaWithJSON<TInput>;
@@ -2019,15 +2048,7 @@ export class EventedRun<
     );
   }
 
-  async start({
-    inputData,
-    initialState,
-    requestContext,
-    perStep,
-    outputOptions,
-    tracingContext,
-    actor,
-  }: {
+  start(params: {
     inputData?: TInput;
     requestContext?: RequestContext;
     initialState?: TState;
@@ -2039,6 +2060,21 @@ export class EventedRun<
     tracingContext?: TracingContext;
     actor?: ActorSignal;
   }): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
+    return this.runExecution(executionEpoch => this.#executeStart(executionEpoch, params));
+  }
+
+  async #executeStart(
+    executionEpoch: number,
+    {
+      inputData,
+      initialState,
+      requestContext,
+      perStep,
+      outputOptions,
+      tracingContext,
+      actor,
+    }: Parameters<EventedRun<TEngineType, TSteps, TState, TInput, TOutput, TStorageVersion>['start']>[0],
+  ): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
     // Add validation checks
     if (this.serializedStepGraph.length === 0) {
       throw new Error(
@@ -2117,6 +2153,8 @@ export class EventedRun<
     };
 
     let result: WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>;
+    let wroteRunning = false;
+    let dispatched = false;
     try {
       await this.runStorage.writeSnapshot(
         this.executionEngine.options?.pruneSnapshot && this.storageVersion === 1
@@ -2124,6 +2162,7 @@ export class EventedRun<
           : initialRunSnapshot,
         this.resourceId,
       );
+      wroteRunning = true;
       result = await this.executionEngine.execute<
         TState,
         TInput,
@@ -2144,8 +2183,12 @@ export class EventedRun<
         perStep,
         outputOptions,
         storageVersion: this.storageVersion,
+        onDispatched: () => {
+          dispatched = true;
+        },
       });
     } catch (error) {
+      if (wroteRunning && !dispatched) await this.#failUndispatchedRun(error);
       this.completeWorkflowTracing(workflowSpan, {
         error: {
           ...executionFailureTermination(error),
@@ -2157,7 +2200,7 @@ export class EventedRun<
       throw error;
     }
 
-    this.workflowRunStatus = result.status;
+    this.applyExecutionStatus(result.status, executionEpoch);
     if (result.status === 'failed') {
       const err = result.error;
       this.completeWorkflowTracing(workflowSpan, {
@@ -2173,7 +2216,7 @@ export class EventedRun<
     }
 
     this.releaseWorkflowTracing(workflowSpan);
-    if (result.status !== 'suspended') this.cleanup?.();
+    await this.releaseAfterExecution(result.status, executionEpoch);
 
     return result;
   }
@@ -2183,19 +2226,27 @@ export class EventedRun<
    * Returns immediately with the runId. The workflow executes in the background via pubsub.
    * Use this when you don't need to wait for the result or want to avoid polling failures.
    */
-  async startAsync({
-    inputData,
-    initialState,
-    requestContext,
-    perStep,
-    actor,
-  }: {
+  startAsync(params: {
     inputData?: TInput;
     requestContext?: RequestContext;
     initialState?: TState;
     perStep?: boolean;
     actor?: ActorSignal;
   }): Promise<{ runId: string }> {
+    return this.runExecution((executionEpoch, holdUntil) => this.#executeStartAsync(executionEpoch, holdUntil, params));
+  }
+
+  async #executeStartAsync(
+    executionEpoch: number,
+    holdUntil: (work: Promise<unknown>) => void,
+    {
+      inputData,
+      initialState,
+      requestContext,
+      perStep,
+      actor,
+    }: Parameters<EventedRun<TEngineType, TSteps, TState, TInput, TOutput, TStorageVersion>['startAsync']>[0],
+  ): Promise<{ runId: string }> {
     // Add validation checks
     if (this.serializedStepGraph.length === 0) {
       throw new Error(
@@ -2239,6 +2290,10 @@ export class EventedRun<
       waitingPaths: {},
       timestamp: Date.now(),
     };
+    if (!this.mastra?.pubsub) {
+      throw new Error('Mastra instance with pubsub is required for workflow execution');
+    }
+
     await this.runStorage.writeSnapshot(
       this.executionEngine.options?.pruneSnapshot && this.storageVersion === 1
         ? this.executionEngine.options.pruneSnapshot({ snapshot: initialRunSnapshot, workflowStatus: 'running' })
@@ -2246,28 +2301,78 @@ export class EventedRun<
       this.resourceId,
     );
 
-    if (!this.mastra?.pubsub) {
-      throw new Error('Mastra instance with pubsub is required for workflow execution');
-    }
-
     // Dispatch-only callers do not own execution spans; the worker may run in
     // another process, so no local span or tracing registry entry is created here.
-    await this.mastra.pubsub.publish('workflows', {
-      type: 'workflow.start',
-      runId: this.runId,
-      data: {
+    // execute() still waits for the worker's finish event in the background so the
+    // workflow's onFinish/onError callbacks run, as they do for start(). (#29391)
+    let markDispatched!: () => void;
+    let isDispatched = false;
+    const dispatched = new Promise<void>(resolve => {
+      markDispatched = () => {
+        isDispatched = true;
+        resolve();
+      };
+    });
+    const execution = this.executionEngine
+      .execute<TState, TInput, WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>>({
         workflowId: this.workflowId,
         runId: this.runId,
-        prevResult: { status: 'success', output: inputDataToUse },
-        requestContext: requestContext.toJSON(),
-        actor,
+        resourceId: this.resourceId,
+        graph: this.executionGraph,
+        serializedStepGraph: this.serializedStepGraph,
+        input: inputDataToUse,
         initialState: initialStateToUse,
+        pubsub: this.mastra.pubsub,
+        retryConfig: this.retryConfig,
+        requestContext,
+        actor,
+        abortController: this.abortController,
         perStep,
-        ...(this.storageVersion === 2 && { storageVersion: 2 }),
-      },
-    });
+        storageVersion: this.storageVersion,
+        onDispatched: markDispatched,
+      })
+      .catch(async error => {
+        if (!isDispatched) await this.#failUndispatchedRun(error);
+        throw error;
+      });
 
-    // Return immediately without waiting for completion
+    // execute() only tracks the wait for the finish event. Nobody awaits this run's
+    // callbacks, so track the whole execution now, before the dispatch wait, so
+    // shutdown() drains them before it closes storage and pubsub. Failures before
+    // dispatch reject the caller below, so only later ones are logged here.
+    // `background` always fulfills, even if the logger throws, so shutdown's drain never
+    // sees a rejection from it and the release chain cannot raise an unhandled rejection.
+    const background = execution.then(
+      async result => {
+        // As start() does once it has the result: a finished run, or one suspended with
+        // its snapshot persisted, leaves the workflow's run cache. A resume that began
+        // meanwhile owns the run's status, but the release still counts this result.
+        if (this.isLatestExecution(executionEpoch)) this.applyExecutionStatus(result.status, executionEpoch);
+        try {
+          await this.releaseAfterExecution(result.status, executionEpoch);
+        } catch (error) {
+          try {
+            this.mastra?.getLogger()?.error(`[Workflow ${this.workflowId}] Releasing the run failed:`, error);
+          } catch {
+            // A failing logger must not fail the run's tracking or shutdown.
+          }
+        }
+      },
+      error => {
+        if (!isDispatched) return;
+        try {
+          this.mastra?.getLogger()?.error(`[Workflow ${this.workflowId}] Background execution failed:`, error);
+        } catch {
+          // A failing logger must not fail the run's tracking or shutdown.
+        }
+      },
+    );
+    holdUntil(background);
+    const releaseTracking = this.mastra.__trackEventedRun(background);
+    void background.then(releaseTracking);
+
+    // Surface subscribe/publish failures, but don't wait for the workflow to finish.
+    await Promise.race([dispatched, execution]);
     return { runId: this.runId };
   }
 
@@ -2457,6 +2562,24 @@ export class EventedRun<
     return this.streamOutput;
   }
 
+  /**
+   * The run was written as `running`, but its start event never reached a worker, so nothing
+   * will ever finish it. Record the failure instead of leaving it `running` forever.
+   */
+  async #failUndispatchedRun(error: unknown): Promise<void> {
+    try {
+      await this.runStorage.updateHeader({
+        status: 'failed',
+        expectedStatus: 'running',
+        error: getErrorFromUnknown(error).toJSON(),
+      });
+    } catch (persistError) {
+      this.mastra
+        ?.getLogger()
+        ?.error(`[Workflow ${this.workflowId}] Failed to mark undispatched run ${this.runId} as failed:`, persistError);
+    }
+  }
+
   async #claimResume(): Promise<void> {
     const claimed = await this.runStorage.updateHeader({ status: 'running', expectedStatus: 'suspended' });
 
@@ -2486,7 +2609,7 @@ export class EventedRun<
     });
   }
 
-  async resume<TResumeSchema>(params: {
+  resume<TResumeSchema>(params: {
     resumeData?: TResumeSchema;
     step?:
       | Step<string, any, any, TResumeSchema, any, any, TEngineType, any>
@@ -2505,7 +2628,15 @@ export class EventedRun<
       includeState?: boolean;
       includeResumeLabels?: boolean;
     };
+    tracingContext?: TracingContext;
   }): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
+    return this.runExecution(executionEpoch => this.#executeResume(executionEpoch, params));
+  }
+
+  async #executeResume(
+    executionEpoch: number,
+    params: Parameters<EventedRun<TEngineType, TSteps, TState, TInput, TOutput, TStorageVersion>['resume']>[0],
+  ): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
     const fgaProvider = this.mastra?.getServer()?.fga;
     if (fgaProvider && !this.isInternalWorkflow) {
       await requireFGA({
@@ -2680,6 +2811,7 @@ export class EventedRun<
         resumedFromSpanId: snapshot.tracingContext?.spanId,
       },
       tracingPolicy: this.tracingPolicy,
+      tracingContext: params.tracingContext,
       resumeFrom: snapshot.tracingContext,
       requestContext,
       mastra: this.mastra,
@@ -2791,7 +2923,7 @@ export class EventedRun<
         storageVersion: this.storageVersion,
       })
       .then(async result => {
-        this.workflowRunStatus = result.status;
+        this.applyExecutionStatus(result.status, executionEpoch);
         if (result.status === 'failed') {
           const error = result.error;
           this.completeWorkflowTracing(workflowSpan, {
@@ -2810,8 +2942,8 @@ export class EventedRun<
         if (result.status !== 'suspended') {
           // Closing here would finish the stream before resumeStream() sets its result.
           if (!this.#resumeStreamOwnsClose) this.closeStreamAction?.().catch(() => {});
-          this.cleanup?.();
         }
+        await this.releaseAfterExecution(result.status, executionEpoch);
 
         return result;
       })
@@ -2844,11 +2976,13 @@ export class EventedRun<
       await ack?.();
     };
 
-    this.mastra?.pubsub.subscribe(`workflow.events.v2.${this.runId}`, watchCb).catch(() => {});
-
-    return () => {
+    const unwatch = this.trackWatcher(() => {
       this.mastra?.pubsub.unsubscribe(`workflow.events.v2.${this.runId}`, watchCb).catch(() => {});
-    };
+    });
+    // A watcher that never subscribed receives nothing, so it must not keep a suspended run cached.
+    this.mastra?.pubsub.subscribe(`workflow.events.v2.${this.runId}`, watchCb).catch(() => unwatch());
+
+    return unwatch;
   }
 
   async watchAsync(cb: (event: WorkflowStreamEvent) => void | Promise<void>): Promise<() => void> {
@@ -2861,11 +2995,23 @@ export class EventedRun<
       await ack?.();
     };
 
-    await this.mastra?.pubsub.subscribe(`workflow.events.v2.${this.runId}`, watchCb).catch(() => {});
+    const subscribed = await this.mastra?.pubsub.subscribe(`workflow.events.v2.${this.runId}`, watchCb).then(
+      () => true,
+      () => false,
+    );
+    // A watcher that never subscribed receives nothing, so it must not keep a suspended run cached.
+    if (subscribed === false) return async () => {};
 
+    const unwatch = this.trackWatcher(() =>
+      this.mastra?.pubsub.unsubscribe(`workflow.events.v2.${this.runId}`, watchCb).catch(() => {}),
+    );
     return async () => {
-      await this.mastra?.pubsub.unsubscribe(`workflow.events.v2.${this.runId}`, watchCb).catch(() => {});
+      await unwatch();
     };
+  }
+
+  protected override _resolveTimetravelSnapshotState(snapshot: WorkflowRunState): Record<string, unknown> | undefined {
+    return snapshot.context.__state;
   }
 
   async cancel() {
@@ -2884,6 +3030,7 @@ export class EventedRun<
 
     // Update storage directly for immediate status update (same pattern as Inngest)
     await this.runStorage.updateHeader({ status: 'canceled' });
+    this.markCanceled();
 
     // End the whole span tree now: a step that ignores abortSignal keeps running, so the
     // execution engine may never unwind and no span in the tree would otherwise be ended.

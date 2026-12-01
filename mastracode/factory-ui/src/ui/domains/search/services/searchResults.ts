@@ -1,24 +1,27 @@
-import { cardContextSessions } from '@mastra/factory/work-items/card-context-sessions';
-import type { CardContextSession } from '@mastra/factory/work-items/card-context-sessions';
+import type {
+  SessionLinks,
+  SessionList,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { cardContextSessions } from '@internal/factory-contract';
+import type { CardContextSession, WorkItem, WorkItemSessionRef, FactoryUserSession } from '@internal/factory-contract';
 import { workItemNumber } from '@mastra/factory/work-items/card-number';
 import { matchesSearch, searchableCard } from '@mastra/factory/work-items/search-terms';
 import type { SearchableCard, SearchTerm } from '@mastra/factory/work-items/search-terms';
 
-import { boardOf } from '../../factory/boardFlow';
-import type { BoardInfo } from '../../factory/boardFlow';
-import type { WorkspacesData } from '../../../../hooks/useWorkspaces';
-import { SOURCE_LABELS } from '../../factory/boardItems';
-import { currentItemStageLabel } from '../../factory/boardStages';
-import { relationshipLabel, relationshipPath, workItemIdentifier } from '../../factory/services/relationships';
-import type { WorkItem, WorkItemSessionRef } from '../../factory/services/workItems';
-import { threadPath } from '../../workspaces/services/factoryPaths';
-import type { FactoryUserSession } from '../../workspaces/services/user-sessions';
+import {
+  boardOf,
+  currentItemStageLabel,
+  relationshipLabel,
+  workItemIdentifier,
+  CARD_SOURCES,
+} from '@mastra/playground-ui/domains/factory';
+import type { BoardInfo } from '@mastra/playground-ui/domains/factory';
 import {
   getFactorySessionKind,
   getReviewBranchIdentifier,
   getUserSessionLabel,
   isAutomaticUserSessionBranch,
-} from '../../workspaces/services/sessionPresentation';
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionPresentation';
 
 export interface SessionSearchResult {
   id: string;
@@ -26,8 +29,10 @@ export interface SessionSearchResult {
   title: string;
   context: readonly string[];
   identifier?: string;
-  /** The row's own words, which the palette's filter reads; see {@link matchingResults}. */
+  /** The row's own words, which the palette ranks; see {@link matchingResults}. */
   value: string;
+  /** The typed words, once the board's search has kept the row; see {@link matchingResults}. */
+  keywords?: readonly string[];
   /** What the shared search reads of the row: its card's, and its own words. */
   search: SearchableCard;
   path: string;
@@ -41,8 +46,10 @@ export interface WorkItemSearchResult {
   title: string;
   context: readonly string[];
   identifier?: string;
-  /** The row's own words, which the palette's filter reads; see {@link matchingResults}. */
+  /** The row's own words, which the palette ranks; see {@link matchingResults}. */
   value: string;
+  /** The typed words, once the board's search has kept the row; see {@link matchingResults}. */
+  keywords?: readonly string[];
   /** What the shared search reads of the row: its card's, and its own words. */
   search: SearchableCard;
   path: string;
@@ -91,20 +98,19 @@ function rowSearch(item: WorkItem | undefined, value: string): SearchableCard {
 }
 
 /**
- * The rows that answer every typed term, read by the board's own search (`matchesSearch`), each with
- * the typed words added to its `value`. The palette's filter keeps a row whose `value` holds every
- * typed word, so it keeps exactly these: `#12` never keeps `#123`, and a link to any page of a pull
- * request keeps the card it rides on. Render only these.
+ * The rows that answer every typed term, read by the board's own search (`matchesSearch`), each
+ * carrying the typed words as keywords. The palette keeps a row when every typed word is in its
+ * `value` or its keywords, so it keeps exactly these: `#12` never keeps `#123`, and a link to any page
+ * of a pull request keeps the card it rides on. Keywords rank below the row's own words, so a row
+ * found only through its links or ids shows after the rows whose title matches. Render only these.
  */
 export function matchingResults<T extends { value: string; search: SearchableCard }>(
   results: readonly T[],
   terms: readonly SearchTerm[],
-): readonly T[] {
+): readonly (T & { keywords?: readonly string[] })[] {
   if (terms.length === 0) return results;
-  const words = terms.map(term => term.word);
-  return results
-    .filter(result => matchesSearch(result.search, terms))
-    .map(result => ({ ...result, value: joinValue([result.value, ...words]) }));
+  const keywords = terms.map(term => term.word);
+  return results.filter(result => matchesSearch(result.search, terms)).map(result => ({ ...result, keywords }));
 }
 
 function buildValue(
@@ -129,7 +135,7 @@ function buildValue(
 }
 
 function createFactorySessionResult(
-  factoryId: string,
+  links: SessionLinks,
   session: FactoryUserSession,
   association: SessionWorkItem | undefined,
 ): SessionSearchResult {
@@ -155,13 +161,13 @@ function createFactorySessionResult(
     identifier,
     value,
     search: rowSearch(item, value),
-    path: threadPath(factoryId, { sessionId: session.sessionId, threadId }),
+    path: links.thread({ sessionId: session.sessionId, threadId }),
     preserveOrigin: true,
     updatedAt: item?.updatedAt ?? session.updatedAt,
   };
 }
 
-function createUserSessionResult(factoryId: string, session: FactoryUserSession): SessionSearchResult {
+function createUserSessionResult(links: SessionLinks, session: FactoryUserSession): SessionSearchResult {
   const kind = 'user-session';
   const title = getUserSessionLabel(session);
   const value = buildValue(session, kind, title, undefined, undefined);
@@ -173,7 +179,7 @@ function createUserSessionResult(factoryId: string, session: FactoryUserSession)
     context: isAutomaticUserSessionBranch(session) ? ['User session'] : ['User session', session.branch],
     value,
     search: rowSearch(undefined, value),
-    path: `/factories/${factoryId}/user/threads/${session.sessionId}`,
+    path: links.userThread(session.sessionId),
     preserveOrigin: false,
     updatedAt: session.updatedAt,
   };
@@ -198,8 +204,8 @@ function workItemsBySessionId(
 }
 
 export function createSessionSearchGroups(input: {
-  factoryId: string;
-  repositories: WorkspacesData[];
+  links: SessionLinks;
+  repositories: SessionList[];
   workItems: WorkItem[];
   /** The project's boards, once loaded, so each session reads by the phase it runs. */
   boards?: readonly BoardInfo[];
@@ -219,12 +225,12 @@ export function createSessionSearchGroups(input: {
 
   for (const repository of input.repositories) {
     for (const session of repository.workspaces) {
-      const result = createFactorySessionResult(input.factoryId, session, bySessionId.get(session.sessionId));
+      const result = createFactorySessionResult(input.links, session, bySessionId.get(session.sessionId));
       if (result.kind === 'review-session') review.push(result);
       else work.push(result);
     }
     for (const session of repository.userSessions) {
-      user.push(createUserSessionResult(input.factoryId, session));
+      user.push(createUserSessionResult(input.links, session));
     }
   }
 
@@ -235,9 +241,9 @@ export function createSessionSearchGroups(input: {
   };
 }
 
-function createWorkItemResult(factoryId: string, item: WorkItem, board: BoardInfo | undefined): WorkItemSearchResult {
+function createWorkItemResult(links: SessionLinks, item: WorkItem, board: BoardInfo | undefined): WorkItemSearchResult {
   const identifier = workItemIdentifier(item);
-  const sourceLabel = SOURCE_LABELS[item.source];
+  const sourceLabel = CARD_SOURCES[item.source].label;
   const stage = currentItemStageLabel(item, board);
   const number = workItemNumber(item);
   const value = joinValue([
@@ -259,7 +265,7 @@ function createWorkItemResult(factoryId: string, item: WorkItem, board: BoardInf
     identifier,
     value,
     search: rowSearch(item, value),
-    path: relationshipPath(item, factoryId),
+    path: links.workItemBoard(item),
     updatedAt: item.updatedAt,
     item,
   };
@@ -267,13 +273,13 @@ function createWorkItemResult(factoryId: string, item: WorkItem, board: BoardInf
 
 /** Board entries with no session to open: the cards nobody has started. */
 export function createWorkItemSearchResults(input: {
-  factoryId: string;
+  links: SessionLinks;
   /** The cards holding no session. */
   workItems: WorkItem[];
   /** The project's boards, once loaded, so each card's phase reads by its own board's name. */
   boards?: readonly BoardInfo[];
 }): WorkItemSearchResult[] {
   return input.workItems
-    .map(item => createWorkItemResult(input.factoryId, item, boardOf(input.boards, item)))
+    .map(item => createWorkItemResult(input.links, item, boardOf(input.boards, item)))
     .sort(newestFirst);
 }

@@ -22,9 +22,11 @@
 import { existsSync } from 'node:fs';
 
 import { MastraAuthStudio } from '@mastra/auth-studio';
+import { MastraAuthWorkos } from '@mastra/auth-workos';
 import { prepareAgentControllerMount } from '@mastra/code-sdk';
 import type { MastraCodeConfig } from '@mastra/code-sdk';
 import { getDynamicMemory } from '@mastra/code-sdk/agents/memory';
+import type { MemoryEmbedder } from '@mastra/code-sdk/agents/memory';
 import { resolveKnowledgeSessionScopes } from '@mastra/code-sdk/knowledge-scope';
 import { getGlobalMcpPath } from '@mastra/code-sdk/mcp/config';
 import type { BuiltinToolId } from '@mastra/core/agent-controller';
@@ -34,18 +36,22 @@ import { EventEmitterPubSub } from '@mastra/core/events';
 import type { PubSub } from '@mastra/core/events';
 import { Knowledge } from '@mastra/core/knowledge';
 import type { Mastra } from '@mastra/core/mastra';
+import { TITLE_PINNED_THREAD_METADATA_KEY } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { hasAuthInit, isUserProvider } from '@mastra/core/server';
 import type { IMastraAuthProvider } from '@mastra/core/server';
 import type { InlineSkill } from '@mastra/core/skills';
 import type { FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
 import { readObjective, resolveGoalStore, writeObjective } from '@mastra/core/tools';
-import type { MastraVector } from '@mastra/core/vector';
+import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from '@mastra/core/vector';
+import type { MastraWorker } from '@mastra/core/worker';
+import type { AnyWorkflow } from '@mastra/core/workflows';
 import { describeFactorySandbox, isFactorySandbox } from '@mastra/core/workspace';
 import type { FactorySandbox, FactorySandboxDescription, WorkspaceSandbox } from '@mastra/core/workspace';
 import {
   buildAuthDisabledRoutes,
   buildAuthRoutes,
+  authProviders,
   createFactoryAuthGate,
   createFactoryInteractiveMarker,
   createFactoryRouteAuth,
@@ -54,6 +60,11 @@ import {
   getFactoryAuthUserId,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
+import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
+import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
+import { createDispatcherBoardEngine } from './board-engine/engine.js';
+import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
 import type { BoardWriter } from './boards/board-writes.js';
 import { isDefinedBoard } from './boards/define-board.js';
@@ -61,6 +72,7 @@ import {
   boardForWorkItem,
   boundChangeRequestNumber,
   createBoardRegistry,
+  FACTORY_AGENT_ID,
   isTerminalWorkItem,
   REVIEW_CONTEXT,
 } from './boards/index.js';
@@ -71,7 +83,7 @@ import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
 import { EnvironmentBuildRunner } from './environment/build-runner.js';
 import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
-import { touchFeed } from './feed-events.js';
+import { announceMove, touchFeed } from './feed-events.js';
 import type { FactoryIntegration, IntegrationPostToolContext, IntegrationTools } from './integrations/base.js';
 import { reconcileGithubAcceptanceLabels } from './integrations/github/acceptance-labels.js';
 import type { GithubRuleOverrides } from './integrations/github/default-rules.js';
@@ -81,6 +93,7 @@ import {
   linkedGithubProjectRepositoryIds,
   linkedGithubSlugsByOrg,
 } from './integrations/github/issue-intake.js';
+import { getGithubPatStrict } from './integrations/github/pat.js';
 import {
   recordFactoryPullRequestProvenance,
   resolveFactoryPullRequestParentWorkItemId,
@@ -94,11 +107,11 @@ import { isFactoryGithubLogin, trustedCollaborator } from './integrations/github
 import { dismissStaleFactoryReviews } from './integrations/github/stale-reviews.js';
 import type { GitLabIntegrationBase } from './integrations/gitlab/integration.js';
 import { KeptCards } from './integrations/kept-cards.js';
-import { PlatformApiClient, platformApiClientConfigFromEnv } from './integrations/platform/api-client.js';
 import {
   buildConnectToolListRoute,
   buildConnectToolsRoute,
   buildPlatformConnectRoutes,
+  isPlatformConnectProviderSource,
 } from './integrations/platform/connect/routes.js';
 import type { ConnectToolsSetupMissing, ConnectToolsSource } from './integrations/platform/connect/routes.js';
 import {
@@ -106,12 +119,22 @@ import {
   projectConnectTools,
   resolveToolsInTime,
 } from './integrations/platform/connect/session-tools.js';
+import {
+  PLATFORM_CONNECT_EVENT_POLLER_STORAGE_ID,
+  PlatformConnectEventPoller,
+} from './integrations/platform/foundation/connect-event-poller.js';
+import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
+import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
-import { buildFactoryMcpRoutes, resolveMcpAuthorizationServers } from './mcp/routes.js';
+import { createWorkosMcpCallerResolver } from './mcp/caller.js';
+import { buildFactoryMcpRoutes, factoryMcpResource, resolveMcpAuthorizationServers } from './mcp/routes.js';
 import type { FactoryMcpConfig } from './mcp/routes.js';
+import { createMcpTokenVerifier } from './mcp/token.js';
+import { resolveFactoryEmbedder } from './memory-embedder.js';
 import {
   FactoryMetrics,
   installFactoryMetrics,
@@ -120,6 +143,8 @@ import {
   startFactoryMetrics,
 } from './metrics/index.js';
 import type { FactoryMetricsOptions } from './metrics/index.js';
+import { instrumentSessionFirstOutput } from './metrics/session.js';
+import { createBoardRunGuard } from './routes/board-run-guard.js';
 import { resolveDeploymentModelProviders } from './routes/config.js';
 import {
   createCustomProvidersPrimer,
@@ -131,7 +156,7 @@ import { ProjectRoutes } from './routes/projects.js';
 import { tenantOrgId } from './routes/provider-credentials.js';
 import { createRunStopMarker } from './routes/run-stop-marker.js';
 import { SandboxEnvRoutes } from './routes/sandbox-envs.js';
-import { createSessionAccessGuard } from './routes/session-access.js';
+import { canViewSourceControlSession, createSessionAccessGuard } from './routes/session-access.js';
 import { assembleFactoryApiRoutes, buildIntegrationContext } from './routes/surface.js';
 import type { FactoryApiRoutesDeps } from './routes/surface.js';
 import { TelemetryRoutes } from './routes/telemetry.js';
@@ -141,6 +166,7 @@ import {
   registerTenantCredentialResolver,
 } from './routes/tenant-credentials.js';
 import {
+  findSessionRunBinding,
   readFactorySessionScope,
   resolveFactorySessionAddress,
   restorePromptCheckoutTrust,
@@ -148,10 +174,11 @@ import {
 import { FactoryDecisionDispatcher } from './rules/dispatcher.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
+import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
 import { FactoryPhaseStateProcessor, reportMemorySettingsUnavailable } from './rules/processor.js';
 import { createReviewSourceTool, resolveReviewSourceUiOrigin } from './rules/review-source-tool.js';
 import { createTerminalStageCleanup } from './rules/terminal-cleanup.js';
-import { createFactoryTransitionTools } from './rules/tools.js';
+import { createFactoryOutcomeTools } from './rules/tools.js';
 import { FactoryTransitionService } from './rules/transition-service.js';
 import { assertFactoryConfigVersion, DEFAULT_FACTORY_CONFIG_VERSION } from './rules/validation.js';
 import { CallbackFactorySandbox } from './sandbox/callback-factory-sandbox.js';
@@ -182,6 +209,7 @@ import { hydrateSessionMemorySettings } from './session/memory-settings-hydratio
 import { hasResolvedOrg } from './session/org-seed.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
+import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
 import { recordRunRepositoryChoice, selfReviewApprovedHead } from './session/self-review-gate.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
@@ -189,7 +217,6 @@ import { createSessionActivityMiddleware, SessionUnloader } from './session/sess
 import type { IdleSessionUnloadOptions } from './session/session-unloader.js';
 import type { ReviewedChangeRequest } from './session/source-control-tools.js';
 import { createSourceControlTools, resolveReviewedChangeRequest } from './session/source-control-tools.js';
-import { resolveFactoryThinkingLevel } from './session/thinking-default.js';
 import { observeSessionThreadStamp } from './session/thread-session-stamp.js';
 import { observeSessionThreadTitle } from './session/thread-title-mirror.js';
 import { FactoryWorkItemStateProcessor } from './session/work-item-state-processor.js';
@@ -215,6 +242,7 @@ import { IntakeStorage } from './storage/domains/intake/base.js';
 import { IntegrationStorage } from './storage/domains/integrations/base.js';
 import { MemorySettingsStorage } from './storage/domains/memory-settings/base.js';
 import { ModelDefaultsStorage } from './storage/domains/model-defaults/base.js';
+import { OpenRunsStorage } from './storage/domains/open-runs/base.js';
 import { factoryProjectSettingsUserId, FactoryProjectsStorage } from './storage/domains/projects/base.js';
 import { QueueHealthStorage } from './storage/domains/queue-health/base.js';
 import { SandboxEnvsStorage } from './storage/domains/sandbox-envs/base.js';
@@ -237,15 +265,21 @@ import type { FactoryToolDependencies } from './tools/index.js';
 import {
   createSessionApprovalNotifier,
   createSessionRunEndReporter,
+  createEnvironmentBuildNotifier,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
 import type { FactoryReporting } from './tools/reports.js';
-import { observeSessionRunReports } from './tools/run-watch.js';
+import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
-import { createWorkspaceFactory, FACTORY_PLANS_DIR, FactoryWorkspaceRegistry } from './workspace.js';
+import {
+  createWorkspaceFactory,
+  FACTORY_PLANS_DIR,
+  FactoryWorkspaceRegistry,
+  isActiveReviewBinding,
+} from './workspace.js';
 import type { FactorySandboxStart } from './workspace.js';
 
 type BuildApiRoutesDeps = Pick<FactoryApiRoutesDeps, 'controller' | 'authStorage'>;
@@ -302,6 +336,16 @@ export interface MastraFactoryConfig {
    */
   vector?: MastraVector;
   /**
+   * Embedder for recall vectors, shared by every agent's memory in this deployment: a
+   * `provider/model` string (e.g. `'openai/text-embedding-3-small'`), a Mastra gateway id or an AI
+   * SDK embedding model. Requires `vector`. Built once at construction on the operator's key,
+   * so a missing provider key throws here. Omitted → local `fastembed.small` (bge-small, 384
+   * dimensions) on this host. See "Recall embedder" in the README.
+   */
+  embedder?: MemoryEmbedder;
+  /** Options passed to every embedding call, e.g. provider options or headers. */
+  embedderOptions?: MastraEmbeddingOptions;
+  /**
    * Host-owned Knowledge runtime. Factory registers this exact instance under its `id` and uses that
    * key for its read surfaces; pass `{ key, instance }` to register it under another key. Omitted,
    * Knowledge stays off.
@@ -338,8 +382,10 @@ export interface MastraFactoryConfig {
    */
   publicUrl?: string;
   /**
-   * The Factory MCP server at `/web/factory/projects/:projectId/mcp`, which lets
-   * MCP clients such as ChatGPT use the Factory tools as the signed-in user.
+   * The Factory MCP server at `<publicUrl>/mcp`, which lets MCP clients such
+   * as Claude and ChatGPT use the Factory tools as the signed-in user. It
+   * serves the organization's only Factory project, and accepts only access
+   * tokens issued for this URL (RFC 8707 Resource Indicators).
    * On by default with Mastra Platform auth; other providers need
    * `authorizationServers` set. Pass `false` to turn it off.
    */
@@ -400,6 +446,13 @@ export interface MastraFactoryConfig {
   tools?: FactoryTools;
   /** Background Factory dispatcher configuration. */
   dispatcher?: MastraFactoryDispatcherConfig;
+  /**
+   * Builds the board engine every stage move goes through: a person's move, the chat move tool,
+   * card creation, a run start, an agent's move or verdict and tool-result rules. Defaults to
+   * `createDispatcherBoardEngine`, which commits each move at once and runs its follow-up work on
+   * the decision dispatcher.
+   */
+  boardEngine?: FactoryBoardEngineFactory;
   /**
    * Deployment-stable secret for signing integration OAuth `state` values.
    * Omitted → a per-process random secret, which is fine for single-process
@@ -468,6 +521,16 @@ export interface MastraFactoryConfig {
   includeDefaultBoards?: boolean;
 
   /**
+   * Stores new runs of Factory's own workflows (the board engine's `factory-board` workflow and the
+   * environment build workflow) in workflow storage version 2, a run header plus per-step entries,
+   * so each write sends only what changed. Runs already stored keep the version they started on.
+   * Needs a storage adapter that supports it (`@mastra/pg`, `@mastra/libsql`). Default: `false`.
+   *
+   * @experimental
+   */
+  experimentalWorkflowStorageV2?: boolean;
+
+  /**
    * Platform-specific overrides.
    */
   platform?: {
@@ -513,6 +576,12 @@ export interface MastraFactoryDispatcherConfig {
 }
 
 const CONTROLLER_ID = 'code';
+/** How often each process looks for cards whose automation is past its deadline. */
+const SWEEP_INTERVAL_MS = 60_000;
+/** How long shutdown waits for a sweep going to finish. */
+const SWEEP_DRAIN_MS = 10_000;
+/** How often an engine that adopts cards walks every open card again, past the walk at boot. */
+const ADOPTION_INTERVAL_MS = 5 * 60_000;
 
 /**
  * Providers whose sandbox a session's agent may recreate itself. Each needs
@@ -660,6 +729,8 @@ export class MastraFactory {
     | undefined;
   readonly #skills: readonly InlineSkill[];
   readonly #configVersion: string;
+  /** Recall embedder, built once from `config.embedder`. Undefined → the SDK's local fastembed. */
+  readonly #embedder: MastraEmbeddingModel<string> | undefined;
   #prepared: Awaited<ReturnType<typeof prepareAgentControllerMount>> | undefined;
   #dispatcher: FactoryDecisionDispatcher | undefined;
   /** Names this replica on the dispatch-wake topic so it can skip its own echoes. */
@@ -678,6 +749,13 @@ export class MastraFactory {
   #stopMetrics: (() => Promise<void>) | undefined;
   /** Environment builds through the sandbox's `builds`; undefined when the sandbox has none. */
   #environmentBuilds: EnvironmentBuildRunner | undefined;
+  /** The board engine's own workflows, registered with Mastra next to Factory's. */
+  #boardEngineWorkflows: Readonly<Record<string, AnyWorkflow>> | undefined;
+  #boardEngine: FactoryBoardEngine | undefined;
+  #stopSweeps: (() => Promise<void>) | undefined;
+  /** Puts the open cards no board run holds yet on one; set when the engine can adopt cards. */
+  #adoptOpenCards: ((signal: AbortSignal) => Promise<AdoptOpenCardsResult>) | undefined;
+  #stopAdoption: (() => Promise<void>) | undefined;
   /** The background session resource migration; resolves `true` when it moved run bindings. */
   #sessionResourceMigration: Promise<boolean> | undefined;
   #workItemSplitBackfill: { controller: AbortController; promise: Promise<void> } | undefined;
@@ -699,6 +777,13 @@ export class MastraFactory {
     if (!hostScopes.resolved) throw new Error(`MastraFactory: 'scopes': ${hostScopes.reason}`);
     if (config.includeDefaultBoards !== undefined) warnIncludeDefaultBoards();
     this.#boards = createBoardRegistry({ boards: config.boards });
+    // The dispatcher fails every run such a phase queues (`unsupported_agent`): refuse the board before a card enters it.
+    const strays = findUnknownAgentPhases(this.#boards, FACTORY_AGENTS).map(
+      ({ boardId, phaseId, agentId }) => `board '${boardId}' phase '${phaseId}' runs on agent '${agentId}'`,
+    );
+    if (strays.length > 0) {
+      throw new Error(`MastraFactory: ${strays.join(', ')}, but Factory runs only '${FACTORY_AGENT_ID}'.`);
+    }
     warnDefinedBoards(this.#boards);
     if ('rules' in config) {
       throw new Error(
@@ -718,6 +803,7 @@ export class MastraFactory {
       console.warn(`[factory] ${problem}`);
     }
     this.#configVersion = assertFactoryConfigVersion(config.configVersion ?? DEFAULT_FACTORY_CONFIG_VERSION);
+    this.#embedder = resolveFactoryEmbedder(config);
     // Knowledge pages and sessions both read `scopes`, checked above; a copy keeps a caller's later edits out.
     this.#config = { ...config, ...(config.scopes && { scopes: [...config.scopes] }) };
     this.#metrics = new FactoryMetrics(resolveMetricsConfig(config.metrics), metricsService());
@@ -748,7 +834,7 @@ export class MastraFactory {
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
    * project must have it, while a board for `'all'` projects may only run the app's skills. Each write is audited
    * as `factory.board.created` or `factory.board.updated` by `system:factory`. Refusals throw a
-   * `BoardWriteError` (`invalid_board`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
+   * `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
    * still has an open card in the project, `project_not_found`). Projects are written one at a
    * time and the call stops at the first one that refuses: the projects before it keep the board,
@@ -869,6 +955,9 @@ export class MastraFactory {
     const allowedOrigins = (this.#config.allowedOrigins ?? []).map(o => o.replace(/\/+$/, '')).filter(Boolean);
     const storage = instrumentAsyncMethods(this.#config.storage, 'storage');
     const vector = this.#config.vector;
+    // Every Memory over these vectors must embed with the same model, or recall would compare
+    // vectors from different models.
+    const embedding = { embedder: this.#embedder, embedderOptions: this.#config.embedderOptions };
     const pubsub = this.#config.pubsub;
     // One bus for board events: a second fallback instance would leave SSE
     // subscribers and producers on different emitters in single-process runs.
@@ -894,7 +983,20 @@ export class MastraFactory {
     const deploymentModelProviders = resolveDeploymentModelProviders(this.#config.deploymentModelProviders);
     // One RouteAuth seam per boot, closed over the resolved provider. Every
     // factory route module receives this handle — no service locator.
-    const routeAuth = createFactoryRouteAuth(auth);
+    // Tokens issued for the MCP endpoint are refused on every other route, and
+    // so is any audience-bound token where the provider doesn't check `aud`.
+    const authOptions = {
+      mcpResource: factoryMcpResource(publicOrigin),
+      refuseAudienceBoundTokens: (provider: IMastraAuthProvider) =>
+        provider instanceof MastraAuthWorkos || provider instanceof MastraAuthStudio,
+    };
+    // Inside a `CompositeAuth` too: the MCP endpoint resolves WorkOS callers
+    // through WorkOS, and honors Platform auth's pinned organization.
+    const workosAuth = authProviders(auth).find((p): p is MastraAuthWorkos => p instanceof MastraAuthWorkos);
+    const pinnedOrganizationId = authProviders(auth).find(
+      (p): p is MastraAuthStudio => p instanceof MastraAuthStudio,
+    )?.pinnedOrganizationId;
+    const routeAuth = createFactoryRouteAuth(auth, authOptions);
     const mcpConfig = this.#config.mcp;
     const mcpAuthorizationServers =
       mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
@@ -1052,6 +1154,7 @@ export class MastraFactory {
     const channelIdentityStorage = storage.registerDomain(new ChannelIdentityStorage());
     const skillOverridesStorage = storage.registerDomain(new SkillOverridesStorage());
     const voiceSettingsStorage = storage.registerDomain(new VoiceSettingsStorage());
+    const openRunsStorage = storage.registerDomain(new OpenRunsStorage());
     // Every app-table domain handle the route builders and integrations need,
     // threaded explicitly (no service locator).
     const domains = {
@@ -1328,7 +1431,7 @@ export class MastraFactory {
           const memory = await mastraStorage.getStore('memory');
           if (!memory) return false;
           // The sessions' own Memory, so a moved thread takes its observation vectors along.
-          const sessionMemory = getDynamicMemory(mastraStorage, vector);
+          const sessionMemory = getDynamicMemory(mastraStorage, vector, undefined, embedding);
           const report = await migrateSessionResources({
             sessions: sourceControlStorage,
             workItems: workItemsStorage,
@@ -1565,6 +1668,67 @@ export class MastraFactory {
             : {}),
         })
       : undefined;
+    const workflowStorageVersion = this.#config.experimentalWorkflowStorageV2 ? 2 : 1;
+    let boardEngineEra: string | undefined;
+    const boardEngine = transitionService
+      ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
+          transitionService,
+          workItems: workItemsStorage,
+          boards,
+          workflowStorageVersion,
+          audit: auditDomain,
+          era: () => boardEngineEra,
+          // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
+          runs: {
+            inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
+            // A run parked on a person's answer outlives the process only as a suspended run of the code agent.
+            parked: async card => {
+              const agent = this.#prepared?.base.codeAgent;
+              if (!agent) return false;
+              const seats = (
+                await workItemsStorage.listRunBindings(card.orgId, card.factoryProjectId, card.workItemId)
+              ).filter(binding => binding.status === 'active' && binding.role === card.role);
+              for (const seat of seats) {
+                const { runs } = await agent.listSuspendedRuns({
+                  threadId: seat.threadId,
+                  resourceId: seat.resourceId,
+                });
+                if (runs.length > 0) return true;
+              }
+              return false;
+            },
+            // A person stops only the runs of sessions they may drive, as the session's Stop does.
+            stop: async (card, by) =>
+              (await this.#dispatcher?.stopRunsOnCard(
+                card,
+                by &&
+                  (async sessionId => {
+                    const session = await sourceControlSessions.getBySessionId(sessionId);
+                    return !session || canViewSourceControlSession(session, { orgId: card.orgId, userId: by.userId });
+                  }),
+              )) ?? false,
+          },
+        })
+      : undefined;
+    // An engine that adopts cards keeps records of them; a boot that switches between such an engine
+    // and one that keeps none starts a new era, and the records of the one before no longer count.
+    if (boardEngine) boardEngineEra = await workItemsStorage.enterBoardEngineEra(boardEngine.adopt !== undefined);
+    this.#boardEngineWorkflows = boardEngine?.workflows;
+    this.#boardEngine = boardEngine;
+    if (boardEngine?.adopt && storage.isDomainReady('projects')) {
+      this.#adoptOpenCards = async signal => {
+        // A process booted since may have started another era. Every walk takes up the deployment's
+        // current one, so replicas booted in different eras stop taking each other's cards on.
+        boardEngineEra = (await workItemsStorage.readBoardEngineEra()) ?? boardEngineEra;
+        return adoptOpenCards({
+          engine: boardEngine,
+          projects: factoryProjectsStorage,
+          workItems: workItemsStorage,
+          boards,
+          signal,
+        });
+      };
+    }
     // Set once the API routes mount with the live controller; tools and processors read parked runs through it.
     let liveSessions: LiveSessions | undefined;
     // One set of storage and services behind the Factory tools, shared by agent sessions and the MCP endpoint.
@@ -1579,12 +1743,14 @@ export class MastraFactory {
             intakeRoutes: storedBoardsStorage,
           }
         : {}),
-      transitionService,
+      boardEngine,
       auditRecorder: auditDomain,
       sessions: sourceControlSessions,
       sessionModel: {
         projects: factoryProjectsStorage,
         modelDefaults: modelDefaultsStorage,
+        // `this.#prepared` is assigned below; tools only run once the mount is up.
+        localAuthStorage: () => this.#prepared?.base.authStorage,
         ...(auth
           ? {
               tenantCatalog: {
@@ -1615,7 +1781,16 @@ export class MastraFactory {
               : undefined,
             logger: { info: (msg, meta) => console.info(`[Mastra Factory] ${msg}`, meta ?? {}) },
           },
-          { getMastra: () => this.#prepared?.base.controller.getMastra() },
+          {
+            getMastra: () => this.#prepared?.base.controller.getMastra(),
+            storageVersion: workflowStorageVersion,
+            // Only sessions whose command was refused for the build hear how it ended.
+            notifySession: createEnvironmentBuildNotifier({
+              reporting: factoryReporting,
+              currentThreadId: async sessionId =>
+                (await this.#prepared?.base.controller.getSession(sessionId))?.thread.getId() ?? undefined,
+            }),
+          },
         )
       : undefined;
     const environmentBuilds = this.#environmentBuilds;
@@ -1725,19 +1900,7 @@ export class MastraFactory {
           }
         : {}),
       ...(sessionRetirement ? { sessionRetirement } : {}),
-      ...(workItemsReady
-        ? {
-            workItems: workItemsStorage,
-            controller: {
-              getSession: async (sessionId: string) => this.#prepared?.base.controller.getSession(sessionId),
-              setThreadModel: async (args: { resourceId: string; threadId: string; modelId: string }) => {
-                const controller = this.#prepared?.base.controller;
-                if (!controller) throw new Error('Factory controller is not ready.');
-                return controller.setThreadModel(args);
-              },
-            },
-          }
-        : {}),
+      ...(workItemsReady ? { workItems: workItemsStorage } : {}),
     });
     // The row follows whoever pays for the request, so its memory model is one their credentials reach.
     const memorySettingsRowKey = async (requestContext: RequestContext, binding: FactoryRunBindingRecord | null) => {
@@ -1769,23 +1932,25 @@ export class MastraFactory {
       const record = await memorySettingsStorage.get(await memorySettingsRowKey(requestContext, binding));
       requestContext.set('mastra__factoryMemorySettings', record);
     };
-    // Thinking defaults come from the session's defaults set, never the host's settings.json.
-    const resolveDefaultThinkingLevel = (requestContext: RequestContext | undefined) =>
-      resolveFactoryThinkingLevel(requestContext, {
-        projects: factoryProjectsStorage,
-        sourceControl: sourceControlSessions,
-        workItems: workItemsStorage,
-        modelDefaults: modelDefaultsStorage,
-      });
+    const routedDefaultsDeps = {
+      projects: factoryProjectsStorage,
+      sourceControl: sourceControlSessions,
+      workItems: workItemsStorage,
+      modelDefaults: modelDefaultsStorage,
+    };
+    const resolveRoutedDefaults = (requestContext: RequestContext | undefined) =>
+      resolveRoutedModelDefaults(requestContext, routedDefaultsDeps);
     const factoryProcessor = workItemsReady
       ? new FactoryPhaseStateProcessor({
           configVersion,
           storage: workItemsStorage,
           boards: boards,
           loadMemorySettings,
-          defaultThinkingLevel: resolveDefaultThinkingLevel,
+          defaultThinkingLevel: async requestContext => (await resolveRoutedDefaults(requestContext)).thinkingLevel,
           onBoundThreadRun: () => this.#dispatcher?.noteBoundThreadRun(),
-          ...(transitionService ? { transitionService } : {}),
+          isThreadRunning: threadId =>
+            this.#prepared?.base.controller.listActiveThreadRuns().some(run => run.threadId === threadId) ?? false,
+          ...(boardEngine ? { boardEngine } : {}),
           ...(githubIntegration
             ? {
                 recordPullRequestProvenance: (input: Parameters<typeof recordFactoryPullRequestProvenance>[4]) =>
@@ -1880,7 +2045,7 @@ export class MastraFactory {
     const connectToolsList: ConnectToolsSource | { missing: ConnectToolsSetupMissing } =
       'projectId' in connectSetup
         ? {
-            client: new PlatformApiClient(platformApiClientConfigFromEnv()),
+            client: createPlatformConnectClient(),
             projectId: connectSetup.projectId,
             toolsSource: connectToolsSource,
             resolveTools:
@@ -1911,7 +2076,9 @@ export class MastraFactory {
         plansDir: FACTORY_PLANS_DIR,
         // Subagents are disabled, matching the Mastra Code TUI default.
         subagents: [],
-        resolveDefaultThinkingLevel: ({ requestContext }) => resolveDefaultThinkingLevel(requestContext),
+        resolveDefaultThinkingLevel: async ({ requestContext }) =>
+          (await resolveRoutedDefaults(requestContext)).thinkingLevel,
+        resolveModelRoute: ({ requestContext }) => resolveSessionModelRoute(requestContext, routedDefaultsDeps),
         workspace: createWorkspaceFactory({
           skills: this.#skills,
           ...(storage.isDomainReady('skill-overrides') ? { skillOverrides: skillOverridesStorage } : {}),
@@ -1930,6 +2097,15 @@ export class MastraFactory {
               : [],
           ),
           ...(factoryProjectsStorage ? { projects: factoryProjectsStorage } : {}),
+          ...(this.#environmentBuilds
+            ? {
+                onSandboxCreated: this.#environmentBuilds.onSandboxCreated,
+                // Sessions leave setup to the build only when a build can run; otherwise they run it themselves.
+                ...(this.#environmentBuilds.canBuild
+                  ? { awaitEnvironmentBuild: this.#environmentBuilds.awaitEnvironmentBuild }
+                  : {}),
+              }
+            : {}),
           sandboxEnvs: sandboxEnvsStorage,
           ...(workItemsStorage ? { workItems: workItemsStorage } : {}),
           workspaceRegistry,
@@ -2089,7 +2265,7 @@ export class MastraFactory {
           ...integrations.flatMap(integration => integration.processors?.output ?? []),
           new FactoryReplyCredentialProcessor(),
         ],
-        ...(vector ? { vector } : {}),
+        ...(vector ? { vector, ...embedding } : {}),
         extraTools: async ({ requestContext }: { requestContext: RequestContext }) => {
           const tools: IntegrationTools = {};
           const toolOwners = new Map<string, string>();
@@ -2125,19 +2301,44 @@ export class MastraFactory {
                             sourceControl,
                             target,
                           }),
+                        // Only GitHub separates the reviewer's identity from the
+                        // App's. A review session signs its verdict with the
+                        // configured reviewer PAT (a plain token, never a
+                        // Connect/acting-user write) so a separate account — not
+                        // the App that authored the pull request — posts the
+                        // approval; outside an active review session, or without
+                        // a token, the App keeps posting.
+                        reviewConnection: async ({ providerId, orgId }) => {
+                          if (providerId !== 'github' || !githubIntegration) return undefined;
+                          // A lookup that throws aborts the review rather than
+                          // re-publish it as the App.
+                          const binding = await findSessionRunBinding(requestContext, workItemsStorage);
+                          if (!isActiveReviewBinding(binding, orgId)) return undefined;
+                          // Strict read: a settings failure rejects rather than
+                          // reading as "no PAT configured", so a review is never
+                          // published as the App on a credential lookup that
+                          // failed. Only a successful read with neither token
+                          // falls back to the App.
+                          const token = await getGithubPatStrict(
+                            () => githubIntegration.integrationStorage,
+                            orgId,
+                            'reviewer',
+                          );
+                          return token ? { type: 'oauth', accessToken: token } : undefined;
+                        },
                       },
                     }
                   : {}),
               }),
             );
           }
-          if (workItemsStorage && transitionService) {
+          // Outcomes become moves only through the board engine, so no engine means no outcome tool.
+          if (workItemsStorage && boardEngine) {
             mergeTools(
               'factory',
-              await createFactoryTransitionTools({
+              await createFactoryOutcomeTools({
                 requestContext,
                 storage: workItemsStorage,
-                transitionService,
                 boards: boards,
                 // Heals crash-resumed sessions: recovered addresses re-seed
                 // projectRepositoryId/baseRef from the source session record.
@@ -2220,7 +2421,13 @@ export class MastraFactory {
               }
             }
             if (integration.agentTools) {
-              mergeTools(integration.id, await integration.agentTools({ requestContext }));
+              try {
+                mergeTools(integration.id, await integration.agentTools({ requestContext }));
+              } catch (error) {
+                console.warn(
+                  `[factory] ${integration.id} tools are unavailable for this run: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              }
             }
             if (integration.sessionTools) {
               mergeTools(integration.id, integration.sessionTools({ requestContext }));
@@ -2279,12 +2486,19 @@ export class MastraFactory {
           // `apiRoutes` (not plain Hono routes) because the entry can't touch the
           // Hono app the deployer generates. `requiresAuth: false`; the gate
           // skips `/auth/*`. Auth-disabled mode still answers `/auth/me` (404).
-          ...(auth ? buildAuthRoutes(auth, { publicUrl: publicOrigin }) : buildAuthDisabledRoutes()),
+          ...(auth ? buildAuthRoutes(auth, { ...authOptions, publicUrl: publicOrigin }) : buildAuthDisabledRoutes()),
           ...(mcpEnabled
             ? buildFactoryMcpRoutes({
-                auth: routeAuth,
+                verifyAccessToken: createMcpTokenVerifier({
+                  authorizationServers: mcpAuthorizationServers,
+                  resource: authOptions.mcpResource,
+                  ...(workosAuth
+                    ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
+                    : {}),
+                }),
                 publicOrigin,
                 authorizationServers: mcpAuthorizationServers,
+                ...(pinnedOrganizationId ? { organizationId: pinnedOrganizationId } : {}),
                 projects: factoryProjectsStorage,
                 sourceControls: sourceControlHandles,
                 tools: factoryToolDeps,
@@ -2296,6 +2510,7 @@ export class MastraFactory {
             controllerId: CONTROLLER_ID,
             controller,
             liveSessions: (liveSessions = liveSessionsTouchingTheFeed(controller, eventBus, sourceControlSessions)),
+            announceMove: (scope, move) => announceMove(eventBus, scope, move),
             auth: routeAuth,
             ...(auth && isUserProvider(auth) ? { users: auth } : {}),
             authStorage,
@@ -2312,12 +2527,20 @@ export class MastraFactory {
             sessionRetirement,
             moveThread: async ({ threadId, resourceId }) => {
               // The sessions' own Memory, so a moved thread takes its observation vectors along.
-              const sessionMemory = getDynamicMemory(storage.getMastraStorage(), vector);
+              const sessionMemory = getDynamicMemory(storage.getMastraStorage(), vector, undefined, embedding);
               await sessionMemory({ requestContext: new RequestContext() }).updateThreadResourceId({
                 threadId,
                 resourceId,
               });
               await sessionMemory.settled();
+            },
+            renameThread: async ({ threadId, title }) => {
+              const sessionMemory = getDynamicMemory(storage.getMastraStorage(), vector, undefined, embedding);
+              await sessionMemory({ requestContext: new RequestContext() }).updateThread({
+                id: threadId,
+                title,
+                metadata: { [TITLE_PINNED_THREAD_METADATA_KEY]: true },
+              });
             },
             factoryStorage: storage,
             integrationStorage,
@@ -2373,13 +2596,20 @@ export class MastraFactory {
                 }
               : {}),
             factoryTransitionService: transitionService,
+            factoryBoardEngine: boardEngine,
             runSlots: () => this.#dispatcher?.runSlots(),
-            onFactoryRuntime: ({ transitionService: runtimeTransitionService, prepareBinding }) => {
+            onFactoryRuntime: ({
+              transitionService: runtimeTransitionService,
+              boardEngine: runtimeBoardEngine,
+              prepareBinding,
+            }) => {
               this.#dispatcher ??= new FactoryDecisionDispatcher({
                 controller,
                 transitionService: runtimeTransitionService,
+                boardEngine: runtimeBoardEngine,
                 storage: storage.getDomain<WorkItemsStorage>('work-items'),
                 audit: auditDomain,
+                openRuns: openRunsStorage,
                 boards: boards,
                 // Kept without stored boards too, so intake order defers arrivals it can't decide.
                 intakeEvaluator: this.#forcedIntake,
@@ -2394,7 +2624,11 @@ export class MastraFactory {
                   await factoryProjectsStorage.ensureReady();
                   return (await factoryProjectsStorage.get({ orgId, id: factoryProjectId })) !== null;
                 },
-                reconcileToolResults: () => factoryProcessor?.reconcileAllBoundThreads() ?? Promise.resolve(),
+                durableSessionExists: async session => {
+                  await sourceControlStorage.ensureReady();
+                  return sourceControlStorage.sessionExists(session);
+                },
+                reconcileToolResults: () => factoryProcessor?.reconcileBoundThreads() ?? Promise.resolve(),
                 reconcileRunBinding: binding => factoryProcessor?.reconcileBinding(binding) ?? Promise.resolve(),
                 prepareBinding,
                 ...(githubIntegration
@@ -2460,7 +2694,9 @@ export class MastraFactory {
           ...(hasPlatformCredentials()
             ? buildPlatformConnectRoutes({
                 auth: routeAuth,
-                client: new PlatformApiClient(platformApiClientConfigFromEnv()),
+                providers: integrations.flatMap(integration =>
+                  isPlatformConnectProviderSource(integration) ? integration.platformConnectProviders() : [],
+                ),
               })
             : []),
           buildConnectToolsRoute(routeAuth, connectToolsList),
@@ -2491,13 +2727,21 @@ export class MastraFactory {
           const runStopMarker = createRunStopMarker({
             auth: routeAuth,
             workItems: () => (storage.isDomainReady('work-items') ? workItemsStorage : undefined),
+            boardEngine: () => boardEngine,
+            runInFlight: async sessionId =>
+              (await this.#prepared?.base.controller.getSession(sessionId))?.stream.isActive() ?? false,
           });
+          const boardRunGuard = createBoardRunGuard(() => Object.keys(this.#boardEngineWorkflows ?? {}));
+          // The host's built-in MCP endpoint reads workflow runs without passing the guard, so
+          // the board engine's workflows are left out of it as well.
+          const boardRunsOffMcp = { mcp: { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } } };
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom
             // provider snapshot so model calls see DB rows, then SPA + CORS.
             return {
               middleware: [
                 ...timing,
+                boardRunGuard,
                 sessionActivity,
                 runStopMarker,
                 createFactoryInteractiveMarker(),
@@ -2506,6 +2750,7 @@ export class MastraFactory {
               ],
               ...cors,
               ...onError,
+              ...boardRunsOffMcp,
             };
           }
 
@@ -2525,7 +2770,8 @@ export class MastraFactory {
             auth,
             middleware: [
               ...timing,
-              createFactoryAuthGate(auth),
+              createFactoryAuthGate(auth, authOptions),
+              boardRunGuard,
               createSessionAccessGuard({
                 auth: routeAuth,
                 sessions: sourceControlSessions,
@@ -2550,6 +2796,7 @@ export class MastraFactory {
             ],
             ...cors,
             ...onError,
+            ...boardRunsOffMcp,
           };
         },
       }),
@@ -2566,30 +2813,59 @@ export class MastraFactory {
       observeSessionThreadTitle(session, {
         sourceControl: { sessions: sourceControlSessions },
       });
-      observeSessionRunEnd(session, { audit: auditDomain });
-      // Every run end of a work or side session, and every tool call it holds for
-      // approval, reaches whoever follows it, however the run started;
-      // re-attached when a session is created again.
-      observeSessionRunReports(
-        session,
-        (outcome, since) =>
+      observeSessionRunEnd(session, { audit: auditDomain, openRuns: openRunsStorage });
+      // A run the dispatcher no longer watches (a plan approved after its run parked) still ends
+      // its phase: the board engine hears of every run end of a bound session.
+      const runBinding = async () => {
+        const row = await sourceControlSessions.getBySessionId(session.identity.getId());
+        if (!row?.factoryProjectId) return null;
+        return workItemsStorage.findActiveRunBindingForSession({
+          orgId: row.orgId,
+          factoryProjectId: row.factoryProjectId,
+          sessionId: row.sessionId,
+        });
+      };
+      observeSessionPhaseOutcome(session, {
+        boardEngine: () => boardEngine,
+        binding: runBinding,
+        openRun: async () => {
+          const threadId = session.thread.getId();
+          return threadId ? (await openRunsStorage.listRunning(threadId)).at(-1)?.kickoffId : undefined;
+        },
+      });
+      // A run that waits for a person's yes or no leaves its card waiting on that answer.
+      const answersItself = (toolCallId: string) => this.#dispatcher?.autoApproves(toolCallId) ?? false;
+      const waits = reportsTellingOfWaits({
+        reportRunEnd: (outcome, since) =>
           reportSessionRunEnd({
             sessionId: session.identity.getId(),
             threadId: session.thread.getId(),
             outcome,
             since,
           }),
-        {
-          onApprovalRequested: request =>
-            notifyApprovalRequested({
-              sessionId: session.identity.getId(),
-              threadId: session.thread.getId(),
-              ...request,
-            }),
-          answersItself: toolCallId => this.#dispatcher?.autoApproves(toolCallId) ?? false,
+        notifyApproval: request =>
+          notifyApprovalRequested({
+            sessionId: session.identity.getId(),
+            threadId: session.thread.getId(),
+            ...request,
+          }),
+        runPaused: async () => {
+          if (!boardEngine?.runPaused) return;
+          const binding = await runBinding();
+          if (binding) await boardEngine.runPaused(binding, 'approval');
         },
-      );
+        answersItself,
+      });
+      // Every run end of a work or side session, and every tool call it holds for
+      // approval, reaches whoever follows it, however the run started;
+      // re-attached when a session is created again.
+      observeSessionRunReports(session, waits.report, {
+        onApprovalRequested: waits.onApprovalRequested,
+        answersItself,
+      });
+      observeSessionMemoryFailurePosts(session, () => prepared.base.controller.getChannels());
       observeSessionThreadStamp(session);
+      instrumentSessionFirstOutput(session);
     });
 
     // Blocking: `createSession` awaits the organization seed so per-invocation
@@ -2691,36 +2967,54 @@ export class MastraFactory {
     // workers and `finalize()`'s `startWorkers()` starts them alongside the
     // built-ins. Never passed for the disabled/not-ready case — a worker for
     // an unavailable integration must not run.
-    const integrationWorkers = integrationRegistrations
-      .filter(({ integration, ready }) => ready && integration.workers)
-      .flatMap(({ integration }) =>
-        integration.workers!(
-          buildIntegrationContext(
-            {
-              controller: prepared.base.controller,
-              publicOrigin,
-              auth: routeAuth,
-              stateSigner,
-              sandbox: sandboxConfig,
-              factoryStorage: storage,
-              integrationStorage,
-              sourceControlStorage,
-              integrations: integrationRegistrations,
-              configVersion,
-              boardRegistry: this.#projectBoards ?? this.#boards,
-              ...(this.#keptCards ? { keptCards: this.#keptCards } : {}),
-              // Only with the boards domain ready, as intake routes are.
-              ...(this.#projectBoards ? { notRouted: storedBoardsStorage } : {}),
-              factoryReady,
-              domains,
-              // The Platform GitHub lane only receives pushes through its polling worker.
-              ...(this.#environmentBuilds ? { onRepositoryPush: this.#environmentBuilds.onRepositoryPush } : {}),
-              ...(githubIntegration ? { sourceControlOwnerId: 'github' } : {}),
-            },
-            integration.id,
-          ),
+    const readyContexts = integrationRegistrations
+      .filter(({ ready }) => ready)
+      .map(({ integration }) => ({
+        integration,
+        context: buildIntegrationContext(
+          {
+            controller: prepared.base.controller,
+            publicOrigin,
+            auth: routeAuth,
+            stateSigner,
+            sandbox: sandboxConfig,
+            factoryStorage: storage,
+            integrationStorage,
+            sourceControlStorage,
+            integrations: integrationRegistrations,
+            configVersion,
+            boardRegistry: this.#projectBoards ?? this.#boards,
+            ...(this.#keptCards ? { keptCards: this.#keptCards } : {}),
+            // Only with the boards domain ready, as intake routes are.
+            ...(this.#projectBoards ? { notRouted: storedBoardsStorage } : {}),
+            factoryReady,
+            domains,
+            // The Platform GitHub lane only receives pushes through its polling worker.
+            ...(this.#environmentBuilds ? { onRepositoryPush: this.#environmentBuilds.onRepositoryPush } : {}),
+            ...(githubIntegration ? { sourceControlOwnerId: 'github' } : {}),
+          },
+          integration.id,
         ),
+      }));
+    const integrationWorkers: MastraWorker[] = readyContexts.flatMap(({ integration, context }) =>
+      integration.workers ? integration.workers(context) : [],
+    );
+    // One event poller per deployment reads the platform event log of every
+    // Platform integration's connections and routes each event to its
+    // integration. Integrations without an event route add nothing.
+    const eventRoutes = readyContexts.flatMap(({ integration, context }) => {
+      if (!isPlatformConnectEventSource(integration)) return [];
+      const route = integration.connectEventRoute(context);
+      return route ? [route] : [];
+    });
+    if (eventRoutes.length > 0) {
+      integrationWorkers.push(
+        new PlatformConnectEventPoller({
+          storage: integrationStorage.forIntegration(PLATFORM_CONNECT_EVENT_POLLER_STORAGE_ID),
+          routes: eventRoutes,
+        }),
       );
+    }
 
     return {
       ...prepared.mastraArgs,
@@ -2729,7 +3023,14 @@ export class MastraFactory {
       // requests (`x-mastra-client-type: studio` routes to `studio.auth`).
       ...(auth ? { studio: { auth } } : {}),
       ...(integrationWorkers.length > 0 ? { workers: integrationWorkers } : {}),
-      ...(environmentBuilds ? { workflows: { [ENVIRONMENT_BUILD_WORKFLOW_ID]: environmentBuilds.workflow } } : {}),
+      ...(environmentBuilds || this.#boardEngineWorkflows
+        ? {
+            workflows: {
+              ...this.#boardEngineWorkflows,
+              ...(environmentBuilds ? { [ENVIRONMENT_BUILD_WORKFLOW_ID]: environmentBuilds.workflow } : {}),
+            },
+          }
+        : {}),
     };
   }
 
@@ -2758,12 +3059,88 @@ export class MastraFactory {
       );
     this.#dispatcher?.start();
     this.#sessionUnloader?.start();
+    this.#startSweeps();
+    // After the dispatcher starts, so the walk reads its runs and queued decisions as they are; a
+    // card it moves meanwhile is checked again inside the card's run, which reads the card afresh.
+    this.#startAdoption();
     this.#startMetrics();
     // Outside the Mastra logger, which production runs at WARN. Under
     // `mastra factory dev` the CLI's ready banner reports boot time instead.
     if (bootDiagnosticsEnabled && this.#prepareStartedAt !== undefined)
       logTiming(`boot ${Math.round(performance.now() - this.#prepareStartedAt)}ms`);
     if (process.env.MASTRA_FACTORY_DEV === 'true') void logIntegrationSummary(this.#integrations);
+  }
+
+  /** Once a minute, an engine that keeps deadlines looks at the cards past theirs. */
+  #startSweeps(): void {
+    const engine = this.#boardEngine;
+    if (this.#stopSweeps || !engine?.sweep) return;
+    let sweeping: Promise<void> | undefined;
+    const timer = setInterval(() => {
+      // A sweep slower than a minute isn't stacked up behind by the next.
+      if (sweeping) return;
+      sweeping = engine.sweep!(Date.now(), engine)
+        .catch(error =>
+          console.warn(`[factory] sweeping board runs failed: ${error instanceof Error ? error.message : error}`),
+        )
+        .finally(() => (sweeping = undefined));
+    }, SWEEP_INTERVAL_MS);
+    timer.unref();
+    // Stopped, no sweep starts; one going gets a while to finish before what it stops runs or moves
+    // cards with shuts down, but a stalled one doesn't hold shutdown up.
+    this.#stopSweeps = async () => {
+      clearInterval(timer);
+      if (!sweeping) return;
+      let waited: ReturnType<typeof setTimeout> | undefined;
+      const stalled = new Promise<'stalled'>(resolve => {
+        waited = setTimeout(() => resolve('stalled'), SWEEP_DRAIN_MS);
+        waited.unref();
+      });
+      if ((await Promise.race([sweeping, stalled])) === 'stalled') {
+        console.warn(
+          `[factory] a board run sweep was still going ${SWEEP_DRAIN_MS} ms into shutdown; shutting down anyway`,
+        );
+      }
+      clearTimeout(waited);
+    };
+  }
+
+  /**
+   * In the background, cards filed under another engine get board runs: at boot, then every few
+   * minutes, which takes on the cards processes on an engine that keeps no records moved or filed
+   * meanwhile (the replicas a rolling deploy onto this engine hasn't replaced yet).
+   */
+  #startAdoption(): void {
+    const adopt = this.#adoptOpenCards;
+    this.#adoptOpenCards = undefined;
+    if (!adopt) return;
+    const stopped = new AbortController();
+    let adopting: Promise<void> | undefined;
+    const walk = () => {
+      // A walk slower than the interval isn't stacked up behind by the next.
+      if (adopting || stopped.signal.aborted) return;
+      adopting = adopt(stopped.signal)
+        .then(({ adopted, skipped, failed }) => {
+          if (adopted > 0 || failed > 0) {
+            console.info(
+              `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
+            );
+          }
+        })
+        .catch(error =>
+          console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
+        )
+        .finally(() => (adopting = undefined));
+    };
+    walk();
+    const timer = setInterval(walk, ADOPTION_INTERVAL_MS);
+    timer.unref();
+    // Shutdown starts no walk and adopts no further card, and waits for the ones being adopted.
+    this.#stopAdoption = async () => {
+      clearInterval(timer);
+      stopped.abort();
+      await adopting;
+    };
   }
 
   #startMetrics(): void {
@@ -2809,6 +3186,11 @@ export class MastraFactory {
             `[factory] unsubscribing from dispatcher wakes failed: ${error instanceof Error ? error.message : error}`,
           ),
         );
+      const stopSweeps = this.#stopSweeps;
+      this.#stopSweeps = undefined;
+      const stopAdoption = this.#stopAdoption;
+      this.#stopAdoption = undefined;
+      await Promise.all([stopSweeps?.(), stopAdoption?.()]);
       const stopMetrics = this.#stopMetrics;
       this.#stopMetrics = undefined;
       await stopMetrics?.().catch(() => undefined);

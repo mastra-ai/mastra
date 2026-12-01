@@ -7,7 +7,7 @@ description: "Browse HPC-AI model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/hpc-ai.svg" alt="HPC-AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />HPC-AI
 
-Access 9 HPC-AI models through Mastra's model router. Authentication is handled automatically using the `HPC_AI_API_KEY` environment variable.
+Access 6 HPC-AI models through Mastra's model router. Authentication is handled automatically using the `HPC_AI_API_KEY` environment variable.
 
 Learn more in the [HPC-AI documentation](https://www.hpc-ai.com/doc/docs/quickstart/).
 
@@ -82,30 +82,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 3.48
   },
   {
-    "model": "hpc-ai/minimax/minimax-m2.5",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 196000,
-    "maxOutput": 195000,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
-    "model": "hpc-ai/moonshotai/kimi-k2.5",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 256000,
-    "inputCost": 0.6,
-    "outputCost": 3
-  },
-  {
     "model": "hpc-ai/moonshotai/kimi-k2.7-code",
     "imageInput": true,
     "audioInput": false,
@@ -128,18 +104,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 5,
     "outputCost": 30
-  },
-  {
-    "model": "hpc-ai/zai-org/glm-5.1",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 202000,
-    "maxOutput": 202000,
-    "inputCost": 0.615,
-    "outputCost": 2.46
   },
   {
     "model": "hpc-ai/zai-org/glm-5.2",

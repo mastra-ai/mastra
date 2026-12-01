@@ -1,8 +1,5 @@
-import type {
-  FactoryDispatchFailureCode,
-  StoredFactoryDispatchFailureCode,
-} from '../storage/domains/work-items/base.js';
-import type { FactoryRuleRejectionCode } from './types.js';
+import type { FactoryRuleRejectionCode, FactoryDispatchFailureCode } from '@internal/factory-contract';
+import type { StoredFactoryDispatchFailureCode } from '../storage/domains/work-items/base.js';
 
 interface FactoryDispatchFailureMetadata {
   /** A person may retry the failed decision. */
@@ -18,6 +15,8 @@ const FAILURE_METADATA = {
   source_repository_missing: { canRetry: true, label: 'Source repository unavailable' },
   source_repository_ambiguous: { canRetry: true, label: 'Work item repository unresolved' },
   unsupported_provider_item: { canRetry: false, label: 'Unsupported provider work item' },
+  // The phase names an agent only another host runs; retrying cannot change that.
+  unsupported_agent: { canRetry: false, label: "Factory does not run this phase's agent" },
   notification_delivery_failed: { canRetry: true, label: 'Factory message delivery failed' },
   run_terminal_event_missing: { canRetry: false, label: 'Agent run terminal event was not observed' },
   run_incomplete: { canRetry: true, label: 'Agent run ended before completing the working phase' },
@@ -66,6 +65,8 @@ export class FactoryRuleRejectedError extends Error {
   constructor(
     readonly code: FactoryRuleRejectionCode,
     reason: string,
+    /** Every retry would replay this same refusal, so only a person can move the work on. */
+    readonly settled = false,
   ) {
     super(`${code}: ${reason}`);
     this.name = 'FactoryRuleRejectedError';

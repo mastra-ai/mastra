@@ -1,5 +1,6 @@
-import { externallyAuthored } from '../rules/types.js';
-import type { FactoryInvokeSkillDecision, FactoryStageRuleContext } from '../rules/types.js';
+import { externallyAuthored } from '@internal/factory-contract';
+import type { FactoryInvokeSkillDecision, FactoryStageRuleContext } from '@internal/factory-contract';
+import { FACTORY_AGENT_ID } from './define-board.js';
 import type { BoardDefinition } from './define-board.js';
 
 /** How the card came into the phase. */
@@ -26,10 +27,13 @@ function workItemReference(item: FactoryStageRuleContext['item']): string {
  * The run a card's entry into a phase starts: the phase runner's skill in its context, or
  * nothing when the phase is not working, names no skill, or the card did not enter it.
  *
+ * A phase that names another agent than the code agent queues its run for that agent: the decision
+ * carries `agentId`, and without a skill it prompts with the work item and the runner's instructions.
+ *
  * Card detail reaches the agent through the `factory-work-item` state signal, so the run only
  * names the work item and adds the runner's instructions. Entering from another phase starts
- * the skill even when that phase's agent shares the context and made the move: the skill is
- * queued onto its run. Re-entering the same phase supersedes the run in flight and resumes the
+ * the skill even when that phase's agent shares the context and made the move: the skill starts
+ * once that agent's run ends. Re-entering the same phase supersedes the run in flight and resumes the
  * skill with the fresh arguments.
  */
 export function phaseRunDecision(
@@ -41,18 +45,23 @@ export function phaseRunDecision(
   const sameStage = rule.fromStage === phaseKey && entry.boardEntry !== true;
   if (sameStage && !entry.initialEntry && !entry.reenter) return undefined;
   const phase = Object.hasOwn(board.phases, phaseKey) ? board.phases[phaseKey] : undefined;
-  if (phase?.kind !== 'working' || !phase.runner.skill) return undefined;
+  if (phase?.kind !== 'working') return undefined;
   const { skill, context, instructions, goal } = phase.runner;
+  // The code agent stays unnamed, so its decisions are the ones Factory has always stored.
+  const agentId = phase.runner.agentId === FACTORY_AGENT_ID ? undefined : phase.runner.agentId;
+  if (!skill && !agentId) return undefined;
   const reference = workItemReference(rule.item);
+  const brief = instructions ? `${reference}\n\n${instructions}` : reference;
   const reentry = sameStage && entry.reenter === true && !entry.initialEntry;
   return {
     type: 'invokeSkill',
-    idempotencyKey: `${rule.ingress.id}:${phaseKey}:${skill}`,
+    idempotencyKey: `${rule.ingress.id}:${phaseKey}:${skill ?? agentId}`,
     role: context,
-    skillName: skill,
-    arguments: instructions ? `${reference}\n\n${instructions}` : reference,
+    ...(agentId ? { agentId } : {}),
+    // A plain prompt has no active skill to resume, so its re-entry only replaces the run in flight.
+    ...(skill ? { skillName: skill, arguments: brief, ...(reentry ? { resume: true } : {}) } : { prompt: brief }),
     ...(sameStage ? {} : { startsAfterOwnMove: true }),
-    ...(reentry ? { cancelInFlight: true, resume: true } : {}),
+    ...(reentry ? { cancelInFlight: true } : {}),
     ...(goal ? { goal: { ...goal } } : {}),
   };
 }

@@ -81,6 +81,35 @@ export interface MastraAuthStudioOptions extends MastraAuthProviderOptions<Studi
 
 const DEFAULT_SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
 
+/** How often the cached member list is checked for updates (renames, new avatars). */
+const MEMBER_DIRECTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/**
+ * Minimum gap between member list fetches. A user ID the list doesn't know
+ * (a former member, an API key) triggers a refresh; this keeps repeated
+ * lookups of such IDs from fetching the list on every request.
+ */
+const MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS = 60_000;
+const MEMBER_DIRECTORY_PAGE_LIMIT = 100;
+/** Guards against a shared API that keeps returning a cursor. */
+const MEMBER_DIRECTORY_MAX_PAGES = 100;
+
+interface MemberDirectory {
+  users: Map<string, StudioUser>;
+  fetchedAt: number;
+}
+
+interface MemberListPage {
+  members: Array<{
+    userId: string;
+    email: string;
+    firstName: string | null;
+    lastName: string | null;
+    profilePictureUrl: string | null;
+    role: string | null;
+  }>;
+  nextCursor?: string | null;
+}
+
 /**
  * Name of the sealed session cookie on the shared API. Used for server-to-server
  * calls to the shared API, and as the unprefixed (legacy / insecure-dev /
@@ -172,6 +201,11 @@ export class MastraAuthStudio
   private sharedApiUrl: string;
   private organizationId: string | undefined;
   private useProductionCookies: boolean;
+
+  /** The organization this deployment is pinned to: only its members can sign in. */
+  get pinnedOrganizationId(): string | undefined {
+    return this.organizationId;
+  }
   private cookieDomain: string | undefined;
   /** Browser cookie name this provider issues. */
   private sessionCookieName: string;
@@ -226,6 +260,12 @@ export class MastraAuthStudio
   /** The request's current sealed cookie once a shared API call renewed it: the inbound one's refresh token is spent. */
   private renewedSessionCookies = new WeakMap<Request, string>();
 
+  private platformCredentials: string[];
+  private memberDirectory: MemberDirectory | null = null;
+  private memberDirectoryRefresh: Promise<MemberDirectory | null> | null = null;
+  private memberDirectoryFetchStartedAt: number | undefined;
+  private memberDirectoryFailureReported = false;
+
   constructor(options?: MastraAuthStudioOptions) {
     super({ name: 'mastra-studio', ...options });
     const explicitSharedApiUrl = options?.sharedApiUrl || process.env.MASTRA_SHARED_API_URL;
@@ -235,6 +275,15 @@ export class MastraAuthStudio
     // env var typically isn't exported but the project is linked to an org.
     this.organizationId =
       options?.organizationId || process.env.MASTRA_ORGANIZATION_ID || readOrganizationIdFromProjectConfig();
+    // getUser/getUsers get no request to forward, so listing members uses the
+    // deployment's own platform credentials. A refused one is skipped for the next.
+    this.platformCredentials = [
+      ...new Set(
+        [process.env.MASTRA_PLATFORM_ACCESS_TOKEN, process.env.MASTRA_PLATFORM_SECRET_KEY]
+          .map(credential => credential?.trim())
+          .filter((credential): credential is string => !!credential),
+      ),
+    ];
 
     // Strip trailing slash
     if (this.sharedApiUrl.endsWith('/')) {
@@ -623,9 +672,112 @@ export class MastraAuthStudio
     return null;
   }
 
-  async getUser(_userId: string): Promise<StudioUser | null> {
-    // Cannot look up users by ID — only validate sessions
+  async getUser(userId: string): Promise<StudioUser | null> {
+    const [user] = await this.getUsers([userId]);
+    return user ?? null;
+  }
+
+  /**
+   * Resolve user IDs against the organization's member list. The cached list
+   * is never dropped: it's checked for updates in the background once a day,
+   * and fetched right away when it doesn't know a requested ID (at most once a
+   * minute). A failed fetch keeps serving the last list.
+   */
+  async getUsers(userIds: string[]): Promise<Array<StudioUser | null>> {
+    let directory = this.memberDirectory;
+    const now = Date.now();
+    const missing = !directory || userIds.some(id => !directory?.users.has(id));
+    const canFetch =
+      this.memberDirectoryFetchStartedAt === undefined ||
+      now - this.memberDirectoryFetchStartedAt >= MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS;
+    if (missing && (canFetch || this.memberDirectoryRefresh)) {
+      directory = (await this.refreshMemberDirectory()) ?? directory;
+    } else if (directory && now - directory.fetchedAt >= MEMBER_DIRECTORY_MAX_AGE_MS && canFetch) {
+      void this.refreshMemberDirectory();
+    }
+    return userIds.map(id => directory?.users.get(id) ?? null);
+  }
+
+  private refreshMemberDirectory(): Promise<MemberDirectory | null> {
+    if (this.platformCredentials.length === 0) return Promise.resolve(null);
+    if (!this.memberDirectoryRefresh) {
+      this.memberDirectoryFetchStartedAt = Date.now();
+      this.memberDirectoryRefresh = this.fetchMemberDirectoryWithAnyCredential().finally(() => {
+        this.memberDirectoryRefresh = null;
+      });
+    }
+    return this.memberDirectoryRefresh;
+  }
+
+  /** Try each credential in order, moving on only when the shared API refuses one (401/403). */
+  private async fetchMemberDirectoryWithAnyCredential(): Promise<MemberDirectory | null> {
+    for (const token of this.platformCredentials) {
+      const result = await this.fetchMemberDirectory(token);
+      if (result !== 'refused') return result;
+    }
+    // Only now: refusals are expected while a later credential (e.g. the org key) can still succeed.
+    this.reportMemberDirectoryFailure('shared API refused every platform credential', {
+      credentials: this.platformCredentials.length,
+    });
     return null;
+  }
+
+  private async fetchMemberDirectory(token: string): Promise<MemberDirectory | 'refused' | null> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (this.organizationId) headers['x-organization-id'] = this.organizationId;
+    const users = new Map<string, StudioUser>();
+    let after: string | undefined;
+    try {
+      for (let page = 0; page < MEMBER_DIRECTORY_MAX_PAGES; page++) {
+        const query = new URLSearchParams({ limit: String(MEMBER_DIRECTORY_PAGE_LIMIT) });
+        if (after) query.set('after', after);
+        const res = await fetch(`${this.sharedApiUrl}/org/members?${query}`, {
+          headers,
+          signal: AbortSignal.timeout(VERIFY_FETCH_TIMEOUT_MS),
+        });
+        if (res.status === 401 || res.status === 403) return 'refused';
+        if (!res.ok) {
+          this.reportMemberDirectoryFailure('shared API refused the member list', { status: res.status });
+          return null;
+        }
+        const data = (await res.json()) as MemberListPage;
+        for (const member of data.members) {
+          users.set(member.userId, {
+            id: member.userId,
+            email: member.email,
+            name: [member.firstName, member.lastName].filter(Boolean).join(' ') || undefined,
+            avatarUrl: member.profilePictureUrl ?? undefined,
+            organizationId: this.organizationId,
+            role: member.role ?? undefined,
+          });
+        }
+        if (!data.nextCursor) {
+          this.memberDirectory = { users, fetchedAt: Date.now() };
+          return this.memberDirectory;
+        }
+        after = data.nextCursor;
+      }
+    } catch (error) {
+      this.reportMemberDirectoryFailure('member list fetch failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+    // A list cut off at the page cap would drop members, so keep the previous one.
+    this.reportMemberDirectoryFailure('member list exceeded the page limit', {
+      pages: MEMBER_DIRECTORY_MAX_PAGES,
+    });
+    return null;
+  }
+
+  /** Warn on the first failure only: every lookup retries, so later ones would repeat it each minute. */
+  private reportMemberDirectoryFailure(message: string, details: Record<string, unknown>): void {
+    if (this.memberDirectoryFailureReported) {
+      this.logger.debug(`getUsers: ${message}`, details);
+      return;
+    }
+    this.logger.warn(`getUsers: ${message}`, details);
+    this.memberDirectoryFailureReported = true;
   }
 
   // ---------------------------------------------------------------------------

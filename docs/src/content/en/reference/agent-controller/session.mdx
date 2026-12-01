@@ -158,6 +158,34 @@ const unsubscribe = session.subscribe(send)
 
 Returns: `AgentControllerEvent[]`
 
+### Memory
+
+#### `getMemory({ requestContext? }?)`
+
+Resolve the current mode agent's effective memory without starting an agent run. Dynamic memory factories receive the session's selected thread, resource, and current settings through the same request context as a turn.
+
+Use this method to prepare memory before the first message. Resolve memory again after changing the thread, mode, or memory settings. A memory implementation can perform its own model calls during preparation. `getMemory()` only resolves the instance.
+
+```typescript
+const memory = await session.getMemory()
+if (memory) {
+  console.log(memory.getMergedThreadConfig())
+}
+```
+
+<PropertiesTable
+  content={[
+  {
+    name: 'requestContext',
+    type: 'RequestContext',
+    isOptional: true,
+    description: 'Additional context values merged with the session-bound context, as for sendMessage().',
+  },
+]}
+/>
+
+Returns: `Promise<MastraMemory | undefined>`. Returns `undefined` when the current agent has no memory configured.
+
 ### Messages and run control
 
 #### `sendMessage({ content, files?, requestContext?, author? })`
@@ -325,6 +353,8 @@ An addressed resume uses the source thread's mode, model, and thread-owned prefe
 
 After a process restart, a full address can recover a persisted suspension through the controller's configured agents. Recovery requires a uniquely identified originating agent and the existing resume authorization checks. A setup failure leaves the prompt retryable without finishing another thread's active run.
 
+If the agent no longer holds the suspended call, for example because another runtime already resumed it, the prompt is retracted with a `tool_suspension_cancelled` event whose `reason` is the resume error. Other prompts on that run are retracted with it when stored runs show the agent no longer holds them. If that lookup fails, they stay open. Once no prompt on the run is still open and no other answer has resumed it, the run ends with an `error` and the next message starts a fresh run. Prompts parked on other runs stay open.
+
 ```typescript
 await session.respondToToolSuspension({
   toolCallId: event.toolCallId,
@@ -416,7 +446,7 @@ Rename the active stored thread.
 await session.thread.rename({ title: 'Fix login failure' })
 ```
 
-### `session.thread.clone({ sourceThreadId?, title?, resourceId?, requestContext? })`
+### `session.thread.clone({ sourceThreadId?, title?, resourceId?, metadata?, options?, requestContext? })`
 
 Clone an owned thread and its messages, then bind the session to the clone. Pass `requestContext` when memory is a function that reads the signed-in user.
 
@@ -424,6 +454,34 @@ Clone an owned thread and its messages, then bind the session to the clone. Pass
 const clone = await session.thread.clone({
   sourceThreadId: 'thread-7',
   title: 'Alternative approach',
+})
+```
+
+Pass `metadata` to set the clone's metadata. Pass `options` to choose which messages to copy: it takes the same `messageFilter`, `messageLimit` and `contextWindowOnly` as `memory.cloneThread()`. The clone keeps the source thread's observational and working memory. Without `options`, the clone copies every message. Pass `options: { contextWindowOnly: true }` to copy only the messages after `lastObservedAt`, the ones still in the context window. A filter that keeps no messages clones the memory without the conversation.
+
+```typescript
+const clone = await session.thread.clone({
+  sourceThreadId: 'thread-7',
+  metadata: { clonedFrom: 'thread-7' },
+  options: { messageFilter: { startDate: new Date() } },
+})
+```
+
+Returns: `Promise<AgentControllerThread>`
+
+### `session.thread.cloneToCurrentResource({ threadId, expectedResourceId, expectedProjectPath, metadata?, options?, requestContext? })`
+
+Clone a thread from another resource into the session's resource, then bind the session to the clone. The clone keeps the source thread's title. The call throws `Thread not found` when the source thread is missing, doesn't belong to `expectedResourceId`, has a `projectPath` metadata value other than `expectedProjectPath`, or already belongs to the session's resource.
+
+Pass `metadata` to use it for the clone in place of the source thread's metadata. Pass `options` to choose which messages to copy, with the same `messageFilter`, `messageLimit` and `contextWindowOnly` as `session.thread.clone()`.
+
+```typescript
+const clone = await session.thread.cloneToCurrentResource({
+  threadId: 'thread-7',
+  expectedResourceId: 'old-resource',
+  expectedProjectPath: '/projects/app',
+  metadata: { projectPath: '/projects/app-copy' },
+  options: { contextWindowOnly: true },
 })
 ```
 
@@ -441,7 +499,7 @@ await session.thread.switch({ threadId: 'thread-8' })
 
 ### `session.thread.delete({ threadId, requestContext? })`
 
-Delete an owned thread. Deleting the active thread also clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
+Delete an owned thread. Deleting the active thread first asks its run to stop and waits up to five seconds for the run to end, then clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
 
 ```typescript
 await session.thread.delete({ threadId: 'thread-8' })
@@ -905,7 +963,7 @@ After every event, the session emits `display_state_changed` with the latest sna
 
 `session.state` exposes the active conversation's thread-owned preferences together with host-owned state. Updates are serialized and validated against the `stateSchema` passed to the AgentController. Visible state changes emit `state_changed`.
 
-Thread-owned preferences include thinking level, observational memory settings, and subagent model selections. Switching threads leaves host-owned custom fields and permission rules unchanged and doesn't persist them.
+Thread-owned preferences include thinking level, notifications, permission rules, observational memory settings, and subagent model selections. They're persisted with the thread and restored when you switch to it. Switching threads leaves host-owned custom fields unchanged and doesn't persist them.
 
 A queued write keeps its source thread through asynchronous updates and validation. Switching from A to B while a write is pending doesn't apply A's preferences to B. Host-field updates still affect the host. A retained run and the active view of the same thread share update ordering. A resumed run sees edits made while it was parked. Events without a source address that affect the conversation display are emitted only while that source is active.
 

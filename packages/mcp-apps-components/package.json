@@ -1,6 +1,6 @@
 {
   "name": "@mastra/mcp-apps-components",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Prebuilt MCP Apps, ready to register as MCP server app resources",
   "license": "Apache-2.0",
   "type": "module",
@@ -58,7 +58,8 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.d.*ts.map"
   ],
   "homepage": "https://mastra.ai",
   "repository": {
@@ -71,7 +72,6 @@
   },
   "scripts": {
     "build": "tsx scripts/build-apps.ts && tsdown --silent --config tsdown.config.ts",
-    "pretest": "pnpm turbo build --filter @mastra/mcp-apps-components",
     "test": "vitest run --project 'unit:packages/mcp-apps-components'",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware .",

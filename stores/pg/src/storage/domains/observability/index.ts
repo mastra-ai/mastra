@@ -37,6 +37,7 @@ import type {
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL, generateTimestampTriggerSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
 import { transformFromSqlRow, getTableName, getSchemaName } from '../utils';
@@ -111,7 +112,7 @@ export class ObservabilityPG extends ObservabilityStorage {
    * @param schemaPrefix - Prefix for index names (e.g. "my_schema_" or "")
    */
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_ai_spans_traceid_startedat_idx`,
         table: TABLE_SPANS,
@@ -170,7 +171,7 @@ export class ObservabilityPG extends ObservabilityStorage {
         columns: ['tags'],
         method: 'gin',
       },
-    ];
+    ]);
   }
 
   /**
@@ -354,6 +355,7 @@ export class ObservabilityPG extends ObservabilityStorage {
           "environment", "source", "serviceName", "scope",
           "spanType", "attributes", "metadata", "tags", "links",
           "input", "output", "error", "isEvent",
+          "outcome", "stopReason", "stopReasonContext", "resumedFromSpanId",
           "startedAtZ" as "startedAt", "endedAtZ" as "endedAt",
           "createdAtZ" as "createdAt", "updatedAtZ" as "updatedAt"
         FROM ${tableName}
@@ -401,6 +403,7 @@ export class ObservabilityPG extends ObservabilityStorage {
           "environment", "source", "serviceName", "scope",
           "spanType", "attributes", "metadata", "tags", "links",
           "input", "output", "error", "isEvent",
+          "outcome", "stopReason", "stopReasonContext", "resumedFromSpanId",
           "startedAtZ" as "startedAt", "endedAtZ" as "endedAt",
           "createdAtZ" as "createdAt", "updatedAtZ" as "updatedAt"
         FROM ${tableName}
@@ -448,6 +451,7 @@ export class ObservabilityPG extends ObservabilityStorage {
           "environment", "source", "serviceName", "scope",
           "spanType", "attributes", "metadata", "tags", "links",
           "input", "output", "error", "isEvent",
+          "outcome", "stopReason", "stopReasonContext", "resumedFromSpanId",
           "startedAtZ" as "startedAt", "endedAtZ" as "endedAt",
           "createdAtZ" as "createdAt", "updatedAtZ" as "updatedAt"
         FROM ${tableName}
@@ -766,6 +770,7 @@ export class ObservabilityPG extends ObservabilityStorage {
           r."environment", r."source", r."serviceName", r."scope",
           r."spanType", r."attributes", r."metadata", r."tags", r."links",
           r."input", r."output", r."error", r."isEvent",
+          r."outcome", r."stopReason", r."stopReasonContext", r."resumedFromSpanId",
           r."startedAtZ" as "startedAt", r."endedAtZ" as "endedAt",
           r."createdAtZ" as "createdAt", r."updatedAtZ" as "updatedAt"
         FROM ${tableName} r

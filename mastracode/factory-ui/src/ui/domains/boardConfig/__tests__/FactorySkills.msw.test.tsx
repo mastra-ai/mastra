@@ -15,8 +15,8 @@ const BOARDS_URL = `${PROJECT_URL}/boards`;
 const SKILL_URL = `${PROJECT_URL}/skills/:name`;
 const CREATE_URL = `${PROJECT_URL}/skills`;
 
-const SKILLS_PAGE = `/factories/${FACTORY_ID}/work/skills`;
-const NEW_SKILL_PAGE = `/factories/${FACTORY_ID}/work/new-skill`;
+const SKILLS_PAGE = `/factories/${FACTORY_ID}/settings/skills`;
+const NEW_SKILL_PAGE = `/factories/${FACTORY_ID}/settings/new-skill`;
 
 const bundled = { origin: 'bundled', builtIn: true } as const;
 
@@ -69,23 +69,39 @@ function openAt(
   stubFactory();
   serveBoard(storedWorkBoard());
   let current = catalog.map(skill => ({ ...skill }));
-  const writes: { method: string; name: string; content?: string }[] = [];
+  const writes: { method: string; name: string; content?: string; files?: Record<string, string> }[] = [];
   server.use(
     http.get(BOARDS_URL, () => HttpResponse.json(boards)),
     http.get(SKILLS_URL, () => HttpResponse.json({ skills: current, canEdit } satisfies FactorySkillsResponse)),
-    http.put<{ name: string }, { content: string }>(SKILL_URL, async ({ request, params }) => {
-      const { content } = await request.json();
-      const { name } = params;
-      writes.push({ method: 'PUT', name, content });
-      if (!content.includes(`name: ${JSON.stringify(name)}\n`)) {
-        return HttpResponse.json({ error: 'invalid_skill', message: 'name must match' }, { status: 400 });
-      }
-      const { description, body } = parsedSkill(content);
-      current = current.map(skill =>
-        skill.name === name ? { ...skill, description, content: body, ...edited, originalChanged: false } : skill,
-      );
-      return HttpResponse.json({ skill: current.find(skill => skill.name === name) });
-    }),
+    http.put<{ name: string }, { content: string; files?: Record<string, string> }>(
+      SKILL_URL,
+      async ({ request, params }) => {
+        const { content, files } = await request.json();
+        const { name } = params;
+        writes.push({ method: 'PUT', name, content, files });
+        if (!content.includes(`name: ${JSON.stringify(name)}\n`)) {
+          return HttpResponse.json({ error: 'invalid_skill', message: 'name must match' }, { status: 400 });
+        }
+        const createdHere = current.find(skill => skill.name === name)?.origin === 'project';
+        const { description, body } = parsedSkill(content);
+        current = current.map(skill =>
+          skill.name !== name
+            ? skill
+            : createdHere
+              ? { ...skill, description, content: body, files: files ?? skill.files }
+              : {
+                  ...skill,
+                  description,
+                  content: body,
+                  ...edited,
+                  originalChanged: false,
+                  // Saved files give the edit its own copy of them.
+                  ...(files ? { files, ownFiles: true } : {}),
+                },
+        );
+        return HttpResponse.json({ skill: current.find(skill => skill.name === name) });
+      },
+    ),
     http.post<never, { name: string; content: string }>(CREATE_URL, async ({ request }) => {
       const { name, content } = await request.json();
       writes.push({ method: 'POST', name, content });
@@ -103,6 +119,7 @@ function openAt(
         origin: 'project',
         builtIn: false,
         created: { updatedBy: 'admin-1', updatedAt: '2026-11-17T00:00:00.000Z' },
+        files: {},
       };
       current = [...current, created];
       return HttpResponse.json({ skill: created }, { status: 201 });
@@ -123,59 +140,79 @@ function openAt(
   return { writes, ...renderAt(path) };
 }
 
-function card(name: string) {
-  return screen.getByRole('link', { name: new RegExp(`^${name}`) });
+/** A skill's row in the list; its name links to its page. */
+function row(name: string): HTMLElement {
+  const item = screen.getByRole('link', { name }).closest<HTMLElement>('[data-slot="settings-item"]');
+  if (!item) throw new Error(`No row for ${name}`);
+  return item;
 }
 
+async function findRow(name: string): Promise<HTMLElement> {
+  await screen.findByRole('link', { name });
+  return row(name);
+}
+
+/** A custom board whose phases run `changelog-lint`. */
+const notesBoard: BoardCatalogResponse['boards'][number] = {
+  id: 'notes',
+  name: 'Notes',
+  title: 'Notes',
+  initialPhase: 'queued',
+  phases: [
+    { id: 'queued', title: 'Queued', kind: 'resting', transitions: [{ outcome: null, to: 'drafting' }] },
+    {
+      id: 'drafting',
+      name: 'Drafting',
+      title: 'Drafting',
+      kind: 'working',
+      context: 'build',
+      skill: 'changelog-lint',
+      transitions: [{ outcome: null, to: 'checking' }],
+    },
+    { id: 'checking', title: 'Checking', kind: 'working', context: 'build', skill: 'changelog-lint', transitions: [] },
+  ],
+};
+
 describe('the skills page', () => {
-  it('lists only the skills no board phase runs', async () => {
+  it('lists every skill, with the board phases that run it linking to each phase on its board', async () => {
+    openAt(SKILLS_PAGE, { boards: { boards: [notesBoard] } });
+
+    const lint = await findRow('changelog-lint');
+    expect(within(lint).getByRole('link', { name: 'Notes › Drafting' })).toHaveAttribute(
+      'href',
+      `/factories/${FACTORY_ID}/boards/notes/config/drafting`,
+    );
+    expect(within(lint).getByRole('link', { name: 'Notes › Checking' })).toHaveAttribute(
+      'href',
+      `/factories/${FACTORY_ID}/boards/notes/config/checking`,
+    );
+    expect(within(row('configure-factory-rules')).getByText('No phase runs it')).toBeInTheDocument();
+    expect(screen.getByText('5 skills')).toBeInTheDocument();
+  });
+
+  it('lists the skills the built-in boards run too', async () => {
     openAt(SKILLS_PAGE);
 
-    expect(await screen.findByRole('link', { name: /^configure-factory-rules/ })).toBeInTheDocument();
-    expect(card('changelog-lint')).toBeInTheDocument();
-    for (const name of ['factory-triage', 'factory-plan', 'factory-review']) {
-      expect(screen.queryByText(name)).not.toBeInTheDocument();
+    await findRow('configure-factory-rules');
+    for (const name of ['factory-triage', 'factory-plan', 'factory-review', 'changelog-lint']) {
+      expect(row(name)).toBeInTheDocument();
     }
   });
 
-  it('leaves out a skill a custom board phase runs', async () => {
-    const notes: BoardCatalogResponse['boards'][number] = {
-      id: 'notes',
-      name: 'Notes',
-      title: 'Notes',
-      initialPhase: 'queued',
-      phases: [
-        { id: 'queued', title: 'Queued', kind: 'resting', transitions: [{ outcome: null, to: 'drafting' }] },
-        {
-          id: 'drafting',
-          name: 'Drafting',
-          title: 'Drafting',
-          kind: 'working',
-          context: 'build',
-          skill: 'changelog-lint',
-          transitions: [],
-        },
-      ],
-    };
-    openAt(SKILLS_PAGE, { boards: { boards: [notes, ...builtinBoardCatalog.boards] } });
+  it('says so when the factory has no skills, still offering a new one', async () => {
+    openAt(SKILLS_PAGE, { catalog: [] });
 
-    expect(await screen.findByRole('link', { name: /^configure-factory-rules/ })).toBeInTheDocument();
-    expect(screen.queryByText('changelog-lint')).not.toBeInTheDocument();
+    expect(await screen.findByText('No skills')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'New skill' })).toHaveAttribute('href', NEW_SKILL_PAGE);
   });
 
-  it('says so when every skill runs in a board phase', async () => {
-    openAt(SKILLS_PAGE, { catalog: skills.filter(skill => skill.name.startsWith('factory-')) });
-
-    expect(await screen.findByText('Every skill runs in a board phase.')).toBeInTheDocument();
-  });
-
-  it("lists every skill, saying why, when the installed boards can't be loaded", async () => {
+  it("lists every skill, saying why no phases show, when the installed boards can't be loaded", async () => {
     openAt(SKILLS_PAGE);
     server.use(http.get(BOARDS_URL, () => HttpResponse.json({ error: 'boom' }, { status: 500 })));
 
-    expect(await screen.findByText(/Installed boards could not be loaded/)).toBeInTheDocument();
-    expect(await screen.findByRole('link', { name: /^configure-factory-rules/ })).toBeInTheDocument();
-    expect(card('factory-plan')).toBeInTheDocument();
+    expect(await screen.findByText(/The boards could not be loaded/)).toBeInTheDocument();
+    expect(row('factory-plan')).not.toHaveTextContent('No phase runs it');
+    expect(row('configure-factory-rules')).toBeInTheDocument();
   });
 
   it('marks a skill the runtime cannot load as failed and keeps its body readable on its page', async () => {
@@ -187,12 +224,12 @@ describe('the skills page', () => {
     });
     const user = userEvent.setup();
 
-    const failed = await screen.findByRole('link', { name: /^configure-factory-rules/ });
+    const failed = await findRow('configure-factory-rules');
     expect(within(failed).getByText('Failed to load')).toBeInTheDocument();
     expect(within(failed).getByText(`Agents cannot load this skill: ${error}`)).toBeInTheDocument();
-    expect(within(card('changelog-lint')).queryByText('Failed to load')).not.toBeInTheDocument();
+    expect(within(row('changelog-lint')).queryByText('Failed to load')).not.toBeInTheDocument();
 
-    await user.click(failed);
+    await user.click(within(failed).getByRole('link', { name: 'configure-factory-rules' }));
     await waitFor(() => expect(router.state.location.pathname).toBe(`${SKILLS_PAGE}/configure-factory-rules`));
     expect(await screen.findByRole('alert')).toHaveTextContent(`Agents cannot load this skill: ${error}`);
     expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveTextContent(/Write the rules a board follows/);
@@ -205,10 +242,8 @@ describe('the skills page', () => {
       ),
     });
 
-    expect(await screen.findByRole('link', { name: /^configure-factory-rules/ })).toHaveTextContent(
-      'Overridden by app',
-    );
-    expect(card('changelog-lint')).not.toHaveTextContent('Overridden by app');
+    expect(await findRow('configure-factory-rules')).toHaveTextContent('Overridden by app');
+    expect(row('changelog-lint')).not.toHaveTextContent('Overridden by app');
   });
 
   it('surfaces a load failure from the server', async () => {
@@ -217,6 +252,18 @@ describe('the skills page', () => {
 
     expect(await screen.findByText(/boom|Failed to load skills/)).toBeInTheDocument();
   });
+
+  it.each([
+    ['work/skills', SKILLS_PAGE],
+    ['boards/notes/skills', SKILLS_PAGE],
+    ['work/skills/changelog-lint', `${SKILLS_PAGE}/changelog-lint`],
+    ['boards/notes/new-skill', NEW_SKILL_PAGE],
+  ])('opens old links beside a board, at %s, in Settings', async (from, to) => {
+    const { router } = openAt(`/factories/${FACTORY_ID}/${from}`);
+
+    await waitFor(() => expect(router.state.location.pathname).toBe(to));
+    expect(await screen.findByRole('link', { name: 'Skills', current: 'page' })).toBeInTheDocument();
+  });
 });
 
 describe("a skill's page", () => {
@@ -224,7 +271,7 @@ describe("a skill's page", () => {
     const { writes, router, client } = openAt(SKILLS_PAGE);
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole('link', { name: /^changelog-lint/ }));
+    await user.click(await screen.findByRole('link', { name: 'changelog-lint' }));
     await waitFor(() => expect(router.state.location.pathname).toBe(`${SKILLS_PAGE}/changelog-lint`));
     expect(await screen.findByRole('heading', { name: 'changelog-lint' })).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument();
@@ -247,13 +294,9 @@ describe("a skill's page", () => {
     expect(screen.getByText('Edited')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('Our lint: check # first');
 
-    await user.click(
-      within(screen.getByRole('navigation', { name: 'Board configuration' })).getByRole('link', { name: 'Skills' }),
-    );
-    expect(
-      await within(await screen.findByRole('link', { name: /^changelog-lint/ })).findByText('Edited'),
-    ).toBeInTheDocument();
-    expect(within(card('changelog-lint')).getByText('Our lint: check # first')).toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: 'Back to Skills' }));
+    expect(await within(await findRow('changelog-lint')).findByText('Edited')).toBeInTheDocument();
+    expect(within(row('changelog-lint')).getByText('Our lint: check # first')).toBeInTheDocument();
     await waitForMutationsIdle(client);
   });
 
@@ -309,7 +352,7 @@ describe("a skill's page", () => {
     const description = await screen.findByRole('textbox', { name: 'Description' });
     await user.type(description, '!');
     await user.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByRole('button', { name: 'Saving…' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Save', busy: true })).toBeInTheDocument();
     await user.type(description, '?');
     answer();
 
@@ -332,7 +375,7 @@ describe("a skill's page", () => {
     const description = await screen.findByRole('textbox', { name: 'Description' });
     await user.type(description, '!');
     await user.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByRole('button', { name: 'Saving…' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Save', busy: true })).toBeInTheDocument();
     await user.type(description, '{Backspace}');
     answer();
 
@@ -366,7 +409,7 @@ describe("a skill's page", () => {
     await user.type(description, ' locally');
     serveChangelogLint({ description: 'Lint every changelog', content: '# Lint all' });
     await client.refetchQueries();
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveTextContent('# Lint all'));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveTextContent('Lint all'));
     expect(description).toHaveValue('Lint every changelog locally');
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
   });
@@ -398,19 +441,6 @@ describe("a skill's page", () => {
     expect(unloadBlocked()).toBe(false);
   });
 
-  it('goes Back to where the skill was first opened from after browser back returns to it', async () => {
-    const boardConfigPage = `/factories/${FACTORY_ID}/work/config`;
-    const { router } = openAt(boardConfigPage);
-    const user = userEvent.setup();
-
-    await router.navigate(`${SKILLS_PAGE}/changelog-lint`);
-    await router.navigate(SKILLS_PAGE);
-    await router.navigate(-1);
-    await user.click(await screen.findByRole('button', { name: 'Back' }));
-
-    await waitFor(() => expect(router.state.location.pathname).toBe(boardConfigPage));
-  });
-
   it('reverts an edited skill to the original in place', async () => {
     const { writes, router, client } = openAt(SKILLS_PAGE, {
       catalog: skills.map(skill =>
@@ -419,9 +449,9 @@ describe("a skill's page", () => {
     });
     const user = userEvent.setup();
 
-    const editedCard = await screen.findByRole('link', { name: /^configure-factory-rules/ });
-    expect(within(editedCard).getByText('Edited')).toBeInTheDocument();
-    await user.click(editedCard);
+    const editedRow = await findRow('configure-factory-rules');
+    expect(within(editedRow).getByText('Edited')).toBeInTheDocument();
+    await user.click(within(editedRow).getByRole('link', { name: 'configure-factory-rules' }));
     expect(await screen.findByRole('textbox', { name: 'Description' })).toHaveValue('Our own rules');
     await user.click(screen.getByRole('button', { name: 'Revert to original' }));
 
@@ -456,7 +486,7 @@ describe("a skill's page", () => {
     const { writes } = openAt(SKILLS_PAGE, { canEdit: false });
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole('link', { name: /^configure-factory-rules/ }));
+    await user.click(await screen.findByRole('link', { name: 'configure-factory-rules' }));
     expect(await screen.findByText('Only organization admins can edit skills.')).toBeInTheDocument();
     expect(screen.getByText('Configure board rules')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Configure rules' })).toBeInTheDocument();
@@ -480,8 +510,7 @@ describe("a skill's page", () => {
   it('asks before leaving with unsaved edits, and drops them only when told to', async () => {
     const { router } = openAt(`${SKILLS_PAGE}/changelog-lint`);
     const user = userEvent.setup();
-    const skillsLink = () =>
-      within(screen.getByRole('navigation', { name: 'Board configuration' })).getByRole('link', { name: 'Skills' });
+    const skillsLink = () => screen.getByRole('link', { name: 'Back to Skills' });
 
     await user.type(await screen.findByRole('textbox', { name: 'Description' }), ' locally');
     await user.click(skillsLink());
@@ -498,7 +527,7 @@ describe("a skill's page", () => {
       ),
     );
     await waitFor(() => expect(router.state.location.pathname).toBe(SKILLS_PAGE));
-    await user.click(await screen.findByRole('link', { name: /^changelog-lint/ }));
+    await user.click(await screen.findByRole('link', { name: 'changelog-lint' }));
     expect(await screen.findByRole('textbox', { name: 'Description' })).toHaveValue('Lint changelogs');
   });
 
@@ -516,15 +545,149 @@ describe("a skill's page", () => {
     const user = userEvent.setup();
 
     await screen.findByRole('heading', { name: 'changelog-lint' });
-    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await user.click(screen.getByRole('link', { name: 'Back to Skills' }));
     await waitFor(() => expect(router.state.location.pathname).toBe(SKILLS_PAGE));
+  });
+
+  it('opens a skill named new, not the new skill form', async () => {
+    openAt(`${SKILLS_PAGE}/new`, { catalog: [...skills, { ...releaseNotes, name: 'new' }] });
+
+    expect(await screen.findByRole('heading', { name: 'new' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
+  });
+
+  it('edits the files of a skill this Factory created and saves them with its SKILL.md', async () => {
+    const { writes, client } = openAt(`${SKILLS_PAGE}/release-notes`, {
+      catalog: [...skills, { ...releaseNotes, files: { 'references/style.md': 'Short sentences.' } }],
+    });
+    const user = userEvent.setup();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('references/style.md');
+    expect(within(files).getByRole('textbox', { name: 'Contents of references/style.md' })).toHaveTextContent(
+      'Short sentences.',
+    );
+
+    await user.click(within(files).getByRole('button', { name: 'Add file' }));
+    const paths = within(files).getAllByRole('textbox', { name: 'File path' });
+    expect(paths[1]).toHaveValue('references/notes.md');
+    await user.clear(paths[1]);
+    await user.type(paths[1], 'scripts/tag.sh');
+    await user.click(await within(files).findByRole('textbox', { name: 'Contents of scripts/tag.sh' }));
+    await user.keyboard('git tag');
+    await user.click(within(files).getByRole('button', { name: 'Remove references/style.md' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument());
+    expect(writes).toEqual([
+      {
+        method: 'PUT',
+        name: 'release-notes',
+        content: '---\nname: "release-notes"\ndescription: "Write release notes"\n---\n\n# Notes\n',
+        files: { 'scripts/tag.sh': 'git tag' },
+      },
+    ]);
+    expect(
+      within(files)
+        .getAllByRole('textbox', { name: 'File path' })
+        .map(path => (path as HTMLInputElement).value),
+    ).toEqual(['scripts/tag.sh']);
+    await waitForMutationsIdle(client);
+  });
+
+  it('follows files saved elsewhere once its own file edits are undone', async () => {
+    const { client } = openAt(`${SKILLS_PAGE}/release-notes`, {
+      catalog: [...skills, { ...releaseNotes, files: { 'references/style.md': 'Short sentences.' } }],
+    });
+    const user = userEvent.setup();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    const path = within(files).getByRole('textbox', { name: 'File path' });
+    await user.type(path, 'x{Backspace}');
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+
+    server.use(
+      http.get(SKILLS_URL, () =>
+        HttpResponse.json({
+          skills: [...skills, { ...releaseNotes, files: { 'scripts/tag.sh': 'git tag' } }],
+          canEdit: true,
+        } satisfies FactorySkillsResponse),
+      ),
+    );
+    await client.refetchQueries();
+
+    await waitFor(() =>
+      expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('scripts/tag.sh'),
+    );
+    expect(within(files).getAllByRole('textbox', { name: 'File path' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
+  it('keeps Save disabled, saying why, while a file path agents cannot use', async () => {
+    openAt(`${SKILLS_PAGE}/release-notes`, { catalog: [...skills, { ...releaseNotes, files: {} }] });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Add file' }));
+    const path = screen.getByRole('textbox', { name: 'File path' });
+    await user.clear(path);
+    await user.type(path, 'notes.md');
+    expect(screen.getByText(/^Put "notes\.md" inside references\/, scripts\/, or assets\//)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+    await user.clear(path);
+    await user.type(path, 'references/notes.md');
+    expect(screen.getByText(/^Unsaved changes for this Factory\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it("edits an app skill's files into this Factory's own copy, saying the original's file changes won't show up", async () => {
+    const changelogLint = skills.find(skill => skill.name === 'changelog-lint')!;
+    const { writes, client } = openAt(`${SKILLS_PAGE}/changelog-lint`, {
+      catalog: [
+        ...skills.filter(skill => skill !== changelogLint),
+        {
+          ...changelogLint,
+          files: { 'references/rules.md': 'Keep a changelog.' },
+          readOnlyFiles: { 'assets/logo.png': 2048 },
+        },
+      ],
+    });
+    const user = userEvent.setup();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('references/rules.md');
+    expect(within(files).getByText('assets/logo.png')).toBeInTheDocument();
+    expect(
+      within(files).getByText(/2\.0 KB\. Agents can read this file, but it can't be edited here\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/uses its own copy of the skill's files/)).not.toBeInTheDocument();
+
+    // A description-only save leaves the files following the original.
+    await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+    expect(screen.queryByText(/Saving keeps this Factory's own copy/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].files).toBeUndefined();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument());
+
+    await user.click(within(files).getByRole('textbox', { name: 'Contents of references/rules.md' }));
+    await user.keyboard('Always. ');
+    expect(screen.getByText(/Saving keeps this Factory's own copy of the skill's files/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1].files).toEqual({ 'references/rules.md': 'Always. Keep a changelog.' });
+    expect(
+      await screen.findByText(/This Factory uses its own copy of the skill's files, so changes to the original's/),
+    ).toBeInTheDocument();
+    await waitForMutationsIdle(client);
   });
 
   it('deletes a skill this Factory created once confirmed, and offers no revert for it', async () => {
     const { writes, router, client } = openAt(SKILLS_PAGE, { catalog: [...skills, releaseNotes] });
     const user = userEvent.setup();
 
-    await user.click(await screen.findByRole('link', { name: /^release-notes/ }));
+    await user.click(await screen.findByRole('link', { name: 'release-notes' }));
     await user.click(await screen.findByRole('button', { name: 'Delete' }));
     expect(screen.queryByRole('button', { name: 'Revert to original' })).not.toBeInTheDocument();
     expect(screen.getByText('Delete release-notes?')).toBeInTheDocument();
@@ -538,7 +701,7 @@ describe("a skill's page", () => {
 
     await waitFor(() => expect(router.state.location.pathname).toBe(SKILLS_PAGE));
     expect(writes).toEqual([{ method: 'DELETE', name: 'release-notes' }]);
-    await waitFor(() => expect(screen.queryByRole('link', { name: /^release-notes/ })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'release-notes' })).not.toBeInTheDocument());
     await waitForMutationsIdle(client);
   });
 });
@@ -550,6 +713,7 @@ describe('the new skill page', () => {
 
     await user.click(await screen.findByRole('link', { name: 'New skill' }));
     await waitFor(() => expect(router.state.location.pathname).toBe(NEW_SKILL_PAGE));
+    expect(screen.getByRole('link', { name: 'Skills', current: 'page' })).toBeInTheDocument();
     const name = await screen.findByRole('textbox', { name: 'Name' });
     expect(name).toHaveFocus();
     await user.type(name, 'release-notes');
@@ -634,7 +798,7 @@ describe('the new skill page', () => {
     const description = screen.getByRole('textbox', { name: 'Description' });
     await user.type(description, 'Mine');
     await user.click(screen.getByRole('button', { name: 'Create' }));
-    expect(await screen.findByRole('button', { name: 'Creating…' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Create', busy: true })).toBeInTheDocument();
     expect(description.closest('[inert]')).not.toBeNull();
     answer();
 
@@ -646,7 +810,7 @@ describe('the new skill page', () => {
   it('is not offered to members who are not admins', async () => {
     openAt(SKILLS_PAGE, { canEdit: false });
 
-    expect(await screen.findByRole('link', { name: /^configure-factory-rules/ })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'configure-factory-rules' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'New skill' })).not.toBeInTheDocument();
   });
 

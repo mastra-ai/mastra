@@ -658,6 +658,8 @@ export const EXPERIMENTS_SCHEMA: Record<string, StorageColumn> = {
   targetId: { type: 'text', nullable: true },
   // Run-level scorer IDs pinned at create time for caller-driven experiments.
   scorerIds: { type: 'jsonb', nullable: true },
+  // Stored-scorer versions pinned at create time: { [scorerId]: versionId }.
+  scorerVersions: { type: 'jsonb', nullable: true },
   status: { type: 'text', nullable: false },
   totalItems: { type: 'integer', nullable: false },
   succeededCount: { type: 'integer', nullable: false },
@@ -1033,6 +1035,7 @@ export const TABLE_SCHEMAS: Record<TABLE_NAMES, Record<string, StorageColumn>> =
     owner_id: { type: 'text', nullable: true },
     run_at: { type: 'bigint', nullable: true },
     end_at: { type: 'bigint', nullable: true },
+    tenant_id: { type: 'text', nullable: true },
   },
   [TABLE_SCHEDULE_TRIGGERS]: {
     id: { type: 'text', nullable: false, primaryKey: true },
@@ -1045,6 +1048,7 @@ export const TABLE_SCHEMAS: Record<TABLE_NAMES, Record<string, StorageColumn>> =
     trigger_kind: { type: 'text', nullable: false },
     parent_trigger_id: { type: 'text', nullable: true },
     metadata: { type: 'jsonb', nullable: true },
+    tenant_id: { type: 'text', nullable: true },
   },
   [TABLE_CHANNEL_INSTALLATIONS]: {
     id: { type: 'text', nullable: false, primaryKey: true },
@@ -1182,7 +1186,8 @@ export const WORKFLOW_RUNS_SCHEMA: Record<string, StorageColumn> = {
 /**
  * Storage v2 run entries: one step result (`kind: 'step'`) or one state entry (`kind` `state`,
  * `state-patch`, `state-base` or `state-draft`, `step_id` null; see `WorkflowRunEntry`) per row,
- * ordered by `seq` within a run.
+ * ordered by `seq` within a run. `first_seq` is a step entry's `firstSeq`: the `seq` of the step's
+ * first entry, set when the entry replaced (deleted) the step's earlier ones.
  * @experimental
  */
 export const WORKFLOW_RUN_ENTRIES_SCHEMA: Record<string, StorageColumn> = {
@@ -1192,6 +1197,7 @@ export const WORKFLOW_RUN_ENTRIES_SCHEMA: Record<string, StorageColumn> = {
   kind: { type: 'text', nullable: false },
   step_id: { type: 'text', nullable: true },
   payload: { type: 'jsonb', nullable: true },
+  first_seq: { type: 'integer', nullable: true },
 };
 
 /**

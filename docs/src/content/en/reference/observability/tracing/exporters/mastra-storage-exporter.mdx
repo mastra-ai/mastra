@@ -104,7 +104,7 @@ Inspect the current queue with `exporter.getByteBatchingStats()`.
 ## `TracingStorageStrategy`
 
 ```typescript
-type TracingStorageStrategy = 'realtime' | 'batch-with-updates' | 'insert-only'
+type TracingStorageStrategy = 'realtime' | 'batch-with-updates' | 'insert-only' | 'event-sourced'
 ```
 
 ### Strategy behaviors
@@ -112,6 +112,7 @@ type TracingStorageStrategy = 'realtime' | 'batch-with-updates' | 'insert-only'
 - **realtime**: Immediately persists each event to storage. Use it only in single-process local development. It isn't supported with durable execution: when a durable agent or an Inngest, Temporal, or evented workflow is registered, the exporter logs one warning and runs `batch-with-updates`.
 - **batch-with-updates**: Batches creates and updates separately, applies in order
 - **insert-only**: Only processes SPAN_ENDED events, ignores updates
+- **event-sourced**: Writes one record when a span starts and another when it ends, ignores updates
 
 ## Properties
 
@@ -126,7 +127,7 @@ The deprecated `DefaultExporter` class continues to use `'mastra-default-observa
 ### init
 
 ```typescript oxfmt:false
-init(options: InitExporterOptions): void
+init(options: InitExporterOptions): Promise<void>
 ```
 
 Initializes the exporter after dependencies are ready. Resolves tracing strategy based on storage capabilities.
@@ -212,7 +213,7 @@ The buffer flushes when any of these conditions are met:
 
 Failed flushes are retried with exponential backoff:
 
-- Retry delay: `retryDelayMs * 2^attempt`
+- Retry delay: `retryDelayMs * 2^(retryAttempt - 1)`. The first retry waits `retryDelayMs`.
 - Maximum attempts: `maxRetries`
 - Batch is dropped after all retries fail
 

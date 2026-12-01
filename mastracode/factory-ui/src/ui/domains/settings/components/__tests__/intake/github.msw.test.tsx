@@ -11,24 +11,10 @@ import {
   renderIntakeSection,
   openSourcePicker,
   baseConfig,
+  openSource,
 } from './fixtures';
 
 describe('IntakeSection github', () => {
-  describe('when the last GitHub repository is removed', () => {
-    it('saves an empty selection, which brings in no issues', async () => {
-      seedGithubProject();
-      const saved = useIntakeHandlers({
-        config: { ...baseConfig(), github: { enabled: true, sourceIds: ['mastra'] } },
-      });
-      renderIntakeSection();
-
-      await userEvent.click(await screen.findByRole('button', { name: 'Remove mastra' }));
-
-      await waitFor(() => expect(saved).toEqual([{ github: { enabled: false, sourceIds: null } }]));
-      expect(screen.queryByRole('switch', { name: 'Sync GitHub issues' })).not.toBeInTheDocument();
-    });
-  });
-
   describe('given GitHub is not configured on the server', () => {
     it('disables GitHub intake and hides repository controls', async () => {
       seedGithubProject();
@@ -45,7 +31,6 @@ describe('IntakeSection github', () => {
 
       expect(await screen.findByText('GitHub is not configured on this server.')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Add mastra' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('region', { name: 'GitHub routing' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
     });
   });
@@ -98,7 +83,7 @@ describe('IntakeSection github', () => {
         config: { ...baseConfig(), dependabot: { enabled: false, sourceIds: null } },
       });
       renderIntakeSection();
-      const github = within(await screen.findByRole('region', { name: 'GitHub' }));
+      const github = within(await openSource('GitHub'));
       expect(github.queryByRole('button', { name: / to Dependabot repositories$/ })).not.toBeInTheDocument();
 
       await userEvent.click(github.getByRole('switch', { name: 'Sync Dependabot alerts' }));
@@ -114,7 +99,7 @@ describe('IntakeSection github', () => {
       seedGithubProject();
       useIntakeHandlers();
       renderIntakeSection();
-      await screen.findByRole('region', { name: 'GitHub' });
+      await openSource('GitHub');
       expect(screen.queryByRole('switch', { name: 'Sync Dependabot alerts' })).not.toBeInTheDocument();
     });
   });

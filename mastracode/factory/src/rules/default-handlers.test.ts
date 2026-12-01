@@ -1,3 +1,12 @@
+import { externalSourceForWorkItem } from '@internal/factory-contract';
+import type {
+  FactoryGithubRuleContext,
+  FactoryGitLabRuleContext,
+  FactoryIncidentioRuleContext,
+  FactoryJiraRuleContext,
+  FactoryLinearRuleContext,
+  FactoryRuleItemContext,
+} from '@internal/factory-contract';
 import { describe, expect, it, vi } from 'vitest';
 import { defineBoard } from '../boards/define-board.js';
 import { phaseRunDecision } from '../boards/phase-runner.js';
@@ -12,15 +21,6 @@ import { defaultJiraRules } from '../integrations/jira/default-rules.js';
 import { defaultLinearRules } from '../integrations/linear/default-rules.js';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import { splitCardMetadata, workItemProviderAdapter } from '../work-items/providers/index.js';
-import { externalSourceForWorkItem } from './types.js';
-import type {
-  FactoryRuleItemContext,
-  FactoryGithubRuleContext,
-  FactoryGitLabRuleContext,
-  FactoryIncidentioRuleContext,
-  FactoryJiraRuleContext,
-  FactoryLinearRuleContext,
-} from './types.js';
 
 function ruleItem(
   input: Omit<FactoryRuleItemContext, 'workItem' | 'acceptedAt'> &
@@ -660,6 +660,18 @@ describe('built-in board and integration handlers', () => {
       // The message has to carry the review URL: the agent reads the individual
       // line comments from its own PR subscription, not from this message.
       expect((decision as { message: string }).message).toContain('#pullrequestreview-99');
+    });
+
+    it('moves an authoring card resting in PR review back to Building, carrying the review to the builder', async () => {
+      const rule = defaultGithubRules.pullRequestReviewSubmitted;
+      const decision = await rule?.(reviewContext({ item: ruleItem({ ...item, stages: ['pr-review'] }) }));
+      expect(decision).toMatchObject({
+        type: 'transition',
+        idempotencyKey: 'delivery-1:address-review-feedback',
+        board: 'work',
+        stage: 'execute',
+        message: { role: 'work', text: expect.stringContaining('#pullrequestreview-99') },
+      });
     });
 
     it('stays quiet for reviews that are not asking for changes', async () => {

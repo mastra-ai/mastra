@@ -1,17 +1,54 @@
-import { THINKING_LEVEL_VALUES } from '@mastra/code-sdk/thinking';
-import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
-import { validateSkillContent } from '@mastra/core/skills';
-import { z } from 'zod';
-
+import type {
+  BoardPhasesFilter,
+  BoardPhasesResponse,
+  CardChangeRequest,
+  RunQueueResponse,
+  WorkItemFilterOptionsResponse,
+} from '@internal/factory-contract';
 import {
+  BOARD_PHASES_SORTS,
+  boardPhasesResponseSchema,
+  cardSchema,
+  cardStampSchema,
+  decisionListResponseSchema,
+  entitySchema,
+  runQueueResponseSchema,
+  workItemActivityResponseSchema,
+  workItemFilterOptionsResponseSchema,
+  workItemListResponseSchema,
+  workItemRunStateResponseSchema,
+  workItemSessionRepositoryResponseSchema,
+  workItemStartersResponseSchema,
+  cardRuleGroupSchema,
   CLOSE_REASONS,
   INTAKE_ROUTE_RULE_FIELDS,
-  routeEventsProblem,
+  intakeRouteTargetSchema,
+  PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
+  routeEventsProblem,
+  ruleGroupSchema,
+  boardCatalogResponseSchema,
   STATUS_EVENTS,
-} from '../boards/board-events.js';
+} from '@internal/factory-contract';
+
+export {
+  BOARD_PHASES_SORTS,
+  boardPhasesResponseSchema,
+  runQueueResponseSchema,
+  workItemActivityResponseSchema,
+  workItemFilterOptionsResponseSchema,
+  workItemSessionRepositoryResponseSchema,
+  workItemStartersResponseSchema,
+};
+export type { BoardPhasesResponse, RunQueueResponse, WorkItemFilterOptionsResponse };
+import { THINKING_LEVEL_VALUES } from '@mastra/code-sdk/thinking';
+import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
+
+import { validateSkillContent } from '@mastra/core/skills';
+import { z } from 'zod';
 import { storedBoardDefinitionSchema, storedBoardInputSchema, storedPhaseInputSchema } from '../boards/stored-board.js';
-import { cardRuleGroupSchema, ruleGroupSchema } from '../rules/rule-group.js';
+import { MODEL_PACK_MODELS_MAX, MODEL_PACK_NAME_MAX, MODEL_PACKS_MAX, modelIdSchema } from '../model-packs.js';
+import type { ModelPackSet } from '../model-packs.js';
 import { BOARD_IDENTIFIER_RE, MAX_BOARD_IDENTIFIER_LENGTH } from '../rules/validation.js';
 import {
   SESSION_ROW_ALL_OWNERS,
@@ -27,8 +64,43 @@ import {
 } from '../session/session-row-query.js';
 import { MAX_INTAKE_ROUTES_PER_BOARD } from '../storage/domains/boards/base.js';
 import { FACTORY_MODEL_SCOPES } from '../storage/domains/projects/base.js';
-import { PULL_REQUEST_STATUSES } from '../work-items/change-requests.js';
-import type { CardChangeRequest } from '../work-items/change-requests.js';
+import {
+  UUID_PATTERN,
+  uuidSchema,
+  nullableTrimmed,
+  environmentRepositorySchema,
+  environmentSandboxSchema,
+  environmentBuildTriggersSchema,
+  environmentLastBuildSchema,
+  RESERVED_SANDBOX_ENV_NAMES,
+  MAX_SANDBOX_ENV_VALUE_LENGTH,
+  sandboxEnvNameSchema,
+  sandboxEnvAppliesToSchema,
+  sandboxEnvPathSchema,
+  sandboxEnvSetBodySchema,
+  sandboxEnvUpdateBodySchema,
+  sandboxEnvSchema,
+  sandboxEnvsListResponseSchema,
+  sandboxEnvResponseSchema,
+  projectEnvironmentResponseSchema,
+  environmentRepositoryPatchSchema,
+  updateProjectEnvironmentBodySchema,
+} from './environment-contracts.js';
+
+export {
+  UUID_PATTERN,
+  environmentSandboxSchema,
+  environmentBuildTriggersSchema,
+  environmentLastBuildSchema,
+  RESERVED_SANDBOX_ENV_NAMES,
+  MAX_SANDBOX_ENV_VALUE_LENGTH,
+  sandboxEnvNameSchema,
+  sandboxEnvAppliesToSchema,
+  sandboxEnvSetBodySchema,
+  sandboxEnvUpdateBodySchema,
+  projectEnvironmentResponseSchema,
+  updateProjectEnvironmentBodySchema,
+};
 
 export const THINKING_LEVELS = THINKING_LEVEL_VALUES as [ThinkingLevelSetting, ...ThinkingLevelSetting[]];
 
@@ -42,9 +114,6 @@ export type FactoryRouteContract = {
   responseSchema: z.ZodType;
 };
 
-export const UUID_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
-const uuidSchema = z.string().regex(new RegExp(UUID_PATTERN));
-const entitySchema = z.record(z.string(), z.unknown());
 const nonEmptyTrimmed = (max: number) => z.string().trim().min(1).max(max);
 const rawBoundedTrimmed = (max: number) =>
   z
@@ -59,15 +128,6 @@ const descriptionSchema = z
   .transform(value => value.trim() || null)
   .nullable();
 const trimmedUuidSchema = z.string().trim().regex(new RegExp(UUID_PATTERN));
-const nullableTrimmed = (max: number) =>
-  z.union([
-    z
-      .string()
-      .trim()
-      .max(max)
-      .transform(value => value || null),
-    z.null(),
-  ]);
 const projectPathSchema = z.object({ id: uuidSchema });
 const projectDecisionPathSchema = z.object({ id: uuidSchema, decisionId: uuidSchema });
 const boardPathSchema = z.object({ id: uuidSchema, boardKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH) });
@@ -112,23 +172,6 @@ const storedBoardResponseSchema = z.object({
 });
 const intakeRoutePathSchema = z.object({ id: uuidSchema, routeId: uuidSchema });
 const boardIdentifierSchema = z.string().max(MAX_BOARD_IDENTIFIER_LENGTH).regex(BOARD_IDENTIFIER_RE);
-const intakeRouteTargetSchema = z
-  .object({
-    boardKey: boardIdentifierSchema,
-    /** Unset lands the card in the board's first phase. */
-    phaseKey: boardIdentifierSchema.nullable().optional(),
-    /**
-     * File a pull request on the card of the issue it closes (on `boardKey`) instead of a new card;
-     * that card moves to `phaseKey` when its board allows it. Matches no other arrival.
-     */
-    joinClosedIssue: z.boolean().optional(),
-    /**
-     * On a route moving existing cards on later events, the board the card moves to, at `phaseKey`;
-     * `boardKey` stays the board whose cards the route moves. Unset keeps the card on `boardKey`.
-     */
-    moveToBoardKey: boardIdentifierSchema.nullable().optional(),
-  })
-  .strict();
 const intakeRouteWhenSchema = ruleGroupSchema(INTAKE_ROUTE_RULE_FIELDS);
 const intakeRouteFields = {
   name: nonEmptyTrimmed(120),
@@ -557,6 +600,49 @@ const intakeTestResponseSchema = z.object({
 const workItemPathSchema = z.object({ id: uuidSchema });
 const transitionPathSchema = z.object({ id: uuidSchema, workItemId: uuidSchema });
 
+const MODEL_PACK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+const modelPackSchema = z
+  .object({
+    id: z.string().regex(MODEL_PACK_ID_PATTERN, 'A pack ID is 1 to 64 letters, digits, "-" or "_"'),
+    name: z
+      .string()
+      .trim()
+      .min(1, 'A pack needs a name')
+      .max(MODEL_PACK_NAME_MAX, `A pack name is at most ${MODEL_PACK_NAME_MAX} characters`),
+    models: z
+      .array(z.object({ modelId: modelIdSchema, thinkingLevel: z.enum(THINKING_LEVELS) }))
+      .min(1, 'A pack needs at least one model')
+      .max(MODEL_PACK_MODELS_MAX, `A pack holds at most ${MODEL_PACK_MODELS_MAX} models`),
+  })
+  .refine(pack => new Set(pack.models.map(model => model.modelId)).size === pack.models.length, {
+    message: 'A pack cannot list the same model twice',
+    path: ['models'],
+  });
+
+const modelPacksSchema = z.array(modelPackSchema).max(MODEL_PACKS_MAX, `There can be at most ${MODEL_PACKS_MAX} packs`);
+const defaultModelPackIdSchema = z.string().nullable();
+
+function modelPackSetProblem({ modelPacks, defaultModelPackId }: ModelPackSet): string | undefined {
+  if (new Set(modelPacks.map(pack => pack.id)).size !== modelPacks.length) return 'Two packs cannot share an ID';
+  if (new Set(modelPacks.map(pack => pack.name.toLowerCase())).size !== modelPacks.length) {
+    return 'Two packs cannot share a name';
+  }
+  if (modelPacks.length === 0) {
+    return defaultModelPackId === null ? undefined : 'There is no default pack when there are no packs';
+  }
+  return modelPacks.some(pack => pack.id === defaultModelPackId)
+    ? undefined
+    : 'The default pack must be one of the packs';
+}
+
+export const modelPackSetSchema = z
+  .object({ modelPacks: modelPacksSchema, defaultModelPackId: defaultModelPackIdSchema })
+  .superRefine((set, ctx) => {
+    const problem = modelPackSetProblem(set);
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
+  });
+
 const projectSchema = entitySchema;
 const projectResponseSchema = z.object({ project: projectSchema });
 
@@ -579,82 +665,13 @@ export const projectListRepositorySchema = z.object({
 export type ProjectListRepository = z.infer<typeof projectListRepositorySchema>;
 
 const projectListItemSchema = projectSchema.and(z.object({ repositories: z.array(projectListRepositorySchema) }));
-const cardSchema = z
-  .object({
-    workItem: z
-      .object({
-        provider: z.string(),
-        key: z.string().nullable(),
-        url: z.string().nullable(),
-        title: z.string(),
-        state: z.string().nullable(),
-        labels: z.array(z.string()),
-        author: z.string().nullable(),
-      })
-      .passthrough()
-      .optional(),
-  })
-  .passthrough();
 const workItemResponseSchema = z.object({ workItem: cardSchema });
 const decisionResponseSchema = z.object({ decision: entitySchema });
-
-const runQueueEntrySchema = z.object({
-  decisionId: z.string(),
-  /** `waiting`: no slot yet. `claimed`: a server holds a slot for it, starting or running the run. */
-  state: z.enum(['waiting', 'claimed']),
-  type: z.enum(['invokeSkill', 'sendMessage', 'signalActivity']),
-  /**
-   * `interactive`: a reply a person sent on the card's pull request or issue,
-   * claimed ahead of automated runs into its own reserve of slots.
-   * `automated`: everything else.
-   */
-  lane: z.enum(['automated', 'interactive']),
-  role: z.string().nullable(),
-  /** The skill an `invokeSkill` run starts; `null` for a prompt run and for messages and activity. */
-  skillName: z.string().nullable(),
-  /** When it became claimable for `waiting`, when it was claimed for `claimed`. */
-  queuedSince: z.string(),
-  workItem: z
-    .object({
-      id: z.string(),
-      key: z.string().nullable(),
-      title: z.string(),
-      board: z.string().nullable(),
-      phase: z.string().nullable(),
-    })
-    .nullable(),
-});
-
-export const runQueueResponseSchema = z.object({
-  /** This server process's run slots; `null` when it runs no dispatcher. Other servers keep their own. */
-  slots: z
-    .object({
-      scope: z.literal('server'),
-      /** Automated run slots, including any a person's reply borrowed once its reserve was full. */
-      inUse: z.number().int(),
-      cap: z.number().int(),
-      /** Slots kept for people's replies, on top of `cap`. */
-      interactive: z.object({ inUse: z.number().int(), cap: z.number().int() }),
-    })
-    .nullable(),
-  /** The project's runs holding a slot on any server. */
-  running: z.number().int(),
-  claimed: z.array(runQueueEntrySchema),
-  /** Every waiting run, though `queued` lists at most 50. */
-  queuedCount: z.number().int(),
-  /** `queuedCount` split by lane. */
-  queuedByLane: z.object({ automated: z.number().int(), interactive: z.number().int() }),
-  /**
-   * Waiting replies, then automated runs, each oldest first: interactive runs are claimed before
-   * automated ones. `position` counts within the run's lane.
-   */
-  queued: z.array(runQueueEntrySchema.extend({ position: z.number().int().positive() })),
-});
-export type RunQueueResponse = z.infer<typeof runQueueResponseSchema>;
 
 export const createProjectBodySchema = z.object({
   name: nonEmptyTrimmed(200),
   description: nullableTrimmed(2_000).optional().default(null),
+  defaultModelId: modelIdSchema.optional(),
   modelScope: z.enum(FACTORY_MODEL_SCOPES).optional(),
 });
 
@@ -662,9 +679,10 @@ export const updateProjectBodySchema = z
   .object({
     name: nonEmptyTrimmed(200).optional(),
     description: nullableTrimmed(2_000).optional(),
-    defaultModelId: nullableTrimmed(200).optional(),
+    defaultModelId: modelIdSchema.optional(),
     modelScope: z.enum(FACTORY_MODEL_SCOPES).optional(),
-    defaultThinkingLevel: z.enum(THINKING_LEVELS).optional(),
+    modelPacks: modelPacksSchema.optional(),
+    defaultModelPackId: defaultModelPackIdSchema.optional(),
     /** @deprecated Ignored. Each board phase starts its own runs with `autoStart` and `autoStartWhen`. */
     autoRunEnabled: z.boolean().optional(),
     /** @deprecated Ignored. Plans are approved per board with `exitTool.autoApprove`; Work's always wait for a person. */
@@ -674,106 +692,21 @@ export const updateProjectBodySchema = z
     /** @deprecated Ignored. A card is self-reviewed when its board has a self-review phase. */
     selfReviewEnabled: z.boolean().optional(),
   })
-  .refine(input => Object.keys(input).length > 0, { message: 'At least one project field is required' });
-
-const environmentRepositorySchema = z.object({
-  projectRepositoryId: z.string(),
-  connectionId: z.string(),
-  repositoryId: z.string(),
-  // Null when the repository row behind the link is missing.
-  slug: z.string().nullable(),
-  defaultBranch: z.string().nullable(),
-  position: z.number().int(),
-  inEnvironment: z.boolean(),
-  setupCommand: z.string().nullable(),
-  teardownCommand: z.string().nullable(),
-  lastBuildStatus: z.enum(['unbuilt', 'configured', 'failed']),
-  lastBuildError: z.string().nullable(),
-});
-
-/** The configured FactorySandbox as factory describes it: provider id, JSON Schema of its settings, capabilities. */
-export const environmentSandboxSchema = z.object({
-  provider: z.string(),
-  settingsSchema: z.record(z.string(), z.unknown()),
-  capabilities: z.object({
-    template: z.boolean(),
-    builds: z.object({ available: z.boolean(), history: z.boolean() }),
-  }),
-});
-
-/** When the environment builds on its own; present only when the sandbox can build. */
-export const environmentBuildTriggersSchema = z.object({
-  schedule: z.object({
-    enabled: z.boolean(),
-    cron: z.string().nullable(),
-    timezone: z.string().nullable(),
-    /** False when the host's storage has no schedules domain; the cron trigger cannot be enabled then. */
-    scheduleAvailable: z.boolean(),
-  }),
-  push: z.object({ enabled: z.boolean(), debounceMinutes: z.number().int() }),
-});
-
-/** The last build factory asked the provider for, from the project row only; status is read live. */
-export const environmentLastBuildSchema = z.object({ buildId: z.string(), attemptedAt: z.string().nullable() });
-
-/**
- * Names Factory or a sandbox provider injects into the same environment maps.
- * A variable with one of these names would swap a credential or be dropped.
- */
-export const RESERVED_SANDBOX_ENV_NAMES: readonly RegExp[] = [
-  /^GH_TOKEN(_\d+)?$/,
-  /^MASTRA_REPOSITORY_ACCESS_TOKEN(_\d+)?$/,
-  /^MASTRA_BUILD_ENV_REVISION$/,
-];
-export const MAX_SANDBOX_ENV_VALUE_LENGTH = 32 * 1024;
-export const sandboxEnvNameSchema = z
-  .string()
-  .max(128, 'Use at most 128 characters.')
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'Use letters, digits and underscores, not starting with a digit.')
-  .refine(name => !RESERVED_SANDBOX_ENV_NAMES.some(pattern => pattern.test(name)), {
-    message: 'This name is reserved by Factory.',
-  })
-  // Names like `__proto__` or `toString` collide with object built-ins and would be dropped or stick around.
-  .refine(name => !(name in Object.prototype), { message: "This name can't be used." });
-export const sandboxEnvAppliesToSchema = z.enum(['build', 'runtime', 'both']);
-const sandboxEnvPathSchema = z.object({ id: uuidSchema, name: sandboxEnvNameSchema });
-export const sandboxEnvSetBodySchema = z.object({
-  value: z
-    .string()
-    .max(MAX_SANDBOX_ENV_VALUE_LENGTH)
-    // A NUL byte in an env value makes every spawn fail.
-    .refine(value => !value.includes('\0'), { message: "Values can't contain NUL characters." }),
-  appliesTo: sandboxEnvAppliesToSchema,
-});
-export const sandboxEnvUpdateBodySchema = z.object({ appliesTo: sandboxEnvAppliesToSchema });
-/** A variable as routes return it. There is deliberately no value field. */
-const sandboxEnvSchema = z.object({
-  name: z.string(),
-  appliesTo: sandboxEnvAppliesToSchema,
-  updatedAt: z.string(),
-  updatedBy: z.string(),
-});
-const sandboxEnvsListResponseSchema = z.object({
-  envs: z.array(sandboxEnvSchema),
-  /** False when values can't be stored encrypted, so writes are refused. */
-  writable: z.boolean(),
-});
-const sandboxEnvResponseSchema = z.object({ env: sandboxEnvSchema });
-
-export const projectEnvironmentResponseSchema = z.object({
-  environment: z.object({
-    sandbox: environmentSandboxSchema,
-    /** The stored settings document; only keys the user set. */
-    settings: z.record(z.string(), z.unknown()),
-    sandboxWorkingDirectory: z.string().nullable(),
-    workspaceSetupCommand: z.string().nullable(),
-    activeTemplateId: z.string().nullable(),
-    activeTemplateHeads: z.record(z.string(), z.string()).nullable(),
-    repositories: z.array(environmentRepositorySchema),
-    buildTriggers: environmentBuildTriggersSchema.optional(),
-    build: environmentLastBuildSchema.nullable().optional(),
-  }),
-});
+  .refine(input => Object.keys(input).length > 0, { message: 'At least one project field is required' })
+  .transform(({ modelPacks, defaultModelPackId, ...fields }, ctx) => {
+    if (modelPacks === undefined && defaultModelPackId === undefined) return { ...fields, modelPackSet: undefined };
+    if (modelPacks === undefined || defaultModelPackId === undefined) {
+      ctx.addIssue({ code: 'custom', message: 'Send modelPacks and defaultModelPackId together' });
+      return z.NEVER;
+    }
+    const modelPackSet = { modelPacks, defaultModelPackId };
+    const problem = modelPackSetProblem(modelPackSet);
+    if (problem) {
+      ctx.addIssue({ code: 'custom', message: problem });
+      return z.NEVER;
+    }
+    return { ...fields, modelPackSet };
+  });
 
 const environmentBuildStatusSchema = z.enum(['pending', 'building', 'ready', 'failed', 'unknown']);
 
@@ -798,67 +731,6 @@ export const environmentBuildsResponseSchema = z.object({ builds: z.array(enviro
 export const environmentBuildResponseSchema = z.object({ build: environmentBuildSchema });
 
 const buildPathSchema = projectPathSchema.extend({ buildId: z.string().min(1) });
-
-const environmentRepositoryPatchSchema = z.object({
-  projectRepositoryId: uuidSchema,
-  position: z.number().int().min(1).optional(),
-  inEnvironment: z.boolean().optional(),
-  setupCommand: nullableTrimmed(2_000).optional(),
-  teardownCommand: nullableTrimmed(2_000).optional(),
-});
-
-export const updateProjectEnvironmentBodySchema = z
-  .object({
-    sandboxWorkingDirectory: nullableTrimmed(1_000)
-      .refine(value => value === null || value.startsWith('/'), {
-        message: 'sandboxWorkingDirectory must be absolute',
-      })
-      .optional(),
-    /** Partial settings merged onto the stored document; null removes a key. Validated by the FactorySandbox. */
-    settings: z.record(z.string(), z.unknown().nullable()).optional(),
-    workspaceSetupCommand: nullableTrimmed(2_000).optional(),
-    /** Build triggers; only accepted when the sandbox can build. */
-    buildTriggers: z
-      .object({
-        schedule: z
-          .object({
-            enabled: z.boolean(),
-            cron: z.string().trim().min(1).max(100).optional(),
-            timezone: z.string().trim().min(1).max(100).optional(),
-          })
-          .optional(),
-        push: z
-          .object({
-            enabled: z.boolean().optional(),
-            debounceMinutes: z.number().int().min(0).max(1_440).optional(),
-          })
-          .optional(),
-      })
-      .optional(),
-    repositories: z
-      .array(environmentRepositoryPatchSchema)
-      .max(100)
-      .superRefine((entries, ctx) => {
-        const ids = new Set(entries.map(entry => entry.projectRepositoryId));
-        if (ids.size !== entries.length) {
-          ctx.addIssue({ code: 'custom', message: 'Each repository may be listed once' });
-        }
-        const positions = entries.flatMap(entry => (entry.position === undefined ? [] : [entry.position]));
-        if (positions.length === 0) return;
-        const expected = Array.from({ length: entries.length }, (_, index) => index + 1);
-        if (
-          positions.length !== entries.length ||
-          [...positions].sort((a, b) => a - b).some((p, i) => p !== expected[i])
-        ) {
-          ctx.addIssue({
-            code: 'custom',
-            message: 'Positions must be a permutation of 1..n over the listed repositories',
-          });
-        }
-      })
-      .optional(),
-  })
-  .refine(input => Object.keys(input).length > 0, { message: 'At least one environment field is required' });
 
 const stagesSchema = z
   .array(
@@ -951,37 +823,11 @@ const workItemListQuerySchema = z
       : query,
   );
 
-const countSchema = z.number().int().nonnegative();
-
-export const workItemSessionRepositoryResponseSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('resolved'), projectRepositoryId: z.string(), slug: z.string() }),
-  z.object({ status: z.literal('unlinked'), hint: z.string() }),
-]);
-
-/** What the draft page's starter buttons count on the project's default board. */
-export const workItemStartersResponseSchema = z.object({
-  failed: countSchema,
-  changesRequested: countSchema,
-  review: z.object({ count: countSchema, oldestOpenedAt: z.string().optional() }),
-  undecided: countSchema,
-  untriaged: countSchema,
-  unplannedBugs: countSchema,
-  sweep: z.object({ area: z.string(), count: countSchema }).optional(),
-  stale: countSchema,
-});
-
 export const workItemActivityQuerySchema = z.object({
   since: z.iso.datetime({ offset: true }).transform(since => Date.parse(since)),
 });
 
-/** When the project's cards were created and completed since an instant, and how many cards it has in all. */
-export const workItemActivityResponseSchema = z.object({
-  total: countSchema,
-  createdAt: z.array(z.string()),
-  doneAt: z.array(z.string()),
-});
-
-export const BOARD_PHASES_SORTS = ['recent', 'recent-mine', 'created-newest', 'created-oldest'] as const;
+const countSchema = z.number().int().nonnegative();
 
 /** Repeatable. The values picked for one filter: a card matches on any of them, and none picks every card. */
 const pickedValuesSchema = z
@@ -1025,6 +871,17 @@ export const boardPhasesQuerySchema = z.object({
   linearProject: pickedValuesSchema,
   /** A card matches when it carries every one of them. */
   label: pickedValuesSchema,
+  /**
+   * `with` keeps cards that have a pull request: their own, one attached, or one held by another card
+   * that names this card's issue as resolved (`closesWorkItemIds`). `without` keeps the others.
+   */
+  pullRequest: pickedValuesSchema,
+  /**
+   * `untrusted` keeps GitHub and GitLab cards whose author lacks write access, including those with no
+   * trust stamp, as intake reads `item.trusted`. `trusted` keeps the rest: those authors, Factory, and
+   * cards from sources no outsider can file (Linear, manual and similar).
+   */
+  trust: pickedValuesSchema,
   /** Participant ids (`github:octocat`, `factory:<user id>`) related to the card in any way. */
   teammate: pickedValuesSchema,
   author: pickedValuesSchema,
@@ -1055,67 +912,22 @@ export const boardPhasesQuerySchema = z.object({
   cards: z.enum(['true']).optional(),
 });
 
-/**
- * Names a card and the body the answer was read from. `version` is another value whenever any of
- * the body is, so a reader that holds the card at this version holds this body.
- */
-const cardStampSchema = z.object({ id: z.string(), version: z.string() });
-
-export const boardPhasesResponseSchema = z.object({
-  /** The board's phases in declaration order. */
-  phases: z.array(
-    z.object({
-      phase: z.string(),
-      /** Cards of this phase that match the view. */
-      total: countSchema,
-      /** The first of them in the view's order: what the reader shows. */
-      cards: z.array(cardStampSchema),
-    }),
-  ),
-  /** With `item`: the asked card, when the board holds it. */
-  item: cardStampSchema
-    .extend({
-      /**
-       * Each phase the view lists the card under, and how many cards it lists before it there.
-       * Empty when the search or filters leave the card out.
-       */
-      places: z.array(z.object({ phase: z.string(), position: countSchema })),
-    })
-    .optional(),
-  /**
-   * Cards related to a listed card or to the asked one that no phase lists: the first `limit` of
-   * each card's, in the board's order.
-   */
-  related: z.array(cardStampSchema),
-  /** How many such cards there are, named in `related` or not. */
-  relatedTotal: countSchema,
-  /** Cards of the board, whatever the search and filters. */
-  boardTotal: countSchema,
-  /** Cards of the board that match the view, each counted once: a card in two phases is one. */
-  matchingTotal: countSchema,
-  /** With `cards=true`: the body of every card named in `phases`, `item` and `related`, each with its `version`. */
-  workItems: z.array(cardSchema.extend({ version: z.string() })).optional(),
-});
-
-/** What the board's filter menus offer, read over every card of the project. */
-export const workItemFilterOptionsResponseSchema = z.object({
-  /** Every label on a card, sorted. */
-  labels: z.array(z.string()),
-  /** The people the cards' sources name, sorted by name. `id` is what a people filter sends. */
-  people: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string(),
-      source: z.enum(['github', 'gitlab', 'linear', 'jira', 'incidentio']),
-    }),
-  ),
-  /** The Factory users who created a card, moved one or started a session on one, sorted. */
-  actorIds: z.array(z.string()),
-});
+type BoardPhasesQueryFilter = {
+  [Field in keyof z.output<typeof boardPhasesQuerySchema>]-?: z.output<
+    typeof boardPhasesQuerySchema
+  >[Field] extends Set<string>
+    ? Field
+    : never;
+}[keyof z.output<typeof boardPhasesQuerySchema>];
+// The board's clients send BOARD_PHASES_FILTERS; this fails to compile when the query schema's filters drift from it.
+const boardPhasesFiltersMatch: [BoardPhasesQueryFilter] extends [BoardPhasesFilter]
+  ? [BoardPhasesFilter] extends [BoardPhasesQueryFilter]
+    ? true
+    : false
+  : false = true;
+void boardPhasesFiltersMatch;
 
 export type BoardPhasesQuery = z.output<typeof boardPhasesQuerySchema>;
-export type BoardPhasesResponse = z.infer<typeof boardPhasesResponseSchema>;
-export type WorkItemFilterOptionsResponse = z.infer<typeof workItemFilterOptionsResponseSchema>;
 
 /** `<group key>:<count>`: how many rows of one group to list. Group keys hold colons, so the count follows the last. */
 const sessionRowWindowSchema = z
@@ -1507,22 +1319,75 @@ function refineSkillContent(content: string, context: z.RefinementCtx, directory
 
 const skillContentSchema = z.string().min(1).max(MAX_SKILL_OVERRIDE_LENGTH);
 
+/** Most files a created skill may hold besides its SKILL.md. */
+export const MAX_SKILL_FILES = 50;
+/** Largest total size of a created skill's files, in characters. */
+export const MAX_SKILL_FILES_LENGTH = 1_000_000;
+
+/** A created skill's file path: relative, inside `references/`, `scripts/`, or `assets/`. */
+export const skillFilePathSchema = z
+  .string()
+  .max(512)
+  .refine(
+    filePath => {
+      const [dir, ...rest] = filePath.split('/');
+      return (
+        (dir === 'references' || dir === 'scripts' || dir === 'assets') &&
+        rest.length > 0 &&
+        rest.every(segment => segment !== '' && segment !== '.' && segment !== '..' && !segment.includes('\\'))
+      );
+    },
+    { message: 'File paths must be relative paths inside references/, scripts/, or assets/' },
+  );
+
+/** A created skill's files by path. A path can't be both a file and the folder of another. */
+const skillFilesSchema = z
+  .record(skillFilePathSchema, z.string().max(MAX_SKILL_OVERRIDE_LENGTH))
+  .superRefine((files, context) => {
+    const paths = Object.keys(files);
+    if (paths.length > MAX_SKILL_FILES) {
+      // Stop here: the request is refused anyway, and the checks below shouldn't scale with an oversized body.
+      context.addIssue({ code: 'custom', message: `A skill can hold at most ${MAX_SKILL_FILES} files` });
+      return;
+    }
+    const length = Object.values(files).reduce((total, content) => total + content.length, 0);
+    if (length > MAX_SKILL_FILES_LENGTH) {
+      context.addIssue({
+        code: 'custom',
+        message: `A skill's files can total at most ${MAX_SKILL_FILES_LENGTH} characters`,
+      });
+    }
+    const filePaths = new Set(paths);
+    const clashes = new Set<string>();
+    for (const filePath of paths) {
+      const segments = filePath.split('/');
+      for (let depth = 1; depth < segments.length; depth++) {
+        const folder = segments.slice(0, depth).join('/');
+        if (filePaths.has(folder)) clashes.add(folder);
+      }
+    }
+    for (const filePath of clashes) {
+      context.addIssue({ code: 'custom', message: `"${filePath}" is both a file and a folder`, path: [filePath] });
+    }
+  });
+
 export const skillOverrideBodySchema = z
-  .object({ content: skillContentSchema })
+  .object({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context));
 
 /**
  * The full save request: the edited SKILL.md must load under the skill's own
- * name, exactly as the runtime validates it.
+ * name, exactly as the runtime validates it. `files` replaces a created skill's
+ * files; leaving it out keeps them.
  */
 export const skillOverrideSaveRequestSchema = skillPathSchema
-  .extend({ content: skillContentSchema })
+  .extend({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
 /** A new skill's SKILL.md must load under the name it is created with, exactly as the runtime validates it. */
 export const skillCreateBodySchema = z
-  .object({ name: skillNameSchema, content: skillContentSchema })
+  .object({ name: skillNameSchema, content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
@@ -1536,7 +1401,8 @@ export const FACTORY_ROUTE_CONTRACTS = {
   projectCreate: {
     method: 'POST',
     path: '/web/factory/projects',
-    description: 'Create a Factory project',
+    description:
+      'Create a Factory project. Creating a second project in an organization is deprecated: each organization will have one Factory project.',
     bodySchema: createProjectBodySchema,
     responseSchema: projectResponseSchema,
   },
@@ -1623,13 +1489,6 @@ export const FACTORY_ROUTE_CONTRACTS = {
     pathSchema: sandboxEnvPathSchema,
     responseSchema: z.null(),
   },
-  projectApplyDefaultModel: {
-    method: 'POST',
-    path: '/web/factory/projects/:id/apply-default-model',
-    description: 'Start applying the Factory default model to running work and review threads in the background',
-    pathSchema: projectPathSchema,
-    responseSchema: z.object({ modelId: z.string(), status: z.literal('started') }),
-  },
   projectDelete: {
     method: 'DELETE',
     path: '/web/factory/projects/:id',
@@ -1657,74 +1516,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     path: '/web/factory/projects/:id/boards',
     description: 'List installed Factory boards',
     pathSchema: projectPathSchema,
-    responseSchema: z.object({
-      boards: z.array(
-        z.object({
-          id: z.string(),
-          /** Absent from servers older than the phase fields. */
-          name: z.string().optional(),
-          /** @deprecated Use `name`. */
-          title: z.string(),
-          description: z.string().optional(),
-          /** Where the board came from: Factory's built-ins, the app's code, or created through the API. */
-          source: z.enum(['builtin', 'app', 'stored']).optional(),
-          /** True for every board; only the retired Review board was read-only. */
-          editable: z.boolean().optional(),
-          /** Problems with the board, such as a runner skill that does not exist. */
-          problems: z.array(z.string()).optional(),
-          initialPhase: z.string(),
-          /**
-           * Which phase plays each part of the pull request loop, read from what the phases declare.
-           * A part the board has no phase for is absent. Absent from servers older than the loop.
-           */
-          flow: z
-            .object({
-              triage: z.string().optional(),
-              build: z.string().optional(),
-              selfReview: z.string().optional(),
-              pullRequestReview: z.string().optional(),
-              completed: z.string().optional(),
-              canceled: z.string().optional(),
-            })
-            .optional(),
-          phases: z.array(
-            z.object({
-              id: z.string(),
-              name: z.string().optional(),
-              /** @deprecated Use `name`. */
-              title: z.string(),
-              description: z.string().optional(),
-              kind: z.enum(['resting', 'working', 'terminal']),
-              nextPhases: z.array(z.string()).optional(),
-              /** The session context a working phase runs in. */
-              context: z.string().optional(),
-              /** @deprecated Use `context`. */
-              role: z.string().optional(),
-              /** The skill the phase's runner starts when a card enters it (`runner.skill`). */
-              skill: z.string().optional(),
-              /** The objective the phase's runs pursue as a goal (`runner.goal`). */
-              goal: z.object({ objective: z.string(), maxRuns: z.number().optional() }).optional(),
-              autoStart: z.boolean().optional(),
-              /** Cards the phase starts on its own for; absent means every card. */
-              autoStartWhen: cardRuleGroupSchema.optional(),
-              exitTool: z
-                .object({
-                  id: z.string(),
-                  autoApprove: z.boolean(),
-                  /** Cards the exit tool is approved for; absent means every card. */
-                  autoApproveWhen: cardRuleGroupSchema.optional(),
-                })
-                .optional(),
-              /** Factory tools the phase grants the session working the card there. */
-              tools: z.array(z.string()).optional(),
-              transitions: z.array(z.object({ outcome: z.string().nullable(), to: z.string() })),
-            }),
-          ),
-        }),
-      ),
-      /** Stored boards that could not be loaded or that a code board serves in their place, and why. */
-      problems: z.array(z.string()).optional(),
-    }),
+    responseSchema: boardCatalogResponseSchema,
   },
   boardGet: {
     method: 'GET',
@@ -1895,18 +1687,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     description: 'List Factory work items',
     pathSchema: projectPathSchema,
     querySchema: workItemListQuerySchema,
-    responseSchema: z.object({
-      /** Every listed card, or with `removedIds` only the cards changed since the `since` sent. */
-      workItems: z.array(cardSchema),
-      /** With `started=false`: how many cards matched, of which `workItems` holds the first `limit`. */
-      total: z.number().int().nonnegative().optional(),
-      /** Names this read of the whole board. Absent when the next read must list it whole again. */
-      cursor: z.string().optional(),
-      /** Cards gone since the `since` sent. Its presence marks an answer that holds only what moved. */
-      removedIds: z.array(z.string()).optional(),
-      /** With `removedIds`: `boardCheck` of the whole board, for a reader to check its merged copy against. */
-      check: z.string().optional(),
-    }),
+    responseSchema: workItemListResponseSchema,
   },
   workItemStarters: {
     method: 'GET',
@@ -1914,6 +1695,14 @@ export const FACTORY_ROUTE_CONTRACTS = {
     description: 'Count the cards behind each new-session starter on the default board',
     pathSchema: projectPathSchema,
     responseSchema: workItemStartersResponseSchema,
+  },
+  workItemRunState: {
+    method: 'GET',
+    path: '/web/factory/projects/:id/work-items/:workItemId/run-state',
+    description:
+      "Show what a card is doing as its board's engine recorded it: phase, step state, probes, attempts, last outcome and why it needs attention",
+    pathSchema: transitionPathSchema,
+    responseSchema: workItemRunStateResponseSchema,
   },
   workItemActivity: {
     method: 'GET',
@@ -1972,7 +1761,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     method: 'POST',
     path: '/web/factory/projects/:id/work-items/:workItemId/transition',
     description:
-      "Transition a work item with its expected revision; naming a board other than the card's moves it to that board's phase",
+      "Transition a work item with its expected revision; naming a board other than the card's moves it to that board's phase. Answers 202 with an inputId when the board's engine settles the move later; the project's feed-events stream then carries a `move` frame for that inputId",
     pathSchema: transitionPathSchema,
     bodySchema: transitionBodySchema,
     responseSchema: entitySchema,
@@ -2018,7 +1807,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     description: 'List Factory decisions',
     pathSchema: projectPathSchema,
     querySchema: decisionQuerySchema,
-    responseSchema: z.object({ decisions: z.array(entitySchema), nextCursor: z.string().optional() }),
+    responseSchema: decisionListResponseSchema,
   },
   runQueue: {
     method: 'GET',
