@@ -11,12 +11,13 @@ import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { MockMemory } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
+import { InMemoryTaskStore } from '@mastra/server/a2a/store';
 import { Hono } from 'hono';
 import type { ExecutionContext } from 'hono';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MastraServer } from '../index';
 
-type Runtime = 'explicit option (Vercel)' | 'Cloudflare execution context' | 'Netlify context';
+type Runtime = 'explicit option (Vercel)' | 'Cloudflare execution context' | 'Netlify context' | 'plain Node';
 
 describe('agent routes hand background title generation to waitUntil', () => {
   const llm = new LLMock({ port: 0 });
@@ -55,6 +56,13 @@ describe('agent routes hand background title generation to waitUntil', () => {
       },
     });
 
+    // The workflow builder route streams from the editor-owned builder agent; serve it the same agent.
+    const builderAgent = mastra.getAgent('edge');
+    vi.spyOn(mastra, 'getEditor').mockReturnValue({
+      hasEnabledWorkflowBuilderConfig: () => true,
+      resolveWorkflowBuilder: async () => ({ enabled: true, getAgent: () => builderAgent }),
+    } as unknown as ReturnType<Mastra['getEditor']>);
+
     const pending: Promise<unknown>[] = [];
     const waitUntil = (promise: Promise<unknown>) => {
       pending.push(promise);
@@ -65,6 +73,7 @@ describe('agent routes hand background title generation to waitUntil', () => {
       app,
       mastra,
       prefix: '/api',
+      taskStore: new InMemoryTaskStore(),
       waitUntil: runtime === 'explicit option (Vercel)' ? waitUntil : undefined,
     });
     await adapter.init();
@@ -86,29 +95,76 @@ describe('agent routes hand background title generation to waitUntil', () => {
     return { request, pending, memory };
   }
 
-  const routes: Array<{ name: string; call: (threadId: string) => [string, unknown] }> = [
+  const a2aMessage = (contextId: string, method: 'message/send' | 'message/stream') => ({
+    jsonrpc: '2.0',
+    id: 1,
+    method,
+    params: {
+      message: {
+        kind: 'message',
+        role: 'user',
+        messageId: `msg-${contextId}`,
+        contextId,
+        parts: [{ kind: 'text', text: 'Plan a trip' }],
+      },
+    },
+  });
+
+  // One case per handler file: agents.ts (generate, stream), responses.ts, a2a.ts (send, stream), workflow-builder.ts.
+  const routes: Array<{
+    name: string;
+    call: (threadId: string) => [string, unknown];
+    prepare?: (memory: MockMemory, threadId: string) => Promise<unknown>;
+  }> = [
     {
-      name: 'generate',
+      name: 'agents: generate',
       call: threadId => [
         '/api/agents/edge/generate',
         { messages: 'Plan a trip', memory: { thread: threadId, resource: 'user-1' } },
       ],
     },
     {
-      name: 'stream',
+      name: 'agents: stream',
       call: threadId => [
         '/api/agents/edge/stream',
         { messages: 'Plan a trip', memory: { thread: threadId, resource: 'user-1' } },
       ],
     },
+    {
+      name: 'responses: create',
+      prepare: (memory, threadId) =>
+        memory.saveThread({
+          thread: { id: threadId, resourceId: 'user-1', createdAt: new Date(), updatedAt: new Date() },
+        }),
+      call: threadId => ['/api/v1/responses', { agent_id: 'edge', input: 'Plan a trip', conversation_id: threadId }],
+    },
+    { name: 'a2a: message/send', call: threadId => ['/api/a2a/edge', a2aMessage(threadId, 'message/send')] },
+    { name: 'a2a: message/stream', call: threadId => ['/api/a2a/edge', a2aMessage(threadId, 'message/stream')] },
+    {
+      name: 'workflow-builder: stream',
+      call: threadId => [
+        '/api/editor/workflow-builder/stream',
+        { messages: 'Plan a trip', memory: { thread: threadId, resource: 'user-1' } },
+      ],
+    },
   ];
+
+  async function waitForTitle(memory: MockMemory, threadId: string) {
+    for (let i = 0; i < 50; i++) {
+      const title = (await memory.getThreadById({ threadId }))?.title;
+      if (title === 'Background Title') return title;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return (await memory.getThreadById({ threadId }))?.title;
+  }
 
   describe.each(['explicit option (Vercel)', 'Cloudflare execution context', 'Netlify context'] as const)(
     '%s',
     runtime => {
-      it.each(routes)('$name', async ({ call }) => {
+      it.each(routes)('$name registers the title promise with waitUntil', async ({ call, prepare }) => {
         const { request, pending, memory } = await setup(runtime);
         const threadId = `thread-${runtime}`;
+        await prepare?.(memory, threadId);
 
         const response = await request(...call(threadId));
         expect(response.status, await response.clone().text()).toBe(200);
@@ -121,22 +177,19 @@ describe('agent routes hand background title generation to waitUntil', () => {
     },
   );
 
-  it('the Responses API route forwards waitUntil', async () => {
-    const { request, pending, memory } = await setup('Cloudflare execution context');
-    await memory.saveThread({
-      thread: { id: 'conv-1', resourceId: 'user-1', createdAt: new Date(), updatedAt: new Date() },
-    });
+  describe('plain Node (no waitUntil)', () => {
+    it.each(routes)('$name responds and still generates the title in the background', async ({ call, prepare }) => {
+      const { request, pending, memory } = await setup('plain Node');
+      const threadId = 'thread-node';
+      await prepare?.(memory, threadId);
 
-    const response = await request('/api/v1/responses', {
-      agent_id: 'edge',
-      input: 'Plan a trip',
-      conversation_id: 'conv-1',
-    });
-    expect(response.status, await response.clone().text()).toBe(200);
+      const response = await request(...call(threadId));
+      expect(response.status, await response.clone().text()).toBe(200);
+      await response.text();
 
-    expect(pending.length).toBeGreaterThan(0);
-    await Promise.all(pending);
-    expect((await memory.getThreadById({ threadId: 'conv-1' }))?.title).toBe('Background Title');
+      expect(pending).toHaveLength(0);
+      expect(await waitForTitle(memory, threadId)).toBe('Background Title');
+    });
   });
 
   it('ignores a waitUntil or serverless value supplied in the request body', async () => {
