@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 
+import { Workspace } from '../workspace/workspace';
 import { mergeWorkspaceSkills, resolveAgentSkills } from './agent-skills-resolver';
 import { createSkill } from './create-skill';
+import { InlineSkillSource } from './inline-skill-source';
 
 describe('resolveAgentSkills', () => {
   it('creates WorkspaceSkills from inline skills', async () => {
@@ -183,6 +185,29 @@ describe('resolveAgentSkills', () => {
     expect([...((await ws.getAsset('brand', 'assets/logo.png')) ?? [])]).toEqual([0x89, 0x50, 0x4e, 0x47]);
     expect(guide).toHaveBeenCalledTimes(1);
     expect(logo).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not run file loaders when searching without a search engine', async () => {
+    const guide = vi.fn(async () => 'Brand voice: confident and plain.');
+    const workspace = new Workspace({
+      skillSource: new InlineSkillSource([
+        createSkill({
+          name: 'brand',
+          description: 'Use when producing on-brand material.',
+          instructions: 'Follow the brand guide.',
+          references: { 'guide.md': guide, 'palette.md': 'Primary colour is teal.' },
+        }),
+      ]),
+      skills: ['inline/brand'],
+    });
+
+    expect((await workspace.skills!.search('teal'))[0]?.source).toBe('references/palette.md');
+    expect(await workspace.skills!.search('confident')).toEqual([]);
+    expect((await workspace.skills!.search('')).map(result => result.source)).toEqual([
+      'SKILL.md',
+      'references/palette.md',
+    ]);
+    expect(guide).not.toHaveBeenCalled();
   });
 
   it('treats a failing file loader as a missing file', async () => {

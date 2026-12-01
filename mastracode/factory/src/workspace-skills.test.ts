@@ -114,6 +114,35 @@ describe('deployed Factory skills', () => {
     expect((await source.readdir(mount)).map(entry => entry.name)).not.toContain('factory-review');
   });
 
+  it('runs MastraFactory({ skills }) file loaders only when a file is read', async () => {
+    consumerRoot = await mkdtemp(path.join(tmpdir(), 'factory-code-skill-loaders-'));
+    const guide = vi.fn(async () => 'Brand voice: confident and plain.');
+    const source = new FactorySkillSource(
+      new LocalSkillSource({ basePath: consumerRoot }),
+      [],
+      undefined,
+      async () => false,
+      [
+        createSkill({
+          name: 'brand',
+          description: 'Use when producing on-brand material.',
+          instructions: 'Follow the brand guide.',
+          references: { 'guide.md': guide },
+        }),
+      ],
+    );
+    const mount = path.resolve(path.parse(consumerRoot).root, '__mastracode_factory_skills__');
+    const workspace = new Workspace({ skillSource: source, skills: [mount] });
+
+    await expect(workspace.skills?.get('brand')).resolves.toMatchObject({ references: ['guide.md'] });
+    expect(guide).not.toHaveBeenCalled();
+
+    await expect(workspace.skills?.getReference('brand', 'references/guide.md')).resolves.toBe(
+      'Brand voice: confident and plain.',
+    );
+    expect(guide).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps development candidates ahead of build output in their existing order', async () => {
     consumerRoot = await mkdtemp(path.join(tmpdir(), 'factory-skills-precedence-'));
     const candidates = [

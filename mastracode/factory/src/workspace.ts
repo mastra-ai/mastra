@@ -210,6 +210,10 @@ class CodeSkillSource implements SkillSource {
     return this.#inline.readFile(this.#inlinePath(relativePath));
   }
 
+  isDeferred(relativePath: string): boolean {
+    return this.#inline.isDeferred(this.#inlinePath(relativePath));
+  }
+
   async readdir(relativePath: string): Promise<SkillSourceEntry[]> {
     if (relativePath === '') return this.#names.map(name => ({ name, type: 'directory' as const }));
     return this.#inline.readdir(this.#inlinePath(relativePath));
@@ -378,6 +382,12 @@ export class FactorySkillSource implements SkillSource {
     const override = await this.#overrideFor(relative);
     if (override) return override.content;
     return (await this.#layerFor(relative)).readFile(relative);
+  }
+
+  /** Only code skills have loader-backed files; a code skill owns its whole directory, so its answer is final. */
+  isDeferred(skillPath: string): boolean {
+    if (!this.#isFactoryPath(skillPath)) return this.fallback.isDeferred?.(skillPath) ?? false;
+    return this.#codeSource?.isDeferred(this.#factoryPath(skillPath)) ?? false;
   }
 
   async readdir(skillPath: string): Promise<SkillSourceEntry[]> {

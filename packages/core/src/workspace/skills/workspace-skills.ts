@@ -1662,6 +1662,7 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
       byRank.push(...skillsByPath.values());
       search: for (const skill of byRank) {
         for (const refPath of skill.references) {
+          if (this.#source.isDeferred?.(this.#joinPath(skill.path, 'references', refPath))) continue;
           const content = await this.#readReference(skill.path, `references/${refPath}`);
           if (!content) continue;
           const lower = content.toLowerCase();
@@ -1697,6 +1698,7 @@ export class WorkspaceSkillsImpl implements WorkspaceSkills {
       if (!includeReferences) continue;
       for (const refPath of skill.references) {
         if (results.length >= topK) break;
+        if (this.#source.isDeferred?.(this.#joinPath(skill.path, 'references', refPath))) continue;
         const content = await this.#readReference(skill.path, `references/${refPath}`);
         if (content) {
           results.push({
