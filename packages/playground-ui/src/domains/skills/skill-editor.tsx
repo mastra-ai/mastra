@@ -41,6 +41,14 @@ interface SkillEditorBaseProps {
   onDiscard?: () => void;
   /** Badges, actions and notices drawn between the description and the instructions. */
   notices?: ReactNode;
+  /** The skill's own file paths, such as `examples/table.md`: typing `@` in the instructions suggests them. */
+  files?: readonly string[];
+  /** Unsaved changes the host tracks itself, such as fields drawn as `children`. */
+  dirty?: boolean;
+  /** Why the changes can't be saved yet. Shown in the save bar, and Save stays disabled. */
+  problem?: string;
+  /** Host-owned fields drawn after the instructions. */
+  children?: ReactNode;
 }
 
 export type SkillEditorProps = SkillEditorBaseProps &
@@ -62,11 +70,15 @@ export function SkillEditor({
   onCreate,
   onDiscard,
   notices,
+  files,
+  dirty = false,
+  problem,
+  children,
 }: SkillEditorProps) {
   const [source, setSource] = useState<SkillSource>('write');
   const creating = onCreate !== undefined && !readOnly;
   const disabled = saving || busy;
-  const problem = creating ? createProblem(edits.name, edits.description) : undefined;
+  const blocker = (creating ? createProblem(edits.name, edits.description) : undefined) ?? problem;
 
   const fields = (
     <SkillEditorFields
@@ -87,6 +99,7 @@ export function SkillEditor({
       instructions={edits.instructions}
       onInstructionsChange={edits.setInstructions}
       notices={notices}
+      files={files}
     />
   );
 
@@ -110,9 +123,11 @@ export function SkillEditor({
         fields
       )}
 
-      {!readOnly && edits.changed && (
+      {children}
+
+      {!readOnly && (edits.changed || dirty) && (
         <SkillSaveBar
-          status={problem ?? status}
+          status={blocker ?? status}
           notices={
             error && (
               <Notice variant="destructive" role="alert">
@@ -139,7 +154,7 @@ export function SkillEditor({
               onClick={() =>
                 onCreate?.({ name: edits.name, description: edits.description, instructions: edits.instructions })
               }
-              disabled={problem !== undefined || source === 'upload'}
+              disabled={blocker !== undefined || source === 'upload'}
               loading={saving}
             >
               Create
@@ -149,7 +164,7 @@ export function SkillEditor({
               size="sm"
               variant="primary"
               onClick={() => onSave?.({ description: edits.description, instructions: edits.instructions })}
-              disabled={disabled}
+              disabled={disabled || blocker !== undefined}
               loading={saving}
             >
               Save

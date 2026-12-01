@@ -468,6 +468,16 @@ export interface WorkflowRunState {
    * the same run id is kept.
    */
   guardedOnlySnapshotId?: string;
+  /**
+   * @internal Every resume or time travel event the evented start handler applied to this run, in
+   * order, so a repeated delivery of any of them does not rewrite the run again.
+   */
+  appliedTriggerEventIds?: string[];
+  /**
+   * @internal The occurrence the latest applied event expected on the step it targets. A resume event
+   * on storage v2 carries no step results, so a repeated delivery compares the stored step against this.
+   */
+  appliedTriggerTargetStartedBy?: string;
   /** Tripwire data when status is 'tripwire' */
   tripwire?: StepTripwireInfo;
   stepExecutionPath?: string[];

@@ -84,7 +84,11 @@ Read [Sandboxes](/configure/sandboxes) for provider precedence and how to verify
 
 With `workflow`, each card gets a durable board run that records its run state, gives a running or probing card a deadline, and flags a card that needs attention. On boot, Factory adopts every open card onto a board run in the state it's in, so cards already on the board keep going.
 
-To switch back, unset the variable and restart. Cards keep their stage, their queued runs and any approval a session waits on. Only the board runs' own records (run state, deadlines and counts of runs that ended without an outcome) are set aside. When you switch to `workflow` again, Factory takes on afresh each card that moved in the meantime.
+To switch back, unset the variable and restart. Cards keep their stage, their queued runs and any approval a session waits on. Only the board runs' own records (run state, deadlines and counts of runs that ended without an outcome) are set aside. When you switch to `workflow` again, Factory takes every open card on afresh in the state it's in then.
+
+A deployment already on `workflow` when it upgrades to engine eras keeps its cards' records.
+
+Switch every replica at once where you can. During a rolling deploy, replicas still on the old engine can move cards without updating their board runs. The new replicas check open cards again every five minutes. They take a card on afresh when its record names another phase, board or era. A card moved away and back to the same phase and board keeps its earlier record.
 
 ## Slack
 

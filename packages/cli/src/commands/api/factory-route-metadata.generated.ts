@@ -536,7 +536,8 @@ export const FACTORY_API_ROUTE_METADATA = {
     "hasQuery": true,
     "hasBody": false,
     "responseShape": {
-      "kind": "single"
+      "kind": "object-property",
+      "listProperty": "workItems"
     }
   },
   "GET /web/factory/projects/:id/work-items/:workItemId/run-state": {
@@ -1130,6 +1131,7 @@ export const FACTORY_API_ROUTE_METADATA = {
     "queryParams": [],
     "bodyParams": [
       "content",
+      "files",
       "name"
     ],
     "hasQuery": false,
@@ -1260,7 +1262,8 @@ export const FACTORY_API_ROUTE_METADATA = {
     ],
     "queryParams": [],
     "bodyParams": [
-      "content"
+      "content",
+      "files"
     ],
     "hasQuery": false,
     "hasBody": true,
@@ -1972,6 +1975,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "string"
           }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
         }
       },
       "required": [
@@ -2223,6 +2243,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -6347,6 +6370,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 {
                   "type": "object",
                   "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -6709,6 +6735,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -8839,6 +8868,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 {
                   "type": "object",
                   "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
                     "skill": {
                       "type": "string"
                     },
@@ -9201,6 +9233,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -9675,6 +9710,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "object",
                         "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
                           "skill": {
                             "type": "string"
                           },
@@ -12964,6 +13002,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "content": {
           "$ref": "#/$defs/__schema1"
+        },
+        "files": {
+          "$ref": "#/$defs/__schema2"
         }
       },
       "required": [
@@ -12980,6 +13021,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "__schema1": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 200000
+        },
+        "__schema2": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/__schema3"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema4"
+          }
+        },
+        "__schema3": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "__schema4": {
+          "type": "string",
           "maxLength": 200000
         }
       }
@@ -13618,6 +13676,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "properties": {
         "content": {
           "$ref": "#/$defs/__schema0"
+        },
+        "files": {
+          "$ref": "#/$defs/__schema1"
         }
       },
       "required": [
@@ -13628,6 +13689,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "__schema0": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 200000
+        },
+        "__schema1": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/__schema2"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema3"
+          }
+        },
+        "__schema2": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "__schema3": {
+          "type": "string",
           "maxLength": 200000
         }
       }

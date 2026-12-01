@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
   WORKSPACE_SETUP_MARKER_PATH,
-  guardedSetupCommand,
+  guardedRepoSteps,
   normalizeSetupCommands,
   repoCloneCommand,
   repoSetupMarkerPath,
@@ -109,10 +109,12 @@ export interface PlatformRepoTemplateOptions {
   /**
    * `repos` only. When true a failing per-repository setup command records
    * that repository's directory name in `.mastra-sandbox/setup-failed` (one
-   * line per repository) and the build continues; clone, pin, workspace and
-   * marker steps still fail the build. A per-repository marker then means "every step ran", so
-   * consumers check the failure list first. Default false: any failure fails
-   * the build, as in the single form.
+   * line per repository), and a repository that can't be cloned, fetched or
+   * checked out writes git's error to `.mastra-sandbox/clone-failed/<repo>` and
+   * skips its setup and marker; either way the build continues. Workspace and
+   * marker steps still fail the build. A per-repository marker means "every step
+   * ran", so consumers check the failure lists first. Default false: any failure
+   * fails the build.
    */
   continueOnSetupFailure?: boolean;
   /**
@@ -361,23 +363,26 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
       // Each operation gets its own cached provider build step. Same shallow
       // clone Factory makes at session start when no image provided one, so
       // both paths yield the same checkout.
-      template = template.runCmd(
-        repoCloneCommand({ cloneUrl: repo.cloneUrl, destination: repoDir, ...(tokenEnv ? { tokenEnv } : {}) }),
-      );
-      if (sha) {
-        template = template
-          .runCmd(`git -C "${repoDir}" ${auth}fetch origin ${sha}`)
-          .runCmd(`git -C "${repoDir}" checkout ${sha}`);
-      }
-      // Build steps use fresh shells, so each setup command needs its own `cd`.
-      for (const command of setupCommands) {
-        template = template.runCmd(guardedSetupCommand({ repoDir, command, continueOnFailure }));
-      }
-      // Last for this repository, so it only exists once every step above ran.
+      // Build steps use fresh shells, so each setup command needs its own `cd`;
+      // the marker is last, so it only exists once every step above ran. With
+      // the guard on, a repository that can't be cloned fails on its own.
       const content = setupMarkerContent(setupCommands);
-      template = template.runCmd(
-        isList ? setupMarkerCommand(content, repoSetupMarkerPath(repoDir)) : setupMarkerCommand(content),
-      );
+      for (const step of guardedRepoSteps({
+        repoDir,
+        cloneCommand: repoCloneCommand({
+          cloneUrl: repo.cloneUrl,
+          destination: repoDir,
+          ...(tokenEnv ? { tokenEnv } : {}),
+        }),
+        pinCommands: sha
+          ? [`git -C "${repoDir}" ${auth}fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`]
+          : [],
+        setupCommands,
+        markerCommand: isList ? setupMarkerCommand(content, repoSetupMarkerPath(repoDir)) : setupMarkerCommand(content),
+        continueOnFailure,
+      })) {
+        template = template.runCmd(step);
+      }
     }
     if (isList) {
       const workspaceCommands = normalizeSetupCommands(options.workspaceSetupCommand);
