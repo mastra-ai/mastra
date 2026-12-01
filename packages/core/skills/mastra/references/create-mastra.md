@@ -10,7 +10,7 @@ Ask: **"How would you like to create your Mastra project?"**
 
 1. **Quick Setup**: Copy and run: `npm create mastra@latest`
 2. **Guided Setup**: I walk you through each step, you approve commands
-3. **Automatic Setup**: I create everything, just give me your API key
+3. **Automatic Setup**: I create everything; you add your API key to `.env` yourself (never paste it into the chat)
 
 > **For AI agents:** The CLI is interactive. Use **Automatic Setup** to create files using the steps in "Automatic Setup / Manual Installation" below.
 
@@ -108,13 +108,19 @@ Create `tsconfig.json`:
 
 ### Step 5: Create environment file
 
-Create `.env` with your API key:
+Add `.env` to `.gitignore` first so the key is never committed:
+
+```bash
+echo ".env" >> .gitignore
+```
+
+Then create `.env` with your API key:
 
 ```env
 GOOGLE_GENERATIVE_AI_API_KEY=<your-api-key>
 ```
 
-Or use `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.
+Or use `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc. The agent's `model` must come from the same provider as the key (for example `openai/...` with `OPENAI_API_KEY`).
 
 ### Step 6: Create weather tool
 
@@ -126,7 +132,7 @@ import { z } from "zod";
 
 export const weatherTool = createTool({
   id: "get-weather",
-  description: "Get current weather for a location",
+  description: "Mock weather tool that always returns sunny (replace with a real weather API)",
   inputSchema: z.object({
     location: z.string().describe("City name"),
   }),
@@ -134,6 +140,7 @@ export const weatherTool = createTool({
     output: z.string(),
   }),
   execute: async () => {
+    // Mock data: replace with a call to a real weather API
     return { output: "The weather is sunny" };
   },
 });
@@ -160,18 +167,18 @@ export const weatherAgent = new Agent({
       - Include relevant details like humidity, wind conditions, and precipitation
       - Keep responses concise but informative
 
-      Use the weatherTool to fetch current weather data.
+      Use the weatherTool to get weather data. It currently returns mock data, so tell users the result is not real weather.
 `,
-  model: "google/gemini-2.5-pro",
+  model: "google/gemini-4-neon",
   tools: { weatherTool },
 });
 ```
 
 **Note:** Model format is `"provider/model-name"`. Examples:
 
-- `"google/gemini-2.5-pro"`
-- `"openai/gpt-5.4"`
-- `"anthropic/claude-sonnet-4-5"`
+- `"google/gemini-4-neon"`
+- `"openai/gpt-6.2-sol"`
+- `"anthropic/claude-sonnet-5-5"`
 
 ### Step 8: Create mastra entry point
 

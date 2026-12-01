@@ -8,25 +8,20 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function findRegistryPath() {
   const rel = join('node_modules', '@mastra', 'core', 'dist', 'provider-registry.json');
-  // Walk up from script location to find project root with node_modules
-  let dir = __dirname;
-  for (let i = 0; i < 10; i++) {
-    try {
-      const p = join(dir, rel);
-      readFileSync(p, "utf-8");
-      return p;
-    } catch {
-      dir = dirname(dir);
-    }
-  }
-
-  // Resolve like Node does from the caller's directory, so subfolders of an app find the app's install.
+  // Resolve like Node does from the caller's directory first, so an app uses its own install.
   const cwd = process.cwd();
-  const cwdRegistry = join(cwd, rel);
   for (let dir = cwd; ; dir = dirname(dir)) {
     const candidate = join(dir, rel);
     if (existsSync(candidate)) return candidate;
     if (dirname(dir) === dir) break;
+  }
+
+  // Fall back to walking up from the script location.
+  let dir = __dirname;
+  for (let i = 0; i < 10; i++) {
+    const p = join(dir, rel);
+    if (existsSync(p)) return p;
+    dir = dirname(dir);
   }
 
   // Package managers with isolated linkers expose dependencies inside each workspace.
@@ -61,7 +56,7 @@ function findRegistryPath() {
     process.exit(1);
   }
 
-  return matches.values().next().value ?? cwdRegistry;
+  return matches.values().next().value ?? join(cwd, rel);
 }
 
 function loadRegistry() {

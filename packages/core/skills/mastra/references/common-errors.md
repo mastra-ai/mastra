@@ -145,6 +145,7 @@ const agent = new Agent({
 ```typescript
 // 1. Configure storage
 const storage = new PostgresStore({
+  id: "pg-storage",
   connectionString: process.env.DATABASE_URL,
 });
 
@@ -160,6 +161,9 @@ const memory = new Memory({
 // 3. Assign memory to agent
 const agent = new Agent({
   id: "chat-agent",
+  name: "Chat Agent",
+  instructions: "You are a helpful assistant.",
+  model: "openai/gpt-6.2-sol",
   memory,
 });
 
@@ -428,6 +432,7 @@ DATABASE_URL=postgresql://postgres:password@localhost:5432/mastra
 
 ```typescript
 const storage = new PostgresStore({
+  id: "pg-storage",
   connectionString: process.env.DATABASE_URL,
 });
 await storage.init(); // Creates tables if needed
@@ -497,16 +502,16 @@ Error: Invalid model format
 
 ```typescript
 const agent = new Agent({
-  model: "openai/gpt-5.4", // ✅ Correct
-  // NOT: model: 'gpt-5.4'       // ❌ Missing provider
+  model: "openai/gpt-6.2-sol", // ✅ Correct
+  // NOT: model: 'gpt-6.2-sol'       // ❌ Missing provider
 });
 ```
 
 **Common models**:
 
-- OpenAI: `openai/gpt-5.4`, `openai/gpt-5-mini`
-- Anthropic: `anthropic/claude-sonnet-4-5`, `anthropic/claude-haiku-4-5`, `anthropic/claude-opus-4-6`
-- Google: `google/gemini-2.5-pro`, `google/gemini-2.5-flash`
+- OpenAI: `openai/gpt-6.2-sol`, `openai/gpt-6.2-astra`, `openai/gpt-6-luna`
+- Anthropic: `anthropic/claude-sonnet-5-5`, `anthropic/claude-haiku-5-5`, `anthropic/claude-opus-5-5`
+- Google: `google/gemini-4-neon`, `google/gemini-4-hydrogen`, `google/gemini-4-carbon`
 
 **Use embedded docs to verify**:
 
@@ -548,5 +553,5 @@ npx tsc --showConfig
 
 1. **Check embedded docs**: Check embedded docs (see `embedded-docs.md`)
 2. **Search documentation**: [mastra.ai/docs](https://mastra.ai/docs)
-3. **Check version compatibility**: Ensure all @mastra packages are same version
+3. **Check version compatibility**: Ensure installed @mastra packages satisfy each other's peer dependency ranges (versions differ between packages; `npm ls` reports invalid peers)
 4. **File an issue**: [github.com/mastra-ai/mastra](https://github.com/mastra-ai/mastra)
