@@ -108,4 +108,36 @@ describe('AgentController thread row reads', () => {
     expect(latest.map(message => message.id)).toEqual(['m2', 'm3']);
     expect(factoryCallsWithoutCaller).toBe(0);
   });
+
+  it('renames a thread whose stored metadata carries the memory token limiter boundary', async () => {
+    const storage = new InMemoryStore();
+    const agent = new Agent({
+      id: 'thread-row-agent',
+      name: 'Thread row agent',
+      instructions: 'Answer directly.',
+      model: new MastraLanguageModelV2Mock({}),
+    });
+    const controller = new AgentController({
+      workspace: createMockWorkspace(),
+      id: 'thread-row-controller',
+      storage,
+      memory: () => new MockMemory(),
+      modes: [{ id: 'default', name: 'Default', default: true, defaultModelId: 'openai/gpt-5.5', agent }],
+    });
+    await controller.init();
+    const session = await controller.createSession({ id: 'session-a', ownerId: 'owner-a' });
+    const threadId = session.thread.getId()!;
+    const limiter = { createdAt: '2026-12-01T00:00:00.000Z', messageIds: ['m1'], maxTokens: 300 };
+    const memoryStore = await storage.getStore('memory');
+    const stored = await memoryStore!.getThreadById({ threadId });
+    await memoryStore!.saveThread({
+      thread: { ...stored!, metadata: { ...stored!.metadata, memoryTokenLimiter: limiter } },
+    });
+
+    await session.thread.rename({ title: 'Renamed' });
+
+    const renamed = await memoryStore!.getThreadById({ threadId });
+    expect(renamed?.title).toBe('Renamed');
+    expect(renamed?.metadata?.memoryTokenLimiter).toEqual(limiter);
+  });
 });

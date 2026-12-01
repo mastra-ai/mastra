@@ -3151,6 +3151,53 @@ describe('Memory Handlers', () => {
       });
     });
 
+    describe('UPDATE_THREAD_ROUTE - reserved metadata read back from the thread', () => {
+      const limiter = { createdAt: '2026-12-01T00:00:00.000Z', messageIds: ['m1'], maxTokens: 300 };
+
+      beforeEach(async () => {
+        const memoryStore = await storage.getStore('memory');
+        await memoryStore!.saveThread({
+          thread: {
+            id: 'limited-thread',
+            resourceId: 'user-1',
+            title: 'Limited',
+            metadata: { tag: 'a', memoryTokenLimiter: limiter },
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+      });
+
+      it('accepts the stored limiter boundary written back unchanged', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'limited-thread',
+          metadata: {
+            tag: 'b',
+            memoryTokenLimiter: { maxTokens: 300, messageIds: ['m1'], createdAt: limiter.createdAt },
+          },
+        });
+
+        expect(result.metadata).toEqual({ tag: 'b', memoryTokenLimiter: limiter });
+      });
+
+      it('refuses a changed limiter boundary', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+
+        await expect(
+          UPDATE_THREAD_ROUTE.handler({
+            ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+            agentId: 'test-agent',
+            threadId: 'limited-thread',
+            metadata: { memoryTokenLimiter: { ...limiter, messageIds: [] } },
+          }),
+        ).rejects.toMatchObject({ status: 409 });
+      });
+    });
+
     describe('thread metadata writes cannot set tool permission rules', () => {
       it('drops client permissionRules on update and keeps the stored rules', async () => {
         const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });

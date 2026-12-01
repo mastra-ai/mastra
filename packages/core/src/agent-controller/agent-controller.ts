@@ -1523,7 +1523,11 @@ export class AgentController<TState = {}> {
     _requestContext?: RequestContext,
     callerMemory?: MastraMemory,
   ): Promise<void> {
-    assertNoReservedThreadBranchMetadata(thread.metadata);
+    // A session thread carries metadata read from storage; only adding or changing a reserved key is refused.
+    const stored = this.#resolveStorage()
+      ? await (await this.getMemoryStorage()).getThreadById({ threadId: thread.id })
+      : await callerMemory?.getThreadById({ threadId: thread.id });
+    assertNoReservedThreadBranchMetadata(thread.metadata, stored?.metadata);
     const persistedThread = {
       id: thread.id,
       resourceId: thread.resourceId,
