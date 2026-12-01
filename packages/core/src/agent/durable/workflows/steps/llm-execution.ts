@@ -495,6 +495,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         terminateAttemptSpans?.(termination);
         // A total timeout can tear down the workflow before its finish mapping runs.
         endRunSpansWithError(runId, fatalError, {
+          mastra: mastra as Mastra | undefined,
           endSpan: isMastraTimeoutError(fatalError) && fatalError.timeoutType === 'total',
         });
 

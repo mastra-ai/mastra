@@ -122,7 +122,8 @@ export interface MCPClientOptions<TServers extends MCPClientServers<TServers> = 
   /**
    * Install process exit and signal hooks that disconnect servers and end the process (default: true).
    * Set to false when the host handles shutdown, and call disconnect() from its shutdown handler.
-   * Set this on every client: exit-hook's global signal listeners persist after disconnect().
+   * The hooks are shared and reference-counted: the first client that registers them installs them,
+   * and the last one to disconnect removes them, so a later signal reaches the host's own handler.
    */
   registerProcessHooks?: boolean;
   /**
