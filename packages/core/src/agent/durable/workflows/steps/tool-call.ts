@@ -117,6 +117,7 @@ import {
   restoreRequestContext,
   toolRequiresApproval,
 } from '../../utils/resolve-runtime';
+import { restoreProcessorStepTool } from '../../utils/restore-step-tool';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
 import { recordBackgroundResult } from '../shared/background-results';
@@ -806,6 +807,24 @@ export function createDurableToolCallStep() {
             tool = Object.values(rebuiltTools).find(
               (t: any) => t && typeof t === 'object' && 'id' in t && t.id === toolName,
             ) as typeof tool;
+          }
+          // An input processor may have added the tool for the model step, on another process.
+          if (!tool && !hasAuthoritativeToolSnapshot) {
+            tool = (await restoreProcessorStepTool({
+              toolName,
+              // Uncombined: `inputProcessors` wraps them into one processor workflow.
+              processors: rebuilt.llmRequestInputProcessors,
+              requestContext: rebuiltRequestContext ?? requestContext,
+              runId,
+              agentId: initData.agentId,
+              threadId: state?.threadId,
+              resourceId: state?.resourceId,
+              mastra: mastra as Mastra,
+              memory: rebuiltMemory,
+              workspace: rebuiltWorkspace,
+              logger,
+              pubsub,
+            })) as typeof tool;
           }
         }
       }

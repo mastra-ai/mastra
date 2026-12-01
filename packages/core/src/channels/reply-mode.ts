@@ -129,13 +129,7 @@ export class ChannelReplyModeProcessor implements Processor {
       new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(args);
       return { messageList: args.messageList };
     }
-    const tools = {
-      ...args.tools,
-      ...createChannelReplyTool(requestContext, {
-        resolveRender: async () => render,
-        link: threadLinkOptions(adapter.threadLink),
-      }),
-    };
+    const tools = { ...args.tools, ...this.#replyTool(requestContext, render, adapter) };
     const withTools = { ...args, tools };
     new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(withTools);
     await new ChannelReplyReminderProcessor({ afterMs: config.reminderAfterMs, now: this.#deps.now }).processInputStep(
@@ -147,5 +141,26 @@ export class ChannelReplyModeProcessor implements Processor {
         ? [...args.activeTools, REPLY_TOOL_NAME]
         : undefined;
     return { tools, messageList: args.messageList, ...(activeTools ? { activeTools } : {}) };
+  }
+
+  /**
+   * The `reply_in_thread` tool `processInputStep` would add for this run, for a
+   * durable tool step that runs on a process that didn't run the model step
+   * which offered it. Undefined when that step would not have offered it.
+   *
+   * @internal
+   */
+  async restoreReplyTool(requestContext: RequestContext) {
+    const render = await this.#deps.resolveRender(requestContext);
+    const adapter = render && this.#deps.adapter(render.platform);
+    if (!render || !adapter?.replyMode || render.textDisplay !== 'hidden') return undefined;
+    return this.#replyTool(requestContext, render, adapter)[REPLY_TOOL_NAME];
+  }
+
+  #replyTool(requestContext: RequestContext, render: ChatChannelRenderContext, adapter: ChannelReplyModeAdapter) {
+    return createChannelReplyTool(requestContext, {
+      resolveRender: async () => render,
+      link: threadLinkOptions(adapter.threadLink),
+    });
   }
 }

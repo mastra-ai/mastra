@@ -1,3 +1,4 @@
+import type { SentMessage } from 'chat';
 import { z } from 'zod';
 
 import { parseMemoryRequestContext } from '../memory/types';
@@ -103,6 +104,8 @@ interface ReplyStream {
   finish(text: string, suffix: string): Promise<boolean>;
   /** End the post with whatever has been shown, for a call that never ran. */
   close(): Promise<boolean>;
+  /** End the post and delete it: a preview of a reply that failed or was posted by another process. */
+  discard(): Promise<void>;
 }
 
 function replyStreams(requestContext: RequestContext): Map<string, ReplyStream> {
@@ -123,7 +126,7 @@ function openReplyStream({ chatThread, logger }: ChatChannelRenderContext): Repl
   let sent = '';
   let closed = false;
   let wake: (() => void) | undefined;
-  let done: Promise<boolean> | undefined;
+  let posted: Promise<SentMessage | undefined> | undefined;
 
   async function* chunks(): AsyncGenerator<string> {
     while (true) {
@@ -135,14 +138,20 @@ function openReplyStream({ chatThread, logger }: ChatChannelRenderContext): Repl
   const push = (text: string) => {
     if (!text) return;
     queue.push(text);
-    done ??= chatThread.post(chunks()).then(
-      () => true,
+    posted ??= chatThread.post(chunks()).then(
+      message => message,
       error => {
         logger?.warn('[channels] streamed reply failed; posting it whole', { error });
-        return false;
+        return undefined;
       },
     );
     wake?.();
+  };
+
+  const end = async () => {
+    closed = true;
+    wake?.();
+    return posted;
   };
 
   return {
@@ -154,16 +163,20 @@ function openReplyStream({ chatThread, logger }: ChatChannelRenderContext): Repl
     },
     async finish(text, suffix) {
       if (text.startsWith(sent)) push(text.slice(sent.length));
-      if (!done) return false;
+      if (!posted) return false;
       push(suffix);
-      closed = true;
-      wake?.();
-      return done;
+      return !!(await end());
     },
     async close() {
-      closed = true;
-      wake?.();
-      return done ?? false;
+      return !!(await end());
+    },
+    async discard() {
+      const message = await end();
+      try {
+        await message?.delete();
+      } catch (error) {
+        logger?.warn('[channels] could not delete a streamed reply preview', { error });
+      }
     },
   };
 }
@@ -209,9 +222,13 @@ export class ChannelReplyStreamProcessor implements Processor {
       const text = partialStringField(json, 'text');
       if (text !== undefined) replyStreams(requestContext).get(part.payload.toolCallId)?.update(text);
     } else if ((part.type === 'tool-error' || part.type === 'tool-result') && part.payload.toolCallId in args) {
-      // A call that failed validation never reaches `execute`; a successful one already finished its post.
+      // A tool that finished this post took it out of the run's streams. One still here is a
+      // preview: its call failed, or ran on another process, which posted the reply whole.
       delete args[part.payload.toolCallId];
-      await closeStream(requestContext, part.payload.toolCallId);
+      const streams = replyStreams(requestContext);
+      const stream = streams.get(part.payload.toolCallId);
+      streams.delete(part.payload.toolCallId);
+      await stream?.discard();
     } else if (RUN_END.has(part.type)) {
       for (const toolCallId of Object.keys(args)) await closeStream(requestContext, toolCallId);
       state.args = {};
@@ -223,8 +240,7 @@ export class ChannelReplyStreamProcessor implements Processor {
    * Models sometimes end a turn with a plain-text answer and never call
    * `reply_in_thread`, so the thread never hears back. When a run finishes
    * without having replied, post the text written after its last tool call.
-   * A reply counts once it posts: a call that fails validation doesn't, unless
-   * its streamed post already left text in the thread.
+   * A reply counts once it posts; a failed call's streamed preview is deleted, so it doesn't.
    */
   async #postUnsentAnswer(part: ChunkType, state: Record<string, unknown>, requestContext: RequestContext) {
     const answer = (state.answer ??= { replied: false, held: false, tail: '', calls: new Set<string>() }) as {
@@ -240,10 +256,6 @@ export class ChannelReplyStreamProcessor implements Processor {
       if (part.payload.toolName === REPLY_TOOL_NAME) answer.calls.add(part.payload.toolCallId);
     } else if (part.type === 'tool-result' && answer.calls.has(part.payload.toolCallId)) {
       answer.replied = true;
-    } else if (part.type === 'tool-error' && answer.calls.has(part.payload.toolCallId)) {
-      // A stream registers at the call's start but posts only once text shows; `close()` says whether it did.
-      const stream = replyStreams(requestContext).get(part.payload.toolCallId);
-      if (stream && (await stream.close())) answer.replied = true;
     } else if (part.type === 'tool-call-approval' || part.type === 'tool-call-suspended') {
       answer.held = true;
     } else if (RUN_END.has(part.type)) {
