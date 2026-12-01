@@ -7,6 +7,7 @@ const entries = {
   'the base engine': () => import('../execution-engine'),
   'the plain engine': () => import('../plain-execution-engine'),
   'the durable engines': () => import('../durable/execution-engine'),
+  'the durable run runtime': () => import('../durable/run-runtime'),
   'the agent': () => import('../agent'),
   'the durable agent': () => import('../durable/durable-agent'),
 };

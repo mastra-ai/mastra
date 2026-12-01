@@ -43,7 +43,7 @@ import type { ExtendedRunRegistry } from './run-registry';
 import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { closeStoredSignalRun } from './stored-signal-drain';
-import { createSupersededEventFilter, emitAbortEvent, newestLogIndex } from './stream-adapter';
+import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -103,8 +103,6 @@ export interface DurableWorkflowOptions {
 export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   #workflow: DurableWorkflow | null = null;
   #warnedPersistencePolicy = false;
-  /** Canceled parked runs whose abort terminal this process already published. */
-  #canceledRunTerminals = new Set<string>();
 
   get durable(): true {
     return true;
@@ -510,40 +508,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    */
   closeParkedRunSignals(_runId: string): Promise<void> | undefined {
     return undefined;
-  }
-
-  /**
-   * Publish the abort terminal for a parked run this call just canceled. The bus is
-   * shared, so observers on every server close now, whichever server later refuses
-   * the approval. Only the call that won the cancel publishes. A failed publish does
-   * not undo the abort: the cancel is already stored, and a refused resume on this
-   * server retries the publish.
-   */
-  async announceCanceledRun(runId: string, pubsub: PubSub): Promise<void> {
-    try {
-      await this.publishCanceledRunTerminal(runId, pubsub);
-    } catch (error) {
-      this.mastra?.getLogger?.()?.warn?.(`Failed to publish the abort of canceled run ${runId}`, { runId, error });
-    }
-  }
-
-  /**
-   * Publish the abort terminal of a canceled run once per process. Reserved before the
-   * publish, so concurrent callers publish once; released if the publish fails, so the
-   * next caller retries it.
-   */
-  async publishCanceledRunTerminal(runId: string, pubsub: PubSub): Promise<void> {
-    if (this.#canceledRunTerminals.has(runId)) return;
-    this.#canceledRunTerminals.add(runId);
-    if (this.#canceledRunTerminals.size > 1000) {
-      this.#canceledRunTerminals.delete(this.#canceledRunTerminals.values().next().value!);
-    }
-    try {
-      await emitAbortEvent(pubsub, runId, { steps: [], text: '' });
-    } catch (error) {
-      this.#canceledRunTerminals.delete(runId);
-      throw error;
-    }
   }
 
   async isRunCanceledInStorage(runId: string): Promise<boolean> {
