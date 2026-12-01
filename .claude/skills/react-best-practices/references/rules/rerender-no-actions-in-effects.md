@@ -42,13 +42,11 @@ function NewSessionRoute({ projectId }: { projectId: string }) {
 
 ```tsx
 function NewSessionButton({ projectId }: { projectId: string }) {
-  const navigate = useNavigate();
   const createSession = useCreateSession(projectId);
 
   const handleClick = async () => {
     try {
-      const { sessionId } = await createSession.mutateAsync();
-      void navigate(`/sessions/${sessionId}`);
+      await createSession.mutateAsync();
     } catch (error) {
       toast.error(getErrorMessage(error));
     }
@@ -62,7 +60,7 @@ function NewSessionButton({ projectId }: { projectId: string }) {
 }
 ```
 
-`mutateAsync` resolves from the mutation itself, not from the component's observer, so StrictMode or an unmount cannot drop the result. The component owns the failure feedback, in a `try/catch` around `mutateAsync` (see "Hooks don't own UI toasts" in `testing-bdd-no-mocks`). No route that writes on mount is needed. When the URL must stay an entry point, such as a sidebar link, a bookmark, or an email link, render the button on that page instead of writing on arrival.
+`mutateAsync` resolves from the mutation itself, not from the component's observer, so StrictMode or an unmount cannot drop the result. The component owns the failure feedback, in a `try/catch` around `mutateAsync` (see "Hooks don't own UI toasts" in `testing-bdd-no-mocks`). No route that writes on mount is needed. When the URL must stay an entry point, such as a sidebar link, a bookmark, or an email link, render the button on that page instead of writing on arrival. Never `navigate` after the `await`: the user may have moved on, and the late redirect pulls them back. To land on the new session, use a route `action`.
 
 **Correct (a route `action` fires it when the user submits a form):**
 
@@ -83,7 +81,7 @@ function NewSessionForm() {
 }
 ```
 
-Use a route `action`, not a `loader`, for a write. A loader can run again on navigation and after a successful action, so a write in it can repeat.
+If the user navigates elsewhere before the action finishes, React Router drops the redirect. Use a route `action`, not a `loader`, for a write. A loader can run again on navigation and after a successful action, so a write in it can repeat.
 
 **Correct (an effect that survives mount, cleanup, mount):**
 
