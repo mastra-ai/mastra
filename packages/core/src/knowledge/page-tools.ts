@@ -9,9 +9,12 @@ import type {
   KnowledgePinKind,
   KnowledgeStorage,
   KnowledgeSequenceItemRecord,
+  KnowledgeSequenceRecord,
 } from '../storage/domains/knowledge';
 import {
+  checkKnowledgeSchemaName,
   createKnowledgeUlid,
+  KNOWLEDGE_SCHEMA_NAME,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
   KnowledgeUnsupportedCapabilityError,
@@ -44,6 +47,7 @@ import type { KnowledgePageRefs } from './page-refs';
 import { KnowledgeNotFoundError, KnowledgeRun } from './run';
 import type { KnowledgeRunContext } from './run';
 import { encodeKnowledgeScopeId } from './scope-address';
+import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
 import { knowledgeEmbedFailedWarning } from './semantic';
@@ -55,6 +59,8 @@ export interface KnowledgePageToolHost {
   getStorage(): Promise<KnowledgeStorage>;
   /** Set when Knowledge has a vector store and embedder: search is hybrid and writes are embedded. */
   semantic?: KnowledgeSemanticIndex;
+  /** Resolves sequences' named item schemas; left out, no name resolves, so a sequence naming one takes no item writes. */
+  schemas?: KnowledgeSchemaRuntime;
   warn?: (message: string) => void;
   /** Most estimated tokens one read, match or list result returns; defaults to {@link KNOWLEDGE_READ_BODY_TOKENS}. */
   maxTokens?: number;
@@ -219,6 +225,31 @@ async function isSequence(run: KnowledgeRun, page: KnowledgePage): Promise<boole
 /** The page's sequence record, or null when it isn't one (or the store has no sequences). */
 async function sequenceOf(run: KnowledgeRun, page: KnowledgePage) {
   return (await run.storage.sequences?.getSequence({ pageId: page.id })) ?? null;
+}
+
+/** How a read shows a sequence: its order and the item schema it names, resolved now. */
+async function sequenceInfo(host: KnowledgePageToolHost, sequence: KnowledgeSequenceRecord) {
+  const name = sequence.itemSchema;
+  const resolved = name === null ? null : ((await host.schemas?.schema(name)) ?? null);
+  return {
+    orderBy: sequence.orderBy,
+    itemSchema: name === null ? null : { name, resolved, schemaMissing: resolved === null },
+  };
+}
+
+/**
+ * The schema an item write to `sequence` is checked against: null for free-form, else the one its
+ * `itemSchema` names. Refuses when Knowledge no longer has that schema, so no item skips its check.
+ */
+async function itemWriteSchema(host: KnowledgePageToolHost, sequence: KnowledgeSequenceRecord) {
+  if (sequence.itemSchema === null) return null;
+  const resolved = (await host.schemas?.schema(sequence.itemSchema)) ?? null;
+  if (!resolved) {
+    throw new Error(
+      `knowledge_sequence: this sequence's item schema "${sequence.itemSchema}" is no longer in Knowledge config, so its items can't be written until it is back.`,
+    );
+  }
+  return resolved;
 }
 
 const typesSchema = {
@@ -977,6 +1008,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         return {
           page: pageSummary(page, addresses),
           sequence: {
+            ...(sequenceArgs.cursor ? { orderBy: sequence.orderBy } : await sequenceInfo(host, sequence)),
             items: read.items.map(item => itemSummary(item, ownRef, childRefs)),
             ...(read.nextCursor ? { nextCursor: read.nextCursor } : {}),
           },
@@ -1128,6 +1160,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         ...(latest
           ? {
               sequence: {
+                ...(await sequenceInfo(host, sequence!)),
                 items: latest.items.map(item => itemSummary(item, ownRef, latestChildRefs)),
                 ...(latest.nextCursor ? { nextCursor: latest.nextCursor } : {}),
               },
@@ -1540,8 +1573,8 @@ type PageInput = {
   description?: string;
   body?: string;
   expectedVersion?: number;
-  /** Create only; the schema allows `orderBy` alone, so schemas stay with importers and host code. */
-  sequence?: { orderBy: 'timeline' | 'position' };
+  /** Create only. `itemSchema` names a property schema from Knowledge config; schemas themselves live in config. */
+  sequence?: { orderBy: 'timeline' | 'position'; itemSchema?: string };
 };
 
 function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
@@ -1596,8 +1629,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         sequence: {
           type: 'object',
           description:
-            'Create only: make the new page a sequence, written with knowledge_sequence. orderBy "timeline" (by time, newest first) or "position" (an ordered list); it can\'t change later.',
-          properties: { orderBy: { type: 'string', enum: ['timeline', 'position'] } },
+            'Create only: make the new page a sequence, written with knowledge_sequence. orderBy "timeline" (by time, newest first) or "position" (an ordered list); it can\'t change later. itemSchema names a property schema from Knowledge config that its items\' properties must meet; left out, properties are free-form.',
+          properties: {
+            orderBy: { type: 'string', enum: ['timeline', 'position'] },
+            itemSchema: { type: 'string', pattern: KNOWLEDGE_SCHEMA_NAME.source },
+          },
           required: ['orderBy'],
           additionalProperties: false,
         },
@@ -1667,11 +1703,21 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         const orderBy = args.sequence?.orderBy;
         if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
           throw new KnowledgeUnsupportedCapabilityError('sequences');
+        const itemSchema = args.sequence?.itemSchema ?? null;
+        if (itemSchema !== null) {
+          checkKnowledgeSchemaName(itemSchema, 'sequence itemSchema');
+          if (!(await host.schemas?.schema(itemSchema))) {
+            const known = (await host.schemas?.names()) ?? [];
+            throw new Error(
+              `knowledge_page: no property schema is named "${itemSchema}"; ${known.length ? `Knowledge config has ${known.map(name => `"${name}"`).join(', ')}` : 'Knowledge config has none'}.`,
+            );
+          }
+        }
         // The page and its sequence mark commit together.
         const created = orderBy
           ? await storage.transaction(async tx => {
               const page = await tx.createPage(pageInput);
-              await tx.sequences!.markSequence({ pageId: page.id, orderBy });
+              await tx.sequences!.markSequence({ pageId: page.id, orderBy, itemSchema });
               return page;
             })
           : await storage.createPage(pageInput);
@@ -2365,6 +2411,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (!args.in) throw new Error('Appending an item needs in: the sequence page.');
         const { page, sequence } = await sequencePage(args.in);
         await run.require(await run.scopeOf(page), 'contributor', 'Appending an item');
+        const resolvedSchema = await itemWriteSchema(host, sequence);
         let occurredAt = sequenceTime('knowledge_sequence', 'occurredAt', args.occurredAt);
         if (occurredAt) {
           const now = Date.now();
@@ -2404,6 +2451,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
               ...(args.after !== undefined ? { after: await anchor(args.after, page) } : {}),
               ...(args.before !== undefined ? { before: await anchor(args.before, page) } : {}),
               writtenBy: writer,
+              resolvedSchema,
             },
           ],
           activity,
@@ -2416,7 +2464,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
 
       if (!args.item || args.version === undefined) throw new Error(`op "${args.op}" needs item and version.`);
-      const { page, item } = await itemAt(args.item);
+      const { page, sequence, item } = await itemAt(args.item);
       const home = await run.scopeOf(page);
       const own = item.writtenBy === writer && item.externalId.startsWith(`agent:${encodeKnowledgeScopeId(agentId)}/`);
       if (args.op === 'edit' || !own) {
@@ -2449,6 +2497,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
             ...(args.before !== undefined ? { before: await anchor(args.before, page) } : {}),
             writtenBy: writer,
             expectedVersion: args.version,
+            resolvedSchema: await itemWriteSchema(host, sequence),
           },
         ],
         activity,
