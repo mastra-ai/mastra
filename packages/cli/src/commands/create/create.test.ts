@@ -1641,14 +1641,14 @@ describe('GitHub template validation', () => {
         'sanity-io/context/main/examples/my-template/package.json',
         'sanity-io/context/main/examples/my-template/src/mastra/index.ts',
       ],
-      source: { owner: 'sanity-io', repo: 'context', path: 'examples/my-template' },
+      source: { owner: 'sanity-io', repo: 'context', path: 'examples/my-template', ref: 'main' },
       title: 'sanity-io/context/examples/my-template',
       slug: 'my-template',
     },
     {
       template: 'example/repo/a/b/c',
       fetched: ['example/repo/main/a/b/c/package.json', 'example/repo/main/a/b/c/src/mastra/index.ts'],
-      source: { owner: 'example', repo: 'repo', path: 'a/b/c' },
+      source: { owner: 'example', repo: 'repo', path: 'a/b/c', ref: 'main' },
       title: 'example/repo/a/b/c',
       slug: 'c',
     },
@@ -1669,7 +1669,7 @@ describe('GitHub template validation', () => {
     {
       template: 'github:example/repo/x',
       fetched: ['example/repo/main/x/package.json', 'example/repo/main/x/src/mastra/index.ts'],
-      source: { owner: 'example', repo: 'repo', path: 'x' },
+      source: { owner: 'example', repo: 'repo', path: 'x', ref: 'main' },
       title: 'example/repo/x',
       slug: 'x',
     },
@@ -1697,7 +1697,7 @@ describe('GitHub template validation', () => {
     );
   });
 
-  it('falls back from main to master when a subfolder template has no ref', async () => {
+  it('falls back from main to master and clones the subfolder from the ref it validated', async () => {
     const { create } = await import('./create');
     const { cloneTemplate } = await import('../../utils/clone-template');
     vi.mocked(global.fetch).mockImplementation(async input => {
@@ -1718,7 +1718,7 @@ describe('GitHub template validation', () => {
 
     expect(cloneTemplate).toHaveBeenCalledWith(
       expect.objectContaining({
-        template: expect.objectContaining({ source: { owner: 'example', repo: 'repo', path: 'x' } }),
+        template: expect.objectContaining({ source: { owner: 'example', repo: 'repo', path: 'x', ref: 'master' } }),
       }),
     );
   });

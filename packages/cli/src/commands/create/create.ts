@@ -816,7 +816,9 @@ function findMonorepoOnlyDependencies(packageJson: Record<string, unknown>): str
   return found;
 }
 
-async function validateGitHubProject(source: GitHubTemplateSource): Promise<{ isValid: boolean; errors: string[] }> {
+async function validateGitHubProject(
+  source: GitHubTemplateSource,
+): Promise<{ isValid: boolean; errors: string[]; ref?: string }> {
   const errors: string[] = [];
   const { owner, repo } = source;
   const refs = source.ref ? [source.ref] : ['main', 'master'];
@@ -828,6 +830,7 @@ async function validateGitHubProject(source: GitHubTemplateSource): Promise<{ is
   try {
     let packageJsonContent: string | null = null;
     let indexContent: string | null = null;
+    let validatedRef: string | undefined;
 
     for (const ref of refs) {
       try {
@@ -837,6 +840,7 @@ async function validateGitHubProject(source: GitHubTemplateSource): Promise<{ is
         if (!packageJsonResponse.ok) continue;
 
         packageJsonContent = await packageJsonResponse.text();
+        validatedRef = ref;
         const indexResponse = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${indexPath}`);
         if (indexResponse.ok) indexContent = await indexResponse.text();
         break;
@@ -877,7 +881,7 @@ async function validateGitHubProject(source: GitHubTemplateSource): Promise<{ is
       errors.push(`${indexPath} does not export a Mastra instance`);
     }
 
-    return { isValid: errors.length === 0, errors };
+    return { isValid: errors.length === 0, errors, ref: validatedRef };
   } catch (error) {
     errors.push(`Failed to validate GitHub repository: ${error instanceof Error ? error.message : 'Unknown error'}`);
     return { isValid: false, errors };
@@ -926,7 +930,9 @@ async function resolveTemplate(mode: Exclude<CreateMode, 'empty'>, template?: st
       throw new Error('Invalid Mastra project');
     }
     spinner.stop('Valid Mastra project ✓');
-    return createFromGitHubSource(parsed.source);
+    // degit clones the default branch when no ref is given, so pin a subfolder to the ref that was validated.
+    const source = parsed.source.path && !parsed.source.ref ? { ...parsed.source, ref: validation.ref } : parsed.source;
+    return createFromGitHubSource(source);
   }
 
   const templates = await loadTemplates();
