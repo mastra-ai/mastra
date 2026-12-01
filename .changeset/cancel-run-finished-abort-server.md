@@ -8,6 +8,6 @@ Fixed the run abort endpoints so a caller can tell an already-finished run from 
 { "aborted": false, "reason": "finished" }
 ```
 
-`reason` is only present when the run is confirmed finished and still readable, and only after the usual ownership and thread checks pass. An active run still answers `{ "aborted": true }`, and an unknown or expired non-durable run still returns HTTP 404. A durable or thread abort whose finished record cannot be confirmed keeps the existing `{ "aborted": false }`, so callers keep their bounded retry. The field is additive and ignored by older clients.
+`reason` is only present when the run is confirmed finished and still readable, and only after the usual ownership and thread checks pass. An acknowledged active abort still answers `{ "aborted": true }` (an unacknowledged one stays `{ "aborted": false }`), and an unknown or expired non-durable run still returns HTTP 404. A durable or thread abort whose finished record cannot be confirmed keeps the existing `{ "aborted": false }`, so callers keep their bounded retry. The field is additive and ignored by older clients.
 
 Fixes #31985.
