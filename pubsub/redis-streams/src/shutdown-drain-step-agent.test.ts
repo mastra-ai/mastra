@@ -248,8 +248,7 @@ describe("shutdown({ drain: 'step' }) during a rolling deploy of an evented agen
   // Not fixed yet (COR-1690). The old instance's thread runtime relays a run's output and its end to the thread topic; on
   // shutdown it hands a run executing elsewhere back without announcing anything (`executesElsewhere` in
   // `AgentThreadStreamRuntime.shutdown`), and the instance executing it publishes nothing there. A watcher on the
-  // thread sees no more output, then fails the run with `AgentThreadLeaseLostError` once the lease is released, and
-  // blocks new messages on the thread until then.
+  // thread sees no more output, then fails the run with `AgentThreadLeaseLostError` once the lease is released.
   it.fails('shows a thread watcher the end of a run that finished on the other instance', async () => {
     const { next, output, memory, shutDownWhileToolRunsOnNew, releaseTool, runReleased } = await startDeploy();
     void output.text.catch(() => {});

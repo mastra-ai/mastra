@@ -1268,6 +1268,8 @@ How `mastra.shutdown()` drains evented workflow runs (including durable agent ru
 
 Use `'step'` for rolling deploys, where another instance is running while this one shuts down. It's supported on Redis Streams and Valkey Streams, while a PubSub backend that doesn't redeliver unacknowledged events makes Mastra log a warning and behave as `'run'`. Don't use it with Google Cloud Pub/Sub, where a step still running when shutdown begins can run twice.
 
+An agent run that outlives this instance keeps executing on the other one, but clients subscribed to its thread stop receiving its output and their stream ends with an error.
+
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
 
