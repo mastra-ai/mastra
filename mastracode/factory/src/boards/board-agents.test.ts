@@ -15,4 +15,10 @@ describe("Factory's code agent among the agents a host lists", () => {
       { id: 'code-agent', name: 'Mastra Code' },
     ]);
   });
+
+  it('keeps its own name when the host lists it with an undefined one', () => {
+    expect(boardAgentsOf([{ id: 'code-agent', name: undefined }])).toStrictEqual([
+      { id: 'code-agent', name: 'Code agent' },
+    ]);
+  });
 });
