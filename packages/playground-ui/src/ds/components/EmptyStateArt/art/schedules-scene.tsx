@@ -5,29 +5,31 @@ export function SchedulesScene(_props: SceneProps) {
     <>
       <g className="okonly">
         <g className="fx fx-cal-flip-b">
-          <path
-            d="M-12,-29.7Q-10.6,-30.4 -9.2,-29.7L10.9,-19.7Q12.4,-18.9 10.9,-18.2L-10.9,-7.3Q-12.4,-6.6 -13.8,-7.3L-33.9,-17.3Q-35.4,-18.1 -33.9,-18.8Z"
-            fill="var(--face)"
-            stroke="var(--line)"
-            strokeWidth="1"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            vectorEffect="non-scaling-stroke"
-          />
-          <path
-            d="M-13.3,-28.6Q-11.8,-29.3 -10.4,-28.6L8.6,-19Q10.1,-18.3 8.6,-17.6L6.2,-16.4Q4.8,-15.7 3.3,-16.4L-15.7,-25.9Q-17.1,-26.6 -15.7,-27.3Z"
-            fill="var(--hole)"
-            stroke="none"
-          />
-          <path
-            d="M-13.3,-21.1L-21.2,-17.2M-9.7,-19.4L-17.7,-15.4M-6.2,-17.6L-14.1,-13.6"
-            fill="none"
-            stroke="var(--detail)"
-            strokeWidth="1"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            vectorEffect="non-scaling-stroke"
-          />
+          <g className="acc">
+            <path
+              d="M-12,-29.7Q-10.6,-30.4 -9.2,-29.7L10.9,-19.7Q12.4,-18.9 10.9,-18.2L-10.9,-7.3Q-12.4,-6.6 -13.8,-7.3L-33.9,-17.3Q-35.4,-18.1 -33.9,-18.8Z"
+              fill="var(--face)"
+              stroke="var(--line)"
+              strokeWidth="1"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+            <path
+              d="M-13.3,-28.6Q-11.8,-29.3 -10.4,-28.6L8.6,-19Q10.1,-18.3 8.6,-17.6L6.2,-16.4Q4.8,-15.7 3.3,-16.4L-15.7,-25.9Q-17.1,-26.6 -15.7,-27.3Z"
+              fill="var(--hole)"
+              stroke="none"
+            />
+            <path
+              d="M-13.3,-21.1L-21.2,-17.2M-9.7,-19.4L-17.7,-15.4M-6.2,-17.6L-14.1,-13.6"
+              fill="none"
+              stroke="var(--detail)"
+              strokeWidth="1"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </g>
         </g>
       </g>
       <g className="fx fx-cal-back">
