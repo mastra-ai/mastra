@@ -32,10 +32,10 @@
 //     CHANGELOG.md and .changeset/.
 //   node release-guards.mjs published [--registry <url>]
 //     Every non-private workspace package version is on npm.
-//   node release-guards.mjs move-latest [--versions <name@version,...>] [--registry <url>] [--dry-run]
-//     Points `latest` at every non-private workspace package version (or at the
-//     given versions, for a rollback) with `npm dist-tag add`, one package at a
-//     time, skipping packages already there. A rerun finishes a partial move.
+//   node release-guards.mjs move-latest [--registry <url>] [--dry-run]
+//     Points `latest` at every non-private workspace package version with
+//     `npm dist-tag add`, one package at a time, skipping packages already
+//     there. A rerun finishes a partial move.
 //
 // GitHub API calls use GITHUB_API_URL, GITHUB_REPOSITORY and GITHUB_TOKEN.
 // Exit codes: 0 = allowed, 1 = refused, 2 = usage or unexpected error.
@@ -57,7 +57,7 @@ function parseArgs(argv) {
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === '--dry-run') options.dryRun = true;
-    else if (['--ref', '--remote', '--sha', '--base', '--registry', '--versions'].includes(arg) && rest[i + 1]) {
+    else if (['--ref', '--remote', '--sha', '--base', '--registry'].includes(arg) && rest[i + 1]) {
       options[arg.slice(2)] = rest[++i];
     } else throw new Error(`Unknown argument: ${arg}`);
   }
@@ -297,25 +297,8 @@ async function checkPublished({ registry }) {
   console.log(`All ${packages.length} package version(s) are on npm.`);
 }
 
-function parseVersions(list) {
-  return list
-    .split(/[\s,]+/)
-    .filter(Boolean)
-    .map(spec => {
-      const at = spec.lastIndexOf('@');
-      if (at <= 0) throw new Error(`Expected <name>@<version>, got ${spec}`);
-      return { name: spec.slice(0, at), version: spec.slice(at + 1) };
-    });
-}
-
-async function moveLatest({ versions, registry, dryRun }) {
-  const packages = versions ? parseVersions(versions) : workspacePackages();
-  if (versions) {
-    const missing = await unpublished(registry, packages);
-    if (missing.length > 0) {
-      throw new Refusal(`Cannot point latest at versions npm does not have:\n  ${missing.join('\n  ')}`);
-    }
-  }
+async function moveLatest({ registry, dryRun }) {
+  const packages = workspacePackages();
   let moved = 0;
   const failed = [];
   for (const pkg of packages) {

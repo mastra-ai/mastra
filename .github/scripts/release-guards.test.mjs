@@ -431,25 +431,3 @@ test('move-latest: moves latest with npm dist-tag add, skipping packages already
   assert.deepEqual(server.state.distTagPuts, ['@fx/b@2.0.1']);
   assert.match(rerun.output, /Moved latest for 0 package\(s\); 2 were already there/);
 });
-
-test('move-latest --versions: rolls latest back and refuses versions npm does not have', async t => {
-  const server = await startServer(t, {
-    published: ['@fx/a@1.0.0', '@fx/a@1.1.0'],
-    latest: { '@fx/a': '1.1.0' },
-  });
-  const repo = makeRepo(t, server.url);
-  const refused = await run(repo.cwd, server, [
-    'move-latest',
-    '--versions',
-    '@fx/a@1.0.0,@fx/b@9.9.9',
-    '--registry',
-    server.url,
-  ]);
-  assert.equal(refused.status, 1, refused.output);
-  assert.match(refused.output, /npm does not have:\n {2}@fx\/b@9\.9\.9/);
-  assert.deepEqual(server.state.distTagPuts, []);
-
-  const result = await run(repo.cwd, server, ['move-latest', '--versions', '@fx/a@1.0.0', '--registry', server.url]);
-  assert.equal(result.status, 0, result.output);
-  assert.deepEqual(server.state.distTagPuts, ['@fx/a@1.0.0']);
-});
