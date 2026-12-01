@@ -91,7 +91,7 @@ async function forwardWhileLagging() {
     }
     if (
       event.data?.type === 'user-message-presentation' &&
-      event.data.chunk.data.metadata?.status === 'pending' &&
+      ['pending', 'queued'].includes(event.data.chunk.data.metadata?.status) &&
       JSON.stringify(event.data.chunk).includes('idle B')
     ) {
       admitted();
@@ -151,7 +151,8 @@ async function forwardWhileLagging() {
     // The owner admits and runs the forward, and its runs end and are trimmed while the forwarder lags.
     await vi.waitFor(() => expect(idleBRuns()).toBe(1), { timeout: 2_000 });
     await vi.waitFor(() => expect(pubsub.owners.size).toBe(0), { timeout: 2_000 });
-    await waitForCondition(() => completed.length === 2, 2_000);
+    // The cancelled run, the follow-up that admits queued "idle B", and the turn "idle B" gets after it.
+    await waitForCondition(() => completed.length === 3, 2_000);
     // The admitting run's trim has landed: only its terminal events are left under its run ID.
     await waitForCondition(
       () =>
