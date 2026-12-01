@@ -218,12 +218,13 @@ export class DeepgramVoice extends MastraVoice {
     const buffer = Buffer.concat(chunks);
     const { diarize, diarize_speaker_count: _, ...restOptions } = options ?? {};
     const storedProperties = this.storedListeningModel?.properties;
-    // Constructor `properties` are request defaults. A dedicated or per-call
-    // value replaces them only when it is actually set, so an absent `language`
-    // or `diarize` never erases the same key supplied through `properties`.
+    // Constructor `properties` are request defaults. A per-call value replaces
+    // them only when it is actually set, so an absent (undefined) per-call value
+    // never erases the same key supplied through `properties`.
+    const definedOptions = Object.fromEntries(Object.entries(restOptions).filter(([, value]) => value !== undefined));
     const requested = {
       ...storedProperties,
-      ...restOptions,
+      ...definedOptions,
       language: restOptions.language ?? this.storedListeningModel?.language ?? storedProperties?.language,
       model: this.storedListeningModel?.name,
       diarize: diarize ?? storedProperties?.diarize,

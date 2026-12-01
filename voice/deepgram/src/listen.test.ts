@@ -132,4 +132,16 @@ describe('DeepgramVoice.listen', () => {
 
     expect(queries).toEqual([{ model: 'nova-3', language: 'en', diarize: 'false' }]);
   });
+
+  // Technical: a per-call key that is present but `undefined` means "not set", so
+  // it must not erase the same constructor property. (#31868)
+  it('keeps a constructor property when the same per-call option is undefined (#31868)', async () => {
+    const voice = new DeepgramVoice({
+      listeningModel: { name: 'nova-3', apiKey: 'dg-key', properties: { smart_format: true } },
+    });
+
+    await voice.listen(Readable.from(Buffer.from('audio')), { smart_format: undefined });
+
+    expect(queries).toEqual([{ model: 'nova-3', smart_format: 'true' }]);
+  });
 });
