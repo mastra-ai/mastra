@@ -1,9 +1,15 @@
 import type { DatasetExperiment, DatasetExperimentResult, MastraClient } from '@mastra/client-js';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import type { InfiniteData, QueryKey, UseInfiniteQueryResult, UseQueryResult } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  InfiniteData,
+  QueryClient,
+  QueryKey,
+  UseInfiniteQueryResult,
+  UseQueryResult,
+} from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useMastraClient } from '../../mastra-client-context';
-import { listExperimentScores } from '../datasets/use-dataset-experiments';
+import { experimentScoresQueryOptions } from '../datasets/use-dataset-experiments';
 import { useExperimentsForDatasetFilter } from '../experiments';
 import type { ExperimentTargetFilter } from '../experiments';
 import type { MastraInfiniteQueryOptions, MastraQueryOptions } from '../shared/query-options';
@@ -15,11 +21,20 @@ type ReviewStatus = 'needs-review' | 'complete';
 type ScoresByItemId = Record<string, Record<string, number>>;
 
 /** The scores of an experiment as `{ [scorerId]: score }` per dataset item id. */
-const loadScoresByItemId = async (client: MastraClient, experimentId: string): Promise<ScoresByItemId> => {
-  const scoresByItemId: ScoresByItemId = {};
+const loadScoresByItemId = async (
+  queryClient: QueryClient,
+  client: MastraClient,
+  experimentId: string,
+): Promise<ScoresByItemId> => {
   // Like on the experiment page, scores that fail to load leave the results visible.
-  for (const row of await listExperimentScores(client, experimentId).catch(() => [])) {
-    (scoresByItemId[row.entityId] ??= {})[row.scorerId] = row.score;
+  const rowsByItemId = await queryClient
+    .fetchQuery(experimentScoresQueryOptions(client, experimentId, undefined))
+    .catch(() => undefined);
+  if (!rowsByItemId) return {};
+
+  const scoresByItemId: ScoresByItemId = {};
+  for (const [itemId, rows] of Object.entries(rowsByItemId)) {
+    for (const row of rows) (scoresByItemId[itemId] ??= {})[row.scorerId] = row.score;
   }
   return scoresByItemId;
 };
@@ -74,6 +89,7 @@ const useReviewItemsByStatus = (
   }: ReviewItemsOptions,
 ): UseQueryResult<ReviewItem[], Error> => {
   const client = useMastraClient();
+  const queryClient = useQueryClient();
   const hasSuppliedExperiments = suppliedExperiments !== undefined;
   const { data: experimentsData, isLoading: isDiscoveringExperiments } = useExperimentsForDatasetFilter({
     datasetId: undefined,
@@ -104,7 +120,7 @@ const useReviewItemsByStatus = (
             const { results } = await client.listDatasetExperimentResults(exp.datasetId, exp.id);
             const flagged = results.filter(r => r.status === status);
             if (flagged.length === 0) return [];
-            const scoresByItemId = await loadScoresByItemId(client, exp.id);
+            const scoresByItemId = await loadScoresByItemId(queryClient, client, exp.id);
             return flagged.map(r => toReviewItem(r, exp.datasetId ?? undefined, scoresByItemId));
           } catch {
             return [];
@@ -149,6 +165,7 @@ export interface InfiniteReviewItemsOptions extends Omit<ReviewItemsOptions, 'qu
 }
 
 const loadReviewItemsPage = async (
+  queryClient: QueryClient,
   client: MastraClient,
   status: ReviewStatus,
   { page, experiments }: ReviewItemsCursor,
@@ -163,7 +180,7 @@ const loadReviewItemsPage = async (
         );
         // Only experiments with results in this queue need their scores
         const scoresByItemId = results.some(r => r.status === status)
-          ? await loadScoresByItemId(client, experiment.experimentId)
+          ? await loadScoresByItemId(queryClient, client, experiment.experimentId)
           : {};
         return { experiment, results, scoresByItemId, hasMore: pagination.hasMore && results.length > 0 };
       } catch {
@@ -200,6 +217,7 @@ const useInfiniteReviewItemsByStatus = (
   setEndOfListElement: (element: HTMLDivElement | null) => void;
 } => {
   const client = useMastraClient();
+  const queryClient = useQueryClient();
   const { inView: isEndOfListInView, setRef: setEndOfListElement } = useInView();
   const hasSuppliedExperiments = suppliedExperiments !== undefined;
   const { data: experimentsData, isLoading: isDiscoveringExperiments } = useExperimentsForDatasetFilter({
@@ -223,9 +241,11 @@ const useInfiniteReviewItemsByStatus = (
       scopedExperiments?.map(e => [e.datasetId, e.id]),
     ],
     queryFn: async ({ pageParam }) => {
-      let page = await loadReviewItemsPage(client, status, pageParam);
+      let page = await loadReviewItemsPage(queryClient, client, status, pageParam);
       // An empty page would hide the end-of-list sentinel, so keep reading until something matches.
-      while (page.items.length === 0 && page.next) page = await loadReviewItemsPage(client, status, page.next);
+      while (page.items.length === 0 && page.next) {
+        page = await loadReviewItemsPage(queryClient, client, status, page.next);
+      }
       return page;
     },
     initialPageParam: {
