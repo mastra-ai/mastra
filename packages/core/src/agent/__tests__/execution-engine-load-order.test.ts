@@ -10,6 +10,7 @@ const entries = {
   'the durable run runtime': () => import('../durable/run-runtime'),
   'the agent run span': () => import('../run-span'),
   'the durable run thread helpers': () => import('../durable/utils/run-thread'),
+  'the suspended run snapshot readers': () => import('../suspended-run-snapshot'),
   'the agent': () => import('../agent'),
   'the durable agent': () => import('../durable/durable-agent'),
 };
