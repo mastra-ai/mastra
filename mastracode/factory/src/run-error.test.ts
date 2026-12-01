@@ -11,7 +11,12 @@ const responsesServerErrorFrame = JSON.stringify({
 describe('describeRunError', () => {
   it.each([
     ['AI_APICallError', 'Request timed out.', 'Request timed out', ['continue']],
-    ['AI_APICallError', 'ThrottlingException', 'Provider rate limit reached', ['continue', 'credentials', 'model']],
+    [
+      'AI_APICallError',
+      'ThrottlingException',
+      'Provider rate limit reached',
+      ['continue', 'credentials', 'model', 'new_session'],
+    ],
     ['Error', responsesServerErrorFrame, 'Model provider temporarily unavailable', ['continue', 'model']],
   ])('%s %s → %s, continued once the provider recovers', (name, message, title, recoveries) => {
     expect(describeRunError({ name, message })).toMatchObject({ title, recoveries });
@@ -171,10 +176,10 @@ describe('describeRunError', () => {
     expect(message).not.toMatch(/this session|choose another model|use another credential or model/i);
   });
 
-  it('offers to continue, switch credential, or switch model when the provider throttles the run', () => {
+  it('offers to continue, switch credential or model, or start a new session when the provider throttles the run', () => {
     expect(describeRunError({ name: 'AI_APICallError', message: 'ThrottlingException' })).toMatchObject({
       title: 'Provider rate limit reached',
-      recoveries: ['continue', 'credentials', 'model'],
+      recoveries: ['continue', 'credentials', 'model', 'new_session'],
     });
   });
 
