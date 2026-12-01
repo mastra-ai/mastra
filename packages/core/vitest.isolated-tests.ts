@@ -121,6 +121,7 @@ export const isolatedTestFiles = [
   'src/llm/model/router-custom-provider.test.ts', // vi.mock
   'src/llm/model/router-deepseek.test.ts', // env,global
   'src/llm/model/router-openai-websocket.test.ts', // vi.mock,env
+  'src/llm/model/router-opencode-session.test.ts', // global
   'src/llm/model/router-openrouter-headers.test.ts', // vi.mock,env
   'src/loop/loop.test.ts', // vi.mock
   'src/loop/network/run-command-tool.test.ts', // global
