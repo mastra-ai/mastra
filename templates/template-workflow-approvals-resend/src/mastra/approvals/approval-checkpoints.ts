@@ -152,14 +152,25 @@ export class ApprovalCheckpoints {
    * @param checkpoint Exact original checkpoint. Consumed work is never dispatched again.
    * @param reference Plain approval ID string, not a decision payload or signed token.
    */
-  async resume(checkpoint: ApprovalCheckpoint, reference: string): Promise<CheckpointState> {
+  async resume(
+    checkpoint: ApprovalCheckpoint,
+    reference: string,
+    stillOwnsClaim?: () => Promise<boolean>,
+  ): Promise<CheckpointState> {
     if (typeof reference !== 'string' || reference !== checkpoint.approvalId) return 'incompatible';
-    const before = await this.read(checkpoint);
-    if (before !== 'suspended') return before;
-    const workflow = this.mastra.getWorkflowById(checkpoint.workflowId);
-    const run = await workflow.createRun({ runId: checkpoint.runId });
+    const handoff = await recoveryIO('read', async signal => {
+      const before = await this.read(checkpoint);
+      if (before !== 'suspended') return { state: before };
+      signal?.throwIfAborted();
+      const workflow = this.mastra.getWorkflowById(checkpoint.workflowId);
+      const run = await workflow.createRun({ runId: checkpoint.runId });
+      if (stillOwnsClaim && !(await stillOwnsClaim())) return { state: 'suspended' as const };
+      signal?.throwIfAborted();
+      return { run };
+    });
+    if (!handoff.run) return handoff.state;
     try {
-      await run.resume({ step: checkpoint.stepId, resumeData: reference });
+      await handoff.run.resume({ step: checkpoint.stepId, resumeData: reference });
     } catch {
       // The caller may have missed an accepted handoff. Inspect durable progress first.
       const after = await this.read(checkpoint);

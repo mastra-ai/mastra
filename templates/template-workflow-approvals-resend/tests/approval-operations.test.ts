@@ -274,7 +274,7 @@ test('dispatch retries a failed decision lookup and flags incompatible stored de
   assert.equal((await fixture.snapshot(incompatible.request.runId))?.status, 'suspended');
 });
 
-test('a delayed final resume stays reconcilable after its lease expires', async t => {
+test('a stalled final reopen reaches operator attention and cannot resume late', async t => {
   const fixture = await httpFixture(t);
   const { request, links } = await fixture.pending('delayed-resume');
   await fixture.browser(links.approve);
@@ -303,27 +303,23 @@ test('a delayed final resume stays reconcilable after its lease expires', async 
     fixture.setTime(claim.claimExpiresAt + 60_000);
     await dispatch.reconcile();
     const stillDispatching = await repository.dispatch(request.id);
-    assert.equal(stillDispatching?.state, 'dispatching');
+    assert.equal(stillDispatching?.state, 'attention_required');
     assert.equal(stillDispatching.attempts, 8);
     assert.equal(delayed.mock.callCount(), 1);
     assert.equal((await fixture.snapshot(request.runId))?.status, 'suspended');
     assert.equal(await repository.outcome(request.id), null);
   } finally {
     releaseReopen();
-    if (delayed.mock.callCount() > 0)
-      await until(
-        () => fixture.snapshot(request.runId),
-        snapshot => snapshot?.status === 'success',
-      );
+    if (delayed.mock.callCount() > 0) await delayed.mock.calls[0].result;
   }
 
   await dispatch.reconcile();
   const finished = await repository.dispatch(request.id);
-  assert.equal(finished?.state, 'resumed');
+  assert.equal(finished?.state, 'attention_required');
   assert.equal(finished.attempts, 8);
   assert.equal(finished.claimExpiresAt, null);
-  assert.equal((await repository.outcome(request.id))?.protectedEffect, true);
-  assert.equal(await fixture.storage.ops.count!(OUTCOMES, { approvalId: request.id }), 1);
+  assert.equal((await fixture.snapshot(request.runId))?.status, 'suspended');
+  assert.equal(await fixture.storage.ops.count!(OUTCOMES, { approvalId: request.id }), 0);
 });
 
 test('a second coordinator reconciles late native success without another resume', async t => {

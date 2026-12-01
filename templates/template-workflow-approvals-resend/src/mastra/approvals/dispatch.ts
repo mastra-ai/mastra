@@ -178,12 +178,21 @@ export class ResumeCoordinator {
     const settle = () => {
       pending.settled = true;
     };
-    void this.options.checkpoints.resume(checkpoint, claim.approvalId).then(settle, settle);
+    const stillOwnsClaim = async () => {
+      const current = await this.options.repository.dispatch(claim.approvalId);
+      return (
+        current?.state === 'dispatching' &&
+        current.claimVersion === claim.claimVersion &&
+        this.time() < (current.claimExpiresAt ?? 0)
+      );
+    };
+    void this.options.checkpoints.resume(checkpoint, claim.approvalId, stillOwnsClaim).then(settle, settle);
   }
 
   private async reconcileResume(claim: ResumeDispatch, pending: PendingResume): Promise<void> {
-    // The lease allows recovery after restart. This worker still owns a resume it can observe.
-    const waiting = !pending.settled;
+    // Once the claim expires, an unfinished reopen cannot authorize a native resume.
+    // A native call already started still has Mastra's persisted run compare-and-set.
+    const waiting = !pending.settled && this.time() < (claim.claimExpiresAt ?? 0);
     const state = await this.options.checkpoints.read(pending.checkpoint).catch(error => {
       if (waiting || claim.attempts >= MAX_DISPATCH_ATTEMPTS) throw error;
       return undefined;
