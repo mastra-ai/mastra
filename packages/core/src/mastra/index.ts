@@ -8575,14 +8575,18 @@ export class Mastra<
     while (this.#executionWorkersStartPromise) {
       await this.#executionWorkersStartPromise.catch(() => {});
     }
-    for (const worker of this.#workers) {
-      if (worker.name !== 'orchestration' || !worker.isRunning) continue;
-      try {
-        await worker.stop({ drainTimeout: Math.max(0, deadline - Date.now()) });
-      } catch (error) {
-        this.#logger?.error('Failed to stop taking workflow events during shutdown', { error });
-      }
-    }
+    // Together: a custom `workers` list can hold more than one, and one left running while another drains keeps
+    // taking events.
+    const drainTimeout = Math.max(0, deadline - Date.now());
+    await Promise.all(
+      this.#workers
+        .filter(worker => worker.name === 'orchestration' && worker.isRunning)
+        .map(worker =>
+          worker
+            .stop({ drainTimeout })
+            .catch(error => this.#logger?.error('Failed to stop taking workflow events during shutdown', { error })),
+        ),
+    );
   }
 
   /**
