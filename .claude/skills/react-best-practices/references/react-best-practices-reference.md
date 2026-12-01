@@ -18,8 +18,8 @@ This catalog is an index for React performance and quality guidance used by agen
 | -------- | ------------------------- | ----------------------------- | ---------- |
 | 1        | Eliminating Waterfalls    | CRITICAL                      | 1          |
 | 2        | Bundle Size Optimization  | CRITICAL                      | 2          |
-| 3        | Client-Side Data Fetching | MEDIUM-HIGH                   | 2          |
-| 4        | Re-render Optimization    | MEDIUM                        | 6          |
+| 3        | Client-Side Data Fetching | MEDIUM-HIGH                   | 1          |
+| 4        | Re-render Optimization    | MEDIUM                        | 7          |
 | 5        | Rendering Performance     | MEDIUM                        | 2          |
 | 6        | JavaScript Performance    | LOW-MEDIUM                    | 3          |
 | 7        | Component Structure       | MEDIUM-HIGH (maintainability) | 8          |
@@ -32,8 +32,8 @@ This catalog is an index for React performance and quality guidance used by agen
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Eliminating Waterfalls    | Waterfalls are the #1 performance killer. Each sequential await adds full network latency. Eliminating them yields the largest gains.                                                          |
 | Bundle Size Optimization  | Reducing initial bundle size improves Time to Interactive and Largest Contentful Paint.                                                                                                        |
-| Client-Side Data Fetching | Automatic deduplication and efficient data fetching patterns reduce redundant network requests. Writes fire from the event that caused them, never from an effect.                             |
-| Re-render Optimization    | Reducing unnecessary re-renders minimizes wasted computation and improves UI responsiveness.                                                                                                   |
+| Client-Side Data Fetching | Automatic deduplication and efficient data fetching patterns reduce redundant network requests.                                                                                                |
+| Re-render Optimization    | Reducing unnecessary re-renders minimizes wasted computation and improves UI responsiveness. Effects sync with external systems only; user actions fire from their event.                      |
 | Rendering Performance     | Optimizing the rendering process reduces the work the browser needs to do.                                                                                                                     |
 | JavaScript Performance    | Micro-optimizations for hot paths can add up to meaningful improvements.                                                                                                                       |
 | Component Structure       | Bloated components are hard to test, review, and reuse, and unrelated state changes re-render everything.                                                                                      |
@@ -57,21 +57,21 @@ This catalog is an index for React performance and quality guidance used by agen
 
 ### 3. Client-Side Data Fetching
 
-| Rule                           | Title                                               | Impact      | Summary                                                                                                                                                | Canonical file                                     |
-| ------------------------------ | --------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
-| `client-request-dedupe`        | Use TanStack Query for Automatic Deduplication      | MEDIUM-HIGH | Use TanStack Query for dedupe, caching, revalidation, and typed dependent params.                                                                      | `references/rules/client-request-dedupe.md`        |
-| `client-no-actions-in-effects` | Fire User Actions from Handlers, Never from Effects | HIGH        | Fire writes from the event handler or a route `action`, never from `useEffect`; effects survive mount, cleanup, mount with no `useRef` run-once guard. | `references/rules/client-no-actions-in-effects.md` |
+| Rule                    | Title                                          | Impact      | Summary                                                                           | Canonical file                              |
+| ----------------------- | ---------------------------------------------- | ----------- | --------------------------------------------------------------------------------- | ------------------------------------------- |
+| `client-request-dedupe` | Use TanStack Query for Automatic Deduplication | MEDIUM-HIGH | Use TanStack Query for dedupe, caching, revalidation, and typed dependent params. | `references/rules/client-request-dedupe.md` |
 
 ### 4. Re-render Optimization
 
-| Rule                                       | Title                                                              | Impact      | Summary                                                                                                           | Canonical file                                                 |
-| ------------------------------------------ | ------------------------------------------------------------------ | ----------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `rerender-lazy-state-init`                 | Use Lazy State Initialization                                      | MEDIUM      | Pass expensive initial values to `useState` as a lazy initializer function.                                       | `references/rules/rerender-lazy-state-init.md`                 |
-| `rerender-transitions`                     | Use Transitions for Non-Urgent Updates                             | MEDIUM      | Mark frequent, non-urgent updates as transitions to keep the UI responsive.                                       | `references/rules/rerender-transitions.md`                     |
-| `rerender-useeffect-function-calls`        | Use Effect Events only for effect-fired logic                      | MEDIUM      | Keep UI handlers plain; use Effect Events only for non-reactive logic invoked from an Effect.                     | `references/rules/rerender-useeffect-function-calls.md`        |
-| `rerender-no-useeffect-state-reset`        | Never Reset State with useEffect — Remount via Component Hierarchy | MEDIUM-HIGH | Remount stateful branches when upstream identity changes instead of resetting state in `useEffect`.               | `references/rules/rerender-no-useeffect-state-reset.md`        |
-| `rerender-no-usememo-usecallback`          | Do Not Add useMemo or useCallback                                  | MEDIUM      | Never introduce `useMemo` or `useCallback`; leave memoization decisions to developers with profiler evidence.     | `references/rules/rerender-no-usememo-usecallback.md`          |
-| `rerender-no-setstate-in-render-or-effect` | Do Not setState During Render or Effects                           | MEDIUM-HIGH | Derive values during render or move state ownership to an intermediate component instead of syncing with setters. | `references/rules/rerender-no-setstate-in-render-or-effect.md` |
+| Rule                                       | Title                                                              | Impact      | Summary                                                                                                                                                | Canonical file                                                 |
+| ------------------------------------------ | ------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `rerender-lazy-state-init`                 | Use Lazy State Initialization                                      | MEDIUM      | Pass expensive initial values to `useState` as a lazy initializer function.                                                                            | `references/rules/rerender-lazy-state-init.md`                 |
+| `rerender-transitions`                     | Use Transitions for Non-Urgent Updates                             | MEDIUM      | Mark frequent, non-urgent updates as transitions to keep the UI responsive.                                                                            | `references/rules/rerender-transitions.md`                     |
+| `rerender-useeffect-function-calls`        | Use Effect Events only for effect-fired logic                      | MEDIUM      | Keep UI handlers plain; use Effect Events only for non-reactive logic invoked from an Effect.                                                          | `references/rules/rerender-useeffect-function-calls.md`        |
+| `rerender-no-useeffect-state-reset`        | Never Reset State with useEffect — Remount via Component Hierarchy | MEDIUM-HIGH | Remount stateful branches when upstream identity changes instead of resetting state in `useEffect`.                                                    | `references/rules/rerender-no-useeffect-state-reset.md`        |
+| `rerender-no-usememo-usecallback`          | Do Not Add useMemo or useCallback                                  | MEDIUM      | Never introduce `useMemo` or `useCallback`; leave memoization decisions to developers with profiler evidence.                                          | `references/rules/rerender-no-usememo-usecallback.md`          |
+| `rerender-no-setstate-in-render-or-effect` | Do Not setState During Render or Effects                           | MEDIUM-HIGH | Derive values during render or move state ownership to an intermediate component instead of syncing with setters.                                      | `references/rules/rerender-no-setstate-in-render-or-effect.md` |
+| `rerender-no-actions-in-effects`           | Fire User Actions from Handlers, Never from Effects                | HIGH        | Fire writes from the event handler or a route `action`, never from `useEffect`; effects survive mount, cleanup, mount with no `useRef` run-once guard. | `references/rules/rerender-no-actions-in-effects.md`           |
 
 ### 5. Rendering Performance
 

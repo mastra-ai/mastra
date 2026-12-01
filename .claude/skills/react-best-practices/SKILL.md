@@ -54,7 +54,6 @@ Rules are prioritized by impact:
 
 - Use Tanstack Query for automatic request deduplication (`client-request-dedupe`)
 - Dependent query params are the value or `undefined`, never `| null` or a fake fallback; narrow at the caller so hooks stay strict, or guard with `skipToken` when the hook must accept an optional param (`client-request-dedupe`)
-- Fire user actions (a create mutation, a POST) from the event handler or a route `action`, never from `useEffect`; effects must survive StrictMode's mount, cleanup, mount with no `useRef` "already ran" guard (`client-no-actions-in-effects`)
 
 **Re-render Optimization:**
 
@@ -64,6 +63,7 @@ Rules are prioritized by impact:
 - Never reset state with `useEffect`; lift the discriminant and remount the branch (`rerender-no-useeffect-state-reset`)
 - Never add `useMemo` or `useCallback`; leave memoization decisions to developers with profiler evidence (`rerender-no-usememo-usecallback`)
 - Never call `setState` during render or inside `useEffect`; derive during render or move state ownership to an intermediate component (`rerender-no-setstate-in-render-or-effect`)
+- Fire user actions (a create mutation, a POST) from the event handler or a route `action`, never from `useEffect`; an effect must survive StrictMode's mount, cleanup, mount with no `useRef` "already ran" guard (`rerender-no-actions-in-effects`)
 
 **Component Structure:**
 
@@ -118,8 +118,8 @@ grep -l "Tanstack" references/rules/
 
 - `async-*` - Waterfall elimination (1 rule)
 - `bundle-*` - Bundle size optimization (2 rules)
-- `client-*` - Client-side data fetching and mutations (2 rules)
-- `rerender-*` - Re-render optimization (6 rules)
+- `client-*` - Client-side data fetching (1 rule)
+- `rerender-*` - Re-render optimization and effect placement (7 rules)
 - `rendering-*` - DOM rendering performance (2 rules)
 - `js-*` - JavaScript micro-optimizations (3 rules)
 - `types-*` - Type-safety / no-`as`-cast and no-`null` rules (2 rules)

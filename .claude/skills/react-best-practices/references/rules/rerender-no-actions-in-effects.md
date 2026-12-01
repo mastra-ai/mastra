@@ -2,7 +2,7 @@
 title: Fire User Actions from Handlers, Never from Effects
 impact: HIGH
 impactDescription: prevents duplicate writes, dropped mutation callbacks, and spinners that never resolve
-tags: client, tanstack-query, mutations, useEffect, strict-mode, routing
+tags: rerender, useEffect, useRef, event-handlers, strict-mode, mutations
 ---
 
 ## Fire User Actions from Handlers, Never from Effects
