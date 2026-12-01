@@ -123,6 +123,7 @@ describe('CompletenessMetric', () => {
     it.each([
       ['its own field names', (reply: string) => ({ reply })],
       ['an array of values', (reply: string) => [reply, null]],
+      ['a content array with a null entry', (reply: string) => ({ content: [null, reply] })],
     ])('scores a step with %s on the text of its values', async (_title, toOutput) => {
       const score = async (reply: string) =>
         (await scorer.run({ input: { question: 'What is the weather in Paris today?' }, output: toOutput(reply) }))
