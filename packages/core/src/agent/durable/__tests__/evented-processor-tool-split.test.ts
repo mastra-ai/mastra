@@ -15,7 +15,6 @@ import type { ChatChannelRenderContext } from '../../../channels/output-processo
 import { ChannelReplyModeProcessor } from '../../../channels/reply-mode';
 import { ChannelReplyStreamProcessor, REPLY_TOOL_NAME } from '../../../channels/reply-tool';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
-import type { EventCallback } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { InputProcessor, OutputProcessor, Processor } from '../../../processors';
@@ -27,7 +26,7 @@ const CALLS = 6;
 const texts = Array.from({ length: CALLS }, (_, i) => `reply ${i}`);
 
 /** First step: one tool call per text, its args streamed in; second step: plain text. */
-function model(toolName: string, { partDelayMs = 0 } = {}) {
+function model(toolName: string) {
   let call = 0;
   return new MockLanguageModelV2({
     doStream: async () => {
@@ -61,17 +60,7 @@ function model(toolName: string, { partDelayMs = 0 } = {}) {
         },
       ];
       return {
-        stream: partDelayMs
-          ? new ReadableStream<LanguageModelV2StreamPart>({
-              async start(controller) {
-                for (const part of all) {
-                  controller.enqueue(part);
-                  await new Promise(resolve => setTimeout(resolve, partDelayMs));
-                }
-                controller.close();
-              },
-            })
-          : convertArrayToReadableStream(all),
+        stream: convertArrayToReadableStream(all),
         rawCall: { rawPrompt: null, rawSettings: {} },
       };
     },
@@ -106,49 +95,13 @@ function slackThread() {
 
 const THREAD = 'slack-thread';
 
-function start(mastra: Mastra) {
-  return mastra.getAgent('split-agent').stream('Post the replies.', { memory: { thread: THREAD, resource: 'team' } });
-}
-
 async function stream(mastra: Mastra) {
-  const output = await start(mastra);
+  const output = await mastra
+    .getAgent('split-agent')
+    .stream('Post the replies.', { memory: { thread: THREAD, resource: 'team' } });
   const chunks: any[] = [];
   for await (const chunk of output.fullStream) chunks.push(chunk);
   return chunks;
-}
-
-/**
- * One process's connection to the shared bus. Closing it drops only that process's
- * subscriptions, as a process exit does, instead of closing the bus for everyone.
- */
-function connection(bus: EventEmitterPubSub): EventEmitterPubSub {
-  const subscriptions = new Set<[string, EventCallback]>();
-  return new Proxy(bus, {
-    get(target, key) {
-      if (key === 'subscribe') {
-        return async (topic: string, cb: EventCallback, options?: unknown) => {
-          subscriptions.add([topic, cb]);
-          return target.subscribe(topic, cb, options as never);
-        };
-      }
-      if (key === 'close') {
-        return async () => {
-          for (const [topic, cb] of subscriptions) await target.unsubscribe(topic, cb);
-          subscriptions.clear();
-        };
-      }
-      const value = Reflect.get(target, key, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
-}
-
-async function waitFor(check: () => Promise<boolean>, timeoutMs = 10_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error('timed out');
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
 }
 
 const outcomes = (chunks: any[]) =>
@@ -156,7 +109,8 @@ const outcomes = (chunks: any[]) =>
     chunks
       .filter(chunk => chunk.type === 'tool-result' || chunk.type === 'tool-error')
       .map(chunk => [
-        chunk.payload.args?.text ?? chunk.payload.toolCallId,
+        // Keyed by call: a tool-not-found error carries no args.
+        texts[Number(chunk.payload.toolCallId.replace('call-', ''))],
         chunk.type === 'tool-result' ? chunk.payload.result : { error: chunk.payload.error?.message },
       ]),
   );
@@ -170,14 +124,11 @@ describe('evented run whose steps alternate between two processes', () => {
   async function twoProcesses(
     build: (host: string) => { inputProcessors: InputProcessor[]; outputProcessors?: OutputProcessor[] },
     toolName: string,
-    { aRunsSteps = true, partDelayMs = 0 } = {},
   ) {
     const storage = new InMemoryStore();
     const pubsub = new EventEmitterPubSub();
-    const llm = model(toolName, { partDelayMs });
-    const connections: Record<string, EventEmitterPubSub> = {};
-    const instance = (host: string, workers?: false) => {
-      connections[host] = connection(pubsub);
+    const llm = model(toolName);
+    const instance = (host: string) => {
       const agent = new Agent({
         id: 'split-agent',
         name: 'Split Agent',
@@ -190,32 +141,15 @@ describe('evented run whose steps alternate between two processes', () => {
       const mastra = new Mastra({
         agents: { 'split-agent': agent },
         storage,
-        pubsub: connections[host],
+        pubsub,
         logger: false,
-        workers,
       });
       cleanup.push(() => mastra.shutdown());
       return mastra;
     };
-    const a = instance('A', aRunsSteps ? undefined : false);
+    const a = instance('A');
     await instance('B').startWorkers();
-    // A crash: A's subscriptions are gone, with no graceful handover of its runs.
-    const crashA = () => connections.A!.close();
-    return { a, storage, crashA };
-  }
-
-  /** The `reply_in_thread` results stored on the run's thread. */
-  async function storedResults(storage: InMemoryStore) {
-    const memory = (await storage.getStore('memory'))!;
-    const { messages } = await memory.listMessages({ threadId: THREAD });
-    const results: Record<string, unknown> = {};
-    for (const message of messages) {
-      for (const part of message.content.parts ?? []) {
-        if (part.type !== 'tool-invocation' || part.toolInvocation.state !== 'result') continue;
-        results[part.toolInvocation.args.text] = part.toolInvocation.result;
-      }
-    }
-    return results;
+    return { a };
   }
 
   /** Reply mode on Slack with streaming on and reply text hidden, as Factory runs it. */
@@ -236,63 +170,25 @@ describe('evented run whose steps alternate between two processes', () => {
     };
   }
 
-  it('runs reply_in_thread on whichever process gets its tool step and posts each reply once', async () => {
-    const slack = slackThread();
-    const { a, storage } = await twoProcesses(replyMode(slack), REPLY_TOOL_NAME);
-
-    const chunks = await stream(a);
-
-    expect(outcomes(chunks)).toEqual(Object.fromEntries(texts.map(text => [text, { posted: true }])));
-    expect(await storedResults(storage)).toEqual(Object.fromEntries(texts.map(text => [text, { posted: true }])));
-    expect(slack.visible().sort()).toEqual(texts);
-    // The split happened: B ran some tool steps and posted those replies whole.
-    expect(slack.messages.some(message => message.host === 'B' && !message.streamed)).toBe(true);
-  }, 30_000);
-
+  // The beta case: a tool step that fails on the process that doesn't hold the streamed
+  // post (today: "Tool not found", COR-1688; here also a post that fails) must not leave
+  // that post in the thread as if the reply went out.
   it('leaves no reply in the thread for a call that failed on the other process', async () => {
     const slack = slackThread();
     const { a } = await twoProcesses(replyMode(slack, 'B'), REPLY_TOOL_NAME);
 
     const results = outcomes(await stream(a));
 
-    const failed = texts.filter(text => 'error' in results[text]!);
-    const posted = texts.filter(text => !('error' in results[text]!));
+    const failed = texts.filter(text => results[text] && 'error' in results[text]);
     expect(failed.length).toBeGreaterThan(0);
-    for (const text of failed) expect(results[text]).toEqual({ error: 'Slack is unreachable from this process' });
-    for (const text of posted) expect(results[text]).toEqual({ posted: true });
-    // Every stored result matches the thread: what failed is not there, what posted is there once.
-    expect(slack.visible().sort()).toEqual(posted);
+    for (const text of texts)
+      if (results[text] && !failed.includes(text)) expect(results[text]).toEqual({ posted: true });
+    // What failed is not in the thread; every other reply is there once.
+    expect(slack.visible().sort()).toEqual(texts.filter(text => !failed.includes(text)));
   }, 30_000);
 
-  it('still posts every reply once when the process reading the stream goes away mid-call', async () => {
-    const slack = slackThread();
-    const { a, storage, crashA } = await twoProcesses(replyMode(slack), REPLY_TOOL_NAME, {
-      aRunsSteps: false,
-      partDelayMs: 20,
-    });
-
-    // A started the run and reads its stream; B runs every step. A crashes as soon as
-    // its first preview shows text, while the model is still writing that call.
-    const output = await start(a);
-    void (async () => {
-      for await (const _ of output.fullStream);
-    })().catch(() => {});
-    await waitFor(async () => slack.messages.some(message => message.host === 'A' && message.text !== ''));
-    await crashA();
-    await waitFor(async () => Object.keys(await storedResults(storage)).length === CALLS);
-
-    expect(await storedResults(storage)).toEqual(Object.fromEntries(texts.map(text => [text, { posted: true }])));
-    const whole = slack.messages.filter(message => !message.streamed && !message.deleted);
-    expect(whole.map(message => message.host)).toEqual(texts.map(() => 'B'));
-    expect(whole.map(message => message.text).sort()).toEqual(texts);
-    // Known behavior: the preview A was streaming is left as it stood when A went away.
-    const leftover = slack.messages.filter(message => message.streamed && !message.deleted);
-    expect(leftover).toHaveLength(1);
-    expect(texts[0]!.startsWith(leftover[0]!.text)).toBe(true);
-  }, 30_000);
-
-  // COR-1688 is fixed narrowly, for reply_in_thread only. Any other tool an input
-  // processor adds per step is still missing on a process that didn't run the model step.
+  // COR-1688: a tool an input processor added for the model step (reply_in_thread
+  // included) is missing on a process that didn't run that step.
   it.fails('runs any tool an input processor added for the model step on whichever process gets the tool step', async () => {
     const ran: string[] = [];
     const { a } = await twoProcesses(

@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed chat replies from evented agents when a run's steps run on more than one server, for example during a deploy or with several replicas. The `reply_in_thread` tool no longer fails with "Tool not found" on a server that did not run the model step, and each reply now lands in the thread exactly once: the server that runs the tool posts it, and a streamed preview left by another server is removed. A failed reply no longer leaves half-written text in the thread.
+Fixed chat replies from evented agents when a run's steps run on more than one server, for example during a deploy or with several replicas. When a `reply_in_thread` call fails, the reply text streamed into the thread while the model was writing it is now removed, instead of staying in the thread while the call is recorded as failed. When the reply is posted by a different server than the one that streamed it, the streamed preview is removed so the reply appears once.
