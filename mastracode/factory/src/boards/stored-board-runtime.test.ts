@@ -1120,24 +1120,46 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         await second.factory.shutdown();
         await second.mastra.stopWorkers();
 
-        // A third boot finds every open card on a run of its own, and adopts none.
-        let looked = new Set<string>();
-        let adopted = 0;
+        // A third boot, in the same era, reads that every open card's run holds it where it is, and
+        // asks to adopt none.
+        let held: ((card: { id: string; board?: string | null; stages: string[] }) => boolean) | undefined;
+        const asked: string[] = [];
+        await boot(db, orgId, {
+          boardEngine: context => {
+            const inner = createWorkflowBoardEngine(context);
+            const holds = inner.holdsWhereTheyAre.bind(inner);
+            inner.holdsWhereTheyAre = async () => (held = await holds());
+            const adopt = inner.adopt.bind(inner);
+            inner.adopt = async card => {
+              asked.push(card.workItemId);
+              return adopt(card);
+            };
+            return inner;
+          },
+        });
+        await vi.waitFor(() => expect(held).toBeDefined(), { timeout: 20_000 });
+        for (const card of [large, outside]) {
+          expect(held!((await second.workItems.get({ orgId, id: card.id }))!)).toBe(true);
+        }
+        expect(asked).toEqual([]);
+
+        // Switched back to the dispatcher for a while and then to the workflow engine again, the
+        // cards' runs are of an era before the dispatcher ran them, so each is taken on afresh.
+        await boot(db, orgId);
+        const retaken = new Set<string>();
         await boot(db, orgId, {
           boardEngine: context => {
             const inner = createWorkflowBoardEngine(context);
             const adopt = inner.adopt.bind(inner);
             inner.adopt = async card => {
               const took = await adopt(card);
-              looked = new Set([...looked, card.workItemId]);
-              if (took) adopted += 1;
+              if (took) retaken.add(card.workItemId);
               return took;
             };
             return inner;
           },
         });
-        await vi.waitFor(() => expect([...looked].sort()).toEqual([large.id, outside.id].sort()), { timeout: 20_000 });
-        expect(adopted).toBe(0);
+        await vi.waitFor(() => expect([...retaken].sort()).toEqual([large.id, outside.id].sort()), { timeout: 20_000 });
       }, 150_000);
 
       it("moves a card through a new project's Work, which has no Triage, starting Planning's run from Intake", async () => {

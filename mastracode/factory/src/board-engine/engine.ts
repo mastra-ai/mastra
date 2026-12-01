@@ -13,7 +13,7 @@ import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import type { FactoryTransitionRequest, FactoryTransitionService } from '../rules/transition-service.js';
 import type { AuditActorProfileInput } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
-import type { FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryCardRunState } from './board-workflow.js';
 
 /**
@@ -142,6 +142,12 @@ export interface FactoryBoardEngine {
    */
   adopt?(card: CardAddress): Promise<boolean>;
   /**
+   * Reads the engine's records of every card at once, and answers which cards they already hold
+   * where they are: those `adopt` would leave alone. Lets a walk over every open card skip them
+   * without a read per card; `adopt` still checks each card it's asked.
+   */
+  holdsWhereTheyAre?(): Promise<(card: Pick<Card, 'id' | 'board' | 'stages'>) => boolean>;
+  /**
    * What the card is doing as the engine last recorded it, for an engine that keeps that. Nothing
    * for a card it has no record of.
    */
@@ -177,6 +183,11 @@ export interface FactoryBoardEngineContext {
   runs?: FactoryCardRuns;
   /** The audit trail, for an engine that records when a card comes to need attention. */
   audit?: AuditRecorder;
+  /**
+   * The board engine era this process booted in, for an engine that keeps records: a record of
+   * another era may miss what an engine that keeps none did to its card meanwhile.
+   */
+  era?: () => string | undefined;
 }
 
 type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;

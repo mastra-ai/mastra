@@ -17,6 +17,7 @@ import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { RecordAuditEventInput } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { FIRST_RECORDS_ERA } from '../storage/domains/work-items/board-engine-era.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { boardRunId } from './board-workflow.js';
 import { DispatcherBoardEngine } from './engine.js';
@@ -36,6 +37,7 @@ function replica(
   interruptWaitMs?: number,
   deadlines?: WorkflowBoardEngineOptions['deadlines'],
   audit?: AuditRecorder,
+  era?: () => string | undefined,
 ) {
   const boards = createBoardRegistry();
   const transitionService = new FactoryTransitionService({
@@ -54,6 +56,7 @@ function replica(
     boards,
     ...(runs ? { runs } : {}),
     ...(audit ? { audit } : {}),
+    ...(era ? { era } : {}),
   };
   const engine = deadlines
     ? createWorkflowBoardEngine({ deadlines })(context)
@@ -71,7 +74,12 @@ function replica(
 async function setup({
   deadlines,
   runs,
-}: { deadlines?: WorkflowBoardEngineOptions['deadlines']; runs?: FactoryCardRuns } = {}) {
+  era,
+}: {
+  deadlines?: WorkflowBoardEngineOptions['deadlines'];
+  runs?: FactoryCardRuns;
+  era?: () => string | undefined;
+} = {}) {
   const storage = (await createFactoryStorageForTests()).workItems;
   const dir = mkdtempSync(join(tmpdir(), 'factory-board-runs-'));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -83,7 +91,7 @@ async function setup({
       return null;
     },
   };
-  const { engine, mastra } = replica(storage, runsUrl, undefined, runs, undefined, deadlines, audit);
+  const { engine, mastra } = replica(storage, runsUrl, undefined, runs, undefined, deadlines, audit, era);
   const prepared = await storage.prepareRunStart({
     orgId: ORG,
     userId: 'user-1',
@@ -2301,6 +2309,26 @@ describe('the workflow board engine', () => {
       });
     });
 
+    it('takes on a card with a run in flight but no run decision as running, naming no run', async () => {
+      // A run the dispatcher queued no decision for (a person's turn with the phase's session):
+      // the card's record names no run, so a Stop or failure told of a run in its phase is its.
+      const runs: FactoryCardRuns = { inFlight: async () => true, stop: async () => false };
+      const { engine, item } = await setup({ runs });
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'running',
+        phase: 'planning',
+        probes: 0,
+        deadlineAt: expect.any(Number),
+      });
+      await engine.runStopped({ ...card(item.id), role: 'work', runKey: 'a-run-started-since' });
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({
+        state: 'needs_attention',
+        reason: 'Stopped by a person.',
+      });
+    });
+
     it('takes on a card whose phase run waits for a go-ahead as awaiting its Start', async () => {
       const { storage, engine, item } = await setup();
       await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
@@ -2566,22 +2594,40 @@ describe('the workflow board engine', () => {
       });
     });
 
-    it('takes a card on afresh when the approval its run awaited was answered under the other engine', async () => {
+    it('keeps a card awaiting approval as its run holds it while the era lasts, even once no session waits', async () => {
+      // A person's answer resumes the run, which may be working the plan on another replica: only
+      // the run's end tells this engine how the phase went.
       let waiting = true;
       const runs: FactoryCardRuns = {
         inFlight: async () => false,
         stop: async () => false,
         parked: async () => waiting,
       };
-      const { storage, engine, item } = await setup({ runs });
+      const { storage, engine, item } = await setup({ runs, era: () => 'era-1' });
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+      waiting = false;
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'awaiting_approval' });
+    });
+
+    it('takes a card on afresh once an engine that keeps no records ran it, in a new era', async () => {
+      let waiting = true;
+      let era = 'era-1';
+      const runs: FactoryCardRuns = {
+        inFlight: async () => false,
+        stop: async () => false,
+        parked: async () => waiting,
+      };
+      const { storage, engine, item } = await setup({ runs, era: () => era });
       await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
       await engine.adopt(card(item.id));
       expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'awaiting_approval' });
-      // Still waiting: the card's run holds it as it is.
-      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
 
-      // Switched back, the person approved the plan and the run went on, in the same phase.
+      // Switched back to the dispatcher, the person approved the plan and the run went on, in the
+      // same phase; switched to this engine again, the boot is in a new era.
       waiting = false;
+      era = 'era-3';
       await expect(engine.adopt(card(item.id))).resolves.toBe(true);
 
       expect(await engine.describe({ workItemId: item.id })).toEqual({
@@ -2591,6 +2637,65 @@ describe('the workflow board engine', () => {
         deadlineAt: expect.any(Number),
       });
       await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+    });
+
+    it('keeps a record written before eras, flag and all, in the first era', async () => {
+      let era: string | undefined;
+      const { storage, engine, item, binding } = await setup({ era: () => era });
+      await engine.runEnded({ ...binding, runEnd: 'run-1', runsAgain: false }, engine);
+      const flagged = await engine.describe({ workItemId: item.id });
+      expect(flagged).toMatchObject({ state: 'needs_attention', phase: 'planning' });
+
+      // The deployment upgrades while on this engine: its first boot that keeps records is the first era.
+      era = FIRST_RECORDS_ERA;
+      await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+      expect(await engine.describe({ workItemId: item.id })).toEqual(flagged);
+      expect((await engine.holdsWhereTheyAre())((await storage.get({ orgId: ORG, id: item.id }))!)).toBe(true);
+
+      // Back from the dispatcher engine, a later era doesn't count it.
+      era = 'era-2';
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+    });
+
+    it("leaves an earlier era's record in its era when an input changes nothing about it", async () => {
+      let era = 'era-1';
+      const { storage, engine, item } = await setup({ era: () => era });
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      await engine.adopt(card(item.id));
+
+      era = 'era-2';
+      // A move asked on a revision the card has left is refused, and the record stays as it was.
+      const stale = { ...(await personMove(storage, item.id, 'execute', 'drag-2')()), expectedRevision: 0 };
+      expect((await engine.requestMove(stale)).status).not.toBe('accepted');
+      expect((await engine.holdsWhereTheyAre())((await storage.get({ orgId: ORG, id: item.id }))!)).toBe(false);
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+    });
+
+    it('reads every card its runs hold where they are in one go', async () => {
+      let era = 'era-1';
+      const { storage, engine, item } = await setup({ era: () => era });
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      const read = vi.spyOn(engine.workflow, 'getWorkflowRunById');
+      await expect(engine.holdsWhereTheyAre()).resolves.toBeTypeOf('function');
+      const before = await engine.holdsWhereTheyAre();
+      expect(before({ id: item.id, board: item.board, stages: ['planning'] })).toBe(false);
+
+      await engine.adopt(card(item.id));
+      read.mockClear();
+      const listed = vi.spyOn(engine.workflow, 'listWorkflowRuns');
+      const held = await engine.holdsWhereTheyAre();
+      expect(read).not.toHaveBeenCalled();
+      // One unpaged read: each page would cost a query and a count of every run.
+      expect(listed.mock.calls).toEqual([[{ status: 'suspended' }]]);
+      expect(held({ id: item.id, board: item.board, stages: ['planning'] })).toBe(true);
+      // Moved on without this engine, or on another board's phase of the same name: not where its run holds it.
+      expect(held({ id: item.id, board: item.board, stages: ['execute'] })).toBe(false);
+      expect(held({ id: item.id, board: 'parked', stages: ['planning'] })).toBe(false);
+      expect(held({ id: 'another-card', board: item.board, stages: ['planning'] })).toBe(false);
+
+      era = 'era-2';
+      const later = await engine.holdsWhereTheyAre();
+      expect(later({ id: item.id, board: item.board, stages: ['planning'] })).toBe(false);
     });
   });
 });
