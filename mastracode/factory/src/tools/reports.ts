@@ -394,6 +394,9 @@ export interface FactoryStageChange {
   workItemId: string;
   fromStage: string | undefined;
   toStage: string;
+  /** The boards the move left and entered. Named in the notice when they differ. */
+  fromBoard?: string;
+  toBoard?: string;
 }
 
 /**
@@ -417,9 +420,17 @@ export function createStageChangeNotifier({
     const resolved = await reporting();
     if (!resolved) return;
     const { label, ref } = await workItemReference(workItems, change);
-    const summary = change.fromStage
-      ? `${label} moved from ${change.fromStage} to ${change.toStage}.`
-      : `${label} moved to ${change.toStage}.`;
+    // On another board a phase of the same name is a different phase: a board change names both
+    // boards so the notice never reads as staying put.
+    const movedBoards =
+      change.fromBoard !== undefined && change.toBoard !== undefined && change.fromBoard !== change.toBoard;
+    const summary = movedBoards
+      ? change.fromStage
+        ? `${label} moved from ${change.fromStage} on the ${change.fromBoard} board to ${change.toStage} on the ${change.toBoard} board.`
+        : `${label} moved to ${change.toStage} on the ${change.toBoard} board.`
+      : change.fromStage
+        ? `${label} moved from ${change.fromStage} to ${change.toStage}.`
+        : `${label} moved to ${change.toStage}.`;
     const notification: Omit<SendNotificationSignalInput, 'source'> = {
       kind: 'stage',
       priority: 'low',
@@ -431,6 +442,7 @@ export function createStageChangeNotifier({
         'work-item': ref,
         ...(change.fromStage ? { 'from-stage': change.fromStage } : {}),
         'to-stage': change.toStage,
+        ...(movedBoards ? { 'from-board': change.fromBoard!, 'to-board': change.toBoard! } : {}),
       },
     };
     for (const subscriber of subscribers) {
@@ -441,6 +453,50 @@ export function createStageChangeNotifier({
       } catch (error) {
         console.warn(`[Factory reports] Unable to tell ${subscriber.sessionId} that ${label} moved.`, error);
       }
+    }
+  };
+}
+
+/**
+ * Tells a session whose command was refused for an environment build how the
+ * build ended, on the thread the session is on when the build ends. A session
+ * that isn't live isn't told; its next command gets the build's answer anyway.
+ */
+export function createEnvironmentBuildNotifier({
+  reporting,
+  currentThreadId,
+  logger = console,
+}: {
+  reporting: () => Promise<FactoryReporting | null>;
+  currentThreadId: (sessionId: string) => Promise<string | undefined>;
+  logger?: Pick<Console, 'info'>;
+}): (waiter: { sessionId: string }, message: string) => Promise<void> {
+  return async (waiter, message) => {
+    const resolved = await reporting();
+    const threadId = await currentThreadId(waiter.sessionId);
+    if (!resolved || !threadId) {
+      logger.info('[Mastra Factory] environment build waiter not told', {
+        sessionId: waiter.sessionId,
+        reason: resolved ? 'no-thread' : 'no-reporting',
+      });
+      return;
+    }
+    const result = await resolved.deliver(
+      { sessionId: waiter.sessionId, threadId },
+      {
+        kind: 'environment-build',
+        priority: 'medium',
+        summary: message,
+        payload: { message },
+        sourceId: waiter.sessionId,
+      },
+    );
+    if (result.delivered === 'skipped') {
+      logger.info('[Mastra Factory] environment build waiter not told', {
+        sessionId: waiter.sessionId,
+        threadId,
+        reason: result.reason,
+      });
     }
   };
 }

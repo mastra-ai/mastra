@@ -107,9 +107,13 @@ export const traceAggregateCapabilities: GetObservabilityCapabilitiesResponse = 
   capabilities: { ...traceQueryCapabilities.capabilities, traceAggregate: true },
 };
 
-export const traceTextSearchCapabilities: GetObservabilityCapabilitiesResponse = {
+export const traceTokenSearchCapabilities: GetObservabilityCapabilitiesResponse = {
   ...traceAggregateCapabilities,
-  capabilities: { ...traceAggregateCapabilities.capabilities, traceQueryTextSearch: true },
+  capabilities: {
+    ...traceAggregateCapabilities.capabilities,
+    traceQueryTokenSearch: true,
+    traceAggregateTokenSearch: true,
+  },
 };
 
 const HOUR = 60 * 60 * 1000;
@@ -234,6 +238,26 @@ export const weatherTraceSpans: GetTraceResponse = {
 
 export const weatherRootSpan: GetSpanResponse = { span: weatherTraceSpans.spans[0] };
 
+/** The weather trace before any of its spans is known, as a host that pages them in starts out. */
+export const weatherTraceWithoutSpans: GetTraceResponse = { traceId: 'trace-weather', spans: [] };
+
+/** A tool call of the weather trace that the loaded spans do not hold (e.g. it sits on a later page). */
+export const weatherToolSpan: GetSpanResponse = {
+  span: {
+    traceId: 'trace-weather',
+    spanId: 'span-weather-tool',
+    parentSpanId: 'span-weather',
+    name: 'get-weather',
+    spanType: SpanType.TOOL_CALL,
+    isEvent: false,
+    startedAt: new Date('2026-09-15T12:00:00.200Z'),
+    endedAt: new Date('2026-09-15T12:00:00.600Z'),
+    createdAt: new Date('2026-09-15T12:00:00.200Z'),
+    updatedAt: null,
+    status: TraceStatus.SUCCESS,
+  },
+};
+
 export const weatherTraceUsage: MetricBreakdownResponse = {
   groups: [
     {
@@ -261,4 +285,25 @@ export const emptyEnvironments: Awaited<ReturnType<MastraClient['getEnvironments
 export const emptyDatasets: Awaited<ReturnType<MastraClient['listDatasets']>> = {
   datasets: [],
   pagination: { total: 0, page: 0, perPage: 100, hasMore: false },
+};
+
+const [weatherRoot] = weatherTraceSpans.spans;
+
+/** The weather trace as one turn of the `weather-thread` memory thread. */
+export const weatherThreadTraceSpans: GetTraceResponse = {
+  ...weatherTraceSpans,
+  spans: weatherTraceSpans.spans.map(span =>
+    span.parentSpanId == null ? { ...span, threadId: 'weather-thread' } : span,
+  ),
+};
+
+/** The traces of `weather-thread`: the weather turn and an earlier one, so the thread holds more than this trace. */
+export const weatherThreadLightTraces: Awaited<ReturnType<MastraClient['listTracesLight']>> = {
+  spans: weatherRoot
+    ? [
+        { ...weatherRoot, threadId: 'weather-thread' },
+        { ...weatherRoot, traceId: 'trace-earlier', spanId: 'span-earlier', threadId: 'weather-thread' },
+      ]
+    : [],
+  pagination: { total: 2, page: 0, perPage: 25, hasMore: false },
 };

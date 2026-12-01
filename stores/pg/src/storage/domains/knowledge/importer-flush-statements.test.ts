@@ -1,0 +1,286 @@
+import { Knowledge, KnowledgeImporter, knowledgeImporterFlushDigest } from '@mastra/core/knowledge';
+import type { KnowledgeImporterContext, KnowledgeImporterOp } from '@mastra/core/knowledge';
+import { Client, Pool } from 'pg';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+
+import { PostgresStore } from '../../index';
+import { connectionString as defaultConnectionString } from '../../test-utils';
+
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
+
+const connectionString = process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString;
+const schemaName = 'knowledge_importer_flush_statements_test';
+const pool = new Pool({ connectionString });
+afterAll(async () => {
+  await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+  await pool.end();
+});
+
+class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+  async import(_: KnowledgeImporterContext<Record<string, never>, never>) {}
+}
+
+/** n pages under one root, every fourth the parent of the next three, each linking the one before. */
+const pages = (n: number, tag: string, body = 'body'): KnowledgeImporterOp[] =>
+  Array.from({ length: n }, (_, i) => ({
+    op: 'upsert',
+    item: {
+      sourceId: `${tag}-${i}`,
+      title: `${tag} page ${i}`,
+      body: `${body} ${i}`,
+      parent: i % 4 ? `${tag}-${i - (i % 4)}` : 'root',
+      links: i ? [{ sourceId: `${tag}-${i - 1}` }] : [],
+    },
+  }));
+
+/**
+ * n pages by path under a folder named for `tag`, every fourth the parent of the next three, each
+ * linking the one before. Children first sends each group's children before its parent: they make
+ * the parent's folder, which the parent then takes over in the same flush.
+ */
+const byPath = (n: number, tag: string, { body = 'body', childrenFirst = false } = {}): KnowledgeImporterOp[] => {
+  const ops: KnowledgeImporterOp[] = Array.from({ length: n }, (_, i) => ({
+    op: 'upsert',
+    item: {
+      sourceId: `${tag}-${i}`,
+      title: `${tag} page ${i}`,
+      body: `${body} ${i}`,
+      path: i % 4 ? [tag, `${i - (i % 4)}`, `${i}`] : [tag, `${i}`],
+      links: i ? [{ sourceId: `${tag}-${i - 1}` }] : [],
+    },
+  }));
+  if (!childrenFirst) return ops;
+  const groups = Array.from({ length: Math.ceil(n / 4) }, (_, g) => ops.slice(g * 4, g * 4 + 4));
+  return groups.flatMap(([parent, ...children]) => [...children, parent!]);
+};
+
+describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
+  it('saves 5, 20 or 40 pages in at most 60 statements, settle slice included', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'flush-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements: query.mock.calls.length };
+      } finally {
+        query.mockRestore();
+      }
+    };
+    await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+    for (const n of [5, 20, 40]) {
+      const created = await flush(pages(n, `c${n}`));
+      expect(created.receipt).toMatchObject({ created: n, refused: [], pending: false });
+      expect(created.receipt).not.toHaveProperty('fallback');
+      expect(created.statements).toBeLessThanOrEqual(60);
+      const edited = await flush(pages(n, `c${n}`, 'edited'));
+      expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
+      expect(edited.statements).toBeLessThanOrEqual(60);
+    }
+  });
+
+  it('settles 5, 20 or 40 children whose parent arrives later in at most 60 statements plus one a move', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const storage = new PostgresStore({
+      id: 'settle-statements',
+      pool,
+      schemaName,
+      transactionTimeoutHeadroomMs: 1_000,
+    });
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage,
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    const importers = (await knowledge.getStorage()).importers!;
+    let seq = 0;
+    // Statements from the slice's first read of unsettled nodes to the end of the request.
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      let settleFrom: number | null = null;
+      const proto = Object.getPrototypeOf(importers) as typeof importers;
+      const listNodes = proto.listNodes;
+      const spy = vi
+        .spyOn(proto, 'listNodes')
+        .mockImplementation(function (this: typeof importers, bindingId, options) {
+          if (options?.unsettled && settleFrom === null) settleFrom = query.mock.calls.length;
+          return listNodes.call(this, bindingId, options);
+        });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, settle: query.mock.calls.length - (settleFrom ?? query.mock.calls.length) };
+      } finally {
+        spy.mockRestore();
+        query.mockRestore();
+      }
+    };
+    await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+    for (const n of [5, 20, 40]) {
+      const parent = `p${n}`;
+      // Children first, each linking its parent and the sibling before it: they wait under the folder.
+      await flush(
+        Array.from({ length: n }, (_, i) => ({
+          op: 'upsert' as const,
+          item: {
+            sourceId: `${parent}-${String(i).padStart(2, '0')}`,
+            title: `${parent} child ${i}`,
+            body: `child ${i}`,
+            parent,
+            links: [{ sourceId: parent }, ...(i ? [{ sourceId: `${parent}-${String(i - 1).padStart(2, '0')}` }] : [])],
+          },
+        })),
+      );
+      const arrived = await flush([{ op: 'upsert', item: { sourceId: parent, title: parent, body: parent } }]);
+      expect(arrived.receipt).toMatchObject({ created: 1, moved: n, refused: [], pending: false });
+      expect(arrived.receipt).not.toHaveProperty('fallback');
+      expect(arrived.settle).toBeLessThanOrEqual(60 + n);
+    }
+  });
+
+  it('saves 5, 20 or 40 pages by path in at most 60 statements, folders and takeovers included, with no settle moves', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'path-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    const importers = (await knowledge.getStorage()).importers!;
+    let seq = 0;
+    // The save's statements, up to the settle slice's first read of unsettled nodes, and the slice's.
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      let settleFrom: number | null = null;
+      const proto = Object.getPrototypeOf(importers) as typeof importers;
+      const listNodes = proto.listNodes;
+      const spy = vi
+        .spyOn(proto, 'listNodes')
+        .mockImplementation(function (this: typeof importers, bindingId, options) {
+          if (options?.unsettled && settleFrom === null) settleFrom = query.mock.calls.length;
+          return listNodes.call(this, bindingId, options);
+        });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        const all = query.mock.calls.length;
+        return { receipt, save: settleFrom ?? all, settle: all - (settleFrom ?? all) };
+      } finally {
+        spy.mockRestore();
+        query.mockRestore();
+      }
+    };
+    await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root', path: ['root'] } }]);
+    for (const n of [5, 20, 40]) {
+      for (const childrenFirst of [false, true]) {
+        const tag = `${childrenFirst ? 'k' : 'p'}${n}`;
+        const created = await flush(byPath(n, tag, { childrenFirst }));
+        expect(created.receipt).toMatchObject({ refused: [], moved: 0, pending: false });
+        expect(created.receipt).not.toHaveProperty('fallback');
+        expect(created.save).toBeLessThanOrEqual(60);
+        expect(created.settle).toBeLessThanOrEqual(60);
+        const edited = await flush(byPath(n, tag, { body: 'edited', childrenFirst }));
+        expect(edited.receipt).toMatchObject({ updated: n, refused: [], moved: 0, pending: false });
+        expect(edited.receipt).not.toHaveProperty('fallback');
+        expect(edited.save).toBeLessThanOrEqual(60);
+        expect(edited.settle).toBeLessThanOrEqual(60);
+      }
+    }
+  });
+
+  it('reruns 5, 20 or 40 pages in place by path in at most one statement more than by parent', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'rerun-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    const importers = (await knowledge.getStorage()).importers!;
+    let seq = 0;
+    // The save's statements, up to the settle slice's first read of unsettled nodes.
+    const save = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      let settleFrom: number | null = null;
+      const proto = Object.getPrototypeOf(importers) as typeof importers;
+      const listNodes = proto.listNodes;
+      const spy = vi
+        .spyOn(proto, 'listNodes')
+        .mockImplementation(function (this: typeof importers, bindingId, options) {
+          if (options?.unsettled && settleFrom === null) settleFrom = query.mock.calls.length;
+          return listNodes.call(this, bindingId, options);
+        });
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements: settleFrom ?? query.mock.calls.length };
+      } finally {
+        spy.mockRestore();
+        query.mockRestore();
+      }
+    };
+    await save([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+    const counts: Record<string, number> = {};
+    for (const n of [5, 20, 40]) {
+      for (const [mode, ops] of [
+        ['parent', pages(n, `r${n}`)],
+        ['path', byPath(n, `q${n}`)],
+      ] as const) {
+        await save(ops);
+        const rerun = await save(ops);
+        expect(rerun.receipt).toMatchObject({ unchanged: n, refused: [], moved: 0, pending: false });
+        expect(rerun.receipt).not.toHaveProperty('fallback');
+        counts[`${mode} ${n}`] = rerun.statements;
+      }
+      // By path reads the node of the folder the binding made, which by parent's items name, once per gather read.
+      // By path also reads the node of the folder the binding made, which by parent's items name.
+      expect(counts[`path ${n}`]).toBeLessThanOrEqual(counts[`parent ${n}`]! + 1);
+      // No path, position or note read for a page in place, and no second read when the lock finds
+      // every page at the version read, the target page's included: 28 and 29, where reading them
+      // cost 38 and 40.
+      expect(counts[`parent ${n}`]).toBeLessThanOrEqual(28);
+      expect(counts[`path ${n}`]).toBeLessThanOrEqual(29);
+    }
+    console.info('in-place rerun save statements', counts);
+  });
+});

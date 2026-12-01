@@ -3,16 +3,43 @@
     "MiniMaxAI/MiniMax-M3.1-Flash",
     "deepseek/deepseek-v4.1-flash-1017",
     "google/gemma-4-31b-it",
-    "minimax/minimax-m3"
+    "meta-models/Muse-Glimmer-30B",
+    "minimax/minimax-m3",
+    "qwen/qwen3.8-27b"
   ],
   "temperature": [
     "MiniMaxAI/MiniMax-M3.1-Flash",
     "deepseek/deepseek-v4.1-flash-1017",
     "google/gemma-4-31b-it",
-    "minimax/minimax-m3"
+    "meta-models/Muse-Glimmer-30B",
+    "minimax/minimax-m3",
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B",
+    "qwen/qwen3.8-27b",
+    "zai-org/glm-5.3"
   ],
   "reasoning": {
+    "zai-org/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen/qwen3.8-27b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "google/gemma-4-31b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
     "minimax/minimax-m3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [
       {
         "type": "toggle"
       }
@@ -24,11 +51,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "google/gemma-4-31b-it": [
-      {
-        "type": "toggle"
       }
     ],
     "MiniMaxAI/MiniMax-M3.1-Flash": [

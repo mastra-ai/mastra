@@ -4,9 +4,15 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from '../api/keys';
 import {
+  RejectedReplyError,
+  isEndedPrompt,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionActionsContext';
+import {
   createAgentControllerClient,
   requireAgentControllerSession,
 } from '../ui/domains/chat/services/agentControllerClient';
+
+export { RejectedReplyError, isEndedPrompt };
 
 interface AgentControllerRunMutationArgs {
   agentControllerId: string;
@@ -78,30 +84,22 @@ export function useRespondAgentControllerSuspensionMutation(args: AgentControlle
   const { session } = createAgentControllerClient(args);
   const invalidateSession = useSessionInvalidation(args);
   return useMutation({
-    mutationFn: ({ toolCallId, resumeData }: { toolCallId: string; resumeData: string | string[] | PlanResume }) =>
-      requireAgentControllerSession(session).respondToToolSuspension(toolCallId, resumeData).then(requireAccepted),
+    mutationFn: ({
+      toolCallId,
+      resumeData,
+    }: {
+      toolCallId: string;
+      resumeData: string | string[] | PlanResume;
+      /** The caller handles a reply to an ended prompt itself, so don't report it. */
+      quietWhenEnded?: boolean;
+    }) => requireAgentControllerSession(session).respondToToolSuspension(toolCallId, resumeData).then(requireAccepted),
     onSuccess: invalidateSession,
-    onError: error => {
-      reportRejectedReply(error);
+    onError: (error, { quietWhenEnded }) => {
+      if (!(quietWhenEnded && isEndedPrompt(error))) reportRejectedReply(error);
       // Refetch so a prompt nothing is waiting on stops offering buttons.
       void invalidateSession();
     },
   });
-}
-
-export class RejectedReplyError extends Error {
-  constructor(readonly reason: string | undefined) {
-    super(
-      reason === 'no_pending_suspension'
-        ? 'This request is no longer waiting for a reply. Its run has ended.'
-        : 'Your reply was not delivered. Someone may have already answered it.',
-    );
-  }
-}
-
-/** True when nothing will ever answer the prompt, so its card should go. */
-export function isEndedPrompt(error: unknown): boolean {
-  return error instanceof RejectedReplyError && error.reason === 'no_pending_suspension';
 }
 
 /** The server answers a reply it can't deliver with 200 and `ok: false`. */

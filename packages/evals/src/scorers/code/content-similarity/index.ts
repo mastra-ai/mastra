@@ -1,14 +1,41 @@
 import { createScorer } from '@mastra/core/evals';
 import stringSimilarity from 'string-similarity';
 import { getTextContentFromMastraDBMessage } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 interface ContentSimilarityOptions {
   ignoreCase?: boolean;
   ignoreWhitespace?: boolean;
 }
 
+/**
+ * Like stringSimilarity.compareTwoStrings (Dice coefficient of character pairs), but whitespace counts
+ */
+function compareWithWhitespace(first: string, second: string): number {
+  if (first === second) return 1;
+  if (first.length < 2 || second.length < 2) return 0;
+
+  const pairs = new Map<string, number>();
+  for (let i = 0; i < first.length - 1; i++) {
+    const pair = first.slice(i, i + 2);
+    pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
+  }
+
+  let matches = 0;
+  for (let i = 0; i < second.length - 1; i++) {
+    const pair = second.slice(i, i + 2);
+    const left = pairs.get(pair) ?? 0;
+    if (left > 0) {
+      pairs.set(pair, left - 1);
+      matches++;
+    }
+  }
+
+  return (2 * matches) / (first.length + second.length - 2);
+}
+
 export function createContentSimilarityScorer(
-  { ignoreCase, ignoreWhitespace }: ContentSimilarityOptions = { ignoreCase: true, ignoreWhitespace: true },
+  { ignoreCase, ignoreWhitespace = true }: ContentSimilarityOptions = { ignoreCase: true },
 ) {
   return createScorer({
     id: 'content-similarity-scorer',
@@ -17,8 +44,11 @@ export function createContentSimilarityScorer(
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      let processedInput = run.input?.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
-      let processedOutput = run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
+      const agentRun = isAgentRun(run);
+      let processedInput = getInputText(run.input);
+      let processedOutput = agentRun
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getStepOutputText(run.output);
 
       if (ignoreCase) {
         processedInput = processedInput.toLowerCase();
@@ -36,11 +66,8 @@ export function createContentSimilarityScorer(
       };
     })
     .generateScore(({ results }) => {
-      const similarity = stringSimilarity.compareTwoStrings(
-        results.preprocessStepResult?.processedInput,
-        results.preprocessStepResult?.processedOutput,
-      );
+      const compare = ignoreWhitespace ? stringSimilarity.compareTwoStrings : compareWithWhitespace;
 
-      return similarity;
+      return compare(results.preprocessStepResult?.processedInput, results.preprocessStepResult?.processedOutput);
     });
 }

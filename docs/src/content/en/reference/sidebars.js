@@ -138,6 +138,7 @@ const sidebars = {
         { type: 'doc', id: 'channels/slack-provider', label: 'SlackProvider' },
         { type: 'doc', id: 'channels/teams-provider', label: 'TeamsProvider' },
         { type: 'doc', id: 'channels/telegram-provider', label: 'TelegramProvider' },
+        { type: 'doc', id: 'channels/thread-link', label: 'threadLink' },
       ],
     },
     {
@@ -186,6 +187,11 @@ const sidebars = {
           id: 'code-sdk/mount-agent-controller',
           label: 'mountAgentControllerOnMastra()',
         },
+        {
+          type: 'doc',
+          id: 'code-sdk/mount-restricted-agent-controller',
+          label: 'mountRestrictedAgentControllerOnMastra()',
+        },
       ],
     },
     {
@@ -204,6 +210,7 @@ const sidebars = {
       items: [
         { type: 'doc', id: 'connect/channels', label: 'channels()' },
         { type: 'doc', id: 'connect/credential', label: 'credential()' },
+        { type: 'doc', id: 'connect/event-fields', label: 'Event fields' },
         { type: 'doc', id: 'connect/providers', label: 'Provider toolsets' },
         { type: 'doc', id: 'connect/tools', label: 'tools()' },
       ],
@@ -238,6 +245,7 @@ const sidebars = {
         { type: 'doc', id: 'core/getToolById', label: '.getToolById()' },
         { type: 'doc', id: 'core/getVector', label: '.getVector()' },
         { type: 'doc', id: 'core/getWorkflow', label: '.getWorkflow()' },
+        { type: 'doc', id: 'core/getWorkspaceById', label: '.getWorkspaceById()' },
         { type: 'doc', id: 'core/listAgents', label: '.listAgents()' },
         { type: 'doc', id: 'core/listClassifiers', label: '.listClassifiers()' },
         { type: 'doc', id: 'core/listGateways', label: '.listGateways()' },
@@ -506,6 +514,7 @@ const sidebars = {
               label: 'Automatic Metrics',
             },
             { type: 'doc', id: 'observability/metrics/queries', label: 'Metric queries' },
+            { type: 'doc', id: 'observability/metrics/metrics-context', label: 'MetricsContext' },
           ],
         },
         {
@@ -730,6 +739,7 @@ const sidebars = {
         { type: 'doc', id: 'signals/signal-provider', label: 'SignalProvider' },
         { type: 'doc', id: 'signals/task-signal-provider', label: 'TaskSignalProvider' },
         { type: 'doc', id: 'signals/thread-events', label: 'Thread events' },
+        { type: 'doc', id: 'signals/time-signal-provider', label: 'TimeSignalProvider' },
         { type: 'doc', id: 'signals/webhook-signal-provider', label: 'WebhookSignalProvider' },
       ],
     },

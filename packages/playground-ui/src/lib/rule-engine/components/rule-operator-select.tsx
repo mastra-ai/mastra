@@ -10,8 +10,8 @@ import { IconAlignmentLeft } from '@/ds/icons/central/IconAlignmentLeft';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconChevronDoubleLeft } from '@/ds/icons/central/IconChevronDoubleLeft';
 import { IconChevronDoubleRight } from '@/ds/icons/central/IconChevronDoubleRight';
-import { IconChevronLeft } from '@/ds/icons/central/IconChevronLeft';
-import { IconChevronRight } from '@/ds/icons/central/IconChevronRight';
+import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
+import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
 import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
 import { IconListBullets } from '@/ds/icons/central/IconListBullets';
 import { IconMathEquals } from '@/ds/icons/central/IconMathEquals';
@@ -27,8 +27,8 @@ const OPERATOR_ICONS: Record<ConditionOperator, React.ReactNode> = {
   not_equals: <EqualNot />,
   contains: <IconPageTextSearch />,
   not_contains: <IconAlignmentLeft />,
-  greater_than: <IconChevronRight />,
-  less_than: <IconChevronLeft />,
+  greater_than: <IconChevronRightMedium />,
+  less_than: <IconChevronLeftMedium />,
   greater_than_or_equal: <IconChevronDoubleRight />,
   less_than_or_equal: <IconChevronDoubleLeft />,
   in: <IconListBullets />,
@@ -44,24 +44,22 @@ export const RuleOperatorSelect: React.FC<RuleOperatorSelectProps> = ({ value, o
   const operatorList = operators ?? OPERATORS;
 
   return (
-    <div className={cn('relative', className)}>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className="bg-muted text-foreground" size="sm">
-          <SelectValue placeholder="Select operator" />
-        </SelectTrigger>
-        <SelectContent>
-          {operatorList.map(operator => (
-            <SelectItem key={operator} value={operator}>
-              <span className="flex items-center gap-2">
-                <Icon size="xs" className="text-muted-foreground">
-                  {OPERATOR_ICONS[operator]}
-                </Icon>
-                {OPERATOR_LABELS[operator]}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger size="sm" aria-label="Operator" className={cn('w-fit max-w-full min-w-0', className)}>
+        <SelectValue placeholder="Select operator" />
+      </SelectTrigger>
+      <SelectContent>
+        {operatorList.map(operator => (
+          <SelectItem key={operator} value={operator}>
+            <span className="flex items-center gap-2">
+              <Icon size="xs" className="text-muted-foreground">
+                {OPERATOR_ICONS[operator]}
+              </Icon>
+              {OPERATOR_LABELS[operator]}
+            </span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 };

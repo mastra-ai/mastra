@@ -17,6 +17,7 @@ import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 import { focusRing } from '@/ds/primitives/transitions';
 import { quietTextHover } from '@/ds/primitives/typography';
 import { useLinkComponent } from '@/lib/framework';
+import { filterBySearch } from '@/lib/search/search-score';
 import { cn } from '@/utils/cn';
 import { truncateString } from '@/utils/truncate-string';
 
@@ -176,7 +177,7 @@ function WorkflowRow({
                 title={`Nested workflows: ${nestedIds.join(', ')}`}
                 className="inline-flex shrink-0 items-center gap-1"
               >
-                <WorkflowIcon aria-hidden className="size-3.5" />
+                <WorkflowIcon aria-hidden className="size-icon-sm" />
                 {nestedIds.length}
               </Txt>
             ) : null}
@@ -202,7 +203,7 @@ function WorkflowRow({
               className="inline-flex items-center gap-1.5 text-warning-foreground"
               aria-label={`${suspendedCount} run${suspendedCount === 1 ? '' : 's'} awaiting input`}
             >
-              <IconPause aria-hidden className="size-3.5" />
+              <IconPause aria-hidden className="size-icon-sm" />
               {suspendedCount}
             </span>
           ) : (
@@ -235,12 +236,16 @@ export function WorkflowsList({
     [workflows],
   );
 
-  const filteredData = useMemo(() => {
-    const term = search.toLowerCase();
-    return workflowData.filter(
-      wf => wf.name?.toLowerCase().includes(term) || wf.description?.toLowerCase().includes(term),
-    );
-  }, [workflowData, search]);
+  const filteredData = useMemo(
+    () =>
+      filterBySearch(
+        workflowData,
+        search,
+        wf => wf.name ?? wf.id,
+        wf => (wf.description ? [wf.description] : []),
+      ),
+    [workflowData, search],
+  );
 
   // Sort applies to root workflows only; nested rows keep their tree order.
   const sortedData = useMemo(() => sortWorkflows(filteredData, sort, runCounts), [filteredData, sort, runCounts]);

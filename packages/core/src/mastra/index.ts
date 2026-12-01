@@ -1,9 +1,13 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { Agent } from '../agent';
 import {
   abandonDurableAgentExecutions,
   getActiveDurableAgentWorkflowExecutions,
   isDurableAgentExecutionDetached,
 } from '../agent/durable/run-registry';
+import { hasDurableExecution } from '../agent/streams/execution-capability';
+import type { ExecutionEngineDefaults } from '../agent/streams/execution-policy';
 import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
 import type { DurableAgentLike } from '../agent/types';
 import { isDurableAgentLike } from '../agent/types';
@@ -16,6 +20,7 @@ import type { MastraServerCache } from '../cache';
 import { AgentChannels } from '../channels';
 import type { ChannelProvider, ChannelsResolver } from '../channels';
 import type { Classifier, ClassifierQuestions } from '../classifier';
+import { EXPERIMENT_WORKFLOW_ID } from '../datasets/experiment/workflow-id.js';
 import { DatasetsManager } from '../datasets/manager.js';
 import type { IDeployer } from '../deployer';
 import type { IMastraEditor } from '../editor';
@@ -96,6 +101,7 @@ import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
 import { assertDrainTimeout } from '../worker/drain-timeout';
+import { ORCHESTRATION_GROUP } from '../worker/workers/orchestration-worker';
 import type { AnyWorkflow, Workflow } from '../workflows';
 import { normalizeWorkflowBuilderDefinition } from '../workflows/builder';
 import type { WorkflowBuilderDefinitionInput } from '../workflows/builder';
@@ -114,7 +120,12 @@ import {
   nestedRunRecoveryAction,
   nestedRunStatusOf,
 } from '../workflows/nested-run-recovery';
-import { renewWorkflowLease, repeatAfterSettled, WORKFLOW_RUN_LEASE_TTL_MS } from '../workflows/run-ownership';
+import {
+  renewWorkflowLease,
+  repeatAfterSettled,
+  runFenceConflictOf,
+  WORKFLOW_RUN_LEASE_TTL_MS,
+} from '../workflows/run-ownership';
 import { computeScheduleDefinitionHash } from '../workflows/scheduler';
 import type { WorkflowScheduleConfig, SchedulerConfig, Scheduler } from '../workflows/scheduler';
 import { computeNextFire, toEpochMs } from '../workflows/scheduler/cron';
@@ -498,9 +509,17 @@ export interface Config<
 
   /**
    * Pub/sub system for event-driven communication between components.
+   *
+   * The default delivers inside this process. Evented workflows and evented
+   * agents that run on several processes need a pubsub that redelivers
+   * unacknowledged events and a workflows store with step guards.
+   * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
    * @default EventEmitterPubSub
    */
   pubsub?: PubSub;
+
+  /** Provisional naming/API: registered native-agent policy defaults; execution activation is deferred. */
+  durable?: ExecutionEngineDefaults;
 
   /**
    * Server cache for storing stream events and other temporary data.
@@ -891,6 +910,8 @@ const DEFAULT_WORKFLOW_GRACE_MS = 2_000;
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 // The active runs whose leases one `getRunOwnerships` call reads during a recovery pass.
 const RECOVERY_OWNERSHIP_BATCH_SIZE = 100;
+// How many `listWorkflowRuns` calls the recovery passes of one instance make at once, all passes together.
+const RECOVERY_LISTING_CONCURRENCY = 5;
 // The statuses of the runs a recovery pass looks at.
 const ACTIVE_RUN_STATUSES: readonly WorkflowRunStatus[] = ['running', 'waiting'];
 const DEFAULT_WORKFLOW_SCAN_INTERVAL_MS = 60_000;
@@ -1030,10 +1051,7 @@ function isRecoveryRestartable(workflow: AnyWorkflow): boolean {
  * });
  * ```
  *
- * @see For documentation bundled with your installed package, locate
- * `@mastra/core/package.json` with your project's resolver or package-manager
- * tooling, then read `dist/docs/SKILL.md` from that package root and follow its
- * reference links. Use package-manager tools for virtual or archived packages.
+ * @see Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types.
  *
  * @see [Mastra documentation](https://mastra.ai/reference/core/mastra-class)
  * if packaged docs are unavailable.
@@ -1066,6 +1084,7 @@ export class Mastra<
   #loggerExplicit = false;
   #workflows: TWorkflows;
   #harnesses: Record<string, Harness<any>> = {};
+  #ownedAgentController?: AgentController<any>;
   #hiddenWorkflowKeys = new Set<string>();
   #observability: ObservabilityEntrypoint;
   #observabilityExplicit = false;
@@ -1101,6 +1120,9 @@ export class Mastra<
   #recoveryLeaderClaim?: Promise<boolean>;
   /** Runs the restarts of every recovery pass, `recovery.workflowConcurrency` at a time. */
   #recoveryRestarts!: ConcurrencyLimiter;
+  // Shared by every recovery pass, so overlapping scans don't take every connection of the store's pool
+  // and hold up this process's other reads.
+  #recoveryListings = createConcurrencyLimiter(RECOVERY_LISTING_CONCURRENCY);
   /** The runs a recovery pass handed to `#recoveryRestarts` whose restart has not settled. */
   #queuedRecoveryRestarts = new Set<string>();
   /** The runs whose last recovery restart threw, by the engine whose pass restarts them. */
@@ -1185,6 +1207,7 @@ export class Mastra<
    * `startWorkers()` path will pick it up.
    */
   #workersStarted = false;
+  #durableAgentsInitialized = false;
   /**
    * Set when something has signalled that the scheduler is needed at runtime
    * (e.g. an agent schedule was registered via `__ensureScheduleRuntimeReady()`).
@@ -1285,6 +1308,7 @@ export class Mastra<
   #runTracingContexts: Map<string, TracingContext> = new Map();
   // Server cache for temporary persistence and durable agent resumable streams
   #serverCache: MastraServerCache;
+  #durable: ExecutionEngineDefaults | undefined;
   // Cache for stored agents to allow in-memory modifications (like model changes) to persist across requests
   #storedAgentsCache: Map<string, Agent> = new Map();
   // Cache for stored scorers to allow in-memory modifications to persist across requests
@@ -1831,6 +1855,7 @@ export class Mastra<
 
     // Server cache for temporary persistence and durable agent resumable streams
     this.#serverCache = config?.cache ?? new InMemoryServerCache();
+    this.#durable = config?.durable;
 
     // Boot-time recovery policy for durable agent runs. Default is 'off' so
     // that an install can't silently re-run tools/LLM calls on restart; opt-in
@@ -1975,9 +2000,9 @@ export class Mastra<
 
         this.#storageFallbackWarningPending = false;
         this.#logger?.warn(
-          'No `storage` configured on Mastra — falling back to an in-memory store. ' +
-            'In-memory storage is not durable: all data is lost on restart, and it is not safe for production. ' +
-            'Configure a persistent storage adapter (e.g. @mastra/libsql, @mastra/pg, @mastra/cloudflare). See https://mastra.ai/docs/storage',
+          'No `storage` configured on Mastra, using in-memory storage. Data is lost on restart. ' +
+            'Fine for local development; for production see https://mastra.ai/docs/storage. ' +
+            'To opt in and hide this warning, pass `storage: new InMemoryStore()` (import from `@mastra/core/storage`).',
         );
       });
     }
@@ -2993,6 +3018,7 @@ export class Mastra<
    * ```
    */
   public getAgentControllerById(id: string): AgentController<any> | undefined {
+    if (this.#ownedAgentController?.id === id) return this.#ownedAgentController;
     return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.#harnesses[id];
   }
 
@@ -3002,6 +3028,11 @@ export class Mastra<
    */
   public listAgentControllers(): Record<string, AgentController<any>> {
     return this.#harnesses;
+  }
+
+  /** Make the standalone controller discoverable for worker restoration without owning its lifecycle. @internal */
+  __setStandaloneAgentController(controller: AgentController<any>): void {
+    this.#ownedAgentController = controller;
   }
 
   /**
@@ -3243,6 +3274,7 @@ export class Mastra<
         (toolLoopInput && this.#toolLoopRegistrations.get(toolLoopInput)?.get(agentKey) === agents[agentKey]) ||
         (agents[agentKey].source === 'stored' && options?.source === 'stored')
       ) {
+        if (agents[agentKey] === mastraAgent) mastraAgent.__registerExecutionEnginePolicy?.(this.#durable);
         return;
       }
       throw new MastraError({
@@ -3270,6 +3302,11 @@ export class Mastra<
       vectors: this.#vectors,
     });
 
+    mastraAgent.__registerExecutionEnginePolicy?.(this.#durable);
+    // Pull workers can consume events before startup finishes, once the initial registration pass has run.
+    if (this.#durableAgentsInitialized && mastraAgent.__getExecutionEnginePolicy() === 'evented') {
+      mastraAgent.__initializeDurableExecution();
+    }
     agents[agentKey] = mastraAgent;
     if (toolLoopInput) {
       let registrations = this.#toolLoopRegistrations.get(toolLoopInput);
@@ -3999,17 +4036,26 @@ export class Mastra<
   /**
    * Retrieves a registered workspace by its ID.
    *
-   * @throws {MastraError} When the workspace with the specified ID is not found
+   * Pass `{ optional: true }` to get `undefined` instead of an error when the
+   * workspace isn't registered, e.g. when checking before creating it.
+   *
+   * @throws {MastraError} When the workspace with the specified ID is not found and `optional` is not set
    *
    * @example
    * ```typescript
    * const workspace = mastra.getWorkspaceById('workspace-123');
    * const files = await workspace.filesystem.readdir('/');
+   *
+   * const existing = mastra.getWorkspaceById('workspace-123', { optional: true });
    * ```
    */
-  public getWorkspaceById(id: string): Workspace {
+  public getWorkspaceById(id: string, options?: { optional?: false }): Workspace;
+  public getWorkspaceById(id: string, options: { optional: true }): Workspace | undefined;
+  public getWorkspaceById(id: string, options?: { optional?: boolean }): Workspace | undefined;
+  public getWorkspaceById(id: string, options?: { optional?: boolean }): Workspace | undefined {
     const entry = this.#workspaces[id];
     if (!entry) {
+      if (options?.optional) return undefined;
       const error = new MastraError({
         id: 'MASTRA_GET_WORKSPACE_BY_ID_NOT_FOUND',
         domain: ErrorDomain.MASTRA,
@@ -4327,6 +4373,24 @@ export class Mastra<
     if (this.#pushSubscription) return true;
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
     return !!orchestration?.isRunning;
+  }
+
+  /**
+   * Register the durable experiment workflow (`__mastra-experiment`) once.
+   * Registered `distributed` because every process registers it identically,
+   * so whichever process receives a run's events can execute them.
+   *
+   * @internal
+   */
+  async __ensureExperimentWorkflow(): Promise<void> {
+    if (this.__hasInternalWorkflow(EXPERIMENT_WORKFLOW_ID)) return;
+    // Dynamic import: the workflow module pulls in the evented engine, which
+    // would create a static import cycle through `mastra`.
+    const { buildExperimentWorkflow } = await import('../datasets/experiment/workflow.js');
+    if (this.__hasInternalWorkflow(EXPERIMENT_WORKFLOW_ID)) return;
+    this.__registerInternalWorkflow(buildExperimentWorkflow() as unknown as AnyWorkflow, undefined, {
+      distributed: true,
+    });
   }
 
   __hasInternalWorkflow(id: string, runId?: string): boolean {
@@ -4863,15 +4927,12 @@ export class Mastra<
         }
 
         try {
-          const byStatus = await Promise.all(
-            ACTIVE_RUN_STATUSES.map(status =>
-              workflowsStore.listWorkflowRuns({ workflowName: workflow.id, status, perPage: false, summary: true }),
-            ),
-          );
-
           // A run that moved from one status to the other between the two reads is listed under both.
           const runs = new Map<string, WorkflowRun>();
-          for (const { runs: listedRuns } of byStatus) {
+          for (const status of ACTIVE_RUN_STATUSES) {
+            const { runs: listedRuns } = await this.#recoveryListings.run(() =>
+              workflowsStore.listWorkflowRuns({ workflowName: workflow.id, status, perPage: false, summary: true }),
+            );
             for (const run of listedRuns) {
               if (!runs.has(run.runId) && !this.#brokerOwnsRun(workflow, run.runId)) {
                 runs.set(run.runId, run);
@@ -4987,6 +5048,14 @@ export class Mastra<
     try {
       await run.restart();
     } catch (error) {
+      // Another process took the run over while this restart drove it; that process finishes it.
+      if (runFenceConflictOf(error)?.runId === runId) {
+        this.#logger.debug('Stopped restarting workflow run another process took over', {
+          workflow: workflow.id,
+          runId,
+        });
+        return;
+      }
       if (!(error instanceof MastraError && error.id === 'WORKFLOW_RESTART_RUN_OWNED')) {
         throw error;
       }
@@ -5206,9 +5275,9 @@ export class Mastra<
       return { agents: 0, recovered: 0, succeeded: 0, failed: 0, skipped: 0 };
     }
 
-    const durableAgents: DurableAgentLike[] = [];
+    const durableAgents: (Agent<any, any, any> | DurableAgentLike)[] = [];
     for (const agent of Object.values(this.#agents ?? {})) {
-      if (agent && isDurableAgentLike(agent)) {
+      if (agent && hasDurableExecution(agent)) {
         durableAgents.push(agent);
       }
     }
@@ -5280,7 +5349,7 @@ export class Mastra<
    * consecutive ones.
    */
   #scheduleDurableRecoveryRecheck(
-    agent: DurableAgentLike,
+    agent: Agent<any, any, any> | DurableAgentLike,
     run: { runId: string; retryAt?: number },
     failures = 0,
   ): void {
@@ -5835,7 +5904,10 @@ export class Mastra<
    * This method allows dynamic registration of tools after the Mastra instance
    * has been created.
    *
-   * @throws {MastraError} When a tool with the same key already exists
+   * If a tool with the same key already exists, this method leaves the existing
+   * tool registered and returns without an error. The new tool is not added.
+   *
+   * @throws {MastraError} When the tool is undefined
    *
    * @example
    * ```typescript
@@ -7204,6 +7276,8 @@ export class Mastra<
     this.#storageSource = getStorageSource(storage);
     this.#storage = augmentWithInit(storage);
     this.#storage?.__registerMastra?.(this as unknown as Parameters<NonNullable<typeof storage.__registerMastra>>[0]);
+    // Storage attached after construction must log through this instance's logger too.
+    this.#storage.__setLogger(this.#logger);
     for (const knowledge of Object.values(this.#knowledge)) {
       if (!knowledge.hasOwnStorage) {
         knowledge.setStorage(this.#storage, this.#storageSource);
@@ -7947,6 +8021,14 @@ export class Mastra<
     await this.#pubsub.unsubscribe(topic, this.#ackingTopicListener(listener));
   }
 
+  /** Build native durable agents' engines and register their workflows, so event ownership checks can find them. */
+  #initializeDurableAgents(): void {
+    for (const agent of Object.values(this.#agents ?? {})) {
+      if (hasDurableExecution(agent) && !isDurableAgentLike(agent)) agent.__initializeDurableExecution();
+    }
+    this.#durableAgentsInitialized = true;
+  }
+
   /**
    * Process a single workflow event. Shared entry point used by:
    * - pull-mode workers (OrchestrationWorker)
@@ -7958,6 +8040,17 @@ export class Mastra<
    * should nack/return 5xx so the broker retries.
    */
   public async handleWorkflowEvent(event: Event): Promise<{ ok: true } | { ok: false; retry: boolean }> {
+    try {
+      this.#initializeDurableAgents();
+    } catch (error) {
+      this.#logger.error('Failed to initialize durable agents for workflow event', { error });
+      return { ok: false, retry: true };
+    }
+    // A process that never started the experiment (e.g. one handling a pushed
+    // event per request) still has to resolve the experiment workflow.
+    if (event.data?.workflowId === EXPERIMENT_WORKFLOW_ID) {
+      await this.__ensureExperimentWorkflow();
+    }
     if (!this.#workflowEventProcessor) {
       this.#workflowEventProcessor = new WorkflowEventProcessor({ mastra: this });
     }
@@ -7989,6 +8082,11 @@ export class Mastra<
     if (this.#storage) {
       await this.#storage.init();
     }
+
+    this.#initializeDurableAgents();
+    // Workers can pick up a durable experiment started by another process, so
+    // register its workflow before they consume events.
+    await this.__ensureExperimentWorkflow();
 
     // Skip the boot probe when it cannot affect startup. Besides avoiding an
     // unnecessary query, this preserves request-scoped storage behavior from
@@ -8084,6 +8182,12 @@ export class Mastra<
     }
 
     for (const worker of targets) {
+      // A sequential repeated `startWorkers()` must not reinitialize a worker
+      // that is already running: `SchedulerWorker.init()` replaces its
+      // scheduler with a fresh, never-started instance, so `stopWorkers()`
+      // would stop the replacement and orphan the original tick loop (#31010).
+      // Guard before `init()`, matching the lazy startup path.
+      if (worker.isRunning) continue;
       await worker.init(deps);
       await worker.start();
     }
@@ -8146,21 +8250,35 @@ export class Mastra<
     const modes = this.#pubsub.supportedModes ?? ['pull'];
     const pushOnly = modes.includes('push') && !modes.includes('pull');
     if (pushOnly && !this.#pushSubscription) {
+      // Tracked so a concurrent stopWorkers() drain waits for the acknowledgement too.
+      const track = (delivery: Promise<unknown>) => {
+        this.#inFlightPushEvents.add(delivery);
+        void delivery.finally(() => this.#inFlightPushEvents.delete(delivery));
+      };
       const cb: EventCallback = (event, ack, nack) => {
-        // In cross-process push environments (e.g. UnixSocketPubSub),
-        // every subscriber receives every event — including events for
-        // internal workflows registered on a different process. Skip
-        // events whose workflow exists in neither the internal nor the
-        // public registry so only the owning process handles them.
+        // On a push transport shared with other processes (e.g. Mastra Code
+        // sessions on a UnixSocketPubSub), each event broadcast on
+        // `workflows` goes to one process in the orchestration group, the
+        // same as the OrchestrationWorker's pull group. Events for internal
+        // workflows stay local (the pubsub proxy publishes them
+        // `localOnly`), but skip any that still arrive for a workflow this
+        // process registers in neither the internal nor the public registry.
         // Without this guard the WEP would publish workflow.fail,
         // propagating through workflows-finish and erroneously
         // terminating the correct process's run.
         const data = event.data as Record<string, unknown> | undefined;
         const wfId = data?.workflowId as string | undefined;
         const rId = data?.runId as string | undefined;
+        try {
+          this.#initializeDurableAgents();
+        } catch (error) {
+          this.#logger.error('Failed to initialize durable agents for push delivery', { error });
+          if (nack) track(nack().catch(err => this.#logger.error('Error nacking workflow event', err)));
+          return;
+        }
         if (wfId && rId && !this.#ownsWorkflow(wfId, rId, data?.parentWorkflow)) {
           if (ack) {
-            void ack().catch(err => this.#logger?.error?.('Error acking skipped workflow event', err));
+            track(ack().catch(err => this.#logger?.error?.('Error acking skipped workflow event', err)));
           }
           return;
         }
@@ -8204,10 +8322,9 @@ export class Mastra<
             }
           })
           .catch(err => this.#logger?.error?.('Unhandled error in workflow event push subscription', err));
-        this.#inFlightPushEvents.add(inFlight);
-        void inFlight.finally(() => this.#inFlightPushEvents.delete(inFlight));
+        track(inFlight);
       };
-      await this.#pubsub.subscribe('workflows', cb);
+      await this.#pubsub.subscribe('workflows', cb, { group: ORCHESTRATION_GROUP });
       this.#pushSubscription = { topic: 'workflows', cb };
     }
   }
@@ -8257,6 +8374,7 @@ export class Mastra<
   }
 
   async #startExecutionWorkers(): Promise<void> {
+    this.#initializeDurableAgents();
     // Storage init is memoized (see augmentWithInit) — cheap when already run.
     if (this.#storage) {
       await this.#storage.init();

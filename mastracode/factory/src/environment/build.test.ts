@@ -14,6 +14,7 @@ import {
   BUILD_START_LEASE_MS,
   environmentBuildContext,
   environmentBuildInputs,
+  MAX_BUILD_WAIT_MS,
   redactCredentials,
   runEnvironmentBuild,
   UNRESOLVED_BUILD_START_TIMEOUT_MS,
@@ -93,9 +94,6 @@ async function seedProject(seed: FactoryStorageTestSeed, slugs: string[]) {
       orgId: 'org-1',
       connectionId: connection.id,
       repositoryId: repository.id,
-      createdByUserId: 'user-1',
-      sandboxProvider: 'platform',
-      sandboxWorkdir: `/workspace/${slug}`,
     });
   }
   return { project, github };
@@ -330,9 +328,31 @@ describe('runEnvironmentBuild', () => {
     for (const trigger of ['manual', 'schedule', 'push'] as const) {
       await expect(
         runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger }),
-      ).resolves.toEqual({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
+      ).resolves.toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
     }
     expect(sandbox.starts).toEqual([]);
+  });
+
+  it('builds again once a build the provider still reports pending has outlived the workflow wait', async () => {
+    const { project } = await seedProject(seed, ['acme/api']);
+    const sandbox = new BuildingSandbox();
+    sandbox.statusOf = () => 'pending';
+    await seed.projects.update({
+      orgId: 'org-1',
+      id: project.id,
+      input: { lastBuildId: 'build-0', lastBuildAttemptedAt: clock },
+    });
+
+    clock = new Date(clock.getTime() + MAX_BUILD_WAIT_MS - 1);
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
+
+    clock = new Date(clock.getTime() + 1);
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'started' });
+    expect(sandbox.starts).toHaveLength(1);
   });
 
   it('debounces pushes on the leading edge and lets the first push in the next window build', async () => {
@@ -369,6 +389,36 @@ describe('runEnvironmentBuild', () => {
     ).resolves.toMatchObject({ outcome: 'started', buildId: 'build-2' });
     const stored = await seed.projects.getById({ id: project.id });
     expect(stored?.lastBuildAttemptedAt?.toISOString()).toBe(clock.toISOString());
+  });
+
+  it('builds for a started session only when a head moved, inside the window pushes share', async () => {
+    const { project } = await seedProject(seed, ['acme/api']);
+    const sandbox = new BuildingSandbox();
+    await seed.projects.update({ orgId: 'org-1', id: project.id, input: { buildPushDebounceMinutes: 60 } });
+    const run = (trigger: 'session' | 'push') =>
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger });
+
+    await expect(run('session')).resolves.toMatchObject({ outcome: 'started', buildId: 'build-1' });
+    await seed.projects.update({
+      orgId: 'org-1',
+      id: project.id,
+      input: { activeTemplateHeads: { 'acme/api': SHA_A } },
+    });
+
+    // A head moved, but the session's build opened the window for sessions and pushes alike.
+    heads.byBranch.set('acme/api@main', SHA_B);
+    clock = new Date(clock.getTime() + 30 * 60_000);
+    await expect(run('session')).resolves.toEqual({ outcome: 'skipped', reason: 'debounced' });
+    await expect(run('push')).resolves.toEqual({ outcome: 'skipped', reason: 'debounced' });
+
+    // Outside the window an unchanged head still builds nothing, and leaves the window open.
+    heads.byBranch.set('acme/api@main', SHA_A);
+    clock = new Date(clock.getTime() + 31 * 60_000);
+    await expect(run('session')).resolves.toEqual({ outcome: 'skipped', reason: 'unchanged' });
+    expect(sandbox.starts).toHaveLength(1);
+
+    heads.byBranch.set('acme/api@main', SHA_B);
+    await expect(run('session')).resolves.toMatchObject({ outcome: 'started', buildId: 'build-2' });
   });
 
   it('reports a provider failure with credentials redacted and the attempt recorded', async () => {
@@ -608,6 +658,50 @@ describe('runEnvironmentBuild', () => {
     });
   });
 
+  it('builds past an unrecorded build the provider still lists running once it outlived the build wait', async () => {
+    const { project } = await seedProject(seed, ['acme/api']);
+    const sandbox = new BuildingSandbox();
+    const projects = projectsWith(seed);
+    projects.releaseBuildStart = async args => {
+      if (args.changes?.lastBuildId) throw new Error('database unavailable');
+      return seed.projects.releaseBuildStart(args);
+    };
+    const deps = { ...depsFor(seed, sandbox, now), projects, sleep: async () => {} };
+    await runEnvironmentBuild(deps, { projectId: project.id, trigger: 'manual' });
+    sandbox.listed = [{ buildId: 'build-1', status: 'pending' }];
+
+    clock = new Date(clock.getTime() + 11 * 60_000);
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-1' });
+    const { buildStartUncertainSince } = (await seed.projects.getById({ id: project.id }))!;
+
+    clock = new Date(buildStartUncertainSince!.getTime() + MAX_BUILD_WAIT_MS);
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'started', buildId: 'build-2' });
+  });
+
+  it('ages a build stuck pending from the start the provider reports, not a later attempt', async () => {
+    const { project } = await seedProject(seed, ['acme/api']);
+    const sandbox = new BuildingSandbox();
+    const startedAt = clock.toISOString();
+    sandbox.statusOf = () => 'pending';
+    const get = sandbox.builds.get;
+    sandbox.builds.get = async (ctx, settings, buildId) => ({ ...(await get(ctx, settings, buildId)), startedAt });
+    clock = new Date(clock.getTime() + MAX_BUILD_WAIT_MS);
+    // A later failed read stamped a newer attempt onto the same build.
+    await seed.projects.update({
+      orgId: 'org-1',
+      id: project.id,
+      input: { lastBuildId: 'build-0', lastBuildAttemptedAt: new Date(clock.getTime() - 60_000) },
+    });
+
+    await expect(
+      runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'schedule' }),
+    ).resolves.toMatchObject({ outcome: 'started' });
+  });
+
   it('gives up on an unrecorded build the provider cannot list once it outlived the build wait', async () => {
     const { project } = await seedProject(seed, ['acme/api']);
     await seed.projects.update({ orgId: 'org-1', id: project.id, input: { buildOnPushEnabled: true } });
@@ -668,7 +762,7 @@ describe('runEnvironmentBuild', () => {
       ],
     ]);
     // From here the recorded build-2 governs: it is running, so a push waits for it.
-    await expect(at(lapsedAt + UNRESOLVED_BUILD_START_TIMEOUT_MS + 60_000, 'push')).resolves.toEqual({
+    await expect(at(lapsedAt + UNRESOLVED_BUILD_START_TIMEOUT_MS + 60_000, 'push')).resolves.toMatchObject({
       outcome: 'skipped',
       reason: 'in_progress',
       buildId: 'build-2',
@@ -760,15 +854,16 @@ describe('runEnvironmentBuild', () => {
     expect(sandbox.starts.map(start => start.ctx.repos?.[0]?.setupCommand)).toEqual(['pnpm i']);
 
     // The same save again, while that build runs or once it is ready, builds nothing more.
+    const recorded = { outcome: 'skipped', reason: 'unchanged', buildId: 'build-1', heads: { 'acme/api': SHA_B } };
     sandbox.statusOf = () => 'building';
-    expect(await settings()).toEqual({ outcome: 'skipped', reason: 'unchanged' });
+    expect(await settings()).toEqual(recorded);
     sandbox.statusOf = () => 'ready';
-    expect(await settings()).toEqual({ outcome: 'skipped', reason: 'unchanged' });
+    expect(await settings()).toEqual(recorded);
 
     // A second change that lands while the build runs waits for it, then builds.
     sandbox.statusOf = () => 'building';
     await seed.projects.update({ orgId: 'org-1', id: project.id, input: { workspaceSetupCommand: 'pnpm build' } });
-    expect(await settings()).toEqual({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-1' });
+    expect(await settings()).toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-1' });
     sandbox.statusOf = () => 'ready';
     await expect(settings()).resolves.toMatchObject({ outcome: 'started', buildId: 'build-2' });
     expect(sandbox.starts).toHaveLength(2);
@@ -786,7 +881,9 @@ describe('runEnvironmentBuild', () => {
     // The push lands commit B while the manual build runs on A.
     heads.byBranch.set('acme/api@main', SHA_B);
     clock = new Date(clock.getTime() + 60_000);
-    expect(await runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'push' })).toEqual({
+    expect(
+      await runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'push' }),
+    ).toMatchObject({
       outcome: 'skipped',
       reason: 'in_progress',
       buildId: 'build-1',
@@ -877,7 +974,7 @@ describe('runEnvironmentBuild', () => {
     sandbox.statusOf = () => 'building';
     await expect(
       runEnvironmentBuild(depsFor(seed, sandbox, now), { projectId: project.id, trigger: 'manual' }),
-    ).resolves.toEqual({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
+    ).resolves.toMatchObject({ outcome: 'skipped', reason: 'in_progress', buildId: 'build-0' });
     expect(sandbox.starts).toEqual([]);
   });
 });

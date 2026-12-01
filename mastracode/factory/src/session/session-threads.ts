@@ -1,5 +1,6 @@
-import type { AgentController, AgentControllerThread } from '@mastra/core/agent-controller';
+import { SLACK_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
 
+import type { AgentController, AgentControllerThread } from '@mastra/core/agent-controller';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 
 /** The Factory session row fields that say which memory resource it uses. */
@@ -80,7 +81,7 @@ export function memoryResourceOf(
   runBound: boolean,
 ) {
   const factoryProjectId = session.factoryProjectId ?? undefined;
-  const slack = session.branch?.startsWith('slack/') ?? false;
+  const slack = session.branch?.startsWith(SLACK_SESSION_BRANCH_PREFIX) ?? false;
   // A private Slack DM or side session stays with its owner.
   const shared =
     slack || session.originSessionId

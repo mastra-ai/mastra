@@ -1,6 +1,6 @@
 import type { WorkItemStarters } from '../../../api/types';
-import type { BoardInfo } from './boardFlow';
-import { triageDecisions } from './cardPrimaryAction';
+import type { BoardInfo } from '@mastra/playground-ui/domains/factory';
+import { phaseLabel, triageDecisions } from '@mastra/playground-ui/domains/factory';
 
 export type StarterKind = 'unblock' | 'feedback' | 'review' | 'decide' | 'triage' | 'bug' | 'sweep' | 'stale';
 
@@ -73,7 +73,7 @@ export function starterPrompts({
   if (!board) return [];
   const texts = prompts(board);
   const { failed, changesRequested, review, undecided, untriaged, unplannedBugs, sweep, stale } = starters;
-  const restTitle = board.phases.find(phase => phase.id === board.initialPhase)?.title ?? board.initialPhase;
+  const restTitle = phaseLabel(board, board.initialPhase);
   const facts: Array<[StarterKind, StarterFact | false | undefined]> = [
     ['unblock', failed > 0 && { label: 'Failed runs', value: failed, action: upTo(failed, 'Debug and retry') }],
     [

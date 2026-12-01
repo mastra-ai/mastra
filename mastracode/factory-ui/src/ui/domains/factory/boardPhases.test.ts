@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import type { BoardPhasesSnapshot } from '../../../hooks/useWorkItems';
-import { shownBoardPhases } from './boardPhases';
-import type { ShownPhase } from './boardPhases';
-import type { WorkItem } from './services/workItems';
+import type { BoardPhasesSnapshot } from '@mastra/react/hooks/factory';
+import { shownBoardPhases } from '@mastra/playground-ui/domains/factory';
+import type { ShownPhase } from '@mastra/playground-ui/domains/factory';
+import type { WorkItem } from '@internal/factory-contract';
 
 const stages = [{ id: 'intake' }, { id: 'planning' }, { id: 'done' }];
 
@@ -43,8 +43,6 @@ function snapshot(
     ...(asked ? { asked } : {}),
     matchingTotal: phases.reduce((sum, listed) => sum + listed.total, 0),
     boardTotal: phases.reduce((sum, listed) => sum + listed.total, 0),
-    runningSessionIds: [],
-    parkedSessionIds: [],
   };
 }
 

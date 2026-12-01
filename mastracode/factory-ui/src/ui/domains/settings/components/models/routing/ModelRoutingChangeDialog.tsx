@@ -3,7 +3,7 @@ import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEffect, useState } from 'react';
 
 import { OnboardingAccountsPreview } from '../../../../workspaces/components/onboarding/preview/OnboardingAccountsPreview';
-import { OnboardingIllustration } from '../../../../workspaces/components/onboarding/preview/OnboardingIllustration';
+import { FactoryIllustration } from '@mastra/playground-ui/domains/factory/illustration';
 import { ACCOUNT_MODES } from '../../../../workspaces/components/onboarding/preview/OnboardingPreview';
 import type { FactoryModelScope } from '../../../../workspaces/services/github';
 import { SETUP_DETAILS, SETUP_LABELS } from '../../../../workspaces/services/onboardingSteps';
@@ -60,7 +60,7 @@ export function ModelRoutingChangeDialog({
                     <Txt as="span" variant="meta" tone="muted">
                       {MODEL_DEFAULTS_LABELS[MODEL_ROUTES[from][lane]]}
                     </Txt>
-                    <IconArrowRight aria-label="to" className="text-muted-foreground size-3" />
+                    <IconArrowRight aria-label="to" className="text-muted-foreground size-icon-xs" />
                     <Txt as="span" variant="meta">
                       {MODEL_DEFAULTS_LABELS[MODEL_ROUTES[to][lane]]}
                     </Txt>
@@ -92,7 +92,7 @@ function RoutingSketch({ from, to }: { from: FactoryModelScope; to: FactoryModel
   }, [to]);
   return (
     <div aria-hidden="true" className="relative mx-auto aspect-[5/4] w-full max-w-sm">
-      <OnboardingIllustration scene="accounts" mode={ACCOUNT_MODES[shown]} />
+      <FactoryIllustration scene="accounts" mode={ACCOUNT_MODES[shown]} />
       <OnboardingAccountsPreview showModels={false} modelScope={shown} />
     </div>
   );

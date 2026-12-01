@@ -7,6 +7,7 @@ import type {
 } from '../storage/domains/knowledge';
 import { knowledgeScopeReadable, parseKnowledgePageRef } from '../storage/domains/knowledge';
 import { knowledgeRoleOn } from './access';
+import { mintKnowledgeAgentScopes } from './agent-scopes';
 import {
   KnowledgeDeclarationError,
   knowledgeRoleAtLeast,
@@ -19,7 +20,7 @@ import type { KnowledgeScopeRuntime } from './scope-runtime';
 
 /** What tools receive as their second argument. */
 export type KnowledgeRunContext = {
-  agent?: { threadId?: string; resourceId?: string; agentId?: string };
+  agent?: { threadId?: string; resourceId?: string; agentId?: string; persona?: unknown };
   requestContext?: { get(key: string): unknown };
 };
 
@@ -30,6 +31,14 @@ export class KnowledgeNotFoundError extends Error {
       `Knowledge page "${ref}" not found.${closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''}`,
     );
     this.name = 'KnowledgeNotFoundError';
+  }
+}
+
+/** A run with no scopes and no Memory identity: it has no Knowledge view. @internal */
+export class KnowledgeRunScopesError extends Error {
+  constructor() {
+    super('Knowledge tools need run scopes: give the agent or the call `scopes`, or run it with Memory.');
+    this.name = 'KnowledgeRunScopesError';
   }
 }
 
@@ -54,10 +63,18 @@ export class KnowledgeRun {
     runtime: KnowledgeScopeRuntime,
     storage: KnowledgeStorage,
     context: KnowledgeRunContext | undefined,
-    options: { write?: boolean } = {},
+    options: { write?: boolean; principals?: readonly string[]; author?: string } = {},
   ): Promise<KnowledgeRun> {
-    const principals = knowledgeRunPrincipals(runtime, context);
-    const author = context?.agent?.agentId ? `agent:${context.agent.agentId}` : 'agent';
+    await runtime.resolve();
+    let principals: string[];
+    if (options.principals) {
+      // Host-vouched: checked against the declarations just resolved, the store's included.
+      principals = [...options.principals];
+      runtime.validatePrincipals(principals);
+    } else {
+      principals = knowledgeRunPrincipals(runtime, context);
+    }
+    const author = options.author ?? (context?.agent?.agentId ? `agent:${context.agent.agentId}` : 'agent');
     const provenance: KnowledgeProvenance = {
       author,
       ...(context?.agent?.threadId ? { sourceThreadId: context.agent.threadId } : {}),
@@ -220,7 +237,7 @@ export function knowledgeRunPrincipals(
   if (context?.agent?.threadId)
     memory.push(knowledgeScopeAddress('thread:$threadId', { threadId: context.agent.threadId }));
   if (raw.length === 0 && memory.length === 0) {
-    throw new Error('Knowledge tools need run scopes: give the agent or the call `scopes`, or run it with Memory.');
+    throw new KnowledgeRunScopesError();
   }
   for (const address of memory) {
     if (!runtime.compiled.match(address)) {
@@ -229,5 +246,7 @@ export function knowledgeRunPrincipals(
       );
     }
   }
-  return [...new Set([...knowledgeRunScopes(runtime.compiled, raw), ...memory])];
+  const scopes = knowledgeRunScopes(runtime.compiled, raw);
+  const minted = mintKnowledgeAgentScopes(runtime.compiled, scopes, context?.agent);
+  return [...new Set([...scopes, ...memory, ...minted])];
 }

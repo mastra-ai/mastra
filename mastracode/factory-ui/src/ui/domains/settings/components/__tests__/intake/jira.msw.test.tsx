@@ -20,6 +20,7 @@ import {
   renderIntakeSection,
   openSourcePicker,
   holdFirstPut,
+  openSource,
 } from './fixtures';
 
 describe('IntakeSection jira', () => {
@@ -44,21 +45,6 @@ describe('IntakeSection jira', () => {
         'Jira is not configured on this server. Set JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN to enable it.',
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('switch', { name: 'Sync Jira issues' })).not.toBeInTheDocument();
-  });
-
-  it('enables the toggle and persists switching Jira on', async () => {
-    const { saved } = useJiraHandlers();
-
-    renderIntakeSection();
-
-    const toggle = await screen.findByRole('switch', { name: 'Sync Jira issues' });
-    expect(toggle).toBeEnabled();
-    expect(toggle).not.toBeChecked();
-
-    await userEvent.click(toggle);
-
-    await waitFor(() => expect(saved).toEqual([{ jira: { enabled: true, sourceIds: null } }]));
   });
 
   it('shows a Platform-managed connection even when the status does not expose connection metadata', async () => {
@@ -79,12 +65,10 @@ describe('IntakeSection jira', () => {
     renderIntakeSection();
 
     expect(await screen.findByText('Connected through Mastra Platform')).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Sync Jira issues' })).toBeEnabled();
-    expect(
-      within(screen.getByRole('region', { name: 'Jira' })).getByRole('link', { name: 'Manage Jira connection' }),
-    ).toHaveAttribute('href', 'https://projects.mastra.ai');
-    await openSourcePicker('Jira projects');
-    expect(await screen.findByRole('group', { name: 'Jira projects' })).toBeInTheDocument();
+    expect(within(await openSource('Jira')).getByRole('link', { name: 'Manage Jira connection' })).toHaveAttribute(
+      'href',
+      'https://projects.mastra.ai',
+    );
   });
 
   it('shows the site and persists an explicit project selection', async () => {
@@ -94,11 +78,26 @@ describe('IntakeSection jira', () => {
 
     renderIntakeSection();
 
-    const jiraSection = await screen.findByRole('region', { name: 'Jira' });
+    const jiraSection = await openSource('Jira');
     expect(await within(jiraSection).findByText('acme.atlassian.net, beta.atlassian.net')).toBeInTheDocument();
     await openSourcePicker('Jira projects');
 
     const projects = await screen.findByRole('group', { name: 'Jira projects' });
+    await userEvent.click(within(projects).getByRole('button', { name: 'Add ENG: Engineering' }));
+
+    await waitFor(() => expect(saved).toEqual([{ jira: { enabled: true, sourceIds: ['10001'] } }]));
+  });
+
+  it('shows projects saved behind the old sync switch as not selected, since they bring nothing in', async () => {
+    const { saved } = useJiraHandlers({
+      config: { ...baseConfig(), jira: { enabled: false, sourceIds: ['10001', '10002'] } },
+    });
+
+    renderIntakeSection();
+    await openSourcePicker('Jira projects');
+
+    const projects = await screen.findByRole('group', { name: 'Jira projects' });
+    expect(screen.queryByRole('button', { name: 'Remove OPS: Operations' })).not.toBeInTheDocument();
     await userEvent.click(within(projects).getByRole('button', { name: 'Add ENG: Engineering' }));
 
     await waitFor(() => expect(saved).toEqual([{ jira: { enabled: true, sourceIds: ['10001'] } }]));
@@ -110,6 +109,7 @@ describe('IntakeSection jira', () => {
     });
     const release = holdFirstPut(CONFIG_URL);
     renderIntakeSection();
+    await openSource('Jira');
     const remove = await screen.findByRole('button', { name: 'Remove ENG: Engineering' });
     const add = screen.getByRole('button', { name: 'Add project to Jira projects' });
 
@@ -121,7 +121,7 @@ describe('IntakeSection jira', () => {
 
     release();
 
-    await waitFor(() => expect(saved).toEqual([{ jira: { enabled: true, sourceIds: null } }]));
+    await waitFor(() => expect(saved).toEqual([{ jira: { enabled: false, sourceIds: null } }]));
   });
 
   it('waits for Jira projects before listing saved sources, so rows never show raw project IDs', async () => {
@@ -138,7 +138,7 @@ describe('IntakeSection jira', () => {
 
     renderIntakeSection();
 
-    const section = await screen.findByRole('region', { name: 'Jira' });
+    const section = await openSource('Jira');
     expect(await within(section).findByRole('status', { name: 'Loading Jira projects' })).toBeInTheDocument();
     expect(within(section).queryByText('10001')).not.toBeInTheDocument();
     expect(within(section).queryByLabelText('Factory to add for 10001')).not.toBeInTheDocument();
@@ -164,6 +164,7 @@ describe('IntakeSection jira', () => {
     });
 
     renderIntakeSection();
+    await openSource('Jira');
 
     expect(await screen.findByText(/Not routed. This project's issues won't be picked up\./)).toBeInTheDocument();
 
@@ -180,7 +181,6 @@ describe('IntakeSection jira', () => {
       labels: null,
     });
     expect(await screen.findByLabelText('Issues from ENG: Engineering for Acme Web')).toHaveTextContent('All issues');
-    expect(screen.queryByText(/Choose a board/)).toBeNull();
   });
 
   it('routes the labelled issues of a project another factory already takes to a second factory', async () => {
@@ -191,6 +191,7 @@ describe('IntakeSection jira', () => {
     });
 
     renderIntakeSection();
+    await openSource('Jira');
 
     await userEvent.click(await screen.findByLabelText('Factory to add for ENG: Engineering'));
     await userEvent.click(await screen.findByRole('option', { name: 'Acme API' }));
@@ -216,30 +217,6 @@ describe('IntakeSection jira', () => {
     ).toBeInTheDocument();
   });
 
-  it('calls the all-issues filter "All other issues" once another factory takes labelled issues', async () => {
-    seedFactories();
-    useJiraHandlers({
-      config: { ...baseConfig(), jira: { enabled: true, sourceIds: ['10001'] } },
-      bindings: [
-        jiraBinding({}),
-        jiraBinding({
-          factoryProjectId: FACTORY_B,
-          labels: ['payments', 'billing'],
-          createdAt: '2026-10-02T00:00:00.000Z',
-        }),
-      ],
-    });
-
-    renderIntakeSection();
-
-    expect(await screen.findByLabelText('Issues from ENG: Engineering for Acme Web')).toHaveTextContent(
-      'All other issues',
-    );
-    expect(
-      screen.getByText('Labelled factories take matching issues first, in the order they were added.'),
-    ).toBeInTheDocument();
-  });
-
   it('keeps "Only issues labelled…" honest until a valid first label saves', async () => {
     seedFactories();
     const { savedBindings } = useJiraHandlers({
@@ -248,6 +225,7 @@ describe('IntakeSection jira', () => {
     });
 
     renderIntakeSection();
+    await openSource('Jira');
 
     await userEvent.click(await screen.findByLabelText('Issues from ENG: Engineering for Acme Web'));
     await userEvent.click(await screen.findByRole('option', { name: 'Only issues labelled…' }));
@@ -277,6 +255,7 @@ describe('IntakeSection jira', () => {
     const release = holdFirstPut(BINDINGS_URL);
 
     renderIntakeSection();
+    await openSource('Jira');
 
     const input = await screen.findByLabelText('Add label for Acme Web');
     await userEvent.type(input, 'billing{Enter}');
@@ -300,6 +279,7 @@ describe('IntakeSection jira', () => {
     });
 
     renderIntakeSection();
+    await openSource('Jira');
 
     const input = await screen.findByLabelText('Add label for Acme Web');
     await userEvent.type(input, 'ばぐ');
@@ -321,6 +301,7 @@ describe('IntakeSection jira', () => {
     });
 
     renderIntakeSection();
+    await openSource('Jira');
 
     await userEvent.click(await screen.findByLabelText('Factory to add for ENG: Engineering'));
     await userEvent.click(await screen.findByRole('option', { name: 'Acme API' }));
@@ -347,6 +328,7 @@ describe('IntakeSection jira', () => {
     });
 
     renderIntakeSection();
+    await openSource('Jira');
 
     await userEvent.click(await screen.findByRole('button', { name: 'Remove Acme API from ENG: Engineering' }));
 
@@ -373,7 +355,7 @@ describe('IntakeSection jira', () => {
     expect(
       await screen.findByText('Jira rejected a connected account. Reauthorize it from Manage to resume syncing.'),
     ).toBeInTheDocument();
-    const jira = screen.getByRole('region', { name: 'Jira' });
+    const jira = await openSource('Jira');
     expect(within(jira).getByRole('link', { name: 'Manage Jira connection' })).toHaveAttribute(
       'href',
       'https://projects.mastra.ai',

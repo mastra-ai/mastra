@@ -1,6 +1,6 @@
 {
   "name": "@mastra/mcp-docs-server",
-  "version": "1.3.14-alpha.2",
+  "version": "1.3.17-alpha.24",
   "description": "MCP server for accessing Mastra.ai documentation, changelogs, and news.",
   "type": "module",
   "main": "dist/index.js",
@@ -8,6 +8,7 @@
   "bin": "dist/stdio.js",
   "files": [
     "dist",
+    "!dist/**/*.d.*ts.map",
     ".docs",
     "README.md"
   ],
@@ -23,7 +24,6 @@
   "scripts": {
     "prepare-docs": "tsx ./scripts/prepare-docs.ts",
     "build:cli": "tsdown --silent --config tsdown.config.ts",
-    "pretest": "pnpm turbo build --filter @mastra/mcp-docs-server",
     "test": "vitest run",
     "lint": "oxlint --type-aware .",
     "lint:fix": "oxlint --type-aware --fix ."

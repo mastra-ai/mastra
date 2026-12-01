@@ -1,16 +1,6 @@
+import type { FactoryTriageType, WorkItemProvider, WorkItemSourceRole } from '@internal/factory-contract';
+
 import type { CollectionSchema } from '@mastra/core/storage';
-
-import type { FactoryTriageType } from '../../../rules/types.js';
-
-export type WorkItemProvider =
-  | 'github'
-  | 'gitlab'
-  | 'jira'
-  | 'linear'
-  | 'slack'
-  | 'incidentio'
-  | 'factory'
-  | (string & {});
 
 /** The work itself; external identities and facts belong to its sources. */
 export const FACTORY_WORK_ITEMS_SCHEMA: CollectionSchema = {
@@ -148,54 +138,6 @@ export interface WorkItemSourceDbRecord extends Record<string, unknown> {
   updated_at: Date;
 }
 
-export type WorkItemSourceRole = 'origin' | 'attached';
-
-export interface WorkItemSourceRow {
-  id: string;
-  workItemId: string;
-  provider: WorkItemProvider;
-  integrationId: string;
-  sourceType: string;
-  workspaceId: string | null;
-  externalId: string;
-  sourceKey: string | null;
-  key: string | null;
-  url: string | null;
-  state: string | null;
-  labels: string[];
-  author: string | null;
-  metadata: Record<string, unknown> | null;
-  revision: number;
-  syncedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-export function primarySource(card: { workItem: { sources: readonly WorkItemSourceRow[] } }): WorkItemSourceRow | null {
-  return card.workItem.sources[0] ?? null;
-}
-
-export interface WorkItemRow {
-  sources: WorkItemSourceRow[];
-  id: string;
-  orgId: string;
-  factoryProjectId: string;
-  provider: WorkItemProvider;
-  externalId: string;
-  key: string | null;
-  url: string | null;
-  title: string;
-  state: string | null;
-  labels: string[];
-  author: string | null;
-  parentWorkItemId: string | null;
-  metadata: Record<string, unknown> | null;
-  revision: number;
-  syncedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
 export interface BoardItemDbRecord extends Record<string, unknown> {
   id: string;
   org_id: string;
@@ -230,7 +172,10 @@ export const FACTORY_WORK_ITEM_SPLIT_LOCKS_SCHEMA: CollectionSchema = {
   },
 };
 
-/** Deleted card ids prevent the boot migration resurrecting frozen legacy rows. */
+/**
+ * Deleted card ids: a card list refreshed by delta learns which cards went, and the split migration
+ * does not resurrect frozen legacy rows.
+ */
 export const FACTORY_BOARD_ITEM_TOMBSTONES_SCHEMA: CollectionSchema = {
   name: 'factory_board_item_tombstones',
   columns: {
@@ -247,7 +192,10 @@ export const FACTORY_BOARD_ITEM_TOMBSTONES_SCHEMA: CollectionSchema = {
   ],
 };
 
-/** The pre-split card table. Frozen: only the split migration reads it. */
+/**
+ * The pre-split card table. Frozen: only the split migration reads it, so it is registered only on a
+ * database an earlier release already created it in (or in split dry-run mode, which serves from it).
+ */
 export const WORK_ITEMS_SCHEMA: CollectionSchema = {
   name: 'work_items',
   columns: {
@@ -314,7 +262,10 @@ export const WORK_ITEMS_SCHEMA: CollectionSchema = {
   ],
 };
 
-/** Records the newest legacy row a finished split pass covered; later boots skip unchanged legacy tables. */
+/**
+ * Records the newest legacy row a finished split pass covered; later boots skip unchanged legacy tables.
+ * Exists only alongside {@link WORK_ITEMS_SCHEMA}.
+ */
 export const FACTORY_WORK_ITEM_SPLIT_STATE_SCHEMA: CollectionSchema = {
   name: 'factory_work_item_split_state',
   columns: {
