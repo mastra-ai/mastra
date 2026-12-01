@@ -430,8 +430,12 @@ export class PlatformAgent extends Agent<string> {
           .then(
             () => controller.close(),
             async error => {
-              await onError(error);
-              controller.error(error);
+              // Settle the stream even if the caller's onError rejects, so generate() can't hang.
+              try {
+                await onError(error);
+              } finally {
+                controller.error(error);
+              }
             },
           );
       },
