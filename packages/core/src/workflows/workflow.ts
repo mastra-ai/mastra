@@ -5663,12 +5663,13 @@ export class Run<
       }
     }
 
-    // Naming a nested workflow says nothing about which of its suspended steps to resume, so
-    // reject that up front rather than letting the nested step fail the run (#29782).
-    if (!params.label && steps.length === 1 && params.forEachIndex === undefined) {
+    // A path that stops at a nested workflow (or one the engine filled in by itself) says nothing
+    // about which of several suspended steps below it to resume, so reject that up front rather than
+    // letting the nested step pick one or fail the run (#29782).
+    if (!params.label && params.forEachIndex === undefined) {
       await assertNestedResumeIsUnambiguous({
         snapshot,
-        steps,
+        selectedPath: stepParam ? steps : steps.slice(0, 1),
         workflowId: this.workflowId,
         runId: this.runId,
         loadSnapshot: workflowsStore && (args => workflowsStore.loadWorkflowSnapshot(args)),
