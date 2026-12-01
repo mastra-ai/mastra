@@ -96,29 +96,14 @@ const MAX_SKILL_FILE_DEPTH = 20;
 
 /**
  * Reads every file of a skill folder besides SKILL.md: the text files the project can edit, and the size of the
- * rest. Only files the edit API accepts are read in full, and only as many as one save can hold, in path order; the
- * others are read-only. A file or folder that can't be read is left out, as it is for agents.
+ * rest. In path order, only files the edit API accepts are read in full, and only while they fit one save; the
+ * others are read-only and only sized. A file or folder that can't be read is left out, as it is for agents.
  */
 async function readSkillFiles(
   source: SkillSource,
   skillDir: string,
 ): Promise<Pick<FactorySkillOriginal, 'files' | 'readOnlyFiles'>> {
-  const texts: Record<string, string> = {};
-  const readOnlyFiles: Record<string, number> = {};
-  const readFile = async (filePath: string): Promise<void> => {
-    const fullPath = join(skillDir, filePath);
-    const { size } = await source.stat(fullPath);
-    // A UTF-8 file has at least one byte per character, so only files that could fit an edit are read.
-    if (skillFilePathSchema.safeParse(filePath).success && size <= MAX_SKILL_OVERRIDE_LENGTH * 4) {
-      const content = await source.readFile(fullPath);
-      const text = asText(content);
-      if (text !== null && text.length <= MAX_SKILL_OVERRIDE_LENGTH) {
-        texts[filePath] = text;
-        return;
-      }
-    }
-    readOnlyFiles[filePath] = size;
-  };
+  const sizes = new Map<string, number>();
   const walk = async (inner: string, depth: number): Promise<void> => {
     if (depth > MAX_SKILL_FILE_DEPTH) return;
     let entries;
@@ -129,23 +114,42 @@ async function readSkillFiles(
     }
     for (const entry of entries) {
       const filePath = inner === '' ? entry.name : `${inner}/${entry.name}`;
-      if (entry.type === 'directory') await walk(filePath, depth + 1);
-      else if (filePath !== 'SKILL.md') await readFile(filePath).catch(() => {});
+      if (entry.type === 'directory') {
+        await walk(filePath, depth + 1);
+      } else if (filePath !== 'SKILL.md') {
+        await source.stat(join(skillDir, filePath)).then(
+          ({ size }) => void sizes.set(filePath, size),
+          () => {},
+        );
+      }
     }
   };
   await walk('', 0);
+
   const files: Record<string, string> = {};
+  const readOnlyFiles: Record<string, number> = {};
   let count = 0;
   let length = 0;
-  for (const filePath of Object.keys(texts).sort()) {
-    const text = texts[filePath]!;
-    if (count < MAX_SKILL_FILES && length + text.length <= MAX_SKILL_FILES_LENGTH) {
-      files[filePath] = text;
-      count += 1;
-      length += text.length;
-    } else {
-      readOnlyFiles[filePath] = Buffer.byteLength(text);
+  for (const filePath of [...sizes.keys()].sort()) {
+    const size = sizes.get(filePath)!;
+    const room = Math.min(MAX_SKILL_OVERRIDE_LENGTH, MAX_SKILL_FILES_LENGTH - length);
+    // A UTF-8 file has at least one byte per character, so only files that could still fit are read.
+    if (count < MAX_SKILL_FILES && size <= room * 4 && skillFilePathSchema.safeParse(filePath).success) {
+      let content: string | Buffer;
+      try {
+        content = await source.readFile(join(skillDir, filePath));
+      } catch {
+        continue;
+      }
+      const text = asText(content);
+      if (text !== null && text.length <= room) {
+        files[filePath] = text;
+        count += 1;
+        length += text.length;
+        continue;
+      }
     }
+    readOnlyFiles[filePath] = size;
   }
   return { files, readOnlyFiles };
 }
