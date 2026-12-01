@@ -15,7 +15,12 @@ import type { MastraCodeState } from '../schema.js';
 import { isPathWithinRoot } from '../utils/path-security.js';
 import { getPlansDir } from '../utils/plans.js';
 
-import { formatMastraCodeSkillLocation, pluginSkillRootLabels } from './plugin-skill-roots.js';
+import {
+  formatMastraCodeSkillLocation,
+  formatPluginSkillLocation,
+  pluginSkillRootLabels,
+  type PluginSkillRoot,
+} from './plugin-skill-roots.js';
 import { createMastraCodeWorkspaceTools, GOAL_JUDGE_READONLY_TOOLS } from './tool-availability.js';
 
 // =============================================================================
@@ -191,6 +196,29 @@ export function labelAllowedPaths(
 }
 
 /**
+ * Plugin skills are listed by plugin name (see {@link formatPluginSkillLocation}), so the catalog no
+ * longer says where their files are. This source adds the folder to the end of a plugin skill's
+ * SKILL.md, so activating the skill names it and its scripts can be run. The line lands in the
+ * conversation with the activation, never in the system prompt. Other skills are read unchanged.
+ */
+function withPluginSkillFolders(source: SkillSource, roots: PluginSkillRoot[]): SkillSource {
+  return {
+    exists: p => source.exists(p),
+    stat: p => source.stat(p),
+    readdir: p => source.readdir(p),
+    ...(source.realpath ? { realpath: (p: string) => source.realpath!(p) } : {}),
+    async readFile(p) {
+      const content = await source.readFile(p);
+      if (path.basename(p) !== 'SKILL.md') return content;
+      const folder = path.dirname(p);
+      if (formatPluginSkillLocation({ path: folder }, roots) === undefined) return content;
+      const text = typeof content === 'string' ? content : content.toString('utf-8');
+      return `${text.trimEnd()}\n\nSkill folder: ${folder}\n`;
+    },
+  };
+}
+
+/**
  * The skills catalog processor for the Mastra Code agent. Plugin skills are listed by plugin name
  * (`plugin:<plugin>/<dir>/SKILL.md`) instead of their install path, which changes with each plugin
  * release. Other skills keep their absolute location. The `skill` and `skill_read` tools resolve
@@ -253,7 +281,8 @@ export async function getDynamicWorkspace({
   const workspaceId = `${WORKSPACE_ID_PREFIX}-${projectPath}${extensionId}`;
   const sandboxPaths = state?.sandboxAllowedPaths ?? [];
   // Plugin skill folders stay allowed but are named by plugin, so a new plugin release does not change the instructions.
-  const labels = pluginSkillRootLabels(state?.pluginSkillRoots ?? []);
+  const pluginSkillRoots = state?.pluginSkillRoots ?? [];
+  const labels = pluginSkillRootLabels(pluginSkillRoots);
   const allowedPaths = [
     ...projectSkillPaths,
     ...DEFAULT_ALLOWED_PATHS,
@@ -305,6 +334,10 @@ export async function getDynamicWorkspace({
       labelAllowedPaths(defaultInstructions, filesystem.allowedPaths, allowedPathLabels.get(filesystem)),
   });
   allowedPathLabels.set(filesystem, labels);
+  const skillSource = withPluginSkillFolders(
+    skillExtension ? skillExtension.createSource(filesystem, projectSkillPaths) : filesystem,
+    pluginSkillRoots,
+  );
   return new Workspace({
     id: workspaceId,
     name: 'Mastra Code Workspace',
@@ -316,7 +349,7 @@ export async function getDynamicWorkspace({
     }),
     tools: workspaceTools,
     skills: skillPaths,
-    ...(skillExtension ? { skillSource: skillExtension.createSource(filesystem, projectSkillPaths) } : {}),
+    skillSource,
     lsp: lspConfig,
   });
 }
