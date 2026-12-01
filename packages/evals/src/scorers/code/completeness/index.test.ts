@@ -120,11 +120,21 @@ describe('CompletenessMetric', () => {
       expect(result.preprocessStepResult?.missingElements).toContain('brown');
     });
 
-    it('scores a step with its own field names on the text of its values', async () => {
+    it.each([
+      ['its own field names', (reply: string) => ({ reply })],
+      ['an array of values', (reply: string) => [reply, null]],
+    ])('scores a step with %s on the text of its values', async (_title, toOutput) => {
       const score = async (reply: string) =>
-        (await scorer.run({ input: { question: 'What is the weather in Paris today?' }, output: { reply } })).score;
+        (await scorer.run({ input: { question: 'What is the weather in Paris today?' }, output: toOutput(reply) }))
+          .score;
 
       expect(await score('The weather in Paris today is sunny.')).toBeGreaterThan(await score('I like pizza'));
+    });
+
+    it('scores an empty step reply as 0', async () => {
+      const result = await scorer.run({ input: { question: 'What is the weather in Paris today?' }, output: '' });
+
+      expect(result.score).toBe(0);
     });
   });
 

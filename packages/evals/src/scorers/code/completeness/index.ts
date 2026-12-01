@@ -97,15 +97,16 @@ export function createCompletenessScorer() {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      if (!run.input || !run.output) {
+      if (run.input == null || run.output == null) {
         throw new Error('Inputs cannot be null or undefined');
       }
 
-      // An agent run carries message arrays; a workflow step hands over its own input and output objects
-      const input = Array.isArray(run.input.inputMessages)
+      // An agent run carries message arrays; a workflow step hands over its own input and output values
+      const isAgentRun = Array.isArray(run.input.inputMessages) && Array.isArray(run.output);
+      const input = isAgentRun
         ? run.input.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
         : getUserMessageFromRunInput(run.input) || textOfValues(run.input);
-      const output = Array.isArray(run.output)
+      const output = isAgentRun
         ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
         : getAssistantMessageFromRunOutput(run.output) || textOfValues(run.output);
 
