@@ -1,5 +1,15 @@
 # @mastra/core
 
+## 1.87.0-alpha.18
+
+### Minor Changes
+
+- Added `Session.getMemory()` to resolve effective memory for the current thread, resource, mode, and settings without starting an agent run. Previously, preparation required host-specific request-context wiring. Now hosts can prepare memory before their first message: ([#32058](https://github.com/mastra-ai/mastra/pull/32058))
+
+  ```typescript
+  const memory = await session.getMemory();
+  ```
+
 ## 1.87.0-alpha.17
 
 ### Patch Changes
