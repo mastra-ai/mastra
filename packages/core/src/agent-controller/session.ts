@@ -4920,7 +4920,7 @@ export class Session<TState = unknown> {
    * by every other thread in the session.
    */
   resolveToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
-    return this.#resolveToolApproval(toolName, scope).policy;
+    return this.#resolveExplicitToolApproval(toolName, scope) ?? 'allow';
   }
 
   /**
@@ -4930,14 +4930,10 @@ export class Session<TState = unknown> {
    * @internal
    */
   resolveRequiredToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
-    const resolved = this.#resolveToolApproval(toolName, scope);
-    return resolved.isDefault ? 'ask' : resolved.policy;
+    return this.#resolveExplicitToolApproval(toolName, scope) ?? 'ask';
   }
 
-  #resolveToolApproval(
-    toolName: string,
-    scope?: string | RequestContext,
-  ): { policy: PermissionPolicy; isDefault: boolean } {
+  #resolveExplicitToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy | undefined {
     const { threadId, state } =
       typeof scope === 'string' || scope === undefined
         ? { threadId: scope, state: this.state.get() as Record<string, unknown> }
@@ -4945,22 +4941,22 @@ export class Session<TState = unknown> {
     const rules = readPermissionRules(state);
 
     const toolPolicy = rules.tools[toolName];
-    if (toolPolicy === 'deny') return { policy: 'deny', isDefault: false };
+    if (toolPolicy === 'deny') return 'deny';
 
-    if (state.yolo === true) return { policy: 'allow', isDefault: false };
+    if (state.yolo === true) return 'allow';
 
-    if (toolPolicy) return { policy: toolPolicy, isDefault: false };
+    if (toolPolicy) return toolPolicy;
 
-    if (this.hasToolGrant(toolName, threadId)) return { policy: 'allow', isDefault: false };
+    if (this.hasToolGrant(toolName, threadId)) return 'allow';
 
     const category = this.#resolveCategory?.(toolName);
     if (category) {
-      if (this.hasCategoryGrant(category, threadId)) return { policy: 'allow', isDefault: false };
+      if (this.hasCategoryGrant(category, threadId)) return 'allow';
       const categoryPolicy = rules.categories[category];
-      if (categoryPolicy) return { policy: categoryPolicy, isDefault: false };
+      if (categoryPolicy) return categoryPolicy;
     }
 
-    return { policy: 'allow', isDefault: true };
+    return undefined;
   }
 
   /**
