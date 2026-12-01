@@ -62766,6 +62766,12 @@
       "since": "2026-12-01",
       "last_failure": null,
       "reason": "new"
+    },
+    "packages/core/src/workflows/evented/prefetch-run-load.test.ts": {
+      "tier": "in",
+      "since": "2026-12-01",
+      "last_failure": "2026-12-01",
+      "reason": "versioning-fail"
     }
   },
   "inspected_runs": {
