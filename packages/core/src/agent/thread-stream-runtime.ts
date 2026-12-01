@@ -6688,11 +6688,12 @@ export class AgentThreadStreamRuntime {
             : undefined;
         const ownership = this.#acquireOrTransferThreadLease(pubsub, key, nextRunId, from?.runId, from?.owner).then(
           async lease => {
-            // The ended run's worker can take its lease back between the transfer and the acquire, until it settles
-            // the run. Its lease is the ended run's, so take it over from the token it holds now.
+            // The ended run's worker can take its lease back under the same owner between the transfer and the
+            // acquire, until it settles the run. Only that exact owner is taken over: a newer generation of the run
+            // holding the lease took it over and keeps it.
             for (let attempt = 0; attempt < 3; attempt++) {
-              if (lease.acquired || !from || !lease.owner || threadLeaseRunId(lease.owner) !== from.runId) break;
-              lease = await this.#acquireOrTransferThreadLease(pubsub, key, nextRunId, from.runId, lease.owner);
+              if (lease.acquired || !from?.owner || lease.owner !== from.owner) break;
+              lease = await this.#acquireOrTransferThreadLease(pubsub, key, nextRunId, from.runId, from.owner);
             }
             return lease;
           },
@@ -9719,9 +9720,10 @@ export class AgentThreadStreamRuntime {
       );
       // A run that ended here can hold the lease until its worker settles it. The message is for the next turn, so
       // take the lease over from the ended run's exact owner and start that turn, rather than acknowledge delivery to
-      // a run that has ended (COR-1676). The worker's later owner-conditional release then frees nothing.
-      const endedHere = state.storedSignals.endedRun(reservedKey)?.run.runId;
-      if (!lease.acquired && lease.owner && endedHere && threadLeaseRunId(lease.owner) === endedHere) {
+      // a run that has ended (COR-1676). The worker's later owner-conditional release then frees nothing. A newer
+      // generation of the run holding the lease took the run over, and keeps it.
+      const endedOwner = state.storedSignals.endedRun(reservedKey)?.leaseOwner;
+      if (!lease.acquired && lease.owner && lease.owner === endedOwner) {
         const taken = await leaseProvider
           .transferLease(reservedKey, lease.owner, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
           .catch(() => false);

@@ -1713,6 +1713,41 @@ describe('signals a run consumed and memory never saved', () => {
     },
   );
 
+  // Only a run whose lease carries its execution generation can be taken over by a newer one.
+  it.each([
+    ['a pubsub that reaches other processes', true, false],
+    ['sent from another process', true, true],
+  ] as const)(
+    'leaves the thread lease with a newer generation that took an ended run over, for a message sent before the settle (%s)',
+    async (_case, acrossProcesses, fromOtherProcess) => {
+      const pubsub = new LeaseOwnerRecordingPubSub(acrossProcesses);
+      const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+        pubsub,
+        memoryStore: acrossProcesses ? new SharedObservedMemory() : new ObservedMemory(),
+      });
+      const { stream, done } = await start();
+      const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+      toolGate.release();
+      await done;
+      // Recovery took the run over under a newer generation and holds its lease.
+      const [runId, kind, generation] = JSON.parse(endedOwner.slice(endedOwner.indexOf('[')));
+      expect(kind).toBe('generation');
+      const successorOwner = `${endedOwner.slice(0, endedOwner.indexOf('['))}${JSON.stringify([runId, kind, generation + 1])}`;
+      await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+      expect((await pubsub.acquireLease(key, successorOwner, 60_000)).acquired).toBe(true);
+
+      const signal = { type: 'user', contents: 'SENT_TO_TAKEN_OVER_RUN' } as const;
+      const sent = fromOtherProcess
+        ? new AgentThreadStreamRuntime().sendSignal(agent, signal, { ...scope, ifIdle: { behavior: 'wake' } }, pubsub)
+        : agent.sendSignal(signal, scope);
+      expect(await sent.accepted).toMatchObject({ action: 'deliver', runId: stream.runId });
+      await new Promise(resolve => setTimeout(resolve, 200));
+
+      expect(await pubsub.getLeaseOwner(key)).toBe(successorOwner);
+      expect(prompts).toHaveLength(2);
+    },
+  );
+
   it.each([
     // The process that started the run settles it from the workflow's result.
     ['a pubsub inside the process', () => ({ memoryStore: new ObservedMemory(), pubsub: new EventEmitterPubSub() })],
