@@ -19,15 +19,6 @@
     "z-ai-glm-5-3-flash"
   ],
   "reasoning": {
-    "Claude Haiku 5.5": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "z-ai-glm-5-3-flash": [
       {
         "type": "effort",
@@ -52,12 +43,21 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3-235b:web": [
+    "Claude Haiku 5.5": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "nvidia-nemotron-3-5-super-vl-120b-a12b": [
       {
         "type": "toggle"
       }
     ],
-    "nvidia-nemotron-3-5-super-vl-120b-a12b": [
+    "qwen3-235b:web": [
       {
         "type": "toggle"
       }

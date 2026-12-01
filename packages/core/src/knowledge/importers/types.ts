@@ -30,21 +30,23 @@ export interface KnowledgeImportDeclaration {
    */
   path?: string[];
   /**
-   * Makes the page a sequence, with this order and these schemas. Importers send it on every run;
-   * the same declaration writes nothing, a changed schema replaces the old one, and a different
+   * Makes the page a sequence, with this order and item schema. Importers send it on every run;
+   * the same declaration writes nothing, another `itemSchema` replaces the old one, and a different
    * `orderBy` is refused.
    */
   sequence?: KnowledgeImportSequenceDeclaration;
 }
 
-/** A sequence page's declaration, as `markSequence` takes it. Schemas are checked when applied. */
+/** A sequence page's declaration, as `markSequence` takes it. */
 export interface KnowledgeImportSequenceDeclaration {
   /** `timeline` (by `occurredAt`, the default) or `position`. Fixed once the page is a sequence. */
   orderBy?: 'timeline' | 'position';
-  /** The schema for untyped items' properties. */
-  propertiesSchema?: Record<string, unknown>;
-  /** Item types by key, each with an optional label, description and properties schema. */
-  itemTypes?: Record<string, unknown>;
+  /**
+   * The name of the property schema its items' properties meet, declared in Knowledge config
+   * `propertySchemas`. Left out, items are free-form. While config doesn't declare the name, the
+   * sequence reads as `schemaMissing` and its item writes are refused.
+   */
+  itemSchema?: string;
 }
 
 /**
@@ -82,14 +84,14 @@ export interface KnowledgeImportSequenceItem {
   author?: { sourceId: string; name?: string };
   /** The `externalId` of the root item it sits under, such as a reply's message. */
   externalParentId?: string;
-  /** Its kind, e.g. `deploy`, matching the sequence's `itemTypes` when declared. */
+  /** Its kind, e.g. `deploy`, matching a type its item schema declares, or free-form. */
   type?: string;
   /** One line. */
   title?: string;
   body?: string;
   /** Up to 10 http(s) links. */
   links?: { url: string; title?: string }[];
-  /** Plain JSON, up to 16 KB; checked against the item's schema when the sequence declares one. */
+  /** Plain JSON, up to 16 KB; checked against the sequence's item schema. */
   properties?: Record<string, unknown>;
   /** On a position sequence: an explicit position key, or the item to go `after` or `before`; else last. */
   position?: string;
@@ -123,7 +125,9 @@ export type KnowledgeImportRefusalReason =
   /** The item's page or the pages on the way to it changed while the flush waited, or Knowledge refused the write (a move too large, for example). */
   | 'conflict'
   /** The op names something the binding can't hold (bad parent, malformed item). */
-  | 'invalid';
+  | 'invalid'
+  /** A sequence item for a sequence whose `itemSchema` names a schema Knowledge no longer has. */
+  | 'schema-missing';
 
 export interface KnowledgeImportRefusal {
   /** The item's `sourceId`; for a sequence item, its sequence's. */
