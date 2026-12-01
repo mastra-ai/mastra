@@ -10,9 +10,9 @@ export interface SettingsFrameProps {
   title?: ReactNode;
   titleAccessory?: ReactNode;
   action?: ReactNode;
-  /** A header of the app's own in place of `title` (a `PageHeader` whose title takes focus), with the same inset. */
+  /** A header of the app's own in place of `title` (a `PageHeader` whose title takes focus), in the same place. */
   header?: ReactNode;
-  /** `SettingsGroup`s, 28px apart. */
+  /** `SettingsGroup`s, 24px apart. */
   children: ReactNode;
 }
 
@@ -32,17 +32,13 @@ export function SettingsFrame({
       <div
         data-slot="settings-layout"
         className={cn(
-          'mx-auto grid min-h-full w-full max-w-160 min-w-0 gap-8 py-6',
+          'mx-auto grid min-h-full w-full max-w-160 min-w-0 gap-8 pt-6',
           header != null || title != null ? 'grid-rows-[auto_1fr]' : 'grid-rows-[1fr]',
         )}
       >
-        {header != null && (
-          <div data-slot="settings-page-header" className="ps-2.5">
-            {header}
-          </div>
-        )}
+        {header != null && <div data-slot="settings-page-header">{header}</div>}
         {header == null && title != null && (
-          <PageHeader data-slot="settings-page-header" className="ps-2.5">
+          <PageHeader data-slot="settings-page-header">
             <PageHeader.Title>{title}</PageHeader.Title>
             {titleAccessory != null && <PageHeader.Meta beside>{titleAccessory}</PageHeader.Meta>}
             {action != null && <PageHeader.Action>{action}</PageHeader.Action>}
@@ -50,7 +46,7 @@ export function SettingsFrame({
         )}
         <div
           data-slot="settings-layout-content"
-          className="grid min-w-0 content-start gap-7 has-[>[data-slot=empty-state-fill]:only-child]:content-stretch"
+          className="grid min-w-0 content-start gap-6 has-[>[data-slot=empty-state-fill]:only-child]:content-stretch"
         >
           {children}
         </div>

@@ -7,7 +7,7 @@ description: "Browse Fortytwo model IDs, capabilities, context windows, and pric
 
 # <img src="https://models.dev/logos/fortytwo.svg" alt="Fortytwo logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Fortytwo
 
-Access 1 Fortytwo model through Mastra's model router. Authentication is handled automatically using the `FORTYTWO_API_KEY` environment variable.
+Access 2 Fortytwo models through Mastra's model router. Authentication is handled automatically using the `FORTYTWO_API_KEY` environment variable.
 
 Learn more in the [Fortytwo documentation](https://docs.fortytwo.network/docs/models).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "fortytwo/qwen/qwen3.8-27b"
+  model: "fortytwo/nvidia/nemotron-3.5-super-vl"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "fortytwo/nvidia/nemotron-3.5-super-vl",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 235929,
+    "inputCost": 0.15,
+    "outputCost": 0.45
+  },
   {
     "model": "fortytwo/qwen/qwen3.8-27b",
     "imageInput": true,
@@ -74,7 +86,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://api.fortytwo.network/v1",
-    id: "fortytwo/qwen/qwen3.8-27b",
+    id: "fortytwo/nvidia/nemotron-3.5-super-vl",
     apiKey: process.env.FORTYTWO_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -95,7 +107,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "fortytwo/qwen/qwen3.8-27b"
-      : "fortytwo/qwen/qwen3.8-27b";
+      : "fortytwo/nvidia/nemotron-3.5-super-vl";
   }
 });
 ```

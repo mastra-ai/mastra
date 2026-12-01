@@ -1,17 +1,20 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  CLONE_FAILED_MARKER_DIR,
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_DIR,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
+  guardedRepoSteps,
   guardedSetupCommand,
   normalizeSetupCommands,
+  repoCloneFailedPath,
   repoSetupMarkerPath,
   setupMarkerCommand,
   setupMarkerContent,
@@ -146,6 +149,139 @@ describe('guardedSetupCommand', () => {
       setup('x');
       expect(() => run(guardedSetupCommand({ repoDir: 'x', command: 'exit 7', continueOnFailure: false }))).toThrow();
       expect(existsSync(failed())).toBe(false);
+    });
+  });
+});
+
+describe('guardedRepoSteps', () => {
+  const steps = (continueOnFailure: boolean, overrides: Partial<Parameters<typeof guardedRepoSteps>[0]> = {}) =>
+    guardedRepoSteps({
+      repoDir: 'x',
+      cloneCommand: 'git clone origin x',
+      pinCommands: ['git -C "x" fetch origin abc', 'git -C "x" checkout abc'],
+      setupCommands: ['pnpm i'],
+      markerCommand: 'write-marker',
+      continueOnFailure,
+      ...overrides,
+    });
+
+  it('is the plain steps when the guard is off', () => {
+    expect(steps(false)).toEqual([
+      'git clone origin x',
+      'git -C "x" fetch origin abc',
+      'git -C "x" checkout abc',
+      'cd "x" && pnpm i',
+      'write-marker',
+    ]);
+  });
+
+  it('rejects a repo dir that would need shell quoting', () => {
+    expect(() => steps(true, { repoDir: 'a b' })).toThrow(TypeError);
+  });
+
+  it('keeps every step on one line', () => {
+    for (const step of steps(true)) expect(step).not.toContain('\n');
+  });
+
+  describe('executed in a shell against real git', () => {
+    let tmp: string;
+    let build: string;
+    let origin: string;
+    let head: string;
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, stdio: 'pipe', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+        .toString()
+        .trim();
+    // Each step runs in a fresh shell at the build cwd and must exit 0, like a template build step.
+    const runAll = (list: string[]) => {
+      for (const step of list) execFileSync('sh', ['-c', step], { cwd: build, stdio: 'pipe' });
+    };
+    const repoSteps = (repoDir: string, url: string, sha = head) =>
+      guardedRepoSteps({
+        repoDir,
+        cloneCommand: `git clone --depth=1 --single-branch '${url}' '${repoDir}'`,
+        pinCommands: [`git -C "${repoDir}" fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`],
+        setupCommands: ['touch setup-ran'],
+        markerCommand: setupMarkerCommand('sha256:x', repoSetupMarkerPath(repoDir)),
+        continueOnFailure: true,
+        retryDelaySeconds: 0,
+      });
+
+    afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+    function setup() {
+      tmp = mkdtempSync(join(tmpdir(), 'repo-steps-'));
+      origin = join(tmp, 'origin');
+      build = join(tmp, 'build');
+      mkdirSync(origin);
+      mkdirSync(build);
+      git(origin, 'init', '-q', '-b', 'main');
+      git(origin, '-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'one');
+      head = git(origin, 'rev-parse', 'HEAD');
+    }
+
+    it('clones, pins, sets up and marks a reachable repository, recording no failure', () => {
+      setup();
+      runAll(repoSteps('widgets', `file://${origin}`));
+      expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(true);
+      expect(existsSync(join(build, repoSetupMarkerPath('widgets')))).toBe(true);
+      expect(existsSync(join(build, repoCloneFailedPath('widgets')))).toBe(false);
+      expect(existsSync(join(build, `${repoCloneFailedPath('widgets')}.err`))).toBe(false);
+    });
+
+    it("records why a repository couldn't be cloned, skips its setup and marker, and leaves the others alone", () => {
+      setup();
+      runAll([...repoSteps('gone', `file://${join(tmp, 'missing')}`), ...repoSteps('widgets', `file://${origin}`)]);
+      expect(readFileSync(join(build, repoCloneFailedPath('gone')), 'utf8')).toContain(
+        'Could not read from remote repository',
+      );
+      expect(existsSync(join(build, 'gone'))).toBe(false);
+      expect(existsSync(join(build, repoSetupMarkerPath('gone')))).toBe(false);
+      expect(existsSync(join(build, SETUP_FAILED_MARKER_PATH))).toBe(false);
+      expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(true);
+      expect(existsSync(join(build, repoCloneFailedPath('widgets')))).toBe(false);
+    });
+
+    it('clones on the second try when the first one fails', () => {
+      setup();
+      // Fails once, like a network blip, then clones.
+      const flaky = `[ -e blip ] && git clone --depth=1 --single-branch 'file://${origin}' 'widgets' || { touch blip; echo blip >&2; false; }`;
+      runAll(
+        guardedRepoSteps({
+          repoDir: 'widgets',
+          cloneCommand: flaky,
+          // No pin step, which would clone again on its own.
+          pinCommands: [],
+          setupCommands: ['touch setup-ran'],
+          markerCommand: setupMarkerCommand('sha256:x', repoSetupMarkerPath('widgets')),
+          continueOnFailure: true,
+          retryDelaySeconds: 0,
+        }),
+      );
+      expect(existsSync(join(build, 'blip'))).toBe(true);
+      expect(existsSync(join(build, repoCloneFailedPath('widgets')))).toBe(false);
+      expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(true);
+    });
+
+    it('records a commit that cannot be fetched and skips the setup', () => {
+      setup();
+      runAll(repoSteps('widgets', `file://${origin}`, 'f'.repeat(40)));
+      expect(readFileSync(join(build, repoCloneFailedPath('widgets')), 'utf8')).not.toBe('');
+      expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(false);
+      expect(existsSync(join(build, repoSetupMarkerPath('widgets')))).toBe(false);
+    });
+
+    it('clones again in the pin step when a cached clone step had failed', () => {
+      setup();
+      const [clone, ...rest] = repoSteps('widgets', `file://${origin}`);
+      // The clone step's earlier failure is what a cached build layer carries.
+      mkdirSync(join(build, CLONE_FAILED_MARKER_DIR), { recursive: true });
+      writeFileSync(join(build, repoCloneFailedPath('widgets')), 'no access');
+      expect(clone).toBeDefined();
+      runAll(rest);
+      expect(existsSync(join(build, repoCloneFailedPath('widgets')))).toBe(false);
+      expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(true);
+      expect(existsSync(join(build, repoSetupMarkerPath('widgets')))).toBe(true);
     });
   });
 });

@@ -7,7 +7,7 @@ description: "Browse DInference model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/dinference.svg" alt="DInference logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />DInference
 
-Access 6 DInference models through Mastra's model router. Authentication is handled automatically using the `DINFERENCE_API_KEY` environment variable.
+Access 3 DInference models through Mastra's model router. Authentication is handled automatically using the `DINFERENCE_API_KEY` environment variable.
 
 Learn more in the [DInference documentation](https://dinference.com).
 
@@ -118,7 +118,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "dinference/minimax-m2.5"
+      ? "dinference/gpt-oss-120b"
       : "dinference/glm-4.7";
   }
 });

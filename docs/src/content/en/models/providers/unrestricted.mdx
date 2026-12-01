@@ -7,7 +7,7 @@ description: "Browse Unrestricted model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/unrestricted.svg" alt="Unrestricted logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Unrestricted
 
-Access 4 Unrestricted models through Mastra's model router. Authentication is handled automatically using the `UNRESTRICTED_API_KEY` environment variable.
+Access 3 Unrestricted models through Mastra's model router. Authentication is handled automatically using the `UNRESTRICTED_API_KEY` environment variable.
 
 Learn more in the [Unrestricted documentation](https://unrestricted.sh/reference).
 
@@ -68,18 +68,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.2,
     "outputCost": 0.6
-  },
-  {
-    "model": "unrestricted/mimo-v2.6-flash-uncensored",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": 0.4,
-    "outputCost": 1.3
   },
   {
     "model": "unrestricted/qwen3.8-27b-uncensored",

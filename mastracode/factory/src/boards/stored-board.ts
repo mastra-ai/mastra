@@ -1,56 +1,13 @@
-import { z } from 'zod';
+import { storedBoardFields, storedPhaseInputSchema, storedBoardDefinitionSchema } from '@internal/factory-contract';
 
-import { cardRuleGroupSchema } from '../rules/rule-group.js';
+import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
-import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_PHASE_TOOLS } from './define-board.js';
+import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_AGENT_ID } from './define-board.js';
 import type { AnyBoardConfig, BoardPhase, BoardPhaseDefinition } from './define-board.js';
 import type { InstalledBoard } from './registry.js';
 
-const storedRunnerSchema = z
-  .object({
-    skill: z.string().optional(),
-    context: z.string().optional(),
-    instructions: z.string().optional(),
-    goal: z.object({ objective: z.string(), maxRuns: z.number().optional() }).strict().optional(),
-  })
-  .strict();
-
-const storedExitToolSchema = z
-  .object({
-    id: z.string(),
-    autoApprove: z.boolean().optional(),
-    autoApproveWhen: cardRuleGroupSchema.optional(),
-  })
-  .strict();
-
-export const storedPhaseInputSchema = z
-  .object({
-    key: z.string(),
-    name: z.string(),
-    description: z.string().nullish(),
-    kind: z.enum(['resting', 'working', 'terminal']),
-    runner: storedRunnerSchema.nullish(),
-    nextPhases: z.array(z.string()).nullish(),
-    autoStart: z.boolean().optional(),
-    autoStartWhen: cardRuleGroupSchema.nullish(),
-    exitTool: storedExitToolSchema.nullish(),
-    tools: z.array(z.enum(FACTORY_PHASE_TOOLS)).nullish(),
-  })
-  .strict();
-
-function storedBoardFields() {
-  return {
-    name: z.string(),
-    description: z.string().nullish(),
-    phases: z.array(storedPhaseInputSchema).min(1, 'A board must define at least one phase.'),
-  };
-}
-
-/**
- * A board's editable fields without its key, the shape of a replace. Only the shape: the board
- * rules run once the key is known, through {@link storedBoardInputSchema}.
- */
-export const storedBoardDefinitionSchema = z.object(storedBoardFields()).strict();
+// Defined in @internal/factory-contract now; `@mastra/factory/boards/stored-board` keeps offering them.
+export { storedBoardDefinitionSchema, storedPhaseInputSchema };
 
 /**
  * A board as the API accepts it. Beyond the shape, it holds every rule `defineBoard()` enforces
@@ -233,6 +190,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
       autoStartWhen: phase.autoStartWhen ?? undefined,
       exitTool,
       tools: phase.tools?.length ? phase.tools : undefined,
+      outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
     }) as BoardPhaseDefinition<string>;
   }
   return {
@@ -329,6 +287,23 @@ export function boardDefinitionOf(board: InstalledBoard): StoredBoardInput {
   };
 }
 
+/** `board` as it is stored: with the default agent implicit, the form {@link boardDefinitionOf} gives. */
+export function withImplicitDefaultAgent(board: StoredBoardInput): StoredBoardInput {
+  return {
+    ...board,
+    phases: board.phases.map(phase =>
+      phase.runner
+        ? { ...phase, runner: withoutUndefined({ ...phase.runner, agentId: implicitDefault(phase.runner.agentId) }) }
+        : phase,
+    ),
+  };
+}
+
+/** The default agent stays implicit, so boards that never named one read back unchanged. */
+function implicitDefault(agentId: string | undefined): string | undefined {
+  return agentId === FACTORY_AGENT_ID ? undefined : agentId;
+}
+
 function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
   return withoutUndefined({
     key,
@@ -339,6 +314,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
     ...(phase.kind === 'working'
       ? {
           runner: withoutUndefined({
+            agentId: implicitDefault(phase.runner.agentId),
             skill: phase.runner.skill,
             context: phase.runner.context,
             instructions: phase.runner.instructions,
@@ -354,6 +330,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
               })
             : undefined,
           tools: phase.tools ? [...phase.tools] : undefined,
+          outcomes: phase.outcomes?.map(outcome => ({ ...outcome })),
         }
       : {}),
   });
