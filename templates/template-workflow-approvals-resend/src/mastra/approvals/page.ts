@@ -2,8 +2,12 @@ import { randomBytes } from 'node:crypto';
 import type { LinkInput } from './service.ts';
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from './submission.ts';
 
+const uncertainty = 'We could not confirm whether your decision was recorded.';
+const expiredLink = 'If the link has expired, contact the workflow operator to check the run and its approval record.';
 export const submissionUnconfirmed =
-  'We could not confirm whether your decision was recorded. Open the original link in your email to check its status. If the link has expired, contact the workflow operator to check the run and its approval record.';
+  uncertainty + ' Open the original link in your email to check its status. ' + expiredLink;
+const oneClickSubmissionUnconfirmed =
+  uncertainty + ' Reopening the original link may submit your decision again. ' + expiredLink;
 const SUBMISSION_TIMEOUT_MS = 15_000;
 
 const styles = `
@@ -188,6 +192,7 @@ export function approvalPage(message: string, submission?: Submission, status = 
   const button = confirmation
     ? `<button id="confirm-decision" type="button" data-action="${confirmation}" hidden>${confirmation === 'approve' ? 'Confirm approval' : 'Confirm decline'}</button>`
     : '';
+  const uncertaintyMessage = submission?.confirm ? submissionUnconfirmed : oneClickSubmissionUnconfirmed;
   const code = submission
     ? `<script nonce="${nonce}">
 (async () => {
@@ -214,10 +219,12 @@ export function approvalPage(message: string, submission?: Submission, status = 
       const result = await response.json();
       if (typeof result.message !== 'string') throw new Error('Invalid approval response');
       card.dataset.state = response.status === 202 ? '${submission.action === 'approve' ? 'approved' : 'declined'}' : 'notice';
-      status.textContent = result.message;
+      status.textContent = result.message === ${JSON.stringify(submissionUnconfirmed)}
+        ? ${JSON.stringify(uncertaintyMessage)}
+        : result.message;
     } catch {
       card.dataset.state = 'notice';
-      status.textContent = ${JSON.stringify(submissionUnconfirmed)};
+      status.textContent = ${JSON.stringify(uncertaintyMessage)};
     } finally {
       if (button) button.hidden = true;
     }

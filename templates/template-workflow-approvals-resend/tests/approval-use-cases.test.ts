@@ -131,6 +131,18 @@ test('a stalled confirmation response directs the reviewer back to the original 
   assert.match(await reopened.text(), /already been resolved/i);
 });
 
+test('a stalled one-click response explains that reopening may resubmit', async t => {
+  const fixture = await httpFixture(t, { stallDecisionResponse: true });
+  const { request, links } = await fixture.pending('one-click-recovery-guidance');
+  const browser = await fixture.browser(links.approve);
+  assert.equal(browser.calls.length, 1);
+  assert.match(
+    browser.document.getElementById('status')!.textContent!,
+    /Reopening the original link may submit your decision again/,
+  );
+  assert.equal((await fixture.approvals.repository.get(request.id))?.state, 'approved');
+});
+
 test('signed link confirmation works for simulated profiles without reviewer sign in', async t => {
   const fixture = await useCases(t);
   for (const profile of ['deployment', 'publishing'] as const) {
