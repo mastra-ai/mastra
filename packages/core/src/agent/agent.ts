@@ -15980,7 +15980,7 @@ export class Agent<
         toolCallId !== undefined &&
         suspendedCalls.length > 0 &&
         !suspendedCalls.some(call => call.toolCallId === toolCallId) &&
-        !(toolCallId in (current?.resumeLabels ?? {}))
+        !Object.hasOwn(current?.resumeLabels ?? {}, toolCallId)
       ) {
         if (!priorExecution) {
           this.executionRunRegistry.cleanup(runId);

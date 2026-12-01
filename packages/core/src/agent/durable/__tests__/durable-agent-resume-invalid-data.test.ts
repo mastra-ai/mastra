@@ -165,10 +165,12 @@ describe.each(['durable', 'evented'] as const)(
       async mode => {
         const run = await suspendIn(mode, engine);
 
-        for (const resumeData of [{ confirmed: 'yes' }, { confirmed: true }]) {
-          await expect(run.agent.resume(run.runId, resumeData, { toolCallId: 'call-unknown' })).rejects.toMatchObject({
-            id: 'AGENT_RESUME_TOOL_CALL_NOT_SUSPENDED',
-          });
+        for (const toolCallId of ['call-unknown', 'toString', '__proto__']) {
+          for (const resumeData of [{ confirmed: 'yes' }, { confirmed: true }]) {
+            await expect(run.agent.resume(run.runId, resumeData, { toolCallId })).rejects.toMatchObject({
+              id: 'AGENT_RESUME_TOOL_CALL_NOT_SUSPENDED',
+            });
+          }
         }
         expect(run.seen).toEqual([]);
         if (mode === 'warm') expect(globalRunRegistry.get(run.runId)?.requestContext?.get('tenant')).toBe('original');
