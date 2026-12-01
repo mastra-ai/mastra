@@ -1673,6 +1673,30 @@ describe('GitHub template validation', () => {
       title: 'example/repo/x',
       slug: 'x',
     },
+    {
+      template: 'example/repo/',
+      fetched: ['example/repo/main/package.json', 'example/repo/main/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo' },
+      title: 'example/repo',
+      slug: 'repo',
+    },
+    {
+      template: 'mastra-ai/mastra/templates/template-agent-harness/',
+      fetched: [
+        'mastra-ai/mastra/main/templates/template-agent-harness/package.json',
+        'mastra-ai/mastra/main/templates/template-agent-harness/src/mastra/index.ts',
+      ],
+      source: { owner: 'mastra-ai', repo: 'mastra', path: 'templates/template-agent-harness', ref: 'main' },
+      title: 'mastra-ai/mastra/templates/template-agent-harness',
+      slug: 'template-agent-harness',
+    },
+    {
+      template: 'example/repo/sub/#v1',
+      fetched: ['example/repo/v1/sub/package.json', 'example/repo/v1/sub/src/mastra/index.ts'],
+      source: { owner: 'example', repo: 'repo', path: 'sub', ref: 'v1' },
+      title: 'example/repo/sub',
+      slug: 'sub',
+    },
   ])('installs the GitHub source $template after validating it at its path and ref', async testCase => {
     const { create } = await import('./create');
     const { cloneTemplate } = await import('../../utils/clone-template');
@@ -1831,7 +1855,10 @@ describe('GitHub template validation', () => {
     ['example/repo/../secret', 'path segment ".." is not allowed'],
     ['example/repo/./x', 'path segment "." is not allowed'],
     ['example//repo', 'repository is empty'],
-    ['example/repo/', 'path segment is empty'],
+    ['example/repo//', 'path segment is empty'],
+    ['example/repo/sub//', 'path segment is empty'],
+    ['example/repo//sub', 'path segment is empty'],
+    ['example/repo//#main', 'path segment is empty'],
     ['example/repo#', 'the ref after "#" is empty'],
     ['-example/repo', 'owner "-example" must not start with "-"'],
     ['example/-repo', 'repository "-repo" must not start with "-"'],

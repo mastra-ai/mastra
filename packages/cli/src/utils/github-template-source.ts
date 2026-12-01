@@ -85,7 +85,8 @@ function parseGitHubUrl(value: string): GitHubTemplateSource {
 
 function parseDegitSource(original: string, value: string): GitHubTemplateSource {
   const hashIndex = value.indexOf('#');
-  const pathPart = hashIndex === -1 ? value : value.slice(0, hashIndex);
+  // Allow one trailing slash, e.g. a folder path copied from a browser.
+  const pathPart = (hashIndex === -1 ? value : value.slice(0, hashIndex)).replace(/\/$/, '');
   const ref = hashIndex === -1 ? undefined : value.slice(hashIndex + 1);
   const [owner = '', repo = '', ...pathSegments] = pathPart.split('/');
 
