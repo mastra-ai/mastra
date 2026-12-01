@@ -1,5 +1,53 @@
 # @mastra/playground-ui
 
+## 72.0.0-alpha.20
+
+### Minor Changes
+
+- Added `closeOnCommit` to `FilterBar.Input`. When set, the list closes once a condition is committed instead of reopening on the fields, for bars that mostly take a single condition. Focus stays in the input, and typing or ArrowDown reopens the list. ([#32114](https://github.com/mastra-ai/mastra/pull/32114))
+
+  ```tsx
+  <FilterBar.Input placeholder="Add a condition" closeOnCommit />
+  ```
+
+- Added EmptyStateArt drawings for `prompts` (a card box), `agents` (the agent mark), `skills` (a toolbox), `scorers` (a gauge), `datasets` (a punch-card tray), `experiments` (a test-tube rack), `schedules` (a week calendar), `factory` (the Factory onboarding building) and `browsers` (a browser window). Each one rests still, plays on hover or while working, and shows its own failure. ([#32211](https://github.com/mastra-ai/mastra/pull/32211))
+
+  ```tsx
+  <EmptyStateArt name="schedules" />
+  ```
+
+- `Sidebar.Sections` takes a `reorderable` prop. With it, Customize sidebar arranges the whole sidebar: drag a link by its grip to reorder it or move it to another group (a line shows where it lands, as on dashboards), or move it with the arrow keys from the grip; choose for any link whether it shows, sits in More or never shows; add, rename, reorder and delete groups; and reset to the default. Without it, Customize sidebar shows and hides the optional `moreLinks` as before, and now has Reset too. ([#32136](https://github.com/mastra-ai/mastra/pull/32136))
+
+  Customize sidebar opens from More only: links no longer have a right-click menu, and the last group gains a More row when no group folds anything. Saved placements carry over.
+
+### Patch Changes
+
+- The agent chat now sends the browser's time zone with messages sent over thread signals, and the Factory session chat sends it with its messages and queued follow-ups. An agent with a `TimeSignalProvider` then shows the user's local time. The zone is not sent when the browser can't tell it, or when the chat uses the legacy `stream`, `generate` or `network` routes. ([#32035](https://github.com/mastra-ai/mastra/pull/32035))
+
+- Fixed dashboards rounding small non-integer numbers: a count under a thousand now keeps up to two decimals (an average score of 0.85 reads `0.85`, not `1`), on values, tooltips and y-axis ticks. Table value columns also accept the `score` format, shown with two decimals like scores elsewhere. ([#32113](https://github.com/mastra-ai/mastra/pull/32113))
+
+- Skills created in the Factory UI can now bundle files next to their `SKILL.md`. Add references, scripts, or templates on the skill's page under `references/`, `scripts/`, or `assets/`, and agents read them with the skill like the files of a skill folder. ([#31920](https://github.com/mastra-ai/mastra/pull/31920))
+
+  `factory.saveSkill(name, content, files)` in `@mastra/client-js` and `useFactorySkillEditMutation` in `@mastra/react` accept the files map, and the shared skill editor in `@mastra/playground-ui` takes host-owned fields as children with `dirty` and `problem` props.
+
+  ```ts
+  await factory.saveSkill('release-notes', skillMarkdown, {
+    'references/style.md': 'Use short sentences.',
+    'scripts/tag.sh': 'git tag "v$1"',
+  });
+  ```
+
+  Leave out `files` to keep the skill's current files, or pass `{}` to remove them.
+
+- The switch that makes a board phase start on its own now reads "Start automatically", on the board's phase card and in the board editor. Before, the text beside it described the current state ("Started by hand" or "Starts on its own"), which read like a past event rather than what the switch does. `StartsToggle` takes an optional `toggle` text for the switch, which defaults to "Start automatically". ([#32173](https://github.com/mastra-ai/mastra/pull/32173))
+
+- Updated dependencies [[`dd7747f`](https://github.com/mastra-ai/mastra/commit/dd7747f8dc6ff8d832b09d9d36c8888a9de03b9a), [`a7d9f51`](https://github.com/mastra-ai/mastra/commit/a7d9f5167e5c90957cfbbe0b1bebb9bb1cf99312), [`bc0dd40`](https://github.com/mastra-ai/mastra/commit/bc0dd406fa41f26352eb1ffbcfb00af359d4a92d), [`ee2b8af`](https://github.com/mastra-ai/mastra/commit/ee2b8afe4148aef7e3d6ec5fe107d605ea308cc9), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`b301361`](https://github.com/mastra-ai/mastra/commit/b30136118c99e19364b284ddf428dfde0db44296), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`e14647c`](https://github.com/mastra-ai/mastra/commit/e14647cc665d255da0800d310f2db1f1913b0385), [`06bb991`](https://github.com/mastra-ai/mastra/commit/06bb991846cd9b703ce25713e8f0d4c858b10326), [`a0723ef`](https://github.com/mastra-ai/mastra/commit/a0723efab8c9d3c05b04863fb10e0727a0e9205f), [`a6860f9`](https://github.com/mastra-ai/mastra/commit/a6860f943de6c4d5557b7953a4be8db9785c4b3e), [`4ffffaf`](https://github.com/mastra-ai/mastra/commit/4ffffaf5cac84e06caeb94be4d7f1a545d39bcb2), [`082403c`](https://github.com/mastra-ai/mastra/commit/082403c9f342947e3dedb0e9627730c1e72d4886), [`ce3419e`](https://github.com/mastra-ai/mastra/commit/ce3419eb8e51005f9a6c55e15b7e56d19f52ba67), [`6208dca`](https://github.com/mastra-ai/mastra/commit/6208dca7b29881679c62c133bc21d9d19e951e43), [`b8ef62f`](https://github.com/mastra-ai/mastra/commit/b8ef62f268642d2a06db335bda92f76ba7d8ce01), [`3f626c1`](https://github.com/mastra-ai/mastra/commit/3f626c1a259a229b82231d8319e073c00ca3955b), [`98bc9a1`](https://github.com/mastra-ai/mastra/commit/98bc9a1af6a4975a6d1f4242aa1a692560aa1373), [`3a013e6`](https://github.com/mastra-ai/mastra/commit/3a013e6a0945daf521de15a86f00d6377a8534bf), [`4708010`](https://github.com/mastra-ai/mastra/commit/4708010a263c73d266be55791a7ca3ff691b295b), [`85caa02`](https://github.com/mastra-ai/mastra/commit/85caa02cf85c9af8cfa6e41ae9bf01d99c32f7c4), [`f12a15f`](https://github.com/mastra-ai/mastra/commit/f12a15f4c07576d8dbe2ad05f48bba706b8bb79f), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`acb4977`](https://github.com/mastra-ai/mastra/commit/acb497763a965d84e2c16304d8a71dd68de1616a), [`9df8504`](https://github.com/mastra-ai/mastra/commit/9df85040c1cd4531ef9917dc27f14ece718b37a7), [`d340a72`](https://github.com/mastra-ai/mastra/commit/d340a724b6cbcdae259ac64227145e5a6184834a), [`a632bca`](https://github.com/mastra-ai/mastra/commit/a632bca5a5203ab0be8eb663f4ab392f24460224), [`b8abc19`](https://github.com/mastra-ai/mastra/commit/b8abc194aa0929373666fe6e40f681149e493a2a), [`ee7b9f1`](https://github.com/mastra-ai/mastra/commit/ee7b9f1d9716bed163f1ff53ae4657d3e69f3c83), [`b5a9b64`](https://github.com/mastra-ai/mastra/commit/b5a9b6439ac4fbdd42a9fa1e0689ea10f58ae5db), [`6cc76a6`](https://github.com/mastra-ai/mastra/commit/6cc76a6d3b952ed01729b5d115a5ff53626e410a)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/client-js@1.63.0-alpha.19
+  - @mastra/react@1.17.0-alpha.19
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/memory@1.42.0-alpha.6
+
 ## 72.0.0-alpha.19
 
 ### Patch Changes

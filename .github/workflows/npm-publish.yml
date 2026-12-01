@@ -1,4 +1,7 @@
 name: Publish to npm
+# Dane finds the run it dispatched by this title, and tells an alpha publish
+# from a stable one on the same commit.
+run-name: npm publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
 
 permissions:
   contents: write
@@ -35,7 +38,8 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   # ===========================================
-  # PRERELEASE: Triggered on push to main/0.x
+  # PRERELEASE: Triggered on push to main/0.x, or dispatched (Dane dispatches
+  # it on the open release branch once its checks are green).
   # ===========================================
   prerelease:
     if: |
@@ -167,7 +171,9 @@ jobs:
           REPO: ${{ github.event.repository.name }}
 
   # ===========================================
-  # STABLE RELEASE: Manual trigger only
+  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch (Dane),
+  # it ships the published alpha on that branch plus one version commit under
+  # pre-latest, then moves latest. Dispatched anywhere else, it releases main.
   # ===========================================
   stable:
     if: |
@@ -175,6 +181,8 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.event.inputs.publish_type == 'stable'
     runs-on: ubuntu-latest
+    env:
+      RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
     permissions:
       contents: read
       id-token: write
@@ -199,20 +207,49 @@ jobs:
           permission-contents: write
           permission-issues: write
 
-      - name: Re-checkout main with app token
+      # On a release branch, the dispatched commit, not the branch tip: what was
+      # approved is what ships. Otherwise main.
+      - name: Re-checkout with app token
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
           token: ${{ steps.app-auth.outputs.token }}
-          ref: main
+          ref: ${{ env.RELEASE_BRANCH == 'true' && github.sha || 'main' }}
           # Changesets looks up the commit that added each pending changeset (and
-          # its parent) to write changelog links, so it needs main's history back
-          # to the last stable release. Partial clone: full history without every
+          # its parent) to write changelog links, so it needs history back to the
+          # last stable release. Partial clone: full history without every
           # historical file version.
           fetch-depth: 0
           filter: blob:none
           fetch-tags: true
           persist-credentials: true
+
+      # "Re-run" keeps the dispatched (alpha) commit. If an earlier attempt already
+      # pushed the stable version commit on top of it, build on that commit instead
+      # of versioning again (a second version commit could not be pushed). Any other
+      # move of the branch, or a child that is more than a version commit, means it
+      # is no longer the approved commit.
+      - name: Build on the approved commit
+        if: env.RELEASE_BRANCH == 'true'
+        run: |
+          git fetch --quiet origin "refs/heads/$GITHUB_REF_NAME"
+          head=$(git rev-parse FETCH_HEAD)
+          if [[ "$head" != "$GITHUB_SHA" && "$(git rev-parse "$head^")" != "$GITHUB_SHA" ]]; then
+            echo "::error::$GITHUB_REF_NAME moved since $GITHUB_SHA was dispatched (head $head); stable only ships the approved commit."
+            exit 1
+          fi
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            # Only the stable version commit an earlier attempt pushed may sit on top:
+            # it leaves prerelease mode and changes nothing but versions.
+            others=$(git diff --name-only "$GITHUB_SHA" "$head" \
+              | grep -vE '(^|/)package\.json$|(^|/)CHANGELOG\.md$|^\.changeset/' || true)
+            if git cat-file -e "$head:.changeset/pre.json" 2>/dev/null || [[ -n "$others" ]]; then
+              echo "::error::$head on top of $GITHUB_SHA is not the stable version commit${others:+ (it changes ${others//$'\n'/, })}; stable only ships the approved commit."
+              exit 1
+            fi
+            echo "Re-run: building on the version commit $head an earlier attempt pushed."
+            git checkout -q "$head"
+          fi
 
       - name: Check for pre.json file existence
         id: check_files
@@ -273,13 +310,22 @@ jobs:
 
       - name: Push version changes
         if: steps.check_files.outputs.files_exists == 'true' && !inputs.dry_run
-        run: git push origin HEAD:main
+        run: git push origin "HEAD:refs/heads/$PUSH_BRANCH"
         env:
           GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
 
+      # On a release branch, publish under pre-latest so users see nothing while
+      # this runs or if it fails, then move latest once every version is on npm.
+      # A re-run skips what is already published or moved.
       - name: Publish packages
         if: ${{ !inputs.dry_run }}
-        run: node .github/scripts/publish-packages.mjs
+        run: |
+          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
+            node .github/scripts/publish-packages.mjs --tag pre-latest --move-latest
+          else
+            node .github/scripts/publish-packages.mjs
+          fi
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'
@@ -336,7 +382,12 @@ jobs:
 
       - name: Publish packages - dry run
         if: ${{ inputs.dry_run }}
-        run: node .github/scripts/publish-packages.mjs --dry-run
+        run: |
+          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
+            node .github/scripts/publish-packages.mjs --tag pre-latest --move-latest --dry-run
+          else
+            node .github/scripts/publish-packages.mjs --dry-run
+          fi
 
       - name: Add tags
         if: ${{ !inputs.dry_run }}
@@ -389,6 +440,9 @@ jobs:
             -H "Content-Type: application/json" \
             -d "$(jq -n --arg coreVersion "$CORE_VERSION" '{inputData: {coreVersion: $coreVersion}}')"
 
+  # After a stable from main, main re-enters prerelease mode. A stable from a
+  # release branch leaves main alone: the next release cut enters it on its
+  # own branch.
   enter_prerelease:
     needs: stable
     if: |
@@ -396,7 +450,7 @@ jobs:
       github.repository == 'mastra-ai/mastra' &&
       github.event_name == 'workflow_dispatch' &&
       (
-        (github.event.inputs.publish_type == 'stable' && !inputs.dry_run && needs.stable.result == 'success') ||
+        (github.event.inputs.publish_type == 'stable' && !inputs.dry_run && needs.stable.result == 'success' && !startsWith(github.ref, 'refs/heads/release/')) ||
         github.event.inputs.publish_type == 'enter-prerelease'
       )
     runs-on: ubuntu-latest
