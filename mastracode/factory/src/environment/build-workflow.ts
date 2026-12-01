@@ -57,6 +57,8 @@ export interface EnvironmentBuildWorkflowOptions {
   onStart?: (runId: string, outcome: EnvironmentBuildOutcome) => void;
   /** Called once a run is over, whoever started it (a route, the scheduler or a hand-off). */
   onSettled?: (projectId: string, result: EnvironmentBuildWorkflowResult) => void;
+  /** How the workflow stores new runs (`1` or `2`). Defaults to `1`. @experimental */
+  storageVersion?: 1 | 2;
 }
 
 export function createEnvironmentBuildWorkflow(
@@ -112,6 +114,7 @@ export function createEnvironmentBuildWorkflow(
     id: ENVIRONMENT_BUILD_WORKFLOW_ID,
     inputSchema: environmentBuildInputSchema,
     outputSchema: environmentBuildOutputSchema,
+    options: { storageVersion: options.storageVersion ?? 1 },
   })
     .then(start)
     .then(awaitBuild)

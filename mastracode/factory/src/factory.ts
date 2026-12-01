@@ -521,6 +521,16 @@ export interface MastraFactoryConfig {
   includeDefaultBoards?: boolean;
 
   /**
+   * Stores new runs of Factory's own workflows (the board engine's `factory-board` workflow and the
+   * environment build workflow) in workflow storage version 2, a run header plus per-step entries,
+   * so each write sends only what changed. Runs already stored keep the version they started on.
+   * Needs a storage adapter that supports it (`@mastra/pg`, `@mastra/libsql`). Default: `false`.
+   *
+   * @experimental
+   */
+  experimentalWorkflowStorageV2?: boolean;
+
+  /**
    * Platform-specific overrides.
    */
   platform?: {
@@ -1658,12 +1668,14 @@ export class MastraFactory {
             : {}),
         })
       : undefined;
+    const workflowStorageVersion = this.#config.experimentalWorkflowStorageV2 ? 2 : 1;
     let boardEngineEra: string | undefined;
     const boardEngine = transitionService
       ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
           transitionService,
           workItems: workItemsStorage,
           boards,
+          workflowStorageVersion,
           audit: auditDomain,
           era: () => boardEngineEra,
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
@@ -1771,6 +1783,7 @@ export class MastraFactory {
           },
           {
             getMastra: () => this.#prepared?.base.controller.getMastra(),
+            storageVersion: workflowStorageVersion,
             // Only sessions whose command was refused for the build hear how it ended.
             notifySession: createEnvironmentBuildNotifier({
               reporting: factoryReporting,
