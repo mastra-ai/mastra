@@ -343,6 +343,24 @@ describe('streaming reply_in_thread into the thread', () => {
     expect(thread.whole).toEqual([]);
   });
 
+  it('deletes its preview at the end of the run when the call ran on another process and its result never came back here', async () => {
+    const thread = streamingThread();
+    const { requestContext } = channelRun({ post: thread.post });
+    const processor = new ChannelReplyStreamProcessor(stashed, () => true);
+    const state: Record<string, unknown> = {};
+    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+
+    await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
+    await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
+    await tick();
+    await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'On it' } }));
+    // A durable tool step processes its result on the process that ran it, so no
+    // tool-result reaches this one before the run finishes.
+    await run(chunk('finish', { stepResult: { reason: 'stop' } }));
+
+    expect(thread.deleted).toEqual(['On it']);
+  });
+
   it('posts the answer when a streamed call is rejected before showing any text', async () => {
     const thread = streamingThread();
     const { requestContext } = channelRun({ post: thread.post });

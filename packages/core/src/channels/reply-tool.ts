@@ -109,8 +109,9 @@ interface ReplyStream {
 }
 
 function replyStreams(requestContext: RequestContext): Map<string, ReplyStream> {
-  let streams = requestContext.get(STREAMS_KEY) as Map<string, ReplyStream> | undefined;
-  if (!streams) {
+  let streams = requestContext.get(STREAMS_KEY);
+  // A request context rebuilt on another process carries this Map serialized as `{}`.
+  if (!(streams instanceof Map)) {
     streams = new Map();
     requestContext.set(STREAMS_KEY, streams);
   }
@@ -209,6 +210,7 @@ export class ChannelReplyStreamProcessor implements Processor {
     if (!requestContext) return part;
     await this.#postUnsentAnswer(part, state, requestContext);
     const args = (state.args ??= {}) as Record<string, string>;
+    const called = (state.called ??= {}) as Record<string, true>;
     if (part.type === 'tool-call-input-streaming-start' && part.payload.toolName === REPLY_TOOL_NAME) {
       // Resolve the thread the same way the tool does, so a run started from
       // the web UI or woken by a signal streams too, not only a channel-started one.
@@ -225,10 +227,29 @@ export class ChannelReplyStreamProcessor implements Processor {
       // A tool that finished this post took it out of the run's streams. One still here is a
       // preview: its call failed, or ran on another process, which posted the reply whole.
       delete args[part.payload.toolCallId];
+      delete called[part.payload.toolCallId];
       const streams = replyStreams(requestContext);
       const stream = streams.get(part.payload.toolCallId);
       streams.delete(part.payload.toolCallId);
       await stream?.discard();
+    } else if (part.type === 'tool-call' && part.payload.toolCallId in args) {
+      called[part.payload.toolCallId] = true;
+    } else if (part.type === 'finish') {
+      // A durable tool step runs its result through the output processors on the process
+      // that ran it, so a call that ran on another process never reaches the branch above.
+      // Its reply was posted, or failed, there; what is left of a finished call is a preview.
+      for (const toolCallId of Object.keys(args)) {
+        if (!called[toolCallId]) {
+          await closeStream(requestContext, toolCallId);
+          continue;
+        }
+        const streams = replyStreams(requestContext);
+        const stream = streams.get(toolCallId);
+        streams.delete(toolCallId);
+        await stream?.discard();
+      }
+      state.args = {};
+      state.called = {};
     } else if (RUN_END.has(part.type)) {
       for (const toolCallId of Object.keys(args)) await closeStream(requestContext, toolCallId);
       state.args = {};
