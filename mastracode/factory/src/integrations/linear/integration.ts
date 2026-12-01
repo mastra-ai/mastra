@@ -54,7 +54,7 @@ import {
   resolveIssueId,
   updateIssueState,
 } from './graphql.js';
-import type { LinearGraphqlIssue } from './graphql.js';
+import type { LinearGraphqlIssue, LinearIssueTarget } from './graphql.js';
 import { attachLinearIssueReconciler } from './issue-reconciler.js';
 import { linearIssueReconciliationInterval } from './reconciliation-config.js';
 import { buildLinearRoutes } from './routes.js';
@@ -312,6 +312,26 @@ export class LinearIntegration implements FactoryIntegration {
   canPostComments(connection: LinearConnectionRow): boolean {
     const scopes = (connection.scope ?? '').split(/[\s,]+/).filter(Boolean);
     return scopes.some(scope => scope === 'comments:create' || scope === 'write' || scope === 'admin');
+  }
+
+  canEditIssues(connection: LinearConnectionRow): boolean {
+    return (connection.scope ?? '').split(/[\s,]+/).some(scope => scope === 'issues:create' || scope === 'write');
+  }
+
+  async resolveIssueTarget(
+    connection: LinearConnectionRow,
+    issueId: string,
+    sourceId?: string,
+  ): Promise<LinearIssueTarget | null> {
+    const transport = linearHttpTransport(await this.getFreshAccessToken(connection));
+    const issue = await getIssue(transport, issueId, { commentsFirst: 1 });
+    if (
+      !issue ||
+      (sourceId && !this.sourceMatchesIssue(sourceId, { projectId: issue.project?.id ?? null, teamId: issue.team.id }))
+    ) {
+      return null;
+    }
+    return { transport, id: issue.id, teamId: issue.team.id };
   }
 
   /**
