@@ -1,3 +1,4 @@
+import { KNOWLEDGE_SCHEMA_NAME } from '../../storage/domains/knowledge/schemas';
 import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/sequences';
 import type {
   KnowledgeImporterErrorCode,
@@ -339,8 +340,7 @@ const SEQUENCE_ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean
 
 const SEQUENCE_DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
   orderBy: { kind: 'nonEmpty' },
-  propertiesSchema: { kind: 'jsonObject' },
-  itemTypes: { kind: 'jsonObject' },
+  itemSchema: { kind: 'nonEmpty' },
 };
 
 const ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
@@ -515,9 +515,12 @@ function checkFields<T>(
         out[key] = checkJson(field, at);
         break;
       case 'sequence': {
-        const sequence = checkFields<{ orderBy?: string }>(field, SEQUENCE_DECLARATION_FIELDS, at);
+        const sequence = checkFields<{ orderBy?: string; itemSchema?: string }>(field, SEQUENCE_DECLARATION_FIELDS, at);
         if (sequence.orderBy !== undefined && sequence.orderBy !== 'timeline' && sequence.orderBy !== 'position') {
           throw new TypeError(`${at}.orderBy must be "timeline" or "position".`);
+        }
+        if (sequence.itemSchema !== undefined && !KNOWLEDGE_SCHEMA_NAME.test(sequence.itemSchema)) {
+          throw new TypeError(`${at}.itemSchema must be a schema name from Knowledge config propertySchemas.`);
         }
         out[key] = sequence;
         break;

@@ -42,8 +42,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     pageId TEXT PRIMARY KEY,
     createdAt INTEGER NOT NULL,
     "orderBy" TEXT NOT NULL,
-    propertiesSchema TEXT,
-    itemTypes TEXT
+    itemSchema TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS "${T.items}" (
     id TEXT PRIMARY KEY,
@@ -110,8 +109,7 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
 const toSequence = (row: Row): KnowledgeSequenceRecord => ({
   pageId: String(row.pageId),
   orderBy: String(row.orderBy) as KnowledgeSequenceOrderBy,
-  propertiesSchema: row.propertiesSchema === null ? null : JSON.parse(String(row.propertiesSchema)),
-  itemTypes: row.itemTypes === null ? null : JSON.parse(String(row.itemTypes)),
+  itemSchema: row.itemSchema === null || row.itemSchema === undefined ? null : String(row.itemSchema),
 });
 
 /** The `types`/`untyped` filter as a predicate on `type`. */
@@ -244,22 +242,17 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   async markSequence({
     pageId,
     orderBy = 'timeline',
-    ...schemas
+    ...rest
   }: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }> {
     const {
-      checkKnowledgeSequenceDeclaration,
+      checkKnowledgeSequenceMark,
       KnowledgeNotFoundError,
       knowledgeSequenceMarkPositions,
       KnowledgeSequenceOrderByChangeError,
       KnowledgeSequenceTooManyChildrenError,
       MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
-      sameKnowledgeSequenceDeclaration,
     } = await loadCore();
-    const declaration = checkKnowledgeSequenceDeclaration(schemas);
-    const stored = [
-      declaration.propertiesSchema === null ? null : JSON.stringify(declaration.propertiesSchema),
-      declaration.itemTypes === null ? null : JSON.stringify(declaration.itemTypes),
-    ];
+    const { itemSchema } = checkKnowledgeSequenceMark(rest);
     return this.#transaction(async tx => {
       const page = await this.#page(tx, pageId);
       if (!page || page.deletedAt !== null) throw new KnowledgeNotFoundError('page', pageId);
@@ -268,10 +261,10 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       if (row) {
         const marked = toSequence(row);
         if (marked.orderBy !== orderBy) throw new KnowledgeSequenceOrderByChangeError(pageId, marked.orderBy);
-        if (sameKnowledgeSequenceDeclaration(marked, declaration)) return { status: 'unchanged' as const };
+        if (marked.itemSchema === itemSchema) return { status: 'unchanged' as const };
         await tx.execute({
-          sql: `UPDATE "${T.sequences}" SET propertiesSchema = ?, itemTypes = ? WHERE pageId = ?`,
-          args: [...stored, pageId],
+          sql: `UPDATE "${T.sequences}" SET itemSchema = ? WHERE pageId = ?`,
+          args: [itemSchema, pageId],
         });
         return { status: 'updated' as const };
       }
@@ -289,8 +282,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         throw new KnowledgeSequenceTooManyChildrenError(pageId, Number(rows[0]!.n));
       }
       await tx.execute({
-        sql: `INSERT INTO "${T.sequences}" (pageId, createdAt, "orderBy", propertiesSchema, itemTypes) VALUES (?, ?, ?, ?, ?)`,
-        args: [pageId, Date.now(), orderBy, ...stored],
+        sql: `INSERT INTO "${T.sequences}" (pageId, createdAt, "orderBy", itemSchema) VALUES (?, ?, ?, ?)`,
+        args: [pageId, Date.now(), orderBy, itemSchema],
       });
       if (orderBy === 'position') {
         for (const [id, position] of knowledgeSequenceMarkPositions(children)) {
