@@ -114,20 +114,30 @@ describe('truncateStringByTokens on large input', () => {
     expect(ms).toBeLessThan(1_000);
   });
 
-  it('keeps useful text that follows a long run of leading whitespace', () => {
-    const text = `${' '.repeat(300_000)}${prose(200_000)}`;
-    const result = truncateStringByTokens(text, 5_000);
+  it('keeps useful text that follows a run of leading whitespace', () => {
+    // At 500 tokens the published head capped the window at 12,000 chars, all of them spaces here.
+    const text = `${' '.repeat(20_000)}${prose(300_000)}`;
+    const result = truncateStringByTokens(text, 500);
     const visible = result.slice(0, result.lastIndexOf('\n... [truncated'));
 
-    expect(visible.trim().length).toBeGreaterThan(5_000);
-    expect(estimateTokenCount(result)).toBeLessThanOrEqual(5_000);
-    expect(visible).toBe(referenceTruncate(text, 5_000).replace(/\n\.\.\. \[truncated ~\d+ tokens\]$/, ''));
+    expect(visible.trim().length).toBeGreaterThan(1_000);
+    expect(estimateTokenCount(result)).toBeLessThanOrEqual(500);
+    expect(visible).toBe(referenceTruncate(text, 500).replace(/\n\.\.\. \[truncated ~\d+ tokens\]$/, ''));
   });
 
-  it('returns an input that fits unchanged even when it is large in characters', () => {
-    const text = `token${' '.repeat(300_000)}`;
-    expect(estimateTokenCount(text)).toBeLessThanOrEqual(5_000);
-    expect(truncateStringByTokens(text, 5_000)).toBe(text);
+  it('returns space-padded output that fits the budget unchanged', () => {
+    const text = Array.from({ length: 1_400 }, (_, i) => `$ line ${i}`.padEnd(200) + '\n').join('');
+    expect(text.length).toBeGreaterThan(256 * 1024);
+    expect(estimateTokenCount(text)).toBeLessThanOrEqual(8_000);
+    expect(truncateStringByTokens(text, 8_000)).toBe(text);
+  });
+
+  it('keeps as many lines of space-padded command output as the exact search', () => {
+    const text = Array.from({ length: 30_000 }, (_, i) => `$ line ${i}`.padEnd(200) + '\n').join('');
+    const result = truncateStringByTokens(text, 5_000);
+
+    expect(result.match(/^\$ line \d+/gm)).toHaveLength(1_498);
+    expect(result).toBe(referenceTruncate(text, 5_000));
   });
 
   it('keeps tokenx at no fewer than one token per 8 non-whitespace chars, which the scan window relies on', () => {
