@@ -51,8 +51,8 @@ export function AgentsScene({ id }: SceneProps) {
             <g className="acc">
               <circle
                 cx="8.8"
-                cy="-20.5"
-                r="4.6"
+                cy="-22.8"
+                r="6"
                 fill="var(--face)"
                 stroke="var(--line)"
                 strokeWidth="1"
@@ -61,7 +61,7 @@ export function AgentsScene({ id }: SceneProps) {
                 vectorEffect="non-scaling-stroke"
               />
               <path
-                d="M6.3,-21.4A2.8 2.8 0 0 1 8.3,-23.4"
+                d="M5.5,-24A3.6 3.6 0 0 1 8.2,-26.5"
                 fill="none"
                 stroke="var(--detail)"
                 strokeWidth="1"
@@ -103,8 +103,8 @@ export function AgentsScene({ id }: SceneProps) {
           <g className="acc">
             <circle
               cx="8.8"
-              cy="-20.5"
-              r="4.6"
+              cy="-22.8"
+              r="6"
               fill="var(--face)"
               stroke="var(--line)"
               strokeWidth="1"
@@ -113,7 +113,7 @@ export function AgentsScene({ id }: SceneProps) {
               vectorEffect="non-scaling-stroke"
             />
             <path
-              d="M6.3,-21.4A2.8 2.8 0 0 1 8.3,-23.4"
+              d="M5.5,-24A3.6 3.6 0 0 1 8.2,-26.5"
               fill="none"
               stroke="var(--detail)"
               strokeWidth="1"
@@ -126,7 +126,7 @@ export function AgentsScene({ id }: SceneProps) {
         <g className="fx fx-ag-hit">
           <g className="acc">
             <path
-              d="M14.9,-13.6L18.3,-13M13.6,-11.8L17.4,-7.9M11.4,-11.2L11.3,-8.2M9.1,-11.9L5.2,-8.1M8,-13.7L4.5,-13.3M8.5,-15.7L3.3,-18.4M10.3,-17L9.2,-19.8M12.7,-17L14.9,-21.7M14.5,-15.6L17.6,-17"
+              d="M14.9,-15.8L18.3,-15.2M13.6,-14.1L17.4,-10.1M11.4,-13.4L11.3,-10.5M9.1,-14.2L5.2,-10.4M8,-16L4.5,-15.5M8.5,-18L3.3,-20.6M10.3,-19.3L9.2,-22.1M12.7,-19.2L14.9,-23.9M14.5,-17.9L17.6,-19.3"
               fill="none"
               stroke="var(--line)"
               strokeWidth="1"
