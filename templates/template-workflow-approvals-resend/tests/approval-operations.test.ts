@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -557,6 +557,56 @@ test('operator approves or cancels an expired request with a plain text action',
   assert.equal((await fixture.approvals.repository.outcome(approve.request.id))!.protectedEffect, true);
   assert.equal(await fixture.storage.ops.count!(OUTCOMES, { protectedEffect: true }), 1);
 });
+
+test(
+  'the operator command resolves a workflow registered through the integration guide',
+  { timeout: 90_000 },
+  async t => {
+    const fixture = await standalone(t);
+    const guide = await readFile(new URL('../docs/add-email-approval.md', import.meta.url), 'utf8');
+    const example = guide.match(/^\x60{3}ts\n([\s\S]+?)^\x60{3}$/m)?.[1];
+    assert.ok(example);
+    await writeFile(join(fixture.app, 'src/mastra/workflows/report-export.ts'), example);
+    const optionsPath = join(fixture.app, 'src/mastra/runtime.ts');
+    const options = await readFile(optionsPath, 'utf8');
+    await writeFile(
+      optionsPath,
+      "import { createReportExportWorkflow } from './workflows/report-export.ts';\n" +
+        options.replace(
+          '    storage,\n    logger,',
+          "    storage,\n    logger,\n    additionalWorkflows: service => ({ reportExport: createReportExportWorkflow(service, { email: 'reviewer@example.test' }) }),",
+        ),
+    );
+
+    fixture.setTime(Date.now() - 65 * 60 * 1_000);
+    const server = await fixture.start({ interval: 60_000 });
+    const response = await fetch(server.base + '/api/workflows/reportExport/start-async', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inputData: { reportId: 'weekly-inventory' } }),
+    });
+    assert.equal(response.status, 200);
+    const created = await response.json();
+    assert.equal(created.status, 'suspended');
+    const entry = await fixture.reader.storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId: created.runId });
+    assert.ok(entry);
+    await server.stop();
+
+    const result = await command(['run', 'approval:resolve', '--', entry.id, 'approve'], fixture.env, fixture.app);
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /"status":"recorded"/);
+    assert.equal((await fixture.approvals.repository.dispatch(entry.id))?.state, 'queued');
+    fixture.setTime(Date.now());
+    const restarted = await fixture.start({ interval: 25 });
+    const resumed = await until(
+      () => snapshot(fixture, entry),
+      workflow => workflow?.status === 'success',
+    );
+    assert.equal(resumed?.result?.decision, 'approved');
+    assert.equal(resumed?.runId, entry.runId);
+    await restarted.stop();
+  },
+);
 
 test('expired link and competing operator actions cannot create duplicate dispatch', async t => {
   const fixture = await httpFixture(t);

@@ -46,21 +46,12 @@ export function createReportExportWorkflow(service: () => ApprovalService, revie
 }
 ```
 
-In [index.ts](../src/mastra/index.ts), import the workflow and replace the existing `new Mastra(...)` block with the following. Keep the existing runtime setup and recovery worker startup. Set the reviewer email to an inbox your Resend sender can reach.
+In [runtime.ts](../src/mastra/runtime.ts), import `createReportExportWorkflow` from `./workflows/report-export.ts` and add the following property to the object returned by `approvalRuntimeOptions()`. The server and the operator command use this registration. Set the reviewer email to an inbox your Resend sender can reach.
 
 ```ts
-import { createReportExportWorkflow } from './workflows/report-export.ts';
-
-export const mastra = new Mastra({
-  ...runtime.configuration,
-  server: runtime.server,
-  workflows: {
-    ...runtime.configuration.workflows,
-    reportExport: createReportExportWorkflow(() => runtime.getApprovals().service, {
-      email: 'reviewer@example.com',
-    }),
-  },
-});
+additionalWorkflows: service => ({
+  reportExport: createReportExportWorkflow(service, { email: 'reviewer@example.com' }),
+}),
 ```
 
 In Studio, run `report-export` with `{"reportId":"weekly-inventory"}`. Confirm a decision from the email and check the original run for `decision: "approved"` or `decision: "declined"`.
@@ -73,16 +64,13 @@ When you add the actual export, append a step after `review` and update the work
 
 By default, whoever has a valid signed link can use it. To require a matching host account, pass the intended account ID as `reviewer.id` when you register the example workflow. Keep that ID in trusted configuration. It is case-sensitive, has 1–200 characters, and must have no control characters or leading or trailing whitespace. Use `reviewer.email` for delivery.
 
-In `src/mastra/index.ts`, add `approvalRuntimeOptions` to the existing import from `./runtime.ts` and replace the runtime declaration as shown below. Provide `verifyHostSession` from your app. It takes a raw `Request` and returns a verified session with a stable `reviewerId`, or `null`.
+Add the following property to the object returned by `approvalRuntimeOptions()` in `src/mastra/runtime.ts`. Provide `verifyHostSession` from your app. It takes a raw `Request` and returns a verified session with a stable `reviewerId` or `null`.
 
 ```ts
-const runtime = composeApprovalRuntime(() => mastra, {
-  ...approvalRuntimeOptions(),
-  resolveReviewerIdentity: async request => {
-    const session = await verifyHostSession(request);
-    return session?.reviewerId ?? null;
-  },
-});
+resolveReviewerIdentity: async request => {
+  const session = await verifyHostSession(request);
+  return session?.reviewerId ?? null;
+},
 ```
 
 The resolver runs when the reviewer opens the link and when the browser submits the decision. Make the session available on `APPROVAL_BASE_URL`. If sign-in needs routes on that origin, serve them through your app's ingress. The packaged ngrok tunnel forwards only approval routes.

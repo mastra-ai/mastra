@@ -25,7 +25,7 @@ export function composeApprovalRuntime(getMastra: () => Mastra, options = approv
     configuration: {
       storage: options.storage.getMastraStorage(),
       logger: options.logger ?? false,
-      workflows: { simulation: workflow, ...useCases },
+      workflows: { simulation: workflow, ...useCases, ...options.additionalWorkflows?.(() => getApprovals().service) },
       workers: [recoveryWorker],
       recovery: { workflows: 'off' },
     } satisfies Config,

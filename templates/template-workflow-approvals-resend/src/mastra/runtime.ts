@@ -1,11 +1,11 @@
 import { resolve } from 'node:path';
 import { ConsoleLogger, type MastraLogger } from '@mastra/core/logger';
-import type { Mastra } from '@mastra/core/mastra';
+import type { Config, Mastra } from '@mastra/core/mastra';
 import type { FactoryStorage } from '@mastra/core/storage';
 import { createEmailApproval, decodeApprovalSigningSecret, type ReviewerIdentityResolver } from './approvals/index.ts';
 import type { NotificationEvent } from './approvals/notifications.ts';
 import type { ApprovalEmailAdapter } from './approvals/resend.ts';
-import type { SimulatedApprovalProfile } from './approvals/service.ts';
+import type { ApprovalService, SimulatedApprovalProfile } from './approvals/service.ts';
 import { RecoveryWorker, RECOVERY_WORKER_NAME } from './recovery-worker.ts';
 import { createDatabaseStorage } from './storage.ts';
 import type { ProposalProvider } from './workflows/proposals.ts';
@@ -29,6 +29,7 @@ export interface ApprovalRuntimeOptions {
   log?: (event: NotificationEvent) => void;
   proposalProvider?: ProposalProvider;
   useCaseConfiguration?: () => UseCaseConfiguration;
+  additionalWorkflows?: (service: () => ApprovalService) => NonNullable<Config['workflows']>;
 }
 
 export function approvalRuntimeOptions(): ApprovalRuntimeOptions {
