@@ -9,10 +9,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { MessageList } from '@mastra/core/agent';
+import type { InputProcessor } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
 import { LibSQLStore } from '@mastra/libsql';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMastraCode } from '../index.js';
+
+type CodeConfig = NonNullable<Parameters<typeof createMastraCode>[0]>;
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -38,7 +41,7 @@ function release(base: string, sha: string): string {
   return root;
 }
 
-async function codeAgent(directory: string) {
+async function codeAgent(directory: string, inputProcessors?: CodeConfig['inputProcessors']) {
   const code = await createMastraCode({
     cwd: directory,
     homeDir: directory,
@@ -52,6 +55,7 @@ async function codeAgent(directory: string) {
     disablePlugins: true,
     disableGithubSignals: true,
     createInitialThread: false,
+    inputProcessors,
   });
   return code.controller.getMastra()!.getAgentById('code-agent');
 }
@@ -101,6 +105,44 @@ describe('Mastra Code agent skills catalog', () => {
       'catalog lacks the plugin location',
     ).toBe(true);
     expect(system.includes('releases/tools/aaaa'), 'catalog names the release folder').toBe(false);
+  });
+
+  it.each([
+    ['as a list', (processor: InputProcessor) => [processor]],
+    ['from a resolver', (processor: InputProcessor) => () => [processor]],
+  ] as const)(
+    "leaves the catalog out when the embedder's processors discover skills on demand (%s)",
+    async (_label, wrap) => {
+      const base = scratch();
+      const project = path.join(base, 'project');
+      const home = path.join(base, 'home');
+      mkdirSync(project, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      const root = release(base, 'aaaa');
+      const onDemand: InputProcessor = { id: 'embedder-skill-search', providesSkillDiscovery: 'on-demand' };
+
+      const agent = await codeAgent(base, wrap(onDemand));
+      const all = await (agent as any).resolveInputProcessors(requestContextFor(project, home, root));
+      const ids = all.map((p: any) => p.id);
+      expect(ids.includes('embedder-skill-search'), 'the embedder processor is missing').toBe(true);
+      expect(ids.includes('skills-processor'), 'an eager catalog runs beside on-demand discovery').toBe(false);
+    },
+  );
+
+  it("keeps only the embedder's own skills processor when it configures one", async () => {
+    const base = scratch();
+    const project = path.join(base, 'project');
+    const home = path.join(base, 'home');
+    mkdirSync(project, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const root = release(base, 'aaaa');
+    const own: InputProcessor = { id: 'skills-processor', name: 'embedder catalog' };
+
+    const agent = await codeAgent(base, [own]);
+    const all = await (agent as any).resolveInputProcessors(requestContextFor(project, home, root));
+    const skills = all.filter((p: any) => p.id === 'skills-processor');
+    expect(skills.length, 'skills processors in the full lane').toBe(1);
+    expect(skills[0], 'the catalog is not the embedder processor').toBe(own);
   });
 
   it('keeps the input lane when the workspace cannot be resolved', async () => {

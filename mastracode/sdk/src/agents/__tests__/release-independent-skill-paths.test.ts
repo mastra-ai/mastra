@@ -245,12 +245,39 @@ describe('plugin skill paths in the system prompt', () => {
     expect((await workspaceA.skills!.get('plugin:tools/review/SKILL.md'))?.path).toBe(path.join(rootA, 'review'));
   });
 
-  it('activates a plugin skill through the skill tool by its listed location, and the result names no path', async () => {
+  it('activates a plugin skill through the skill tool by its listed location', async () => {
     const root = await makeRelease('aaaa');
     const { toolResult } = await turnFor(root, { name: 'skill', input: { name: PLAN_LOCATION } });
     expect(toolResult !== undefined, 'the skill tool returned no result').toBe(true);
     expect(toolResult!.includes('# Plan'), `SKILL: skill tool did not load ${PLAN_LOCATION}`).toBe(true);
-    expect(toolResult!.includes(root), 'skill tool result names the release folder').toBe(false);
+  });
+
+  it("names a plugin skill's own folder when it activates a skill with scripts, so the scripts can be run", async () => {
+    const root = await makeRelease('aaaa');
+    const folder = path.join(root, 'plan-work');
+    await fs.mkdir(path.join(folder, 'scripts'), { recursive: true });
+    await fs.writeFile(path.join(folder, 'scripts', 'run.sh'), '#!/bin/sh\necho planned\n');
+    const { toolResult } = await turnFor(root, { name: 'skill', input: { name: PLAN_LOCATION } });
+    expect(toolResult !== undefined, 'the skill tool returned no result').toBe(true);
+    expect(toolResult!.includes('- scripts/run.sh'), 'activation lacks the scripts list').toBe(true);
+    const named = /Skill folder: (.+)/.exec(toolResult!)?.[1]?.trim();
+    expect(named, 'activation names no skill folder').toBe(folder);
+    await expect(fs.access(path.join(named!, 'scripts', 'run.sh'))).resolves.toBeUndefined();
+  });
+
+  it('adds no folder line for a skill outside every plugin root, whose catalog location is already its path', async () => {
+    const root = await makeRelease('aaaa');
+    const folder = path.join(project, '.mastracode', 'skills', 'local-work');
+    await fs.mkdir(path.join(folder, 'scripts'), { recursive: true });
+    await fs.writeFile(
+      path.join(folder, 'SKILL.md'),
+      '---\nname: local-work\ndescription: Do local work.\n---\n\n# Local\n',
+    );
+    await fs.writeFile(path.join(folder, 'scripts', 'run.sh'), '#!/bin/sh\necho local\n');
+    const { toolResult } = await turnFor(root, { name: 'skill', input: { name: 'local-work' } });
+    expect(toolResult !== undefined, 'the skill tool returned no result').toBe(true);
+    expect(toolResult!.includes('# Local'), 'SKILL: skill tool did not load local-work').toBe(true);
+    expect(toolResult!.includes('Skill folder:'), 'a project skill gained a folder line').toBe(false);
   });
 
   it('reads a plugin skill file through skill_read by its listed location', async () => {
