@@ -64,6 +64,7 @@ import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
 import type { BoardWriter } from './boards/board-writes.js';
 import { isDefinedBoard } from './boards/define-board.js';
@@ -71,6 +72,7 @@ import {
   boardForWorkItem,
   boundChangeRequestNumber,
   createBoardRegistry,
+  FACTORY_AGENT_ID,
   isTerminalWorkItem,
   REVIEW_CONTEXT,
 } from './boards/index.js';
@@ -91,6 +93,7 @@ import {
   linkedGithubProjectRepositoryIds,
   linkedGithubSlugsByOrg,
 } from './integrations/github/issue-intake.js';
+import { getGithubPatStrict } from './integrations/github/pat.js';
 import {
   recordFactoryPullRequestProvenance,
   resolveFactoryPullRequestParentWorkItemId,
@@ -163,6 +166,7 @@ import {
   registerTenantCredentialResolver,
 } from './routes/tenant-credentials.js';
 import {
+  findSessionRunBinding,
   readFactorySessionScope,
   resolveFactorySessionAddress,
   restorePromptCheckoutTrust,
@@ -270,7 +274,12 @@ import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-wat
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
-import { createWorkspaceFactory, FACTORY_PLANS_DIR, FactoryWorkspaceRegistry } from './workspace.js';
+import {
+  createWorkspaceFactory,
+  FACTORY_PLANS_DIR,
+  FactoryWorkspaceRegistry,
+  isActiveReviewBinding,
+} from './workspace.js';
 import type { FactorySandboxStart } from './workspace.js';
 
 type BuildApiRoutesDeps = Pick<FactoryApiRoutesDeps, 'controller' | 'authStorage'>;
@@ -756,6 +765,13 @@ export class MastraFactory {
     if (!hostScopes.resolved) throw new Error(`MastraFactory: 'scopes': ${hostScopes.reason}`);
     if (config.includeDefaultBoards !== undefined) warnIncludeDefaultBoards();
     this.#boards = createBoardRegistry({ boards: config.boards });
+    // The dispatcher fails every run such a phase queues (`unsupported_agent`): refuse the board before a card enters it.
+    const strays = findUnknownAgentPhases(this.#boards, FACTORY_AGENTS).map(
+      ({ boardId, phaseId, agentId }) => `board '${boardId}' phase '${phaseId}' runs on agent '${agentId}'`,
+    );
+    if (strays.length > 0) {
+      throw new Error(`MastraFactory: ${strays.join(', ')}, but Factory runs only '${FACTORY_AGENT_ID}'.`);
+    }
     warnDefinedBoards(this.#boards);
     if ('rules' in config) {
       throw new Error(
@@ -806,7 +822,7 @@ export class MastraFactory {
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
    * project must have it, while a board for `'all'` projects may only run the app's skills. Each write is audited
    * as `factory.board.created` or `factory.board.updated` by `system:factory`. Refusals throw a
-   * `BoardWriteError` (`invalid_board`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
+   * `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
    * still has an open card in the project, `project_not_found`). Projects are written one at a
    * time and the call stops at the first one that refuses: the projects before it keep the board,
@@ -2261,6 +2277,31 @@ export class MastraFactory {
                             sourceControl,
                             target,
                           }),
+                        // Only GitHub separates the reviewer's identity from the
+                        // App's. A review session signs its verdict with the
+                        // configured reviewer PAT (a plain token, never a
+                        // Connect/acting-user write) so a separate account — not
+                        // the App that authored the pull request — posts the
+                        // approval; outside an active review session, or without
+                        // a token, the App keeps posting.
+                        reviewConnection: async ({ providerId, orgId }) => {
+                          if (providerId !== 'github' || !githubIntegration) return undefined;
+                          // A lookup that throws aborts the review rather than
+                          // re-publish it as the App.
+                          const binding = await findSessionRunBinding(requestContext, workItemsStorage);
+                          if (!isActiveReviewBinding(binding, orgId)) return undefined;
+                          // Strict read: a settings failure rejects rather than
+                          // reading as "no PAT configured", so a review is never
+                          // published as the App on a credential lookup that
+                          // failed. Only a successful read with neither token
+                          // falls back to the App.
+                          const token = await getGithubPatStrict(
+                            () => githubIntegration.integrationStorage,
+                            orgId,
+                            'reviewer',
+                          );
+                          return token ? { type: 'oauth', accessToken: token } : undefined;
+                        },
                       },
                     }
                   : {}),

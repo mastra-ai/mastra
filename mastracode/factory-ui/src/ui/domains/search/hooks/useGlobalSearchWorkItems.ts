@@ -9,9 +9,7 @@ const NO_CARDS: WorkItem[] = [];
 
 function selectUnstarted(board: BoardSnapshot) {
   // A server from before `started=false` ignores it and sends the whole board: keep what was asked for.
-  const cards = board.workItems.filter(item => Object.keys(item.sessions).length === 0);
-  // Such a server sends no count either: count what it sent.
-  return { cards, total: board.total ?? cards.length };
+  return board.workItems.filter(item => Object.keys(item.sessions).length === 0);
 }
 
 /** The server's best unstarted cards for one search text, without the board. */
@@ -41,14 +39,11 @@ export function useGlobalSearchWorkItems(factoryId: string | undefined, typed: s
   const settled = useDebouncedValue(asked, 150);
   // Clearing the box goes back to the cached empty search at once.
   const search = useUnstartedSearch(factoryId, asked === '' ? '' : settled);
-  // The rail counts the empty search, so its number holds still while typing narrows the rows.
-  const everything = useUnstartedSearch(factoryId, '');
-  const unstarted = search.data?.cards ?? NO_CARDS;
+  const unstarted = search.data ?? NO_CARDS;
 
   return {
     withSessions,
     unstarted,
-    count: everything.data?.total ?? 0,
     pending: sessionCards.isLoading || search.isLoading,
     failed: sessionCards.isError || search.isError,
     retry: () => {

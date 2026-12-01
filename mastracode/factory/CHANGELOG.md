@@ -1,5 +1,62 @@
 # @mastra/factory
 
+## 0.32.0-alpha.16
+
+### Patch Changes
+
+- Updated dependencies [[`95ac6b8`](https://github.com/mastra-ai/mastra/commit/95ac6b8544b9dc660911f6dae0612c98ffb2d549)]:
+  - @mastra/core@1.87.0-alpha.16
+  - @mastra/code-sdk@1.22.0-alpha.16
+
+## 0.32.0-alpha.15
+
+### Patch Changes
+
+- When a session's sandbox is created from the environment build, the agent sees the commit each repository's setup ran at, and a warning when the session's checkout is at a newer commit, since build output and installed dependencies may then be out of date. ([#32014](https://github.com/mastra-ai/mastra/pull/32014))
+
+- Fixed a GitHub event whose rule returns an idempotency key an earlier event already used stalling that repository's event polling. The decision already queued under that key is kept and the event commits. ([#32016](https://github.com/mastra-ai/mastra/pull/32016))
+
+- A failure caused by a session whose environment has no finished build yet now names `EnvironmentNotBuiltError` in the failure reason shown on the card. ([#32018](https://github.com/mastra-ai/mastra/pull/32018))
+
+- A repository that the environment build can't clone no longer fails the whole build. The other repositories build as usual. The repository that failed shows as failed on the repositories page with git's error, the agent is told why it's missing, and sessions don't try to clone it themselves. ([#31989](https://github.com/mastra-ai/mastra/pull/31989))
+
+- A sandbox template build that the provider still reports as pending or building after the 30-minute build wait no longer blocks later rebuilds. The next scheduled, push or manual trigger treats it as failed and starts a new build. ([#32017](https://github.com/mastra-ai/mastra/pull/32017))
+
+- Fixed Factory brokered GitHub reviews to use the configured reviewer PAT in review sessions, matching the gh CLI identity. ([#32001](https://github.com/mastra-ai/mastra/pull/32001))
+
+  Fixes #31723.
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`33c9cbd`](https://github.com/mastra-ai/mastra/commit/33c9cbd8c26335bd7d08a6dd7aaad80ce602ea6c), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+  - @mastra/platform-workspace@1.15.0-alpha.3
+  - @mastra/code-sdk@1.22.0-alpha.15
+  - @mastra/mcp@2.12.0-alpha.2
+
+## 0.32.0-alpha.14
+
+### Minor Changes
+
+- Factory environment builds can run from a host's task queue instead of in the request that starts them. ([#31912](https://github.com/mastra-ai/mastra/pull/31912))
+
+  - `QueuedEnvironmentBuilds` enqueues a start task and a status-check task per build; any replica picks them up, and no process keeps a build in memory. Hosts choose which trigger a save or push starts, and can queue a build for any trigger.
+  - Pass `schedules` (a project-scoped `ScheduleService`) to keep the build schedule in host storage; scheduled fires that find the repositories and inputs unchanged record the skip with reason `unchanged`.
+  - `builds.history(projectId)` lists the environment's builds from the sandbox, newest first, with secrets redacted.
+  - `@mastra/platform-workspace`: Platform sandbox builds are read on every call rather than from a per-process cache. Platform keeps no build history of its own, since template builds are shared by the whole environment.
+
+### Patch Changes
+
+- Sessions no longer run repository setup commands when the Factory's environment is built as a template. Setup runs only in the environment build, so a session no longer falls back to running setup itself when the build doesn't cover it. ([#31585](https://github.com/mastra-ai/mastra/pull/31585))
+
+  A session boots only a build of the environment as saved. Before the first build finishes, or after a saved change to the sandbox settings, repositories, setup commands or Build variables, sandbox commands fail fast with a message saying the environment is being built. Factory starts a build if none is running and notifies each waiting session when the build ends. If the build of a saved change fails, sessions boot the previous build and the agent is told the change failed to build. A failed build isn't retried on every command; start another from the environment settings page.
+
+  The repositories page now shows the setup result of the environment build, not failures from a session's own boot.
+
+- Updated dependencies [[`e62cf98`](https://github.com/mastra-ai/mastra/commit/e62cf98bf665d75db5d6473ab6f899bf30de2d55), [`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/platform-workspace@1.15.0-alpha.2
+  - @mastra/core@1.87.0-alpha.14
+  - @mastra/code-sdk@1.22.0-alpha.14
+  - @mastra/mcp@2.12.0-alpha.2
+
 ## 0.32.0-alpha.13
 
 ### Minor Changes

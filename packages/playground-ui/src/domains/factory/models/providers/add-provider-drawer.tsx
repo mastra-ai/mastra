@@ -27,15 +27,9 @@ import {
 } from '@/ds/components/Drawer';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Txt } from '@/ds/components/Txt';
+import { rankBySearch } from '@/lib/search/search-score';
 
 const PROVIDER_LIST_CLASS = 'border-border divide-border min-h-0 divide-y overflow-y-auto rounded-lg border';
-
-function matchesSearch(provider: ProviderInfo, query: string): boolean {
-  return (
-    provider.provider.toLowerCase().includes(query) ||
-    providerDisplayName(provider.provider).toLowerCase().includes(query)
-  );
-}
 
 function isGateway(provider: ProviderInfo): boolean {
   return provider.connectWithMastraAccount === true;
@@ -88,7 +82,14 @@ export function AddProviderDrawer({
   );
   const gateway = query ? undefined : sorted.find(isGateway);
   const signInProviders = sorted.filter(provider => provider.oauth?.supported === true);
-  const shown = query ? sorted.filter(provider => matchesSearch(provider, query)) : signInProviders;
+  const shown = query
+    ? rankBySearch(
+        sorted,
+        query,
+        provider => providerDisplayName(provider.provider),
+        provider => [provider.provider],
+      )
+    : signInProviders;
   const keyOnlyCount = providers.filter(provider => provider.oauth?.supported !== true && takesApiKey(provider)).length;
   const connectingGateway = connectGatewayMutation.isPending ? providers.find(isGateway)?.provider : undefined;
   const startingProvider = startOAuthMutation.isPending ? startOAuthMutation.variables.provider : connectingGateway;

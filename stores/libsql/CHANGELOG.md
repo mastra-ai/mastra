@@ -1,5 +1,27 @@
 # @mastra/libsql
 
+## 1.33.0-alpha.6
+
+### Patch Changes
+
+- Pinned Knowledge context now costs fewer store calls per agent turn. Stored pins across every `pinnedContextPriority` tier come back from one `listPinsByTier` call with their total, instead of one `listPins` call per tier plus a count. Config pins resolve every page path, across scopes, in one `getPagesAtPaths` call instead of one `getPageByPath` per pin. PostgreSQL and LibSQL answer each in one statement. Stores without the new optional methods keep the previous reads and deliver the same pins. ([#31953](https://github.com/mastra-ai/mastra/pull/31953))
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+
+## 1.33.0-alpha.5
+
+### Minor Changes
+
+- LibSQL schedules support tenant views: `forTenant(tenantId)` returns a view limited to one tenant's schedules and triggers, as in Postgres. ([#31911](https://github.com/mastra-ai/mastra/pull/31911))
+
+  Existing rows are unchanged. On startup the store adds nullable `tenant_id` and `tenant_key` columns to both schedule tables, defined by the store itself so this works with an older `@mastra/core`. A tenant's row gets a generated `id` and keeps its public id in `tenant_key`, unique per tenant, so tenants can reuse each other's ids. A tenant view refuses `prune()`, and `listDueSchedules(now, limit, { unscoped: true })` returns only rows without a tenant.
+
+### Patch Changes
+
+- Updated dependencies [[`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/core@1.87.0-alpha.14
+
 ## 1.33.0-alpha.4
 
 ### Minor Changes

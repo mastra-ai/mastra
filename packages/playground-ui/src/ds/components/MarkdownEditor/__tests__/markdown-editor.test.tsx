@@ -714,3 +714,28 @@ describe('MarkdownEditor — file references', () => {
     expect(saved()).toBe('`` notes/`draft`.md ``');
   });
 });
+
+describe('MarkdownEditor — variables', () => {
+  it('suggests the variables after {{ and fills one in', async () => {
+    const onChange = vi.fn<(value: string) => void>();
+    render(
+      <TooltipProvider>
+        <MarkdownEditor
+          aria-label="Prompt"
+          value="Hi "
+          onChange={onChange}
+          variables={{ type: 'object', properties: { customerName: { type: 'string' } } }}
+        />
+      </TooltipProvider>,
+    );
+    const view = EditorView.findFromDOM(screen.getByRole('textbox', { name: 'Prompt' }));
+    if (!view) throw new Error('No editor view');
+    const user = userEvent.setup();
+
+    placeCaret(view, view.state.doc.length);
+    await user.keyboard('{{{{cus');
+    await user.click(await screen.findByRole('option', { name: /customerName/ }));
+
+    expect(onChange.mock.lastCall?.[0]).toContain('Hi {{customerName');
+  });
+});
