@@ -286,6 +286,10 @@ export class NotificationCoordinator {
       }
       if (
         row.claimVersion !== previous.claimVersion ||
+        row.state !== previous.state ||
+        row.frozenInputs?.sender !== previous.frozenInputs?.sender ||
+        row.payloadFingerprint !== previous.payloadFingerprint ||
+        row.providerIdentity !== previous.providerIdentity ||
         !['queued', 'retry_due', 'sending'].includes(row.state) ||
         (row.state === 'sending' && (row.claimExpiresAt ?? 0) > at) ||
         (row.state === 'retry_due' && (row.nextAttemptAt ?? 0) > at)

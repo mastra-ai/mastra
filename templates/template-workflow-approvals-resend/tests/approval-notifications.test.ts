@@ -657,6 +657,49 @@ test('a longer quota pause respects the approval deadline after a definite rejec
   assert.equal(fixture.provider.requests.length, 2);
 });
 
+test('a worker renders again if an unsent claim is restored during rendering', async t => {
+  const fixture = await setup(t);
+  const { repository, service, storage } = fixture.runtime;
+  const request = await fixture.pending();
+  assert.equal(await service.activate(request.id), true);
+  const firstSender = 'Earlier sender <earlier@example.test>';
+  await storage.ops.updateMany(
+    NOTIFICATIONS,
+    { approvalId: request.id },
+    {
+      state: 'sending',
+      claimVersion: 1,
+      claimExpiresAt: fixture.time() - 1,
+      frozenInputs: { version: 1, sender: firstSender },
+    },
+  );
+  let rendered = false;
+  const delivery = fixture.coordinator(fixture.runtime, {
+    render: async input => {
+      if (!rendered) {
+        rendered = true;
+        await storage.ops.updateMany(
+          NOTIFICATIONS,
+          { approvalId: request.id, claimVersion: 1 },
+          {
+            state: 'queued',
+            claimExpiresAt: null,
+            frozenInputs: null,
+          },
+        );
+      }
+      return renderApprovalEmail(input);
+    },
+  });
+  await delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 0);
+  assert.equal((await repository.notification(request.id))?.state, 'queued');
+  await delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 1);
+  assert.equal(JSON.parse(fixture.provider.requests[0].body).from, SENDER);
+  assert.equal((await repository.notification(request.id))?.state, 'accepted');
+});
+
 test('a failed render cannot stop a retry scheduled by another worker', { timeout: 10_000 }, async t => {
   const fixture = await setup(t);
   const request = await fixture.pending();
