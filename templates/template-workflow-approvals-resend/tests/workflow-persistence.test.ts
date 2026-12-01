@@ -293,18 +293,25 @@ test('a lost commit acknowledgement keeps subsequent recovery writes fenced unti
   cleanup(t, () => runtime.mastra.shutdown());
   const request = await runtime.stage();
   const io = new RecoveryIO(100);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let committed!: () => void;
+  const commitReached = new Promise<void>(resolve => (committed = resolve));
   let acknowledge!: () => void;
   const delayed = new Promise<void>(resolve => (acknowledge = resolve));
   const transaction = runtime.storage.withTransaction.bind(runtime.storage);
   const driver = t.mock.method(runtime.storage, 'withTransaction', async (work: Parameters<typeof transaction>[0]) => {
     const result = await transaction(work);
+    committed();
     await delayed;
     return result;
   });
   const update = (state: string) =>
     io.run(() => runtime.repository.transaction(ops => ops.updateMany(REQUESTS, { id: request.id }, { state })));
   try {
-    await assert.rejects(update('expired'), /timed out/);
+    const timedOut = assert.rejects(update('expired'), /timed out/);
+    await withinFixtureDeadline(commitReached, 'the transaction to commit with its acknowledgement blocked');
+    t.mock.timers.tick(100);
+    await timedOut;
     assert.equal((await runtime.repository.get(request.id))?.state, 'expired');
     await assert.rejects(update('approved'), /unsettled/);
     assert.equal(driver.mock.callCount(), 1);
