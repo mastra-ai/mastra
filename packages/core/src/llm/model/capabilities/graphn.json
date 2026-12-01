@@ -25,10 +25,9 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3": [
+    "qwen3-vl": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       }
     ],
     "qwen3.8-27b": [
@@ -46,9 +45,10 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "qwen3-vl": [
+    "glm-5.3": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

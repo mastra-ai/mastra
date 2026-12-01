@@ -69,10 +69,10 @@
     "zai-glm-5-3-flash"
   ],
   "reasoning": {
-    "mistral-large-4": [
+    "magistral-medium-latest": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "high"]
       }
     ],
     "zai-glm-5-3": [
@@ -81,13 +81,19 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "mistral-large-latest": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
     "zai-glm-5-3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "magistral-medium-latest": [
+    "mistral-medium-latest": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -105,13 +111,7 @@
         "values": ["none", "high"]
       }
     ],
-    "mistral-large-latest": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "mistral-medium-latest": [
+    "mistral-small-latest": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -123,10 +123,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "mistral-small-latest": [
+    "mistral-large-4": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["low", "medium", "high"]
       }
     ]
   }
