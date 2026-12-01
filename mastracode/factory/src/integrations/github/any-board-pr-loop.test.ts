@@ -163,6 +163,27 @@ function pullRequest(
   };
 }
 
+/** Factory's reviewer posting its request-changes review, which reaches Factory before the verdict is recorded. */
+function factoryReviewRequestingChanges(deliveryId: string) {
+  const pull = pullRequest('opened', deliveryId, false, 'factory-app[bot]').payload;
+  return {
+    event: 'pull_request_review',
+    deliveryId,
+    payload: {
+      ...pull,
+      action: 'submitted',
+      review: {
+        id: 99,
+        state: 'commented',
+        body: '## Verdict: request changes\n\nReviewed head: ' + SHA,
+        html_url: 'https://github.com/acme/repo/pull/17#pullrequestreview-99',
+        user: { login: 'factory-app[bot]' },
+        commit_id: SHA,
+      },
+    },
+  };
+}
+
 async function harness(
   backend: string,
   loop: Loop,
@@ -445,19 +466,36 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       expect(reviewed.metadata).toMatchObject({ openPullRequestNumber: 17 });
       expect(await h.runs(id)).toContain('review:factory-review');
 
-      // The reviewer of the pull request records its verdict there; the card stays put.
-      const reviewer = await h.agent(id, 'review');
-      await expect(reviewer.verdict({ verdict: 'request changes' })).resolves.toMatchObject({ status: 'recorded' });
-      expect(await h.card(id)).toMatchObject({
-        stages: [loop.review],
-        metadata: expect.objectContaining({ reviewVerdict: 'request changes', reviewedHeadSha: SHA }),
-      });
-
       // A push re-enters the review phase, which queues a fresh review pass.
       const before = (await h.runs(id)).filter(run => run === 'review:factory-review').length;
       await h.deliver(pullRequest('synchronize', 'delivery-push'));
       expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
       expect((await h.runs(id)).filter(run => run === 'review:factory-review')).toHaveLength(before + 1);
+
+      // The reviewer posts its review on the pull request, then records its verdict: the posted
+      // review leaves the card in review, so the verdict still lands.
+      const reviewer = await h.agent(id, 'review');
+      await h.deliver(factoryReviewRequestingChanges('delivery-review'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      await expect(reviewer.verdict({ verdict: 'request changes' })).resolves.toMatchObject({ status: 'recorded' });
+      expect(await h.card(id)).toMatchObject({
+        stages: [loop.review],
+        metadata: expect.objectContaining({ reviewVerdict: 'request changes', reviewedHeadSha: SHA }),
+      });
+      // Requested changes send the card back to its build phase once the review run ends.
+      await expect(reviewer.runEnds()).resolves.toBe(true);
+      expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
+      expect((await h.runs(id)).filter(run => run === 'work:factory-build').length).toBeGreaterThan(0);
+
+      // The builder pushes its fixes and hands the card on, which reviews them again.
+      const rounds = (await h.runs(id)).filter(run => run === 'review:factory-review').length;
+      const builder = await h.agent(id, 'work');
+      await builder.report(loop.board === 'work' ? 'review' : loop.review);
+      await expect(builder.runEnds()).resolves.toBe(true);
+      expect(await h.card(id)).toMatchObject({ stages: [loop.storedWithSelfReview ? loop.selfReview : loop.review] });
+      if (!loop.storedWithSelfReview) {
+        expect((await h.runs(id)).filter(run => run === 'review:factory-review')).toHaveLength(rounds + 1);
+      }
 
       // The merge finishes the card in the board's completing phase.
       await h.deliver(pullRequest('closed', 'delivery-merged', true));

@@ -662,6 +662,27 @@ describe('built-in board and integration handlers', () => {
       expect((decision as { message: string }).message).toContain('#pullrequestreview-99');
     });
 
+    it("leaves a card resting in review to its reviewer's verdict, which sends it back to Building", async () => {
+      const rule = defaultGithubRules.pullRequestReviewSubmitted;
+      const base = reviewContext();
+      const factoryReview = (stage: string) =>
+        reviewContext({
+          item: ruleItem({ ...item, stages: [stage] }),
+          actor: { type: 'github', login: 'factory[bot]', trusted: false, factoryAuthored: true, human: false },
+          pullRequest: { ...base.pullRequest!, factoryAuthored: true },
+          review: { id: 99, state: 'commented', url: 'https://github.test/r', body: '## Verdict: request changes' },
+        });
+      // The verdict, recorded after this review is posted, moves the card once the review run ends.
+      expect(await rule?.(factoryReview('pr-review'))).toBeUndefined();
+      // Off review there is no verdict to move it, so the builder is woken in place.
+      expect(await rule?.(factoryReview('execute'))).toMatchObject({ type: 'sendMessage', role: 'work' });
+      // A person's change request has no review run behind it: it still wakes the builder.
+      expect(await rule?.(reviewContext({ item: ruleItem({ ...item, stages: ['pr-review'] }) }))).toMatchObject({
+        type: 'sendMessage',
+        role: 'work',
+      });
+    });
+
     it('stays quiet for reviews that are not asking for changes', async () => {
       const rule = defaultGithubRules.pullRequestReviewSubmitted;
       for (const state of ['approved', 'commented', 'dismissed']) {
