@@ -1,6 +1,6 @@
 ---
 title: "Metrics"
-description: "Collect automatic duration, token usage, and cost metrics from Mastra traces, emit custom metrics, store them in supported databases, and analyze them in Studio or Mastra Platform."
+description: "Collect automatic duration, token usage, and cost metrics from Mastra traces, emit custom metrics, store them in supported databases, and analyze them in Studio or the Mastra platform."
 packages:
   - "@mastra/observability"
 ---
@@ -194,7 +194,7 @@ See the [`MetricsContext` reference](/reference/observability/metrics/metrics-co
 
 ## View and query metrics
 
-Use the [Studio observability dashboard](/docs/studio/observability) to inspect automatic metrics in KPI cards, breakdowns, and time-series charts. Custom metrics are available to view in Mastra Platform, not Studio.
+Use the [Studio observability dashboard](/docs/studio/observability) to inspect automatic metrics in KPI cards, breakdowns, and time-series charts. Custom metrics are available to view in the Mastra platform, not Studio.
 
 To query automatic or custom metrics yourself, use the observability store, `@mastra/client-js`, HTTP endpoints, or CLI described in the [Metric queries reference](/reference/observability/metrics/queries). To query a custom metric, pass the name you gave to `emit()`.
 

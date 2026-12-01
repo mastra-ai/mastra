@@ -8,7 +8,7 @@ packages:
 
 # `MetricsContext`
 
-`MetricsContext` emits custom metrics from your code. Tools, workflow steps, processors, and scorer steps receive it as `metrics`, scoped to the span of the current operation. For code outside a traced operation, `mastra.metrics` returns a `MetricsContext` that isn't tied to a span. Custom metrics are stored and exported alongside [automatic metrics](/reference/observability/metrics/automatic-metrics), and you query them by name with the [metric query APIs](/reference/observability/metrics/queries). Custom metrics are available to view in Mastra Platform, not Studio.
+`MetricsContext` emits custom metrics from your code. Tools, workflow steps, processors, and scorer steps receive it as `metrics`, scoped to the span of the current operation. For code outside a traced operation, `mastra.metrics` returns a `MetricsContext` that isn't tied to a span. Custom metrics are stored and exported alongside [automatic metrics](/reference/observability/metrics/automatic-metrics), and you query them by name with the [metric query APIs](/reference/observability/metrics/queries). Custom metrics are available to view in the Mastra platform, not Studio.
 
 For an introduction, see [Emit custom metrics](/docs/observability/metrics/overview#emit-custom-metrics).
 
