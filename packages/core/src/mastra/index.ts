@@ -1399,6 +1399,8 @@ export class Mastra<
                   if (
                     topic === 'workflows' &&
                     !self.__hasLocalWorkflowExecution() &&
+                    // After shutdown({ drain: 'step' }) the workers are stopped on purpose.
+                    !self.#workflowIntakeStopped &&
                     !self.#warnedStrandedLocalWorkflowIds.has(wfId ?? '')
                   ) {
                     self.#warnedStrandedLocalWorkflowIds.add(wfId ?? '');
