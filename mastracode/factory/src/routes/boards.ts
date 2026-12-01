@@ -25,7 +25,7 @@ import { loose, Route } from './route.js';
 
 export interface BoardRoutesDeps extends RouteDependencies {
   audit: AuditEmitter;
-  projects: FactoryProjectsStorage;
+  projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
   /** Read to refuse edits that would strand cards. */
   workItems: Pick<WorkItemsStorage, 'listShared' | 'releaseReviewCards'>;
   storage: StoredBoardsStorage;
