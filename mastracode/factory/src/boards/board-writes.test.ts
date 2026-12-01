@@ -118,14 +118,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     const kept = await boards.describe(scope);
     expect(kept.registry.get('bugs')?.phases.fixing?.runner?.agentId).toBe('support-agent');
     expect(kept.details.get('bugs')?.problems).toEqual([]);
-    expect(kept.agents).toEqual([{ id: 'code-agent' }, { id: 'support-agent', name: 'Support' }]);
+    expect(kept.agents).toEqual([
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'support-agent', name: 'Support' },
+    ]);
 
     // No board is written in between: the next load reads the project's agents again.
     agents.length = 0;
     const lost = await boards.describe(scope);
     expect(lost.registry.get('bugs')?.phases.fixing?.runner?.agentId).toBe('support-agent');
     expect(lost.details.get('bugs')?.problems).toEqual([NO_SUCH_AGENT]);
-    expect(lost.agents).toEqual([{ id: 'code-agent' }]);
+    expect(lost.agents).toEqual([{ id: 'code-agent', name: 'Code agent' }]);
   });
 
   it('flags a code board that names an agent its project does not have', async () => {
@@ -163,7 +166,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     expect(await storage.get(scope, 'chores')).toBeNull();
     const unread = await boards.describe(scope);
     expect(unread.details.get('bugs')?.problems).toEqual([NO_SUCH_AGENT]);
-    expect(unread.agents).toEqual([{ id: 'code-agent' }]);
+    expect(unread.agents).toEqual([{ id: 'code-agent', name: 'Code agent' }]);
 
     readable = true;
     expect((await boards.describe(scope)).details.get('bugs')?.problems).toEqual([]);

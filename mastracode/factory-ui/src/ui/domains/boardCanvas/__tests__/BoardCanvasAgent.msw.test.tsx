@@ -24,7 +24,7 @@ const CONFIG = `/factories/${FACTORY_ID}/work/config`;
 type Agents = NonNullable<BoardCatalogResponse['agents']>;
 
 /** Factory's own agent, which the catalog lists first and names by its id. */
-const CODE_AGENT: Agents[number] = { id: 'code-agent' };
+const CODE_AGENT: Agents[number] = { id: 'code-agent', name: 'Code agent' };
 const SUPPORT_AGENT: Agents[number] = { id: 'support-agent', name: 'Support agent' };
 
 /** Lists the agents the project's phases may name. */
@@ -86,7 +86,7 @@ describe('The agent that works a phase, in the board editor', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const agent = await planningAgent(runs, 'code-agent');
+    const agent = await planningAgent(runs, 'Code agent');
 
     await user.click(agent);
     await user.click(await screen.findByRole('option', { name: 'Support agent' }));
@@ -113,7 +113,7 @@ describe('The agent that works a phase, in the board editor', () => {
     const agent = await planningAgent(runs, 'Support agent');
 
     await user.click(agent);
-    await user.click(await screen.findByRole('option', { name: 'code-agent' }));
+    await user.click(await screen.findByRole('option', { name: 'Code agent' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
@@ -129,7 +129,7 @@ describe('The agent that works a phase, in the board editor', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    await user.click(await planningAgent(runs, 'code-agent'));
+    await user.click(await planningAgent(runs, 'Code agent'));
     await user.click(await screen.findByRole('option', { name: 'Support agent' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
@@ -145,10 +145,10 @@ describe('The agent that works a phase, in the board editor', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    await user.click(await planningAgent(runs, 'code-agent'));
+    await user.click(await planningAgent(runs, 'Code agent'));
 
     const offered = await screen.findAllByRole('option');
-    expect(offered.map(option => option.textContent)).toStrictEqual(['code-agent']);
+    expect(offered.map(option => option.textContent)).toStrictEqual(['Code agent']);
   });
 
   it('offers the agent only on a phase an agent works', async () => {
@@ -159,7 +159,7 @@ describe('The agent that works a phase, in the board editor', () => {
     renderAt(CONFIG);
 
     const planning = await openPhase('Planning', user);
-    expect(await planningAgent(planning, 'code-agent')).toBeInTheDocument();
+    expect(await planningAgent(planning, 'Code agent')).toBeInTheDocument();
 
     const intake = await openPhase('Intake', user);
     expect(intake.queryByRole('combobox', { name: /agent$/ })).not.toBeInTheDocument();
@@ -205,7 +205,7 @@ describe('A phase on an agent the project no longer lists', () => {
     expect(await runs.findByText('Not found')).toBeInTheDocument();
 
     await user.click(agent);
-    await user.click(await screen.findByRole('option', { name: 'code-agent' }));
+    await user.click(await screen.findByRole('option', { name: 'Code agent' }));
     expect(runs.queryByText('Not found')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
@@ -234,7 +234,7 @@ describe('Saving a phase on an agent the project dropped since the page loaded',
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const agent = await planningAgent(runs, 'code-agent');
+    const agent = await planningAgent(runs, 'Code agent');
     await user.click(agent);
     await user.click(await screen.findByRole('option', { name: 'Support agent' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -284,7 +284,7 @@ describe("A phase's agent while the project's agents are not known", () => {
     const agent = await planningAgent(runs, 'Default agent');
 
     listing.resolve();
-    await waitFor(() => expect(agent).toHaveTextContent('code-agent'));
+    await waitFor(() => expect(agent).toHaveTextContent('Code agent'));
   });
 
   it('keeps the agent a phase names when the agents fail to load, and lets the admin go back to the default', async () => {

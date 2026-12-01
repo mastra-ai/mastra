@@ -9,12 +9,14 @@ import type { BoardRegistry } from './registry.js';
 export type { BoardAgent };
 
 /** What a phase may name in a project with no agents of its own: Factory's code agent. */
-export const FACTORY_AGENTS: readonly BoardAgent[] = Object.freeze([Object.freeze({ id: FACTORY_AGENT_ID })]);
+export const FACTORY_AGENTS: readonly BoardAgent[] = Object.freeze([
+  Object.freeze({ id: FACTORY_AGENT_ID, name: 'Code agent' }),
+]);
 
 /**
  * Checks the agents a host lists for a project and returns every agent the project's phases may
  * name: Factory's code agent, then the project's. Only an agent's id and name are kept, and
- * listing the code agent only names it.
+ * listing the code agent only renames it.
  */
 export function boardAgentsOf(projectAgents: unknown): readonly BoardAgent[] {
   const parsed = z.array(boardAgentSchema).safeParse(projectAgents);
@@ -25,7 +27,8 @@ export function boardAgentsOf(projectAgents: unknown): readonly BoardAgent[] {
     if (!isAgentId(agent.id)) throw new Error(`Project agent '${agent.id}' is not an agent id.`);
     if (listed.has(agent.id)) throw new Error(`Project agent '${agent.id}' is listed twice.`);
     listed.add(agent.id);
-    agents.set(agent.id, agent);
+    // A host that lists the code agent without a name leaves it the name Factory gives it.
+    agents.set(agent.id, { ...agents.get(agent.id), ...agent });
   }
   return [...agents.values()];
 }
