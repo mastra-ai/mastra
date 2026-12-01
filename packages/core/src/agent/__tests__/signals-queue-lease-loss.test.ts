@@ -126,6 +126,50 @@ describe('Agent signals: queueSignal across processes', () => {
     expect(stream).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    'keeps a marked forward for its storage-backed run in flight as a queued row when the store has them (%s)',
+    async supportsQueuedSignals => {
+      const pubsub = new ControlledLeasePubSub();
+      const runtime = new AgentThreadStreamRuntime();
+      const stream = vi.fn().mockRejectedValue(new Error('next turn started'));
+      const agent = { id: `queue-row-owner-${supportsQueuedSignals}`, stream } as unknown as Agent<any, any, any, any>;
+      const enqueuePendingSignal = vi.fn().mockResolvedValue('accepted');
+      const store = {
+        store: { supportsPendingSignals: true, supportsQueuedSignals, enqueuePendingSignal },
+        threadId,
+        resourceId,
+      } as any;
+      pubsub.owners.set(key, 'owner-run');
+      runtime.registerRun(
+        agent,
+        createFakeThreadRun('owner-run', new Promise<void>(() => {})),
+        { memory: { resource: resourceId, thread: threadId } } as any,
+        pubsub,
+        { signalsStore: store } as any,
+      );
+      await pubsub.flush();
+
+      const signal = createSignal({ type: 'user-message', contents: 'durable while queued' });
+      await pubsub.publish(topic, {
+        type: 'signal-enqueued',
+        data: { type: 'signal-enqueued', runId: 'owner-run', signal, sourceId: 'other-process', queued: true },
+      });
+      await pubsub.flush();
+      await waitForCondition(() =>
+        pubsub.publishedData.some(d => d?.type === 'user-message-admitted' && d.signalId === signal.id),
+      );
+
+      expect(runtime.drainPendingSignals('owner-run', pubsub)).toEqual([]);
+      if (supportsQueuedSignals) {
+        expect(enqueuePendingSignal).toHaveBeenCalledTimes(1);
+        expect(enqueuePendingSignal.mock.calls[0]![0]).toMatchObject({ toRunId: 'owner-run', queued: true });
+      } else {
+        expect(enqueuePendingSignal).not.toHaveBeenCalled();
+      }
+      expect(stream).not.toHaveBeenCalled();
+    },
+  );
+
   it('still lets an unmarked forward join the run in flight', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
@@ -311,5 +355,135 @@ describe('Agent signals: queueSignal across processes', () => {
     await expect(queued.accepted).rejects.toThrow('signal-enqueued');
     expect(agent.stream).not.toHaveBeenCalled();
     claim.unsubscribe();
+  });
+});
+
+describe('Agent signals: queued input drained to another process after lease loss', () => {
+  const resourceId = 'drain-queued-resource';
+  const threadId = 'drain-queued-thread';
+  const key = `${resourceId}\u0000${threadId}`;
+  const topic = `agent.thread.${encodeURIComponent(resourceId)}.${encodeURIComponent(threadId)}`;
+
+  async function drainQueuedToRemote(
+    owner: 'plain' | 'stored' | 'queued-rows',
+    options: { failPublish?: boolean; signal?: { type: string; contents: string; tagName?: string } } = {},
+  ) {
+    const pubsub = new ControlledLeasePubSub();
+    const runtime = new AgentThreadStreamRuntime();
+    const enqueuePendingSignal = vi.fn().mockResolvedValue('accepted');
+    const store = {
+      supportsPendingSignals: true,
+      pendingSignalsSharedAcrossProcesses: true,
+      supportsQueuedSignals: owner === 'queued-rows',
+      enqueuePendingSignal,
+    };
+    const stream = vi.fn().mockRejectedValue(new Error('ran here'));
+    const agent = {
+      id: `drain-queued-${owner}`,
+      stream,
+      ...(owner === 'plain'
+        ? {}
+        : {
+            __usesSharedRunLog: () => true,
+            hasOwnMemory: () => true,
+            __hasFixedMemory: () => true,
+            getMemory: async () => ({ storage: { getStore: async () => store } }),
+          }),
+    } as unknown as Agent<any, any, any, any>;
+    let finishLocal!: () => void;
+    const localFinished = new Promise<void>(resolve => (finishLocal = resolve));
+    pubsub.owners.set(key, 'local-run');
+    runtime.registerRun(
+      agent,
+      createFakeThreadRun('local-run', localFinished),
+      { memory: { resource: resourceId, thread: threadId } } as any,
+      pubsub,
+    );
+    await pubsub.flush();
+    const subscription = await runtime.subscribeToThread(agent, { resourceId, threadId }, pubsub);
+    const registerWinner = () =>
+      pubsub.publish(topic, {
+        type: 'run-registered',
+        runId: 'remote-winner',
+        data: {
+          type: 'run-registered',
+          runId: 'remote-winner',
+          streamId: 'remote-winner-stream',
+          agentId: agent.id,
+          signalsStored: true,
+          sourceId: 'other-process',
+        },
+      });
+    const queued = runtime.queueSignal(
+      agent,
+      (options.signal ?? { type: 'user-message', contents: 'queued behind local run' }) as any,
+      { resourceId, threadId, ifIdle: { streamOptions: {} } },
+      pubsub,
+    );
+    await queued.accepted;
+
+    pubsub.transferLeaseWait = new Promise<void>(resolve => {
+      pubsub.onTransferLease = () => {
+        pubsub.owners.set(key, 'remote-winner');
+        // The winner registers as it takes the thread, after the local run ended.
+        void (owner === 'plain' ? Promise.resolve() : registerWinner().then(() => pubsub.flush())).then(resolve);
+      };
+    });
+    pubsub.denyLeaseAcquisition = true;
+    let rejectedOnce = false;
+    if (options.failPublish) {
+      const publish = pubsub.publish.bind(pubsub);
+      pubsub.publish = (async (t: string, event: any) => {
+        if (!rejectedOnce && event?.data?.type === 'signal-enqueued' && event.data.signal?.id === queued.signal.id) {
+          rejectedOnce = true;
+          throw new Error('signal-enqueued publish failed');
+        }
+        return publish(t, event);
+      }) as typeof pubsub.publish;
+    }
+    finishLocal();
+    await waitForCondition(
+      () =>
+        enqueuePendingSignal.mock.calls.length > 0 ||
+        pubsub.publishedData.some(d => d?.type === 'signal-enqueued' && d.signal?.id === queued.signal.id),
+    );
+    const forward = pubsub.publishedData.find(d => d?.type === 'signal-enqueued' && d.signal?.id === queued.signal.id);
+    subscription.unsubscribe();
+    return { runtime, pubsub, queued, forward, enqueuePendingSignal, stream, rejectedOnce: () => rejectedOnce };
+  }
+
+  it('marks queued input it drains to a plain run elsewhere', async () => {
+    const { forward, enqueuePendingSignal, stream } = await drainQueuedToRemote('plain');
+    expect(forward).toMatchObject({ runId: 'remote-winner', queued: true });
+    expect(enqueuePendingSignal).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+  });
+
+  it('marks queued input it drains to a storage-backed run elsewhere, without a row, when the store keeps no queued rows', async () => {
+    const { forward, enqueuePendingSignal } = await drainQueuedToRemote('stored');
+    expect(forward).toMatchObject({ runId: 'remote-winner', queued: true });
+    expect(forward.stored).toBeUndefined();
+    expect(enqueuePendingSignal).not.toHaveBeenCalled();
+  });
+
+  it('marks queued input it drains to a run elsewhere it has not seen register, leaving the row to the owner', async () => {
+    const { forward, enqueuePendingSignal } = await drainQueuedToRemote('queued-rows');
+    expect(forward).toMatchObject({ runId: 'remote-winner', queued: true });
+    expect(enqueuePendingSignal).not.toHaveBeenCalled();
+  });
+
+  it('puts a queued signal back at the front of the queue when its drained forward fails to publish', async () => {
+    const { pubsub, queued, stream, rejectedOnce } = await drainQueuedToRemote('plain', {
+      failPublish: true,
+      signal: { type: 'notification', tagName: 'background-task', contents: 'task finished' },
+    });
+    await waitForCondition(() => rejectedOnce());
+    // The kept signal is handed to the owner again instead of being dropped.
+    const forwards = () =>
+      pubsub.publishedData.filter(d => d?.type === 'signal-enqueued' && d.signal?.id === queued.signal.id).length;
+    await waitForCondition(() => forwards() === 1);
+    expect(pubsub.publishedData.find(d => d?.type === 'signal-enqueued')).toMatchObject({ queued: true });
+    expect(stream).not.toHaveBeenCalled();
+    expect(queued.signal.id).toBeDefined();
   });
 });

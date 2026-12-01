@@ -2355,12 +2355,30 @@ export class AgentThreadStreamRuntime {
         if (live && state.activeThreadRunIds.get(key) === runId && this.#isThreadBlockingRun(state, live)) {
           const signal = createSignal(data.signal);
           subscription.admittedSignalIds.add(signal.id);
+          const admit = () => {
+            if (this.#pendingUserMessageChunk(runId, signal, 'pending')) {
+              this.#publish(pubsub, key, { type: 'user-message-admitted', signalId: signal.id, admittedRunId: runId });
+            }
+          };
           // A sender that stored a queued row left it to the store, which hands it to the thread's next run.
-          if (!data.stored) this.queueSignal(live.agent, signal, { runId }, pubsub);
-          if (this.#pendingUserMessageChunk(runId, signal, 'pending')) {
-            this.#publish(pubsub, key, { type: 'user-message-admitted', signalId: signal.id, admittedRunId: runId });
+          if (data.stored) return admit();
+          const liveStore = this.#signalsStoreOf(live);
+          if (!liveStore) {
+            this.queueSignal(live.agent, signal, { runId }, pubsub);
+            return admit();
           }
-          return;
+          // A sender that did not know the run keeps its signals in storage sent the input only in this event. On the
+          // evented engine it becomes a queued row here, so a crash of this process does not lose it.
+          return {
+            settled: (async () => {
+              const store = await liveStore;
+              const written = store?.store.supportsQueuedSignals
+                ? await this.#enqueueStoredSignal(state, key, store, signal, { runId, agent: live.agent }, true)
+                : undefined;
+              if (written !== 'accepted') this.queueSignal(live.agent, signal, { runId }, pubsub);
+              admit();
+            })(),
+          };
         }
         // A storage-backed run that ended here, last on the thread, keeps a late signal for the thread's next turn.
         const ended = state.storedSignals.endedRun(key)?.run;
