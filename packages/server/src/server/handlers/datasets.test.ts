@@ -2419,24 +2419,29 @@ describe('Datasets Handlers', () => {
 
       // Auth writes the user, permissions and roles under mastra__* keys and
       // under the legacy `user`, `userPermissions` and `userRoles` aliases.
-      const serverContext = createTestServerContext({ mastra });
-      serverContext.requestContext.set('locale', 'fr-FR');
-      serverContext.requestContext.set('mastra__user', user);
-      serverContext.requestContext.set('user', user);
-      serverContext.requestContext.set('mastra__userPermissions', ['*']);
-      serverContext.requestContext.set('userPermissions', ['*']);
-      serverContext.requestContext.set('mastra__userRoles', ['admin']);
-      serverContext.requestContext.set('userRoles', ['admin']);
+      const signedInContext = () => {
+        const serverContext = createTestServerContext({ mastra });
+        serverContext.requestContext.set('mastra__user', user);
+        serverContext.requestContext.set('user', user);
+        serverContext.requestContext.set('mastra__userPermissions', ['*']);
+        serverContext.requestContext.set('userPermissions', ['*']);
+        serverContext.requestContext.set('mastra__userRoles', ['admin']);
+        serverContext.requestContext.set('userRoles', ['admin']);
+        return serverContext;
+      };
 
+      const addContext = signedInContext();
+      addContext.requestContext.set('locale', 'fr-FR');
       const added = await ADD_ITEM_ROUTE.handler({
-        ...serverContext,
+        ...addContext,
         datasetId: dataset.id,
         input: { q: 'auth' },
       } as any);
       expect(added.requestContext).toEqual({ locale: 'fr-FR' });
 
+      // Editing only the input keeps the item's saved request context.
       const updated = await UPDATE_ITEM_ROUTE.handler({
-        ...serverContext,
+        ...signedInContext(),
         datasetId: dataset.id,
         itemId: added.id,
         input: { q: 'auth edited' },
