@@ -126,49 +126,42 @@ describe('Agent signals: queueSignal across processes', () => {
     expect(stream).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])(
-    'keeps a marked forward for its storage-backed run in flight as a queued row when the store has them (%s)',
-    async supportsQueuedSignals => {
-      const pubsub = new ControlledLeasePubSub();
-      const runtime = new AgentThreadStreamRuntime();
-      const stream = vi.fn().mockRejectedValue(new Error('next turn started'));
-      const agent = { id: `queue-row-owner-${supportsQueuedSignals}`, stream } as unknown as Agent<any, any, any, any>;
-      const enqueuePendingSignal = vi.fn().mockResolvedValue('accepted');
-      const store = {
-        store: { supportsPendingSignals: true, supportsQueuedSignals, enqueuePendingSignal },
-        threadId,
-        resourceId,
-      } as any;
-      pubsub.owners.set(key, 'owner-run');
-      runtime.registerRun(
-        agent,
-        createFakeThreadRun('owner-run', new Promise<void>(() => {})),
-        { memory: { resource: resourceId, thread: threadId } } as any,
-        pubsub,
-        { signalsStore: store } as any,
-      );
-      await pubsub.flush();
+  it('keeps a marked forward for its storage-backed run in flight as a queued row', async () => {
+    const pubsub = new ControlledLeasePubSub();
+    const runtime = new AgentThreadStreamRuntime();
+    const stream = vi.fn().mockRejectedValue(new Error('next turn started'));
+    const agent = { id: 'queue-row-owner', stream } as unknown as Agent<any, any, any, any>;
+    const enqueuePendingSignal = vi.fn().mockResolvedValue('accepted');
+    const store = {
+      store: { supportsPendingSignals: true, enqueuePendingSignal },
+      threadId,
+      resourceId,
+    } as any;
+    pubsub.owners.set(key, 'owner-run');
+    runtime.registerRun(
+      agent,
+      createFakeThreadRun('owner-run', new Promise<void>(() => {})),
+      { memory: { resource: resourceId, thread: threadId } } as any,
+      pubsub,
+      { signalsStore: store } as any,
+    );
+    await pubsub.flush();
 
-      const signal = createSignal({ type: 'user-message', contents: 'durable while queued' });
-      await pubsub.publish(topic, {
-        type: 'signal-enqueued',
-        data: { type: 'signal-enqueued', runId: 'owner-run', signal, sourceId: 'other-process', queued: true },
-      });
-      await pubsub.flush();
-      await waitForCondition(() =>
-        pubsub.publishedData.some(d => d?.type === 'user-message-admitted' && d.signalId === signal.id),
-      );
+    const signal = createSignal({ type: 'user-message', contents: 'durable while queued' });
+    await pubsub.publish(topic, {
+      type: 'signal-enqueued',
+      data: { type: 'signal-enqueued', runId: 'owner-run', signal, sourceId: 'other-process', queued: true },
+    });
+    await pubsub.flush();
+    await waitForCondition(() =>
+      pubsub.publishedData.some(d => d?.type === 'user-message-admitted' && d.signalId === signal.id),
+    );
 
-      expect(runtime.drainPendingSignals('owner-run', pubsub)).toEqual([]);
-      if (supportsQueuedSignals) {
-        expect(enqueuePendingSignal).toHaveBeenCalledTimes(1);
-        expect(enqueuePendingSignal.mock.calls[0]![0]).toMatchObject({ toRunId: 'owner-run', queued: true });
-      } else {
-        expect(enqueuePendingSignal).not.toHaveBeenCalled();
-      }
-      expect(stream).not.toHaveBeenCalled();
-    },
-  );
+    expect(runtime.drainPendingSignals('owner-run', pubsub)).toEqual([]);
+    expect(enqueuePendingSignal).toHaveBeenCalledTimes(1);
+    expect(enqueuePendingSignal.mock.calls[0]![0]).toMatchObject({ toRunId: 'owner-run', queued: true });
+    expect(stream).not.toHaveBeenCalled();
+  });
 
   it('still lets an unmarked forward join the run in flight', async () => {
     const pubsub = new ControlledLeasePubSub();
@@ -236,14 +229,13 @@ describe('Agent signals: queueSignal across processes', () => {
     await expect(queued.accepted).rejects.toThrow('signal-enqueued');
   });
 
-  async function queueToStoredRunElsewhere(supportsQueuedSignals: boolean) {
+  async function queueToStoredRunElsewhere() {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
     const enqueuePendingSignal = vi.fn().mockResolvedValue('accepted');
     const store = {
       supportsPendingSignals: true,
       pendingSignalsSharedAcrossProcesses: true,
-      supportsQueuedSignals,
       enqueuePendingSignal,
     };
     const memory = { storage: { getStore: async () => store } };
@@ -288,16 +280,8 @@ describe('Agent signals: queueSignal across processes', () => {
     return { agent, forward, enqueuePendingSignal };
   }
 
-  it('forwards a queued signal as a marked event, not a stored row, when the store keeps no queued rows', async () => {
-    const { agent, forward, enqueuePendingSignal } = await queueToStoredRunElsewhere(false);
-    expect(forward).toMatchObject({ runId: 'stored-winner', queued: true });
-    expect(forward.stored).toBeUndefined();
-    expect(enqueuePendingSignal).not.toHaveBeenCalled();
-    expect(agent.stream).not.toHaveBeenCalled();
-  });
-
   it('stores a queued signal for a storage-backed run elsewhere as a queued row the run never claims', async () => {
-    const { agent, forward, enqueuePendingSignal } = await queueToStoredRunElsewhere(true);
+    const { agent, forward, enqueuePendingSignal } = await queueToStoredRunElsewhere();
     expect(enqueuePendingSignal).toHaveBeenCalledTimes(1);
     expect(enqueuePendingSignal.mock.calls[0]![0]).toMatchObject({ toRunId: 'stored-winner', queued: true });
     expect(forward).toMatchObject({ runId: 'stored-winner', queued: true, stored: true });
@@ -365,7 +349,7 @@ describe('Agent signals: queued input drained to another process after lease los
   const topic = `agent.thread.${encodeURIComponent(resourceId)}.${encodeURIComponent(threadId)}`;
 
   async function drainQueuedToRemote(
-    owner: 'plain' | 'stored' | 'queued-rows',
+    owner: 'plain' | 'stored',
     options: { failPublish?: boolean; signal?: { type: string; contents: string; tagName?: string } } = {},
   ) {
     const pubsub = new ControlledLeasePubSub();
@@ -374,7 +358,6 @@ describe('Agent signals: queued input drained to another process after lease los
     const store = {
       supportsPendingSignals: true,
       pendingSignalsSharedAcrossProcesses: true,
-      supportsQueuedSignals: owner === 'queued-rows',
       enqueuePendingSignal,
     };
     const stream = vi.fn().mockRejectedValue(new Error('ran here'));
@@ -459,15 +442,8 @@ describe('Agent signals: queued input drained to another process after lease los
     expect(stream).not.toHaveBeenCalled();
   });
 
-  it('marks queued input it drains to a storage-backed run elsewhere, without a row, when the store keeps no queued rows', async () => {
-    const { forward, enqueuePendingSignal } = await drainQueuedToRemote('stored');
-    expect(forward).toMatchObject({ runId: 'remote-winner', queued: true });
-    expect(forward.stored).toBeUndefined();
-    expect(enqueuePendingSignal).not.toHaveBeenCalled();
-  });
-
   it('marks queued input it drains to a run elsewhere it has not seen register, leaving the row to the owner', async () => {
-    const { forward, enqueuePendingSignal } = await drainQueuedToRemote('queued-rows');
+    const { forward, enqueuePendingSignal } = await drainQueuedToRemote('stored');
     expect(forward).toMatchObject({ runId: 'remote-winner', queued: true });
     expect(enqueuePendingSignal).not.toHaveBeenCalled();
   });

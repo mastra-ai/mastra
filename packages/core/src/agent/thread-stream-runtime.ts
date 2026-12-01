@@ -2372,7 +2372,7 @@ export class AgentThreadStreamRuntime {
           return {
             settled: (async () => {
               const store = await liveStore;
-              const written = store?.store.supportsQueuedSignals
+              const written = store
                 ? await this.#enqueueStoredSignal(state, key, store, signal, { runId, agent: live.agent }, true)
                 : undefined;
               if (written !== 'accepted') this.queueSignal(live.agent, signal, { runId }, pubsub);
@@ -5408,10 +5408,11 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Hand `signal` to `ownerRunId`, a run another process holds. Queued input must wait for that run to end, so it
-   * travels as a marked event its holder queues, never as a row the run would claim, and a failed publish rejects.
-   * Other input is stored for a storage-backed run and published otherwise, ignoring publish failure. Answers false
-   * only when the storage-backed run ended before it took the row.
+   * Hand `signal` to `ownerRunId`, a run another process holds. Queued input must wait for that run to end, so it is
+   * never a row the run would claim: for a storage-backed run it is stored as a queued row, otherwise it travels as a
+   * marked event its holder queues, and a failed publish of that event rejects. Other input is stored for a
+   * storage-backed run and published otherwise, ignoring publish failure. Answers false only when the storage-backed
+   * run ended before it took the row.
    */
   async #forwardToOwner(
     state: AgentThreadRuntimeState,
@@ -5424,12 +5425,9 @@ export class AgentThreadStreamRuntime {
   ): Promise<boolean> {
     const target = forwardedSignalRunId(ownerRunId);
     if (this.#mayStoreForRunHeldElsewhere(state, agent, target)) {
-      if (!queued) return this.#forwardSignal(state, pubsub, key, agent, ownerRunId, signal);
       // The evented engine keeps queued input durable: a queued row the owner's run never claims and the store
       // makes pending when that run ends, so a crash of the owner does not lose it.
-      if ((await this.#runSignalsStore(state, agent, target, key))?.store.supportsQueuedSignals) {
-        return this.#forwardSignal(state, pubsub, key, agent, ownerRunId, signal, true);
-      }
+      return this.#forwardSignal(state, pubsub, key, agent, ownerRunId, signal, queued);
     }
     const published = this.#publishAndWait(pubsub, key, {
       type: 'signal-enqueued',
