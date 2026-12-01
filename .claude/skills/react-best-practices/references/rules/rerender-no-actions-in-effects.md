@@ -15,6 +15,8 @@ The guard looks like a fix but hides the bug. TanStack Query's `useMutation` det
 
 Effects are for synchronizing with an external system: a subscription, a socket, a DOM API. Such an effect must survive mount, cleanup, mount. Its cleanup undoes its setup, so running the pair twice leaves the same state as running it once. If an effect only works when it runs exactly once, it is not an effect.
 
+The test is what caused the write. A write caused by the component being shown, such as a view impression sent to analytics, may live in an effect (see `rerender-no-usememo-usecallback`): showing the component is its cause, and a duplicate impression in development breaks nothing. A write caused by a user interaction never does.
+
 **Incorrect (a route that creates on mount, with a run-once guard):**
 
 ```tsx
@@ -46,8 +48,12 @@ function NewSessionButton({ projectId }: { projectId: string }) {
   const createSession = useCreateSession(projectId);
 
   const handleClick = async () => {
-    const { sessionId } = await createSession.mutateAsync();
-    void navigate(`/sessions/${sessionId}`);
+    try {
+      const { sessionId } = await createSession.mutateAsync();
+      void navigate(`/sessions/${sessionId}`);
+    } catch (error) {
+      toast.error(getErrorMessage(error));
+    }
   };
 
   return (
@@ -58,7 +64,7 @@ function NewSessionButton({ projectId }: { projectId: string }) {
 }
 ```
 
-`mutateAsync` resolves from the mutation itself, not from the component's observer, so the navigation runs even if the button unmounts first. Show `createSession.error` next to the button. No `/sessions/new` route is needed at all.
+`mutateAsync` resolves from the mutation itself, not from the component's observer, so the navigation runs even if the button unmounts first. The component owns the failure feedback, in a `try/catch` around `mutateAsync` (see "Hooks don't own UI toasts" in `testing-bdd-no-mocks`). No `/sessions/new` route is needed at all.
 
 **Correct (the navigation layer fires it when the URL is the trigger):**
 
@@ -101,7 +107,7 @@ The effect opens a connection and its cleanup closes it. StrictMode opens, close
 
 ## Review Smells
 
-- `mutate(...)`, `mutateAsync(...)`, `fetch(..., { method: 'POST' })`, or any create/update/delete call inside `useEffect` or `useLayoutEffect`.
+- `mutate(...)`, `mutateAsync(...)`, `fetch(..., { method: 'POST' })`, or any create/update/delete call inside `useEffect` or `useLayoutEffect`, unless showing the component is the cause, as with a view impression.
 - A `useRef` flag such as `started`, `didRun`, `hasFired`, or `initialized` checked at the top of an effect.
 - Per-call `onSuccess` or `onError` passed to `mutate` from inside an effect.
 - A route or page whose only job is to perform a write on mount and redirect: a `/new` URL that creates something when visited.
