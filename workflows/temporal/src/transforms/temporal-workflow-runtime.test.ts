@@ -408,6 +408,44 @@ describe('temporal workflow runtime helper module', () => {
     });
   });
 
+  // Regression for #31831: a child that succeeds with null/undefined used to fall through
+  // `childResult?.result ?? childResult`, leaking the child's run envelope to the next parent step.
+  it.each([
+    { name: 'null', output: null },
+    { name: 'undefined', output: undefined },
+    { name: 'false', output: false },
+    { name: 'zero', output: 0 },
+    { name: 'empty string', output: '' },
+    { name: 'a nested result object', output: { result: { value: 6 } } },
+  ])('forwards $name child workflow output without the run envelope', async ({ output }) => {
+    const receive = vi.fn(async ({ inputData }) => ({ received: inputData }));
+    proxyActivities.mockReturnValue({ receive });
+    executeChild.mockResolvedValue({
+      status: 'success',
+      input: { city: 'SF' },
+      result: output,
+      state: undefined,
+      steps: {},
+    });
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent-workflow')
+      .thenWorkflow('childWorkflow', 'child-workflow')
+      .then('receive')
+      .commit();
+    const result = await workflow({ inputData: { city: 'SF' } });
+
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(receive.mock.calls[0]?.[0]).toHaveProperty('inputData', output);
+
+    const childStep = result.steps['child-workflow'] as { status: string; payload?: unknown; output?: unknown };
+    expect(childStep.status).toBe('success');
+    expect(childStep).toHaveProperty('output', output);
+    expect(childStep).toHaveProperty('payload', { city: 'SF' });
+
+    expect(result).toHaveProperty('result.received', output);
+  });
+
   it('supports delay entries in the workflow graph', async () => {
     proxyActivities.mockReturnValue({
       'fetch-weather': vi.fn(async ({ inputData }) => inputData),
