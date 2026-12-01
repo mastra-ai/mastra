@@ -5826,9 +5826,15 @@ export class WorkflowEventProcessor extends EventProcessor {
    * stubs (see `stubStepResult`), and `#hydrateEntrySteps` loads the ones its handler reads.
    */
   async #loadRun(type: string, data: Record<string, any>, storageVersion: 1 | 2) {
-    if (storageVersion === 2 && STEP_MESSAGES.has(type)) {
-      const summary = await this.#runStorage(data.workflowId, data.runId).loadForResume({ wait: false });
-      if (summary) return summary;
+    if (STEP_MESSAGES.has(type)) {
+      if (storageVersion === 2) {
+        const summary = await this.#runStorage(data.workflowId, data.runId).loadForResume({ wait: false });
+        if (summary) return summary;
+      } else {
+        // A step message's handler reads and writes the run through its event's storage version, so
+        // the run is in that version's table. Searching only there saves a v2 lookup per delivery.
+        return this.#runStorage(data.workflowId, data.runId).loadFull();
+      }
     }
     return this.loadData({ workflowId: data.workflowId, runId: data.runId });
   }
