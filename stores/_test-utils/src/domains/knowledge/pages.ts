@@ -2094,6 +2094,59 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(hits.slice(1).every(hit => hit.type === 'page')).toBe(true);
       });
 
+      it('ignores notes on deleted pages when weighing query words (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        // Among live pages and notes, "alpha" is rarer than "beta", so Ay outranks Bee.
+        const ay = await page(acme.id, 'Ay', { body: 'alpha' });
+        const bee = await page(acme.id, 'Bee', { body: 'beta' });
+        await page(acme.id, 'Filler one', { body: 'beta' });
+        await page(acme.id, 'Filler two', { body: 'beta' });
+        const gone = await page(acme.id, 'Gone');
+        for (let i = 0; i < 5; i++) {
+          await store.addNote({
+            pageId: gone.id,
+            text: `alpha ${i}`,
+            stampScopeIds: [acme.id],
+            mentions: [],
+            provenance: alex,
+          });
+        }
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const hits = await store.searchPages({ query: 'alpha beta', read: r, limit: 10 });
+        expect(hits.every(hit => hit.type === 'page')).toBe(true);
+        expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : ''))[0]).toBe(ay.id);
+        expect(hits.some(hit => hit.type === 'page' && hit.page.id === bee.id)).toBe(true);
+      });
+
+      it('does not let notes on deleted pages take the slots of live notes (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        const host = await page(acme.id, 'Host');
+        const kept = await store.addNote({
+          pageId: host.id,
+          text: 'alpha',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        const gone = await page(acme.id, 'Gone');
+        // Newer than the live note, so they would sort ahead of it on a tie.
+        await new Promise(resolve => setTimeout(resolve, 15));
+        for (let i = 0; i < 3; i++) {
+          await store.addNote({
+            pageId: gone.id,
+            text: 'alpha',
+            stampScopeIds: [acme.id],
+            mentions: [],
+            provenance: alex,
+          });
+        }
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const hits = await store.searchPages({ query: 'alpha', read: r, limit: 1 });
+        expect(hits.map(hit => (hit.type === 'note' ? hit.note.id : hit.page.id))).toEqual([kept.id]);
+      });
+
       it('matches any query word, ranking phrase-in-name, then pages and notes together by rarity, words matched and field weight', async () => {
         const acme = await scope('org:acme', ORG);
         await scope('org:refund', ORG);

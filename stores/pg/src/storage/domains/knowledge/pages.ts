@@ -2242,7 +2242,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (!words.length) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
 
-    // Builds the readable page and note sources; `weights` is filled once document frequencies are known.
+    // Builds the readable page and note sources, once to count word frequencies and once to rank.
     const pageSource = () => {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);

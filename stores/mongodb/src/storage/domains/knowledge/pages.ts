@@ -1719,6 +1719,20 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       ...this.#visibleNotes(ids),
       ...(scopes ? { pageScopeId: { $in: ids === null ? scopes : scopes.filter(id => ids.includes(id)) } } : {}),
     };
+    // Notes count only while their page is live, as in the SQL stores' join on live pages.
+    const liveParent = [
+      {
+        $lookup: {
+          from: MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages,
+          localField: 'pageId',
+          foreignField: 'id',
+          pipeline: [{ $match: live }, { $project: { _id: 1 } }],
+          as: 'livePage',
+        },
+      },
+      { $match: { livePage: { $ne: [] } } },
+      { $project: { livePage: 0 } },
+    ];
 
     // How many searchable documents (pages and notes) there are, and how many contain each word.
     const count = (hasWord: (word: string) => Document) => ({
@@ -1730,7 +1744,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     });
     const [pageStats] = await pages.aggregate([{ $match: searchablePages }, count(pageHas)]).toArray();
     const [noteStats] = await notes
-      .aggregate([{ $match: searchableNotes }, count(word => has('text', word))])
+      .aggregate([{ $match: searchableNotes }, ...liveParent, count(word => has('text', word))])
       .toArray();
     const stat = (row: Document | undefined, key: string) => Number(row?.[key] ?? 0);
     const weights = knowledgeSearchTermWeights(
@@ -1777,6 +1791,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const noteRows = await notes
       .aggregate([
         { $match: { ...searchableNotes, $or: words.map(word => ({ text: matcher(word) })) } },
+        ...liveParent,
         {
           $addFields: {
             searchScore: { $add: words.map((word, i) => ({ $cond: [has('text', word), weights[i], 0] })) },
