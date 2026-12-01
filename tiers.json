@@ -10989,8 +10989,8 @@
     },
     "packages/core/src/agent/__tests__/thread-stream-initial-history-agent.test.ts": {
       "tier": "in",
-      "since": "2026-11-30",
-      "last_failure": "2026-11-30",
+      "since": "2026-12-01",
+      "last_failure": "2026-12-01",
       "reason": "versioning-fail"
     },
     "packages/core/src/agent/__tests__/thread-stream-initial-history.test.ts": {
