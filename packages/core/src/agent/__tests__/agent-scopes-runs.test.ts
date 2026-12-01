@@ -1,5 +1,5 @@
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
@@ -569,6 +569,85 @@ describe('agent scopes on runs', () => {
     const result = resumed.toolResults.find(r => r.payload.toolName === 'approve')?.payload.result as any;
     expect(result?.scopes).toEqual(['org:a', 'team:core']);
   });
+});
+
+describe('well-formed agent memory IDs (#31726)', () => {
+  const loneHigh = String.fromCharCode(0xd83d);
+  const loneLow = String.fromCharCode(0xde00);
+  const astral = '😀';
+
+  function spiedModel(text = 'ok') {
+    const model = textModel(text);
+    return { model, doGenerate: vi.spyOn(model, 'doGenerate'), doStream: vi.spyOn(model, 'doStream') };
+  }
+
+  const malformedRuns: Array<[kind: 'high' | 'low', field: 'threadId' | 'resourceId', method: 'generate' | 'stream']> =
+    [
+      ['high', 'threadId', 'generate'],
+      ['low', 'threadId', 'generate'],
+      ['high', 'resourceId', 'generate'],
+      ['low', 'resourceId', 'generate'],
+      ['high', 'threadId', 'stream'],
+      ['low', 'threadId', 'stream'],
+      ['high', 'resourceId', 'stream'],
+      ['low', 'resourceId', 'stream'],
+    ];
+
+  it.each(malformedRuns)(
+    'rejects a lone %s surrogate in %s on %s before the model runs',
+    async (kind, field, method) => {
+      const surrogate = kind === 'high' ? loneHigh : loneLow;
+      const value = `${field}${surrogate}-x`;
+      const options =
+        field === 'threadId'
+          ? { memory: { thread: value, resource: `u-${astral}` } }
+          : { memory: { resource: value, thread: `t-${astral}` } };
+      const { model, doGenerate, doStream } = spiedModel();
+      const { agent } = setup({ model });
+
+      const error = await (method === 'generate' ? agent.generate('x', options) : agent.stream('x', options)).then(
+        () => undefined,
+        (e: any) => e,
+      );
+
+      expect(error).toBeDefined();
+      expect(error).toMatchObject({
+        id: 'AGENT_MEMORY_ID_INVALID',
+        domain: 'AGENT',
+        category: 'USER',
+        details: { status: 400, field },
+      });
+      expect(error.message).toContain(field);
+      expect(error.message).not.toContain(surrogate);
+      expect(doGenerate).not.toHaveBeenCalled();
+      expect(doStream).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['generate', 'stream'] as const)(
+    'executes a well-formed full-emoji identity on %s and persists it byte-for-byte',
+    async method => {
+      const threadId = `thread-${astral}`;
+      const resourceId = `resource-${astral}`;
+      const { model, doGenerate, doStream } = spiedModel('mock-text');
+      const { agent, memory } = setup({ model });
+
+      if (method === 'generate') {
+        const result = await agent.generate('hello', { memory: { thread: threadId, resource: resourceId } });
+        expect(result.text).toBe('mock-text');
+      } else {
+        const stream = await agent.stream('hello', { memory: { thread: threadId, resource: resourceId } });
+        await stream.consumeStream();
+      }
+
+      expect(method === 'generate' ? doGenerate : doStream).toHaveBeenCalledTimes(1);
+
+      const { thread, messages } = await threadMessages(memory, threadId, resourceId);
+      expect(thread?.id).toBe(threadId);
+      expect(thread?.resourceId).toBe(resourceId);
+      expect(messages.length).toBeGreaterThan(0);
+    },
+  );
 });
 
 describe('agent scopes on thread entry points', () => {

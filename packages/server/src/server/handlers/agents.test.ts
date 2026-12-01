@@ -1541,6 +1541,40 @@ describe('Agent Routes Authorization', () => {
     });
   });
 
+  describe('well-formed agent memory IDs (#31726)', () => {
+    const loneHigh = String.fromCharCode(0xd83d);
+    const loneLow = String.fromCharCode(0xde00);
+
+    const malformedIds: Array<[kind: 'high' | 'low', field: 'threadId' | 'resourceId']> = [
+      ['high', 'threadId'],
+      ['low', 'threadId'],
+      ['high', 'resourceId'],
+      ['low', 'resourceId'],
+    ];
+
+    it.each(malformedIds)('maps a lone %s surrogate in %s to HTTP 400 on generate and stream', async (kind, field) => {
+      const surrogate = kind === 'high' ? loneHigh : loneLow;
+      const malformed = `${field}${surrogate}-x`;
+      const memory =
+        field === 'threadId'
+          ? { thread: malformed, resource: 'valid-resource' }
+          : { resource: malformed, thread: 'valid-thread' };
+
+      for (const route of [GENERATE_AGENT_ROUTE, STREAM_GENERATE_ROUTE]) {
+        await expect(
+          (route.handler as any)({
+            mastra,
+            agentId: 'test-agent',
+            requestContext: new RequestContext(),
+            abortSignal: new AbortController().signal,
+            messages: [{ role: 'user', content: 'test' }],
+            memory,
+          }),
+        ).rejects.toMatchObject({ status: 400, message: expect.stringContaining(field) });
+      }
+    });
+  });
+
   describe('GENERATE_AGENT_ROUTE', () => {
     it('should return 403 when memory option specifies thread owned by different resource', async () => {
       // Create a thread owned by user-b
