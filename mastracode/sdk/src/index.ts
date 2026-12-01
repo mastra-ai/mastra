@@ -1172,9 +1172,27 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     requestContext.set('controller', agentControllerContext);
     await config?.prepareWakeRequestContext?.({ requestContext, resourceId, threadId });
 
+    // A wake must send the model the same tools and system text as a normal
+    // turn (`buildAgentMessageStreamOptions` in core). Any difference rewrites
+    // the cached prompt prefix for the wake and again for the next turn.
+    const toolsets = await session.machinery.buildToolsets(requestContext);
+    const activeTools = session.machinery.resolveModeActiveTools(modeId, requestContext);
+    const modeInstructions = modes.find(mode => mode.id === modeId)?.instructions;
+    let instructions: string | undefined;
+    if (modeInstructions) {
+      // Mastra Code's agent instructions are one string (`getDynamicInstructions`).
+      const agentInstructions = await controller.getCurrentAgent(session).getInstructions({ requestContext });
+      if (typeof agentInstructions === 'string') {
+        instructions = [agentInstructions, modeInstructions].filter(Boolean).join('\n');
+      }
+    }
+
     return {
       memory: { thread: threadId, resource: resourceId },
       requestContext,
+      toolsets,
+      ...(activeTools !== undefined && { activeTools }),
+      ...(instructions && { instructions }),
       maxSteps: 1000,
       savePerStep: false,
       // Same policy as a turn the controller starts: only calls the thread's
