@@ -262,6 +262,7 @@ const InlineBlockContent = ({
           key={label}
           ref={editorRef}
           variant="inline"
+          minLines={1}
           aria-label={label}
           value={block.content}
           onChange={handleContentChange}

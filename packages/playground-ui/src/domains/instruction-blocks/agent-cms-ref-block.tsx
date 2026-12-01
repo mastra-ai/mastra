@@ -284,6 +284,7 @@ const RefBlockContent = ({
             {/* Editable content */}
             <MarkdownEditor
               variant="inline"
+              minLines={1}
               aria-label={promptBlock.name}
               value={localContent}
               onChange={handleContentChange}
