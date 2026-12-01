@@ -1,13 +1,18 @@
+import { AgentsScene } from './agents-scene';
 import { AlertsScene } from './alerts-scene';
 import { ApiKeysScene } from './api-keys-scene';
+import { BrowsersScene } from './browsers-scene';
 import { ByokScene } from './byok-scene';
 import { ConnectScene } from './connect-scene';
 import { DatabasesScene } from './databases-scene';
+import { DatasetsScene } from './datasets-scene';
 import { DeploysScene } from './deploys-scene';
 import { DestinationsScene } from './destinations-scene';
 import { DisconnectedScene } from './disconnected-scene';
 import { EnvVarsScene } from './env-vars-scene';
 import { EnvironmentsScene } from './environments-scene';
+import { ExperimentsScene } from './experiments-scene';
+import { FactoryScene } from './factory-scene';
 import { FilesystemsScene } from './filesystems-scene';
 import { GatewayScene } from './gateway-scene';
 import { GatewayThreadsScene } from './gateway-threads-scene';
@@ -26,8 +31,11 @@ import { RateLimitedScene } from './rate-limited-scene';
 import { RequestsScene } from './requests-scene';
 import { SandboxesScene } from './sandboxes-scene';
 import type { Scene } from './scene-style';
+import { SchedulesScene } from './schedules-scene';
+import { ScorersScene } from './scorers-scene';
 import { SecretsScene } from './secrets-scene';
 import { ServerErrorScene } from './server-error-scene';
+import { SkillsScene } from './skills-scene';
 import { TracesScene } from './traces-scene';
 import { UpgradeScene } from './upgrade-scene';
 import { VaultScene } from './vault-scene';
@@ -70,7 +78,15 @@ export type EmptyStateArtName =
   | 'rate-limited'
   | 'server-error'
   | 'not-a-member'
-  | 'prompts';
+  | 'prompts'
+  | 'agents'
+  | 'skills'
+  | 'scorers'
+  | 'datasets'
+  | 'experiments'
+  | 'schedules'
+  | 'factory'
+  | 'browsers';
 
 export const sceneByName: Record<EmptyStateArtName, Scene> = {
   knowledge: { Scene: KnowledgeScene, viewBox: '-39.4 -83.5 94.4 134.8', width: 105.7, height: 151, hue: 'purple' },
@@ -131,5 +147,13 @@ export const sceneByName: Record<EmptyStateArtName, Scene> = {
     height: 80.4,
     hue: 'orange',
   },
-  prompts: { Scene: PromptsScene, viewBox: '-45.5 -12.6 91.6 59.2', width: 102.6, height: 66.3, hue: 'pink' },
+  prompts: { Scene: PromptsScene, viewBox: '-27 -61 80.4 98.2', width: 90, height: 110, hue: 'pink' },
+  agents: { Scene: AgentsScene, viewBox: '-10.2 -29.1 43.9 55', width: 49.2, height: 61.6, hue: 'purple' },
+  skills: { Scene: SkillsScene, viewBox: '-23.4 -35.9 72.2 73.1', width: 80.9, height: 81.9, hue: 'yellow' },
+  scorers: { Scene: ScorersScene, viewBox: '-16.4 -43.5 63.4 76.3', width: 71, height: 85.5, hue: 'green' },
+  datasets: { Scene: DatasetsScene, viewBox: '-25.2 -21.6 75.8 60.5', width: 84.9, height: 67.8, hue: 'blue' },
+  experiments: { Scene: ExperimentsScene, viewBox: '-15.5 -61.5 65.2 94.4', width: 73, height: 105.7, hue: 'green' },
+  schedules: { Scene: SchedulesScene, viewBox: '-28.8 -44.7 65.2 81.3', width: 73, height: 91.1, hue: 'orange' },
+  factory: { Scene: FactoryScene, viewBox: '-175.5 -132.9 322.4 217.4', width: 361.1, height: 243.5, hue: 'orange' },
+  browsers: { Scene: BrowsersScene, viewBox: '-8.4 -58.5 62.5 84.4', width: 70, height: 94.5, hue: 'blue' },
 };

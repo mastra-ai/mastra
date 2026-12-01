@@ -2,8 +2,8 @@
 '@mastra/playground-ui': minor
 ---
 
-Added a `prompts` EmptyStateArt drawing: a type case beside a composing stick. On hover a block lifts out of the case, sets at the end of the line, and goes back; when failed, the block won't seat and tips off the stick.
+Added EmptyStateArt drawings for `prompts` (a card box), `agents` (the agent mark), `skills` (a toolbox), `scorers` (a gauge), `datasets` (a punch-card tray), `experiments` (a test-tube rack), `schedules` (a flip calendar), `factory` (the Factory onboarding building) and `browsers` (a browser window). Each one rests still, plays on hover or while working, and shows its own failure.
 
 ```tsx
-<EmptyStateArt name="prompts" />
+<EmptyStateArt name="schedules" />
 ```
