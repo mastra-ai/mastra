@@ -2,6 +2,10 @@
 
 Use `.env` in the template directory for local development. For a hosted run, set the application variables and attach a database in the target environment. [Deploy to Mastra Platform](deploy-to-mastra-platform.md)
 
+## Node.js requirements
+
+Use Node.js 22.22.0 or later on the 22 release line, or 24.11.0 or later on the 24 release line. If you use nvm, run `nvm install` and `nvm use` in the template directory to use Node.js 24.
+
 ## Application settings
 
 | Variable                    | Value                                                                                                                             |

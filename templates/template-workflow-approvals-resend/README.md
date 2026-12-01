@@ -14,6 +14,7 @@ Reviewers often work outside the app that started the workflow. Email brings the
 
 ## Prerequisites
 
+- Install a supported release of Node.js. [Node.js requirements](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/configure-environment-and-storage.md#nodejs-requirements)
 - **[OpenAI API key](https://platform.openai.com/api-keys)** for `OPENAI_API_KEY`.
 - **[Resend API key and sender](https://resend.com/api-keys)** for `RESEND_API_KEY` and `RESEND_FROM`. For a first run, use `onboarding@resend.dev` as the sender and your Resend account email as `DEMO_APPROVER_EMAIL`. Use a verified sending domain with click tracking disabled to test direct approval links for other recipients. [Local email setup](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/troubleshoot-approvals.md#check-live-email-delivery)
 - **[ngrok account and CLI](https://ngrok.com/docs/start)** for local development only, with your account token configured locally. Set `APPROVAL_BASE_URL` to your assigned HTTPS origin and disable account-level Full Capture. [Local tunnel setup](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/configure-environment-and-storage.md#local-tunnel-settings)

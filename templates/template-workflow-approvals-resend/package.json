@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": "^22.13.0 || ^24.0.0"
+    "node": "^22.22.0 || ^24.11.0"
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-local-storage.ts && mastra dev",
