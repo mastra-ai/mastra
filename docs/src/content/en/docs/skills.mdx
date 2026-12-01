@@ -78,7 +78,7 @@ export const releaseChecklist = createSkill({
 })
 ```
 
-The `references`, `scripts`, and `assets` fields bundle files that the agent can read with the `skill_read` tool, like the `references/`, `scripts/`, and `assets/` directories of a filesystem skill. Inline skills keep these files in memory. A filesystem skill reads its `scripts/` and `assets/` files from disk only when the agent opens them, so put large scripts and binary files there. It reads `references/` when the skill loads, to index them for search. Visit [`createSkill()` reference](/reference/agents/createSkill) for the full API.
+The `references`, `scripts`, and `assets` fields bundle files that the agent can read with the `skill_read` tool, like the `references/`, `scripts/`, and `assets/` directories of a filesystem skill. Inline skills keep string and binary values in memory. For large or binary files, pass a function that returns the content instead, and Mastra calls it only when the agent reads that file. Visit the [`createSkill()` reference](/reference/agents/createSkill#load-files-on-demand) for details and the full API.
 
 ## Filesystem path skills
 

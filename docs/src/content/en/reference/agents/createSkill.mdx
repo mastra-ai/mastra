@@ -43,9 +43,36 @@ The agent reads bundled files with the `skill_read` tool using paths like `refer
 
 :::note
 
-The skill holds every bundled file in memory for as long as it exists. A [filesystem skill](/docs/skills#filesystem-path-skills) reads its `scripts/` and `assets/` files from disk only when the agent opens them, so keep large scripts and binary files there. It reads `references/` when the skill loads, to index them for search. To load skills from a database, return them from an async [`skills` resolver](/docs/skills#dynamic-skills), which runs per request.
+The skill holds every bundled string or `Uint8Array` in memory for as long as it exists. For large or binary files, use a [file loader](#load-files-on-demand) instead. To pick which skills each request gets, return them from an async [`skills` resolver](/docs/skills#dynamic-skills), which runs per request.
 
 :::
+
+## Load files on demand
+
+Any value in `references`, `scripts`, or `assets` can be a function that returns the file content, or a promise of it. Mastra runs the function only when the agent reads that file with `skill_read`:
+
+```typescript title="src/mastra/skills.ts"
+import { readFile } from 'node:fs/promises'
+import { createSkill } from '@mastra/core/skills'
+
+const brandSkill = createSkill({
+  name: 'brand',
+  description: 'Use when producing on-brand material.',
+  instructions: 'Follow the brand guide in assets/guide.pdf.',
+  assets: {
+    'logo.png': () => readFile('./brand/logo.png'),
+    'guide.pdf': async () => {
+      const response = await fetch('https://example.com/brand-guide.pdf')
+      return new Uint8Array(await response.arrayBuffer())
+    },
+  },
+})
+```
+
+- Listing the skill's files and building the skill search index never run a loader. Loader-backed references aren't included in skill search.
+- The loader runs on every read and its result isn't cached. Cache inside the loader if the content is expensive to fetch.
+- If a loader throws or rejects, `skill_read` tells the agent the file wasn't found, and the agent run continues.
+- A references or scripts loader returns a `string`. An assets loader returns a `string` or a `Uint8Array`, such as a Node.js `Buffer`.
 
 ## Parameters
 
@@ -71,24 +98,24 @@ The skill holds every bundled file in memory for as long as it exists. A [filesy
   },
   {
     name: 'references',
-    type: 'Record<string, string>',
+    type: 'Record<string, string | SkillFileLoader<string>>',
     isOptional: true,
     description:
-      'Supporting documents the agent can read with the `skill_read` tool. Keys are paths inside `references/`, values are file contents.',
+      'Supporting documents the agent can read with the `skill_read` tool. Keys are paths inside `references/`, values are file contents or a [loader](#load-files-on-demand).',
   },
   {
     name: 'scripts',
-    type: 'Record<string, string>',
+    type: 'Record<string, string | SkillFileLoader<string>>',
     isOptional: true,
     description:
-      'Scripts the agent can read with the `skill_read` tool. Keys are paths inside `scripts/`, values are file contents.',
+      'Scripts the agent can read with the `skill_read` tool. Keys are paths inside `scripts/`, values are file contents or a [loader](#load-files-on-demand).',
   },
   {
     name: 'assets',
-    type: 'Record<string, string | Uint8Array>',
+    type: 'Record<string, string | Uint8Array | SkillFileLoader<string | Uint8Array>>',
     isOptional: true,
     description:
-      'Templates, images, or other files the agent can read with the `skill_read` tool. Keys are paths inside `assets/`. Values can be text or binary. `skill_read` returns supported images and PDFs up to 10 MiB to the model as media. Other binary files, such as ZIP archives, and media over 10 MiB come back as their path and size only.',
+      'Templates, images, or other files the agent can read with the `skill_read` tool. Keys are paths inside `assets/`. Values can be text, binary, or a [loader](#load-files-on-demand). `skill_read` returns supported images and PDFs up to 10 MiB to the model as media. Other binary files, such as ZIP archives, and media over 10 MiB come back as their path and size only.',
   },
   {
     name: 'license',
@@ -123,11 +150,13 @@ The skill holds every bundled file in memory for as long as it exists. A [filesy
 Returns an `InlineSkill` object that implements the `Skill` interface:
 
 ```typescript
+type SkillFileLoader<T> = () => T | Promise<T>
+
 interface InlineSkill extends Skill {
   __inline: true
-  __referenceContents: Record<string, string>
-  __scriptContents?: Record<string, string>
-  __assetContents?: Record<string, string | Uint8Array>
+  __referenceContents: Record<string, string | SkillFileLoader<string>>
+  __scriptContents?: Record<string, string | SkillFileLoader<string>>
+  __assetContents?: Record<string, string | Uint8Array | SkillFileLoader<string | Uint8Array>>
 }
 ```
 
