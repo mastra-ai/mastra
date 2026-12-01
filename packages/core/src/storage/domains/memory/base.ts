@@ -348,7 +348,7 @@ export abstract class MemoryStorage extends StorageDomain {
   //   `cancelPendingSignals` removes a pending signal.
   // - `copyThread` and `cloneThread` copy only T's rows. The copy has no
   //   signal run.
-  // - `updateThreadResourceId` moves T's rows; queued rows carry no resource.
+  // - `updateThreadResourceId` moves T's rows; queue rows carry no resource.
   // - `deleteThread` deletes T's pending, taken and queued rows and its signal run.
   // - `saveThread`, `copyThread` and `cloneThread` (target id),
   //   `saveMessages`, `updateMessages` (a `threadId` in an update) and
