@@ -2,4 +2,4 @@
 '@mastra/teams': patch
 ---
 
-Refresh the locked version of the `ws` dependency pulled in by the Microsoft Teams adapter to `7.5.14`.
+Updated the locked `ws` 7.x version used by the Microsoft Teams adapter from `7.5.13` to `7.5.14`. No API or behavior changes, and the dependency ranges `@mastra/teams` publishes are unchanged.
