@@ -47,9 +47,7 @@ describe('DeepgramVoice.speak', () => {
     const bytes = await drain(audio);
 
     expect(bytes).toBeGreaterThan(0);
-    expect(queries).toEqual([
-      { model: 'aura-asteria-en', encoding: 'mp3', sample_rate: '24000', bit_rate: '64000' },
-    ]);
+    expect(queries).toEqual([{ model: 'aura-asteria-en', encoding: 'mp3', sample_rate: '24000', bit_rate: '64000' }]);
   });
 
   // Technical: per-call options must still win, and `speaker` must not become a query
