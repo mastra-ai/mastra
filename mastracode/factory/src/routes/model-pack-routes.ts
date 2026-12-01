@@ -251,6 +251,8 @@ export function modelDefaultsRoutes({
 /**
  * Persists a session's model selection and, when the host runs the session live, switches it.
  * Returns a response to refuse the write; resolves to nothing once the selection is saved.
+ * The route's access check covers the session, not `address.threadId`: a writer must refuse a
+ * thread that does not belong to `address.sessionId` before writing to it.
  */
 export type SessionModelWriter = (args: {
   c: Context;
