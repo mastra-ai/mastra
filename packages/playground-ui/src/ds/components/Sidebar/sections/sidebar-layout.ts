@@ -107,6 +107,23 @@ export function applySidebarLayout(sections: SidebarSection[], layout: SidebarLa
     .map(({ group }) => group);
 }
 
+/** The layout a sidebar that can't be rearranged honours: placements of its optional links, nothing else. */
+export function visibilityOnly({
+  layout,
+  sections,
+}: {
+  layout: SidebarLayout;
+  sections: SidebarSection[];
+}): SidebarLayout {
+  const optional = new Set(
+    sections.flatMap(section => (section.moreLinks ?? []).map(link => getSidebarVisibilityKey(section.key, link))),
+  );
+  return {
+    ...emptySidebarLayout,
+    placements: Object.fromEntries(Object.entries(layout.placements).filter(([id]) => optional.has(id))),
+  };
+}
+
 export function setLinkPlacement({
   layout,
   id,

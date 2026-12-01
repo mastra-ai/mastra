@@ -2,6 +2,6 @@
 '@mastra/playground-ui': minor
 ---
 
-Customize sidebar now lets people arrange the whole sidebar, not only its optional links. Drag a link to reorder it or move it to another group, choose for any link whether it shows, sits in More or never shows, add, rename, reorder and delete their own groups, and reset to the default. Customize sidebar opens from the More row, which the last group gains when no group folds anything; links no longer have a right-click menu. Up and down chevrons move links and groups without dragging, and a link moved past the end of its group crosses into the next one.
+`Sidebar.Sections` takes a `reorderable` prop. With it, Customize sidebar arranges the whole sidebar: drag a link by its grip to reorder it or move it to another group (a line shows where it lands, as on dashboards), or move it with the arrow keys from the grip; choose for any link whether it shows, sits in More or never shows; add, rename, reorder and delete groups; and reset to the default. Without it, Customize sidebar shows and hides the optional `moreLinks` as before, and now has Reset too.
 
-Saved layouts keep the placements chosen before this release. `Sidebar.Sections` still takes `visibilityStorageKey`, so an app can give each person or view its own layout.
+Customize sidebar opens from More only: links no longer have a right-click menu, and the last group gains a More row when no group folds anything. Saved placements carry over.

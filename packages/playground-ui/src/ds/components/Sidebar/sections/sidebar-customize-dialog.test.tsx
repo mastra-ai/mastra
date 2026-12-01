@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../sidebar';
 import type { SidebarSection } from './sidebar-sections';
 
@@ -24,12 +24,17 @@ const sections: SidebarSection[] = [
   },
 ];
 
-function renderSidebar() {
+function renderSidebar({ reorderable = true }: { reorderable?: boolean } = {}) {
   return render(
     <Sidebar.Provider>
       <Sidebar>
         <Sidebar.Nav aria-label="Main">
-          <Sidebar.Sections sections={sections} visibilityStorageKey={storageKey} isActive={() => false} />
+          <Sidebar.Sections
+            sections={sections}
+            visibilityStorageKey={storageKey}
+            isActive={() => false}
+            reorderable={reorderable}
+          />
         </Sidebar.Nav>
       </Sidebar>
     </Sidebar.Provider>,
@@ -50,9 +55,40 @@ function sidebarLinks() {
 }
 
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('Customize sidebar', () => {
+  it('only shows and hides the optional links unless the sidebar is reorderable', async () => {
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 2,
+        placements: {},
+        linkOrder: { main: ['main:Agents', 'main:Chat'] },
+        customGroups: [],
+      }),
+    );
+    renderSidebar({ reorderable: false });
+    expect(sidebarLinks().slice(0, 2)).toEqual(['Chat', 'Agents']);
+    const dialog = await openCustomize();
+
+    expect(
+      within(dialog)
+        .getAllByRole('region')
+        .map(region => region.getAttribute('aria-label')),
+    ).toEqual(['Configure']);
+    expect(
+      within(dialog)
+        .queryAllByRole('combobox')
+        .map(select => select.getAttribute('aria-label')),
+    ).toEqual(['Sandboxes placement', 'Browsers placement']);
+    expect(within(dialog).queryByRole('button', { name: /^Move / })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'Add group' })).toBeNull();
+  });
+
   it('lists every group and link, with where each link shows', async () => {
     renderSidebar();
     const dialog = await openCustomize();
@@ -85,22 +121,48 @@ describe('Customize sidebar', () => {
     await waitFor(() => expect(within(dialog).queryByRole('region', { name: 'Daily' })).toBeNull());
   });
 
-  it('moves a link with its chevrons, across into the next group at the end of its own', async () => {
+  it('moves a link with ↑ ↓ on its grip, across into the next group at the end of its own', async () => {
     renderSidebar();
     const dialog = await openCustomize();
-    const down = () => within(dialog).getByRole('button', { name: 'Move Chat down' });
+    const grip = () => within(dialog).getByRole('button', { name: 'Move Chat' });
 
-    expect(within(dialog).getByRole('button', { name: 'Move Chat up' }).hasAttribute('disabled')).toBe(true);
-    fireEvent.click(down());
+    expect(within(dialog).queryByRole('button', { name: 'Move Chat down' })).toBeNull();
+    fireEvent.keyDown(grip(), { key: 'ArrowDown' });
     await waitFor(() => expect(sidebarLinks().slice(0, 2)).toEqual(['Agents', 'Chat']));
-    fireEvent.click(down());
+    fireEvent.keyDown(grip(), { key: 'ArrowDown' });
     await waitFor(() => expect(sidebarLinks()).toEqual(['Agents', 'Chat', 'Prompts']));
     expect(within(within(dialog).getByRole('region', { name: 'Configure' })).getByText('Chat')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(grip()));
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Move Chat up' }));
+    fireEvent.keyDown(grip(), { key: 'ArrowUp' });
     await waitFor(() =>
       expect(within(within(dialog).getByRole('region', { name: 'Top' })).getByText('Chat')).toBeTruthy(),
     );
+  });
+
+  it('drags a link by its grip, showing a line where it lands, into another group', async () => {
+    renderSidebar();
+    const dialog = await openCustomize();
+    const grip = within(dialog).getByRole('button', { name: 'Move Chat' });
+    const prompts = within(within(dialog).getByRole('region', { name: 'Configure' }))
+      .getByText('Prompts')
+      .closest<HTMLElement>('[data-customize-row]');
+    if (!prompts) throw new Error('No Prompts row');
+    vi.spyOn(prompts, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 400, 36));
+    // jsdom has no hit testing or pointer capture.
+    for (const method of ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture'] as const) {
+      Object.defineProperty(HTMLElement.prototype, method, { configurable: true, value: () => false });
+    }
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => prompts });
+    const pointer = { button: 0, pointerId: 1, isPrimary: true };
+
+    fireEvent.pointerDown(grip, { ...pointer, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(grip, { ...pointer, clientX: 10, clientY: 130 });
+    await waitFor(() => expect(dialog.querySelector('.bg-info-indicator')).not.toBeNull());
+    fireEvent.pointerUp(grip, { ...pointer, clientX: 10, clientY: 130 });
+
+    await waitFor(() => expect(sidebarLinks()).toEqual(['Agents', 'Prompts', 'Chat']));
+    expect(dialog.querySelector('.bg-info-indicator')).toBeNull();
   });
 
   it('puts every link back where it started on Reset', async () => {

@@ -1,5 +1,3 @@
-import { DragDropContext } from '@hello-pangea/dnd';
-import type { DropResult } from '@hello-pangea/dnd';
 import { useState } from 'react';
 import type { RefObject } from 'react';
 import { SidebarCustomizeGroup } from './sidebar-customize-group';
@@ -16,6 +14,8 @@ import {
 } from './sidebar-layout';
 import type { SidebarLayout } from './sidebar-layout';
 import type { SidebarSection } from './sidebar-sections';
+import { useCustomizeLinkMove } from './use-customize-link-move';
+import type { CustomizeLinkTarget } from './use-customize-link-move';
 import { Button } from '@/ds/components/Button';
 import {
   Dialog,
@@ -35,6 +35,8 @@ export type SidebarCustomizeDialogProps = {
   returnFocusRef: RefObject<HTMLElement | null>;
   sections: SidebarSection[];
   layout: SidebarLayout;
+  /** Full layout editing; otherwise only the optional links, shown or hidden. */
+  reorderable: boolean;
   onLayoutChange: (update: (layout: SidebarLayout) => SidebarLayout) => void;
 };
 
@@ -45,23 +47,33 @@ export function SidebarCustomizeDialog({
   returnFocusRef,
   sections,
   layout,
+  reorderable,
   onLayoutChange,
 }: SidebarCustomizeDialogProps) {
   const [addedKey, setAddedKey] = useState<string>();
-  const groups = applySidebarLayout(sections, layout);
+  const arranged = applySidebarLayout(sections, layout);
+  // A sidebar that can't be rearranged offers only the links it marked optional.
+  const groups = reorderable
+    ? arranged
+    : arranged
+        .map(group => ({ ...group, links: group.links.filter(link => link.optional) }))
+        .filter(group => group.links.length > 0);
 
-  function dropLink({ draggableId, destination }: DropResult) {
-    if (!destination) return;
+  const [focusGripId, setFocusGripId] = useState<string>();
+
+  const move = ({ id, toGroup, index }: { id: string; toGroup: string; index: number }) =>
     onLayoutChange(current =>
-      moveLink({
-        layout: current,
-        groups: applySidebarLayout(sections, current),
-        id: draggableId,
-        toGroup: destination.droppableId,
-        index: destination.index,
-      }),
+      moveLink({ layout: current, groups: applySidebarLayout(sections, current), id, toGroup, index }),
     );
-  }
+
+  // The line sits in a gap counted with the dragged row still in place; below it in its own group, that gap is one
+  // index lower once the row leaves.
+  const dropLink = (id: string, target: CustomizeLinkTarget) => {
+    const from = groups.find(group => group.key === target.group)?.links.findIndex(link => link.id === id) ?? -1;
+    const index = from !== -1 && target.index > from ? target.index - 1 : target.index;
+    move({ id, toGroup: target.group, index });
+  };
+  const { gripProps, moving } = useCustomizeLinkMove({ onDrop: dropLink });
 
   // An untitled group is named by where the app put it, so moving groups around doesn't rename it.
   const labelOf = (index: number) => {
@@ -72,27 +84,24 @@ export function SidebarCustomizeDialog({
     return home === sections.length - 1 ? 'Bottom' : 'Untitled group';
   };
 
-  const move = ({ id, toGroup, index }: { id: string; toGroup: string; index: number }) =>
-    onLayoutChange(current =>
-      moveLink({ layout: current, groups: applySidebarLayout(sections, current), id, toGroup, index }),
-    );
-
   // Up from a group's first row lands at the end of the group above; down from its last, at the start of the one below.
   const movesFor = (groupIndex: number) => (index: number) => {
     const group = groups[groupIndex];
     const above = groups[groupIndex - 1];
     const below = groups[groupIndex + 1];
     const id = group?.links[index]?.id ?? '';
+    const keyMove = (to: { toGroup: string; index: number }) => () => {
+      move({ id, ...to });
+      setFocusGripId(id);
+    };
     const key = group?.key ?? '';
     const last = (group?.links.length ?? 0) - 1;
     const up =
       index > 0
-        ? () => move({ id, toGroup: key, index: index - 1 })
-        : above && (() => move({ id, toGroup: above.key, index: above.links.length }));
+        ? keyMove({ toGroup: key, index: index - 1 })
+        : above && keyMove({ toGroup: above.key, index: above.links.length });
     const down =
-      index < last
-        ? () => move({ id, toGroup: key, index: index + 1 })
-        : below && (() => move({ id, toGroup: below.key, index: 0 }));
+      index < last ? keyMove({ toGroup: key, index: index + 1 }) : below && keyMove({ toGroup: below.key, index: 0 });
     return { up: up || undefined, down: down || undefined };
   };
 
@@ -108,12 +117,14 @@ export function SidebarCustomizeDialog({
         <DialogHeader>
           <DialogTitle>Customize sidebar</DialogTitle>
           <DialogDescription>
-            Drag links to reorder them or move them between groups, and choose where each one shows. Changes save
-            automatically in this browser.
+            {reorderable
+              ? 'Drag links by their grip to reorder them or move them between groups, and choose where each one shows.'
+              : 'Choose where each optional link shows.'}{' '}
+            Changes save automatically in this browser.
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="gap-3">
-          <DragDropContext onDragEnd={dropLink}>
+          <div data-customize-groups className="flex flex-col gap-3">
             {groups.map((group, index) => (
               <SidebarCustomizeGroup
                 key={group.key}
@@ -122,6 +133,11 @@ export function SidebarCustomizeDialog({
                 isFirst={index === 0}
                 isLast={index === groups.length - 1}
                 focusName={group.key === addedKey}
+                movingId={moving?.id}
+                dropIndex={moving?.target?.group === group.key ? moving.target.index : undefined}
+                focusGripId={focusGripId}
+                onGripFocused={() => setFocusGripId(undefined)}
+                gripProps={reorderable ? gripProps : undefined}
                 movesFor={movesFor(index)}
                 onPlacementChange={(id, placement) =>
                   onLayoutChange(current => setLinkPlacement({ layout: current, id, placement }))
@@ -140,10 +156,12 @@ export function SidebarCustomizeDialog({
                 onRemove={() => onLayoutChange(current => removeGroup({ layout: current, key: group.key }))}
               />
             ))}
-          </DragDropContext>
-          <Button variant="ghost" size="sm" icon={<IconPlusMedium />} onClick={addNewGroup}>
-            Add group
-          </Button>
+          </div>
+          {reorderable ? (
+            <Button variant="ghost" size="sm" icon={<IconPlusMedium />} onClick={addNewGroup}>
+              Add group
+            </Button>
+          ) : null}
         </DialogBody>
         <DialogFooter>
           <Button

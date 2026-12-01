@@ -6,6 +6,7 @@ import {
   serializeSidebarLayout,
   sidebarGroupLinks,
   storedSidebarLayoutSchema,
+  visibilityOnly,
 } from './sidebar-layout';
 import { SidebarLayoutSection } from './sidebar-layout-section';
 import type { SidebarSectionsProps } from './sidebar-sections';
@@ -16,17 +17,19 @@ export function SidebarSectionsContent({
   isActive,
   className,
   visibilityStorageKey,
+  reorderable = false,
 }: SidebarSectionsProps & { visibilityStorageKey: string }) {
   const baseId = useId();
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const customizeReturnFocusRef = useRef<HTMLElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
-  const [layout, setLayout] = useLocalStorageState({
+  const [storedLayout, setLayout] = useLocalStorageState({
     initialKey: visibilityStorageKey,
     defaultValue: emptySidebarLayout,
     schema: storedSidebarLayoutSchema,
     serialize: serializeSidebarLayout,
   });
+  const layout = reorderable ? storedLayout : visibilityOnly({ layout: storedLayout, sections });
   const linkCounts = new Map(
     sections.map(section => [section.key, section.links.length + (section.moreLinks?.length ?? 0)]),
   );
@@ -73,6 +76,7 @@ export function SidebarSectionsContent({
         returnFocusRef={customizeReturnFocusRef}
         sections={sections}
         layout={layout}
+        reorderable={reorderable}
         onLayoutChange={setLayout}
       />
     </>
