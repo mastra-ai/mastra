@@ -44,7 +44,7 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   requiredNextPhases: readonly string[];
   /** The first phase, or one Factory's code declares: it keeps its kind. */
   kindLocked: boolean;
-  /** The agents a phase can name, the default first. Without them the panel offers no agent to pick. */
+  /** The agents a phase can name, the default first. Without them the panel shows the agent the phase stores. */
   agents?: readonly PanelAgent[];
   /** The factory's skills; undefined until they load, so a skill is never flagged missing early. */
   skills: readonly PanelSkill[] | undefined;
