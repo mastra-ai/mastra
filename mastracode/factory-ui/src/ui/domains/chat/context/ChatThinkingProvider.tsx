@@ -81,7 +81,7 @@ function useDraftThinking(): Omit<ChatThinkingApi, 'sessionLevel'> {
 function useLiveThinking(): Omit<ChatThinkingApi, 'sessionLevel'> {
   const { sessionId, baseUrl, sessionEnabled } = useChatSessionContext();
   const { catalogTarget, modelScope, sessionModelsQuery } = useChatModelScope();
-  const { activeModelId, selectedPack, selectedThinkingLevel, select } = useChatModels();
+  const { activeModelId, selectedPack, selectedThinkingLevel, switching, select } = useChatModels();
   const sessionArgs = {
     agentControllerId: AGENT_CONTROLLER_ID,
     sessionId,
@@ -103,18 +103,31 @@ function useLiveThinking(): Omit<ChatThinkingApi, 'sessionLevel'> {
     personalDefaultError: sessionModelsQuery.error,
   });
   const settingsLoaded = settingsQuery.data !== undefined;
+  // The card may have moved phase since the selection was read: a level saved on that stale model would pin it.
+  const currentModel = async () => {
+    if (switching) return { modelId: activeModelId, carriesLevel: Boolean(selectedPack || followsPhaseModel) };
+    const { data } = await sessionModelsQuery.refetch();
+    const fresh = data?.modelSelection;
+    if (fresh?.kind === 'pack') {
+      const pack = data?.modelPacks?.find(candidate => candidate.id === fresh.packId);
+      return { modelId: pack?.models[0]?.modelId ?? activeModelId, carriesLevel: true };
+    }
+    if (fresh?.kind === 'model' && fresh.modelId) return { modelId: fresh.modelId, carriesLevel: true };
+    return { modelId: activeModelId, carriesLevel: false };
+  };
   return {
     level: settingsLoaded ? effective.level : undefined,
     thinkingDefault: effective.thinkingDefault,
     loadError: settingsLoaded ? effective.loadError : (settingsQuery.error ?? undefined),
     override,
     setLevel: async next => {
-      if (activeModelId) await select?.({ kind: 'model', modelId: activeModelId, thinkingLevel: next });
+      const { modelId } = await currentModel();
+      if (modelId) await select?.({ kind: 'model', modelId, thinkingLevel: next });
     },
     resetLevel: async () => {
       // A pack's or the phase's level is detached by running its model with no level of its own.
-      if ((selectedPack || followsPhaseModel) && activeModelId)
-        await select?.({ kind: 'model', modelId: activeModelId });
+      const { modelId, carriesLevel } = await currentModel();
+      if (carriesLevel && modelId) await select?.({ kind: 'model', modelId });
       await updateSettings({ thinkingLevel: null });
     },
   };
