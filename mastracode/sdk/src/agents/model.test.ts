@@ -9,7 +9,7 @@ const { appDataDir, previousEnv } = vi.hoisted(() => {
   return { appDataDir: dir, previousEnv: previous };
 });
 
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { Agent } from '@mastra/core/agent';
 import { MastraGateway } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
@@ -618,5 +618,35 @@ describe('goal judge on a deployed host', () => {
     expect(record?.pausedReason).toBeUndefined();
     expect(record?.status).toBe('done');
     expect(judgeKeys).toContain(STORED_KEY);
+  });
+
+  it("prefers the goal's judge model over the goalJudgeModel setting, falling back to the setting", async () => {
+    const settingsPath = `${appDataDir}/goal-judge-settings.json`;
+    mkdirSync(appDataDir, { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ models: { goalJudgeModel: 'openai/gpt-5.1' } }));
+
+    const agent = new Agent({
+      id: 'goal-agent',
+      name: 'goal-agent',
+      instructions: 'You work toward goals.',
+      model: createMockModel({ mockText: 'Done.' }),
+      memory: new MockMemory(),
+    });
+    const mastra = new Mastra({ agents: { 'goal-agent': agent }, storage: new InMemoryStore(), logger: false });
+    await agent.setObjective('Reach the goal', {
+      threadId: THREAD,
+      resourceId: RESOURCE,
+      judgeModelId: 'anthropic/claude-opus-5-5',
+    });
+
+    const judgeFor = async (threadId: string) => {
+      const requestContext = new RequestContext();
+      requestContext.set(MASTRA_THREAD_ID_KEY, threadId);
+      const model = await getGoalJudgeModel({ requestContext, mastra }, settingsPath);
+      return model && 'modelId' in model ? model.modelId : undefined;
+    };
+
+    expect(await judgeFor(THREAD)).toBe('claude-opus-5-5');
+    expect(await judgeFor('thread-without-goal')).toBe('gpt-5.1');
   });
 });
