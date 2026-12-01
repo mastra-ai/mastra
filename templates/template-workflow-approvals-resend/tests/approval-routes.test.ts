@@ -11,6 +11,7 @@ import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import {
   CANARY,
   CONTROL,
+  closeServer,
   form,
   gateway,
   httpFixture,
@@ -627,18 +628,12 @@ test('the gateway closes an incomplete upstream POST when the client disconnects
     incoming.once('data', () => client.destroy());
   });
   upstream.listen(0, '127.0.0.1');
-  t.after(() => {
-    upstream.closeAllConnections();
-    upstream.close();
-  });
+  t.after(() => closeServer(upstream));
   await once(upstream, 'listening');
   const address = upstream.address();
   assert.ok(address && typeof address === 'object');
   const ingress = await gateway(() => `http://127.0.0.1:${address.port}`);
-  t.after(() => {
-    ingress.server.closeAllConnections();
-    ingress.server.close();
-  });
+  t.after(() => closeServer(ingress.server));
   const client = httpRequest(`${ingress.base}/approvals/${randomUUID()}/approve`, {
     method: 'POST',
     headers: { 'Content-Type': APPROVAL_SUBMISSION_CONTENT_TYPE, 'Content-Length': '512' },

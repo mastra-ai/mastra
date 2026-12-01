@@ -49,9 +49,11 @@ class CapturedLogger extends MastraLogger {
   }
 }
 
-async function close(server: Server) {
-  server.closeAllConnections();
-  await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
+export function closeServer(server: Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close(error => (error ? reject(error) : resolve()));
+    server.closeAllConnections();
+  });
 }
 function address(server: Server, protocol = 'http') {
   const value = server.address();
@@ -207,7 +209,7 @@ export async function httpFixture(
   let local: string;
   const ingress = await gateway(() => local, stallDecisionResponse, tls);
   const origin = tls ? ingress.base : ORIGIN;
-  cleanups.push(() => close(ingress.server));
+  cleanups.push(() => closeServer(ingress.server));
   const runtime = createApprovalRuntime({
     ...runtimeOptions,
     storage,
@@ -227,7 +229,7 @@ export async function httpFixture(
   // Keep production composition and registered routes; choose a disposable socket and avoid process signal handlers.
   Object.assign(runtime.mastra.getServer()!, { port: 0, handleShutdownSignals: false });
   const server = await createNodeServer(runtime.mastra, { tools: {} });
-  cleanups.push(() => close(server as Server));
+  cleanups.push(() => closeServer(server as Server));
   if (!server.listening) await once(server, 'listening');
   await runtime.mastra.stopWorkers();
   local = address(server as Server);
