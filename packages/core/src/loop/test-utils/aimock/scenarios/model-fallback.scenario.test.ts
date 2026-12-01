@@ -1,5 +1,7 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v5';
 import { it, expect } from 'vitest';
+import { z } from 'zod/v4';
 import type { LLMock } from '@copilotkit/aimock';
 import { MockMemory } from '../../../../memory/mock';
 import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
@@ -299,5 +301,31 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
 
     expect(await output.text).toBe('Primary response');
     expect(calledModels(requests)).toEqual(['primary-model']);
+  });
+
+  it('drops null optional keys when a strict fallback model answers structured output', async () => {
+    // The primary sends a non-strict schema; the OpenAI fallback sends a strict one and answers
+    // optional keys with null, which the schema only accepts once nulls become undefined.
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().optional() }) },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    expect(object).toEqual({ reply: 'hi' });
   });
 });
