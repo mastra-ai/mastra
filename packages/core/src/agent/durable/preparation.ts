@@ -14,7 +14,7 @@ import type { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
 import { isObservationalMemoryEnabled } from '../../memory/types';
 import type { MemoryConfig, MemoryConfig as _MemoryConfig, StorageThreadType } from '../../memory/types';
-import { EntityType, SpanType, createObservabilityContext, getOrCreateSpan } from '../../observability';
+import { SpanType, createObservabilityContext } from '../../observability';
 import type { AIModelGenerationSpan, ExportedSpan, Span } from '../../observability';
 import type {
   InputProcessorOrWorkflow,
@@ -44,6 +44,8 @@ import type { MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { throwAgentRequestContextValidationError } from '../request-context-validation';
+import { openAgentRunSpan } from '../run-span';
+import type { AgentRunSpanSource } from '../run-span';
 import { SaveQueueManager } from '../save-queue';
 import { applyResolvedAgentScopes, incomingAgentScopes, resolveAgentScopes } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
@@ -569,10 +571,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // Open AGENT_RUN here so processor_run spans (and their MEMORY_OPERATION
   // children) parent to it. MODEL_GENERATION is opened later under it.
   //
-  // Mirrors non-durable Agent.stream(): forward attributes (conversationId,
-  // resolved instructions string, resolvedVersionId), metadata (entityVersionId),
-  // and the agent-level tracingPolicy so durable runs land in the same span
-  // shape as in-process runs.
+  // The stored version and tracing policy also go on the MODEL_GENERATION span and the workflow input.
   const rawConfig = typeof (agent as any).toRawConfig === 'function' ? (agent as any).toRawConfig() : undefined;
   const resolvedVersionId = rawConfig?.resolvedVersionId as string | undefined;
   const agentTracingPolicy =
@@ -606,29 +605,19 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   }
   const agentSpan = resumedSpans
     ? resumedSpans.agentSpan
-    : getOrCreateSpan({
-        type: SpanType.AGENT_RUN,
-        outcome: null,
-        name: `agent run: '${publicAgentId}'`,
-        entityType: EntityType.AGENT,
-        entityId: publicAgentId,
-        entityName: publicAgentName,
+    : openAgentRunSpan({
+        agent: agent as AgentRunSpanSource,
+        entity: { id: publicAgentId, name: publicAgentName },
+        runId,
         input: messages,
         attributes: {
           conversationId: threadId,
           instructions: instructions ? convertInstructionsToString(instructions) : '',
           ...modelSpanAttributes(model),
           ...(startingSignal ? { signal: startingSignal } : {}),
-          // @deprecated — use entityVersionId (top-level span context field) instead.
-          // Kept for backward compatibility during migration.
-          ...(resolvedVersionId ? { resolvedVersionId } : {}),
         },
-        metadata: {
-          runId,
-          resourceId,
-          threadId,
-          ...(resolvedVersionId ? { entityVersionId: resolvedVersionId } : {}),
-        },
+        legacyVersionAttribute: true,
+        metadata: { resourceId, threadId },
         tracingPolicy: agentTracingPolicy,
         tracingContext: execOptions?.tracingContext,
         tracingOptions: execOptions?.tracingOptions,
