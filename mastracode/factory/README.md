@@ -916,41 +916,9 @@ An agent id is 1–64 letters, digits, hyphens and underscores, starting with a 
 
 ### The model a phase runs on
 
-A model pack is a named list of models a run tries in order, made in the project's Settings › Models. A working phase's `runner.model` picks what the code agent runs it on, the same two choices a person has in a session:
+A working phase's `runner.model` sets what the code agent runs it on, the same choice a person makes in a session: `{ kind: 'pack', packId }` or `{ kind: 'model', modelId, thinkingLevel }`. Factory reads it each time a run resolves its model, so a card that moves on switches model, even within one session. A model a person picked in the session wins over it, and a phase without one runs on the default pack, as does a phase whose pack was deleted. Another agent working the phase runs on its own models.
 
-- `{ kind: 'pack', packId }` runs the phase on one of the project's packs, by the pack's id, with its fallback order.
-- `{ kind: 'model', modelId, thinkingLevel }` runs the phase on one model at that thinking level, with no fallbacks.
-
-A phase that names none runs on the default pack. Another agent working a phase runs on its own models, so `runner.model` configures the code agent only.
-
-A phase can name a model only when the project's work-item runs share one pack set, which is the case when its model scope is `factory` or `hybrid`. Under the `user` scope each run uses its owner's own packs and credentials, so there is no choice a phase could make for everyone:
-
-- The board catalog's `modelPacks` is empty, and the Factory UI says the project shares no packs.
-- Storing a board that names a pack or a model is refused with `422 unknown_model_pack`.
-- A phase that already names one, from before the scope changed, shows the problem in the catalog's `problems`. Its runs ignore it.
-
-Factory reads the model of the phase the card sits in each time a run resolves its model. A card that moves from one phase to the next switches model, even when both phases share a session. What a run uses is, in order:
-
-1. The pack or model a person picked in the session. It stays picked when the card moves on.
-2. The phase's pack or model.
-3. The default pack.
-
-When a pack a phase names is deleted, the phase's runs use the default pack, and the catalog's `problems` names the phase. Renaming a pack changes nothing, since the phase stores its id. A single model is not checked against a catalog: the provider says which models exist. The catalog lists the packs a phase may name in `modelPacks`, each with its `id`, `name` and `models`, and the default one in `defaultModelPackId`.
-
-A host that serves boards from Factory storage reads each project's pack set through the `projectModelPacks` option of its `ProjectBoardCache`. `projectModelPacksOf()` reads it from Factory's project storage, as `MastraFactory` does. Without the option, a phase names no model, and the catalog has no `modelPacks`, so the Factory UI shows no model row.
-
-```typescript
-import { projectModelPacksOf } from '@mastra/factory/boards/board-model-packs';
-import { ProjectBoardCache } from '@mastra/factory/boards/project-boards';
-
-const boards = new ProjectBoardCache({
-  ...options,
-  // Read again each time the project's boards are rechecked.
-  projectModelPacks: projectModelPacksOf(projectsStorage),
-});
-```
-
-Pack ids belong to one project, so `upsertBoard()` can't ship a board that names a pack to several projects. Pick a phase's pack in the board editor or through the boards API instead.
+Phases name models only where the project's runs share one pack set (`factory` or `hybrid` model scope). A host serving boards from Factory storage passes those packs with `ProjectBoardCache`'s `projectModelPacks` option, `projectModelPacksOf(projectsStorage)`. Without it, the catalog lists no `modelPacks` and a board naming one is refused with `422 unknown_model_pack`.
 
 ### Skills for custom boards
 
@@ -1126,7 +1094,7 @@ Custom phase signals and persisted tool-result ingestion use the item's installe
 
 ### Custom boards in the Factory UI
 
-`GET /web/factory/projects/:id/boards` returns the project's boards (its code boards, then its stored boards) for an authorized user: each board's `id`, `title`, `initialPhase`, declaration-ordered `phases` (with `kind`, and for working phases `role`, the `skill` the runner starts and the `agentId` that runs it), and transition topology. `agents` lists the agents a phase of the project may name, `code-agent` first. Working phases also give their `modelPackId`, and `modelPacks` and `defaultModelPackId` list the model packs a phase may name (see [Model packs on a phase](#model-packs-on-a-phase)). Handlers, policies, and prompts are never serialized. The Factory UI reads this catalog instead of assuming Work:
+`GET /web/factory/projects/:id/boards` returns the project's boards (its code boards, then its stored boards) for an authorized user: each board's `id`, `title`, `initialPhase`, declaration-ordered `phases` (with `kind`, and for working phases `role`, the `skill` the runner starts and the `agentId` that runs it), and transition topology. `agents` lists the agents a phase of the project may name, `code-agent` first. Working phases also give their `model`, and `modelPacks` and `defaultModelPackId` list the packs a phase may name (see [The model a phase runs on](#the-model-a-phase-runs-on)). Handlers, policies, and prompts are never serialized. The Factory UI reads this catalog instead of assuming Work:
 
 - Installed boards appear in the sidebar — built-ins first, then custom boards in registry order. Work keeps `/factories/:id/work` (`/factories/:id/review` redirects there, filtered to pull requests); custom boards open at `/factories/:id/boards/:boardId`. An unknown board ID or a failed catalog request shows an explicit unavailable state rather than falling back to Work.
 - Columns, phase labels, and working/terminal presentation come from the phase definitions. Card creation sends the selected `board`, so the server picks the initial phase. Card menus offer only moves the topology declares; the server still enforces policy, authorization, and revisions.

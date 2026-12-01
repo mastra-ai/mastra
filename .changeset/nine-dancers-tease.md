@@ -2,4 +2,4 @@
 'mastra': patch
 ---
 
-`mastra api factory boards <project-id>` now lists `modelPacks` and `defaultModelPackId`, the model packs a board phase may name, and each working phase's `modelPackId`.
+`mastra api factory boards <project-id>` now lists the model packs a board phase may pick and each working phase's `model`.
