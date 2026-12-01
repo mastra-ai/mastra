@@ -90,7 +90,10 @@ function useLiveThinking(): Omit<ChatThinkingApi, 'sessionLevel'> {
   };
   const settingsQuery = useAgentControllerSettings(sessionArgs);
   const { mutateAsync: updateSettings } = useUpdateAgentControllerSettingsMutation(sessionArgs);
-  const override = selectedPack ? selectedThinkingLevel : settingsQuery.data?.thinkingLevel;
+  const selection = sessionModelsQuery.data?.modelSelection;
+  // A pack or the phase's model carries its own level; otherwise the session's setting does.
+  const followsPhaseModel = selection?.kind === 'model' && selection.thinkingLevel !== undefined;
+  const override = selectedPack || followsPhaseModel ? selectedThinkingLevel : settingsQuery.data?.thinkingLevel;
   const effective = useEffectiveThinkingLevel({
     modelId: activeModelId,
     modelScope,

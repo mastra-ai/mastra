@@ -122,7 +122,7 @@ function sessionModelTarget(
       stored: selection,
       modelId: route.model.modelId,
       thinkingLevel: route.model.thinkingLevel,
-      modelSelection: { kind: 'model' },
+      modelSelection: { kind: 'model', ...route.model },
     };
   }
   const pack =
@@ -168,7 +168,10 @@ export async function readSessionModelSelection(
   const thread = await session?.thread?.getById?.({ threadId });
   const stored = parseStoredModelSelection(thread?.metadata?.[FACTORY_MODEL_SELECTION_SETTING]);
   const route = resolveModelSelection(modelPackSet, stored, session?.model.get() || undefined, phaseModel);
-  return route?.kind === 'pack' ? { kind: 'pack', packId: route.pack.id } : { kind: 'model' };
+  if (route?.kind === 'pack') return { kind: 'pack', packId: route.pack.id };
+  // The phase's single model: the session follows it, so the picker shows it rather than the session's own model.
+  if (route?.kind === 'model') return { kind: 'model', ...route.model };
+  return { kind: 'model' };
 }
 
 function personalModelDefaults(record: ModelDefaultRecord | null): PersonalModelDefaultsResponse {

@@ -85,13 +85,19 @@ export function PhaseModel({
   }
 
   const { packs, defaultPackId } = modelPacks;
-  if (packs.length === 0 && model === undefined) {
+  // With no shared packs a phase can't save a model, and its runs ignore one stored from before: only clearing it is offered.
+  if (packs.length === 0) {
     return (
       <PanelRow label={LABEL}>
         <div className="flex min-w-0 items-center gap-1">
           <Txt as="span" variant="caption" tone="muted">
-            No shared packs
+            {model ? 'Ignored, no shared packs' : 'No shared packs'}
           </Txt>
+          {model && !disabled && (
+            <Button size="sm" variant="ghost" onClick={() => onChange(undefined)}>
+              Remove
+            </Button>
+          )}
           {modelPacksHref && (
             <Button size="sm" variant="ghost" render={<LinkComponent href={modelPacksHref} />}>
               Model settings

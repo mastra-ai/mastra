@@ -224,9 +224,11 @@ describe('A phase on a pack the Factory does not share', () => {
     const user = userEvent.setup();
     renderAt(CONFIG);
 
+    // The API refuses a phase model here, so the row offers only to remove the ignored one.
     const runs = agentRuns(await openPhase('Planning', user));
-    await user.click(await planningModel(runs, 'cheap, not found'));
-    await user.click(await screen.findByRole('option', { name: 'Use the default pack' }));
+    expect(await runs.findByText('Ignored, no shared packs')).toBeInTheDocument();
+    noModelPicker(runs);
+    await user.click(runs.getByRole('button', { name: 'Remove' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));

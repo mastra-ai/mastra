@@ -5,6 +5,7 @@ import type { BoardModelPack, ModelPackSet } from '@internal/factory-contract';
 
 import { phaseModelPackSet } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
+import { FACTORY_AGENT_ID } from './define-board.js';
 import type { ProjectModelPacks } from './project-boards.js';
 import type { BoardRegistry } from './registry.js';
 
@@ -38,14 +39,16 @@ export function sameBoardModelPacks(a: BoardModelPacks | null, b: BoardModelPack
 /**
  * The working phases that name a pack outside `packs`. A phase on a single model is not checked against
  * a catalog, since which models exist is the provider's to say. It is flagged only where the project
- * shares no packs or the host serves none (`packs` null): its runs follow no phase model there.
+ * shares no packs or the host serves none (`packs` null): its runs follow no phase model there. A phase another
+ * agent works is skipped: its runs ignore the model, which stays stored for a switch back to the code agent.
  */
 export function findBoardModelPackProblems(boards: BoardRegistry, packs: BoardModelPacks | null): string[] {
   const known = new Set(packs?.modelPacks.map(pack => pack.id));
   const problems: string[] = [];
   for (const [boardId, board] of boards) {
     for (const [phaseId, phase] of Object.entries(board.phases)) {
-      const model = phase.kind === 'working' ? phase.runner.model : undefined;
+      if (phase.kind !== 'working' || (phase.runner.agentId ?? FACTORY_AGENT_ID) !== FACTORY_AGENT_ID) continue;
+      const model = phase.runner.model;
       if (model?.kind === 'model' && known.size === 0) {
         problems.push(
           `Board '${boardId}' phase '${phaseId}' names model '${model.modelId}', but this project shares no model packs for its phases: its runs ignore it.`,

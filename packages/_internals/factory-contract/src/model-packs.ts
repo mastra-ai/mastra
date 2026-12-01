@@ -34,7 +34,13 @@ export interface ModelPackSet {
   defaultModelPackId: string | null;
 }
 
-export type ResolvedModelSelection = { kind: 'pack'; packId: string } | { kind: 'model' };
+/**
+ * What a session runs on: a pack, or one model. `modelId` and `thinkingLevel` are set when that model is the
+ * one its board phase names, which the session follows without a person picking it.
+ */
+export type ResolvedModelSelection =
+  | { kind: 'pack'; packId: string }
+  | { kind: 'model'; modelId?: string; thinkingLevel?: ModelThinkingLevel };
 
 const defaultSelectionSchema = z.object({ kind: z.literal('default') });
 const packSelectionSchema = z.object({ kind: z.literal('pack'), packId: z.string().min(1) });

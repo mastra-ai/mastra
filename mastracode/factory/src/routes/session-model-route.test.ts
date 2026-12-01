@@ -185,9 +185,10 @@ describe('PUT /web/config/session-model', () => {
     expect(live.switches.at(-1)).toEqual({ modelId: 'anthropic/claude-opus-4-6', thinkingLevel: 'high' });
 
     await moveTo('polish');
-    expect(await shown()).toEqual({ kind: 'model' });
+    const phaseModel = { kind: 'model', modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' };
+    expect(await shown()).toEqual(phaseModel);
     const onModel = await putSelection(app, { kind: 'default' }, { threadId: 'run-thread' });
-    expect(await onModel.json()).toEqual({ modelSelection: { kind: 'model' } });
+    expect(await onModel.json()).toEqual({ modelSelection: phaseModel });
     expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'default' });
     expect(live.switches.at(-1)).toEqual({ modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' });
 

@@ -317,6 +317,28 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     expect(await storage.get(scope, 'chores')).toBeNull();
   });
 
+  it('keeps saving a board whose phase moved to another agent after its pack was deleted', async () => {
+    const { writes, writer, scope, boards, updateProject } = await setup({
+      agents: async () => [{ id: 'support-agent', name: 'Support' }],
+    });
+    await updateProject({ modelPackSet: { modelPacks: [strong], defaultModelPackId: strong.id } });
+    // The code agent's pack stays stored, ignored, for a switch back.
+    const supportBugs = {
+      ...bugs,
+      phases: bugs.phases.map(phase =>
+        phase.key === 'fixing'
+          ? {
+              ...phase,
+              runner: { context: 'work', agentId: 'support-agent', model: { kind: 'pack', packId: cheap.id } },
+            }
+          : phase,
+      ),
+    };
+
+    await writes.create(scope, supportBugs, writer);
+    expect((await boards.describe(scope)).details.get('bugs')?.problems).toEqual([]);
+  });
+
   it('stores the code agent as the default it is, when a board names it', async () => {
     const { writes, writer, scope, storage } = await setup();
     const named = {

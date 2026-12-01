@@ -73,8 +73,14 @@ export function PhasePanel({
   const agents = useBoardAgents(factoryId).data;
   const modelPacksQuery = useBoardModelPacks(factoryId);
   const modelPacks = panelModelPacks(modelPacksQuery);
-  // Only a phase with a model row needs the catalog, and a gateway's has thousands of models.
-  const models = useAvailableModelsQuery({ factoryProjectId: factoryId, enabled: modelPacks !== undefined }).data;
+  // Only a code agent's working phase in a project sharing packs offers models, and a gateway's catalog has thousands.
+  const agentId = phase.runner?.agentId;
+  const offersModels =
+    phase.kind === 'working' &&
+    (agentId === undefined || agentId === agents?.[0]?.id) &&
+    modelPacks?.status === 'ready' &&
+    modelPacks.packs.length > 0;
+  const models = useAvailableModelsQuery({ factoryProjectId: factoryId, enabled: offersModels }).data;
   const sources = host.sourceSuggestions;
   const exitToolId = phase.exitTool?.id ?? '';
   const skillName = phase.runner?.skill;
