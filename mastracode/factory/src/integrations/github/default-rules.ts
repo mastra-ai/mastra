@@ -1,10 +1,5 @@
 import { CLOSES_WORK_ITEM_IDS_KEY } from '@internal/factory-contract';
-import type {
-  FactoryGithubEventName,
-  FactoryGithubRuleContext,
-  FactoryRuleHandler,
-  WorkItemSourceRow,
-} from '@internal/factory-contract';
+import type { FactoryGithubEventName, FactoryGithubRuleContext, FactoryRuleHandler, WorkItemSourceRow } from '@internal/factory-contract';
 import {
   isPullRequestCard,
   isOpenPullRequestSource,
