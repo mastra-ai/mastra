@@ -41,6 +41,8 @@ for (const [network, prefix] of [
   ['::', 96],
   ['fc00::', 7],
   ['fe80::', 10],
+  // Local-use NAT64 prefix (RFC 8215).
+  ['64:ff9b:1::', 48],
   // Deprecated site-local.
   ['fec0::', 10],
   ['ff00::', 8],

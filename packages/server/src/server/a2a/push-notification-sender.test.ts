@@ -138,6 +138,7 @@ describe('DefaultPushNotificationSender', () => {
     { address: '::ffff:a9fe:a9fe', family: 6 },
     { address: 'ff02::1', family: 6 },
     { address: '64:ff9b::a00:5', family: 6 },
+    { address: '64:ff9b:1::a00:1', family: 6 },
     { address: '::127.0.0.1', family: 6 },
     { address: '2002:7f00:1::', family: 6 },
     { address: 'fec0::1', family: 6 },
