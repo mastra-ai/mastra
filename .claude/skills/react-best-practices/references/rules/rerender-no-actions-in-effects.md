@@ -9,9 +9,9 @@ tags: rerender, useEffect, useRef, event-handlers, strict-mode, mutations
 
 A user action is a write the user caused: a create mutation, a POST, a delete, a "start session". It belongs to the event that caused it. Fire it from the event handler, or from a route `action` when the user submits a form. Never fire it from a `useEffect` that runs because a component mounted.
 
-An effect runs because the component rendered, not because the user did something. React is free to run it more than once. `StrictMode` does so on purpose in development: it mounts the component, runs the cleanup, and mounts it again. A write in an effect therefore runs twice, or a `useRef` guard stops the second run and leaves the first one orphaned.
+An effect runs because the component rendered, not because the user did something. React is free to run it more than once. `StrictMode` does so on purpose in development: it mounts the component, runs the cleanup, and mounts it again. A write in an effect therefore runs twice. A `useRef` guard stops the second run, but the write still fires on every visit, not on what the user did.
 
-The guard looks like a fix but hides the bug. TanStack Query's `useMutation` detaches its observer from the in-flight mutation during the simulated unmount, and the remount does not reattach it. The callbacks passed to `mutate(vars, { onSuccess, onError })` never fire, and `isPending` and `error` never update. The request succeeds on the server while the UI shows its spinner forever.
+With `mutate`, the guard also hangs the UI. TanStack Query's `useMutation` detaches its observer from the in-flight mutation during the simulated unmount, and the remount does not reattach it. The callbacks passed to `mutate(vars, { onSuccess, onError })` never fire, and `isPending` and `error` never update. The request succeeds on the server while the UI shows its spinner forever.
 
 Effects are for synchronizing with an external system: a subscription, a socket, a DOM API. Such an effect must survive mount, cleanup, mount. Its cleanup undoes its setup, so running the pair twice leaves the same state as running it once. If an effect only works when it runs exactly once, it is not an effect.
 
@@ -62,7 +62,7 @@ function NewSessionButton({ projectId }: { projectId: string }) {
 }
 ```
 
-`mutateAsync` resolves from the mutation itself, not from the component's observer, so the navigation runs even if the button unmounts first. The component owns the failure feedback, in a `try/catch` around `mutateAsync` (see "Hooks don't own UI toasts" in `testing-bdd-no-mocks`). No route that writes on mount is needed.
+`mutateAsync` resolves from the mutation itself, not from the component's observer, so StrictMode or an unmount cannot drop the result. The component owns the failure feedback, in a `try/catch` around `mutateAsync` (see "Hooks don't own UI toasts" in `testing-bdd-no-mocks`). No route that writes on mount is needed. When the URL must stay an entry point, such as a sidebar link, a bookmark, or an email link, render the button on that page instead of writing on arrival.
 
 **Correct (a route `action` fires it when the user submits a form):**
 
