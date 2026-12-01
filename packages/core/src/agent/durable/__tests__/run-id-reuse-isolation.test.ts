@@ -151,12 +151,12 @@ describe('ownerless registry entries', () => {
 
     expect(getRunRegistryEntry(runId, bob)).toBeUndefined();
     await ensureRemoteAbortListener(pubsub, runId, bob);
-    expect(globalRunRegistry.get(runId)?.abortController).toBe(aliceController);
+    expect(getRunRegistryEntry(runId, alice)?.abortController).toBe(aliceController);
     const bobController = getRunRegistryEntry(runId, bob)?.abortController;
     expect(bobController).toBeDefined();
     expect(bobController).not.toBe(aliceController);
     deleteRunRegistryEntry(runId, bob);
-    globalRunRegistry.delete(runId);
+    deleteRunRegistryEntry(runId, alice);
   });
 
   it("observe().abort() from another app never aborts this app's run", async () => {

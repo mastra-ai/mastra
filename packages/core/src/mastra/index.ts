@@ -1,8 +1,9 @@
 import type { Agent } from '../agent';
+import { getExecutionClaimScope } from '../agent/durable/execution-fence';
 import {
   abandonDurableAgentExecutions,
   getActiveDurableAgentWorkflowExecutions,
-  getLiveExecutionOwner,
+  getExecutingInstances,
   isDurableAgentExecutionDetached,
 } from '../agent/durable/run-registry';
 import { hasDurableExecution } from '../agent/streams/execution-capability';
@@ -69,6 +70,7 @@ import { NoOpObservability, noOpLoggerContext, noOpMetricsContext } from '../obs
 import { initContextStorage } from '../observability/context-storage';
 import { resolveCurrentSpan } from '../observability/utils';
 import type { Processor } from '../processors';
+import { RequestContext } from '../request-context';
 import type { AgentScheduleHandler } from '../schedules/define';
 import { metadataEqual, targetsEqual } from '../schedules/row-diff';
 import { Schedules } from '../schedules/schedules';
@@ -887,8 +889,6 @@ const SCHEDULER_WAKE_EVENT = 'scheduler.wake';
 // Mirrors BackgroundTaskManager's grace period and the deployer's
 // `server.drainTimeout` default.
 const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000;
-
-type WorkflowEventResult = { ok: true } | { ok: false; retry: boolean };
 // A thread run still executing at shutdown is aborted and gets at least this long to wind down before its thread is
 // handed back, even when the drain budget is already spent. A tool call already executing may still finish after.
 const SHUTDOWN_THREAD_RUN_ABORT_GRACE_MIN_MS = 500;
@@ -954,6 +954,9 @@ function nextWorkflowScanDelay(intervalMs: number, dueAt: number | undefined): n
       : Math.max(MIN_WORKFLOW_SCAN_DELAY_MS, dueAt - Date.now()) * (1 + Math.random() * 0.2);
   return Math.min(interval, untilDue, MAX_TIMER_DELAY_MS);
 }
+
+/** How an instance's workers report running a workflow event (see `handleWorkflowEvent`). */
+type WorkflowEventResult = { ok: true } | { ok: false; retry: boolean };
 
 /**
  * The engine whose runs one recovery pass looks at. Default-engine passes run on the recovery leader;
@@ -8096,8 +8099,15 @@ export class Mastra<
    * @internal
    */
   public __delegateWorkflowEvent(event: Event): Promise<WorkflowEventResult> | undefined {
-    const owner = getLiveExecutionOwner(event.data);
-    if (!owner || owner === this || owner.#pubsub.__rawBus() !== this.#pubsub.__rawBus()) return undefined;
+    if (!event.runId) return undefined;
+    const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
+    const execution = getExecutionClaimScope(context, event.runId, event.data?.parentWorkflow);
+    if (!execution) return undefined;
+    const bus = this.#pubsub.__rawBus();
+    const owner = getExecutingInstances(execution.runId, execution.claim.executionId).find(
+      instance => instance.#pubsub.__rawBus() === bus,
+    );
+    if (!owner || owner === this) return undefined;
     return owner.#consumeDelegatedWorkflowEvent(event);
   }
 
