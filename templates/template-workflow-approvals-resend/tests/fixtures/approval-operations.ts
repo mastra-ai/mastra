@@ -31,7 +31,7 @@ export function environment(): NodeJS.ProcessEnv {
     FORCE_COLOR: '0',
   };
 }
-export async function command(args: string[], env: NodeJS.ProcessEnv, cwd = TEMPLATE, timeoutMs?: number) {
+export async function command(args: string[], env: NodeJS.ProcessEnv, cwd: string, timeoutMs?: number) {
   const child = spawn('npm', args, {
     cwd,
     env: { ...environment(), ...env },
@@ -54,6 +54,13 @@ export async function command(args: string[], env: NodeJS.ProcessEnv, cwd = TEMP
   checkError();
   return { code, output };
 }
+export async function copyTemplateApp(app: string): Promise<void> {
+  await cp(join(TEMPLATE, 'src'), join(app, 'src'), { recursive: true });
+  for (const file of ['package.json', 'tsconfig.json']) await cp(join(TEMPLATE, file), join(app, file));
+  await cp(join(TEMPLATE, 'scripts'), join(app, 'scripts'), { recursive: true });
+  await symlink(join(TEMPLATE, 'node_modules'), join(app, 'node_modules'), 'dir');
+}
+
 /** Runs the shipped app with local service boundaries, a fixture clock and process exit tracking. */
 export async function standalone(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'approval-operations-'));
@@ -63,10 +70,7 @@ export async function standalone(t: TestContext) {
   const provider = await notificationProvider();
   cleanup(provider.close);
   const proposals = await proposalProvider(cleanup);
-  await cp(join(TEMPLATE, 'src'), join(app, 'src'), { recursive: true });
-  for (const file of ['package.json', 'tsconfig.json']) await cp(join(TEMPLATE, file), join(app, file));
-  await cp(join(TEMPLATE, 'scripts'), join(app, 'scripts'), { recursive: true });
-  await symlink(join(TEMPLATE, 'node_modules'), join(app, 'node_modules'), 'dir');
+  await copyTemplateApp(app);
   await writeFile(
     join(app, 'src/mastra/index.ts'),
     `

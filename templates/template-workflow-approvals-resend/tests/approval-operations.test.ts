@@ -13,7 +13,7 @@ import { DISPATCHES, OUTCOMES, REQUESTS, type ApprovalRequest } from '../src/mas
 import { APPROVAL_SUBMISSION_CONTENT_TYPE } from '../src/mastra/approvals/submission.ts';
 import { RECOVERY_WORKER_NAME } from '../src/mastra/recovery-worker.ts';
 import { CANARY, CONTROL, form, httpFixture, ORIGIN, rawRequest } from './fixtures/approval-http.ts';
-import { command, SECRET, standalone } from './fixtures/approval-operations.ts';
+import { command, copyTemplateApp, SECRET, standalone } from './fixtures/approval-operations.ts';
 import { proposal } from './fixtures/approval-service.ts';
 import { until } from './fixtures/workflow-runtime.ts';
 
@@ -518,6 +518,8 @@ test('operator approves or cancels an expired request with a plain text action',
   fixture.setTime(Date.now() - 2 * 60 * 60 * 1000);
   const approve = await fixture.pending('operator-approve');
   const cancel = await fixture.pending('operator-cancel');
+  const app = join(fixture.root, 'operator-app');
+  await copyTemplateApp(app);
   const env = {
     DATABASE_PROVIDER: 'local',
     MASTRA_STORAGE_URL: `file:${fixture.root}/mastra.db`,
@@ -532,7 +534,7 @@ test('operator approves or cancels an expired request with a plain text action',
     [cancel, 'cancel'],
   ] as const) {
     assert.equal((await fixture.snapshot(entry.request.runId))!.status, 'suspended');
-    const result = await command(['run', 'approval:resolve', '--', entry.request.id, action], env);
+    const result = await command(['run', 'approval:resolve', '--', entry.request.id, action], env, app);
     assert.equal(result.code, 0, result.output);
     assert.match(result.output, /"status":"recorded"/);
     assert.equal((await fixture.approvals.repository.get(entry.request.id))!.decisionSource, 'operator');
