@@ -5,10 +5,13 @@ import {
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   knowledgePageKeyProblem,
+  compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
+  knowledgeSearchTermWeights,
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
 } from '@internal/core/knowledge-compat';
+import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -2238,59 +2241,113 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const words = knowledgeSearchWords(input.query);
     if (!words.length) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
-    const hits: KnowledgePageSearchHit[] = [];
 
-    {
+    // Builds the readable page and note sources, once to count word frequencies and once to rank.
+    const pageSource = () => {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
       const patterns = words.map(word => params.add(`%${escapeLike(word)}%`));
-      const phrasePattern = params.add(`%${escapeLike(phrase)}%`);
       const where = [`p."deletedAt" IS NULL`, `NOT p."isScope"`, filter.readable('s')];
       if (input.scopeIds?.length) where.push(`p."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
-      const anyField = patterns
-        .map(pattern => `(p."name" ILIKE ${pattern} OR p."description" ILIKE ${pattern} OR p."body" ILIKE ${pattern})`)
-        .join(' OR ');
-      where.push(`(${anyField})`);
-      const score = patterns
+      const has = patterns.map(
+        pattern => `(p."name" ILIKE ${pattern} OR p."description" ILIKE ${pattern} OR p."body" ILIKE ${pattern})`,
+      );
+      return {
+        params,
+        patterns,
+        has,
+        from: `${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId" WHERE ${where.join(' AND ')}`,
+      };
+    };
+    const noteSource = () => {
+      const params = new Params();
+      const filter = new ReadFilter(input.read, params, this.#pages);
+      const extra = [`n."deletedAt" IS NULL`, `np."deletedAt" IS NULL`];
+      if (input.scopeIds?.length) extra.push(`np."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
+      const has = words.map(word => `n."text" ILIKE ${params.add(`%${escapeLike(word)}%`)}`);
+      return { params, has, from: `${this.#visibleNotes(filter)} AND ${extra.join(' AND ')}` };
+    };
+
+    // How many searchable documents (pages and notes) there are, and how many contain each word.
+    const counts = (has: string[]) =>
+      ['COUNT(*)::int AS total', ...has.map((h, i) => `COUNT(*) FILTER (WHERE ${h})::int AS df${i}`)].join(', ');
+    const pageStats = pageSource();
+    const noteStats = noteSource();
+    const [pageCount] = await this.#rows(
+      this.#client,
+      `SELECT ${counts(pageStats.has)} FROM ${pageStats.from}`,
+      pageStats.params.values,
+    );
+    const [noteCount] = await this.#rows(
+      this.#client,
+      `SELECT ${counts(noteStats.has)} FROM ${noteStats.from}`,
+      noteStats.params.values,
+    );
+    const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+    const weights = knowledgeSearchTermWeights(
+      words.map((_, i) => stat(pageCount, `df${i}`) + stat(noteCount, `df${i}`)),
+      stat(pageCount, 'total') + stat(noteCount, 'total'),
+    );
+    const sum = (has: string[], value: (i: number) => string | number) =>
+      has.map((h, i) => `(CASE WHEN ${h} THEN ${value(i)} ELSE 0 END)`).join(' + ');
+
+    const ranked: (KnowledgeSearchRank & { hit: KnowledgePageSearchHit })[] = [];
+    {
+      const { params, patterns, has, from } = pageSource();
+      const phrasePattern = params.add(`%${escapeLike(phrase)}%`);
+      const points = patterns
         .map(
           pattern =>
             `(CASE WHEN p."name" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN p."description" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN p."body" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
         )
         .join(' + ');
-      const count = patterns
-        .map(
-          pattern =>
-            `(CASE WHEN p."name" ILIKE ${pattern} OR p."description" ILIKE ${pattern} OR p."body" ILIKE ${pattern} THEN 1 ELSE 0 END)`,
-        )
-        .join(' + ');
-      const tier = `CASE WHEN p."canonicalName" LIKE ${phrasePattern} THEN 0 ELSE 1 END`;
       const rows = await this.#rows(
         this.#client,
-        `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId" WHERE ${where.join(' AND ')} ORDER BY ${tier}, (${count}) DESC, (${score}) DESC, p."updatedAt" DESC, p."id" ASC LIMIT ${limit}`,
-        params.values,
-      );
-      for (const row of rows) hits.push({ type: 'page', page: toPage(row) });
-    }
-    if (hits.length >= limit) return hits;
-
-    {
-      const params = new Params();
-      const filter = new ReadFilter(input.read, params, this.#pages);
-      const extra = [`n."deletedAt" IS NULL`, `np."deletedAt" IS NULL`];
-      if (input.scopeIds?.length) extra.push(`np."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
-      const noteHas = words.map(word => `n."text" ILIKE ${params.add(`%${escapeLike(word)}%`)}`);
-      extra.push(`(${noteHas.join(' OR ')})`);
-      const noteScore = noteHas.map(has => `(CASE WHEN ${has} THEN 1 ELSE 0 END)`).join(' + ');
-      const rows = await this.#rows(
-        this.#client,
-        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson" FROM ${this.#visibleNotes(filter)} AND ${extra.join(' AND ')} ORDER BY (${noteScore}) DESC, n."updatedAt" DESC, n."id" DESC LIMIT ${limit - hits.length}`,
+        `SELECT * FROM (SELECT p.*, CASE WHEN p."canonicalName" LIKE ${phrasePattern} THEN 0 ELSE 1 END AS "searchTier", (${sum(has, i => `${params.add(weights[i]!)}::int`)}) AS "searchScore", (${sum(has, () => 1)}) AS "searchMatched", (${points}) AS "searchPoints" FROM ${from} AND (${has.join(' OR ')})) ranked ORDER BY "searchTier", "searchScore" DESC, "searchMatched" DESC, "searchPoints" DESC, "updatedAt" DESC, "id" COLLATE "C" ASC LIMIT ${limit}`,
         params.values,
       );
       for (const row of rows) {
-        hits.push({ type: 'note', note: toNote(row), page: toPage(parseJson<Row>(row.pageJson)) });
+        const page = toPage(row);
+        ranked.push({
+          tier: Number(row.searchTier),
+          score: Number(row.searchScore),
+          matched: Number(row.searchMatched),
+          points: Number(row.searchPoints),
+          updatedAt: page.updatedAt,
+          type: 'page',
+          id: page.id,
+          hit: { type: 'page', page },
+        });
       }
     }
-    return hits;
+    {
+      const { params, has, from } = noteSource();
+      const score = sum(has, i => `${params.add(weights[i]!)}::int`);
+      const matched = sum(has, () => 1);
+      const rows = await this.#rows(
+        this.#client,
+        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson", (${score}) AS "searchScore", (${matched}) AS "searchMatched" FROM ${from} AND (${has.join(' OR ')}) ORDER BY "searchScore" DESC, "searchMatched" DESC, n."updatedAt" DESC, n."id" COLLATE "C" ASC LIMIT ${limit}`,
+        params.values,
+      );
+      for (const row of rows) {
+        const note = toNote(row);
+        const matchedWords = Number(row.searchMatched);
+        ranked.push({
+          tier: 1,
+          score: Number(row.searchScore),
+          matched: matchedWords,
+          points: matchedWords * KNOWLEDGE_SEARCH_WEIGHTS.body,
+          updatedAt: note.updatedAt,
+          type: 'note',
+          id: note.id,
+          hit: { type: 'note', note, page: toPage(parseJson<Row>(row.pageJson)) },
+        });
+      }
+    }
+    return ranked
+      .sort(compareKnowledgeSearchHits)
+      .slice(0, limit)
+      .map(rank => rank.hit);
   }
 
   async listPageActivity(
