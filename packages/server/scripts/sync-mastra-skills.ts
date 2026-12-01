@@ -16,6 +16,8 @@ const ref = process.argv[2] ?? 'main';
 const output = join(dirname(fileURLToPath(import.meta.url)), '../src/server/mcp/official-skills.generated.ts');
 // Only the general framework skill ships in @mastra/core; mastra-factory stays MCP-only.
 const CORE_SKILL = 'mastra';
+// Upstream tests for skill scripts are not useful to agents, so neither copy ships them.
+const TEST_FILE = /\.(test|spec)\.[^/]+$/;
 const coreSkillDir = join(dirname(fileURLToPath(import.meta.url)), '../../core/skills', CORE_SKILL);
 
 const checkout = mkdtempSync(join(tmpdir(), 'mastra-skills-'));
@@ -29,7 +31,7 @@ try {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (entry.isFile()) {
+      else if (entry.isFile() && !TEST_FILE.test(entry.name)) {
         const bytes = readFileSync(path);
         const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         files[relative(root, path).split('\\').join('/')] = text;
