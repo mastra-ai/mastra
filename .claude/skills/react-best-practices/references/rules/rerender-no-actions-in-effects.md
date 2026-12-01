@@ -84,7 +84,7 @@ function NewSessionForm() {
 }
 ```
 
-Use a route `action`, not a `loader`, for a write. Loaders run on GET navigations and prefetches, so a loader that creates would create on hover.
+Use a route `action`, not a `loader`, for a write. A loader runs on every navigation to its route and revalidates after every action on the page, so a loader that creates creates again each time.
 
 **Correct (an effect that survives mount, cleanup, mount):**
 
@@ -112,3 +112,12 @@ The effect opens a connection and its cleanup closes it. StrictMode opens, close
 - A write in a `loader` instead of an `action`.
 - An effect with no cleanup that opens a connection, subscribes, or starts a timer.
 - A bug that reproduces only in development, or disappears when `StrictMode` is removed.
+
+References:
+
+- [Synchronizing with Effects: Don't use refs to prevent Effects from firing](https://react.dev/learn/synchronizing-with-effects#dont-use-refs-to-prevent-effects-from-firing)
+- [Synchronizing with Effects: Not an Effect, buying a product](https://react.dev/learn/synchronizing-with-effects#not-an-effect-buying-a-product)
+- [You Might Not Need an Effect: Sending a POST request](https://react.dev/learn/you-might-not-need-an-effect#sending-a-post-request)
+- [useEffectEvent: Using Effect Events in custom Hooks](https://react.dev/reference/react/useEffectEvent#using-effect-events-in-custom-hooks)
+- [TanStack Query: Mutations, per-call callbacks and unmount](https://tanstack.com/query/latest/docs/framework/react/guides/mutations)
+- [React Router: Actions](https://reactrouter.com/start/data/actions)
