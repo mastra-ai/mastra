@@ -16749,6 +16749,22 @@ export class Agent<
   }
 
   /**
+   * Read a durable run's output from its stream topic, from `offset` on, without taking part in its lifecycle: unlike
+   * `observe()`, ending the reader never releases the run's registry entry or clears its topics. `undefined` when this
+   * agent has no durable execution engine.
+   *
+   * @internal
+   */
+  async __readRunOutput(
+    runId: string,
+    options: { offset?: number },
+  ): Promise<{ fullStream: ReadableStream<any>; detach: () => void } | undefined> {
+    if (!this.#resolveExecutionEngine()) return undefined;
+    const observed = await this.#observeDurableRun(runId, { offset: options.offset, readOnly: true });
+    return { fullStream: observed.fullStream, detach: observed.detach };
+  }
+
+  /**
    * A replay from an offset can start past the marker of the execution that
    * took the run over, and would then accept what the lost execution still
    * publishes, its finish included. Start the reader with the floor it would
@@ -17044,9 +17060,12 @@ export class Agent<
       onError?: ({ error }: { error: Error | string }) => void | Promise<void>;
       onAbort?: (data: AgentAbortEventData) => void | Promise<void>;
       onSuspended?: (data: AgentSuspendedEventData) => void | Promise<void>;
+      /** Only read the run: never release its registry entry or clear its topics, which another reader may need. */
+      readOnly?: boolean;
     },
   ): Promise<Omit<DurableAgentStreamResult<TOutput>, 'runId'> & { runId: string; detach: () => void }> {
     const pubsub = this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub;
+    const readOnly = options?.readOnly === true;
     let memoryInfo = this.executionRunRegistry.getMemoryInfo(runId);
 
     let terminalCompleted = false;
@@ -17059,18 +17078,21 @@ export class Agent<
     const observedFence = observedEntry?.executionFence;
     const runCleanup = createRunCleanup({
       scheduleTimer: cleanup =>
-        observedFence
-          ? this.scheduleReaderCleanup(observedFence, cleanup)
-          : this.#executionStreamBus.scheduleCleanup(cleanup),
+        readOnly
+          ? undefined
+          : observedFence
+            ? this.scheduleReaderCleanup(observedFence, cleanup)
+            : this.#executionStreamBus.scheduleCleanup(cleanup),
       release: () => {
         streamCleanup?.();
         if (
-          observedFence &&
-          (this.#unverifiedReaderFences.has(observedFence) ||
-            !observedFence.ownsRunTopics() ||
-            getRunRegistryEntry(runId, this.#mastra)?.executionFence !== observedFence ||
-            (localEntry &&
-              (this.executionRunRegistry.get(runId) !== localEntry || localEntry.executionFence !== observedFence)))
+          readOnly ||
+          (observedFence &&
+            (this.#unverifiedReaderFences.has(observedFence) ||
+              !observedFence.ownsRunTopics() ||
+              getRunRegistryEntry(runId, this.#mastra)?.executionFence !== observedFence ||
+              (localEntry &&
+                (this.executionRunRegistry.get(runId) !== localEntry || localEntry.executionFence !== observedFence))))
         ) {
           return;
         }

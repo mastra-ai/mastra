@@ -1,3 +1,4 @@
+import { InMemoryServerCache } from '../cache/inmemory';
 import { getErrorFromUnknown } from '../error';
 import { withAck } from '../events/acking-callback';
 import { EventEmitterPubSub } from '../events/event-emitter';
@@ -295,6 +296,35 @@ const AGENT_THREAD_LEASE_TTL_MS = AGENT_LEASE_TTL_MS;
 const AGENT_THREAD_LEASE_RENEW_INTERVAL_MS = AGENT_LEASE_RENEW_INTERVAL_MS;
 const DURABLE_THREAD_CLAIM_WAIT_MS = 5_000;
 const DURABLE_THREAD_CLAIM_POLL_MS = 100;
+/**
+ * How long a follower leaves a run's publisher silent, after another process settled the run, before it reads the
+ * output it missed itself. A live publisher relays a settled run's last parts within a few publishes; one renewal
+ * interval is far longer, and still ends the run for followers sooner than the lease check would fail it.
+ */
+const EXECUTION_END_QUIET_MS = AGENT_THREAD_LEASE_RENEW_INTERVAL_MS;
+/** Bound on reading a settled run's missed output from its log. */
+const EXECUTION_END_READ_TIMEOUT_MS = AGENT_THREAD_LEASE_TTL_MS;
+
+/** Whether a relayed part ends its run's output, as the publishing pump decides it. */
+function endsRun(part: unknown): boolean {
+  const typed = part as { type?: string; finishReason?: string; payload?: { finishReason?: string } } | undefined;
+  if (typed?.type === 'error' || typed?.type === 'abort' || typed?.type === 'tripwire') return true;
+  return typed?.type === 'finish' && (typed.finishReason ?? typed.payload?.finishReason) !== 'tool-calls';
+}
+
+/**
+ * A settled execution's outcome as the thread run status `run-completed` reports for it. The relay's output reports a
+ * tripwire only when a `tripwire` part reached it; a step tripwire on this engine streams none and reads as a success.
+ */
+function executionEndThreadStatus(
+  status: DurableRunExecutionEndStatus,
+  trippedPart: boolean,
+): ThreadRunStatusChunk['payload']['status'] {
+  if (status === 'tripwire') return trippedPart ? 'failed' : 'success';
+  return status === 'success' ? 'success' : status === 'canceled' ? 'aborted' : 'failed';
+}
+
+const isTripwirePart = (part: unknown) => (part as { type?: unknown } | undefined)?.type === 'tripwire';
 /**
  * TTL for a suspended run's warm in-memory state — the parked thread-run record
  * (swept by #sweepStaleSuspendedRecords). The Mastra internal-workflow registry
@@ -941,6 +971,9 @@ export type AgentThreadRunRegistration = {
 
 type SerializableAgentSignal = AgentSignal & Pick<CreatedAgentSignal, 'id' | 'createdAt'>;
 
+/** @internal How a durable run's execution ended, as the process that settled it saw it. */
+export type DurableRunExecutionEndStatus = 'success' | 'failed' | 'canceled' | 'tripwire';
+
 type AgentThreadStreamRuntimeEvent =
   | {
       type: 'run-registered';
@@ -986,6 +1019,12 @@ type AgentThreadStreamRuntimeEvent =
       failure?: unknown;
     }
   | { type: 'run-suspended'; runId: string; streamId?: string }
+  /**
+   * The process that settled a durable run's execution says how it ended. Not a terminal event: the process that
+   * started the run may still be relaying its output and ends its stream itself. A follower uses it only when that
+   * process stays quiet, as it does once it has exited.
+   */
+  | { type: 'run-execution-ended'; runId: string; status: DurableRunExecutionEndStatus; generation?: number }
   | { type: 'run-discarded'; runId: string; streamId: string }
   // Without a streamId the sender found the run through the thread lease, not a stream it watches.
   | { type: 'run-abort-requested'; runId: string; streamId?: string; clearPendingSignals?: boolean }
@@ -1411,6 +1450,23 @@ export class AgentThreadStreamRuntime {
       this.#threadKey(resourceId, threadId),
       threadLeaseOwner(runId, generation, executionId),
     );
+  }
+
+  /** @internal Tell the thread's followers that a durable run's execution ended, before its thread lease is released. */
+  async publishDurableRunExecutionEnded(
+    pubsub: PubSub,
+    runId: string,
+    status: DurableRunExecutionEndStatus,
+    threadId: string,
+    resourceId?: string,
+    generation?: number,
+  ): Promise<void> {
+    await this.#publishAndWait(pubsub, this.#threadKey(resourceId, threadId), {
+      type: 'run-execution-ended',
+      runId,
+      status,
+      ...(generation === undefined ? {} : { generation }),
+    });
   }
 
   /** @internal Stop this process renewing an abandoned execution's thread lease, then release it. */
@@ -7584,6 +7640,7 @@ export class AgentThreadStreamRuntime {
     const remoteRuns = new Map<
       string,
       {
+        runId: string;
         parts: unknown[];
         waiters: Array<() => void>;
         finishWaiters: Array<() => void>;
@@ -7656,6 +7713,7 @@ export class AgentThreadStreamRuntime {
 
     const createRemoteRun = (runId: string, streamId: string, streamSeq: number): AgentThreadRunRecord<any> => {
       const remoteRun = {
+        runId,
         parts: [] as unknown[],
         waiters: [] as Array<() => void>,
         finishWaiters: [] as Array<() => void>,
@@ -7729,6 +7787,34 @@ export class AgentThreadStreamRuntime {
     const remoteRunLeaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const remoteRunLeaseWatchTokens = new Map<string, symbol>();
     const remoteRunSuspensionPrompts = new Set<string>();
+    /**
+     * Remote streams whose run another process settled (`run-execution-ended`) before their publisher ended them. Each
+     * waits for its publisher to stay quiet, then reads the output it missed from the run's log.
+     */
+    const executionEnds = new Map<
+      string,
+      {
+        runId: string;
+        status: DurableRunExecutionEndStatus;
+        timer?: ReturnType<typeof setTimeout>;
+        detach?: () => void;
+      }
+    >();
+    /** Streams ended from `run-execution-ended`: anything their publisher still sends for them is stale. */
+    const executionEndedStreamIds = new Set<string>();
+    /** Highest run-log index among the parts each remote stream received. Parts can arrive out of index order. */
+    const maxPartIndexByStreamId = new Map<string, number>();
+    /** Remote streams that received any part, the part ending their run, and a tripwire. */
+    const partsReceivedStreamIds = new Set<string>();
+    const endPartStreamIds = new Set<string>();
+    const tripwireStreamIds = new Set<string>();
+    const cancelExecutionEnd = (streamId: string) => {
+      const pending = executionEnds.get(streamId);
+      if (!pending) return;
+      executionEnds.delete(streamId);
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.detach?.();
+    };
     let currentReader: ReadableStreamDefaultReader<any> | null = null;
     let activeReaderRunId: string | null = null;
     let activeReaderStreamId: string | null = null;
@@ -7824,7 +7910,8 @@ export class AgentThreadStreamRuntime {
     };
 
     const startRemoteRunLeaseWatch = (runId: string, streamId: string) => {
-      if (hasFallbackLeaseProvider || remoteRunLeaseWatchTokens.has(streamId)) return;
+      // A settled run's end no longer depends on its lease.
+      if (hasFallbackLeaseProvider || remoteRunLeaseWatchTokens.has(streamId) || executionEnds.has(streamId)) return;
 
       const watchToken = Symbol(streamId);
       remoteRunLeaseWatchTokens.set(streamId, watchToken);
@@ -7953,6 +8040,7 @@ export class AgentThreadStreamRuntime {
 
     const discardStream = (runId: string, streamId: string) => {
       stopRemoteRunLeaseWatch(streamId);
+      cancelExecutionEnd(streamId);
       remoteRunSuspensionPrompts.delete(streamId);
       clearActiveIfCurrent(runId, streamId);
       localStreamIds.delete(streamId);
@@ -8007,6 +8095,125 @@ export class AgentThreadStreamRuntime {
       }
     };
 
+    // The agent that can read a run's log here. Only a cache every process shares numbers the frames a run's other
+    // processes published, so with a process-local one behind a cross-process pubsub there is nothing to read.
+    const runLogReader = (runId: string): Agent<any, any, any, any> | undefined => {
+      const mastra = agent.getMastraInstance?.();
+      if (!mastra || (mastra.serverCache instanceof InMemoryServerCache && reachesOtherProcesses(mastra.pubsub))) {
+        return undefined;
+      }
+      const agentId = remoteAgentIdsByRegisteredRunId.get(runId) ?? state.remoteAgentIdsByRunId.get(runId);
+      if (agentId === undefined || agentId === agent.id) return agent;
+      try {
+        return mastra.getAgentById(agentId) as Agent<any, any, any, any>;
+      } catch {
+        return undefined;
+      }
+    };
+
+    /** The run's output after the parts this subscriber received, or `undefined` when it cannot be read in time. */
+    const readMissedOutput = async (
+      runId: string,
+      streamId: string,
+      pending: NonNullable<ReturnType<typeof executionEnds.get>>,
+    ): Promise<unknown[] | undefined> => {
+      const owner = runLogReader(runId);
+      const after = maxPartIndexByStreamId.get(streamId);
+      // Received parts without a log index leave no position to read from.
+      if (!owner || (after === undefined && partsReceivedStreamIds.has(streamId))) return undefined;
+      const reader = await owner.__readRunOutput(runId, { offset: after === undefined ? 0 : after + 1 });
+      if (!reader) return undefined;
+      pending.detach = reader.detach;
+      const source = reader.fullStream.getReader();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<'timed-out'>(resolve => {
+        timer = setTimeout(() => resolve('timed-out'), EXECUTION_END_READ_TIMEOUT_MS);
+      });
+      const parts: unknown[] = [];
+      try {
+        while (true) {
+          const next = await Promise.race([source.read(), timedOut]);
+          if (next === 'timed-out') return undefined;
+          if (next.done) return parts;
+          const index = (next.value as { index?: unknown } | undefined)?.index;
+          if (typeof index === 'number' && after !== undefined && index <= after) continue;
+          parts.push(sanitizeBroadcastPart(next.value));
+          if (endsRun(next.value) && (next.value as { type?: string }).type !== 'error') return parts;
+        }
+      } finally {
+        clearTimeout(timer);
+        pending.detach = undefined;
+        reader.detach();
+      }
+    };
+
+    /** End a remote stream its run's settling process announced, once its own publisher stayed quiet. */
+    const endFromExecution = async (streamId: string, pending: NonNullable<ReturnType<typeof executionEnds.get>>) => {
+      const remoteRun = remoteRuns.get(streamId);
+      const current = () =>
+        !done &&
+        executionEnds.get(streamId) === pending &&
+        !!remoteRun &&
+        remoteRuns.get(streamId) === remoteRun &&
+        !remoteRun.done;
+      if (!remoteRun || !current()) {
+        if (executionEnds.get(streamId) === pending) executionEnds.delete(streamId);
+        return;
+      }
+      const { runId, status } = pending;
+      let missed: unknown[] | undefined;
+      try {
+        missed = await readMissedOutput(runId, streamId, pending);
+      } catch (error) {
+        agent.__getLogger?.()?.warn('Could not read the output a thread follower missed', { runId, error });
+      }
+      if (!current()) return;
+      executionEnds.delete(streamId);
+      const ended = endPartStreamIds.has(streamId) || missed?.some(endsRun);
+      const threadStatus = executionEndThreadStatus(
+        status,
+        tripwireStreamIds.has(streamId) || missed?.some(isTripwirePart) === true,
+      );
+      if (missed === undefined || (threadStatus === 'success' && !ended)) {
+        // Without the missed output, report the run as before: from its lease.
+        if (activeReaderStreamId === streamId) startRemoteRunLeaseWatch(runId, streamId);
+        return;
+      }
+      remoteRun.parts.push(...missed);
+      if (!ended && threadStatus === 'aborted') remoteRun.parts.push({ type: 'abort', runId });
+      else if (!ended && threadStatus === 'failed') {
+        remoteRun.parts.push({ type: 'error', payload: { error: new Error(`Thread run ${runId} failed`) } });
+      }
+      const failure = missed.findLast(part => (part as { type?: unknown } | undefined)?.type === 'error');
+      if (failure && options.withRunStatus) failurePartsByStreamId.set(streamId, failure);
+      remoteRunSuspensionPrompts.delete(streamId);
+      terminalEventStreamIds.add(streamId);
+      executionEndedStreamIds.add(streamId);
+      clearActiveIfCurrent(runId, streamId);
+      this.#clearSuspendedRun(state, runId);
+      remoteRun.done = true;
+      while (remoteRun.waiters.length) remoteRun.waiters.shift()?.();
+      while (remoteRun.finishWaiters.length) remoteRun.finishWaiters.shift()?.();
+      remoteRuns.delete(streamId);
+      seenStreamIds.delete(streamId);
+      await this.#drainPendingIdleSignals(state, resolvedPubSub, key, runId);
+      enqueueStatus(runId, streamId, threadStatus);
+      wake();
+    };
+
+    /** (Re)start the quiet period of a stream waiting for its publisher after its run was settled elsewhere. */
+    const armExecutionEnd = (streamId: string) => {
+      const pending = executionEnds.get(streamId);
+      if (!pending) return;
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.timer = setTimeout(() => {
+        pending.timer = undefined;
+        // In line with the subscription's events, so none of them interleaves with the missed output.
+        const ending = eventTail.then(() => endFromExecution(streamId, pending));
+        eventTail = ending.catch(() => {});
+      }, EXECUTION_END_QUIET_MS);
+    };
+
     const handleEvent = async (event: Parameters<EventCallback>[0]) => {
       if (done) return;
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
@@ -8019,7 +8226,42 @@ export class AgentThreadStreamRuntime {
         settledSignalIds.add(data.signalId);
         return;
       }
-      if ('streamId' in data && data.streamId !== undefined && supersededStreamIds.has(data.streamId)) return;
+      if (
+        'streamId' in data &&
+        data.streamId !== undefined &&
+        (supersededStreamIds.has(data.streamId) || executionEndedStreamIds.has(data.streamId))
+      ) {
+        return;
+      }
+      if (data.type === 'run-execution-ended') {
+        if (isSuperseded(data.runId, data.generation)) return;
+        const streamId = [...remoteRuns].findLast(([id, run]) => {
+          const generation = generationsByStreamId.get(id)?.generation;
+          return (
+            run.runId === data.runId &&
+            !run.done &&
+            !executionEnds.has(id) &&
+            (data.generation === undefined || generation === undefined || generation <= data.generation)
+          );
+        })?.[0];
+        if (streamId === undefined) return;
+        if (deferredRunsByStreamId.has(streamId)) {
+          // A replayed run whose publisher is gone. A successful one is in storage; nothing else saved its parts.
+          discardDeferredRun(streamId);
+          seenStreamIds.delete(streamId);
+          terminalEventStreamIds.add(streamId);
+          executionEndedStreamIds.add(streamId);
+          clearActiveIfCurrent(data.runId, streamId);
+          enqueueStatus(data.runId, streamId, executionEndThreadStatus(data.status, tripwireStreamIds.has(streamId)));
+          wake();
+          return;
+        }
+        if (!runLogReader(data.runId)) return;
+        stopRemoteRunLeaseWatch(streamId);
+        executionEnds.set(streamId, { runId: data.runId, status: data.status });
+        armExecutionEnd(streamId);
+        return;
+      }
       if (
         (data.type === 'run-completed' || data.type === 'run-aborted') &&
         data.superseded &&
@@ -8197,11 +8439,21 @@ export class AgentThreadStreamRuntime {
         }
         remoteRun.parts.push(data.part);
         while (remoteRun.waiters.length) remoteRun.waiters.shift()?.();
+        partsReceivedStreamIds.add(data.streamId);
+        const index = (data.part as { index?: unknown } | undefined)?.index;
+        if (typeof index === 'number' && index > (maxPartIndexByStreamId.get(data.streamId) ?? -Infinity)) {
+          maxPartIndexByStreamId.set(data.streamId, index);
+        }
+        if (endsRun(data.part)) endPartStreamIds.add(data.streamId);
+        if (isTripwirePart(data.part)) tripwireStreamIds.add(data.streamId);
+        // Its publisher is still relaying the run: give it the time to end the stream itself.
+        armExecutionEnd(data.streamId);
         return;
       }
       if (data.type === 'run-failed') {
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
         stopRemoteRunLeaseWatch(eventStreamId);
+        cancelExecutionEnd(eventStreamId);
         remoteRunSuspensionPrompts.delete(eventStreamId);
         clearActiveIfCurrent(data.runId, data.streamId);
         if (deferredRunsByStreamId.has(eventStreamId)) {
@@ -8242,6 +8494,7 @@ export class AgentThreadStreamRuntime {
       if (data.type === 'run-completed' || data.type === 'run-aborted' || data.type === 'run-suspended') {
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
         stopRemoteRunLeaseWatch(eventStreamId);
+        cancelExecutionEnd(eventStreamId);
         remoteRunSuspensionPrompts.delete(eventStreamId);
         const deferredRecord = deferredRunsByStreamId.get(eventStreamId);
         // Why a failed run failed goes with its outcome, even when its unsaved parts don't replay: a subscriber that
@@ -8612,6 +8865,7 @@ export class AgentThreadStreamRuntime {
       remoteRunLeaseTimers.clear();
       remoteRunLeaseWatchTokens.clear();
       remoteRunSuspensionPrompts.clear();
+      for (const streamId of [...executionEnds.keys()]) cancelExecutionEnd(streamId);
       control.references--;
       control.observers--;
       // With no observer left, remote terminal events go unseen: stop trusting

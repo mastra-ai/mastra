@@ -7,6 +7,7 @@ import { RequestContext } from '../../request-context';
 import { matchesRunFence } from '../../storage/run-fencing';
 import { isWorkflowStepConflictError } from '../../storage/workflow-step-guard';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import type { DurableRunExecutionEndStatus } from '../thread-stream-runtime';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import {
   DURABLE_PARTICIPANT_FENCES,
@@ -244,6 +245,15 @@ export function endFailedIteration(mastra: Mastra, event: Event): void {
   endFailedSpans(mastra, event);
 }
 
+/** A model error, an abort and a tripwire end the loop like an answer does; only the final step result tells them apart. */
+function executionEndStatus(event: Event): DurableRunExecutionEndStatus {
+  const result = event.data?.prevResult;
+  const reason = result?.output?.stepResult?.reason;
+  if (event.type === 'workflow.fail' || result?.status === 'failed' || reason === 'error') return 'failed';
+  if (result?.status === 'canceled' || reason === 'abort') return 'canceled';
+  return reason === 'tripwire' ? 'tripwire' : 'success';
+}
+
 /** Called only after the root terminal handler has persisted and published its outcome. */
 export async function settleEventedDurableExecution(mastra: Mastra, event: Event): Promise<void> {
   if (!isRootTerminal(event)) return;
@@ -303,6 +313,23 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
   // After that barrier, so a retry of this delivery cannot end the run's spans twice.
   if (event.type === 'workflow.fail' && !released) endFailedSpans(mastra, event);
   if (claim.threadId && event.type !== 'workflow.suspend') {
+    // Followers learn how the run ended even when the process that started it, the only one relaying its output to
+    // the thread, is gone. A lost announcement leaves them the lease check, so it must not stop the release.
+    await agentThreadStreamRuntime
+      .publishDurableRunExecutionEnded(
+        mastra.pubsub,
+        event.runId,
+        executionEndStatus(event),
+        claim.threadId,
+        claim.resourceId,
+        claim.generation,
+      )
+      .catch(error =>
+        mastra.getLogger()?.warn('Failed to announce the end of a durable run on its thread', {
+          runId: event.runId,
+          error,
+        }),
+      );
     await agentThreadStreamRuntime.releaseDurableThreadLease(
       mastra.pubsub,
       event.runId,
