@@ -2920,8 +2920,10 @@ export class FactoryDecisionDispatcher {
     }
     // A move that waits out the card's run and finds the card already there (Factory's reviewer sent
     // it back to the same phase first, say) only delivers its message, into whatever runs there now.
+    // A re-entry still moves: entering the phase again is what it asks for.
     const arrived =
       decision.afterRun === true &&
+      decision.reenter !== true &&
       boardForWorkItem(item) === decision.board &&
       item.stages.length === 1 &&
       item.stages[0] === decision.stage;
