@@ -256,6 +256,83 @@ describe('Agent-level skills wiring', () => {
         ]),
       });
     });
+
+    it('loads code-defined skill files on demand when the model reads them', async () => {
+      // 1x1 transparent PNG
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const logo = vi.fn(async () => new Uint8Array(png));
+      const guide = vi.fn(async () => 'unused');
+      const manual = vi.fn(async (): Promise<Uint8Array> => {
+        throw new Error('storage offline');
+      });
+      const reads = [
+        { skillName: 'brand', path: 'assets/logo.png' },
+        { skillName: 'brand', path: 'assets/manual.pdf' },
+      ];
+      const prompts: any[] = [];
+      const model = new MockLanguageModelV2({
+        doGenerate: async ({ prompt }) => {
+          prompts.push(prompt);
+          const first = prompts.length === 1;
+          return {
+            content: first
+              ? [
+                  { type: 'tool-call', toolCallId: 'activate', toolName: 'skill', input: '{"name":"brand"}' },
+                  ...reads.map((input, i) => ({
+                    type: 'tool-call' as const,
+                    toolCallId: `read-${i}`,
+                    toolName: 'skill_read',
+                    input: JSON.stringify(input),
+                  })),
+                ]
+              : [{ type: 'text', text: 'done' }],
+            finishReason: first ? 'tool-calls' : 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            rawCall: { rawPrompt: prompt, rawSettings: {} },
+            warnings: [],
+          };
+        },
+      });
+
+      const agent = new Agent({
+        id: 'inline-skill-loaders',
+        instructions: 'You make on-brand material.',
+        model,
+        skills: [
+          createSkill({
+            name: 'brand',
+            description: 'Use when producing on-brand material.',
+            instructions: 'Follow the brand guide.',
+            references: { 'guide.md': guide },
+            assets: { 'logo.png': logo, 'manual.pdf': manual },
+          }),
+        ],
+      });
+
+      const result = await agent.generate('Make a flyer', { maxSteps: 2 });
+      expect(result.text).toBe('done');
+
+      const toolResults = new Map<string, any>(
+        prompts[1]
+          .filter((m: any) => m.role === 'tool')
+          .flatMap((m: any) => m.content)
+          .map((part: any) => [part.toolCallId, part.output]),
+      );
+      expect(JSON.stringify(toolResults.get('activate'))).toContain('references/guide.md');
+      expect(toolResults.get('read-0')).toMatchObject({
+        type: 'content',
+        value: expect.arrayContaining([
+          expect.objectContaining({ type: 'media', mediaType: 'image/png', data: png.toString('base64') }),
+        ]),
+      });
+      expect(JSON.stringify(toolResults.get('read-1'))).toContain('File \\"assets/manual.pdf\\" not found in skill');
+      expect(logo).toHaveBeenCalledTimes(1);
+      expect(manual).toHaveBeenCalledTimes(1);
+      expect(guide).not.toHaveBeenCalled();
+    });
   });
 
   describe('agent with both inline skills and workspace', () => {

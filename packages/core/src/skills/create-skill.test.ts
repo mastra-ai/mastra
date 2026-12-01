@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 import { createSkill, isInlineSkill } from './create-skill';
 
@@ -84,6 +84,23 @@ describe('createSkill', () => {
 
     expect(skill.scripts).toEqual(['publish.sh']);
     expect(skill.assets).toEqual(['brand/logo.png']);
+  });
+
+  it('accepts file loaders without running them', () => {
+    const loader = vi.fn(async () => 'loaded');
+    const skill = createSkill({
+      name: 'brand',
+      description: 'Use when producing on-brand material.',
+      instructions: 'Follow the brand guide.',
+      references: { 'guide.md': loader },
+      scripts: { 'lint.sh': loader },
+      assets: { 'logo.png': async () => new Uint8Array([1, 2, 3]) },
+    });
+
+    expect(skill.references).toEqual(['guide.md']);
+    expect(skill.scripts).toEqual(['lint.sh']);
+    expect(skill.assets).toEqual(['logo.png']);
+    expect(loader).not.toHaveBeenCalled();
   });
 
   it.each([

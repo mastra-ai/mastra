@@ -17,9 +17,9 @@
 import { stringifyFrontmatter } from '@internal/core/frontmatter';
 
 import type { SkillSource, SkillSourceEntry, SkillSourceStat } from '../workspace/skills/skill-source';
-import type { InlineSkill } from './types';
+import type { InlineSkill, SkillFileLoader } from './types';
 
-type FileContent = string | Uint8Array;
+type FileContent = string | Uint8Array | SkillFileLoader<string | Uint8Array>;
 
 interface SkillTree {
   /** File contents keyed by skill-relative path (e.g. `SKILL.md`, `references/a/b.md`) */
@@ -120,7 +120,13 @@ export class InlineSkillSource implements SkillSource {
     return {
       name: baseName,
       type: 'file',
-      size: typeof content === 'string' ? Buffer.byteLength(content, 'utf-8') : content.byteLength,
+      // A loader-backed file's size is unknown until it is read; stat never runs the loader.
+      size:
+        typeof content === 'function'
+          ? 0
+          : typeof content === 'string'
+            ? Buffer.byteLength(content, 'utf-8')
+            : content.byteLength,
       createdAt,
       modifiedAt: createdAt,
       ...(subPath === 'SKILL.md' ? { mimeType: 'text/markdown' } : {}),
@@ -129,9 +135,36 @@ export class InlineSkillSource implements SkillSource {
 
   async readFile(path: string): Promise<string | Buffer> {
     const resolved = this.#resolve(path);
-    const content = resolved?.tree.files.get(resolved.subPath);
-    if (content === undefined) throw this.#enoent(path);
+    const stored = resolved?.tree.files.get(resolved.subPath);
+    if (stored === undefined) throw this.#enoent(path);
+    const content = typeof stored === 'function' ? await this.#load(path, stored) : stored;
     return typeof content === 'string' ? content : Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+  }
+
+  /**
+   * Whether reading this path runs a loader. Search indexing skips such files
+   * so their loaders only run when the agent reads them.
+   */
+  isDeferred(path: string): boolean {
+    const resolved = this.#resolve(path);
+    return typeof resolved?.tree.files.get(resolved.subPath) === 'function';
+  }
+
+  async #load(path: string, loader: SkillFileLoader<string | Uint8Array>): Promise<string | Uint8Array> {
+    let content: unknown;
+    try {
+      // Run inside the promise chain so a loader that throws synchronously rejects too.
+      content = await Promise.resolve().then(loader);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to load skill file ${path}: ${message}`, { cause: error });
+    }
+    if (typeof content !== 'string' && !(content instanceof Uint8Array)) {
+      throw new Error(
+        `Skill file loader for ${path} returned ${content === null ? 'null' : typeof content}; expected string or Uint8Array`,
+      );
+    }
+    return content;
   }
 
   async readdir(path: string): Promise<SkillSourceEntry[]> {

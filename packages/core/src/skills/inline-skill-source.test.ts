@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import { createSkill } from './create-skill';
 import { InlineSkillSource } from './inline-skill-source';
@@ -211,6 +211,101 @@ describe('InlineSkillSource', () => {
 
     it('does not serve a directory as a file', async () => {
       await expect(releaseSource.readFile('inline/release/references/checks')).rejects.toThrow('ENOENT');
+    });
+  });
+
+  describe('file loaders', () => {
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+
+    function brandSource(files: { guide?: () => unknown; logo?: () => unknown; lint?: () => unknown } = {}) {
+      const guide = vi.fn(files.guide ?? (() => '# Brand guide'));
+      const logo = vi.fn(files.logo ?? (async () => bytes));
+      const lint = vi.fn(files.lint ?? (() => '#!/bin/sh\nlint'));
+      const source = new InlineSkillSource([
+        createSkill({
+          name: 'brand',
+          description: 'Use when producing on-brand material.',
+          instructions: 'Follow the brand guide.',
+          references: { 'guide.md': guide as () => string },
+          scripts: { 'lint.sh': lint as () => string },
+          assets: { 'logo.png': logo as () => Promise<Uint8Array>, 'inline.txt': 'inline' },
+        }),
+      ]);
+      return { source, guide, logo, lint };
+    }
+
+    it('lists, stats, and checks loader-backed files without running the loaders', async () => {
+      const { source, guide, logo, lint } = brandSource();
+
+      expect(await source.readdir('inline/brand/assets')).toEqual(
+        expect.arrayContaining([
+          { name: 'logo.png', type: 'file' },
+          { name: 'inline.txt', type: 'file' },
+        ]),
+      );
+      expect(await source.exists('inline/brand/references/guide.md')).toBe(true);
+      expect(await source.stat('inline/brand/assets/logo.png')).toMatchObject({
+        name: 'logo.png',
+        type: 'file',
+        size: 0,
+      });
+      expect(source.isDeferred('inline/brand/assets/logo.png')).toBe(true);
+      expect(source.isDeferred('inline/brand/assets/inline.txt')).toBe(false);
+      expect(source.isDeferred('inline/brand/SKILL.md')).toBe(false);
+      expect(source.isDeferred('inline/brand/assets/missing.png')).toBe(false);
+
+      expect(guide).not.toHaveBeenCalled();
+      expect(logo).not.toHaveBeenCalled();
+      expect(lint).not.toHaveBeenCalled();
+    });
+
+    it('runs the loader on every read without caching', async () => {
+      const { source, guide, lint } = brandSource();
+
+      expect(await source.readFile('inline/brand/references/guide.md')).toBe('# Brand guide');
+      expect(await source.readFile('inline/brand/references/guide.md')).toBe('# Brand guide');
+      expect(guide).toHaveBeenCalledTimes(2);
+      expect(lint).not.toHaveBeenCalled();
+    });
+
+    it('returns bytes from an async loader as a Buffer', async () => {
+      const { source, logo } = brandSource();
+
+      const asset = await source.readFile('inline/brand/assets/logo.png');
+      expect(Buffer.isBuffer(asset)).toBe(true);
+      expect([...(asset as Buffer)]).toEqual([...bytes]);
+      expect(logo).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      [
+        'rejects',
+        async () => {
+          throw new Error('storage offline');
+        },
+      ],
+      [
+        'throws synchronously',
+        () => {
+          throw new Error('storage offline');
+        },
+      ],
+    ])('reports a loader that %s as a read error naming the file', async (_label, loader) => {
+      const { source } = brandSource({ logo: loader });
+
+      const error = await source.readFile('inline/brand/assets/logo.png').catch(e => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toBe('Failed to load skill file inline/brand/assets/logo.png: storage offline');
+      expect(error.cause).toBeInstanceOf(Error);
+      expect(error.cause.message).toBe('storage offline');
+    });
+
+    it('rejects a loader result that is not text or bytes', async () => {
+      const { source } = brandSource({ guide: () => 42 });
+
+      await expect(source.readFile('inline/brand/references/guide.md')).rejects.toThrow(
+        'Skill file loader for inline/brand/references/guide.md returned number; expected string or Uint8Array',
+      );
     });
   });
 });
