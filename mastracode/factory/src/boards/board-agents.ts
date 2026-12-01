@@ -28,7 +28,8 @@ export function boardAgentsOf(projectAgents: unknown): readonly BoardAgent[] {
     if (listed.has(agent.id)) throw new Error(`Project agent '${agent.id}' is listed twice.`);
     listed.add(agent.id);
     // A host that lists the code agent without a name leaves it the name Factory gives it.
-    agents.set(agent.id, { ...agents.get(agent.id), ...agent });
+    const name = agent.name ?? agents.get(agent.id)?.name;
+    agents.set(agent.id, name === undefined ? { id: agent.id } : { id: agent.id, name });
   }
   return [...agents.values()];
 }
