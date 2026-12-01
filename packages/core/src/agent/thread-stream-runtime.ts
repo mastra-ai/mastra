@@ -585,6 +585,12 @@ type ThreadControlSubscription = {
   ownedRunIds: Set<string>;
   admittedSignalIds: Set<string>;
   /**
+   * Ids a `signals-cancelled` event named. A forward whose insert failed is
+   * reopened to redelivery in `admittedSignalIds` only when it is not one of
+   * these: a cancel handled while that insert waited deleted nothing.
+   */
+  cancelledSignalIds: Set<string>;
+  /**
    * Runs this process lost to an execution elsewhere while idle messages or
    * continuations stayed queued here, keyed to the lost execution's stream.
    * The successor's terminal event drains those queues; the lost stream's own
@@ -2349,44 +2355,53 @@ export class AgentThreadStreamRuntime {
         if (!answersTo(runId)) {
           return;
         }
-        // Queued input waits for the run in flight here, as `queueSignal` on this process would. A run that already
-        // ended takes it below for the thread's next turn.
-        const live = data.queued ? state.threadRunsById.get(runId) : undefined;
-        if (live && state.activeThreadRunIds.get(key) === runId && this.#isThreadBlockingRun(state, live)) {
+        // Queued input waits for the run in flight here, as `queueSignal` on this process would, even when it was
+        // addressed to another run of the thread (one parked on an approval while a later run took the thread). With
+        // no run in flight, it takes the path below for the thread's next turn.
+        const activeRunId = data.queued ? state.activeThreadRunIds.get(key) : undefined;
+        const live = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
+        if (live && this.#isThreadBlockingRun(state, live)) {
           const signal = createSignal(data.signal);
           subscription.admittedSignalIds.add(signal.id);
+          // Under the addressed run: the sender holds its copy until the run it forwarded to admits it.
           const admit = () => {
             if (this.#pendingUserMessageChunk(runId, signal, 'pending')) {
               this.#publish(pubsub, key, { type: 'user-message-admitted', signalId: signal.id, admittedRunId: runId });
             }
           };
+          // Shown queued to the thread's subscribers as `queueSignal` shows it for a plain run, since a sender that
+          // forwards from its drain never showed it. A queued row is never claimed, so no run is told it committed.
+          const admitStored = () => {
+            this.#publishPendingUserMessage(pubsub, key, live.runId, signal, 'queued');
+            admit();
+          };
           // A sender that stored a queued row left it to the store, which hands it to the thread's next run.
-          if (data.stored) return admit();
+          if (data.stored) return admitStored();
           const liveStore = this.#signalsStoreOf(live);
           if (!liveStore) {
-            this.queueSignal(live.agent, signal, { runId }, pubsub);
+            this.queueSignal(live.agent, signal, { runId: live.runId }, pubsub);
             return admit();
           }
           // A sender that did not know the run keeps its signals in storage sent the input only in this event. On the
-          // evented engine it becomes a queued row here, so a crash of this process does not lose it.
+          // evented engine it becomes a queued row here, so a crash of this process does not lose it. The insert joins
+          // the thread's writes now, so a cancel handled after this event deletes the row.
+          const to = { runId: live.runId, agent: live.agent };
+          const written = this.#enqueueStoredSignal(state, key, liveStore, signal, to, true);
           return {
             settled: (async () => {
-              const store = await liveStore;
-              if (!store) {
-                this.queueSignal(live.agent, signal, { runId }, pubsub);
-                return admit();
-              }
               try {
-                const to = { runId, agent: live.agent };
-                if ((await this.#enqueueStoredSignal(state, key, store, signal, to, true)) === 'run-closed') {
+                if ((await written) === 'run-closed') {
                   // The run ended before the write, so the input is the thread's next turn, kept as a pending row
                   // like an unmarked forward that arrives too late.
-                  await this.#storeLeftoverSignal(state, pubsub, key, live, signal, store);
+                  await this.#storeLeftoverSignal(state, pubsub, key, live, signal, liveStore);
+                  // The leftover is presented under the run that closed, which settles the sender only when it is
+                  // the run the sender forwarded to.
+                  if (live.runId !== runId) admit();
                   return;
                 }
               } catch (error) {
-                // No row was stored, so a redelivery of the event may store it.
-                subscription.admittedSignalIds.delete(signal.id);
+                // No row was stored, so a redelivery of the event may store it, unless a cancel named it meanwhile.
+                if (!subscription.cancelledSignalIds.has(signal.id)) subscription.admittedSignalIds.delete(signal.id);
                 live.agent.__getLogger?.()?.warn?.('Could not store a queued signal forwarded to a running run', {
                   runId,
                   signalId: signal.id,
@@ -2394,7 +2409,7 @@ export class AgentThreadStreamRuntime {
                 });
                 throw error;
               }
-              admit();
+              admitStored();
             })(),
           };
         }
@@ -2429,7 +2444,10 @@ export class AgentThreadStreamRuntime {
       } else if (data?.type === 'signals-cancelled') {
         for (const id of data.signalIds) this.#settleForwardedIdleSignal(state, key, id);
         // A backend retry can deliver the original enqueue after its cancellation.
-        for (const id of data.signalIds) subscription.admittedSignalIds.add(id);
+        for (const id of data.signalIds) {
+          subscription.admittedSignalIds.add(id);
+          subscription.cancelledSignalIds.add(id);
+        }
         // Cancelled in the store here even when the canceller shares it: a canceller whose agent keeps its signals
         // in memory only cancelled its own queues. The store returns only the rows this call deleted, so nothing
         // is announced twice.
@@ -2576,6 +2594,7 @@ export class AgentThreadStreamRuntime {
       observers: 0,
       ownedRunIds,
       admittedSignalIds: new Set(),
+      cancelledSignalIds: new Set(),
       successorRunIds: new Map(),
       supersedingRunIds: new Map(),
       unsubscribe: () => {
@@ -2611,6 +2630,7 @@ export class AgentThreadStreamRuntime {
       return;
     subscription.ownedRunIds.clear();
     subscription.admittedSignalIds.clear();
+    subscription.cancelledSignalIds.clear();
     state.locallyQueuedSignalIdsByThread.delete(key);
     if (subscription.observers) return;
     state.threadControlSubscriptions.delete(key);
@@ -5109,8 +5129,8 @@ export class AgentThreadStreamRuntime {
           return;
         }
       } catch (error) {
-        // No row was stored, so a redelivery of the event may store it.
-        subscription.admittedSignalIds.delete(data.signal.id);
+        // No row was stored, so a redelivery of the event may store it, unless a cancel named it meanwhile.
+        if (!subscription.cancelledSignalIds.has(data.signal.id)) subscription.admittedSignalIds.delete(data.signal.id);
         run.agent
           .__getLogger?.()
           ?.warn?.('Could not store a signal forwarded to a running run', { runId, signalId: signal.id, error });
@@ -6756,7 +6776,11 @@ export class AgentThreadStreamRuntime {
    * with its oldest pending row as input, else a queued continuation, else a
    * queued message, else release the lease. Rows are neither moved nor
    * deleted here: the follow-up's first model request claims every pending
-   * row of the thread.
+   * row of the thread. A row still queued at this read, because the ended
+   * run's close has not landed, is not delivered twice: saving the
+   * follow-up's input under the row's id moves the row into the thread in
+   * every store, and a follow-up that keeps its signals in storage counts the
+   * id as consumed, so its claims never return it.
    *
    * `freshLease` is for a check that a late send triggered after the run's own
    * check: the ended run's lease may be gone, so it is acquired fresh, and

@@ -9,6 +9,7 @@ import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import type { Agent } from '../agent';
 import { createSignal } from '../signals';
+import type { ThreadSignalsStore } from '../stored-signals';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { ControlledLeasePubSub, createFakeThreadRun, nextTick, waitForCondition } from './signals-test-utils';
 
@@ -16,6 +17,12 @@ const resourceId = 'queue-lease-resource';
 const threadId = 'queue-lease-thread';
 const key = `${resourceId}\u0000${threadId}`;
 const topic = `agent.thread-stream.${encodeURIComponent(key)}`;
+
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => (release = resolve));
+  return { promise, release };
+}
 
 describe('Agent signals: queueSignal across processes', () => {
   beforeEach(() => {
@@ -234,6 +241,257 @@ describe('Agent signals: queueSignal across processes', () => {
     expect(stream).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(stream.mock.calls[0]![0])).toContain('left for the next turn');
   });
+
+  /**
+   * A run in flight here registered before its store resolved: the first resolution waits for the test, later ones
+   * find the in-memory store. `checkEnded` opens when the run's end-of-run check released the thread's lease or
+   * started a turn; `failed` when a forwarded signal could not be stored.
+   */
+  async function runResolvingItsStore(agentId: string) {
+    const pubsub = new ControlledLeasePubSub();
+    const runtime = new AgentThreadStreamRuntime();
+    const checkEnded = gate();
+    const failed = gate();
+    const stream = vi.fn(async () => {
+      checkEnded.release();
+      throw new Error('next turn started');
+    });
+    const logger = {
+      warn: (message: string) => {
+        if (message.startsWith('Could not store')) failed.release();
+      },
+    };
+    const agent = { id: agentId, stream, __getLogger: () => logger } as unknown as Agent<any, any, any, any>;
+    const memory = new InMemoryMemory({ db: new InMemoryDB() });
+    await memory.saveThread({ thread: { id: threadId, resourceId, createdAt: new Date(), updatedAt: new Date() } });
+    await memory.setSignalRun({ threadId, runId: 'owner-run' });
+    const threadStore: ThreadSignalsStore = { store: memory, threadId, resourceId };
+    let resolveStore!: (store: ThreadSignalsStore | undefined) => void;
+    const firstResolution = new Promise<ThreadSignalsStore | undefined>(resolve => (resolveStore = resolve));
+    let resolutions = 0;
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => (finish = resolve));
+    pubsub.owners.set(key, 'owner-run');
+    runtime.registerRun(
+      agent,
+      createFakeThreadRun('owner-run', finished),
+      { memory: { resource: resourceId, thread: threadId } } as any,
+      pubsub,
+      {
+        resolveSignalsStore: () => (resolutions++ === 0 ? firstResolution : Promise.resolve(threadStore)),
+      } as any,
+    );
+    await pubsub.flush();
+    vi.spyOn(pubsub, 'releaseLease').mockImplementation(async (leaseKey, owner) => {
+      await ControlledLeasePubSub.prototype.releaseLease.call(pubsub, leaseKey, owner);
+      checkEnded.release();
+    });
+    const deliver = (signal: ReturnType<typeof createSignal>, queued: boolean) =>
+      pubsub.publish(topic, {
+        type: 'signal-enqueued',
+        data: {
+          type: 'signal-enqueued',
+          runId: 'owner-run',
+          signal,
+          sourceId: 'other-process',
+          ...(queued ? { queued } : {}),
+        },
+      });
+    const cancel = (signalIds: string[]) =>
+      pubsub.publish(topic, { type: 'signals-cancelled', data: { type: 'signals-cancelled', signalIds } });
+    /** Resolves once a published event's data matches. */
+    const published = (match: (data: any) => boolean) => {
+      const seen = gate();
+      vi.spyOn(pubsub, 'publish').mockImplementation(async (publishTopic, event) => {
+        if (match(event.data)) seen.release();
+        return ControlledLeasePubSub.prototype.publish.call(pubsub, publishTopic, event);
+      });
+      return seen.promise;
+    };
+    return {
+      pubsub,
+      stream,
+      memory,
+      threadStore,
+      resolveStore,
+      finish,
+      checkEnded,
+      failed,
+      deliver,
+      cancel,
+      published,
+    };
+  }
+
+  /**
+   * Spies on a store call, running the in-memory store's own method. `reached(match)` resolves with the answer of the
+   * first call whose arguments match, once that call settled.
+   */
+  function observe<M extends 'enqueuePendingSignal' | 'cancelPendingSignals' | 'listPendingSignals'>(
+    memory: InMemoryMemory,
+    method: M,
+  ) {
+    const calls: Array<{ args: any; answer: Promise<any> }> = [];
+    const waiters: Array<{ match: (args: any) => boolean; reached: (answer: Promise<any>) => void }> = [];
+    vi.spyOn(memory, method).mockImplementation(((args: any) => {
+      const answer = (InMemoryMemory.prototype[method] as (args: any) => Promise<any>).call(memory, args);
+      calls.push({ args, answer });
+      for (const waiter of [...waiters]) {
+        if (!waiter.match(args)) continue;
+        waiters.splice(waiters.indexOf(waiter), 1);
+        waiter.reached(answer);
+      }
+      return answer;
+    }) as any);
+    return {
+      reached: (match: (args: any) => boolean = () => true): Promise<any> =>
+        new Promise(resolve => {
+          const call = calls.find(entry => match(entry.args));
+          if (call) resolve(call.answer);
+          else waiters.push({ match, reached: resolve });
+        }),
+    };
+  }
+
+  // A run registered before its store resolved: the cancel must not overtake the forward's insert while it resolves.
+  it('drops a marked forward cancelled while its storage-backed run in flight resolves its store', async () => {
+    const run = await runResolvingItsStore('queue-row-cancelled');
+    const enqueued = observe(run.memory, 'enqueuePendingSignal');
+    const cancelled = observe(run.memory, 'cancelPendingSignals');
+    const signal = createSignal({ type: 'user-message', contents: 'cancelled while queued' });
+    const announced = run.published(
+      data =>
+        data?.type === 'user-message-presentation' &&
+        data.chunk?.type === 'data-user-message-cancelled' &&
+        data.chunk.data?.id === signal.id,
+    );
+
+    await run.deliver(signal, true);
+    await run.cancel([signal.id]);
+    await run.pubsub.flush();
+    run.resolveStore(run.threadStore);
+    await Promise.all([enqueued.reached(), cancelled.reached()]);
+
+    expect((await run.memory.listPendingSignals({ threadId })).map(row => row.id)).toEqual([]);
+    await announced;
+
+    // The end-of-run check reads the thread's rows and starts a turn with what it finds.
+    const listed = observe(run.memory, 'listPendingSignals');
+    run.finish();
+    const rows: Array<{ id: string }> = await listed.reached();
+    expect(rows.map(row => row.id)).not.toContain(signal.id);
+    // Nor does a copy queued in this process start a turn once the rows are read.
+    await run.checkEnded.promise;
+    expect(run.stream).not.toHaveBeenCalled();
+  });
+
+  // The cancel is handled while the insert waits for the store, so it deletes nothing; the failed insert must not
+  // reopen the cancelled input to a broker's redelivery of the enqueue.
+  it.each([
+    ['marked', 'its store resolves to nothing'],
+    ['marked', 'its insert fails'],
+    ['unmarked', 'its store resolves to nothing'],
+    ['unmarked', 'its insert fails'],
+  ] as const)(
+    'keeps a cancelled %s forward cancelled when %s and the enqueue is delivered again',
+    async (marked, failure) => {
+      const queued = marked === 'marked';
+      const run = await runResolvingItsStore(`queue-row-cancel-redelivered-${queued}`);
+      if (failure === 'its insert fails') {
+        vi.spyOn(run.memory, 'enqueuePendingSignal').mockRejectedValueOnce(new Error('memory storage unavailable'));
+      }
+      const cancelled = observe(run.memory, 'cancelPendingSignals');
+      const signal = createSignal({ type: 'user-message', contents: 'cancelled, then delivered again' });
+
+      await run.deliver(signal, queued);
+      await run.cancel([signal.id]);
+      await run.pubsub.flush();
+      run.resolveStore(failure === 'its insert fails' ? run.threadStore : undefined);
+      await run.failed.promise;
+      await run.deliver(signal, queued);
+      // Handled after the redelivery, so its store call follows any insert the redelivery made.
+      await run.cancel(['later-cancel']);
+      await run.pubsub.flush();
+      await cancelled.reached(args => args.ids.includes('later-cancel'));
+
+      expect((await run.memory.listPendingSignals({ threadId })).map(row => row.id)).toEqual([]);
+      run.finish();
+      await run.checkEnded.promise;
+      expect(run.stream).not.toHaveBeenCalled();
+    },
+  );
+
+  // A sender that forwards from its drain after losing the lease never showed the message to the thread's subscribers.
+  it.each(['the owner stores the queued row', 'the sender stored the queued row'] as const)(
+    'shows a marked forward to its storage-backed run in flight as queued once, and tells no run it committed (%s)',
+    async storedBy => {
+      const pubsub = new ControlledLeasePubSub();
+      // Where the run's control events go, among them the hint that a row it can claim committed.
+      const runPubsub = new ControlledLeasePubSub();
+      const runtime = new AgentThreadStreamRuntime();
+      const agent = {
+        id: 'queue-row-presented',
+        stream: vi.fn(),
+        __usesSharedRunLog: () => true,
+        __getStreamBus: () => ({ forRun: () => ({ pubsub: runPubsub }) }),
+      } as unknown as Agent<any, any, any, any>;
+      const memory = new InMemoryMemory({ db: new InMemoryDB() });
+      await memory.saveThread({ thread: { id: threadId, resourceId, createdAt: new Date(), updatedAt: new Date() } });
+      await memory.setSignalRun({ threadId, runId: 'owner-run' });
+      pubsub.owners.set(key, 'owner-run');
+      runtime.registerRun(
+        agent,
+        createFakeThreadRun('owner-run', new Promise<void>(() => {})),
+        { memory: { resource: resourceId, thread: threadId } } as any,
+        pubsub,
+        { signalsStore: { store: memory, threadId, resourceId } } as any,
+      );
+      await pubsub.flush();
+      const signal = createSignal({ type: 'user-message', contents: 'shown as queued' });
+      const stored = storedBy === 'the sender stored the queued row';
+      if (stored) {
+        await memory.enqueuePendingSignal({
+          message: signal.toDBMessage({ threadId, resourceId }),
+          toRunId: 'owner-run',
+          queued: true,
+        });
+      }
+      const admitted = gate();
+      vi.spyOn(pubsub, 'publish').mockImplementation(async (publishTopic, event) => {
+        await ControlledLeasePubSub.prototype.publish.call(pubsub, publishTopic, event);
+        if (event.data?.type === 'user-message-admitted' && event.data.signalId === signal.id) admitted.release();
+      });
+
+      await pubsub.publish(topic, {
+        type: 'signal-enqueued',
+        data: {
+          type: 'signal-enqueued',
+          runId: 'owner-run',
+          signal,
+          sourceId: 'other-process',
+          queued: true,
+          ...(stored ? { stored } : {}),
+        },
+      });
+      await admitted.promise;
+
+      const presentations = pubsub.publishedData.filter(
+        data => data?.type === 'user-message-presentation' && data.chunk?.data?.id === signal.id,
+      );
+      expect(presentations).toEqual([
+        expect.objectContaining({
+          runId: 'owner-run',
+          chunk: expect.objectContaining({
+            type: 'data-user-message-pending',
+            data: expect.objectContaining({ metadata: expect.objectContaining({ status: 'queued' }) }),
+          }),
+        }),
+      ]);
+      expect(runPubsub.publishedData).toEqual([]);
+      expect((await memory.listPendingSignals({ threadId })).map(row => row.id)).toEqual([signal.id]);
+      expect(await memory.claimPendingSignals({ threadId, runId: 'owner-run', consumedIds: [] })).toEqual([]);
+    },
+  );
 
   it('still lets an unmarked forward join the run in flight', async () => {
     const pubsub = new ControlledLeasePubSub();
