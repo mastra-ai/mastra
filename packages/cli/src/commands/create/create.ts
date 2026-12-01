@@ -792,12 +792,20 @@ const postCreate = ({ projectName, packageManager }: { projectName: string; pack
 };
 
 const MONOREPO_SPECIFIER_PREFIXES = ['workspace:', 'catalog:', 'link:', 'file:'];
-const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const;
+const DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+  'overrides',
+  'resolutions',
+] as const;
 
 function findMonorepoOnlyDependencies(packageJson: Record<string, unknown>): string[] {
   const found: string[] = [];
-  for (const field of DEPENDENCY_FIELDS) {
-    const dependencies = packageJson[field];
+  const pnpmOverrides = (packageJson.pnpm as { overrides?: unknown } | undefined)?.overrides;
+  const dependencyMaps = [...DEPENDENCY_FIELDS.map(field => packageJson[field]), pnpmOverrides];
+  for (const dependencies of dependencyMaps) {
     if (!dependencies || typeof dependencies !== 'object') continue;
     for (const [name, specifier] of Object.entries(dependencies)) {
       if (typeof specifier === 'string' && MONOREPO_SPECIFIER_PREFIXES.some(prefix => specifier.startsWith(prefix))) {

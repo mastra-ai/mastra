@@ -1758,6 +1758,37 @@ describe('GitHub template validation', () => {
     expect(createOwnedStagingDirectory).not.toHaveBeenCalled();
   });
 
+  it('rejects a template whose pnpm overrides link to monorepo packages before cloning', async () => {
+    const { create } = await import('./create');
+    const { cloneTemplate } = await import('../../utils/clone-template');
+    const prompts = await import('@clack/prompts');
+    vi.mocked(global.fetch).mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith('/package.json')) {
+        return {
+          ok: true,
+          text: async () =>
+            JSON.stringify({
+              dependencies: { '@mastra/core': 'latest' },
+              pnpm: { overrides: { '@mastra/core': 'link:../../packages/core', zod: '4.6.7' } },
+            }),
+        } as Response;
+      }
+      return { ok: true, text: async () => 'export const mastra = new Mastra({});' } as Response;
+    });
+
+    await expect(
+      create({ projectName: 'github-project', template: 'example/monorepo/examples/agent' }),
+    ).rejects.toThrow('Invalid Mastra project');
+
+    const logged = vi
+      .mocked(prompts.log.error)
+      .mock.calls.map(([message]) => String(message))
+      .join('\n');
+    expect(logged).toContain('monorepo-only dependency specifiers: @mastra/core@link:../../packages/core.');
+    expect(cloneTemplate).not.toHaveBeenCalled();
+  });
+
   it('names the path and refs it checked when a subfolder does not exist', async () => {
     const { create } = await import('./create');
     const { cloneTemplate } = await import('../../utils/clone-template');
