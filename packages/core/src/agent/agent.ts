@@ -335,6 +335,14 @@ import { replayResponseMessages, withRebuiltResponseMessages } from './streams/r
 import type { AgentRunRecord } from './streams/run-records';
 import type { AgentStreamStepFinishPayload } from './streams/wire';
 import type { SubAgent, SubAgentToolCall, SubAgentToolResult } from './subagent';
+import {
+  getSnapshotAgentId,
+  getSnapshotAgentVersionId,
+  getSnapshotReturnScorerData,
+  getSnapshotScopes,
+  getSuspendedToolCalls,
+  getSuspendedToolInfo,
+} from './suspended-run-snapshot';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
 import { formatToolName, recordRawToolNames } from './tool-name';
@@ -8487,115 +8495,6 @@ export class Agent<
     });
   }
 
-  #getSnapshotMemoryInfo(existingSnapshot: WorkflowRunState | null | undefined): AgentSnapshotMemoryInfo | undefined {
-    // Canonical extraction shared with storage adapters — see
-    // `getSnapshotMemoryInfo` in storage/domains/workflows/snapshot-memory-info.ts.
-    return getSnapshotMemoryInfo(existingSnapshot);
-  }
-
-  #getSnapshotAgentId(existingSnapshot: WorkflowRunState | null | undefined): string | undefined {
-    for (const key in existingSnapshot?.context) {
-      const step = existingSnapshot?.context[key];
-      if (step && step.status === 'suspended' && step.suspendPayload?.__agentId) {
-        return step.suspendPayload.__agentId;
-      }
-    }
-
-    // Durable agentic-loop snapshots persist the owning agent id on the
-    // serialized workflow input instead of in suspend payloads.
-    const durableAgentId = (existingSnapshot?.context as Record<string, any> | undefined)?.input?.agentId;
-    if (typeof durableAgentId === 'string') {
-      return durableAgentId;
-    }
-
-    return undefined;
-  }
-
-  /**
-   * Exact stored version id the run was executing when it suspended, if any. Absent for
-   * code-defined agents and for snapshots written before version pinning existed.
-   */
-  #getSnapshotAgentVersionId(existingSnapshot: WorkflowRunState | null | undefined): string | undefined {
-    for (const key in existingSnapshot?.context) {
-      const step = existingSnapshot?.context[key];
-      if (step && step.status === 'suspended' && step.suspendPayload?.__agentVersionId) {
-        return step.suspendPayload.__agentVersionId;
-      }
-    }
-
-    return undefined;
-  }
-
-  #getSuspendedToolCalls(existingSnapshot: WorkflowRunState | null | undefined): AgentRunToolCall[] {
-    const toolCalls: AgentRunToolCall[] = [];
-
-    const collectFromPayload = (payload: Record<string, any>, stepKey: string) => {
-      if (payload.requireToolApproval) {
-        toolCalls.push({
-          toolCallId: payload.requireToolApproval.toolCallId,
-          toolName: payload.requireToolApproval.toolName,
-          args: payload.requireToolApproval.args,
-          requiresApproval: true,
-        });
-      } else if (payload.type === 'approval' && payload.toolCallId) {
-        // Durable tool-call step suspending a directly approval-gated tool.
-        toolCalls.push({
-          toolCallId: payload.toolCallId,
-          toolName: payload.toolName,
-          args: payload.args,
-          requiresApproval: true,
-        });
-      } else if (payload.toolCallSuspended || payload.toolName || payload.toolCallId) {
-        toolCalls.push({
-          toolCallId: payload.toolCallId ?? this.#findResumeLabelForStep(existingSnapshot, stepKey),
-          toolName: payload.toolName,
-          requiresApproval: false,
-          suspendPayload: payload.toolCallSuspended,
-        });
-      }
-    };
-
-    for (const key in existingSnapshot?.context) {
-      const step = existingSnapshot?.context[key];
-      if (step?.status !== 'suspended') continue;
-      const payload = step.suspendPayload;
-      if (!payload) continue;
-
-      // A foreach step (e.g. parallel tool calls in the agentic loop) can park several
-      // iterations at once, but its step-level suspendPayload only carries the first
-      // suspended iteration. The full set lives in `__workflow_meta.foreachOutput`,
-      // where each suspended entry keeps its own per-iteration payload — surface every
-      // one of them so all pending tool calls are discoverable and resumable.
-      const suspendedIterations = this.#getSuspendedForeachIterations(payload);
-      if (suspendedIterations.length > 0) {
-        for (const iteration of suspendedIterations) {
-          collectFromPayload(iteration.suspendPayload, key);
-        }
-      } else {
-        collectFromPayload(payload, key);
-      }
-    }
-
-    return toolCalls;
-  }
-
-  #getSuspendedForeachIterations(
-    payload: Record<string, any>,
-  ): { status: 'suspended'; suspendPayload: Record<string, any> }[] {
-    // The default engine persists foreach aggregation as an array; the evented
-    // engine persists it as an object keyed by iteration index.
-    const foreachOutput = payload.__workflow_meta?.foreachOutput;
-    const entries = Array.isArray(foreachOutput)
-      ? foreachOutput
-      : foreachOutput && typeof foreachOutput === 'object'
-        ? Object.values(foreachOutput)
-        : [];
-    return entries.filter(
-      (entry: any): entry is { status: 'suspended'; suspendPayload: Record<string, any> } =>
-        entry?.status === 'suspended' && !!entry.suspendPayload,
-    );
-  }
-
   /**
    * Ensures `toolCallId` is suspended in a snapshot for this run, and returns the
    * snapshot that contains that suspension.
@@ -8622,7 +8521,7 @@ export class Agent<
     if (toolCallId === undefined) return snapshot;
 
     const suspendedToolCallIds = (currentSnapshot: WorkflowRunState | null | undefined) =>
-      this.#getSuspendedToolCalls(currentSnapshot)
+      getSuspendedToolCalls(currentSnapshot)
         .map(toolCall => toolCall.toolCallId)
         .filter((id): id is string => id !== undefined);
     const isTargetSuspended = (currentSnapshot: WorkflowRunState | null | undefined) =>
@@ -8733,10 +8632,10 @@ export class Agent<
   }): Promise<void> {
     // A run pinned to a stored version resolves that version's tools later; the current
     // agent's schema may differ, so leave validation to the tool-call step.
-    if (this.#getSnapshotAgentVersionId(snapshot)) return;
+    if (getSnapshotAgentVersionId(snapshot)) return;
 
     // Without a toolCallId the target is only certain when exactly one call is suspended.
-    const suspended = this.#getSuspendedToolCalls(snapshot);
+    const suspended = getSuspendedToolCalls(snapshot);
     const target =
       toolCallId !== undefined
         ? suspended.find(call => call.toolCallId === toolCallId)
@@ -8805,35 +8704,6 @@ export class Agent<
   }
 
   /**
-   * Suspend payloads persisted before they carried `toolCallId` only hold the
-   * id as the workflow resume label (`resumeLabels[toolCallId] = { stepId }`).
-   * Recover it when exactly one label points at the suspended step.
-   */
-  #findResumeLabelForStep(existingSnapshot: WorkflowRunState | null | undefined, stepId: string): string | undefined {
-    const labels = Object.entries(existingSnapshot?.resumeLabels ?? {}).filter(
-      ([, target]) => target.stepId === stepId,
-    );
-    return labels.length === 1 ? labels[0]![0] : undefined;
-  }
-
-  #getSuspendedToolInfo(
-    existingSnapshot: WorkflowRunState | null | undefined,
-    targetToolCallId?: string,
-  ): { toolCallId?: string; toolName?: string } | undefined {
-    const suspendedToolCalls = this.#getSuspendedToolCalls(existingSnapshot);
-    // Several tool calls can be parked at once. Never label an explicitly targeted
-    // resume with a sibling if this snapshot predates the target's persistence.
-    const info =
-      targetToolCallId !== undefined
-        ? (suspendedToolCalls.find(toolCall => toolCall.toolCallId === targetToolCallId) ?? {
-            toolCallId: targetToolCallId,
-            toolName: undefined,
-          })
-        : suspendedToolCalls[0];
-    return info ? { toolCallId: info.toolCallId, toolName: info.toolName } : undefined;
-  }
-
-  /**
    * The scopes a suspended network run held. Its run-scoped request context (persisted with the
    * network workflow snapshot) carries the non-identity scopes; its input carries the thread and
    * resource. Returns undefined when no snapshot is stored.
@@ -8868,40 +8738,6 @@ export class Agent<
     };
   }
 
-  /** The full scope set a suspended run resolved, persisted beside its stream state. */
-  #getSnapshotScopes(existingSnapshot: WorkflowRunState | null | undefined): string[] | undefined {
-    for (const key in existingSnapshot?.context) {
-      const step = existingSnapshot?.context[key];
-      const persisted = step?.status === 'suspended' ? step.suspendPayload?.__resolvedScopes : undefined;
-      if (persisted === undefined) continue;
-      // Corrupted persisted state is a system fault, not a client error: coercing it to
-      // "no scopes" would silently drop the run's scope set and misreport a re-supplied
-      // scope as AGENT_SCOPES_CONFLICT. Mirrors the durable resume and network snapshot
-      // rehydration guards.
-      if (!Array.isArray(persisted)) {
-        throw new MastraError({
-          id: 'AGENT_SCOPES_INVALID',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.SYSTEM,
-          text: `Agent "${this.name}": persisted run scopes are malformed; expected an array of strings.`,
-          details: { agentName: this.name },
-        });
-      }
-      return persisted;
-    }
-    return undefined;
-  }
-
-  /** The run-level `returnScorerData` a suspended run started with, persisted beside its stream state. */
-  #getSnapshotReturnScorerData(existingSnapshot: WorkflowRunState | null | undefined): boolean | undefined {
-    for (const key in existingSnapshot?.context) {
-      const step = existingSnapshot?.context[key];
-      const persisted = step?.status === 'suspended' ? step.suspendPayload?.__returnScorerData : undefined;
-      if (typeof persisted === 'boolean') return persisted;
-    }
-    return undefined;
-  }
-
   /**
    * Resolves a run's scopes (see `resolveAgentScopes`) and returns the options the run
    * executes with. When scopes carry `resource:`/`thread:`, `memory` is set from them so
@@ -8924,7 +8760,7 @@ export class Agent<
     },
   ): Promise<{ options: T; resolved: ResolvedAgentScopes }> {
     const requestContext = options.requestContext ?? new RequestContext();
-    const snapshotMemoryInfo = this.#getSnapshotMemoryInfo(existingSnapshot);
+    const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
     const resumeSnapshot =
       snapshot ??
       (existingSnapshot
@@ -8936,7 +8772,7 @@ export class Agent<
             // run suspended before the scopes upgrade — it adopts the supplied scopes, the
             // same trust posture as a fresh run (identity is still pinned by the snapshot's
             // resource/thread above).
-            scopes: this.#getSnapshotScopes(existingSnapshot),
+            scopes: getSnapshotScopes(existingSnapshot, this.name),
           }
         : undefined);
     // A resumed run keeps its suspended scopes, so the Agent's configuration is not consulted.
@@ -9028,7 +8864,7 @@ export class Agent<
   }: InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub }) {
     const threadStreamPubSub = _threadStreamPubSub ?? this.getPubSub();
     const existingSnapshot = resumeContext?.snapshot;
-    const snapshotMemoryInfo = this.#getSnapshotMemoryInfo(existingSnapshot);
+    const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
     const requestContext = options.requestContext || new RequestContext();
 
     const requestVersions = requestContext.get(MASTRA_VERSIONS_KEY) as VersionOverrides | undefined;
@@ -9047,10 +8883,10 @@ export class Agent<
     const pinnedVersionId =
       existingSnapshot &&
       (() => {
-        const snapshotAgentId = this.#getSnapshotAgentId(existingSnapshot);
+        const snapshotAgentId = getSnapshotAgentId(existingSnapshot);
         // Sub-agent suspensions carry the sub-agent's id/version; those must not pin the root.
         if (snapshotAgentId && snapshotAgentId !== this.id) return undefined;
-        return this.#getSnapshotAgentVersionId(existingSnapshot);
+        return getSnapshotAgentVersionId(existingSnapshot);
       })();
 
     // Resolve a versioned variant of *this* agent when a version override
@@ -9259,9 +9095,7 @@ export class Agent<
     // For resumed runs, surface resumeData as the span input and link the resumed
     // span back to the original suspended trace. Mirrors Workflow.resume tracing.
     const isResume = !!resumeContext;
-    const suspendedToolInfo = isResume
-      ? this.#getSuspendedToolInfo(resumeContext?.snapshot, options.toolCallId)
-      : undefined;
+    const suspendedToolInfo = isResume ? getSuspendedToolInfo(resumeContext?.snapshot, options.toolCallId) : undefined;
     const persistedTracingContext = isResume
       ? (resumeContext?.snapshot?.tracingContext as ResumeTracingContext | undefined)
       : undefined;
@@ -10511,12 +10345,12 @@ export class Agent<
           // agents sharing the same agentic-loop snapshot storage are skipped.
           // Default-deny: a snapshot whose owning agent id is missing or does not
           // match is not surfaced, so runs cannot leak across agents.
-          const runAgentId = this.#getSnapshotAgentId(snapshot);
+          const runAgentId = getSnapshotAgentId(snapshot);
           if (runAgentId !== this.id) continue;
 
           // thread/resource info travels in the suspended stream state; the run row's
           // resourceId column is used as the primary source when present.
-          const memoryInfo = this.#getSnapshotMemoryInfo(snapshot);
+          const memoryInfo = getSnapshotMemoryInfo(snapshot);
           const runThreadId = memoryInfo?.threadId;
           const runResourceId = run.resourceId ?? memoryInfo?.resourceId;
           if (threadId && runThreadId !== threadId) continue;
@@ -10533,7 +10367,7 @@ export class Agent<
             threadId: runThreadId,
             resourceId: runResourceId,
             suspendedAt: run.updatedAt,
-            toolCalls: this.#getSuspendedToolCalls(snapshot),
+            toolCalls: getSuspendedToolCalls(snapshot),
           });
         }
 
@@ -11602,10 +11436,10 @@ export class Agent<
     const intent = recover ? this.#getRecoverableResumeIntent(existingSnapshot, runId) : undefined;
     const toolCallId = intent ? intent.toolCallId : streamOptions?.toolCallId;
     const resumeWith = intent ? intent.resumeData : resumeData;
-    const snapshotMemoryInfo = this.#getSnapshotMemoryInfo(existingSnapshot);
+    const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
     // Precedence: resume call > the run's own flag > defaultOptions (merged above).
     const persistedReturnScorerData =
-      streamOptions?.returnScorerData === undefined ? this.#getSnapshotReturnScorerData(existingSnapshot) : undefined;
+      streamOptions?.returnScorerData === undefined ? getSnapshotReturnScorerData(existingSnapshot) : undefined;
     if (persistedReturnScorerData !== undefined) {
       mergedStreamOptions.returnScorerData = loopStreamOptions.returnScorerData = persistedReturnScorerData;
     }
@@ -11855,7 +11689,7 @@ export class Agent<
     const existingSnapshot = await this.#loadAgenticLoopSnapshotOrThrow({ runId, method: 'resumeGenerate' });
     // Precedence: resume call > the run's own flag > defaultOptions (merged above).
     const persistedReturnScorerData =
-      options?.returnScorerData === undefined ? this.#getSnapshotReturnScorerData(existingSnapshot) : undefined;
+      options?.returnScorerData === undefined ? getSnapshotReturnScorerData(existingSnapshot) : undefined;
     if (persistedReturnScorerData !== undefined) {
       mergedOptions.returnScorerData = loopOptions.returnScorerData = persistedReturnScorerData;
     }
@@ -11870,7 +11704,7 @@ export class Agent<
       requestContext: mergedOptions.requestContext,
       memory: mergedOptions.memory,
       runId: mergedOptions.runId,
-      snapshotMemoryInfo: this.#getSnapshotMemoryInfo(existingSnapshot),
+      snapshotMemoryInfo: getSnapshotMemoryInfo(existingSnapshot),
       actor,
     });
     const resumeSnapshot = await this.#validateSuspendedToolCallTarget({
