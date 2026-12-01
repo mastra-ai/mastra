@@ -916,8 +916,9 @@ export class AccountRotationProcessor implements Processor {
 
 /**
  * Applies the pack's preferred account route once per request, before the
- * first model call. Without a route it only reloads the credential store so
- * the request sees accounts changed by other processes.
+ * first model call. Without a route it reloads the credential store so the
+ * request sees accounts changed by other processes, then pins the request to
+ * the session model's active account.
  *
  * TYPE CONSTRAINT: this class must NEVER implement `processAPIError`. It
  * lives in `inputProcessors`; the runner walks input processors first when
@@ -940,6 +941,14 @@ export class AccountStartNoticeProcessor implements Processor {
     const route = resolveAccountRoute(args);
     if (!route) {
       store.reload();
+      // The active account is a cursor every request on this server shares. Pinning it
+      // here records which account this request's calls go out on, so a failure is not
+      // charged to wherever another request has since moved the cursor.
+      const providerId = providerFromSession(args);
+      const active = providerId ? store.getActiveAccount?.(providerId) : undefined;
+      if (providerId && active && getRequestAccountSelection(args.requestContext, providerId) === undefined) {
+        setRequestAccountSelection(args.requestContext, providerId, active.id);
+      }
       return args.messageList;
     }
 
