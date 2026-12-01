@@ -705,7 +705,7 @@ describe('well-formed agent memory IDs (#31726)', () => {
   // No scopes, no ifIdle.streamOptions.scopes, no reserved request-context identity: the
   // confirmed bypass where the runtime derives the key without reaching resolveAgentScopes.
   it.each(threadEntryPointCases)(
-    'rejects a lone %s surrogate in %s through %s without scopes and before the model runs',
+    '%s rejects a %s with a lone %s surrogate without scopes and before the model runs',
     async (method, field, kind) => {
       const surrogate = kind === 'high' ? loneHigh : loneLow;
       const malformed = `id${surrogate}-x`;
