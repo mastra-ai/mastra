@@ -123,4 +123,4 @@ console.log(response.text)
 console.log(response.toolCalls.map(call => call.payload.toolName))
 ```
 
-The last `console.log` prints `[ 'weatherTool' ]` when the agent called the tool. To log every tool call, including failed ones, add an [`afterToolCall` hook](/docs/agents/tools#run-logic-around-tool-calls) to the agent.
+The last `console.log` prints `[ 'weatherTool' ]` when the agent called the tool. To log every tool call that runs, including failed ones, add an [`afterToolCall` hook](/docs/agents/tools#run-logic-around-tool-calls) to the agent; calls that a `beforeToolCall` hook blocks never run, so they aren't logged.
