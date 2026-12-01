@@ -1,0 +1,126 @@
+/**
+ * A wake run (an idle thread woken by a notification or signal) must send the
+ * model the same tools and system text as a normal turn on that thread. Any
+ * difference rewrites the cached prompt prefix twice: once for the wake, and
+ * again for the next normal turn.
+ */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { AgentController, Session } from '@mastra/core/agent-controller';
+import { InMemoryStore } from '@mastra/core/storage';
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { setCustomProvidersSource } from '../agents/custom-provider-source.js';
+import { createMastraCodeAgentController } from '../index.js';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const directories: string[] = [];
+const stops: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => {
+  setCustomProvidersSource(undefined);
+  vi.unstubAllEnvs();
+  for (const stop of stops.splice(0).reverse()) await stop();
+  await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
+});
+
+type ChatRequest = {
+  tools?: Array<{ function: { name: string } }>;
+  messages: Array<{ role: string; content: unknown }>;
+};
+
+/** Answers every model call with a short text reply and records the request. */
+async function startModelServer() {
+  const requests: ChatRequest[] = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => (body += chunk));
+    req.on('end', () => {
+      requests.push(JSON.parse(body) as ChatRequest);
+      const chunk = (delta: object, finish: string | null = null) =>
+        `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 0, model: 'model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(chunk({ role: 'assistant', content: 'ok' }) + chunk({}, 'stop') + 'data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  stops.push(() => new Promise(resolve => server.close(resolve)));
+  const { port } = server.address() as AddressInfo;
+  setCustomProvidersSource(() => [
+    { name: 'Fixture LLM', url: `http://127.0.0.1:${port}/v1`, apiKey: 'sk-fixture', models: ['model'] },
+  ]);
+  return requests;
+}
+
+async function start(modeId: string) {
+  vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+  vi.stubEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB', '1');
+  const directory = await mkdtemp(join(tmpdir(), 'wake-run-matches-turn-'));
+  directories.push(directory);
+  vi.stubEnv('MASTRA_APP_DATA_DIR', join(directory, 'app-data'));
+  const requests = await startModelServer();
+  const result = await createMastraCodeAgentController({
+    cwd: directory,
+    homeDir: directory,
+    settingsPath: join(directory, 'settings.json'),
+    storage: new InMemoryStore(),
+    storageBackend: 'libsql',
+    workspace: new Workspace({ filesystem: new LocalFilesystem({ basePath: directory }) }),
+    intervalHandlers: [],
+    disableMcp: true,
+    disableHooks: true,
+    disablePlugins: true,
+    disableGithubSignals: true,
+  });
+  const controller = result.controller as AgentController<any>;
+  stops.push(() => result.stopNotificationDispatch?.());
+  stops.push(() => controller.getMastra()?.shutdown?.());
+  await controller.init();
+  const session = (await controller.createSession({ id: 'wake-session', ownerId: 'test' })) as Session<any>;
+  await session.thread.create();
+  await session.mode.switch({ modeId });
+  await session.model.switch('fixture-llm/model');
+  const errors: string[] = [];
+  session.subscribe(event => {
+    if (event.type === 'error') errors.push(event.error.message);
+  });
+  const agent = controller.getMastra()!.getAgentById('code-agent');
+  return { controller, session, agent, requests, errors };
+}
+
+const toolNames = (request: ChatRequest) => (request.tools ?? []).map(tool => tool.function.name);
+const systemText = (request: ChatRequest) =>
+  request.messages.filter(message => message.role === 'system').map(message => message.content);
+
+describe.each(['build', 'plan'])('a wake run in %s mode', modeId => {
+  it('sends the same tools, in the same order, and the same system text as a normal turn', async () => {
+    const { controller, session, agent, requests, errors } = await start(modeId);
+
+    await session.sendMessage({ content: 'Hello.' });
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
+    expect(requests).toHaveLength(1);
+    const [turn] = requests;
+
+    const sent = await agent.sendNotificationSignal(
+      { source: 'inbox', kind: 'task', priority: 'high', summary: 'Wake up.' },
+      { resourceId: session.identity.getResourceId(), threadId: session.thread.getId()! },
+    );
+    expect(sent.decision).toMatchObject({ action: 'deliver' });
+    await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 10_000 });
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
+    const wake = requests[1]!;
+
+    // A normal turn carries the controller tools and the mode's own instructions.
+    expect(toolNames(turn!)).toContain('ask_user');
+    const modeInstructions = controller.listModes().find(mode => mode.id === modeId)!.instructions!;
+    expect(systemText(turn!).join('\n')).toContain(modeInstructions);
+    expect(toolNames(wake)).toEqual(toolNames(turn!));
+    expect(systemText(wake)).toEqual(systemText(turn!));
+    expect(errors).toEqual([]);
+  });
+});
