@@ -70,12 +70,14 @@ async function fencedStepDelivery(workflows: Record<string, AnyWorkflow> = {}) {
 }
 
 it('loads the run of a fenced step message while its ownership is still being verified', async () => {
-  const { mastra, event, releaseOwnershipReads } = await fencedStepDelivery();
+  const { mastra, event, workflowsStore, releaseOwnershipReads } = await fencedStepDelivery();
   const processor = new WorkflowEventProcessor({ mastra });
-  const loadData = vi.spyOn(processor, 'loadData');
+  const loadData = vi.spyOn(workflowsStore, 'loadWorkflowSnapshot');
 
   const delivery = processor.handle(event);
-  await vi.waitFor(() => expect(loadData).toHaveBeenCalledWith({ workflowId: 'durable-agentic-loop', runId: 'run' }));
+  await vi.waitFor(() =>
+    expect(loadData).toHaveBeenCalledWith({ workflowName: 'durable-agentic-loop', runId: 'run', storageVersion: 1 }),
+  );
 
   releaseOwnershipReads();
   await delivery;
@@ -86,7 +88,7 @@ it('loads the run of a fenced step message while its ownership is still being ve
 it('drops the run load of a delivery that lost the run without an unhandled rejection', async () => {
   const { mastra, workflowsStore, coordinator, event, releaseOwnershipReads } = await fencedStepDelivery();
   const processor = new WorkflowEventProcessor({ mastra });
-  const loadData = vi.spyOn(processor, 'loadData').mockRejectedValue(new Error('connection reset'));
+  const loadData = vi.spyOn(workflowsStore, 'loadWorkflowSnapshot').mockRejectedValue(new Error('connection reset'));
   const unhandled = vi.fn();
   process.on('unhandledRejection', unhandled);
   onTestFinished(() => {
@@ -146,7 +148,7 @@ it('does not run a step canceled while its ownership was being verified', async 
   const processor = new WorkflowEventProcessor({ mastra });
   // A processor opens its control subscription on its first step; this one already ran one.
   await processor['ensureControlSubscription']();
-  const loadData = vi.spyOn(processor, 'loadData');
+  const loadData = vi.spyOn(workflowsStore, 'loadWorkflowSnapshot');
 
   const delivery = processor.handle({
     ...event,
