@@ -96,36 +96,40 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(child?.body).toBe('body of c1\n\nLinks:\n- up: [[docs:acme#notion/p1]]');
     });
 
-    it('refuses an item whose description is over the page bound as invalid, and still saves and finishes the rest', async () => {
+    it('cuts a description over the page bound to fit, ending it with an ellipsis, and saves the item', async () => {
       const { run, page } = setup();
       const long = 'word '.repeat(400).trim();
+      // 100 tokens by the stores' estimate: exactly at the bound, so it must not be cut. One more word
+      // would make 101.
+      const atLimit = 'wwww' + ' word'.repeat(99);
       await run([upsert({ sourceId: 'kept', description: 'short', parent: null })]);
 
       const receipt = await run([
         upsert({ sourceId: 'long', description: long, parent: null }),
         upsert({ sourceId: 'kept', description: long, body: 'edited body', parent: null }),
-        upsert({ sourceId: 'ok', description: 'fine', parent: null }),
+        upsert({ sourceId: 'exact', description: atLimit, parent: null }),
+        upsert({ sourceId: 'astral', description: '😀'.repeat(400), parent: null }),
       ]);
-      expect(receipt).toMatchObject({
-        outcome: 'succeeded',
-        counts: { created: 1, refused: 2 },
-        refused: [
-          { sourceId: 'long', reason: 'invalid' },
-          { sourceId: 'kept', reason: 'invalid' },
-        ],
-      });
-      expect(await page('notion/ok')).toMatchObject({ description: 'fine' });
-      expect(await page('notion/long')).toBeNull();
-      // A refused update leaves the page as it was.
-      expect(await page('notion/kept')).toMatchObject({
-        description: 'short',
-        body: expect.stringContaining('body of kept'),
-      });
+      expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 3, updated: 1, refused: 0 } });
 
-      // The next run is not stuck behind it.
-      expect(await run([upsert({ sourceId: 'long', description: 'now short', parent: null })])).toMatchObject({
+      for (const key of ['notion/long', 'notion/kept']) {
+        const description = (await page(key))!.description!;
+        expect(description.endsWith('…')).toBe(true);
+        expect(long.startsWith(description.slice(0, -1).trimEnd())).toBe(true);
+        // Cut near the bound, not far short of it; the store itself refuses anything over it.
+        expect(description.length).toBeGreaterThan(300);
+      }
+      expect(await page('notion/kept')).toMatchObject({ body: expect.stringContaining('edited body') });
+      expect(await page('notion/exact')).toMatchObject({ description: atLimit });
+      // Cut on a code point, never inside a surrogate pair.
+      const astral = (await page('notion/astral'))!.description!;
+      expect(astral.endsWith('…')).toBe(true);
+      expect(/^(😀)+…$/u.test(astral)).toBe(true);
+
+      // Sending the same long description again changes nothing.
+      expect(await run([upsert({ sourceId: 'long', description: long, parent: null })])).toMatchObject({
         outcome: 'succeeded',
-        counts: { created: 1, refused: 0 },
+        counts: { created: 0, updated: 0, refused: 0 },
       });
     });
 

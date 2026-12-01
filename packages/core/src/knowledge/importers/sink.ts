@@ -206,13 +206,28 @@ const live = (page: KnowledgePage | null): page is KnowledgePage => !!page && !p
 export const KNOWLEDGE_IMPORT_PATH_STUB_PREFIX = '~path:';
 
 /**
- * Why an item's description can never land: every store refuses one over the page bound, and that
- * error would roll back the whole flush, leaving the cursor on this item for every later run.
+ * An item's description cut to the page bound, ending in `…`. Every store refuses a longer one, and
+ * that error would roll back the whole flush, leaving the cursor on this item for every later run.
+ * Cuts between code points, at the last word break when one is in the back half.
  */
-function knowledgeImportDescriptionProblem(description: string | undefined): string | null {
-  if (description === undefined || estimateTokenCount(description) <= MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS)
-    return null;
-  return `description must be at most ${MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS} tokens; put long-form text in the body`;
+function fitKnowledgeImportDescription(description: string): string {
+  if (estimateTokenCount(description) <= MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS) return description;
+  const chars = [...description];
+  const cut = (length: number) => {
+    let text = chars.slice(0, length).join('');
+    const lastBreak = text.search(/\s\S*$/);
+    if (lastBreak > text.length / 2) text = text.slice(0, lastBreak);
+    return `${text.trimEnd()}…`;
+  };
+  // The largest prefix whose cut fits; a bare `…` always does.
+  let low = 0;
+  let high = chars.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateTokenCount(cut(mid)) <= MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS) low = mid;
+    else high = mid - 1;
+  }
+  return cut(low);
 }
 
 /**
@@ -380,8 +395,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const problem =
       op.op === 'remove'
         ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)
-        : !!knowledgeImportItemProblem(op.item, 1) ||
-          (op.op === 'upsert' && !!knowledgeImportDescriptionProblem(op.item.description));
+        : !!knowledgeImportItemProblem(op.item, 1);
     // Placing by path needs a store that can change a page's key when its path changes.
     const unplaceable = op.op !== 'remove' && op.item.path !== undefined && !rekey;
     if (!problem && !unplaceable) return true;
@@ -963,7 +977,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       : undefined;
     let fields = {
       name: item.title,
-      ...(item.description !== undefined ? { description: item.description } : {}),
+      ...(item.description !== undefined ? { description: fitKnowledgeImportDescription(item.description) } : {}),
       ...(rendered ? { body: rendered.body } : {}),
     };
     let page: KnowledgePage;
