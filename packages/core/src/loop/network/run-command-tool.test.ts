@@ -159,11 +159,22 @@ describe('createRunCommandTool', () => {
     'builtin echo x',
     'time true',
     '. ./file',
+    "trap 'rm x' EXIT",
+    '! rm x',
   ])('blocks the launcher in %s', async command => {
     const res = await run(createRunCommandTool(), { command });
     expect(res.success).toBe(false);
     expect(res.message).toContain('is not permitted');
   });
+
+  it.each(['X=1 rm x', '  X=1 echo hi', 'X+=1 echo hi', 'X=1 command sh -c true', 'X= echo hi'])(
+    'rejects the leading assignment in %s',
+    async command => {
+      const res = await run(createRunCommandTool(), { command });
+      expect(res.success).toBe(false);
+      expect(res.message).toContain('leading variable assignment is not permitted');
+    },
+  );
 
   describe('environment', () => {
     const key = 'MASTRA_RUN_COMMAND_TEST_SECRET';

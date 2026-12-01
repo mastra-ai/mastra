@@ -78,6 +78,8 @@ const BLOCKED_COMMANDS = [
   'command',
   'builtin',
   'time',
+  'trap',
+  '!',
   '.',
   // Shells and launchers that run another command given as an argument.
   'sh',
@@ -212,6 +214,9 @@ export function isPathAllowed(
   });
 }
 
+/** Matches a command that starts with a shell variable assignment such as `X=1 cmd`. */
+const LEADING_ASSIGNMENT = /^\s*[A-Za-z_][A-Za-z0-9_]*\+?=/;
+
 /**
  * Extracts the base command from a command string, handling both `/` and `\\`
  * separators and common Windows executable extensions.
@@ -317,6 +322,18 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}) {
             };
           }
         }
+      }
+
+      // A leading `NAME=value` is a shell assignment: the shell then runs the next word as the
+      // command, which the first-word check below would not see.
+      if (LEADING_ASSIGNMENT.test(command)) {
+        return {
+          success: false,
+          exitCode: 1,
+          stdout: '',
+          stderr: '',
+          message: 'Command rejected: a leading variable assignment is not permitted for security reasons',
+        };
       }
 
       // Validate: extract and check base command
