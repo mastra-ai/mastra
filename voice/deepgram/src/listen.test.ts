@@ -40,4 +40,45 @@ describe('DeepgramVoice.listen', () => {
     expect(result.transcript).toBe('hello there');
     expect(queries).toEqual([params]);
   });
+
+  // Technical: the constructor's listeningModel.language/properties were dropped by the
+  // private stored-model copy, so only the model reached Deepgram. (#31868)
+  it('asks Deepgram for the listening model language and properties set on the constructor (#31868)', async () => {
+    const voice = new DeepgramVoice({
+      listeningModel: {
+        name: 'nova-3',
+        apiKey: 'dg-key',
+        language: 'fr',
+        properties: { smart_format: true, punctuate: true },
+      },
+    });
+
+    await voice.listen(Readable.from(Buffer.from('audio')));
+
+    expect(queries).toEqual([{ model: 'nova-3', language: 'fr', smart_format: 'true', punctuate: 'true' }]);
+  });
+
+  // Technical: per-call options must still win, and an internally consumed option
+  // (diarize_speaker_count) must stay off the query. (#31868)
+  it('lets per-call options override constructor defaults while keeping the rest (#31868)', async () => {
+    const voice = new DeepgramVoice({
+      listeningModel: {
+        name: 'nova-3',
+        apiKey: 'dg-key',
+        language: 'fr',
+        properties: { smart_format: true, punctuate: true },
+      },
+    });
+
+    await voice.listen(Readable.from(Buffer.from('audio')), {
+      language: 'en',
+      smart_format: false,
+      diarize: true,
+      diarize_speaker_count: 2,
+    });
+
+    expect(queries).toEqual([
+      { model: 'nova-3', language: 'en', smart_format: 'false', punctuate: 'true', diarize: 'true' },
+    ]);
+  });
 });
