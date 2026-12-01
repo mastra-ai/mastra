@@ -399,6 +399,20 @@ describe('Factory rule validation', () => {
     }
   });
 
+  it('names the agent an invokeSkill decision is for and refuses a malformed id', () => {
+    const base = { type: 'invokeSkill', idempotencyKey: 'triage-1', role: 'work', prompt: 'Triage it.' } as const;
+    expect(validateFactoryRuleDecision({ ...base, agentId: 'support-agent' })).toEqual({
+      ...base,
+      agentId: 'support-agent',
+    });
+    expect(validateFactoryRuleDecision(base)).toEqual(base);
+    for (const agentId of ['not an id', '', 'x'.repeat(65), 7, 'Code-Agent']) {
+      expect(() => validateFactoryRuleDecision({ ...base, agentId } as never)).toThrow(
+        'Factory skill agent is invalid.',
+      );
+    }
+  });
+
   it('accepts and normalizes the optional cancelInFlight flag on invokeSkill decisions', () => {
     expect(
       validateFactoryRuleDecision({

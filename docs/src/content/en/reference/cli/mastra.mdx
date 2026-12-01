@@ -1092,7 +1092,11 @@ Create a standalone Mastra project with the same project-creation flow as [`crea
 npx mastra@latest create
 ```
 
-Providing both the project name and `--llm` skips the interactive setup prompts. Use `--template [template]` for an arbitrary template or `--empty` for a minimal provider-free scaffold.
+Providing both the project name and `--llm` skips the interactive setup prompts. Use `--template [template]` for an arbitrary template or `--empty` for a minimal provider-free scaffold. A template can also come from a folder of a GitHub repository, in degit format. The folder must be a standalone Mastra project:
+
+```bash npm2yarn
+npx mastra@latest create my-app --template mastra-ai/mastra/templates/template-agent-harness#main
+```
 
 The command installs Mastra skills for detected coding assistants and initializes Git when appropriate. Use `--no-skills` or `--no-git` to opt out.
 

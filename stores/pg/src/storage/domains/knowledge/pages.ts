@@ -905,12 +905,17 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   // Pages ----------------------------------------------------------------------------------------
 
-  /** Inside a transaction: locks the pages' rows until commit, in id order. */
-  async lockPages(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    await this.#client.query(`SELECT "id" FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`, [
-      [...new Set(ids)],
-    ]);
+  /** Inside a transaction: locks the pages' rows until commit, in id order, and returns their versions. */
+  async lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
+    if (ids.length === 0) return [];
+    const result = await this.#client.query(
+      `SELECT "id", "version" FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`,
+      [[...new Set(ids)]],
+    );
+    return (result.rows as { id: string; version: number | string }[]).map(row => ({
+      id: row.id,
+      version: Number(row.version),
+    }));
   }
 
   async lockSubtree(rootId: string): Promise<string[]> {
@@ -978,28 +983,39 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return chains;
   }
 
-  /** {@link getPageByPath} for many paths: one recursive walk down from the scope, path by path. */
+  /** {@link getPageByPath} for many paths under one scope: {@link getPagesAtPaths}. */
   async getPagesByPaths(input: {
     scopeId: string;
     paths: string[][];
     read: KnowledgeReadScope;
   }): Promise<(KnowledgePage | null)[]> {
-    const found: (KnowledgePage | null)[] = input.paths.map(() => null);
-    if (!input.paths.some(path => path.length)) return found;
+    return this.getPagesAtPaths({
+      lookups: input.paths.map(path => ({ scopeId: input.scopeId, path })),
+      read: input.read,
+    });
+  }
+
+  /** {@link getPageByPath} for many scopes and paths: one recursive walk down from each scope, path by path. */
+  async getPagesAtPaths(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    const found: (KnowledgePage | null)[] = input.lookups.map(() => null);
+    if (!input.lookups.some(lookup => lookup.path.length)) return found;
     const params = new Params();
-    const paths = params.add(JSON.stringify(input.paths));
-    const scopeId = params.add(input.scopeId);
+    const lookups = params.add(JSON.stringify(input.lookups.map(lookup => [lookup.scopeId, lookup.path])));
     const filter = new ReadFilter(input.read, params, this.#pages);
     // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.readable('s')}`;
     const rows = await this.#rows(
       this.#client,
       `WITH RECURSIVE input AS (
-         SELECT (o - 1)::int AS "__path", x.path FROM jsonb_array_elements(${paths}::jsonb) WITH ORDINALITY AS x(path, o)
-         WHERE jsonb_array_length(x.path) > 0
+         SELECT (o - 1)::int AS "__path", x.lookup->>0 AS "scopeId", x.lookup->1 AS path
+         FROM jsonb_array_elements(${lookups}::jsonb) WITH ORDINALITY AS x(lookup, o)
+         WHERE jsonb_array_length(x.lookup->1) > 0
        ), walk AS (
          SELECT i."__path", 1 AS "__depth", p.* FROM input i
-         JOIN ${this.#pages} p ON p."parentId" = ${scopeId} AND p."key" = i.path->>0
+         JOIN ${this.#pages} p ON p."parentId" = i."scopeId" AND p."key" = i.path->>0
          JOIN ${this.#pages} s ON s."id" = p."scopeId"
          WHERE ${live}
          UNION ALL
@@ -1356,6 +1372,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
+      if (input.key !== undefined) {
+        const problem = knowledgePageKeyProblem(input.key);
+        if (problem) throw new Error(problem);
+      }
       if (input.parentId === input.id || (await this.#isInSubtree(tx, input.id, input.parentId))) {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
@@ -1368,7 +1388,18 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const newScopeId = parent.isScope ? parent.id : parent.scopeId;
       const newDepth = parent.isScope ? 1 : (await this.#depthOf(tx, parent.id)) + 1;
       const delta = newDepth - (await this.#depthOf(tx, page.id));
-      await this.#assertNoKeyConflicts(tx, { rootId: input.id }, parent.id);
+      if (input.key === undefined) await this.#assertNoKeyConflicts(tx, { rootId: input.id }, parent.id);
+      else if (
+        (
+          await this.#rows(
+            tx,
+            `SELECT 1 FROM ${this.#pages} WHERE "parentId" = $1 AND "key" = $2 AND "deletedAt" IS NULL AND "id" <> $3 LIMIT 1`,
+            [parent.id, input.key, input.id],
+          )
+        ).length
+      ) {
+        throw new core.KnowledgePageKeyConflictError(input.key, parent.id);
+      }
       if (stats.maxDepth + delta > core.MAX_KNOWLEDGE_PAGE_DEPTH || newDepth > core.MAX_KNOWLEDGE_PAGE_DEPTH) {
         throw new core.KnowledgePageDepthError(input.id);
       }
@@ -1387,8 +1418,17 @@ export class PgKnowledgePages implements KnowledgePageStore {
         );
         const rows = await this.#rows(
           tx,
-          `UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb WHERE "id" = $1 RETURNING *`,
-          [input.id, parent.id, newScopeId, newDepth, position, iso(now), JSON.stringify(input.provenance)],
+          `UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "key" = COALESCE($8, "key"), "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb WHERE "id" = $1 RETURNING *`,
+          [
+            input.id,
+            parent.id,
+            newScopeId,
+            newDepth,
+            position,
+            iso(now),
+            JSON.stringify(input.provenance),
+            input.key ?? null,
+          ],
         );
         await this.#logActivity(tx, {
           action: 'page-moved',
@@ -1400,7 +1440,9 @@ export class PgKnowledgePages implements KnowledgePageStore {
         return toPage(rows[0]!);
       } catch (error) {
         if (isUniqueViolation(error))
-          throw new KnowledgeConflictError(page.key ? `${newScopeId}#${page.key}` : input.id);
+          throw new KnowledgeConflictError(
+            (input.key ?? page.key) ? `${newScopeId}#${input.key ?? page.key}` : input.id,
+          );
         throw error;
       }
     });
@@ -1628,7 +1670,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (write.op === 'create' || write.op === 'update')
         bounds.assertKnowledgePageDescriptionWithinBound(write.description || undefined);
       if (write.op === 'add-note') bounds.assertKnowledgeNoteTextWithinBound(write.text);
-      if (write.op === 'create' && write.key !== undefined) {
+      if ((write.op === 'create' || write.op === 'move') && write.key !== undefined) {
         const problem = knowledgePageKeyProblem(write.key);
         if (problem) throw new Error(problem);
       }
@@ -1765,7 +1807,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
              ),
              old AS (SELECT "depth" FROM ${this.#pages} WHERE "id" = $1),
              moved AS (
-               UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb
+               UPDATE ${this.#pages} SET "parentId" = $2, "scopeId" = $3, "depth" = $4, "position" = $5, "key" = COALESCE($10, "key"), "version" = "version" + 1, "updatedAt" = $6, "updatedBy" = $7::jsonb
                WHERE "id" = $1 AND "version" = $8 AND "deletedAt" IS NULL AND NOT "isScope" RETURNING "id"
              ),
              carried AS (
@@ -1783,6 +1825,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
               JSON.stringify(write.provenance),
               required.get(write)!,
               later,
+              write.key ?? null,
             ],
           ),
         );
@@ -2498,6 +2541,64 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(toPage);
   }
 
+  get #pinsFrom(): string {
+    return `FROM ${this.#pins} pn JOIN ${this.#pages} p ON p."id" = pn."pageId" JOIN ${this.#pages} s ON s."id" = p."scopeId"`;
+  }
+
+  /** The conditions {@link listPins} lists pins by, before its cursor. */
+  #pinFilters(
+    input: {
+      audience: string[] | 'all';
+      read: KnowledgeReadScope;
+      kind?: KnowledgePinKind;
+      pageIds?: string[];
+      excludePageIds?: string[];
+      withBody?: boolean;
+    },
+    params: Params,
+  ): string[] {
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    const where = [`p."deletedAt" IS NULL`, filter.readable('s')];
+    if (input.audience !== 'all') where.push(`pn."audience" && ${params.add(input.audience)}::text[]`);
+    if (input.kind) where.push(`pn."kind" = ${params.add(input.kind)}`);
+    if (input.pageIds) where.push(`pn."pageId" = ANY(${params.add(input.pageIds)}::text[])`);
+    // Page exclusions and the body check concern page pins; a listing pin stands for the tree below.
+    if (input.excludePageIds?.length) {
+      where.push(`(pn."kind" <> 'page' OR pn."pageId" <> ALL(${params.add(input.excludePageIds)}::text[]))`);
+    }
+    if (input.withBody) where.push(`(pn."kind" <> 'page' OR p."body" ~ '\\S')`);
+    return where;
+  }
+
+  /** {@link listPins} tier by tier in one query; with `count`, the window count gives the total. */
+  async listPinsByTier(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; total?: number }> {
+    if (input.tiers.length === 0) return { pins: [], ...(input.count ? { total: 0 } : {}) };
+    const core = await loadPagesCore();
+    const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const params = new Params();
+    const where = this.#pinFilters({ ...input, audience: input.tiers.flat() }, params);
+    const rank = `CASE ${input.tiers
+      .map((tier, i) => `WHEN pn."audience" && ${params.add(tier)}::text[] THEN ${i}`)
+      .join(' ')} END`;
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT pn.*, p."name" AS "pageName"${input.count ? `, count(*) OVER ()::int AS "__total"` : ''} ${this.#pinsFrom}
+       WHERE ${where.join(' AND ')} ORDER BY ${rank}, pn."createdAt" DESC, pn."id" DESC LIMIT ${limit}`,
+      params.values,
+    );
+    return {
+      pins: rows.map(toListedPin),
+      ...(input.count ? { total: Number(rows[0]?.__total ?? 0) } : {}),
+    };
+  }
+
   async listPins(input: {
     audience: string[] | 'all';
     read: KnowledgeReadScope;
@@ -2512,17 +2613,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const params = new Params();
-    const filter = new ReadFilter(input.read, params, this.#pages);
-    const where = [`p."deletedAt" IS NULL`, filter.readable('s')];
-    if (input.audience !== 'all') where.push(`pn."audience" && ${params.add(input.audience)}::text[]`);
-    if (input.kind) where.push(`pn."kind" = ${params.add(input.kind)}`);
-    if (input.pageIds) where.push(`pn."pageId" = ANY(${params.add(input.pageIds)}::text[])`);
-    // Page exclusions and the body check concern page pins; a listing pin stands for the tree below.
-    if (input.excludePageIds?.length) {
-      where.push(`(pn."kind" <> 'page' OR pn."pageId" <> ALL(${params.add(input.excludePageIds)}::text[]))`);
-    }
-    if (input.withBody) where.push(`(pn."kind" <> 'page' OR p."body" ~ '\\S')`);
-    const from = `FROM ${this.#pins} pn JOIN ${this.#pages} p ON p."id" = pn."pageId" JOIN ${this.#pages} s ON s."id" = p."scopeId"`;
+    const where = this.#pinFilters(input, params);
+    const from = this.#pinsFrom;
     // The total ignores the cursor and the limit; it shares every other condition and parameter.
     const totalWhere = where.join(' AND ');
     if (input.cursor) {

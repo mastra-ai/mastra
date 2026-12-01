@@ -46,11 +46,15 @@ export interface MemoryMessage {
 
 export interface MemoryMessageInput {
   id?: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'signal';
   /** Text content. Optional when `parts` is set. */
   content?: string;
   parts?: MemoryMessagePart[];
   createdAt?: string;
+  /** Signal tag, e.g. `run-failed`. Only sent for signal rows. */
+  type?: string;
+  /** Signal metadata (`{ signal }`). Only sent for signal rows. */
+  metadata?: Record<string, unknown>;
 }
 
 export interface MemoryContext {

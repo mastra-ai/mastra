@@ -13,6 +13,7 @@ export type {
   IntakeTestCardMove,
   IntakeTestResultInfo,
   IntakeTestRuleAnswer,
+  PanelAgent,
   PanelPhase,
   PanelPhaseGoal,
   PanelPhaseOutcome,

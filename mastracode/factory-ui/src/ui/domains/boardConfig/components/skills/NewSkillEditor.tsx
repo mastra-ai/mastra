@@ -1,5 +1,5 @@
-import { NewSkillEditor as SharedNewSkillEditor } from '@mastra/playground-ui/domains/skills/new-skill-editor';
-import { useNewSkillDraft } from '@mastra/playground-ui/domains/skills/use-new-skill-draft';
+import { SkillEditor as SharedSkillEditor } from '@mastra/playground-ui/domains/skills/skill-editor';
+import { NEW_SKILL, useSkillEdits } from '@mastra/playground-ui/domains/skills/use-skill-edits';
 
 import { useFactorySkillCreateMutation } from '../../../../../hooks/useFactorySkills';
 import { useLeaveGuard } from '../../hooks/useLeaveGuard';
@@ -7,16 +7,16 @@ import { DiscardChangesDialog } from '../DiscardChangesDialog';
 import { composeSkillMarkdown } from './skillMarkdown';
 
 export function NewSkillEditor({ factoryId, onCreated }: { factoryId: string; onCreated: (name: string) => void }) {
-  const state = useNewSkillDraft();
+  const edits = useSkillEdits(NEW_SKILL);
   const create = useFactorySkillCreateMutation(factoryId);
-  const { blocker, leave } = useLeaveGuard(state.changed);
+  const { blocker, leave } = useLeaveGuard(edits.changed);
 
   return (
     <>
-      <SharedNewSkillEditor
-        state={state}
+      <SharedSkillEditor
+        edits={edits}
         status="Only this Factory gets the skill. Agents can load it from their next session."
-        creating={create.isPending}
+        saving={create.isPending}
         error={create.error?.message}
         onDiscard={create.reset}
         onCreate={({ name, description, instructions }) =>

@@ -1,6 +1,7 @@
 /**
- * The board catalog: each board a project has and its phases. Split from the work-item routes so a
- * host that serves the catalog alone needs only auth, the projects domain, and the project's boards.
+ * The board catalog: each board a project has, its phases, and the agents a phase may name. Split
+ * from the work-item routes so a host that serves the catalog alone needs only auth, the projects
+ * domain, and the project's boards.
  */
 
 import type { FactoryRuleBoardFlow } from '@internal/factory-contract';
@@ -8,6 +9,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 
 import type { Context } from 'hono';
+import { FACTORY_AGENTS } from '../boards/board-agents.js';
 import { boardFlow } from '../boards/index.js';
 import { phaseOutcomes } from '../boards/phase-outcomes.js';
 import type { ProjectBoardSource, StoredBoardDetails } from '../boards/project-boards.js';
@@ -55,7 +57,12 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
           if ('response' in resolved) return resolved.response;
           const project = this.deps.boards.describe
             ? await this.deps.boards.describe(resolved)
-            : { registry: await this.deps.boards.load(resolved), details: undefined, problems: [] };
+            : {
+                registry: await this.deps.boards.load(resolved),
+                details: undefined,
+                problems: [],
+                agents: FACTORY_AGENTS,
+              };
           return c.json({
             boards: [...project.registry].map(([id, board]) => ({
               id,
@@ -100,6 +107,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
               })),
             })),
             ...(project.problems.length > 0 ? { problems: [...project.problems] } : {}),
+            agents: [...project.agents],
           });
         },
       }),

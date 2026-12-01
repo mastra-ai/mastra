@@ -10,7 +10,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const providerRegistryMock: Record<string, unknown> = {};
+const providerRegistryMock = vi.hoisted((): Record<string, unknown> => ({}));
 const mastraCodeGatewayMock = {
   id: 'mastracode',
   name: 'MastraCode Gateway',
@@ -85,10 +85,10 @@ const agentConstructorMock = vi.fn();
  * Both processor lanes are functions so plugin contributions can change without
  * rebuilding the agent — call them to read the array the next request would get.
  */
-function resolveInputProcessors(): Array<{ id?: string }> {
+async function resolveInputProcessors(): Promise<Array<{ id?: string }>> {
   const config = agentConstructorMock.mock.calls[0]?.[0] as { inputProcessors?: unknown } | undefined;
   expect(typeof config?.inputProcessors).toBe('function');
-  return (config!.inputProcessors as (args: { requestContext: RequestContext }) => Array<{ id?: string }>)({
+  return (config!.inputProcessors as (args: { requestContext: RequestContext }) => Promise<Array<{ id?: string }>>)({
     requestContext: new RequestContext(),
   });
 }
@@ -263,6 +263,10 @@ vi.mock('@mastra/core/agent-controller', async importOriginal => ({
         subagents: { model: { get: () => undefined } },
         getWorkspace: () => undefined,
         getThreadScope: () => ({}),
+        machinery: {
+          buildToolsets: vi.fn(async () => ({})),
+          resolveModeActiveTools: vi.fn(() => undefined),
+        },
         emit: (event: unknown) => controllerEmitMock(event),
         resolveToolApproval: (toolName: string, scope?: unknown) => controllerResolveToolApprovalMock(toolName, scope),
         state: {
@@ -360,6 +364,7 @@ vi.mock('../agents/tools.js', () => ({
 vi.mock('../agents/workspace.js', () => ({
   getDynamicWorkspace: getDynamicWorkspaceMock,
   getGoalJudgeTools: vi.fn(),
+  mastraCodeSkillsProcessor: vi.fn(() => undefined),
 }));
 
 vi.mock('../workflows/register-primitives.js', () => ({
@@ -871,7 +876,7 @@ describe('createMastraCode', () => {
     const { createMastraCode } = await import('../index.js');
 
     await createMastraCode({ disablePlugins: true });
-    expect(resolveInputProcessors().map(processor => processor.id)).not.toContain('background-work-signals');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).not.toContain('background-work-signals');
 
     agentConstructorMock.mockClear();
     loadSettingsMock.mockReturnValue({
@@ -880,7 +885,7 @@ describe('createMastraCode', () => {
     });
 
     await createMastraCode({ disablePlugins: true });
-    expect(resolveInputProcessors().map(processor => processor.id)).toContain('background-work-signals');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toContain('background-work-signals');
   });
 
   it('forwards observability to the server-owned Mastra when it exports somewhere', async () => {
@@ -2296,7 +2301,7 @@ describe('createMastraCode', () => {
       errorLane.indexOf('stream-error-retry-processor'),
     );
 
-    const inputLane = resolveInputProcessors() as Array<{ id?: string; processAPIError?: unknown }>;
+    const inputLane = (await resolveInputProcessors()) as Array<{ id?: string; processAPIError?: unknown }>;
     const startNotice = inputLane.find(processor => processor.id === 'mastracode-account-start-notice');
     expect(startNotice).toBeDefined();
     // Load-bearing: an input-lane processAPIError would run BEFORE
@@ -2333,7 +2338,7 @@ describe('createMastraCode', () => {
     // the test may have real plugins installed that contribute processors.
     await createMastraCode({ inputProcessors: [customProcessor], disablePlugins: true });
 
-    const processors = resolveInputProcessors();
+    const processors = await resolveInputProcessors();
     expect(processors[0]).toBe(customProcessor);
     // With no plugins installed the plugin slot is empty, so the order is
     // exactly what it was before the lane existed.
@@ -2431,7 +2436,7 @@ describe('createMastraCode', () => {
 
     // Plugin processors are the customization layer over Mastra Code's own
     // scaffolding, so they run after it — last in each configured array.
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
@@ -2443,7 +2448,7 @@ describe('createMastraCode', () => {
     // the next request picks it up through the same agent.
     entries = { input: [], output: [] };
 
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
@@ -2486,7 +2491,7 @@ describe('createMastraCode', () => {
     // Startup boots the controller, which is when the lane starts its providers
     // and their processors join both lanes.
     expect(provider.isConnected).toBe(true);
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
@@ -2568,7 +2573,7 @@ describe('createMastraCode', () => {
 
     expect(stop).toHaveBeenCalledTimes(1);
     expect(unsubscribeReload).toHaveBeenCalledTimes(1);
-    expect(resolveInputProcessors().map(processor => processor.id)).not.toContain('acme-provider-input');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).not.toContain('acme-provider-input');
   });
 
   it('swallows a failing plugin processor read instead of throwing out of the lane', async () => {
@@ -2589,8 +2594,8 @@ describe('createMastraCode', () => {
 
     // The lanes also run outside the request path, where a throw is swallowed
     // into a debug log and the agent silently loses every processor.
-    expect(() => resolveInputProcessors()).not.toThrow();
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    await expect(resolveInputProcessors()).resolves.toBeDefined();
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',

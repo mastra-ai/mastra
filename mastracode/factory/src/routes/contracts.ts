@@ -22,10 +22,12 @@ import {
   cardRuleGroupSchema,
   CLOSE_REASONS,
   INTAKE_ROUTE_RULE_FIELDS,
+  intakeRouteTargetSchema,
   PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
   routeEventsProblem,
   ruleGroupSchema,
+  boardCatalogResponseSchema,
   STATUS_EVENTS,
 } from '@internal/factory-contract';
 
@@ -170,23 +172,6 @@ const storedBoardResponseSchema = z.object({
 });
 const intakeRoutePathSchema = z.object({ id: uuidSchema, routeId: uuidSchema });
 const boardIdentifierSchema = z.string().max(MAX_BOARD_IDENTIFIER_LENGTH).regex(BOARD_IDENTIFIER_RE);
-const intakeRouteTargetSchema = z
-  .object({
-    boardKey: boardIdentifierSchema,
-    /** Unset lands the card in the board's first phase. */
-    phaseKey: boardIdentifierSchema.nullable().optional(),
-    /**
-     * File a pull request on the card of the issue it closes (on `boardKey`) instead of a new card;
-     * that card moves to `phaseKey` when its board allows it. Matches no other arrival.
-     */
-    joinClosedIssue: z.boolean().optional(),
-    /**
-     * On a route moving existing cards on later events, the board the card moves to, at `phaseKey`;
-     * `boardKey` stays the board whose cards the route moves. Unset keeps the card on `boardKey`.
-     */
-    moveToBoardKey: boardIdentifierSchema.nullable().optional(),
-  })
-  .strict();
 const intakeRouteWhenSchema = ruleGroupSchema(INTAKE_ROUTE_RULE_FIELDS);
 const intakeRouteFields = {
   name: nonEmptyTrimmed(120),
@@ -1334,22 +1319,75 @@ function refineSkillContent(content: string, context: z.RefinementCtx, directory
 
 const skillContentSchema = z.string().min(1).max(MAX_SKILL_OVERRIDE_LENGTH);
 
+/** Most files a created skill may hold besides its SKILL.md. */
+export const MAX_SKILL_FILES = 50;
+/** Largest total size of a created skill's files, in characters. */
+export const MAX_SKILL_FILES_LENGTH = 1_000_000;
+
+/** A created skill's file path: relative, inside `references/`, `scripts/`, or `assets/`. */
+export const skillFilePathSchema = z
+  .string()
+  .max(512)
+  .refine(
+    filePath => {
+      const [dir, ...rest] = filePath.split('/');
+      return (
+        (dir === 'references' || dir === 'scripts' || dir === 'assets') &&
+        rest.length > 0 &&
+        rest.every(segment => segment !== '' && segment !== '.' && segment !== '..' && !segment.includes('\\'))
+      );
+    },
+    { message: 'File paths must be relative paths inside references/, scripts/, or assets/' },
+  );
+
+/** A created skill's files by path. A path can't be both a file and the folder of another. */
+const skillFilesSchema = z
+  .record(skillFilePathSchema, z.string().max(MAX_SKILL_OVERRIDE_LENGTH))
+  .superRefine((files, context) => {
+    const paths = Object.keys(files);
+    if (paths.length > MAX_SKILL_FILES) {
+      // Stop here: the request is refused anyway, and the checks below shouldn't scale with an oversized body.
+      context.addIssue({ code: 'custom', message: `A skill can hold at most ${MAX_SKILL_FILES} files` });
+      return;
+    }
+    const length = Object.values(files).reduce((total, content) => total + content.length, 0);
+    if (length > MAX_SKILL_FILES_LENGTH) {
+      context.addIssue({
+        code: 'custom',
+        message: `A skill's files can total at most ${MAX_SKILL_FILES_LENGTH} characters`,
+      });
+    }
+    const filePaths = new Set(paths);
+    const clashes = new Set<string>();
+    for (const filePath of paths) {
+      const segments = filePath.split('/');
+      for (let depth = 1; depth < segments.length; depth++) {
+        const folder = segments.slice(0, depth).join('/');
+        if (filePaths.has(folder)) clashes.add(folder);
+      }
+    }
+    for (const filePath of clashes) {
+      context.addIssue({ code: 'custom', message: `"${filePath}" is both a file and a folder`, path: [filePath] });
+    }
+  });
+
 export const skillOverrideBodySchema = z
-  .object({ content: skillContentSchema })
+  .object({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context));
 
 /**
  * The full save request: the edited SKILL.md must load under the skill's own
- * name, exactly as the runtime validates it.
+ * name, exactly as the runtime validates it. `files` replaces a created skill's
+ * files; leaving it out keeps them.
  */
 export const skillOverrideSaveRequestSchema = skillPathSchema
-  .extend({ content: skillContentSchema })
+  .extend({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
 /** A new skill's SKILL.md must load under the name it is created with, exactly as the runtime validates it. */
 export const skillCreateBodySchema = z
-  .object({ name: skillNameSchema, content: skillContentSchema })
+  .object({ name: skillNameSchema, content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
@@ -1478,78 +1516,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     path: '/web/factory/projects/:id/boards',
     description: 'List installed Factory boards',
     pathSchema: projectPathSchema,
-    responseSchema: z.object({
-      boards: z.array(
-        z.object({
-          id: z.string(),
-          /** Absent from servers older than the phase fields. */
-          name: z.string().optional(),
-          /** @deprecated Use `name`. */
-          title: z.string(),
-          description: z.string().optional(),
-          /** Where the board came from: Factory's built-ins, the app's code, or created through the API. */
-          source: z.enum(['builtin', 'app', 'stored']).optional(),
-          /** True for every board; only the retired Review board was read-only. */
-          editable: z.boolean().optional(),
-          /** Problems with the board, such as a runner skill that does not exist. */
-          problems: z.array(z.string()).optional(),
-          initialPhase: z.string(),
-          /**
-           * Which phase plays each part of the pull request loop, read from what the phases declare.
-           * A part the board has no phase for is absent. Absent from servers older than the loop.
-           */
-          flow: z
-            .object({
-              triage: z.string().optional(),
-              build: z.string().optional(),
-              selfReview: z.string().optional(),
-              pullRequestReview: z.string().optional(),
-              completed: z.string().optional(),
-              canceled: z.string().optional(),
-            })
-            .optional(),
-          phases: z.array(
-            z.object({
-              id: z.string(),
-              name: z.string().optional(),
-              /** @deprecated Use `name`. */
-              title: z.string(),
-              description: z.string().optional(),
-              kind: z.enum(['resting', 'working', 'terminal']),
-              nextPhases: z.array(z.string()).optional(),
-              /** The session context a working phase runs in. */
-              context: z.string().optional(),
-              /** @deprecated Use `context`. */
-              role: z.string().optional(),
-              /** The agent that runs the phase (`runner.agentId`); `code-agent` unless a host names its own. */
-              agentId: z.string().optional(),
-              /** The skill the phase's runner starts when a card enters it (`runner.skill`). */
-              skill: z.string().optional(),
-              /** The objective the phase's runs pursue as a goal (`runner.goal`). */
-              goal: z.object({ objective: z.string(), maxRuns: z.number().optional() }).optional(),
-              autoStart: z.boolean().optional(),
-              /** Cards the phase starts on its own for; absent means every card. */
-              autoStartWhen: cardRuleGroupSchema.optional(),
-              exitTool: z
-                .object({
-                  id: z.string(),
-                  autoApprove: z.boolean(),
-                  /** Cards the exit tool is approved for; absent means every card. */
-                  autoApproveWhen: cardRuleGroupSchema.optional(),
-                })
-                .optional(),
-              /** Factory tools the phase grants the session working the card there. */
-              tools: z.array(z.string()).optional(),
-              /** The outcomes the phase's session may report; one per next phase when the board lists none. */
-              outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() })).optional(),
-              transitions: z.array(z.object({ outcome: z.string().nullable(), to: z.string() })),
-            }),
-          ),
-        }),
-      ),
-      /** Stored boards that could not be loaded or that a code board serves in their place, and why. */
-      problems: z.array(z.string()).optional(),
-    }),
+    responseSchema: boardCatalogResponseSchema,
   },
   boardGet: {
     method: 'GET',
