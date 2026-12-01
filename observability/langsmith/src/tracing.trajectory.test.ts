@@ -206,8 +206,19 @@ describe('LangSmith trajectory of an agent turn', () => {
     },
   );
 
-  it('shows what toModelOutput gave the model instead of the raw tool result', async () => {
-    const { agent, llmRuns } = setup({ toModelOutput: () => ({ type: 'text', value: 'sunny' }) });
+  it.each<[string, SetupOptions]>([
+    ['', {}],
+    [
+      ', when the raw result reaches the exporter late',
+      {
+        customSpanFormatter: async span => {
+          if (span.type === SpanType.TOOL_CALL && span.endTime) await new Promise(r => setTimeout(r, 100));
+          return span;
+        },
+      },
+    ],
+  ])('shows what toModelOutput gave the model instead of the raw tool result%s', async (_, options) => {
+    const { agent, llmRuns } = setup({ ...options, toModelOutput: () => ({ type: 'text', value: 'sunny' }) });
     const stream = await agent.stream(QUESTION);
     await stream.consumeStream();
 

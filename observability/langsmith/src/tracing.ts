@@ -162,6 +162,8 @@ export class LangSmithExporter extends TrackingExporter<
   >();
   /** Released model spans still being sent, which flush() and shutdown() wait for. */
   #sending = new Set<Promise<void>>();
+  /** Set when shutdown() starts; later events are dropped, as the base exporter drops them. */
+  #isShutDown = false;
 
   constructor(config: LangSmithExporterConfig = {}) {
     // Resolve env vars BEFORE calling super (config is readonly in base class)
@@ -236,6 +238,11 @@ export class LangSmithExporter extends TrackingExporter<
   protected override async _flush(): Promise<void> {
     await this.#sendWaiting();
     await this.#flushClient();
+  }
+
+  override async shutdown(): Promise<void> {
+    this.#isShutDown = true;
+    await super.shutdown();
   }
 
   /** Spans aborted by shutdown() were only queued on the client; send them before releasing state. */
@@ -433,7 +440,7 @@ export class LangSmithExporter extends TrackingExporter<
     const span = event.exportedSpan;
     const isStart = event.type === TracingEventType.SPAN_STARTED;
     const isEnd = event.type === TracingEventType.SPAN_ENDED;
-    if ((isStart || isEnd) && !span.isEvent && !this.isDisabled) {
+    if ((isStart || isEnd) && !span.isEvent && !this.isDisabled && !this.#isShutDown) {
       const traceData = this.getTraceData({ traceId: span.traceId, method: 'exportTracingEvent' });
       const open = this.#openSpans(traceData);
       if ((isStart && span.type === SpanType.MODEL_INFERENCE) || (isEnd && span.type === SpanType.MODEL_GENERATION)) {
@@ -699,7 +706,10 @@ export class LangSmithExporter extends TrackingExporter<
       case SpanType.PROVIDER_TOOL_CALL: {
         const toolCallId = (span.attributes as ToolCallAttributes | undefined)?.toolCallId;
         const result = span.errorInfo ? span.errorInfo.message : span.output;
-        if (toolCallId && result !== undefined) conversation.toolResults.set(toolCallId, toText(result));
+        // What `toModelOutput` made of the result is what the model got, also when this end comes later.
+        if (toolCallId && result !== undefined && !conversation.mappedToolCalls.has(toolCallId)) {
+          conversation.toolResults.set(toolCallId, toText(result));
+        }
         break;
       }
       case SpanType.MAPPING: {
@@ -707,6 +717,7 @@ export class LangSmithExporter extends TrackingExporter<
         const { mappingType, toolCallId } = (span.attributes ?? {}) as MappingAttributes;
         if (mappingType === 'toModelOutput' && toolCallId && span.output != null) {
           conversation.toolResults.set(toolCallId, toResultText(span.output));
+          conversation.mappedToolCalls.add(toolCallId);
         }
       }
     }
@@ -805,6 +816,7 @@ export class LangSmithExporter extends TrackingExporter<
           calls: [],
           steps: [],
           toolResults: new Map(),
+          mappedToolCalls: new Set(),
           rejectedSteps: new Set(),
         };
         traceData.setExtraValue(CONVERSATION + span.id, conversation);
