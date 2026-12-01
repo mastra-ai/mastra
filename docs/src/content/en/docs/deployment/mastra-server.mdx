@@ -211,8 +211,8 @@ await mastra.shutdown({ drainTimeout: 60_000, drain: 'step' })
 
 `'step'` has these requirements and limits:
 
-- It's supported on Redis Streams and Valkey Streams. With a [PubSub backend that doesn't redeliver unacknowledged events](/docs/server/pubsub#evented-workflows-and-agents), Mastra logs a warning and drains runs as it does by default.
-- Don't use it with Google Cloud Pub/Sub. A step that is still running when shutdown begins can be delivered to another instance before it finishes, so it runs twice.
+- It's supported on Redis Streams and Valkey Streams, while a [PubSub backend that doesn't redeliver unacknowledged events](/docs/server/pubsub#evented-workflows-and-agents) makes Mastra log a warning and drain runs as it does by default.
+- Don't use it with Google Cloud Pub/Sub. A step that's still running when shutdown begins can be delivered to another instance before it finishes, so it runs twice.
 - It needs another instance to take the events. With a single instance, evented runs wait until the next instance starts.
 - The instance doesn't exit sooner. It still waits, up to `drainTimeout`, for the runs it started to finish on the other instance, because it still serves their callers.
 - A step that runs longer than `drainTimeout` is still stopped and runs again on another instance, so keep [tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).
