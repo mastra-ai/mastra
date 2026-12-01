@@ -8,7 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
 import type { ReactNode } from 'react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionView } from '../../chat/components/SessionView';
 import { SessionHostContext } from '../../chat/context/SessionHostContext';
@@ -19,6 +19,9 @@ import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+
+// jsdom has no layout, so it ships no scrollIntoView; the slash-command menu calls it.
+Element.prototype.scrollIntoView = () => {};
 
 const AGENT = 'coder';
 const RESOURCE = 'user-1';
@@ -88,7 +91,7 @@ const host: SessionHost = {
   routeKind: 'user-thread',
   location: { pathname: `/sessions/${THREAD}`, search: '', state: null },
   LinkComponent: TestLink,
-  navigate: () => {},
+  navigate: vi.fn(),
   links: {
     settings: section => `/settings/${section}`,
     thread: ({ threadId }) => `/sessions/${threadId}`,
@@ -134,7 +137,8 @@ function serveThread(history: MastraDBMessage[]) {
       await record('send-tool-approval', request);
       return HttpResponse.json({ accepted: true, runId: 'run-0', toolCallId: 'call-1' });
     }),
-    http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json([])),
+    http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
+    http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: [] })),
     http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
       HttpResponse.json({
         threads: [{ id: THREAD, title: 'Notes', resourceId: RESOURCE }],
@@ -143,6 +147,9 @@ function serveThread(history: MastraDBMessage[]) {
         perPage: 100,
         hasMore: false,
       }),
+    ),
+    http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+      HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE }),
     ),
   );
   const emit = async (chunk: unknown) => {
@@ -159,6 +166,8 @@ function serveThread(history: MastraDBMessage[]) {
 
 function renderSession(
   children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
+  onActivityChange?: (threadId: string, status: string | undefined) => void,
+  beforeFirstSend?: () => Promise<void>,
   sessionHost: SessionHost = host,
 ) {
   return renderWithProviders(
@@ -170,6 +179,8 @@ function renderSession(
             resourceId={RESOURCE}
             threadId={sessionHost.threadId}
             baseUrl={TEST_BASE_URL}
+            onActivityChange={onActivityChange}
+            beforeFirstSend={beforeFirstSend}
           >
             {children}
           </ManagedAgentSessionProvider>
@@ -187,6 +198,15 @@ describe('ManagedAgentSessionProvider', () => {
 
     expect(await screen.findByText('Write the notes file')).toBeTruthy();
     expect(await screen.findByRole('button', { name: /approve/i })).toBeTruthy();
+  });
+
+  it('reports the thread as waiting on you while a tool call needs approval', async () => {
+    const thread = serveThread([question, awaitingApproval]);
+    const activity = vi.fn();
+    renderSession(undefined, activity);
+    await thread.ready();
+
+    await waitFor(() => expect(activity).toHaveBeenLastCalledWith(THREAD, 'ready'));
   });
 
   it('approves the waiting tool call through the agent', async () => {
@@ -226,6 +246,235 @@ describe('ManagedAgentSessionProvider', () => {
     expect(await screen.findByText('Hi, ready.')).toBeTruthy();
   });
 
+  it('runs the host hook before the message that starts the thread', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    const sentBefore: number[] = [];
+    renderSession(undefined, undefined, async () => {
+      sentBefore.push(thread.requests.length);
+    });
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'Start the card{Enter}');
+
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    expect(sentBefore).toEqual([0]);
+  });
+
+  it('leaves a thread that already has messages alone', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([question]);
+    const hook = vi.fn(() => Promise.resolve());
+    renderSession(undefined, undefined, hook);
+    await thread.ready();
+    await screen.findByText('Write the notes file');
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'More{Enter}');
+
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it('leaves a thread whose history could not be read alone', async () => {
+    const user = userEvent.setup();
+    serveThread([]);
+    let subscribes = 0;
+    server.use(
+      http.post(`${AGENT_URL}/threads/subscribe`, () => {
+        subscribes += 1;
+        return HttpResponse.json({ error: 'storage unavailable' }, { status: 500 });
+      }),
+    );
+    const hook = vi.fn(() => Promise.resolve());
+    renderSession(undefined, undefined, hook);
+    await screen.findByText(/Failed to load messages/);
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    const subscribesBeforeSend = subscribes;
+    await user.type(composer, 'More{Enter}');
+
+    // The send subscribes again; the hook would have run before it.
+    await waitFor(() => expect(subscribes).toBeGreaterThan(subscribesBeforeSend));
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it('stores the thinking level on the thread and sends the thread model with it', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let metadata: Record<string, unknown> = { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } };
+    const patches: unknown[] = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+        HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata }),
+      ),
+      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+        const body = (await request.json()) as { metadata: Record<string, unknown> };
+        patches.push(body);
+        metadata = body.metadata;
+        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/think high{Enter}');
+    await waitFor(() =>
+      expect(patches[0]).toMatchObject({
+        metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' } },
+      }),
+    );
+
+    await user.type(composer, 'Ship it{Enter}');
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
+    expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
+    expect(sent).toContain('"providerOptions":{"anthropic"');
+  });
+
+  it('keeps the rest of the thread metadata when the thinking level changes on a thread past the first page', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    const patches: Array<{ metadata: Record<string, unknown> }> = [];
+    server.use(
+      // The open thread is not on the first page of the list.
+      http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
+        HttpResponse.json({ threads: [], total: 150, page: 0, perPage: 100, hasMore: true }),
+      ),
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+        HttpResponse.json({
+          id: THREAD,
+          title: 'Notes',
+          resourceId: RESOURCE,
+          metadata: { boardCardId: 'card-7', sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+        }),
+      ),
+      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+        const body = (await request.json()) as { metadata: Record<string, unknown> };
+        patches.push(body);
+        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/think high{Enter}');
+
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].metadata).toEqual({
+      boardCardId: 'card-7',
+      sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+    });
+  });
+
+  it('sends with the thread model even when the message goes out before the thread has loaded', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let releaseThread = () => {};
+    const threadLoaded = new Promise<void>(resolve => {
+      releaseThread = resolve;
+    });
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
+        await threadLoaded;
+        return HttpResponse.json({
+          id: THREAD,
+          title: 'Notes',
+          resourceId: RESOURCE,
+          metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+        });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'Ship it{Enter}');
+    releaseThread();
+
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
+    expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
+  });
+
+  it('keeps the thread model when the thinking level changes before the thread has loaded', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let releaseThread = () => {};
+    const threadLoaded = new Promise<void>(resolve => {
+      releaseThread = resolve;
+    });
+    const patches: Array<{ metadata: Record<string, unknown> }> = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
+        await threadLoaded;
+        return HttpResponse.json({
+          id: THREAD,
+          title: 'Notes',
+          resourceId: RESOURCE,
+          metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+        });
+      }),
+      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+        const body = (await request.json()) as { metadata: Record<string, unknown> };
+        patches.push(body);
+        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/think high{Enter}');
+    releaseThread();
+
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].metadata).toEqual({
+      sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+    });
+  });
+
+  it('shows observational memory budgets and phase from the stream', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, 'Hello there{Enter}');
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+
+    await thread.emit({ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} });
+    await thread.emit({
+      type: 'data-om-status',
+      data: {
+        windows: {
+          active: { messages: { tokens: 1200, threshold: 30000 }, observations: { tokens: 0, threshold: 40000 } },
+          buffered: { observations: { status: 'idle' }, reflection: { status: 'idle' } },
+        },
+      },
+    });
+    expect(
+      await screen.findByRole('button', { name: /^Memory budgets: Message window until next observation/ }),
+    ).toBeTruthy();
+
+    await thread.emit({ type: 'data-om-observation-start', data: { cycleId: 'c1', operationType: 'observation' } });
+    expect(
+      await screen.findByRole('button', { name: /^Memory budgets: Saving the message window to memory,/ }),
+    ).toBeTruthy();
+  });
+
   it('stores the first message of a new session on the thread the draft created', async () => {
     const user = userEvent.setup();
     const thread = serveThread([]);
@@ -242,7 +491,7 @@ describe('ManagedAgentSessionProvider', () => {
       routeKind: 'draft',
       location: { pathname: '/sessions/new', search: '', state: null },
     };
-    renderSession(undefined, draftHost);
+    renderSession(undefined, undefined, undefined, draftHost);
 
     const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
     await user.type(composer, 'Start the notes{Enter}');
@@ -278,5 +527,154 @@ describe('ManagedAgentSessionProvider', () => {
     await thread.ready();
 
     expect(await screen.findByText('Notes')).toBeTruthy();
+  });
+  it('clones the thread and opens the copy', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let cloneBody: unknown;
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/memory/threads/${THREAD}/clone`, async ({ request }) => {
+        cloneBody = await request.json();
+        return HttpResponse.json({ thread: { id: 'thread-copy', resourceId: RESOURCE }, clonedMessages: [] });
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/clone{Enter}');
+
+    await waitFor(() => expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-copy'));
+    expect(cloneBody).toMatchObject({ resourceId: RESOURCE });
+  });
+
+  it('sets a goal, shows its evaluation, and clears it', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let goal: Record<string, unknown> | undefined;
+    const objectiveUrl = `${AGENT_URL}/threads/${THREAD}/objective`;
+    server.use(
+      http.get(objectiveUrl, () => HttpResponse.json({ goal })),
+      http.put(objectiveUrl, async ({ request }) => {
+        const { objective } = (await request.json()) as { objective: string };
+        goal = { id: 'g1', objective, status: 'active', runsUsed: 0, maxRuns: 5, startedAt: 1, updatedAt: 1 };
+        return HttpResponse.json({ goal });
+      }),
+      http.delete(objectiveUrl, () => {
+        goal = undefined;
+        return HttpResponse.json({});
+      }),
+    );
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/goal Ship the release notes{Enter}');
+    expect(await screen.findByText('Ship the release notes')).toBeTruthy();
+    expect(screen.getByText('0/5')).toBeTruthy();
+
+    await user.type(composer, 'Go{Enter}');
+    await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+    await thread.emit({ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} });
+    // Judge progress: updates the panel, adds no transcript row.
+    for (let i = 0; i < 3; i++) {
+      await thread.emit({
+        type: 'goal',
+        runId: 'run-1',
+        from: 'AGENT',
+        payload: {
+          objective: 'Ship the release notes',
+          iteration: 1,
+          maxRuns: 5,
+          passed: false,
+          status: 'active',
+          results: [],
+          pending: true,
+        },
+      });
+    }
+    await thread.emit({
+      type: 'goal',
+      runId: 'run-1',
+      from: 'AGENT',
+      payload: {
+        objective: 'Ship the release notes',
+        iteration: 1,
+        maxRuns: 5,
+        passed: false,
+        status: 'active',
+        results: [],
+        reason: 'Notes file missing',
+      },
+    });
+    expect(await screen.findByText('Goal not met yet (1/5): Notes file missing')).toBeTruthy();
+    expect(screen.queryAllByText(/^Goal not met yet/)).toHaveLength(1);
+    expect(screen.getByText('1/5')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /clear/i }));
+    await waitFor(() => expect(screen.queryByText('1/5')).toBeNull());
+  });
+
+  describe('the browser time zone', () => {
+    const stubBrowserTimeZone = (timeZone: string) => {
+      const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(
+        function (this: Intl.DateTimeFormat) {
+          return { ...real.call(this), timeZone };
+        },
+      );
+    };
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('sends the browser time zone as a message attribute', async () => {
+      stubBrowserTimeZone('Asia/Tokyo');
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      renderSession();
+      await thread.ready();
+
+      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+        'textbox',
+      );
+      await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+      await user.type(composer, 'When should we meet?{Enter}');
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      expect(thread.requests.find(request => request.path === 'send-message')?.body).toMatchObject({
+        message: { attributes: { timeZone: 'Asia/Tokyo' } },
+      });
+    });
+
+    it('queues a follow-up with the browser time zone as a message attribute', async () => {
+      stubBrowserTimeZone('Asia/Tokyo');
+      let queued: unknown;
+      server.use(
+        http.post(`${AGENT_URL}/queue-message`, async ({ request }) => {
+          queued = await request.json();
+          return HttpResponse.json({ accepted: true, signal: { id: 'signal-2' } });
+        }),
+      );
+      function FollowUp() {
+        const { followUp } = useChatSessionActions();
+        return <button onClick={() => void followUp?.('And after lunch?')}>Queue</button>;
+      }
+      const thread = serveThread([]);
+      renderSession(<FollowUp />);
+      await thread.ready();
+
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Queue' }));
+
+      await waitFor(() => expect(queued).toBeDefined());
+      expect(queued).toMatchObject({
+        message: { contents: 'And after lunch?', attributes: { timeZone: 'Asia/Tokyo' } },
+        resourceId: RESOURCE,
+        threadId: THREAD,
+      });
+    });
   });
 });

@@ -24,6 +24,7 @@ import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
 import { SaveQueueManager } from '../../save-queue';
+import { formatToolName, rawToolNamesOf } from '../../tool-name';
 import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
 import { recordRunSavedMessages } from '../run-message-refs';
@@ -285,6 +286,26 @@ async function rebuildProcessorPipeline(options: {
   }
 }
 
+/**
+ * The memory of a run on this process: the registry entry's when this process
+ * prepared or rebuilt the run, else the agent's, resolved with the request
+ * context entries the run carries, as {@link resolveRuntimeDependencies} does.
+ */
+export async function resolveRunMemory(options: {
+  mastra: Mastra;
+  runId: string;
+  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'>;
+  requestContext?: RequestContext;
+}): Promise<MastraMemory | undefined> {
+  const { mastra, runId, input } = options;
+  const entry = getRunRegistryEntry(runId, mastra);
+  if (entry?.memory) return entry.memory;
+  const agent = await resolveRunAgent(mastra, input.agentId, runId, input.agentVersionId);
+  return agent.getMemory({
+    requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext),
+  });
+}
+
 /** True when the registry entry was seeded in this process (not a cross-process placeholder). */
 function isHydratedRegistryEntry(entry: RunRegistryEntry | undefined): boolean {
   const model = entry?.model as (MastraLanguageModel & { __metadataOnly?: boolean }) | undefined;
@@ -294,6 +315,21 @@ function isHydratedRegistryEntry(entry: RunRegistryEntry | undefined): boolean {
 /**
  * Throws when call-time `toolsets` tools named in the durable options are missing
  * after a cross-process rebuild, instead of silently running without them.
+ *
+ * The persisted names are raw, but the rebuilt tools are keyed by the canonical
+ * execution names `Agent.formatTools` produces. Formatting is many-to-one, so a
+ * canonical key can belong to a *different* registered tool (`tickets.lookup-ticket`
+ * and `tickets/lookup-ticket` both become `tickets_lookup-ticket`). Match on the
+ * raw registration keys the worker actually registered, not on the canonical
+ * key alone, so recovery never resumes with the wrong tool (#31272).
+ *
+ * The raw keys ride on the tools map (see `recordRawToolNames`) so they survive a
+ * shallow copy. Provenance alone is not proof either: a copied map can keep the
+ * symbol while dropping the tool itself, so a matching raw name must *also* still
+ * be present under its canonical execution key. When a reformatted persisted name
+ * has no raw provenance we cannot prove identity, so we fail closed rather than
+ * accept a colliding tool; an already-canonical name is safe to match by key,
+ * since its raw form is its own.
  */
 function assertToolsetToolsAvailable(
   tools: Record<string, unknown>,
@@ -301,7 +337,11 @@ function assertToolsetToolsAvailable(
   agentId: string,
   runId: string,
 ): void {
-  const missingToolsetTools = (toolsetToolNames ?? []).filter(name => !(name in tools));
+  const rawToolNames = rawToolNamesOf(tools);
+  const missingToolsetTools = (toolsetToolNames ?? []).filter(name => {
+    if (rawToolNames) return !rawToolNames.has(name) || !(formatToolName(name) in tools);
+    return formatToolName(name) !== name || !(name in tools);
+  });
   if (missingToolsetTools.length > 0) {
     throw new MastraError({
       id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE',

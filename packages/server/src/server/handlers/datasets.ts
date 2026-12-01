@@ -2,7 +2,7 @@ import { Agent } from '@mastra/core/agent';
 import { MastraError } from '@mastra/core/error';
 import { coreFeatures } from '@mastra/core/features';
 import { resolveModelConfig } from '@mastra/core/llm';
-import { RequestContext } from '@mastra/core/request-context';
+import { RequestContext, withoutLiveRequestKeys } from '@mastra/core/request-context';
 import type { DatasetItemSource, DatasetItemToolMock, TargetType } from '@mastra/core/storage';
 import { z } from 'zod';
 import { isReservedRequestContextKey } from '../constants';
@@ -125,13 +125,16 @@ function assertScopedExperimentComparisonAvailable(organizationId?: string, proj
  * merging the body's entries into it. Persisting that live instance as item
  * data stores internal server state and fails JSON/BSON serialization, so
  * convert it back to the plain caller-provided entries (reserved `mastra__*`
- * keys excluded) before it reaches storage.
+ * keys and the `user`/`userPermissions`/`userRoles` aliases auth writes
+ * excluded) before it reaches storage.
  */
 function toItemRequestContext(
   requestContext: Record<string, unknown> | RequestContext | undefined,
 ): Record<string, unknown> | undefined {
   if (!(requestContext instanceof RequestContext)) return requestContext;
-  const entries = Object.entries(requestContext.toJSON()).filter(([key]) => !isReservedRequestContextKey(key));
+  const entries = Object.entries(withoutLiveRequestKeys(requestContext.toJSON())).filter(
+    ([key]) => !isReservedRequestContextKey(key),
+  );
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 

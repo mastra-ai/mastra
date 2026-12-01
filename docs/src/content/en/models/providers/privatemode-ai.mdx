@@ -7,9 +7,9 @@ description: "Browse Privatemode AI model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/privatemode-ai.svg" alt="Privatemode AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Privatemode AI
 
-Access 11 Privatemode AI models through Mastra's model router. Authentication is handled automatically using the `PRIVATEMODE_API_KEY` environment variable.
+Access 9 Privatemode AI models through Mastra's model router. Authentication is handled automatically using the `PRIVATEMODE_API_KEY` environment variable.
 
-Learn more in the [Privatemode AI documentation](https://docs.privatemode.ai).
+Learn more in the [Privatemode AI documentation](https://docs.privatemode.ai/models/overview/).
 
 ```bash title=".env"
 PRIVATEMODE_API_KEY=your-api-key
@@ -37,7 +37,7 @@ for await (const chunk of stream) {
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Privatemode AI documentation](https://docs.privatemode.ai) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Privatemode AI documentation](https://docs.privatemode.ai/models/overview/) for details.
 
 :::
 

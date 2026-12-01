@@ -1,5 +1,75 @@
 # @mastra/libsql
 
+## 1.33.0-alpha.6
+
+### Patch Changes
+
+- Pinned Knowledge context now costs fewer store calls per agent turn. Stored pins across every `pinnedContextPriority` tier come back from one `listPinsByTier` call with their total, instead of one `listPins` call per tier plus a count. Config pins resolve every page path, across scopes, in one `getPagesAtPaths` call instead of one `getPageByPath` per pin. PostgreSQL and LibSQL answer each in one statement. Stores without the new optional methods keep the previous reads and deliver the same pins. ([#31953](https://github.com/mastra-ai/mastra/pull/31953))
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+
+## 1.33.0-alpha.5
+
+### Minor Changes
+
+- LibSQL schedules support tenant views: `forTenant(tenantId)` returns a view limited to one tenant's schedules and triggers, as in Postgres. ([#31911](https://github.com/mastra-ai/mastra/pull/31911))
+
+  Existing rows are unchanged. On startup the store adds nullable `tenant_id` and `tenant_key` columns to both schedule tables, defined by the store itself so this works with an older `@mastra/core`. A tenant's row gets a generated `id` and keeps its public id in `tenant_key`, unique per tenant, so tenants can reuse each other's ids. A tenant view refuses `prune()`, and `listDueSchedules(now, limit, { unscoped: true })` returns only rows without a tenant.
+
+### Patch Changes
+
+- Updated dependencies [[`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/core@1.87.0-alpha.14
+
+## 1.33.0-alpha.4
+
+### Minor Changes
+
+- `LibSQLStore` now keeps pending agent signals in the memory domain. A signal sent to a thread is stored in the messages table under the reserved thread ID `mastra-queue:pending:<threadId>` until the thread's run takes it, then under `mastra-queue:taken:<threadId>`, and becomes a normal message of the thread when that run saves it. Message reads by thread or resource, `updateMessages`, `deleteMessages` and thread cloning never act on a queued signal. Thread IDs that start with `mastra-queue:` are rejected. Processes share the stored signals when the store opens a file or a remote database. In-memory databases, embedded replicas and a local client passed as `client` keep them to one process. ([#31481](https://github.com/mastra-ai/mastra/pull/31481))
+
+  ```ts
+  const storage = new LibSQLStore({ id: 'my-store', url: 'file:./mastra.db' });
+  const memory = await storage.getStore('memory');
+  memory?.supportsPendingSignals; // true
+  memory?.pendingSignalsSharedAcrossProcesses; // true for a file or a remote database
+  ```
+
+  `init()` adds one nullable column, `signalRunId`, to `mastra_threads`. Existing messages and threads are unchanged. Message reads and saves don't use it, so a store created with `disableInit: true` keeps serving them before the migration; it needs `init()` (or your own migration) before it sends or claims pending signals.
+
+  Requires `@mastra/core` 1.87.0 or later.
+
+### Patch Changes
+
+- Added `key` to Knowledge `movePage` and to batched `move` writes, so a move can also rename a page's key. The new key is checked like a created page's key and must be free among the new siblings. Descendants keep their own keys, so their key paths follow the page. Stores that support it report `supportsPageRekey`; `@mastra/pg`, `@mastra/libsql` and the in-memory store do. ([#31869](https://github.com/mastra-ai/mastra/pull/31869))
+
+  ```ts
+  await storage.movePage({ id: guideId, expectedVersion: 1, parentId: docsId, key: 'tutorial', provenance });
+  // docs/guide/step now resolves at docs/tutorial/step
+  ```
+
+- Fixed an evented workflow run's suspend cleanup deleting a record it did not write. A run whose `shouldPersistSnapshot` declines its suspended snapshot deletes the temporary record it stored while running. It used to delete whatever was stored under the run ID, so a cancellation that landed while the run was suspending, or a newer execution that stored the same run ID, was lost. The record is now deleted only while it is still running and is still the one this execution stored, checked atomically with the delete. Storage adapters can opt in to the new optional `expectedStatus` and `expectedGuardedOnlySnapshotId` guards on `deleteWorkflowRunById` by returning `true` from `supportsGuardedRunDeletes()` (in-memory, Postgres and LibSQL do); `deleteWorkflowRunById` still resolves to `void`. On other adapters the record is kept. ([#31036](https://github.com/mastra-ai/mastra/pull/31036))
+
+  ```ts
+  // Inside a custom WorkflowsStorage adapter
+  supportsGuardedRunDeletes(): boolean {
+    return true;
+  }
+
+  // Deletes the run only while it is stored as running and carries the given id
+  await store.deleteWorkflowRunById({
+    runId,
+    workflowName,
+    expectedStatus: 'running',
+    expectedGuardedOnlySnapshotId: guardedOnlySnapshotId,
+  });
+  ```
+
+- Knowledge storage adapters can report `serializedWriteTransactions` in `getCapabilities()` when their transactions run one at a time and `lockPages` holds nothing. LibSQL and the in-memory store report it. On those stores an importer flush reads its rows once instead of reading them again after locking, unless it read notes, and skips the second read of the binding's target page. A LibSQL rerun of 40 pages already in place takes 23 statements by parent and 24 by path, down from 27 and 29. ([#31869](https://github.com/mastra-ai/mastra/pull/31869))
+
+- Updated dependencies [[`4a1c226`](https://github.com/mastra-ai/mastra/commit/4a1c226ac44fc30cba440b4a89d8b53be496723c), [`144991c`](https://github.com/mastra-ai/mastra/commit/144991c6ddf6789723787e638e12151ee26ede60), [`d2ed103`](https://github.com/mastra-ai/mastra/commit/d2ed10388e77221980b625c18ab6e545f38506a8), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f7bac35`](https://github.com/mastra-ai/mastra/commit/f7bac35ff57636ded41b43f7c73518f0c2672a82), [`42faaae`](https://github.com/mastra-ai/mastra/commit/42faaaecd840fc713abb3fbce82ec7162d6c11be), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`2c554a7`](https://github.com/mastra-ai/mastra/commit/2c554a705f5f6a08ee53baae6d580b72e130a5ae), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f41e8cc`](https://github.com/mastra-ai/mastra/commit/f41e8cc42c94c9544b7f89da2d88834a6d91124f), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`df86ee5`](https://github.com/mastra-ai/mastra/commit/df86ee5ed1c05315b3173b0d78a0ab6792fb1af9), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`b9ffc8f`](https://github.com/mastra-ai/mastra/commit/b9ffc8fc080a0295efa5c0f0769f7046c61a3a4c), [`74968b7`](https://github.com/mastra-ai/mastra/commit/74968b7bd46eddfc04288f64bb93de4bc57617a6), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`d060e09`](https://github.com/mastra-ai/mastra/commit/d060e09cb1f457f4528dab752d6725adcf1a2c9a)]:
+  - @mastra/core@1.87.0-alpha.13
+
 ## 1.33.0-alpha.3
 
 ### Patch Changes

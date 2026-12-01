@@ -17,6 +17,7 @@ describe('stream execution cancellation over HTTP', () => {
   let hangAbort: boolean;
   let starts: number;
   let holdHeaders: boolean;
+  let finishedReason: boolean;
 
   beforeEach(async () => {
     aborts = [];
@@ -27,6 +28,7 @@ describe('stream execution cancellation over HTTP', () => {
     hangAbort = false;
     starts = 0;
     holdHeaders = false;
+    finishedReason = false;
     runId = '';
     server = createServer(async (req, res) => {
       if (req.url?.endsWith('/abort')) {
@@ -34,7 +36,7 @@ describe('stream execution cancellation over HTTP', () => {
         if (hangAbort) return;
         acknowledged = aborts.length >= attemptsBeforeAck;
         res.writeHead(abortStatus, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ aborted: acknowledged }));
+        res.end(JSON.stringify(finishedReason ? { aborted: false, reason: 'finished' } : { aborted: acknowledged }));
         return;
       }
       starts++;
@@ -125,6 +127,20 @@ describe('stream execution cancellation over HTTP', () => {
       await reader.cancel().catch(() => {});
     });
   }
+
+  it('stops retrying and cancels the transport promptly once a run reports it finished', async () => {
+    // The run is already over: every abort answers `{ aborted: false, reason: 'finished' }`.
+    // The client must treat that as terminal after one request instead of retrying for 10 seconds.
+    attemptsBeforeAck = Infinity;
+    finishedReason = true;
+    const ac = new AbortController();
+    const response = await start('stream', ac.signal);
+    ac.abort();
+    await expect(response.body!.getReader().read()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(aborts).toEqual([runId]);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(aborts).toEqual([runId]);
+  });
 
   it('preserves caller run IDs and retries until registration is acknowledged', async () => {
     attemptsBeforeAck = 3;

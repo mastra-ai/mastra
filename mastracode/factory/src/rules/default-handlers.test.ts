@@ -662,6 +662,18 @@ describe('built-in board and integration handlers', () => {
       expect((decision as { message: string }).message).toContain('#pullrequestreview-99');
     });
 
+    it('moves an authoring card resting in PR review back to Building, carrying the review to the builder', async () => {
+      const rule = defaultGithubRules.pullRequestReviewSubmitted;
+      const decision = await rule?.(reviewContext({ item: ruleItem({ ...item, stages: ['pr-review'] }) }));
+      expect(decision).toMatchObject({
+        type: 'transition',
+        idempotencyKey: 'delivery-1:address-review-feedback',
+        board: 'work',
+        stage: 'execute',
+        message: { role: 'work', text: expect.stringContaining('#pullrequestreview-99') },
+      });
+    });
+
     it('stays quiet for reviews that are not asking for changes', async () => {
       const rule = defaultGithubRules.pullRequestReviewSubmitted;
       for (const state of ['approved', 'commented', 'dismissed']) {

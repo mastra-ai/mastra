@@ -8,3 +8,4 @@ export {
 } from './anthropic-thinking';
 export { resolveGoogleThinkingConfig, runGeminiThinkingLevel } from './gemini-thinking';
 export * from './thinking-request';
+export * from './thinking-provider-options';

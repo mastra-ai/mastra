@@ -74,7 +74,9 @@ describe('deployed Factory skills', () => {
         name: 'release-notes',
         description: 'Draft release notes',
         instructions: 'Code release notes.',
-        references: { 'style.md': 'Use short bullets.' },
+        references: { 'style.md': 'Use short bullets.', 'examples/minor.md': 'A minor release.' },
+        scripts: { 'changelog.sh': 'git log --oneline' },
+        assets: { 'template.md': '## Highlights' },
       }),
       createSkill({ name: 'factory-plan', description: 'Our plan', instructions: 'Our planning rules.' }),
     ];
@@ -90,8 +92,16 @@ describe('deployed Factory skills', () => {
 
     await expect(workspace.skills?.get('release-notes')).resolves.toMatchObject({
       instructions: 'Code release notes.',
-      references: ['style.md'],
+      references: expect.arrayContaining(['style.md', 'examples/minor.md']),
+      scripts: ['changelog.sh'],
+      assets: ['template.md'],
     });
+    await expect(workspace.skills?.getScript('release-notes', 'scripts/changelog.sh')).resolves.toBe(
+      'git log --oneline',
+    );
+    await expect(workspace.skills?.getReference('release-notes', 'references/examples/minor.md')).resolves.toBe(
+      'A minor release.',
+    );
     await expect(workspace.skills?.get('factory-plan')).resolves.toMatchObject({ instructions: 'Our planning rules.' });
     // The code skill owns its directory: the folder copy's files never mix in.
     expect(await source.exists(path.join(mount, 'release-notes', 'references', 'folder-only.md'))).toBe(false);
