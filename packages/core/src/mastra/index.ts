@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { Agent } from '../agent';
 import {
   abandonDurableAgentExecutions,
@@ -1049,10 +1051,7 @@ function isRecoveryRestartable(workflow: AnyWorkflow): boolean {
  * });
  * ```
  *
- * @see For documentation bundled with your installed package, locate
- * `@mastra/core/package.json` with your project's resolver or package-manager
- * tooling, then read `dist/docs/SKILL.md` from that package root and follow its
- * reference links. Use package-manager tools for virtual or archived packages.
+ * @see Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types.
  *
  * @see [Mastra documentation](https://mastra.ai/reference/core/mastra-class)
  * if packaged docs are unavailable.
