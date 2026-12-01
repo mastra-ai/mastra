@@ -14,6 +14,21 @@ import type { MastraMemory, MemoryConfig, StorageThreadType } from '@mastra/core
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { PaginationInfo } from '@mastra/core/storage';
 
+// Copied from packages/core/src/storage/domains/memory/queue-thread.ts, which @mastra/core 1.86 lacks.
+const PENDING_QUEUE_THREAD_PREFIX = 'mastra-queue:pending:';
+const TAKEN_QUEUE_THREAD_PREFIX = 'mastra-queue:taken:';
+
+/**
+ * Whether a stored row sits in `threadId`'s own signal queue. Saving a queued signal moves its row
+ * from the queue into the thread under the same message ID; that is not an ownership change.
+ */
+export function isOwnQueuedSignalRow(stored: Pick<MastraDBMessage, 'threadId'>, threadId: string): boolean {
+  return (
+    stored.threadId === PENDING_QUEUE_THREAD_PREFIX + threadId ||
+    stored.threadId === TAKEN_QUEUE_THREAD_PREFIX + threadId
+  );
+}
+
 // Type copies: the published declarations must not reference branch types that older @mastra/core
 // versions lack, or they would resolve to `any` and drop type checking of the branch API.
 
