@@ -12,7 +12,7 @@ import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
-import { boardRegistryOf, createBoardRegistry, defineBoard, workBoard } from '../boards/index.js';
+import { boardRegistryOf, createBoardRegistry, defineBoard, FACTORY_AGENT_ID, workBoard } from '../boards/index.js';
 import type { BoardPhaseDefinition, BoardRegistry } from '../boards/index.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { reviewBoard } from '../boards/review.js';
@@ -12226,5 +12226,92 @@ describe('phase goals', () => {
     expect(await agent.getObjective({ threadId: 'thread-1' })).toBeUndefined();
     expect(sentIds(session)).toEqual([decision!.id]);
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.[PHASE_GOAL_METADATA_KEY]).toBeUndefined();
+  });
+});
+
+describe('a run queued for an agent Factory does not run', () => {
+  const OTHER_AGENT_RUN = {
+    type: 'invokeSkill',
+    role: 'work',
+    agentId: 'support-agent',
+    prompt: 'Answer the customer.',
+    idempotencyKey: 'other-agent-run',
+  } as const;
+
+  /** The card already holds a live code-agent session: a misrouted run would start in it at once. */
+  async function queueRun(decision: FactoryCommitDecision) {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(storage, decision);
+    await bindWorkRun(storage, item.id);
+    const { controller, sendNotificationSignal } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      storage,
+      transitionService,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+      prepareBinding: vi.fn(),
+    });
+    const startedRuns = async () =>
+      (await seed.audit.list({ orgId: 'org-1' })).events.filter(event => event.action === 'factory.run.started');
+    return { storage, dispatcher, sendNotificationSignal, startedRuns };
+  }
+
+  /** Failed for good on the first attempt, with the detail the card shows under the failure's label. */
+  const REFUSED = {
+    status: 'failed',
+    attempts: 1,
+    failureCode: 'unsupported_agent',
+    lastError: "This phase runs on agent 'support-agent', and Factory runs only 'code-agent'.",
+  };
+
+  it('fails, with a reason the card can show, and starts nothing', async () => {
+    const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([REFUSED]);
+    expect(await startedRuns()).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
+  it('does not start on the code agent when a person approves it', async () => {
+    const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
+    // Parked for approval by the host that wrote the board, then approved from the card.
+    const [parked] = await storage.claimDeferredDecisions({
+      ownerId: 'another-host',
+      now: new Date('2030-01-01T00:00:00Z'),
+      leaseExpiresAt: new Date('2030-01-01T00:01:00Z'),
+      limit: 10,
+    });
+    await storage.proposeDeferredDecision(
+      { id: parked!.id, orgId: 'org-1', factoryProjectId: PROJECT_ID, ownerId: 'another-host' },
+      new Date('2030-01-01T00:00:00Z'),
+    );
+    await storage.approveDeferredDecision(
+      'org-1',
+      PROJECT_ID,
+      parked!.id,
+      new Date('2030-01-01T00:01:00Z'),
+      'approver-2',
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([
+      { ...REFUSED, id: parked!.id, approvedBy: 'approver-2' },
+    ]);
+    expect(await startedRuns()).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
+  it("is still Factory's own when it names the code agent", async () => {
+    const { storage, dispatcher } = await queueRun({ ...OTHER_AGENT_RUN, agentId: FACTORY_AGENT_ID });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    // Factory took it: a card nobody started waits for a person, as any code-agent run does.
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([{ status: 'proposed' }]);
   });
 });
