@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createCompletenessScorer,
   createContentSimilarityScorer,
   createKeywordCoverageScorer,
   createTextualDifferenceScorer,
@@ -44,10 +45,19 @@ describe('code scorers on a workflow step', () => {
     expect(related.score).toBeGreaterThan(unrelated.score);
   });
 
-  it('scores a step output list whose items have a role but are not chat messages', async () => {
+  it('scores a step whose input has an inputMessages field that is not a list of chat messages', async () => {
+    const result = await createCompletenessScorer().run({
+      input: { inputMessages: [null, 'Brooklyn'] },
+      output: { reply: 'Brooklyn' },
+    } as any);
+
+    expect(result.score).toBe(1);
+  });
+
+  it('scores a step output list whose items have a role and content but are not chat messages', async () => {
     const result = await includes('Ada').run({
       input: { question: 'Who owns the billing project?' },
-      output: [{ role: 'admin', name: 'Ada Lovelace owns the billing project' }],
+      output: [{ role: 'admin', content: 'Billing', name: 'Ada Lovelace' }],
     } as any);
 
     expect(result.score).toBe(1);
