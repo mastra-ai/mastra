@@ -160,6 +160,26 @@ describe.each(['durable', 'evented'] as const)(
       },
     );
 
+    it.each(['warm', 'cold'] as const)(
+      '%s: rejects a toolCallId that names no suspended call, and a retry with the right one resumes',
+      async mode => {
+        const run = await suspendIn(mode, engine);
+
+        for (const resumeData of [{ confirmed: 'yes' }, { confirmed: true }]) {
+          await expect(run.agent.resume(run.runId, resumeData, { toolCallId: 'call-unknown' })).rejects.toMatchObject({
+            id: 'AGENT_RESUME_TOOL_CALL_NOT_SUSPENDED',
+          });
+        }
+        expect(run.seen).toEqual([]);
+        if (mode === 'warm') expect(globalRunRegistry.get(run.runId)?.requestContext?.get('tenant')).toBe('original');
+        else expect(globalRunRegistry.get(run.runId)).toBeUndefined();
+
+        const retried = await run.agent.resumeStream({ confirmed: true }, { runId: run.runId, toolCallId: 'call-1' });
+        expect(await drain(retried)).toBe('done');
+        expect(run.seen).toEqual([{ confirmed: true, tenant: 'original' }]);
+      },
+    );
+
     it.each(['warm', 'cold'] as const)('%s: reports an authorization denial before invalid resume data', async mode => {
       const run = await suspendIn(mode, engine, true);
 

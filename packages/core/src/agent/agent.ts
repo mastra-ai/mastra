@@ -15971,6 +15971,30 @@ export class Agent<
           details: { agentName: this.name, runId },
         });
       }
+      // A toolCallId that names none of the suspended calls would otherwise skip resume-data validation, and the
+      // engine would resume whichever call is suspended, using up the suspension. Checked before this call's tools
+      // are rebuilt, so a rejected resume leaves the run as it was.
+      const toolCallId = options?.toolCallId;
+      const suspendedCalls = current?.status === 'suspended' ? this.#getSuspendedToolCalls(current) : [];
+      if (
+        toolCallId !== undefined &&
+        suspendedCalls.length > 0 &&
+        !suspendedCalls.some(call => call.toolCallId === toolCallId) &&
+        !(toolCallId in (current?.resumeLabels ?? {}))
+      ) {
+        if (!priorExecution) {
+          this.executionRunRegistry.cleanup(runId);
+          deleteRunRegistryEntry(runId, this.#mastra);
+        }
+        const suspendedIds = suspendedCalls.map(call => call.toolCallId ?? '').filter(Boolean);
+        throw new MastraError({
+          id: 'AGENT_RESUME_TOOL_CALL_NOT_SUSPENDED',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.USER,
+          text: `DurableAgent "${this.name}" resume(${runId}) cannot resume tool call "${toolCallId}" because it is not suspended. The run is still suspended on: ${suspendedIds.join(', ')}.`,
+          details: { agentName: this.name, runId, toolCallId, suspendedToolCallIds: suspendedIds.join(',') },
+        });
+      }
       // A warm resume holds tools built for an earlier request, which close over its request context, delegation
       // hooks, and tool hooks (#25960). Rebuild them for this call every time, and fail the resume if that fails, so
       // the suspended call and later steps never run an earlier caller's build. Processor-added tools are rebuilt for
