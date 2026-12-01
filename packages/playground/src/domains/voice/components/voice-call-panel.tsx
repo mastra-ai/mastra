@@ -34,7 +34,7 @@ export const VoiceCallPanel = ({ voiceCall }: VoiceCallPanelProps) => {
       data-testid="voice-call-panel"
       className={cn(raisedSurfaceStyle, 'mx-auto mb-2 w-full max-w-3xl rounded-[16px] px-4 py-3')}
     >
-      <Txt as="div" variant="caption" tone="muted">
+      <Txt as="span" variant="caption" tone="muted" className="flex">
         <ProgressStatus
           messages={stateLabel}
           active={voiceCall.status === 'connecting' || voiceCall.agentState === 'thinking'}
