@@ -25,7 +25,7 @@ export function SidebarLayoutSection({
   isActive?: (link: SidebarLink, activeCandidates: SidebarLink[]) => boolean;
   /** The sidebar's way into Customize sidebar, so one group always has More even with nothing folded. */
   withMoreRow: boolean;
-  onCustomize: (returnFocusTo: HTMLElement | null) => void;
+  onCustomize: (returnFocusTo: HTMLElement | undefined) => void;
 }) {
   const { activeCandidates, linkIsActive, inline, more, hasMoreRow } = sidebarGroupLinks({ group, isActive });
   const showSeparator = inline.length > 0 && group.separator;

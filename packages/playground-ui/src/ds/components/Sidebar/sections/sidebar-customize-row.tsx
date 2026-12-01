@@ -23,7 +23,6 @@ export function SidebarCustomizeRow({
   moves,
   dimmed,
   focusGrip,
-  onGripFocused,
   onPlacementChange,
 }: {
   item: SidebarLayoutLink;
@@ -33,19 +32,16 @@ export function SidebarCustomizeRow({
   moves: SidebarCustomizeRowMoves;
   /** It's being dragged; the copy under the pointer shows where it's going. */
   dimmed: boolean;
-  /** The grip moved this row with a key; keep focus on it where it now sits. */
+  /** The grip last moved a row with a key; keep focus on it where the row now sits, even in another group. */
   focusGrip: boolean;
-  onGripFocused: () => void;
   onPlacementChange: (placement: SidebarLinkPlacement) => void;
 }) {
   const { link, placement } = item;
   const gripRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    if (!focusGrip) return;
-    gripRef.current?.focus();
-    onGripFocused();
-  }, [focusGrip, onGripFocused]);
+    if (focusGrip) gripRef.current?.focus();
+  }, [focusGrip]);
 
   return (
     <div

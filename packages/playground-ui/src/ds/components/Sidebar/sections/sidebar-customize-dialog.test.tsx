@@ -158,11 +158,11 @@ describe('Customize sidebar', () => {
 
     fireEvent.pointerDown(grip, { ...pointer, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(grip, { ...pointer, clientX: 10, clientY: 130 });
-    await waitFor(() => expect(dialog.querySelector('.bg-info-indicator')).not.toBeNull());
+    await waitFor(() => expect(dialog.querySelector('[data-drop-line]')).not.toBeNull());
     fireEvent.pointerUp(grip, { ...pointer, clientX: 10, clientY: 130 });
 
     await waitFor(() => expect(sidebarLinks()).toEqual(['Agents', 'Prompts', 'Chat']));
-    expect(dialog.querySelector('.bg-info-indicator')).toBeNull();
+    expect(dialog.querySelector('[data-drop-line]')).toBeNull();
   });
 
   it('puts every link back where it started on Reset', async () => {

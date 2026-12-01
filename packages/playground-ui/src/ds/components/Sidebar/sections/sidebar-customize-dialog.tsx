@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { RefObject } from 'react';
 import { SidebarCustomizeGroup } from './sidebar-customize-group';
+import { SidebarCustomizeGroupHeading } from './sidebar-customize-group-heading';
+import { SidebarCustomizeLinks } from './sidebar-customize-links';
 import {
   addGroup,
   applySidebarLayout,
@@ -126,39 +128,43 @@ export function SidebarCustomizeDialog({
         <DialogBody className="gap-3">
           <div data-customize-groups className="flex flex-col gap-3">
             {groups.map((group, index) => (
-              <SidebarCustomizeGroup
-                key={group.key}
-                group={group}
-                label={labelOf(index)}
-                isFirst={index === 0}
-                isLast={index === groups.length - 1}
-                focusName={group.key === addedKey}
-                movingId={moving?.id}
-                dropIndex={moving?.target?.group === group.key ? moving.target.index : undefined}
-                focusGripId={focusGripId}
-                onGripFocused={() => setFocusGripId(undefined)}
-                gripProps={reorderable ? gripProps : undefined}
-                movesFor={movesFor(index)}
-                onPlacementChange={(id, placement) =>
-                  onLayoutChange(current => setLinkPlacement({ layout: current, id, placement }))
-                }
-                onRename={title => onLayoutChange(current => renameGroup({ layout: current, key: group.key, title }))}
-                onMove={offset =>
-                  onLayoutChange(current =>
-                    moveGroup({
-                      layout: current,
-                      groups: applySidebarLayout(sections, current),
-                      key: group.key,
-                      offset,
-                    }),
-                  )
-                }
-                onRemove={() => onLayoutChange(current => removeGroup({ layout: current, key: group.key }))}
-              />
+              <SidebarCustomizeGroup key={group.key} group={group} label={labelOf(index)}>
+                <SidebarCustomizeGroupHeading
+                  group={group}
+                  label={labelOf(index)}
+                  reorderable={reorderable}
+                  isFirst={index === 0}
+                  isLast={index === groups.length - 1}
+                  focusName={group.key === addedKey}
+                  onRename={title => onLayoutChange(current => renameGroup({ layout: current, key: group.key, title }))}
+                  onMove={offset =>
+                    onLayoutChange(current =>
+                      moveGroup({
+                        layout: current,
+                        groups: applySidebarLayout(sections, current),
+                        key: group.key,
+                        offset,
+                      }),
+                    )
+                  }
+                  onRemove={() => onLayoutChange(current => removeGroup({ layout: current, key: group.key }))}
+                />
+                <SidebarCustomizeLinks
+                  links={group.links}
+                  dropIndex={moving?.target?.group === group.key ? moving.target.index : undefined}
+                  movingId={moving?.id}
+                  focusGripId={focusGripId}
+                  gripProps={reorderable ? gripProps : undefined}
+                  movesFor={movesFor(index)}
+                  onPlacementChange={(id, placement) =>
+                    onLayoutChange(current => setLinkPlacement({ layout: current, id, placement }))
+                  }
+                />
+              </SidebarCustomizeGroup>
             ))}
           </div>
           {reorderable ? (
-            <Button variant="ghost" size="sm" icon={<IconPlusMedium />} onClick={addNewGroup}>
+            <Button variant="ghost" size="sm" icon={<IconPlusMedium />} onClick={addNewGroup} className="self-start">
               Add group
             </Button>
           ) : null}

@@ -124,6 +124,12 @@ describe('moving links and groups', () => {
     ]);
   });
 
+  it('saves nothing when a link is dropped where it already is', () => {
+    expect(moveLink({ layout: emptySidebarLayout, groups, id: 'main:Agents', toGroup: 'main', index: 1 })).toBe(
+      emptySidebarLayout,
+    );
+  });
+
   it('leaves the first and last groups in place when asked to move past the ends', () => {
     expect(moveGroup({ layout: emptySidebarLayout, groups, key: 'main', offset: -1 })).toBe(emptySidebarLayout);
     expect(moveGroup({ layout: emptySidebarLayout, groups, key: 'configure', offset: 1 })).toBe(emptySidebarLayout);

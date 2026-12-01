@@ -21,8 +21,9 @@ export function SidebarSectionsContent({
 }: SidebarSectionsProps & { visibilityStorageKey: string }) {
   const baseId = useId();
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  // `null` here is the Dialog's `finalFocus` contract.
   const customizeReturnFocusRef = useRef<HTMLElement | null>(null);
-  const navRef = useRef<HTMLElement | null>(null);
+  const navRef = useRef<HTMLElement>(undefined);
   const [storedLayout, setLayout] = useLocalStorageState({
     initialKey: visibilityStorageKey,
     defaultValue: emptySidebarLayout,
@@ -42,9 +43,9 @@ export function SidebarSectionsContent({
   // More is the only way into Customize sidebar, so with no group folding anything the last group still has it.
   const anyMoreRow = groups.some(group => sidebarGroupLinks({ group, isActive }).hasMoreRow);
 
-  function openCustomize(returnFocusTo: HTMLElement | null) {
-    customizeReturnFocusRef.current = returnFocusTo;
-    navRef.current = returnFocusTo?.closest('nav') ?? null;
+  function openCustomize(returnFocusTo: HTMLElement | undefined) {
+    customizeReturnFocusRef.current = returnFocusTo ?? null;
+    navRef.current = returnFocusTo?.closest('nav') ?? undefined;
     setCustomizeOpen(true);
   }
 

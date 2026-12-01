@@ -81,6 +81,14 @@ function targetAt(move: Move): CustomizeLinkTarget | undefined {
   return { group, index: move.pointer.y < rect.top + rect.height / 2 ? index : index + 1 };
 }
 
+/** Removes what a move added to the page; the hook's state is the caller's to clear. */
+function stopMove(move: Move) {
+  if (move.frame !== undefined) cancelAnimationFrame(move.frame);
+  if (move.cancelOnEscape) removeEventListener('keydown', move.cancelOnEscape, true);
+  move.ghost?.remove();
+  if (move.grip.hasPointerCapture(move.pointerId)) move.grip.releasePointerCapture(move.pointerId);
+}
+
 const sameTarget = (a?: CustomizeLinkTarget, b?: CustomizeLinkTarget) => a?.group === b?.group && a?.index === b?.index;
 
 /** Spread on a row's grip. */
@@ -104,19 +112,15 @@ export function useCustomizeLinkMove({ onDrop }: { onDrop: (id: string, target: 
   const finish = (move: Move) => {
     if (active.current !== move) return;
     active.current = undefined;
-    if (move.frame !== undefined) cancelAnimationFrame(move.frame);
-    if (move.cancelOnEscape) removeEventListener('keydown', move.cancelOnEscape);
-    move.ghost?.remove();
-    if (move.grip.hasPointerCapture(move.pointerId)) move.grip.releasePointerCapture(move.pointerId);
+    stopMove(move);
     setMoving(undefined);
   };
 
+  // A dialog closing mid-move takes the copy and listeners with it.
   useEffect(
     () => () => {
-      if (active.current) finish(active.current);
+      if (active.current) stopMove(active.current);
     },
-    // Unmount only: a move outlives renders.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 

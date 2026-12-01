@@ -153,6 +153,8 @@ export function moveLink({
   const from = groups.find(group => group.links.some(link => link.id === id));
   const to = groups.find(group => group.key === toGroup);
   if (!from || !to) return layout;
+  // Dropped where it already was: nothing to save, so the layout doesn't start counting as customized.
+  if (from === to && from.links.findIndex(link => link.id === id) === index) return layout;
   const fromIds = from.links.map(link => link.id).filter(linkId => linkId !== id);
   const toIds = from === to ? fromIds : to.links.map(link => link.id);
   const moved = [...toIds.slice(0, index), id, ...toIds.slice(index)];
