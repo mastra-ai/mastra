@@ -871,7 +871,54 @@ describe('project skill edit routes', () => {
 
       const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob/readme.md': 'x' });
       expect(response.status).toBe(400);
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob': 'text' })).status).toBe(400);
       expect((await skill(ADMIN, projectA.id, 'deploy-notes')).edited).toBeUndefined();
+    });
+
+    it('lists an app skill’s text files past what one save holds as read-only, so a file edit still saves', async () => {
+      const { projectA, save, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'references'));
+      const name = (i: number) => `references/note-${String(i).padStart(2, '0')}.md`;
+      for (let i = 0; i < 51; i++) writeFileSync(join(dir, name(i)), `Note ${i}`);
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+
+      const listed = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(Object.keys(listed.files!)).toHaveLength(50);
+      expect(listed.readOnlyFiles).toEqual({ [name(50)]: 'Note 50'.length });
+
+      const response = await save(ADMIN, projectA.id, 'deploy-notes', edited, {
+        ...listed.files,
+        [name(0)]: 'Changed',
+      });
+      expect(response.status).toBe(200);
+      const saved = await skill(ADMIN, projectA.id, 'deploy-notes');
+      expect(saved.files![name(0)]).toBe('Changed');
+      expect(saved.readOnlyFiles).toEqual({ [name(50)]: 'Note 50'.length });
+    });
+
+    it('checks a copy’s saves against the files it keeps, not files the original added since', async () => {
+      const { projectA, save, skill } = await setup();
+      writeLocalSkill('deploy-notes', '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Folder\n');
+      const dir = join(projectDir, 'factory-skills', 'deploy-notes');
+      mkdirSync(join(dir, 'assets'));
+      writeFileSync(join(dir, 'assets', 'data'), Buffer.from([0x00, 0xff]));
+      const edited = '---\nname: deploy-notes\ndescription: Folder skill\n---\n\n# Ours\n';
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob/readme.md': 'x' })).status).toBe(
+        200,
+      );
+
+      // The original later gains a binary where the copy has a folder, and turns its kept binary into text.
+      writeFileSync(join(dir, 'assets', 'blob'), Buffer.from([0x00, 0xff]));
+      writeFileSync(join(dir, 'assets', 'data'), 'now text');
+      expect(await skill(ADMIN, projectA.id, 'deploy-notes')).toMatchObject({
+        files: { 'assets/blob/readme.md': 'x' },
+        readOnlyFiles: { 'assets/data': 'now text'.length },
+      });
+      expect((await save(ADMIN, projectA.id, 'deploy-notes', edited, { 'assets/blob/readme.md': 'y' })).status).toBe(
+        200,
+      );
     });
 
     it('lists the other skills when a file of one app skill can’t be read', async () => {

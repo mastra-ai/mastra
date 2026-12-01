@@ -8,7 +8,13 @@ import { useFactorySkillEditMutation } from '../../../../../hooks/useFactorySkil
 import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import { DiscardChangesDialog } from '../DiscardChangesDialog';
 import { SkillFiles } from './SkillFiles';
-import { sameSkillFiles, skillFileList, skillFileRecord, skillFilesProblem } from './skillFileDraft';
+import {
+  readOnlyFileProblem,
+  sameSkillFiles,
+  skillFileList,
+  skillFileRecord,
+  skillFilesProblem,
+} from './skillFileDraft';
 import type { SkillFile } from './skillFileDraft';
 import { composeSkillMarkdown } from './skillMarkdown';
 import { SkillBadges } from '@mastra/playground-ui/domains/factory';
@@ -100,7 +106,11 @@ export function SkillEditor({
           save.reset();
         }}
         dirty={filesChanged}
-        problem={filesChanged ? skillFilesProblem(files) : undefined}
+        problem={
+          filesChanged
+            ? (skillFilesProblem(files) ?? readOnlyFileProblem(files, Object.keys(skill.readOnlyFiles ?? {})))
+            : undefined
+        }
         notices={
           <>
             <div className="flex min-h-8 flex-wrap items-center gap-2 empty:hidden">

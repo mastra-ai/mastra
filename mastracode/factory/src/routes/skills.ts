@@ -17,22 +17,29 @@ import type { FactorySkillOriginal } from '../skills/catalog.js';
 import { formatSkillMessage, resolveSkillInvocation, SkillInvocationError } from '../skills/service.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
-import type { SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
+import type { SkillOverrideRecord, SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import { FACTORY_ROUTE_CONTRACTS, skillCreateBodySchema, skillOverrideSaveRequestSchema } from './contracts.js';
 import type { RouteDependencies } from './route.js';
 import { loose, Route } from './route.js';
 
-/** The original's read-only files, which an edit's copy of the files keeps serving from the original. */
-function keepReadOnlyFiles(original: FactorySkillOriginal): Record<string, null> {
-  return Object.fromEntries(Object.keys(original.readOnlyFiles).map(filePath => [filePath, null]));
+/**
+ * The files an edit's copy keeps serving from the original, which the project can't edit: those an existing copy
+ * already keeps, else the original's read-only files.
+ */
+function keptOriginalFiles(original: FactorySkillOriginal, existing: SkillOverrideRecord | null): string[] {
+  if (existing?.kind === 'edit' && existing.files) {
+    return Object.entries(existing.files)
+      .filter(([, content]) => content === null)
+      .map(([filePath]) => filePath);
+  }
+  return Object.keys(original.readOnlyFiles);
 }
 
-/** A saved file whose path is inside a kept read-only file, or the folder of one, which the copy can't hold. */
-function readOnlyClash(original: FactorySkillOriginal, files: Record<string, string>): string | undefined {
-  const kept = Object.keys(original.readOnlyFiles);
+/** A saved file at a kept file's path, inside one, or that is the folder of one; the copy can't hold it. */
+function keptFileClash(kept: readonly string[], files: Record<string, string>): string | undefined {
   return Object.keys(files).find(filePath =>
-    kept.some(other => other.startsWith(`${filePath}/`) || filePath.startsWith(`${other}/`)),
+    kept.some(other => other === filePath || other.startsWith(`${filePath}/`) || filePath.startsWith(`${other}/`)),
   );
 }
 
@@ -289,12 +296,13 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
         );
       }
       const { files } = request.data;
-      const clash = original && files ? readOnlyClash(original, files) : undefined;
+      const kept = original && files ? keptOriginalFiles(original, await overrides!.storage.get(scope)) : [];
+      const clash = files ? keptFileClash(kept, files) : undefined;
       if (clash) {
         return c.json(
           {
             error: 'invalid_skill',
-            message: `"${clash}" can't be both a file and a folder: the original has a file it can't edit there.`,
+            message: `"${clash}" clashes with a file of the original that can't be edited here.`,
           },
           400,
         );
@@ -306,7 +314,7 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
             ...write,
             baseHash: hashSkillContent(original.raw),
             // An edit's copy keeps serving the original's read-only files, which the project can't edit.
-            ...(files ? { files: { ...keepReadOnlyFiles(original), ...files } } : {}),
+            ...(files ? { files: { ...Object.fromEntries(kept.map(filePath => [filePath, null])), ...files } } : {}),
           })
         : await overrides!.storage.updateCreated({ ...write, files });
       if (!saved) return c.json({ error: 'not_found', message: `Skill "${name}" not found.` }, 404);

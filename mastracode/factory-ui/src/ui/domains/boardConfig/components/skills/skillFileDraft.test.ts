@@ -5,6 +5,7 @@ import {
   MAX_SKILL_FILE_PATH_LENGTH,
   MAX_SKILL_FILES,
   MAX_SKILL_FILES_LENGTH,
+  readOnlyFileProblem,
   skillFilesProblem,
 } from './skillFileDraft';
 import type { SkillFile } from './skillFileDraft';
@@ -38,5 +39,15 @@ describe('skillFilesProblem at the server limits', () => {
     const at = `assets/${'a'.repeat(MAX_SKILL_FILE_PATH_LENGTH - 'assets/'.length)}`;
     expect(skillFilesProblem([{ path: at, content: '' }])).toBeUndefined();
     expect(skillFilesProblem([{ path: `${at}a`, content: '' }])).toMatch(/is longer than 512 characters\.$/);
+  });
+
+  it('refuses a file at, inside, or around a read-only file the skill keeps', () => {
+    const kept = ['assets/logo.png', 'LICENSE.txt'];
+    expect(readOnlyFileProblem([{ path: 'assets/notes.md', content: '' }], kept)).toBeUndefined();
+    expect(readOnlyFileProblem([{ path: 'assets/logo.png', content: '' }], kept)).toBe(
+      '"assets/logo.png" clashes with "assets/logo.png", which can\'t be edited here.',
+    );
+    expect(readOnlyFileProblem([{ path: 'assets/logo.png/a.md', content: '' }], kept)).toMatch(/clashes/);
+    expect(readOnlyFileProblem([{ path: 'assets', content: '' }], kept)).toMatch(/clashes/);
   });
 });

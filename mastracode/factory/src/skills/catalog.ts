@@ -17,7 +17,12 @@ import { validateSkillContent } from '@mastra/core/skills';
 import type { SkillSource } from '@mastra/core/workspace';
 
 import type { ProjectSkillNames } from '../boards/project-boards.js';
-import { MAX_SKILL_OVERRIDE_LENGTH, skillFilePathSchema } from '../routes/contracts.js';
+import {
+  MAX_SKILL_FILES,
+  MAX_SKILL_FILES_LENGTH,
+  MAX_SKILL_OVERRIDE_LENGTH,
+  skillFilePathSchema,
+} from '../routes/contracts.js';
 import type { StoredBoardScope } from '../storage/domains/boards/base.js';
 import type { SkillOverrideRecord, SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
 import {
@@ -91,14 +96,14 @@ const MAX_SKILL_FILE_DEPTH = 20;
 
 /**
  * Reads every file of a skill folder besides SKILL.md: the text files the project can edit, and the size of the
- * rest. Only files the edit API accepts are read in full. A file or folder that can't be read is left out, as it is
- * for agents.
+ * rest. Only files the edit API accepts are read in full, and only as many as one save can hold, in path order; the
+ * others are read-only. A file or folder that can't be read is left out, as it is for agents.
  */
 async function readSkillFiles(
   source: SkillSource,
   skillDir: string,
 ): Promise<Pick<FactorySkillOriginal, 'files' | 'readOnlyFiles'>> {
-  const files: Record<string, string> = {};
+  const texts: Record<string, string> = {};
   const readOnlyFiles: Record<string, number> = {};
   const readFile = async (filePath: string): Promise<void> => {
     const fullPath = join(skillDir, filePath);
@@ -108,7 +113,7 @@ async function readSkillFiles(
       const content = await source.readFile(fullPath);
       const text = asText(content);
       if (text !== null && text.length <= MAX_SKILL_OVERRIDE_LENGTH) {
-        files[filePath] = text;
+        texts[filePath] = text;
         return;
       }
     }
@@ -129,6 +134,19 @@ async function readSkillFiles(
     }
   };
   await walk('', 0);
+  const files: Record<string, string> = {};
+  let count = 0;
+  let length = 0;
+  for (const filePath of Object.keys(texts).sort()) {
+    const text = texts[filePath]!;
+    if (count < MAX_SKILL_FILES && length + text.length <= MAX_SKILL_FILES_LENGTH) {
+      files[filePath] = text;
+      count += 1;
+      length += text.length;
+    } else {
+      readOnlyFiles[filePath] = Buffer.byteLength(text);
+    }
+  }
   return { files, readOnlyFiles };
 }
 
@@ -242,7 +260,7 @@ function originalFiles({
   return { files, ...(Object.keys(readOnlyFiles).length > 0 ? { readOnlyFiles } : {}) };
 }
 
-/** An edit's own copy of the files; a read-only file it keeps is listed while the original still has it. */
+/** An edit's own copy of the files; a file it keeps from the original is listed read-only while the original has it. */
 function editFiles(
   own: NonNullable<SkillOverrideRecord['files']>,
   original: FactorySkillOriginal,
@@ -253,6 +271,8 @@ function editFiles(
     if (content !== null) files[filePath] = content;
     else if (Object.hasOwn(original.readOnlyFiles, filePath)) {
       readOnlyFiles[filePath] = original.readOnlyFiles[filePath]!;
+    } else if (Object.hasOwn(original.files, filePath)) {
+      readOnlyFiles[filePath] = Buffer.byteLength(original.files[filePath]!);
     }
   }
   return { files, ...(Object.keys(readOnlyFiles).length > 0 ? { readOnlyFiles } : {}), ownFiles: true };
