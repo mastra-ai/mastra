@@ -13,7 +13,9 @@ export function isAgentRun(run: { output?: unknown }): boolean {
   return (
     Array.isArray(run.output) &&
     run.output.length > 0 &&
-    run.output.every(m => typeof m === 'object' && m !== null && typeof (m as { role?: unknown }).role === 'string')
+    run.output.every(
+      m => typeof m === 'object' && m !== null && typeof (m as { role?: unknown }).role === 'string' && 'content' in m,
+    )
   );
 }
 

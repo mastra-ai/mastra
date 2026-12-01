@@ -43,4 +43,13 @@ describe('code scorers on a workflow step', () => {
 
     expect(related.score).toBeGreaterThan(unrelated.score);
   });
+
+  it('scores a step output list whose items have a role but are not chat messages', async () => {
+    const result = await includes('Ada').run({
+      input: { question: 'Who owns the billing project?' },
+      output: [{ role: 'admin', name: 'Ada Lovelace owns the billing project' }],
+    } as any);
+
+    expect(result.score).toBe(1);
+  });
 });
