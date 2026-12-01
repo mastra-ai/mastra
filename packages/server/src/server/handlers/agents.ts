@@ -124,6 +124,7 @@ import {
   mergeBodyRequestContext,
   validateThreadOwnership,
   validateRunOwnership,
+  getServerlessOptions,
 } from './utils';
 
 /**
@@ -1817,7 +1818,7 @@ export const GENERATE_AGENT_ROUTE = createRoute({
   },
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ agentId, mastra, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ agentId, mastra, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
@@ -1897,6 +1898,7 @@ export const GENERATE_AGENT_ROUTE = createRoute({
         requestContext: serverRequestContext,
         memory: authorizedMemoryOption,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       };
 
       const result = structuredOutput
@@ -2234,7 +2236,7 @@ export const STREAM_GENERATE_ROUTE = createRoute({
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
@@ -2312,6 +2314,7 @@ export const STREAM_GENERATE_ROUTE = createRoute({
         memory: authorizedMemoryOption,
         // A disconnected HTTP observer must not cancel durable execution.
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       };
 
@@ -3318,7 +3321,7 @@ export const STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute({
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
@@ -3381,6 +3384,7 @@ export const STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute({
         memory: authorizedMemoryOption,
         // A disconnected HTTP observer must not cancel durable execution.
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       };
 
@@ -3613,7 +3617,7 @@ export const APPROVE_TOOL_CALL_ROUTE = createRoute({
   description: 'Approves a pending tool call and continues agent execution',
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, abortSignal, requestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext, ...params }) => {
     try {
       const agent = await getAgentFromSystem({
         mastra,
@@ -3649,6 +3653,7 @@ export const APPROVE_TOOL_CALL_ROUTE = createRoute({
         ...params,
         requestContext,
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       });
 
@@ -3700,7 +3705,7 @@ export const SEND_TOOL_APPROVAL_ROUTE = createRoute({
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
   requiresPermission: 'agents:execute',
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       const bodyRequestContext = (params as { requestContext?: Record<string, unknown> }).requestContext;
       const versionOptions = extractVersionOptions(serverRequestContext, bodyRequestContext);
@@ -3738,6 +3743,7 @@ export const SEND_TOOL_APPROVAL_ROUTE = createRoute({
         threadId: effectiveThreadId,
         requestContext: serverRequestContext,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       });
     } catch (error) {
       return handleError(error, 'error sending tool approval');
@@ -3823,7 +3829,7 @@ export const DECLINE_TOOL_CALL_ROUTE = createRoute({
   description: 'Declines a pending tool call and continues agent execution without executing the tool',
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, abortSignal, requestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext, ...params }) => {
     try {
       const agent = await getAgentFromSystem({
         mastra,
@@ -3859,6 +3865,7 @@ export const DECLINE_TOOL_CALL_ROUTE = createRoute({
         ...params,
         requestContext,
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       });
 
@@ -3882,7 +3889,7 @@ export const RESUME_STREAM_ROUTE = createRoute({
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       if (!params.runId) {
         throw new HTTPException(400, { message: 'Run id is required' });
@@ -3982,6 +3989,7 @@ export const RESUME_STREAM_ROUTE = createRoute({
         memory: authorizedMemoryOption,
         // A disconnected HTTP observer must not cancel durable execution.
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       };
 
@@ -4093,7 +4101,7 @@ export const RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute({
   tags: ['Agents'],
   requiresAuth: true,
   requiresPermission: 'agents:execute',
-  handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       if (!params.runId) {
         throw new HTTPException(400, { message: 'Run id is required' });
@@ -4201,6 +4209,7 @@ export const RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute({
         memory: authorizedMemoryOption,
         // A disconnected HTTP observer must not cancel durable execution.
         abortSignal: hasResumableStreams(agent) ? undefined : abortSignal,
+        serverless: getServerlessOptions(waitUntil),
         _detachObserverOnCancel: hasResumableStreams(agent),
       };
 
@@ -4227,7 +4236,7 @@ export const APPROVE_TOOL_CALL_GENERATE_ROUTE = createRoute({
   description: 'Approves a pending tool call and returns the complete response',
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, abortSignal, requestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext, ...params }) => {
     try {
       const agent = await getAgentFromSystem({
         mastra,
@@ -4263,6 +4272,7 @@ export const APPROVE_TOOL_CALL_GENERATE_ROUTE = createRoute({
         ...params,
         requestContext,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       });
 
       return result;
@@ -4283,7 +4293,7 @@ export const DECLINE_TOOL_CALL_GENERATE_ROUTE = createRoute({
   description: 'Declines a pending tool call and returns the complete response',
   tags: ['Agents', 'Tools'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, abortSignal, requestContext, ...params }) => {
+  handler: async ({ mastra, agentId, abortSignal, waitUntil, requestContext, ...params }) => {
     try {
       const agent = await getAgentFromSystem({
         mastra,
@@ -4319,6 +4329,7 @@ export const DECLINE_TOOL_CALL_GENERATE_ROUTE = createRoute({
         ...params,
         requestContext,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       });
 
       return result;
