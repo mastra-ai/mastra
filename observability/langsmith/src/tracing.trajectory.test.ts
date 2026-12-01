@@ -79,6 +79,8 @@ interface SetupOptions {
   outputProcessors?: OutputProcessor[];
   textBeforeTools?: string;
   customSpanFormatter?: (span: AnyExportedSpan) => Promise<AnyExportedSpan>;
+  /** Called with each run sent on its own; LangSmith answers once it resolves. */
+  onSend?: (run: any) => Promise<void>;
 }
 
 function setup({
@@ -90,6 +92,7 @@ function setup({
   outputProcessors,
   textBeforeTools,
   customSpanFormatter,
+  onSend,
 }: SetupOptions = {}) {
   const runs = new Map<string, any>();
   const save = (run: any) => runs.set(run.id, { ...runs.get(run.id), ...run });
@@ -104,7 +107,10 @@ function setup({
       if (resource === 'runs') {
         const body = await new Response(init?.body).json();
         if (id === 'batch') [...(body.post ?? []), ...(body.patch ?? [])].forEach(save);
-        else save({ ...body, id: id ?? body.id });
+        else {
+          save({ ...body, id: id ?? body.id });
+          await onSend?.(runs.get(id ?? body.id));
+        }
       }
       // `/info` without multipart support, so batches arrive as JSON.
       return Response.json({ batch_ingest_config: { use_multipart_endpoint: false } });
@@ -144,7 +150,7 @@ function setup({
     );
   };
   const llmRuns = async () => (await sentRuns()).filter(run => run.run_type === 'llm');
-  return { agent, observability, sentRuns, llmRuns };
+  return { agent, observability, runs, sentRuns, llmRuns };
 }
 
 const toolSteps = [
@@ -208,24 +214,68 @@ describe('LangSmith trajectory of an agent turn', () => {
     expect((await llmRuns())[1].inputs.messages.at(-1)).toMatchObject({ role: 'tool', content: 'sunny' });
   });
 
-  it('leaves an answer that a processor rejected out of the retry, and keeps the tool call before it', async () => {
-    const { agent, llmRuns } = setup({
-      outputProcessors: [
-        {
-          id: 'quality',
-          processOutputStep: ({ text, retryCount, abort, messageList }) => {
-            if (text === ANSWER && retryCount === 0) abort('Say it differently.', { retry: true });
-            return messageList;
-          },
+  it.each<[string, SetupOptions]>([
+    ['', {}],
+    [
+      ', when the tool result reaches the exporter late',
+      {
+        toModelOutput: () => ({ type: 'text', value: 'sunny' }),
+        customSpanFormatter: async span => {
+          if (span.type === SpanType.MAPPING && span.endTime) await new Promise(r => setTimeout(r, 100));
+          return span;
         },
-      ],
+      },
+    ],
+  ])(
+    'leaves an answer that a processor rejected out of the retry, and keeps the tool call before it%s',
+    async (_, options) => {
+      const { agent, llmRuns } = setup({
+        ...options,
+        outputProcessors: [
+          {
+            id: 'quality',
+            processOutputStep: ({ text, retryCount, abort, messageList }) => {
+              if (text === ANSWER && retryCount === 0) abort('Say it differently.', { retry: true });
+              return messageList;
+            },
+          },
+        ],
+      });
+      const stream = await agent.stream(QUESTION, { maxProcessorRetries: 1 });
+      await stream.consumeStream();
+
+      const calls = await llmRuns();
+      expect(calls).toHaveLength(3);
+      expect(calls[2].inputs.messages).toEqual(calls[1].inputs.messages);
+    },
+  );
+
+  it('returns from flush() only once a run that waited for late ends is sent', async () => {
+    let sendGeneration!: () => void;
+    const generationSent = new Promise<void>(resolve => (sendGeneration = resolve));
+    let generationSending = false;
+    const { agent, observability } = setup({
+      slowUnbatched: true,
+      ...lateCallEnds[1]![1],
+      onSend: async run => {
+        if (!run.name.startsWith('llm:') || !run.end_time) return;
+        generationSending = true;
+        await generationSent;
+      },
     });
-    const stream = await agent.stream(QUESTION, { maxProcessorRetries: 1 });
+    const stream = await agent.stream(QUESTION);
     await stream.consumeStream();
 
-    const calls = await llmRuns();
-    expect(calls).toHaveLength(3);
-    expect(calls[2].inputs.messages).toEqual(calls[1].inputs.messages);
+    let flushed = false;
+    const flush = observability
+      .getDefaultInstance()!
+      .flush()
+      .then(() => (flushed = true));
+    await vi.waitFor(() => expect(generationSending).toBe(true));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(flushed).toBe(false);
+    sendGeneration();
+    await flush;
   });
 
   it.each<[string, SetupOptions]>([
