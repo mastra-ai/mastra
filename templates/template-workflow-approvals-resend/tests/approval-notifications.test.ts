@@ -886,7 +886,16 @@ async function verifyLimitDuringClaim(t: TestContext, quota: 'rate-limit' | 'dai
     return result;
   });
 
-  const delivery = fixture.coordinator(fixture.runtime, { timeoutMs, leaseMs: 15_000 });
+  const delivery = fixture.coordinator(fixture.runtime, {
+    timeoutMs,
+    leaseMs: 15_000,
+    render: async input => {
+      if (new URL(input.approveUrl).pathname.split('/')[2] === second.id) {
+        await until(async () => fixture.provider.held.length > 0, Boolean, 5_000);
+      }
+      return renderApprovalEmail(input);
+    },
+  });
   const sending = delivery.reconcile();
   try {
     await until(
@@ -1016,12 +1025,15 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
   const { repository } = fixture.runtime;
   const unresolved = repository.unresolved.bind(repository);
   let scheduled = 0;
-  t.mock.method(repository, 'unresolved', (now: number) => {
-    const requests = unresolved(now);
+  let firstAdmitted: string | undefined;
+  t.mock.method(repository, 'unresolved', (...args: Parameters<typeof unresolved>) => {
+    const requests = unresolved(...args);
     const next = requests.next.bind(requests);
-    requests.next = (...args) => {
+    requests.next = async (...args) => {
       scheduled++;
-      return next(...args);
+      const result = await next(...args);
+      if (!result.done) firstAdmitted ??= result.value.id;
+      return result;
     };
     return requests;
   });
@@ -1058,7 +1070,7 @@ test('short deadlines get priority while slow sends occupy a bounded number of p
   const sending = delivery.reconcile();
   try {
     await until(async () => fixture.provider.held.length, Boolean, 2_000);
-    assert.equal(fixture.provider.requests[0]?.headers['idempotency-key'], `approval/${urgent.id}/notification/v1`);
+    assert.equal(firstAdmitted, urgent.id, 'The earliest deadline is admitted first');
 
     for (let number = 2; number <= 4; number++) {
       await until(async () => pacingWait, Boolean, 2_000);
