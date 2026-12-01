@@ -25,8 +25,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setCustomProvidersSource } from '../agents/custom-provider-source.js';
 import { createMastraCodeAgentController } from '../index.js';
-import { PluginManager } from '../plugins/manager.js';
 import { cleanupResolvableDirs, makeResolvableDir } from '../plugins/__tests__/resolvable-dir.js';
+import { PluginManager } from '../plugins/manager.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
