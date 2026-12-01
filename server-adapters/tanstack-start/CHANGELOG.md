@@ -1,5 +1,14 @@
 # @mastra/tanstack-start
 
+## 0.2.45-alpha.16
+
+### Patch Changes
+
+- Updated dependencies [[`95ac6b8`](https://github.com/mastra-ai/mastra/commit/95ac6b8544b9dc660911f6dae0612c98ffb2d549)]:
+  - @mastra/core@1.87.0-alpha.16
+  - @mastra/hono@1.7.29-alpha.16
+  - @mastra/server@1.87.0-alpha.16
+
 ## 0.2.45-alpha.15
 
 ### Patch Changes
