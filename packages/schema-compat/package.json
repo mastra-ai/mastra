@@ -99,6 +99,7 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
+    "@cfworker/json-schema": "^4.1.4",
     "json-schema-to-zod": "^2.8.1",
     "zod-from-json-schema": "0.5.2"
   },

@@ -1,3 +1,4 @@
+import type { Validator } from '@cfworker/json-schema';
 import type { StandardSchemaV1, StandardJSONSchemaV1 } from '@standard-schema/spec';
 import { Ajv } from 'ajv';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -5,6 +6,17 @@ import addFormats from 'ajv-formats';
 import type { JSONSchema7 } from 'json-schema';
 import traverse from 'json-schema-traverse';
 import type { StandardSchemaWithJSON, StandardSchemaWithJSONProps } from '../standard-schema.types';
+import {
+  draftFor,
+  getLoadedInterpreter,
+  isCodeGenerationError,
+  isCodeGenerationUnavailable,
+  loadInterpreter,
+  markCodeGenerationUnavailable,
+  pointerToPath,
+  toIssues,
+  warnDroppedAjvOptions,
+} from './json-schema-interpreter';
 
 /**
  * Vendor name for JSON Schema wrapped schemas.
@@ -22,6 +34,9 @@ export interface JsonSchemaAdapterOptions {
 
   /**
    * Ajv options to customize validation behavior.
+   *
+   * Ignored, with a warning, in runtimes that forbid code generation from strings (such as Cloudflare
+   * Workers), where JSON Schema is validated with `@cfworker/json-schema` instead of Ajv.
    * @see https://ajv.js.org/options.html
    */
   ajvOptions?: ConstructorParameters<typeof Ajv>[0];
@@ -32,7 +47,8 @@ export interface JsonSchemaAdapterOptions {
  *
  * This class implements both `StandardSchemaV1` (validation) and `StandardJSONSchemaV1`
  * (JSON Schema conversion) interfaces. Validation is performed using Ajv (Another JSON
- * Schema Validator).
+ * Schema Validator). In runtimes that forbid code generation from strings (such as Cloudflare
+ * Workers), Ajv cannot compile schemas, so `@cfworker/json-schema` validates them instead.
  *
  * @typeParam T - The TypeScript type that the JSON Schema represents
  *
@@ -63,6 +79,7 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
   readonly #options: JsonSchemaAdapterOptions;
   #ajvValidateCache: ReturnType<Ajv['compile']> | null = null;
   #ajvInstance: Ajv | null = null;
+  #interpreterCache: Validator | null = null;
 
   readonly '~standard': StandardSchemaWithJSONProps<Input, Output>;
 
@@ -90,7 +107,17 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
    */
   #validate(value: unknown): StandardSchemaV1.Result<Output> | Promise<StandardSchemaV1.Result<Output>> {
     try {
-      const validateFn = this.#getAjvValidator();
+      if (isCodeGenerationUnavailable()) {
+        return this.#validateWithInterpreter(value);
+      }
+      let validateFn: ReturnType<Ajv['compile']>;
+      try {
+        validateFn = this.#getAjvValidator();
+      } catch (error) {
+        if (!isCodeGenerationError(error)) throw error;
+        markCodeGenerationUnavailable();
+        return this.#validateWithInterpreter(value);
+      }
       const result = validateFn(value);
 
       // Handle async validators (when schema uses $async: true)
@@ -101,7 +128,7 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
             const errors = (err as any)?.errors ?? [];
             const issues: StandardSchemaV1.Issue[] = errors.map((e: any) => ({
               message: e.message ?? 'Validation error',
-              path: this.#ajvPathToStandardPath(e.instancePath),
+              path: pointerToPath(e.instancePath ?? ''),
             }));
             return { issues };
           });
@@ -114,7 +141,7 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
       // Convert Ajv errors to Standard Schema issues
       const issues: StandardSchemaV1.Issue[] = (validateFn.errors ?? []).map(err => ({
         message: err.message ?? 'Validation error',
-        path: this.#ajvPathToStandardPath(err.instancePath),
+        path: pointerToPath(err.instancePath),
       }));
 
       return { issues };
@@ -128,28 +155,24 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
   }
 
   /**
-   * Converts an Ajv instance path (e.g., "/foo/0/bar") to a Standard Schema path array.
-   *
-   * @param instancePath - The Ajv instance path
-   * @returns An array of path segments
+   * Validates with `@cfworker/json-schema`, for runtimes that cannot compile schemas with Ajv.
+   * Synchronous once the interpreter has loaded; on Cloudflare Workers it is loaded at startup.
    */
-  #ajvPathToStandardPath(instancePath: string): Array<PropertyKey> {
-    if (!instancePath || instancePath === '') {
-      return [];
+  #validateWithInterpreter(value: unknown): StandardSchemaV1.Result<Output> | Promise<StandardSchemaV1.Result<Output>> {
+    const interpreter = getLoadedInterpreter();
+    if (!interpreter) {
+      // Only reached in a runtime without code generation that is not Cloudflare Workers, where the
+      // interpreter was not preloaded. Callers that require synchronous validation (tool input) reject this.
+      return loadInterpreter().then(() => this.#validateWithInterpreter(value));
     }
-
-    // Remove leading slash and split by '/'
-    const parts = instancePath.slice(1).split('/');
-
-    return parts.map(part => {
-      // Try to parse as number for array indices
-      const num = parseInt(part, 10);
-      if (!isNaN(num) && String(num) === part) {
-        return num;
-      }
-      // Decode JSON Pointer escapes: ~1 -> /, ~0 -> ~
-      return part.replace(/~1/g, '/').replace(/~0/g, '~');
-    });
+    if (!this.#interpreterCache) {
+      warnDroppedAjvOptions(Object.keys(this.#options.ajvOptions ?? {}));
+      // The interpreter annotates the schema objects it is given, so give it a copy.
+      const schema = JSON.parse(JSON.stringify(this.#schema)) as JSONSchema7;
+      this.#interpreterCache = new interpreter.Validator(schema as Record<string, unknown>, draftFor(schema), false);
+    }
+    const result = this.#interpreterCache.validate(value);
+    return result.valid ? { value: value as Output } : { issues: toIssues(result.errors) };
   }
 
   /**
@@ -209,9 +232,18 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
     if (!this.#ajvValidateCache) {
       const is2020 = typeof this.#schema.$schema === 'string' && this.#schema.$schema.includes('2020-12');
       const AjvClass = is2020 ? Ajv2020 : Ajv;
+      // Ajv logs the generated source of a schema it fails to compile. When compilation fails because the
+      // runtime forbids code generation, the interpreter takes over and that dump is only noise, so errors
+      // are held back until compile() returns.
+      const heldErrors: unknown[][] = [];
       const ajv: Ajv = new AjvClass({
         allErrors: true,
         strict: false,
+        logger: {
+          log: (...args: unknown[]) => console.log(...args),
+          warn: (...args: unknown[]) => console.warn(...args),
+          error: (...args: unknown[]) => heldErrors.push(args),
+        },
         ...this.#options.ajvOptions,
       });
 
@@ -225,7 +257,13 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
       }
 
       this.#ajvInstance = ajv;
-      this.#ajvValidateCache = ajv.compile(this.#schema);
+      try {
+        this.#ajvValidateCache = ajv.compile(this.#schema);
+      } catch (error) {
+        if (!isCodeGenerationError(error)) heldErrors.forEach(args => console.error(...args));
+        throw error;
+      }
+      heldErrors.forEach(args => console.error(...args));
     }
     return this.#ajvValidateCache;
   }
@@ -240,10 +278,23 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
   /**
    * Returns the Ajv instance used for validation.
    * Useful for advanced use cases like adding custom formats or keywords.
+   *
+   * @throws In runtimes that forbid code generation from strings (such as Cloudflare Workers), where
+   * schemas are validated with `@cfworker/json-schema` and there is no Ajv instance.
    */
   getAjv(): Ajv {
-    // Ensure the validator is created (which creates the Ajv instance)
-    this.#getAjvValidator();
+    const unavailable = new Error(
+      'getAjv() is unavailable: this runtime forbids code generation from strings (for example Cloudflare Workers), so @mastra/schema-compat validates JSON Schema with @cfworker/json-schema instead of Ajv.',
+    );
+    if (isCodeGenerationUnavailable()) throw unavailable;
+    try {
+      // Ensure the validator is created (which creates the Ajv instance)
+      this.#getAjvValidator();
+    } catch (error) {
+      if (!isCodeGenerationError(error)) throw error;
+      markCodeGenerationUnavailable();
+      throw unavailable;
+    }
     return this.#ajvInstance!;
   }
 }
@@ -253,7 +304,8 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
  *
  * This function creates a wrapper that implements both `StandardSchemaV1` (validation)
  * and `StandardJSONSchemaV1` (JSON Schema conversion) interfaces. Validation is performed
- * using Ajv (Another JSON Schema Validator).
+ * using Ajv (Another JSON Schema Validator), or with `@cfworker/json-schema` in runtimes that
+ * forbid code generation from strings (such as Cloudflare Workers).
  *
  * @typeParam T - The TypeScript type that the JSON Schema represents
  * @param schema - The JSON Schema to wrap

@@ -1587,6 +1587,9 @@ importers:
       '@copilotkit/aimock':
         specifier: ^1.46.0
         version: 1.47.0(vitest@5.1.0)
+      '@internal/ai-v6':
+        specifier: workspace:*
+        version: link:../../packages/_vendored/ai_v6
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -1596,6 +1599,18 @@ importers:
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@mastra/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
+      '@mastra/schema-compat':
+        specifier: workspace:*
+        version: link:../../packages/schema-compat
+      '@modelcontextprotocol/node':
+        specifier: 2.1.2
+        version: 2.1.2(@modelcontextprotocol/server@2.4.0)
+      '@modelcontextprotocol/server':
+        specifier: 2.4.0
+        version: 2.4.0
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -6568,6 +6583,9 @@ importers:
 
   packages/schema-compat:
     dependencies:
+      '@cfworker/json-schema':
+        specifier: ^4.1.4
+        version: 4.1.4
       json-schema-to-zod:
         specifier: ^2.8.1
         version: 2.8.1

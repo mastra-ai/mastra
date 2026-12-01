@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { isStandardSchemaWithJSON } from '../standard-schema';
 import { toStandardSchema } from './json-schema';
 import type { JsonSchemaAdapterOptions } from './json-schema';
+import { getLoadedInterpreter, toIssues } from './json-schema-interpreter';
 
 describe('json-schema standard-schema adapter', () => {
   describe('toStandardSchema', () => {
@@ -398,5 +399,70 @@ describe('json-schema standard-schema adapter', () => {
       expect(isStandardSchemaWithJSON(undefined)).toBe(false);
       expect(isStandardSchemaWithJSON({})).toBe(false);
     });
+  });
+});
+
+// Cloudflare Workers forbid the code generation Ajv compiles with, so there the adapter falls back to
+// @cfworker/json-schema (covered in deployers/cloudflare/src/workerd-json-schema-validation.test.ts).
+// Where code generation works, as in Node, Ajv must stay the validator.
+describe('validator choice in Node', () => {
+  it('keeps validating with Ajv and never loads the interpreter', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // The interpreter accepts both of these; Ajv rejects them.
+      const multipleOf = await toStandardSchema({ type: 'number', multipleOf: 0.1 })['~standard'].validate(0.3);
+      expect(multipleOf.issues?.[0]?.message).toBe('must be multiple of 0.1');
+      const email = await toStandardSchema({ type: 'string', format: 'email' })['~standard'].validate('a@b');
+      expect(email.issues?.[0]?.message).toBe('must match format "email"');
+
+      const withOptions = toStandardSchema(
+        { type: 'string', format: 'even' },
+        { ajvOptions: { formats: { even: /^\d*[02468]$/ } } },
+      );
+      expect((await withOptions['~standard'].validate('3')).issues?.[0]?.message).toBe('must match format "even"');
+      expect(withOptions.getAjv().constructor.name).toBe('Ajv');
+
+      expect(warn).not.toHaveBeenCalled();
+      expect(getLoadedInterpreter()).toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('interpreter issues', () => {
+  it('reports the most specific errors with Standard Schema paths', () => {
+    expect(
+      toIssues([
+        {
+          keyword: 'properties',
+          keywordLocation: '#/properties',
+          instanceLocation: '#',
+          error: 'Property "a/b" does not match schema.',
+        },
+        {
+          keyword: 'items',
+          keywordLocation: '#/properties/a~1b/items',
+          instanceLocation: '#/a~1b',
+          error: 'Items did not match schema.',
+        },
+        {
+          keyword: 'type',
+          keywordLocation: '#/properties/a~1b/items/type',
+          instanceLocation: '#/a~1b/0',
+          error: 'Instance type "string" is invalid. Expected "number".',
+        },
+        {
+          keyword: 'additionalProperties',
+          keywordLocation: '#/additionalProperties',
+          instanceLocation: '#',
+          error: 'Property "x y" does not match additional properties schema.',
+        },
+        { keyword: 'false', keywordLocation: '#/x%20y', instanceLocation: '#/x%20y', error: 'False boolean schema.' },
+      ]),
+    ).toEqual([
+      { message: 'Instance type "string" is invalid. Expected "number".', path: ['a/b', 0] },
+      { message: 'Property "x y" does not match additional properties schema.', path: [] },
+    ]);
   });
 });
