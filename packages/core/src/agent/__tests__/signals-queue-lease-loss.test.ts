@@ -82,6 +82,50 @@ describe('Agent signals: queueSignal across processes', () => {
     expect(stream).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a queued forward the sender stored to the store instead of queueing it again', async () => {
+    const pubsub = new ControlledLeasePubSub();
+    const runtime = new AgentThreadStreamRuntime();
+    const stream = vi.fn().mockRejectedValue(new Error('next turn started'));
+    const agent = { id: 'queue-stored-owner-agent', stream } as unknown as Agent<any, any, any, any>;
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => (finish = resolve));
+    pubsub.owners.set(key, 'owner-run');
+    runtime.registerRun(
+      agent,
+      createFakeThreadRun('owner-run', finished),
+      { memory: { resource: resourceId, thread: threadId } } as any,
+      pubsub,
+    );
+    await pubsub.flush();
+
+    const signal = createSignal({ type: 'user-message', contents: 'stored as queued row' });
+    await pubsub.publish(topic, {
+      type: 'signal-enqueued',
+      data: {
+        type: 'signal-enqueued',
+        runId: 'owner-run',
+        signal,
+        sourceId: 'other-process',
+        queued: true,
+        stored: true,
+      },
+    });
+    await pubsub.flush();
+    await nextTick();
+
+    expect(runtime.drainPendingSignals('owner-run', pubsub)).toEqual([]);
+    expect(pubsub.publishedData).toContainEqual(
+      expect.objectContaining({ type: 'user-message-admitted', signalId: signal.id }),
+    );
+
+    // The row is the store's to hand to the next run; this process must not start a second copy.
+    finish();
+    await pubsub.flush();
+    await nextTick();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(stream).not.toHaveBeenCalled();
+  });
+
   it('still lets an unmarked forward join the run in flight', async () => {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
@@ -148,15 +192,24 @@ describe('Agent signals: queueSignal across processes', () => {
     await expect(queued.accepted).rejects.toThrow('signal-enqueued');
   });
 
-  it('forwards a queued signal as a marked event, not a stored row, to a storage-backed run elsewhere', async () => {
+  async function queueToStoredRunElsewhere(supportsQueuedSignals: boolean) {
     const pubsub = new ControlledLeasePubSub();
     const runtime = new AgentThreadStreamRuntime();
+    const enqueuePendingSignal = vi.fn().mockResolvedValue('accepted');
+    const store = {
+      supportsPendingSignals: true,
+      pendingSignalsSharedAcrossProcesses: true,
+      supportsQueuedSignals,
+      enqueuePendingSignal,
+    };
+    const memory = { storage: { getStore: async () => store } };
     const agent = {
       id: 'queue-stored-agent',
       stream: vi.fn(),
       __usesSharedRunLog: () => true,
       hasOwnMemory: () => true,
       __hasFixedMemory: () => true,
+      getMemory: async () => memory,
     } as unknown as Agent<any, any, any, any>;
     const subscription = await runtime.subscribeToThread(agent, { resourceId, threadId }, pubsub);
     pubsub.owners.set(key, 'stored-winner');
@@ -184,13 +237,27 @@ describe('Agent signals: queueSignal across processes', () => {
     await waitForCondition(() =>
       pubsub.publishedData.some(data => data?.type === 'signal-enqueued' && data.signal?.id === queued.signal.id),
     );
-
     const forward = pubsub.publishedData.find(
       data => data?.type === 'signal-enqueued' && data.signal?.id === queued.signal.id,
     );
+    subscription.unsubscribe();
+    return { agent, forward, enqueuePendingSignal };
+  }
+
+  it('forwards a queued signal as a marked event, not a stored row, when the store keeps no queued rows', async () => {
+    const { agent, forward, enqueuePendingSignal } = await queueToStoredRunElsewhere(false);
     expect(forward).toMatchObject({ runId: 'stored-winner', queued: true });
     expect(forward.stored).toBeUndefined();
-    subscription.unsubscribe();
+    expect(enqueuePendingSignal).not.toHaveBeenCalled();
+    expect(agent.stream).not.toHaveBeenCalled();
+  });
+
+  it('stores a queued signal for a storage-backed run elsewhere as a queued row the run never claims', async () => {
+    const { agent, forward, enqueuePendingSignal } = await queueToStoredRunElsewhere(true);
+    expect(enqueuePendingSignal).toHaveBeenCalledTimes(1);
+    expect(enqueuePendingSignal.mock.calls[0]![0]).toMatchObject({ toRunId: 'stored-winner', queued: true });
+    expect(forward).toMatchObject({ runId: 'stored-winner', queued: true, stored: true });
+    expect(agent.stream).not.toHaveBeenCalled();
   });
 
   it('keeps a marked forward that arrives after its run ended out of the successor run in flight', async () => {
