@@ -178,14 +178,6 @@ A message lifecycle starts with the initial message in `message_start`. Compact 
     defaultValue: '1000',
   },
   {
-    name: 'defaultToolApprovalPolicy',
-    type: "'allow' | 'ask' | 'deny'",
-    description:
-      'Fallback approval policy when no Session tool or category rule applies. An allow fallback does not bypass a tool-declared approval requirement.',
-    isOptional: true,
-    defaultValue: "'ask'",
-  },
-  {
     name: 'instructions',
     type: 'string',
     description: 'Controller instructions layered with the current mode instructions.',

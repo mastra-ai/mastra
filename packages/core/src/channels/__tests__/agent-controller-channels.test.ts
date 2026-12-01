@@ -116,12 +116,13 @@ function createApprovalFlowModel({ toolName = 'deployTool', finalText = 'Deploye
   });
 }
 
-function createDeployTool() {
+function createDeployTool({ requireApproval = true }: { requireApproval?: boolean } = {}) {
   const executeSpy = vi.fn(async (input: { action: string }) => ({ deployed: input.action }));
   const tool = createTool({
     id: 'deployTool',
     description: 'Deploys the given target',
     inputSchema: z.object({ action: z.string() }),
+    requireApproval,
     execute: executeSpy as any,
   });
   return { tool, executeSpy };
@@ -138,7 +139,6 @@ async function createSetup({
   resolveSession,
   onStaleToolApproval,
   instructions,
-  defaultToolApprovalPolicy,
   storage = new InMemoryStore(),
   platform = 'discord',
 }: {
@@ -155,7 +155,6 @@ async function createSetup({
   onSessionStart?: (ctx: any) => void | Promise<void>;
   resolveSession?: (ctx: any) => any;
   onStaleToolApproval?: (ctx: any) => void | Promise<void>;
-  defaultToolApprovalPolicy?: 'allow' | 'ask' | 'deny';
 } = {}) {
   const adapter = createMockAdapter(platform);
   const resolvedModel: any = model ?? (createTextStreamModel(responseText) as any);
@@ -174,7 +173,6 @@ async function createSetup({
     resourceId: 'ctrl-resource',
     modes: [{ id: 'build', agent, defaultModelId: 'anthropic/claude-opus-4-7' }],
     defaultModeId: 'build',
-    ...(defaultToolApprovalPolicy ? { defaultToolApprovalPolicy } : {}),
     channels: {
       adapters: { [platform]: toolDisplay ? { adapter, toolDisplay } : adapter },
       ...(onSessionStart ? { onSessionStart } : {}),
@@ -1121,7 +1119,7 @@ describe('AgentControllerChannels', () => {
       expect(adapter.editMessage).toHaveBeenCalled();
     }, 30_000);
 
-    it('renders approval controls when a tool requires approval under the controller allow default', async () => {
+    it('renders approval controls when a tool requires approval', async () => {
       const executeSpy = vi.fn(async (input: { action: string }) => ({ deployed: input.action }));
       const tool = createTool({
         id: 'deployTool',
@@ -1133,7 +1131,6 @@ describe('AgentControllerChannels', () => {
       const { adapter, controller, mastra, channels } = await createSetup({
         model: createApprovalFlowModel(),
         tools: { deployTool: tool },
-        defaultToolApprovalPolicy: 'allow',
       });
       const chatThread = createChatThread(adapter, 'chan-1:t-required-appr');
 
@@ -1294,7 +1291,7 @@ describe('AgentControllerChannels', () => {
     }, 30_000);
 
     it('auto-executes tools on buttonless adapters without touching session state', async () => {
-      const { tool, executeSpy } = createDeployTool();
+      const { tool, executeSpy } = createDeployTool({ requireApproval: false });
       const { adapter, controller, mastra, channels } = await createSetup({
         model: createApprovalFlowModel({ finalText: 'Deployed without asking.' }),
         tools: { deployTool: tool },
@@ -1328,7 +1325,7 @@ describe('AgentControllerChannels', () => {
       // state — a strict schema would reject an injected key (failing every
       // inbound message) and a non-strict one would silently strip it
       // (parking the run forever at an approval nobody can answer).
-      const { tool, executeSpy } = createDeployTool();
+      const { tool, executeSpy } = createDeployTool({ requireApproval: false });
       const { adapter, mastra, channels } = await createSetup({
         model: createApprovalFlowModel({ finalText: 'Deployed with schema.' }),
         tools: { deployTool: tool },

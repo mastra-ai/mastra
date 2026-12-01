@@ -276,15 +276,9 @@ await session.state.set({ activeProject: 'docs-site' })
 
 ## Approve tools and resume suspensions
 
-Permission policies decide whether a tool is allowed, denied, or sent to the UI for approval. Tools without a more specific Session policy default to `ask`. Set `defaultToolApprovalPolicy` on the controller to change that fallback for initial runs and resumed continuations:
+Permission policies decide whether a tool is allowed, denied, or sent to the UI for approval. By default, AgentController allows ordinary tools and asks for approval when a tool declares `requireApproval` or when its `needsApprovalFn` returns `true`.
 
-```typescript
-const controller = new AgentController({
-  defaultToolApprovalPolicy: 'allow',
-})
-```
-
-With `allow`, tools run without pausing unless the tool declares that the specific call requires approval through `requireApproval` or `needsApprovalFn`. A tool-level approval requirement still pauses because the controller fallback can't weaken the tool's own safety setting. Explicit Session tool and category policies or grants can override that requirement, and `deny` can make the controller default stricter. Map custom tools to categories with `toolCategoryResolver` on the controller:
+Explicit Session tool and category policies can allow, ask for approval, or deny a call. Session grants allow matching calls. Map custom tools to categories with `toolCategoryResolver` on the controller:
 
 ```typescript
 const controller = new AgentController({

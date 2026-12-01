@@ -10,11 +10,11 @@ import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { AgentController } from '../agent-controller';
 import { createMockWorkspace } from '../test-utils';
-import type { AgentControllerEvent, PermissionPolicy } from '../types';
+import type { AgentControllerEvent } from '../types';
 
 const getMock = useLoopScenarioAimock();
 
-async function runSessionTool(requireApproval: boolean, defaultToolApprovalPolicy: PermissionPolicy = 'allow') {
+async function runSessionTool(requireApproval: boolean) {
   const llm = getMock();
   llm.on(
     { endpoint: 'chat', predicate: req => req.messages.some(message => message.role === 'tool') },
@@ -45,7 +45,6 @@ async function runSessionTool(requireApproval: boolean, defaultToolApprovalPolic
     id: 'approval-default-controller',
     storage: new InMemoryStore(),
     memory: new MockMemory({ storage: new InMemoryStore() }),
-    defaultToolApprovalPolicy,
     modes: [{ id: 'default', name: 'Default', default: true, agent, defaultModelId: 'mock-model' }],
   });
   await controller.init();
@@ -71,8 +70,8 @@ afterEach(() => {
   agentThreadStreamRuntime.resetForTests();
 });
 
-describe('AgentController default tool approval policy', () => {
-  it('keeps a tool-declared approval requirement when the controller default is allow', async () => {
+describe('AgentController tool approval defaults', () => {
+  it('asks for approval when the tool requires it', async () => {
     const env = await runSessionTool(true);
 
     await vi.waitFor(() =>
@@ -89,19 +88,11 @@ describe('AgentController default tool approval policy', () => {
     expect(env.executed).toEqual(['lookup']);
   }, 30_000);
 
-  it('allows a tool without an approval requirement when the controller default is allow', async () => {
+  it('allows a tool without an approval requirement', async () => {
     const env = await runSessionTool(false);
 
     await env.sent;
     expect(env.executed).toEqual(['lookup']);
-    expect(env.events.some(event => event.type === 'tool_approval_required')).toBe(false);
-  }, 30_000);
-
-  it('denies a tool when the controller default is deny', async () => {
-    const env = await runSessionTool(false, 'deny');
-
-    await env.sent;
-    expect(env.executed).toEqual([]);
     expect(env.events.some(event => event.type === 'tool_approval_required')).toBe(false);
   }, 30_000);
 });

@@ -288,6 +288,9 @@ describe('AgentController: ask_user native suspension', () => {
     await fixture.session.sendMessage({ content: 'Ask' });
     const address = fixture.session.suspensions.resolveAddress({ toolCallId: 'owned-1' })!;
     expect(address, JSON.stringify(sourceEvents)).toBeDefined();
+    if (recovery.startsWith('warm-approval')) {
+      await fixture.session.permissions.setForTool({ toolName: 'owned_state', policy: 'ask' });
+    }
     if (recovery === 'cold-storage-only') {
       await fixture.session.thread.transferOwnership({ toOwnerId: 'transferred-owner' });
       await expect(fixture.session.thread.getOwner()).resolves.toBe('transferred-owner');

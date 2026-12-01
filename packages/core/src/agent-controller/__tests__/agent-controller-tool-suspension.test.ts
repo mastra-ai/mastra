@@ -461,7 +461,6 @@ describe('AgentController: tool suspension and resumption', () => {
       id: 'test-controller-budget-resume',
       storage,
       maxSteps: 100,
-      defaultToolApprovalPolicy: 'allow',
       modes: [{ id: 'default', name: 'Default', default: true, agent: registeredAgent }],
       initialState: { yolo: false } as any,
     });

@@ -478,7 +478,7 @@ describe('prompt-derived authority is scoped to the gate owner', () => {
     expect(session.hasCategoryGrant('execute', 'thread-a')).toBe(true);
     // ...and must not widen the thread the user is actually on.
     expect(session.hasCategoryGrant('execute')).toBe(false);
-    expect(session.resolveToolApproval('execute_command')).toBe('ask');
+    expect(session.resolveToolApproval('execute_command')).toBe('allow');
   });
 
   it('keeps a thread-less grant session-wide', async () => {
