@@ -468,7 +468,7 @@ overrides:
   # server adapters/deployer already use (2.x only drops Node 18 and the unused /vercel entry).
   '@modelcontextprotocol/sdk>@hono/node-server': 2.1.6
   '@modelcontextprotocol/node>@hono/node-server': 2.1.6
-  '@ai-sdk/provider-utils@>=3.0.0 <3.0.46': 3.0.46
+  '@ai-sdk/provider-utils@>=3.0.0 <3.0.46': 3.0.48
   '@ai-sdk/provider-utils@>=4.0.0 <4.0.66': 4.0.67
   # provider-utils 5.0.81 pins @ai-sdk/provider 4.0.38; keep ai v7/gateway on the
   # same provider so @internal/ai-v7's bundled types don't get `_2`-suffixed.
