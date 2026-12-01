@@ -459,7 +459,7 @@ assert.equal(subpathOnlyValue, 'c');`,
               if (errMsg && errMsg.includes('punycode')) {
                 return;
               }
-              if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+              if (errMsg && errMsg.includes('using in-memory storage')) {
                 return;
               }
               reject(new Error('failed to start subpath-only externals build: ' + errMsg));
