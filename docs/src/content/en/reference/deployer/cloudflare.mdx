@@ -119,6 +119,10 @@ export const mastra = new Mastra({
 
 To skip minification for a single deployment, run `npx wrangler deploy --no-minify`.
 
+## Tool schema validation
+
+Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile JSON Schemas there. When Ajv can't compile, Mastra validates tool schemas written as JSON Schema, and MCP tool input and output, with the `@cfworker/json-schema` interpreter instead. Custom `ajvOptions`, such as extra formats or keywords, don't apply there. Mastra logs a warning that names the ignored options. The interpreter matches Ajv except in two known cases: it accepts `0.3` as a multiple of `0.1`, and it accepts `a@b` as an `email`.
+
 ## Cloudflare bindings
 
 When you use the Cloudflare deployer, you can import runtime bindings from `cloudflare:workers` in your Mastra config file. Mastra automatically preserves protocol-based runtime imports like `cloudflare:workers` during `mastra build` without trying to install them as npm dependencies.
