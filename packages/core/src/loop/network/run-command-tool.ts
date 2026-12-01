@@ -74,7 +74,65 @@ const BLOCKED_COMMANDS = [
   'eval',
   'source',
   'exec',
+  // Shells and launchers that run another command given as an argument.
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'csh',
+  'tcsh',
+  'fish',
+  'busybox',
+  'env',
+  'printenv',
+  'xargs',
+  'nohup',
+  'nice',
+  'timeout',
+  'setsid',
+  'stdbuf',
+  'doas',
+  'pkexec',
+  'cmd',
+  'powershell',
+  'pwsh',
 ];
+
+/**
+ * Environment variables passed to commands by default. Everything else in
+ * `process.env` (API keys, tokens) stays out unless listed in `env`.
+ */
+const DEFAULT_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'LC_ALL',
+  'TERM',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'SYSTEMROOT',
+  'COMSPEC',
+  'PATHEXT',
+  'WINDIR',
+];
+
+function buildCommandEnv(extra: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && DEFAULT_ENV_KEYS.includes(key.toUpperCase())) {
+      env[key] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
 
 export interface RunCommandToolOptions {
   /**
@@ -108,6 +166,14 @@ export interface RunCommandToolOptions {
    * @default 1048576 (1MB)
    */
   maxBuffer?: number;
+
+  /**
+   * Extra environment variables for commands. By default commands only get
+   * basic variables such as `PATH`, `HOME` and locale settings from the current
+   * process, not the rest of `process.env`.
+   * @example { NODE_ENV: 'development', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND }
+   */
+  env?: Record<string, string | undefined>;
 
   /**
    * Whether to allow potentially dangerous shell metacharacters.
@@ -204,6 +270,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}) {
     maxTimeout = 30000,
     maxBuffer = 1024 * 1024, // 1MB
     allowUnsafeCharacters = false,
+    env: extraEnv = {},
   } = options;
 
   // Normalize configured names the same way as commands so `tool.exe` still matches on Windows.
@@ -290,11 +357,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}) {
           timeout: effectiveTimeout,
           cwd,
           maxBuffer,
-          env: {
-            ...process.env,
-            // Restrict PATH to reduce attack surface (optional hardening)
-            // PATH: '/usr/local/bin:/usr/bin:/bin',
-          },
+          env: buildCommandEnv(extraEnv),
         });
         return {
           success: true,

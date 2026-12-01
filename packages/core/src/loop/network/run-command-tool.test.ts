@@ -146,4 +146,41 @@ describe('createRunCommandTool', () => {
     expect(bad.success).toBe(false);
     expect(bad.message).toContain('not within allowed paths');
   });
+
+  it.each(['sh -c true', 'bash -c true', 'env true', 'xargs echo', 'printenv', 'nohup true', 'timeout 1 true'])(
+    'blocks the launcher in %s',
+    async command => {
+      const res = await run(createRunCommandTool(), { command });
+      expect(res.success).toBe(false);
+      expect(res.message).toContain('is not permitted');
+    },
+  );
+
+  describe('environment', () => {
+    const key = 'MASTRA_RUN_COMMAND_TEST_SECRET';
+    beforeEach(() => {
+      process.env[key] = 'secret-value';
+    });
+    afterEach(() => {
+      delete process.env[key];
+    });
+
+    const printEnv = (name: string) => ({ command: `node -p process.env.${name}` });
+
+    it('does not pass other process.env variables to commands', async () => {
+      const res = await run(createRunCommandTool(), printEnv(key));
+      expect(res.success).toBe(true);
+      expect(res.stdout.trim()).toBe('undefined');
+    });
+
+    it('keeps PATH', async () => {
+      const res = await run(createRunCommandTool(), printEnv('PATH'));
+      expect(res.stdout.trim()).toBe(process.env.PATH);
+    });
+
+    it('passes variables listed in env', async () => {
+      const res = await run(createRunCommandTool({ env: { [key]: process.env[key] } }), printEnv(key));
+      expect(res.stdout.trim()).toBe('secret-value');
+    });
+  });
 });

@@ -1,0 +1,14 @@
+---
+'@mastra/core': patch
+---
+
+`createRunCommandTool` no longer passes all of `process.env` to commands. They get basic variables such as `PATH`, `HOME`, locale and temp dir settings, plus anything you list in the new `env` option:
+
+```ts
+createRunCommandTool({
+  allowedCommands: ['git'],
+  env: { GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND },
+});
+```
+
+The default blocklist now also covers shells and launchers that run another command given as an argument, such as `sh`, `bash`, `env`, `xargs`, `nohup` and `timeout`.
