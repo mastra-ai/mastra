@@ -37,6 +37,7 @@ import {
 import type { LegacyWatermark, WorkItemSplitReport } from '../../../work-items/split-migration.js';
 import { AnnouncedLists } from '../../announced-lists.js';
 import { ensureLegacyCollections } from '../../legacy-collections.js';
+import { enterBoardEngineEra, FACTORY_BOARD_ENGINE_ERA_SCHEMA } from './board-engine-era.js';
 import {
   BoardScopes,
   bumpBoardVersions,
@@ -1458,6 +1459,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       FACTORY_BOARD_VERSIONS_SCHEMA,
       ...FACTORY_GOVERNANCE_SCHEMAS,
       FACTORY_WORK_ITEM_SUBSCRIPTIONS_SCHEMA,
+      FACTORY_BOARD_ENGINE_ERA_SCHEMA,
     ]);
     if (this.#legacyMode && (await super.ops.findOne(FACTORY_BOARD_ITEMS_SCHEMA.name, {}))) {
       throw new WorkItemSplitModeError(
@@ -1795,6 +1797,14 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     // `row` was read before the source's sync stamped it; a write of the card itself stamps later.
     const changedAt = stamped && !(item.changedAt && item.changedAt > stamped) ? stamped : item.changedAt;
     return { item: { ...item, changedAt }, previous };
+  }
+
+  /**
+   * Enters the board engine era of this boot: the deployment's current one when the processes
+   * last booted kept board-run records as this one's engine does (or didn't), else a new one.
+   */
+  enterBoardEngineEra(keepsRecords: boolean): Promise<string> {
+    return enterBoardEngineEra(super.ops, keepsRecords);
   }
 
   async dangerouslyClearAll(): Promise<void> {

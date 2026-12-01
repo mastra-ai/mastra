@@ -1639,12 +1639,14 @@ export class MastraFactory {
             : {}),
         })
       : undefined;
+    let boardEngineEra: string | undefined;
     const boardEngine = transitionService
       ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
           transitionService,
           workItems: workItemsStorage,
           boards,
           audit: auditDomain,
+          era: () => boardEngineEra,
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
           runs: {
             inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
@@ -1677,6 +1679,9 @@ export class MastraFactory {
           },
         })
       : undefined;
+    // An engine that adopts cards keeps records of them; a boot that switches between such an engine
+    // and one that keeps none starts a new era, and the records of the one before no longer count.
+    if (boardEngine) boardEngineEra = await workItemsStorage.enterBoardEngineEra(boardEngine.adopt !== undefined);
     this.#boardEngineWorkflows = boardEngine?.workflows;
     this.#boardEngine = boardEngine;
     if (boardEngine?.adopt && storage.isDomainReady('projects')) {

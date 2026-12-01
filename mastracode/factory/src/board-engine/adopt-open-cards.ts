@@ -9,7 +9,7 @@ const ADOPT_CONCURRENCY = 4;
 
 export interface AdoptOpenCardsResult {
   adopted: number;
-  /** Cards already on a run of their own, or finished. */
+  /** Cards already held where they are, or finished. */
   skipped: number;
   failed: number;
 }
@@ -17,8 +17,8 @@ export interface AdoptOpenCardsResult {
 /**
  * Puts every open card no board run holds yet on one, in the state it is in: the cards a
  * deployment filed under another engine before switching to this one. A card in a terminal phase
- * is left alone; the engine declines one whose run records it on the board and in the phase it's
- * in, so a second boot adopts nothing, and takes afresh one whose run recorded elsewhere. One
+ * is left alone, and so is one whose run records it on its board and in its phase in this board
+ * engine era: a walk again adopts only cards that moved, or were filed, without this engine. One
  * card's or project's error is logged and the walk goes on; an aborted walk adopts no further card.
  */
 export async function adoptOpenCards({
@@ -37,6 +37,8 @@ export async function adoptOpenCards({
   const result: AdoptOpenCardsResult = { adopted: 0, skipped: 0, failed: 0 };
   if (!engine.adopt) return result;
   const source = toBoardSource(boards);
+  // One read of every card's run, so a card already held costs no read of its own.
+  const held = (await engine.holdsWhereTheyAre?.()) ?? (() => false);
   for (const project of await projects.listAll()) {
     if (signal?.aborted) break;
     const scope = { orgId: project.orgId, factoryProjectId: project.id };
@@ -46,7 +48,7 @@ export async function adoptOpenCards({
       open = (await workItems.listShared(scope)).filter(item => {
         const phase = item.stages.length === 1 ? item.stages[0] : undefined;
         const kind = phase ? registry.get(boardForWorkItem(item))?.phaseKind(phase) : undefined;
-        if (kind && kind !== 'terminal') return true;
+        if (kind && kind !== 'terminal' && !held(item)) return true;
         result.skipped += 1;
         return false;
       });

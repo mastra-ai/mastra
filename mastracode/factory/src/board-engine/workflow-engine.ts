@@ -12,7 +12,7 @@ import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { failureLabel } from '../rules/public-failure-reason.js';
 import { markRunInterrupted } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
-import type { FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
+import type { Card, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
 import {
   boardRunId,
   APPLIED_MOVES,
@@ -55,8 +55,11 @@ const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
 const PROBING_DEADLINE_MS = 30 * 60_000;
 /** A phase run the dispatcher still has to start, start again, or see end. */
 const UNSETTLED_DECISIONS = ['pending', 'leased', 'retry'] as const;
-/** How many board runs a sweep reads at a time. */
-const SWEEP_PAGE = 100;
+/**
+ * How many board runs a read of every card's record (a sweep, an adoption walk) takes at a time:
+ * each is under a kilobyte, and a page costs a round trip and a count.
+ */
+const RUNS_PAGE = 1_000;
 /** What a card that needs attention tells the person looking at it. */
 const NO_OUTCOME_REASON = "The agent's run ended twice without reporting how the phase ended.";
 const STOPPED_REASON = 'Stopped by a person.';
@@ -204,7 +207,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     this.workflow = createFactoryBoardWorkflow({
       apply: async (inputId, workItemId, state) => {
         const applied = await this.#apply(inputId, workItemId, state);
-        const next = applied && this.#withDeadline(state, applied);
+        const era = this.#context.era?.();
+        const next = applied && { ...this.#withDeadline(state, applied), ...(era !== undefined ? { era } : {}) };
         const pending = this.#pending.get(inputId);
         if (pending && next?.state === 'needs_attention' && state.state !== 'needs_attention') {
           this.#flagged.set(pending, next);
@@ -477,11 +481,11 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * the state the card is in. A run parked on a person's answer awaits approval; a phase run the
    * dispatcher holds, has queued, or retries is running (the dispatcher starts or watches it); a
    * run waiting for a person's go-ahead (proposed) awaits a Start; so does a working phase with
-   * nothing found. A card whose run records it in the phase it's in is left as it is, so adopting
-   * it again, from here or another process, changes nothing; a record of another phase was left
-   * by an earlier switch to this engine, and the card is taken on afresh, as is one awaiting an
-   * approval no session waits on any more. Only reads: the dispatcher keeps starting and
-   * watching the card's runs.
+   * nothing found. A card whose run records it in the phase it's in, in this board engine era, is
+   * left as it is, so adopting it again, from here or another process, changes nothing. A record of
+   * another phase, or one written before an engine that keeps no records ran the card, may miss
+   * what happened to the card since, and the card is taken on afresh. Only reads: the dispatcher
+   * keeps starting and watching the card's runs.
    */
   async adopt(card: CardAddress): Promise<boolean> {
     // Read first, so a boot finding every card already held writes no run. The step checks again:
@@ -490,31 +494,41 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId }),
       this.#recorded(card),
     ]);
-    const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
-    if (item && phase && (await this.#holdsWhereItIs(card, item, phase, recorded))) return false;
+    if (item && this.#holdsWhereItIs(item, recorded)) return false;
     const pending = { adopt: card } satisfies PendingInput as Extract<PendingInput, { adopt: unknown }>;
     await this.#ask(card, pending);
     if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
     return pending.answer?.adopted ?? false;
   }
 
+  /** Reads every card's run once; answers which cards their runs already hold where they are. */
+  async holdsWhereTheyAre(): Promise<(card: Pick<Card, 'id' | 'board' | 'stages'>) => boolean> {
+    const records = new Map<string, FactoryCardRunRecord>();
+    if (this.workflow.mastra) {
+      for (let page = 0; ; page++) {
+        const { runs } = await this.workflow.listWorkflowRuns({ status: 'suspended', perPage: RUNS_PAGE, page });
+        for (const run of runs) {
+          const record = recordOf(run.snapshot);
+          if (record && run.runId.startsWith(`${FACTORY_BOARD_WORKFLOW_ID}:`)) {
+            records.set(run.runId.slice(FACTORY_BOARD_WORKFLOW_ID.length + 1), record);
+          }
+        }
+        if (runs.length < RUNS_PAGE) break;
+      }
+    }
+    return card => this.#holdsWhereItIs(card, records.get(card.id));
+  }
+
   /**
-   * Whether the card's run already holds it where it is: a record of its board and phase. One
-   * awaiting approval is checked against the card's sessions, as another engine may have run the
-   * card in between and the person may have answered there; a host that can't tell is trusted.
+   * Whether the card's run already holds it where it is: a record of its board and phase, written
+   * in this board engine era. A record of an earlier era was written before an engine that keeps no
+   * records ran the card, which may have moved it on, run it, or had its approval answered.
    */
-  async #holdsWhereItIs(
-    card: CardAddress,
-    item: Parameters<typeof boardForWorkItem>[0],
-    phase: string,
-    recorded: FactoryCardRunRecord | undefined,
-  ): Promise<boolean> {
-    const board = boardForWorkItem(item);
-    if (!recorded?.state || !sameVisit(recorded, board, phase)) return false;
-    const parked = this.#context.runs?.parked;
-    if (recorded.state !== 'awaiting_approval' || !parked) return true;
-    const role = (await toBoardSource(this.#context.boards).load(card)).get(board)?.roleForPhase(phase);
-    return !role || (await parked({ ...card, role }));
+  #holdsWhereItIs(item: Pick<Card, 'board' | 'stages'>, recorded: FactoryCardRunRecord | undefined): boolean {
+    const phase = item.stages.length === 1 ? item.stages[0] : undefined;
+    if (!phase || !recorded?.state || !sameVisit(recorded, boardForWorkItem(item), phase)) return false;
+    const era = this.#context.era?.();
+    return era === undefined || recorded.era === era;
   }
 
   /** What the card's working phase run is doing, under the role and skill that run it there. */
@@ -545,9 +559,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const item = await this.#context.workItems.get({ orgId: card.orgId, id: card.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase) return undefined;
-    // A record of the phase the card is in is its run's own. One of another phase was left by an
-    // earlier switch to this engine: the card moved under another engine since, so it's taken on afresh.
-    if (await this.#holdsWhereItIs(card, item, phase, previous)) return undefined;
+    // A record of the phase the card is in, from this era, is its run's own. Any other was left by
+    // an earlier switch to this engine, and the card may have changed under another engine since.
+    if (this.#holdsWhereItIs(item, previous)) return undefined;
     const board = boardForWorkItem(item);
     const definition = (await toBoardSource(this.#context.boards).load(card)).get(board);
     const kind = definition?.phaseKind(phase);
@@ -573,6 +587,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       countedFailures: _failures,
       runKey: _run,
       board: _board,
+      era: _era,
       ...state
     } = recorded;
     return state;
@@ -877,7 +892,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (!this.workflow.mastra || !this.#context.runs || !listBindings) return;
     const due = new Map<string, number>();
     for (let page = 0; ; page++) {
-      const { runs } = await this.workflow.listWorkflowRuns({ status: 'suspended', perPage: SWEEP_PAGE, page });
+      const { runs } = await this.workflow.listWorkflowRuns({ status: 'suspended', perPage: RUNS_PAGE, page });
       for (const run of runs) {
         const record = recordOf(run.snapshot);
         const pastDue =
@@ -888,7 +903,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
           due.set(run.runId.slice(FACTORY_BOARD_WORKFLOW_ID.length + 1), record.deadlineAt!);
         }
       }
-      if (runs.length < SWEEP_PAGE) break;
+      if (runs.length < RUNS_PAGE) break;
     }
     if (due.size === 0) return;
     const seats = (await listBindings())
