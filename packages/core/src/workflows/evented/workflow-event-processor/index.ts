@@ -5549,12 +5549,6 @@ export class WorkflowEventProcessor extends EventProcessor {
    */
   #prefetchRun(event: Event): PrefetchedRun | undefined {
     if (!STEP_MESSAGES.has(event.type) || !event.data?.workflowId) return undefined;
-    const eventKey = this.#deliveryKey(event);
-    // These deliveries don't dispatch, or check the stored run first.
-    const priorAttempts = Math.max(this.deliveryAttempts.get(eventKey) ?? 0, (event.deliveryAttempt ?? 1) - 1);
-    if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS || this.pendingFailures.has(eventKey)) {
-      return undefined;
-    }
     // Taken before the load starts, as the dispatch would: see isControlSubscriptionReady.
     const control = this.#controlAtDispatch(event.type);
     const storageVersion = storageVersionOf(event.data);
