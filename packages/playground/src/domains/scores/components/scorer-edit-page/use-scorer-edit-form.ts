@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import type { Resolver } from 'react-hook-form';
+import { useMemo, useRef } from 'react';
+import type { Resolver, UseFormReturn } from 'react-hook-form';
 import { useForm } from 'react-hook-form';
 
 import type { ScorerFormValues } from './utils/form-validation';
@@ -57,18 +57,18 @@ export function useScorerEditForm(options: UseScorerEditFormOptions = {}) {
     defaultSampling: initialValues?.defaultSampling,
   };
 
-  // Applied as `values` with dirty fields kept, so whatever was typed or picked before it arrived stays.
+  // Applied as `values` with dirty fields kept, so whatever was typed before it arrived stays. The model is one choice:
+  // once a provider was picked, the default doesn't fill in its model (a cleared model isn't dirty, it equals '').
+  const formRef = useRef<UseFormReturn<ScorerFormValues> | null>(null);
   const defaultModelProvider = initialValues?.model ? undefined : defaultModel?.provider;
   const defaultModelName = initialValues?.model ? undefined : defaultModel?.name;
-  const values = useMemo(
-    () =>
-      defaultModelProvider && defaultModelName
-        ? { ...defaultValues, model: { provider: defaultModelProvider, name: defaultModelName } }
-        : undefined,
+  const values = useMemo(() => {
+    if (!defaultModelProvider || !defaultModelName) return undefined;
+    if (formRef.current?.getFieldState('model.provider').isDirty) return undefined;
+    return { ...defaultValues, model: { provider: defaultModelProvider, name: defaultModelName } };
     // Only a new default model refills the form; `defaultValues` is rebuilt every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [defaultModelProvider, defaultModelName],
-  );
+  }, [defaultModelProvider, defaultModelName]);
 
   const form = useForm<ScorerFormValues>({
     resolver: scorerFormResolver,
@@ -76,6 +76,7 @@ export function useScorerEditForm(options: UseScorerEditFormOptions = {}) {
     values,
     resetOptions: { keepDirtyValues: true },
   });
+  formRef.current = form;
 
   return { form };
 }
