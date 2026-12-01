@@ -50,7 +50,7 @@ import { AGENT_LEASE_LOST_TOOL_GRACE_MS, AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LE
 import { deriveAgentRunRequestContext, resolveAgentScopes } from './scopes';
 import { createSignal, resolveDeliveryAttributes } from './signals';
 import type { PendingSignalListener, AgentMessageInput, AgentStateSignalInput, CreatedAgentSignal } from './signals';
-import { applyStateSignal } from './state-signals';
+import { applyStateSignal, forgetUnsavedExternalStateSignal } from './state-signals';
 import { createStoredRunSignals } from './stored-run-signals';
 import type { StoredRunSignals } from './stored-run-signals';
 import { maySignalsBeStored, resolveThreadSignalsStore, storedRowsToSignals } from './stored-signals';
@@ -9218,7 +9218,22 @@ export class AgentThreadStreamRuntime {
       return { skipped: true, reason: 'unchanged' };
     }
 
-    return this.sendSignal<OUTPUT>(agent, applied.signal, target, pubsub);
+    const sent = this.sendSignal<OUTPUT>(agent, applied.signal, target, pubsub);
+    const forget = () => forgetUnsavedExternalStateSignal(memory, threadId, applied.signal);
+    void sent.accepted.then(async accepted => {
+      if (accepted.action === 'wake') {
+        await accepted.output._waitUntilFinished().catch(() => undefined);
+      } else if (accepted.action === 'deliver') {
+        await this.#getState(pubsub)
+          .threadRunsById.get(accepted.runId)
+          ?.output._waitUntilFinished()
+          .catch(() => undefined);
+      } else if (accepted.action === 'persist') {
+        await sent.persisted?.catch(() => undefined);
+      }
+      forget();
+    }, forget);
+    return sent;
   }
 
   /**

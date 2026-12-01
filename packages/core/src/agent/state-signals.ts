@@ -310,8 +310,22 @@ async function loadExternalStateSignals(
   stateId: string,
 ): Promise<ActiveStateSignal[]> {
   const stored = await loadStoredStateSignals({ memory, threadId, stateId });
-  const unsaved = unsavedExternalStateSignals.get(memory)?.get(unsavedExternalLaneKey(threadId, stateId));
+  const lanes = unsavedExternalStateSignals.get(memory);
+  const unsaved = lanes?.get(unsavedExternalLaneKey(threadId, stateId));
   return unsaved ? mergeStateSignals(stored, [unsaved]) : stored;
+}
+
+/**
+ * Stops counting an external state signal as sent once the run that accepted it has ended (or
+ * nothing accepted it). From then on, stored rows alone decide whether a repeat is unchanged, so a
+ * signal that never reached storage is sent again. A newer signal on the lane is kept.
+ */
+export function forgetUnsavedExternalStateSignal(memory: MastraMemory, threadId: string, signal: CreatedAgentSignal) {
+  const lanes = unsavedExternalStateSignals.get(memory);
+  const stateId = isPlainObject(signal.metadata?.state) ? signal.metadata.state.id : undefined;
+  if (!lanes || typeof stateId !== 'string') return;
+  const key = unsavedExternalLaneKey(threadId, stateId);
+  if (lanes.get(key)?.id === signal.id) lanes.delete(key);
 }
 
 export async function applyStateSignal({

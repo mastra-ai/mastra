@@ -70,6 +70,66 @@ describe('Agent signals: state and notification signals', () => {
     expect((thread?.metadata?.mastra as Record<string, unknown> | undefined)?.stateSignals).toBeUndefined();
   });
 
+  it('sends a repeat again when the first state signal was discarded and never stored', async () => {
+    const memory = new MockMemory();
+    await memory.createThread({ threadId: 'state-thread', resourceId: 'state-user' });
+    const agent = new Agent({
+      id: 'state-agent',
+      name: 'State Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('state response'),
+      memory,
+    });
+    const target = { resourceId: 'state-user', threadId: 'state-thread' };
+    const input = { id: 'browser', cacheKey: 'browser:v1', mode: 'snapshot' as const, contents: 'Browser is open' };
+
+    const first = await agent.sendStateSignal(input, { ...target, ifIdle: { behavior: 'discard' } });
+    if (first.skipped) throw new Error('expected the first state signal to be sent');
+    await expect(first.accepted).resolves.toMatchObject({ action: 'discard' });
+
+    const repeat = await agent.sendStateSignal(input, { ...target, ifIdle: { behavior: 'persist' } });
+    if (repeat.skipped) throw new Error('expected the repeat to be sent, because nothing was stored');
+    await expect(repeat.accepted).resolves.toMatchObject({ action: 'persist' });
+    await repeat.persisted;
+
+    const { messages } = await memory.recall({ threadId: 'state-thread', resourceId: 'state-user' });
+    const stateRows = messages.filter(message => message.content.metadata?.mastraStateSignalId === 'browser');
+    expect(stateRows).toHaveLength(1);
+  });
+
+  it('still skips a repeat after the woken run fails, because the run saved the state row', async () => {
+    const memory = new MockMemory();
+    await memory.createThread({ threadId: 'state-thread', resourceId: 'state-user' });
+    const agent = new Agent({
+      id: 'state-agent',
+      name: 'State Agent',
+      instructions: 'Test',
+      model: new MockLanguageModelV2({
+        doStream: async () => {
+          throw new Error('model unavailable');
+        },
+      }),
+      memory,
+    });
+    const target = { resourceId: 'state-user', threadId: 'state-thread' };
+    const input = { id: 'browser', cacheKey: 'browser:v1', mode: 'snapshot' as const, contents: 'Browser is open' };
+
+    const first = await agent.sendStateSignal(input, { ...target, ifIdle: { behavior: 'wake' } });
+    if (first.skipped) throw new Error('expected the first state signal to be sent');
+    const woke = await first.accepted;
+    if (woke.action !== 'wake') throw new Error(`expected a wake, got ${woke.action}`);
+    await woke.output.getFullOutput().catch(() => undefined);
+    await nextTick();
+
+    // The failed run still saved its input, so the stored row keeps a repeat unchanged.
+    const { messages } = await memory.recall({ threadId: 'state-thread', resourceId: 'state-user' });
+    expect(messages.filter(message => message.content.metadata?.mastraStateSignalId === 'browser')).toHaveLength(1);
+    await expect(agent.sendStateSignal(input, { ...target, ifIdle: { behavior: 'persist' } })).resolves.toEqual({
+      skipped: true,
+      reason: 'unchanged',
+    });
+  });
+
   it('sends notifications from a registered durable agent fork', async () => {
     const notifications = new InMemoryNotificationsStorage();
     const storage = new MastraCompositeStore({ id: 'fork-notification-storage', domains: { notifications } });
