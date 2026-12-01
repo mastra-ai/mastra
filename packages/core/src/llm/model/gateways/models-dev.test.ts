@@ -15,6 +15,7 @@ const {
   createGroqMock,
   createMistralMock,
   createOpenAIMock,
+  createOpenAICompatibleMock,
   createOpenRouterMock,
   createPerplexityMock,
   createTogetherAIMock,
@@ -33,6 +34,7 @@ const {
   createGroqMock: vi.fn(),
   createMistralMock: vi.fn(),
   createOpenAIMock: vi.fn(),
+  createOpenAICompatibleMock: vi.fn(),
   createOpenRouterMock: vi.fn(),
   createPerplexityMock: vi.fn(),
   createTogetherAIMock: vi.fn(),
@@ -48,7 +50,9 @@ vi.mock('@ai-sdk/deepseek-v7', () => ({ createDeepSeek: createDeepSeekMock }));
 vi.mock('@ai-sdk/google-v6', () => ({ createGoogleGenerativeAI: createGoogleGenerativeAIMock }));
 vi.mock('@ai-sdk/groq-v7', () => ({ createGroq: createGroqMock }));
 vi.mock('@ai-sdk/mistral-v6', () => ({ createMistral: createMistralMock }));
+vi.mock('@ai-sdk/openai-compatible-v6', () => ({ createOpenAICompatible: createOpenAICompatibleMock }));
 vi.mock('@ai-sdk/openai-v6', () => ({ createOpenAI: createOpenAIMock }));
+vi.mock('@ai-sdk/openai-v7', () => ({ createOpenAI: createOpenAIMock }));
 vi.mock('@ai-sdk/perplexity-v6', () => ({ createPerplexity: createPerplexityMock }));
 vi.mock('@ai-sdk/togetherai-v7', () => ({ createTogetherAI: createTogetherAIMock }));
 vi.mock('@ai-sdk/xai-v7', () => ({ createXai: createXaiMock }));
@@ -76,6 +80,7 @@ describe('ModelsDevGateway', () => {
     createGroqMock.mockReturnValue(callableModelMock);
     createMistralMock.mockReturnValue(callableModelMock);
     createOpenAIMock.mockReturnValue({ responses: openAIResponsesMock });
+    createOpenAICompatibleMock.mockReturnValue({ chatModel: chatModelMock });
     createOpenRouterMock.mockReturnValue(callableModelMock);
     createPerplexityMock.mockReturnValue(callableModelMock);
     createTogetherAIMock.mockReturnValue(callableModelMock);
@@ -788,6 +793,92 @@ describe('ModelsDevGateway', () => {
     });
   });
 
+  describe('opencode-go session header', () => {
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+    const opencodeGoGateway = (modelOverrides?: Record<string, { npm?: string }>) =>
+      new ModelsDevGateway({
+        'opencode-go': {
+          apiKeyEnvVar: 'OPENCODE_API_KEY',
+          name: 'OpenCode Go',
+          models: ['deepseek-v4.1-flash'],
+          gateway: 'models.dev',
+          url: 'https://opencode.ai/inference/go/openai/v1',
+          ...(modelOverrides ? { modelOverrides } : {}),
+        },
+      });
+
+    it('generates a UUID session header and preserves User-Agent when no session or thread header is supplied', async () => {
+      gateway = opencodeGoGateway();
+
+      await gateway.resolveLanguageModel({
+        providerId: 'opencode-go',
+        modelId: 'deepseek-v4.1-flash',
+        apiKey: 'sk-test',
+      });
+
+      const headers = createOpenAICompatibleMock.mock.calls[0]![0].headers;
+      expect(headers['User-Agent']).toBe(MASTRA_USER_AGENT);
+      expect(headers['x-opencode-session']).toMatch(UUID_RE);
+    });
+
+    it('maps x-thread-id to x-opencode-session and keeps the original thread header', async () => {
+      gateway = opencodeGoGateway();
+
+      await gateway.resolveLanguageModel({
+        providerId: 'opencode-go',
+        modelId: 'deepseek-v4.1-flash',
+        apiKey: 'sk-test',
+        headers: { 'x-thread-id': 'conversation-123' },
+      });
+
+      expect(createOpenAICompatibleMock.mock.calls[0]![0].headers).toEqual({
+        'User-Agent': MASTRA_USER_AGENT,
+        'x-thread-id': 'conversation-123',
+        'x-opencode-session': 'conversation-123',
+      });
+    });
+
+    it('preserves an explicit session header case variant without adding a lowercase duplicate', async () => {
+      gateway = opencodeGoGateway();
+
+      await gateway.resolveLanguageModel({
+        providerId: 'opencode-go',
+        modelId: 'deepseek-v4.1-flash',
+        apiKey: 'sk-test',
+        headers: { 'X-OpenCode-Session': 'explicit-session' },
+      });
+
+      const headers = createOpenAICompatibleMock.mock.calls[0]![0].headers;
+      expect(headers).toEqual({
+        'User-Agent': MASTRA_USER_AGENT,
+        'X-OpenCode-Session': 'explicit-session',
+      });
+      expect(headers['x-opencode-session']).toBeUndefined();
+    });
+
+    it('maps the session header for opencode-go models routed through an Anthropic override', async () => {
+      gateway = opencodeGoGateway({ 'deepseek-v4.1-flash': { npm: '@ai-sdk/anthropic' } });
+
+      await gateway.resolveLanguageModel({
+        providerId: 'opencode-go',
+        modelId: 'deepseek-v4.1-flash',
+        apiKey: 'sk-test',
+        headers: { 'x-thread-id': 'conversation-123' },
+      });
+
+      expect(createAnthropicMock).toHaveBeenCalledWith({
+        apiKey: 'sk-test',
+        baseURL: 'https://opencode.ai/inference/go/openai/v1',
+        headers: {
+          'User-Agent': MASTRA_USER_AGENT,
+          'x-thread-id': 'conversation-123',
+          'x-opencode-session': 'conversation-123',
+        },
+      });
+    });
+  });
+
   describe('per-model provider overrides', () => {
     it('captures a model-level provider override from models.dev into modelOverrides', async () => {
       mockFetch.mockResolvedValueOnce({
@@ -949,22 +1040,16 @@ describe('ModelsDevGateway', () => {
         },
       });
 
-    it('should prefer Google API key env var over legacy env var', async () => {
-      vi.stubEnv('GOOGLE_API_KEY', 'google-key');
+    it.each([
+      ['should prefer Google API key env var over legacy env var', 'google-key', 'google-key'],
+      ['should fall back to legacy Google Generative AI API key env var', '', 'legacy-google-key'],
+    ] as const)('%s', async (_title, input, expected) => {
+      vi.stubEnv('GOOGLE_API_KEY', input);
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'legacy-google-key');
 
       gateway = createGoogleGateway();
 
-      await expect(gateway.getApiKey('google/gemini-3.1-flash-lite')).resolves.toBe('google-key');
-    });
-
-    it('should fall back to legacy Google Generative AI API key env var', async () => {
-      vi.stubEnv('GOOGLE_API_KEY', '');
-      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'legacy-google-key');
-
-      gateway = createGoogleGateway();
-
-      await expect(gateway.getApiKey('google/gemini-3.1-flash-lite')).resolves.toBe('legacy-google-key');
+      await expect(gateway.getApiKey('google/gemini-3.1-flash-lite')).resolves.toBe(expected);
     });
   });
 });

@@ -374,7 +374,7 @@ Mastra uses the OpenAI-compatible \`/chat/completions\` endpoint. Some provider-
 />
 ${modelsDevAttribution}
 ## Advanced configuration
-
+${getProviderSpecificAdvancedConfiguration(provider.id)}
 ### Custom headers
 
 \`\`\`typescript title="src/mastra/agents/my-agent.ts"
@@ -416,6 +416,25 @@ const agent = new Agent({
 \`\`\`
 
 ${generateProviderOptionsSection(provider.id)}`;
+}
+
+/**
+ * Provider-specific guidance appended under `## Advanced configuration` on a
+ * provider page. Returns an empty string for every provider except the exact
+ * `opencode-go` id, so the default page layout is unchanged elsewhere.
+ */
+function getProviderSpecificAdvancedConfiguration(providerId: string): string {
+  if (providerId !== 'opencode-go') {
+    return '';
+  }
+
+  return `
+### OpenCode Go session header
+
+OpenCode Go requires an \`x-opencode-session\` header on each inference request. Mastra sets it automatically for \`opencode-go\` models: a non-empty \`x-opencode-session\` in your agent configuration or in per-call options is used as-is (the header name is matched case-insensitively, and an empty value is never sent), otherwise the call-time \`x-thread-id\` supplies the session for both generation and streaming, otherwise Mastra reuses the model-resolution \`x-thread-id\` (Mastra Factory and \`@mastra/code-sdk\` set it per conversation), and otherwise Mastra generates a UUID once per resolved model and reuses it from the model cache.
+
+Override the header yourself only when you need a specific session id, and keep it stable for the lifetime of the conversation.
+`;
 }
 
 async function checkAiSdkDocsLink(providerId: string): Promise<string | null> {
@@ -1175,6 +1194,39 @@ const agent = new Agent({
 
 You can use an AI SDK model (e.g. \`groq('gemma2-9b-it')\`) anywhere that accepts a \`"provider/model"\` string, including within model router fallbacks and [scorers](/docs/evals/overview).
 
+### Custom base URL
+
+AI SDK provider factories, such as \`createOpenAI()\` or \`createAnthropic()\`, accept a \`baseURL\` option. Use it to send requests to a proxy, a self-hosted deployment, or another service that implements the same API as the provider.
+
+Install the provider package:
+
+\`\`\`bash npm2yarn
+npm install @ai-sdk/openai
+\`\`\`
+
+\`\`\`typescript title="src/mastra/agents/my-agent.ts"
+import { createOpenAI } from "@ai-sdk/openai";
+import { Agent } from "@mastra/core/agent";
+
+const provider = createOpenAI({
+  baseURL: "https://your-endpoint.example.com/v1",
+  apiKey: process.env.YOUR_ENDPOINT_API_KEY
+});
+
+const agent = new Agent({
+  id: "my-agent",
+  name: "My Agent",
+  instructions: "You are a helpful assistant",
+  model: provider("your-model-id")
+})
+\`\`\`
+
+\`provider("your-model-id")\` uses the OpenAI Responses API. If your endpoint only supports Chat Completions, use \`provider.chat("your-model-id")\` instead.
+
+If \`apiKey\` is undefined, \`createOpenAI()\` falls back to \`OPENAI_API_KEY\` and sends it to your \`baseURL\`. Make sure your endpoint key is set before you create the provider.
+
+For an OpenAI-compatible endpoint, you can also pass a \`url\` to the model router instead. See [Use local models with Mastra](#use-local-models-with-mastra).
+
 <Inject>
   ## All providers
 
@@ -1184,7 +1236,16 @@ ${providerLinks}
 </Inject>`;
 }
 
-function generateGatewaysIndexPage(grouped: GroupedProviders): string {
+// Counts models the Mastra gateway serves over chat completions, which is what `mastra/` model IDs use.
+async function fetchMastraGatewayModelCount(): Promise<number> {
+  const response = await fetch('https://gateway-api.mastra.ai/v1/models', { signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`Gateway model catalog unavailable (${response.status})`);
+  const body = (await response.json()) as { data?: { endpoints?: unknown }[] };
+  if (!Array.isArray(body.data)) throw new Error('Gateway model catalog has an invalid response');
+  return body.data.filter(model => Array.isArray(model.endpoints) && model.endpoints.includes('chat')).length;
+}
+
+function generateGatewaysIndexPage(grouped: GroupedProviders, mastraGatewayModelCount: number | undefined): string {
   // Sort gateways alphabetically
   const gatewaysList = Array.from(grouped.gateways.keys()).sort((a, b) => a.localeCompare(b));
 
@@ -1225,7 +1286,7 @@ ${gatewaysList
       if (g === 'mastra') {
         return `    <CardGridItem
       title="Mastra"
-      description="Built-in Observational Memory"
+      description="${mastraGatewayModelCount === undefined ? 'One API key for models from many providers' : `${mastraGatewayModelCount} models`}"
       href="/models/gateways/${g}"
       logo="/img/integrations/mastra.svg"
     />`;
@@ -1461,7 +1522,11 @@ async function generateDocs() {
   console.info('✅ Generated models/environment-variables.mdx');
 
   // Generate gateways overview page
-  const gatewaysIndexContent = generateGatewaysIndexPage(grouped);
+  const mastraGatewayModelCount = await fetchMastraGatewayModelCount().catch(error => {
+    console.warn(`⚠️ Could not fetch Mastra Gateway model count: ${error}`);
+    return undefined;
+  });
+  const gatewaysIndexContent = generateGatewaysIndexPage(grouped, mastraGatewayModelCount);
   await fs.writeFile(path.join(gatewaysDir, 'index.mdx'), gatewaysIndexContent);
   console.info('✅ Generated gateways/index.mdx');
 
@@ -1563,6 +1628,7 @@ export {
   getProviderPageMetadata,
   getGatewayPageMetadata,
   getModelsDevAttribution,
+  getProviderSpecificAdvancedConfiguration,
   generateEnvListPage,
   generateIndexPage,
   generateSidebarsFile,

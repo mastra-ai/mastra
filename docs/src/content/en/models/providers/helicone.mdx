@@ -7,7 +7,7 @@ description: "Browse Helicone model IDs, capabilities, context windows, and pric
 
 # <img src="https://models.dev/logos/helicone.svg" alt="Helicone logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Helicone
 
-Access 90 Helicone models through Mastra's model router. Authentication is handled automatically using the `HELICONE_API_KEY` environment variable.
+Access 89 Helicone models through Mastra's model router. Authentication is handled automatically using the `HELICONE_API_KEY` environment variable.
 
 Learn more in the [Helicone documentation](https://helicone.ai/models).
 
@@ -406,18 +406,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.6
   },
   {
-    "model": "helicone/gpt-4.1-mini-2025-04-14",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1047576,
-    "maxOutput": 32768,
-    "inputCost": 0.4,
-    "outputCost": 1.6
-  },
-  {
     "model": "helicone/gpt-4.1-nano",
     "imageInput": true,
     "audioInput": false,
@@ -665,7 +653,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": false,
     "contextWindow": 2000000,
-    "maxOutput": 2000000,
+    "maxOutput": 30000,
     "inputCost": 0.2,
     "outputCost": 0.5
   },
@@ -677,7 +665,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 2000000,
-    "maxOutput": 2000000,
+    "maxOutput": 30000,
     "inputCost": 0.2,
     "outputCost": 0.5
   },

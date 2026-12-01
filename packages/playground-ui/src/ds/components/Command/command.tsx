@@ -1,8 +1,10 @@
-import { Command as CommandPrimitive } from 'cmdk';
+import { Command as CommandPrimitive, useCommandState } from 'cmdk';
 import * as React from 'react';
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/ds/components/Dialog';
 import type { DialogSize } from '@/ds/components/Dialog';
+import { Kbd } from '@/ds/components/Kbd';
+import { KeyLabel } from '@/ds/components/Kbd/key-label';
 import { ScrollArea, ScrollAreaViewport } from '@/ds/components/ScrollArea';
 import type { ScrollAreaMask } from '@/ds/components/ScrollArea';
 import { Txt } from '@/ds/components/Txt';
@@ -10,28 +12,116 @@ import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { controlIconState } from '@/ds/primitives/control-icon';
 import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-autofill';
 import { heightTransition, transitions } from '@/ds/primitives/transitions';
+import { mergeRefs } from '@/lib/merge-refs';
+import { scoreSearch } from '@/lib/search/search-score';
 import { cn } from '@/lib/utils';
+
+type CommandState = Parameters<Parameters<typeof useCommandState>[0]>[0];
+
+/** The search and the rows it shows, as one string: it changes exactly when the shown rows change. */
+const shownRows = (state: CommandState) => {
+  if (!state.search) return '';
+  const shown: string[] = [];
+  for (const [id, score] of state.filtered.items) if (score > 0) shown.push(id);
+  return `${state.search}\n${shown.join(',')}`;
+};
+
+/** Whether cmdk filters and ranks this list, rather than its host. */
+const CommandRankedContext = React.createContext(true);
+
+/** The rows a user can select, in the order the list shows them. */
+const SELECTABLE_ROWS = '[cmdk-list] [cmdk-item]:not([aria-disabled="true"]):not([aria-hidden="true"])';
+
+/**
+ * cmdk ranks rows by moving the ones on the page, in the same pass that decides which rows show. A row
+ * coming back into view (typing `shipy`, then deleting the `y`) mounts after that pass, at its source
+ * position, so it can sit above a better match. A hidden row remounts whenever the shown rows change;
+ * registering a row makes cmdk rank again, now with every shown row on the page. Once it has, the best
+ * match becomes the selected row, unless the search is unchanged and the user's row is still shown.
+ */
+const CommandRankSync = ({
+  rowsRoot,
+  onSelect,
+}: {
+  rowsRoot: React.RefObject<HTMLDivElement | null>;
+  onSelect: (value: string) => void;
+}) => {
+  const search = useCommandState(state => state.search);
+  const selected = useCommandState(state => state.value);
+  const shown = useCommandState(shownRows);
+  // The search the best match was last selected for: rows arriving later under it keep the user's row.
+  const rankedSearch = React.useRef<string | undefined>(undefined);
+
+  const selectBestMatch = React.useEffectEvent(() => {
+    const previous = rankedSearch.current;
+    rankedSearch.current = search;
+    const rows = rowsRoot.current?.querySelectorAll<HTMLElement>(SELECTABLE_ROWS) ?? [];
+    const values = Array.from(rows, row => row.getAttribute('data-value'));
+    if (search === previous && values.includes(selected)) return;
+
+    const best = values[0];
+    if (best == null || best === selected) return;
+    onSelect(best);
+  });
+
+  React.useLayoutEffect(() => {
+    if (!shown) {
+      rankedSearch.current = undefined;
+      return;
+    }
+    // The hidden row's registration schedules cmdk's ranking in a layout pass React runs before it
+    // returns to the browser. A microtask reads that order before any key press can move the selection.
+    let active = true;
+    queueMicrotask(() => {
+      if (active) selectBestMatch();
+    });
+    return () => {
+      active = false;
+    };
+  }, [shown]);
+
+  if (!shown) return null;
+  return <CommandPrimitive.Item key={shown} value="" disabled aria-hidden className="hidden" />;
+};
 
 const Command = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive>
->(({ className, ...props }, ref) => (
-  <CommandPrimitive
-    ref={ref}
-    className={cn(
-      'flex size-full flex-col overflow-hidden rounded-xl bg-card text-muted-foreground in-data-[slot=dialog-content]:bg-transparent',
-      className,
-    )}
-    {...props}
-  />
-));
+>(({ className, children, value, defaultValue, onValueChange, ...props }, ref) => {
+  // A list its host filters (`shouldFilter={false}`) keeps the host's order; cmdk moves nothing.
+  const ranked = props.shouldFilter !== false;
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  // The selected row, held here unless the host holds it, so a re-rank can select the best match.
+  const [ownValue, setOwnValue] = React.useState(defaultValue ?? '');
+  const select = (next: string) => {
+    setOwnValue(next);
+    onValueChange?.(next);
+  };
+
+  return (
+    <CommandPrimitive
+      ref={mergeRefs(ref, rootRef)}
+      className={cn(
+        'flex size-full flex-col overflow-hidden rounded-xl bg-card text-muted-foreground in-data-[slot=dialog-content]:bg-transparent',
+        className,
+      )}
+      filter={scoreSearch}
+      value={value ?? ownValue}
+      onValueChange={select}
+      {...props}
+    >
+      <CommandRankedContext.Provider value={ranked}>{children}</CommandRankedContext.Provider>
+      {ranked && <CommandRankSync rowsRoot={rootRef} onSelect={select} />}
+    </CommandPrimitive>
+  );
+});
 Command.displayName = CommandPrimitive.displayName;
 
 type CommandDialogVariant = 'default' | 'inset';
 
 const commandDialogContentClasses: Record<CommandDialogVariant, string> = {
   default: 'overflow-hidden py-0',
-  inset: 'overflow-hidden sm:top-1/4 sm:translate-y-0 rounded-[calc(var(--radius-xl)+--spacing(1))] bg-muted p-1',
+  inset: 'overflow-hidden sm:top-1/4 sm:translate-y-0 rounded-[calc(var(--radius-xl)+--spacing(1))] p-1',
 };
 
 const commandDialogCommandClasses: Record<CommandDialogVariant, string> = {
@@ -69,10 +159,7 @@ const CommandDialogBody = ({
 
   return (
     <>
-      <div
-        data-slot="command-dialog-panel"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-background"
-      >
+      <div data-slot="command-dialog-panel" className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl">
         {children}
       </div>
       {footer && (
@@ -113,15 +200,6 @@ const CommandDialog = ({
   overlayClassName,
   ...props
 }: CommandDialogProps) => {
-  const filter = React.useCallback((value: string, search: string) => {
-    const normalizedValue = value.toLowerCase();
-    const normalizedSearch = search.toLowerCase();
-    const searchTerms = normalizedSearch.split(/\s+/).filter(Boolean);
-
-    const matches = searchTerms.every(term => normalizedValue.includes(term));
-    return matches ? 1 : 0;
-  }, []);
-
   const handleKeyDown = React.useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Escape') return;
 
@@ -142,7 +220,6 @@ const CommandDialog = ({
         <Command
           label={commandLabel}
           loop
-          filter={filter}
           onKeyDown={handleKeyDown}
           data-heading-case={commandDialogHeadingCase[variant]}
           className={cn(
@@ -170,34 +247,61 @@ type CommandInputProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.
 };
 
 const CommandInput = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Input>, CommandInputProps>(
-  ({ className, rightSlot, wrapperClassName, ...props }, ref) => (
-    <div
-      data-slot="command-input-wrapper"
-      className={cn('flex items-center border-b border-border px-3', transitions.colors, wrapperClassName)}
-    >
-      <IconMagnifyingGlass className={cn('mr-2 size-icon-md shrink-0 text-muted-foreground', transitions.colors)} />
-      {/* cmdk renders autocomplete="off" itself; a command search is never a credential field. */}
-      <CommandPrimitive.Input
-        ref={ref}
-        className={cn(
-          'flex h-8 min-w-0 flex-1 rounded-md bg-transparent py-2 text-body-sm zoom-safe-text text-foreground',
-          'placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-50',
-          'outline-none focus:outline-none focus-visible:outline-none',
-          transitions.colors,
-          className,
+  ({ className, rightSlot, wrapperClassName, ...props }, ref) => {
+    return (
+      <div
+        data-slot="command-input-wrapper"
+        className={cn('flex items-center border-b border-border px-3', transitions.colors, wrapperClassName)}
+      >
+        <IconMagnifyingGlass className={cn('mr-2 size-icon-md shrink-0 text-muted-foreground', transitions.colors)} />
+        {/* cmdk renders autocomplete="off" itself; a command search is never a credential field. */}
+        <CommandPrimitive.Input
+          ref={ref}
+          className={cn(
+            'flex h-8 min-w-0 flex-1 rounded-md bg-transparent py-2 text-body-sm zoom-safe-text text-foreground',
+            'placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-50',
+            'outline-none focus:outline-none focus-visible:outline-none',
+            transitions.colors,
+            className,
+          )}
+          {...props}
+          {...passwordManagerOptOutProps}
+        />
+        {rightSlot && (
+          <div data-slot="command-input-right-slot" className="ml-2 flex shrink-0 items-center text-muted-foreground">
+            {rightSlot}
+          </div>
         )}
-        {...props}
-        {...passwordManagerOptOutProps}
-      />
-      {rightSlot && (
-        <div data-slot="command-input-right-slot" className="ml-2 flex shrink-0 items-center text-muted-foreground">
-          {rightSlot}
-        </div>
-      )}
-    </div>
-  ),
+      </div>
+    );
+  },
 );
 CommandInput.displayName = CommandPrimitive.Input.displayName;
+
+/** A counter of the times a search went from some text to none, fed each search cmdk's store reports. */
+function createSearchClearCounter() {
+  let clears = 0;
+  let searching = false;
+  return (search: string) => {
+    if (searching && search === '') clears += 1;
+    searching = search !== '';
+    return clears;
+  };
+}
+
+/**
+ * How many times the search has been cleared, typed away or reset by a host that controls the input.
+ * cmdk does not rank an empty search, so rows a search moved would keep their ranked places; the list
+ * keys its rows by this count to remount them, in source order, on each clear. Rows never remount when
+ * a search starts: cmdk would sort them before their groups re-register. A list its host filters keeps
+ * the host's order, so it never remounts.
+ */
+function useSearchClears(): number {
+  const ranked = React.useContext(CommandRankedContext);
+  const [countClears] = React.useState(createSearchClearCounter);
+  const clears = useCommandState(state => countClears(state.search));
+  return ranked ? clears : 0;
+}
 
 type CommandListProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
   scrollArea?: boolean;
@@ -220,6 +324,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
     ref,
   ) => {
     const animateHeight = React.useContext(CommandDialogVariantContext) === 'inset';
+    const clears = useSearchClears();
     const list = (
       <CommandPrimitive.List
         className={cn(
@@ -231,7 +336,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
         {...props}
         ref={ref}
       >
-        {children}
+        <React.Fragment key={clears}>{children}</React.Fragment>
       </CommandPrimitive.List>
     );
 
@@ -277,7 +382,7 @@ const CommandSeparator = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive.Separator>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.Separator>
 >(({ className, ...props }, ref) => (
-  <CommandPrimitive.Separator ref={ref} className={cn('-mx-1 h-px bg-border', className)} {...props} />
+  <CommandPrimitive.Separator ref={ref} className={cn('mx-2 h-px bg-separator', className)} {...props} />
 ));
 CommandSeparator.displayName = CommandPrimitive.Separator.displayName;
 
@@ -288,15 +393,14 @@ const CommandItem = React.forwardRef<
   <CommandPrimitive.Item
     ref={ref}
     className={cn(
-      'relative flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-body-sm text-muted-foreground select-none',
+      'relative flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-body-sm text-foreground select-none',
       'outline-none focus:outline-none focus-visible:outline-none',
       // cmdk's selection follows both the pointer and the arrow keys; the row paints it instantly.
-      'data-[selected=true]:bg-fill data-[selected=true]:text-foreground',
+      'data-[selected=true]:bg-fill',
       'data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50',
       '[&_svg]:pointer-events-none [&>svg]:size-icon-md [&>svg]:shrink-0',
       controlIconState,
-      // A selected row brightens its icon with its label, like a highlighted menu row.
-      '[--control-icon-hover:var(--foreground)] data-[selected=true]:[--control-icon:var(--control-icon-hover)]',
+      '[--control-icon-rest:var(--icon)]',
       className,
     )}
     {...props}
@@ -304,7 +408,31 @@ const CommandItem = React.forwardRef<
 ));
 CommandItem.displayName = CommandPrimitive.Item.displayName;
 
-const CommandShortcut = ({ className, ...props }: React.HTMLAttributes<HTMLSpanElement>) => {
+/** A row's title with a quieter line under it, for rows that need context to tell apart. */
+const CommandItemText = ({ title, description }: { title: React.ReactNode; description?: React.ReactNode }) => (
+  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+    <span className="truncate">{title}</span>
+    {description && (
+      <Txt as="span" variant="meta" tone="muted" className="flex min-w-0 items-center truncate">
+        {description}
+      </Txt>
+    )}
+  </span>
+);
+CommandItemText.displayName = 'CommandItemText';
+
+/** The keys that drive a command list, for a `CommandDialog` footer. */
+const CommandKeyHints = ({ className }: { className?: string }) => (
+  <span className={cn('ml-auto flex items-center gap-1.5', className)}>
+    <Kbd size="sm">↑</Kbd>
+    <Kbd size="sm">↓</Kbd>
+    <Kbd size="sm">↵</Kbd>
+    <Kbd size="sm">Esc</Kbd>
+  </span>
+);
+CommandKeyHints.displayName = 'CommandKeyHints';
+
+const CommandShortcut = ({ className, children, ...props }: React.HTMLAttributes<HTMLSpanElement>) => {
   return (
     <Txt
       as="span"
@@ -312,7 +440,9 @@ const CommandShortcut = ({ className, ...props }: React.HTMLAttributes<HTMLSpanE
       tone="muted"
       className={cn('ml-auto tracking-wider tabular-nums', className)}
       {...props}
-    />
+    >
+      <KeyLabel>{children}</KeyLabel>
+    </Txt>
   );
 };
 CommandShortcut.displayName = 'CommandShortcut';
@@ -325,6 +455,8 @@ export {
   CommandEmpty,
   CommandGroup,
   CommandItem,
+  CommandItemText,
+  CommandKeyHints,
   CommandSeparator,
   CommandShortcut,
 };

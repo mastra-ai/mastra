@@ -26,6 +26,7 @@ import type {
 } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { StorageCreateAgentInput, StorageModelListEntry } from '@mastra/core/storage';
+import { resolveEffectiveGoalSettings } from '@mastra/core/tools';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
 import { toStandardSchema, standardSchemaToJSONSchema } from '@mastra/schema-compat/schema';
 import type { PublicSchema } from '@mastra/schema-compat/schema';
@@ -80,6 +81,11 @@ import {
   queueAgentSignalBodySchema,
   subscribeAgentThreadBodySchema,
   abortAgentThreadBodySchema,
+  agentObjectiveResponseSchema,
+  agentThreadPathParams,
+  agentThreadQuerySchema,
+  setAgentObjectiveBodySchema,
+  updateAgentObjectiveBodySchema,
   abortAgentThreadResponseSchema,
   cancelPendingAgentSignalsBodySchema,
   cancelPendingAgentSignalsResponseSchema,
@@ -309,6 +315,18 @@ function hasDurableExecution(agent: Agent): boolean {
   return typeof native.__hasDurableExecution === 'function' && native.__hasDurableExecution();
 }
 
+function usesDurableEngine(agent: Agent): boolean | undefined {
+  const native = agent as unknown as { __hasDurableExecution?: () => boolean };
+  return typeof native.__hasDurableExecution === 'function' ? native.__hasDurableExecution() : undefined;
+}
+
+/** A forwarding proxy can expose the wrapped agent's hook without implementing it itself. */
+function ownsRunStreamHook(agent: Agent): boolean {
+  const key = '__subscribeToRunStream';
+  const prototype: object | null = Object.getPrototypeOf(agent);
+  return Object.hasOwn(agent, key) || (prototype !== null && key in prototype);
+}
+
 async function validateDurableToolCallAccess({
   mastra,
   agent,
@@ -469,6 +487,53 @@ async function authorizeRunOwner({
     effectiveResourceId: getContextResourceId(requestContext),
     permission,
   });
+}
+
+/**
+ * Best-effort read of a run's shared record, but only once it finished. Never
+ * throws: a record cache that cannot be read, an unknown run, or a run that is
+ * still running or suspended all return undefined, so callers keep their
+ * pre-change response instead of guessing `finished` or surfacing a new error.
+ */
+async function finishedRunRecord(agent: Agent, runId: string): Promise<PlainRunRecord | undefined> {
+  let record: PlainRunRecord | undefined;
+  try {
+    record = await getPlainRunRecord(agent, runId);
+  } catch {
+    return undefined;
+  }
+  return record?.status === 'finished' ? record : undefined;
+}
+
+/**
+ * The response for a run abort that stopped nothing, once the shared record
+ * confirms the run has already finished and the caller owns it: an explicit
+ * terminal marker so clients stop retrying an abort that cannot succeed.
+ * Returns undefined when that evidence is unavailable, leaving the caller its
+ * pre-change response. A caller that does not own the finished run is refused,
+ * matching the active-run path.
+ */
+async function finishedAbortResponse({
+  mastra,
+  agent,
+  runId,
+  requestContext,
+}: {
+  mastra: Mastra;
+  agent: Agent;
+  runId: string;
+  requestContext: RequestContext;
+}): Promise<{ aborted: false; reason: 'finished' } | undefined> {
+  const record = await finishedRunRecord(agent, runId);
+  if (!record) return undefined;
+  await authorizeRunOwner({
+    mastra,
+    agent,
+    owner: record,
+    requestContext,
+    permission: MastraFGAPermissions.MEMORY_WRITE,
+  });
+  return { aborted: false, reason: 'finished' };
 }
 
 /** Whether the agent publishes its runs, so a closed HTTP reader can detach instead of aborting. */
@@ -2321,6 +2386,36 @@ const sendAgentSignalResponseSchema: z.ZodType<{ accepted: true; runId: string; 
 });
 
 /**
+ * A `runId` target sends input to the thread that run is on, not the caller's, so the caller
+ * must be allowed to act on that run under `validateRunOwnership`: with
+ * `mapUserToResourceId`, a resource-scoped caller may only name its own runs and an unscoped
+ * caller needs an FGA provider. A `runId` this process doesn't track can only reach the
+ * caller's own thread, which `threadId` names and the thread check covers. Without a
+ * `threadId`, a scoped caller gets the same denial whether or not the run exists, so the route
+ * doesn't confirm live run ids.
+ */
+async function validateSignalRunOwnership(
+  mastra: any,
+  agent: Agent,
+  runId: string,
+  threadId: string | undefined,
+  requestContext: RequestContext,
+): Promise<void> {
+  const contextResourceId = getContextResourceId(requestContext);
+  // Cores older than `getThreadRunTarget` only expose blocking runs.
+  const runtimeAgent = agent as Partial<Pick<Agent, 'getThreadRunTarget' | 'listActiveThreadRuns'>>;
+  const runTarget =
+    typeof runtimeAgent.getThreadRunTarget === 'function'
+      ? runtimeAgent.getThreadRunTarget(runId)
+      : runtimeAgent.listActiveThreadRuns?.().find(run => run.runId === runId);
+  if (runTarget) {
+    await validateRunOwnership(runTarget, contextResourceId, mastra, requestContext);
+  } else if (contextResourceId && !threadId) {
+    throw new HTTPException(403, { message: 'Access denied: workflow run belongs to a different resource' });
+  }
+}
+
+/**
  * Maps a rejected `result.accepted` (signal/message routing) to an HTTP error.
  *
  * `accepted` only rejects on a setup/misconfig failure surfaced before the run
@@ -2422,6 +2517,7 @@ export const SEND_AGENT_SIGNAL_ROUTE: ServerRoute<
       const agentSignal = signal as AgentSignalInput;
 
       if (runId) {
+        await validateSignalRunOwnership(mastra, agent, runId, effectiveThreadId, serverRequestContext);
         const result = await agent.sendSignal(agentSignal, {
           runId,
           ...(effectiveResourceId ? { resourceId: effectiveResourceId } : {}),
@@ -2524,6 +2620,7 @@ async function handleAgentMessageRoute({
   }
 
   if (runId) {
+    await validateSignalRunOwnership(mastra, agent, runId, effectiveThreadId, serverRequestContext);
     const result = await invoke(agent, {
       runId,
       ...(effectiveResourceId ? { resourceId: effectiveResourceId } : {}),
@@ -2803,22 +2900,31 @@ export const ABORT_AGENT_RUN_ROUTE = createRoute({
       });
       if (!durable) {
         if (!run) throw new HTTPException(404, { message: 'Run not found' });
-        if (run.status === 'finished') return { aborted: false };
+        if (run.status === 'finished') return { aborted: false, reason: 'finished' as const };
         // The run may execute on another server: only report it aborted once
         // the executing process confirms.
         const resumable = agent as unknown as ResumableStreamsAgent;
-        if (typeof resumable.__abortRunAcknowledged === 'function') {
-          return { aborted: await resumable.__abortRunAcknowledged.call(agent, runId) };
-        }
-        return { aborted: agent.abortRunStream(runId) };
+        const acknowledged =
+          typeof resumable.__abortRunAcknowledged === 'function'
+            ? await resumable.__abortRunAcknowledged.call(agent, runId)
+            : agent.abortRunStream(runId);
+        if (acknowledged) return { aborted: true };
+        // The executing server did not confirm an abort that reached nothing,
+        // because the run already finished.
+        return (await finishedAbortResponse({ mastra, agent, runId, requestContext })) ?? { aborted: false };
       }
-      // A durable run that cannot be found or verified is not stopped.
-      if (!run) return { aborted: false };
+      // A durable run that cannot be found or verified is not stopped; if its
+      // record proves it already finished, report the terminal marker.
+      if (!run) {
+        return (await finishedAbortResponse({ mastra, agent, runId, requestContext })) ?? { aborted: false };
+      }
       // Another server may be executing the run: only report it aborted once that server confirms.
-      if (typeof agent.__abortRunAcknowledged === 'function') {
-        return { aborted: await agent.__abortRunAcknowledged(runId) };
-      }
-      return { aborted: await agent.abortRunStream(runId) };
+      const acknowledged =
+        typeof agent.__abortRunAcknowledged === 'function'
+          ? await agent.__abortRunAcknowledged(runId)
+          : await agent.abortRunStream(runId);
+      if (acknowledged) return { aborted: true };
+      return (await finishedAbortResponse({ mastra, agent, runId, requestContext })) ?? { aborted: false };
     } catch (error) {
       return handleError(error, 'error aborting agent run');
     }
@@ -2889,7 +2995,22 @@ export const ABORT_AGENT_THREAD_ROUTE = createRoute({
         typeof agent.__abortThreadStreamAcrossProcesses === 'function'
           ? await agent.__abortThreadStreamAcrossProcesses(abortOptions)
           : await agent.abortThreadStream(abortOptions);
-      return { aborted };
+      if (aborted) return { aborted: true };
+      // Nothing was stopped: when the caller named the run and its record proves
+      // that exact run already finished on this thread, report the terminal
+      // marker so clients stop retrying. Any missing or mismatched ownership
+      // metadata stays a bare false.
+      if (expectedRunId) {
+        const record = await finishedRunRecord(agent, expectedRunId);
+        if (
+          record &&
+          record.threadId === effectiveThreadId &&
+          (record.resourceId === undefined || record.resourceId === effectiveResourceId)
+        ) {
+          return { aborted: false, reason: 'finished' as const };
+        }
+      }
+      return { aborted: false };
     } catch (error) {
       return handleError(error, 'error aborting agent thread');
     }
@@ -2933,9 +3054,191 @@ export const CANCEL_AGENT_PENDING_SIGNALS_ROUTE = createRoute({
         effectiveResourceId,
         permission: MastraFGAPermissions.MEMORY_WRITE,
       });
-      return agent.cancelQueuedMessages({ resourceId: effectiveResourceId, threadId: effectiveThreadId, signalIds });
+      // Awaited so a failed cancellation in memory storage is reported here.
+      return await agent.cancelQueuedMessages({
+        resourceId: effectiveResourceId,
+        threadId: effectiveThreadId,
+        signalIds,
+      });
     } catch (error) {
       return handleError(error, 'error cancelling pending thread signals');
+    }
+  },
+});
+
+async function getObjectiveAgent({
+  mastra,
+  agentId,
+  threadId,
+  resourceId,
+  requestContext,
+  permission,
+}: {
+  mastra: Parameters<typeof getAgentFromSystem>[0]['mastra'];
+  agentId: string;
+  threadId: string;
+  resourceId?: string;
+  requestContext: Parameters<typeof getAgentFromSystem>[0]['requestContext'];
+  permission: (typeof MastraFGAPermissions)[keyof typeof MastraFGAPermissions];
+}) {
+  const agent = await getAgentFromSystem({ mastra, agentId, requestContext });
+  const effectiveResourceId = getEffectiveResourceId(requestContext, resourceId);
+  const effectiveThreadId = getEffectiveThreadId(requestContext, threadId);
+  if (!effectiveThreadId) throw new HTTPException(400, { message: 'threadId is required' });
+  const memory = await agent.getMemory({ requestContext });
+  if (!memory) throw new HTTPException(400, { message: 'Memory is not initialized' });
+  // Without a thread record there is no owner to check access against.
+  const thread = await memory.getThreadById({ threadId: effectiveThreadId });
+  if (!thread) throw new HTTPException(404, { message: 'Thread not found' });
+  await enforceThreadAccess({
+    mastra,
+    requestContext,
+    threadId: effectiveThreadId,
+    thread,
+    effectiveResourceId,
+    permission,
+  });
+  return { agent, threadId: effectiveThreadId, resourceId: effectiveResourceId };
+}
+
+/** A record only stores fields the caller set; report the run budget the judge will enforce. */
+function withEffectiveRunBudget<TGoal extends NonNullable<Parameters<typeof resolveEffectiveGoalSettings>[0]>>(
+  agent: Awaited<ReturnType<typeof getObjectiveAgent>>['agent'],
+  goal: TGoal | null | undefined,
+): TGoal | undefined {
+  if (!goal) return undefined;
+  const { maxRuns } = resolveEffectiveGoalSettings(goal, { maxRuns: agent.__getGoalConfig()?.maxRuns });
+  return { ...goal, maxRuns };
+}
+
+export const GET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'GET',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Get the thread goal',
+  description: 'Returns the active, paused or done goal objective for a memory thread, if any.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:read',
+  handler: async ({ mastra, agentId, threadId, resourceId, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
+      const goal = await target.agent.getObjective({ threadId: target.threadId });
+      return { goal: withEffectiveRunBudget(target.agent, goal) };
+    } catch (error) {
+      return handleError(error, 'error reading thread goal');
+    }
+  },
+});
+
+export const SET_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'PUT',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  bodySchema: setAgentObjectiveBodySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Set the thread goal',
+  description: 'Sets a new objective for a memory thread. The agent goal judge evaluates progress after each turn.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, objective, judgeModelId, maxRuns, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      const record = await target.agent.setObjective(objective, {
+        threadId: target.threadId,
+        ...(target.resourceId ? { resourceId: target.resourceId } : {}),
+        ...(judgeModelId ? { judgeModelId } : {}),
+        ...(maxRuns != null ? { maxRuns } : {}),
+      });
+      return { goal: withEffectiveRunBudget(target.agent, record) };
+    } catch (error) {
+      return handleError(error, 'error setting thread goal');
+    }
+  },
+});
+
+export const UPDATE_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'PATCH',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  bodySchema: updateAgentObjectiveBodySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Update the thread goal',
+  description: 'Updates the judge model, max runs or status of the active goal. No-op when no goal is set.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, judgeModelId, maxRuns, status, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      const record = await target.agent.updateObjectiveOptions({
+        threadId: target.threadId,
+        ...(judgeModelId !== undefined ? { judgeModelId } : {}),
+        ...(maxRuns !== undefined ? { maxRuns } : {}),
+        ...(status !== undefined ? { status } : {}),
+      });
+      return { goal: withEffectiveRunBudget(target.agent, record) };
+    } catch (error) {
+      return handleError(error, 'error updating thread goal');
+    }
+  },
+});
+
+export const CLEAR_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
+  method: 'DELETE',
+  path: '/agents/:agentId/threads/:threadId/objective',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  responseSchema: agentObjectiveResponseSchema,
+  summary: 'Clear the thread goal',
+  description: 'Removes the goal from a memory thread.',
+  tags: ['Agents', 'Goals'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, requestContext }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      await target.agent.clearObjective({ threadId: target.threadId });
+      return { goal: undefined };
+    } catch (error) {
+      return handleError(error, 'error clearing thread goal');
     }
   },
 });
@@ -3204,16 +3507,22 @@ export const OBSERVE_AGENT_STREAM_ROUTE = createRoute({
       });
       if (!run) throw new HTTPException(404, { message: 'Run not found' });
       const durableAgent = isDurableAgentLike(agent) ? (agent as DurableAgentLike) : undefined;
+      // Inngest forwards unknown methods to its wrapped agent, but publishes on its own bus.
+      // Only use the fence when the observed agent implements the hook. Older core wrappers
+      // predate the engine check and are identified by their durable wrapper shape.
+      const fencedAgent =
+        ownsRunStreamHook(agent) && (usesDurableEngine(agent) ?? durableAgent)
+          ? (agent as unknown as DurableAgentLike)
+          : undefined;
       // Inngest still exposes its transport through pubsub rather than the core stream-bus accessor.
       const pubsub = durableAgent?.pubsub ?? getAgentStreamPubSub(agent) ?? mastra.pubsub;
       const topic = AGENT_STREAM_TOPIC(runId);
 
-      // A durable agent subscribes for us so the client never sees what an
-      // execution that lost the run still publishes. Agents without it, such as
-      // those from an older @mastra/core, are observed through the topic directly.
+      // Agents without the hook, such as those from an older @mastra/core, are observed
+      // through the topic directly.
       const subscribe = (onEvent: (event: any) => void, onComplete: () => void): Promise<() => Promise<void>> => {
-        if (typeof durableAgent?.__subscribeToRunStream === 'function') {
-          return durableAgent.__subscribeToRunStream(runId, { offset, onComplete }, onEvent);
+        if (typeof fencedAgent?.__subscribeToRunStream === 'function') {
+          return fencedAgent.__subscribeToRunStream(runId, { offset, onComplete }, onEvent);
         }
         if (offset === undefined) {
           return pubsub.subscribeWithReplay(topic, onEvent).then(() => () => pubsub.unsubscribe(topic, onEvent));
@@ -4442,14 +4751,21 @@ Remember: A good system prompt should be specific enough to guide behavior but f
 
 // Helper to find the first model with a connected provider
 async function findConnectedModel(agent: Agent): Promise<Awaited<ReturnType<Agent['getModel']>> | null> {
+  // Only gateway/router models depend on a provider API key env var. An explicit AI SDK
+  // model instance (e.g. `openai('gpt-4o')`) or any other non-router model carries its
+  // credentials on the instance itself, so it is usable without that env var and must not
+  // be gated behind isProviderConnected. (#31608)
+  const isUsable = (model: unknown): boolean =>
+    !(model instanceof ModelRouterLanguageModel) || isProviderConnected((model as { provider: string }).provider);
+
   const modelList = await agent.getModelList();
 
   if (modelList && modelList.length > 0) {
-    // Find the first enabled model with a connected provider
+    // Find the first enabled model that can be used
     for (const modelConfig of modelList) {
       if (modelConfig.enabled !== false) {
         const model = modelConfig.model;
-        if (isProviderConnected(model.provider)) {
+        if (isUsable(model)) {
           return model;
         }
       }
@@ -4459,7 +4775,7 @@ async function findConnectedModel(agent: Agent): Promise<Awaited<ReturnType<Agen
 
   // No model list, check the default model
   const defaultModel = await agent.getModel();
-  if (isProviderConnected(defaultModel.provider)) {
+  if (isUsable(defaultModel)) {
     return defaultModel;
   }
   return null;

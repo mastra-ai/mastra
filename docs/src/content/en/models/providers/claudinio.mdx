@@ -7,7 +7,7 @@ description: "Browse Claudinio model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/claudinio.svg" alt="Claudinio logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Claudinio
 
-Access 2 Claudinio models through Mastra's model router. Authentication is handled automatically using the `CLAUDINIO_API_KEY` environment variable.
+Access 3 Claudinio models through Mastra's model router. Authentication is handled automatically using the `CLAUDINIO_API_KEY` environment variable.
 
 Learn more in the [Claudinio documentation](https://claudin.io).
 
@@ -68,6 +68,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 64000,
     "inputCost": 3,
     "outputCost": 8
+  },
+  {
+    "model": "claudinio/deepseek-v4.1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.15,
+    "outputCost": 0.6
   }
 ]}
 />
@@ -106,7 +118,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "claudinio/claudius"
+      ? "claudinio/deepseek-v4.1-flash"
       : "claudinio/claudinio";
   }
 });

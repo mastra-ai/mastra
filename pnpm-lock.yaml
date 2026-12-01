@@ -90,7 +90,7 @@ overrides:
   client-js-e2e-tests-zod-v3>zod: ^3.25.76
   client-js-e2e-tests-zod-v4>zod: ^4.6.7
   better-auth: ^1.7.22
-  glob@<14.0.2: 14.0.4
+  glob@<14.0.6: 14.0.6
   body-parser@<2.4.0: 2.4.0
   inngest: ^4.26.1
   fast-xml-parser@<5.5.7: ^5.12.0
@@ -129,7 +129,7 @@ overrides:
   '@modelcontextprotocol/sdk>@hono/node-server': 2.1.6
   '@modelcontextprotocol/node>@hono/node-server': 2.1.6
   '@ai-sdk/provider-utils@>=3.0.0 <3.0.46': 3.0.46
-  '@ai-sdk/provider-utils@>=4.0.0 <4.0.66': 4.0.66
+  '@ai-sdk/provider-utils@>=4.0.0 <4.0.66': 4.0.67
   '@ai-sdk/provider@>=4.0.0 <4.0.38': 4.0.38
   '@ai-sdk/provider-utils@>=5.0.0 <5.0.81': 5.0.81
   js-yaml@>=4.0.0 <4.3.2: 4.3.2
@@ -272,6 +272,9 @@ importers:
       '@clack/prompts':
         specifier: ^1.8.1
         version: 1.8.1
+      '@internal/lint':
+        specifier: workspace:*
+        version: link:packages/_config
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -880,8 +883,8 @@ importers:
         specifier: 12.2.0
         version: 12.2.0
       '@workos/authkit-session':
-        specifier: ^0.7.1
-        version: 0.7.1(@workos-inc/node@12.2.0)(typescript@7.0.2)
+        specifier: ^0.9.1
+        version: 0.9.1(@workos-inc/node@12.2.0)(typescript@7.0.2)
       hono:
         specifier: 4.13.18
         version: 4.13.18
@@ -1089,6 +1092,9 @@ importers:
         specifier: 'catalog:'
         version: 4.44.0(ai@7.0.162(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(zod@4.6.7)
     devDependencies:
+      '@internal/lint':
+        specifier: workspace:*
+        version: link:../../packages/_config
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -1139,6 +1145,9 @@ importers:
         specifier: 'catalog:'
         version: 4.44.0(ai@7.0.162(zod@4.6.7))(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)(zod@4.6.7)
     devDependencies:
+      '@internal/lint':
+        specifier: workspace:*
+        version: link:../../packages/_config
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -1164,6 +1173,9 @@ importers:
         specifier: 'catalog:'
         version: 4.44.0(ai@7.0.162(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     devDependencies:
+      '@internal/lint':
+        specifier: workspace:*
+        version: link:../../packages/_config
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -1279,6 +1291,9 @@ importers:
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../../packages/_vendored/ai_v5
+      '@internal/factory-contract':
+        specifier: workspace:*
+        version: link:../../packages/_internals/factory-contract
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -1337,6 +1352,9 @@ importers:
         specifier: ^3.7.0
         version: 3.7.0
     devDependencies:
+      '@internal/factory-contract':
+        specifier: workspace:*
+        version: link:../../packages/_internals/factory-contract
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -1477,6 +1495,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@22.19.15)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.19.15)(typescript@7.0.2))(vite@8.3.5(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+      wrangler:
+        specifier: ^4.152.0
+        version: 4.157.0(@types/node@22.19.15)(bufferutil@4.1.0)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1921,6 +1942,9 @@ importers:
       baseline-browser-mapping:
         specifier: ^2.11.32
         version: 2.11.35
+      github-slugger:
+        specifier: ^1.5.0
+        version: 1.5.0
       jsdom:
         specifier: ^30.1.3
         version: 30.1.3(@noble/hashes@2.4.0)
@@ -2482,6 +2506,9 @@ importers:
       hono:
         specifier: 4.13.18
         version: 4.13.18
+      jose:
+        specifier: ^6.2.12
+        version: 6.2.15
       posthog-node:
         specifier: ^5.57.1
         version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
@@ -2492,6 +2519,9 @@ importers:
       '@copilotkit/aimock':
         specifier: ^1.46.0
         version: 1.47.0(vitest@5.1.0)
+      '@internal/factory-contract':
+        specifier: workspace:*
+        version: link:../../packages/_internals/factory-contract
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -2510,6 +2540,9 @@ importers:
       '@mastra/pg':
         specifier: workspace:*
         version: link:../../stores/pg
+      '@mastra/redis-streams':
+        specifier: workspace:*
+        version: link:../../pubsub/redis-streams
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -2577,6 +2610,12 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@internal/factory-contract':
+        specifier: workspace:*
+        version: link:../../packages/_internals/factory-contract
+      '@internal/lint':
+        specifier: workspace:*
+        version: link:../../packages/_config
       '@playwright/test':
         specifier: ^1.64.1
         version: 1.64.1
@@ -3704,6 +3743,12 @@ importers:
       '@e18e/eslint-plugin':
         specifier: ^0.8.1
         version: 0.8.1(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(oxlint@1.88.0(oxlint-tsgolint@7.0.2004))
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@22.19.15)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.19.15)(typescript@7.0.2))(vite@8.3.5(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
     devDependencies:
       '@vitest/coverage-v8':
         specifier: 'catalog:'
@@ -3868,6 +3913,36 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@22.19.15)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.19.15)(typescript@7.0.2))(vite@8.3.5(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/_internals/factory-contract:
+    devDependencies:
+      '@internal/lint':
+        specifier: workspace:*
+        version: link:../../_config
+      '@internal/types-builder':
+        specifier: workspace:*
+        version: link:../../_types-builder
+      '@mastra/core':
+        specifier: workspace:*
+        version: link:../../core
+      '@types/node':
+        specifier: 22.19.15
+        version: 22.19.15
+      tsdown:
+        specifier: 0.23.1
+        version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      typescript-classic:
+        specifier: npm:typescript@^6.0.3
+        version: typescript@6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@22.19.15)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.19.15)(typescript@7.0.2))(vite@8.3.5(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
 
   packages/_internals/find-workspaces:
     dependencies:
@@ -4037,6 +4112,9 @@ importers:
 
   packages/_types-builder:
     dependencies:
+      '@babel/core':
+        specifier: ^8.0.9
+        version: 8.1.0
       '@microsoft/api-extractor':
         specifier: 'catalog:'
         version: 7.60.1(@types/node@22.19.15)
@@ -4204,7 +4282,7 @@ importers:
         version: 3.0.19
       '@ai-sdk/provider-utils':
         specifier: ^4.0.66
-        version: 4.0.66(zod@4.6.7)
+        version: 4.0.67(zod@4.6.7)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../_config
@@ -4661,6 +4739,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@22.19.15)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.19.15)(typescript@7.0.2))(vite@8.3.5(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -5793,16 +5874,19 @@ importers:
 
   packages/platform:
     dependencies:
+      '@mastra/agent-browser':
+        specifier: workspace:*
+        version: link:../../browser/agent-browser
       '@mastra/platform-workspace':
         specifier: workspace:*
         version: link:../../workspaces/platform-workspace
-      '@mastra/stagehand':
-        specifier: workspace:*
-        version: link:../../browser/stagehand
     devDependencies:
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../_vendored/ai_v5
+      '@internal/lint':
+        specifier: workspace:*
+        version: link:../_config
       '@internal/types-builder':
         specifier: workspace:*
         version: link:../_types-builder
@@ -5824,6 +5908,9 @@ importers:
       '@vitest/ui':
         specifier: 'catalog:'
         version: 5.1.0(vitest@5.1.0)
+      playwright-core:
+        specifier: ^1.64.1
+        version: 1.64.1
       tsdown:
         specifier: 0.22.9
         version: 0.22.9(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
@@ -6237,6 +6324,9 @@ importers:
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../_vendored/ai_v5
+      '@internal/factory-contract':
+        specifier: workspace:*
+        version: link:../_internals/factory-contract
       '@internal/lint':
         specifier: workspace:*
         version: link:../_config
@@ -8188,7 +8278,7 @@ importers:
     dependencies:
       mssql:
         specifier: ^12.7.14
-        version: 12.8.0(supports-color@10.2.2)
+        version: 12.7.16(supports-color@10.2.2)
     devDependencies:
       '@internal/core':
         specifier: workspace:*
@@ -11071,6 +11161,12 @@ packages:
 
   '@ai-sdk/provider-utils@4.0.66':
     resolution: {integrity: sha512-tITCIYBJlxD4PmDIAI2VXb67yEbWRepvJBJrv2pIY5vMRUta51AFRxLlxm0IexRGdIBGuQ10+ClClZMXtawkbA==}
+    engines: {node: '>=18.17'}
+    peerDependencies:
+      zod: 4.6.7
+
+  '@ai-sdk/provider-utils@4.0.67':
+    resolution: {integrity: sha512-0WV1upni0SUAKdsMTOADbPFU0CBji/XjNPcG0J+LWb5DZFtTWRrflj/oY7qi3zbJswvE1aWv/d+h/A8BEWnAWA==}
     engines: {node: '>=18.17'}
     peerDependencies:
       zod: 4.6.7
@@ -22483,11 +22579,11 @@ packages:
     resolution: {integrity: sha512-uWzWtPieLqn+juXcIm8YQxh0qokZg0dnjzGm5AHeemiG6VeqzGYc6nlqQ2zw/OI80aYuaPo/ZOURACyQuqYgnA==}
     engines: {node: '>=22.11.0'}
 
-  '@workos/authkit-session@0.7.1':
-    resolution: {integrity: sha512-3C8anDS67ITE6tvtlTo0sjOzNRhRXvzRHmrQ11kPBAKdLyxIspTBt+BzU/r2vUHJgCAeMlc2wNwqytkAexQhfw==}
+  '@workos/authkit-session@0.9.1':
+    resolution: {integrity: sha512-kBAUC2/3aMDnPVmJjIG/DR5StG+U8NHNFp16KvJH+o7leS8fPFD4e7uINtuacYUk0N92EUrKf+po++rv0iu9Sg==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
-      '@workos-inc/node': ^8.0.0 || ^9.0.0 || ^10.0.0
+      '@workos-inc/node': ^8.0.0 || ^9.0.0 || ^10.0.0 || ^11.0.0 || ^12.0.0
 
   '@xterm/headless@6.0.0':
     resolution: {integrity: sha512-5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==}
@@ -25905,8 +26001,8 @@ packages:
   glob-to-regexp@0.4.1:
     resolution: {integrity: sha512-lkX1HJXwyMcprw/5YUZc2s7DrpAiHB21/V+E1rHUrVNokkvB6bqMzT0VfV6/86ZNabt1k14YOIaT7nDvOX3Iiw==}
 
-  glob@14.0.4:
-    resolution: {integrity: sha512-mMiwNKoJZ4HAIRVJxotO6LsNRReA30gQwP9E2/p94tfLv+jygCNpKDjhhSL6OLY6LE371EZm5EAf7RpYuUqlsw==}
+  glob@14.0.6:
+    resolution: {integrity: sha512-OwXjVP2svY5EyLY75Vek96C8qK43gqrt4xsZ+qSILdnaEiJPXkd62mcfUSNx/TQErQRdu5uM5kF67sfONragKw==}
     engines: {node: 18 || 20 || >=22}
 
   global-agent@3.0.0:
@@ -28035,8 +28131,8 @@ packages:
   msgpackr@2.1.4:
     resolution: {integrity: sha512-TvP18sX5U3MXoHHSUZen/FagaNTEJObyb8OlnJcNbqN6Ux/oCwYJrHhCOzi31bItyW/Efz1IDnRDKQ23j4ZuvA==}
 
-  mssql@12.8.0:
-    resolution: {integrity: sha512-ykINnAFFlKbMhHADMllX80bvHjcY0Fik1Cc+OJ7Wc/l5ddxW7Sb76Aj9fK6ASO/UqrEKN6YB9yVp+zonAi3INg==}
+  mssql@12.7.16:
+    resolution: {integrity: sha512-cnPgo8DLDt6bs17HWXK19tBmcxFtIrGwnsRyqWNzZ+JepzzSWxkErVDCXHpdhqqR/YfOGLhDeCxSTzq74e/5YA==}
     engines: {node: '>=18.19.0'}
     hasBin: true
 
@@ -32966,13 +33062,13 @@ snapshots:
   '@ai-sdk/anthropic@3.0.137(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/anthropic@3.0.138(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/anthropic@4.0.94(zod@4.6.7)':
@@ -33000,7 +33096,7 @@ snapshots:
       '@ai-sdk/deepseek': 2.0.79(zod@4.6.7)
       '@ai-sdk/openai': 3.0.136(zod@4.6.7)
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/cerebras@1.0.66(zod@4.6.7)':
@@ -33040,7 +33136,7 @@ snapshots:
   '@ai-sdk/deepseek@2.0.79(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/deepseek@3.0.77(zod@4.6.7)':
@@ -33066,7 +33162,7 @@ snapshots:
   '@ai-sdk/gateway@3.0.228(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
@@ -33110,13 +33206,13 @@ snapshots:
   '@ai-sdk/google@3.0.140(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/google@3.0.141(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/google@4.0.109(zod@4.6.7)':
@@ -33160,7 +33256,7 @@ snapshots:
   '@ai-sdk/mistral@3.0.78(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/openai-compatible@0.2.16(zod@4.6.7)':
@@ -33184,7 +33280,7 @@ snapshots:
   '@ai-sdk/openai-compatible@2.0.88(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/openai-compatible@3.0.82(zod@4.6.7)':
@@ -33220,13 +33316,13 @@ snapshots:
   '@ai-sdk/openai@3.0.135(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/openai@3.0.136(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/openai@4.0.106(zod@4.6.7)':
@@ -33251,7 +33347,7 @@ snapshots:
   '@ai-sdk/perplexity@3.1.9(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/provider-utils@2.2.8(zod@4.6.7)':
@@ -33270,6 +33366,14 @@ snapshots:
       zod: 4.6.7
 
   '@ai-sdk/provider-utils@4.0.66(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 3.0.19
+      '@standard-schema/spec': 1.1.0
+      eventsource-parser: 3.1.1
+      undici: 8.12.4
+      zod: 4.6.7
+
+  '@ai-sdk/provider-utils@4.0.67(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
@@ -38449,7 +38553,7 @@ snapshots:
       content-disposition: 3.0.0
       fastify-plugin: 6.0.1
       fastq: 1.20.3
-      glob: 14.0.4
+      glob: 14.0.6
 
   '@fastify/swagger-ui@6.1.2':
     dependencies:
@@ -39315,7 +39419,7 @@ snapshots:
 
   '@joshwooding/vite-plugin-react-docgen-typescript@0.6.1(typescript@7.0.2)(vite@8.3.5(@types/node@22.19.15)(esbuild@0.25.12)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
-      glob: 14.0.4
+      glob: 14.0.6
       magic-string: 0.30.21
       react-docgen-typescript: 2.4.0(patch_hash=72ad9e4cf9a40a5fe81ef734342a161c384244ff341bd04215a405bbea3bbbe6)(typescript@6.0.3)
       vite: 8.3.5(@types/node@22.19.15)(esbuild@0.25.12)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
@@ -39324,7 +39428,7 @@ snapshots:
 
   '@joshwooding/vite-plugin-react-docgen-typescript@0.7.0(patch_hash=b12da0e1afbb3227d182cd3f3a5812bae17b2b04fc5c8e4f4fd4c530a76ad4c4)(typescript@6.0.3)(vite@8.3.5(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
-      glob: 14.0.4
+      glob: 14.0.6
       react-docgen-typescript: 2.4.0(patch_hash=72ad9e4cf9a40a5fe81ef734342a161c384244ff341bd04215a405bbea3bbbe6)(typescript@6.0.3)
       typescript-classic: typescript@6.0.3
       vite: 8.3.5(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
@@ -39972,7 +40076,7 @@ snapshots:
 
   '@livekit/throws-transformer@0.1.8(typescript@7.0.2)':
     dependencies:
-      glob: 14.0.4
+      glob: 14.0.6
       typescript: 7.0.2
 
   '@livekit/typed-emitter@3.0.0': {}
@@ -40835,7 +40939,7 @@ snapshots:
   '@npmcli/map-workspaces@3.0.6':
     dependencies:
       '@npmcli/name-from-folder': 2.0.0
-      glob: 14.0.4
+      glob: 14.0.6
       minimatch: 11.0.9
       read-package-json-fast: 3.0.2
 
@@ -40844,7 +40948,7 @@ snapshots:
   '@npmcli/package-json@5.2.1(bluebird@3.7.2)':
     dependencies:
       '@npmcli/git': 5.0.8(bluebird@3.7.2)
-      glob: 14.0.4
+      glob: 14.0.6
       hosted-git-info: 7.0.2
       json-parse-even-better-errors: 3.0.2
       normalize-package-data: 6.0.2
@@ -43866,7 +43970,7 @@ snapshots:
     dependencies:
       '@sentry/core': 11.10.0
       dotenv: 17.4.2
-      glob: 14.0.4
+      glob: 14.0.6
       magic-string: 1.4.5
       oxc-parser: 0.152.0
       sentry: 0.45.0
@@ -46574,7 +46678,7 @@ snapshots:
 
   '@workos-inc/node@12.2.0': {}
 
-  '@workos/authkit-session@0.7.1(@workos-inc/node@12.2.0)(typescript@7.0.2)':
+  '@workos/authkit-session@0.9.1(@workos-inc/node@12.2.0)(typescript@7.0.2)':
     dependencies:
       '@workos-inc/node': 12.2.0
       iron-webcrypto: 2.0.0
@@ -46832,7 +46936,7 @@ snapshots:
     dependencies:
       '@ai-sdk/gateway': 3.0.228(zod@4.6.7)
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.66(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
       '@opentelemetry/api': 1.10.0
       zod: 4.6.7
 
@@ -46983,7 +47087,7 @@ snapshots:
 
   archiver-utils@5.0.2:
     dependencies:
-      glob: 14.0.4
+      glob: 14.0.6
       graceful-fs: 4.2.11
       is-stream: 2.0.1
       lazystream: 1.0.1
@@ -49145,7 +49249,7 @@ snapshots:
       '@e2b/dockerfile-utils': 0.1.1
       chalk: 5.6.2
       compare-versions: 6.1.1
-      glob: 14.0.4
+      glob: 14.0.6
       openapi-fetch: 0.17.0
       platform: 1.3.6
       tar: 7.5.22
@@ -50333,7 +50437,7 @@ snapshots:
 
   glob-to-regexp@0.4.1: {}
 
-  glob@14.0.4:
+  glob@14.0.6:
     dependencies:
       minimatch: 11.0.9
       minipass: 7.1.3
@@ -52991,7 +53095,7 @@ snapshots:
     optionalDependencies:
       msgpackr-extract: 3.0.6
 
-  mssql@12.8.0(supports-color@10.2.2):
+  mssql@12.7.16(supports-color@10.2.2):
     dependencies:
       '@tediousjs/connection-string': 1.1.3
       commander: 11.1.0
@@ -53370,7 +53474,7 @@ snapshots:
       oas-kit-common: 1.0.8
       path-browserify: 1.0.1
       reftools: 1.1.9
-      yaml: 1.10.2
+      yaml: 1.10.3
       yargs: 18.2.0
 
   oas-resolver@2.5.6:
@@ -56201,7 +56305,7 @@ snapshots:
 
   rimraf@5.0.10:
     dependencies:
-      glob: 14.0.4
+      glob: 14.0.6
 
   roarr@2.15.4:
     dependencies:
@@ -56626,7 +56730,7 @@ snapshots:
 
   shelljs@0.8.5:
     dependencies:
-      glob: 14.0.4
+      glob: 14.0.6
       interpret: 1.4.0
       rechoir: 0.6.2
 
@@ -57916,7 +58020,7 @@ snapshots:
       concat-stream: 2.0.0
       debug: 4.4.3(supports-color@10.2.2)
       extend: 3.0.2
-      glob: 14.0.4
+      glob: 14.0.6
       ignore: 6.0.2
       is-empty: 1.2.0
       is-plain-obj: 4.1.0

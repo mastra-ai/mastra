@@ -10,7 +10,7 @@ const createClientMock = vi.hoisted(() =>
   })),
 );
 
-vi.mock('@libsql/client', () => ({
+vi.mock('../shared/create-client', () => ({
   createClient: createClientMock,
 }));
 
@@ -73,5 +73,17 @@ describe('LibSQLStore embedded-replica sync config', () => {
       url: 'libsql://my-db.turso.io',
       authToken: 'test-token',
     });
+  });
+
+  it('keeps pending signals to one process for an embedded replica', () => {
+    const replica = new LibSQLStore({
+      id: 'replica-store',
+      url: 'file:./replica.db',
+      syncUrl: 'libsql://my-db.turso.io',
+    });
+    const local = new LibSQLStore({ id: 'local-store', url: 'file:./local.db' });
+
+    expect(replica.stores.memory!.pendingSignalsSharedAcrossProcesses).toBe(false);
+    expect(local.stores.memory!.pendingSignalsSharedAcrossProcesses).toBe(true);
   });
 });
