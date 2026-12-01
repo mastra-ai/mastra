@@ -13978,10 +13978,10 @@
       "reason": "seed-rule-b"
     },
     "packages/core/src/agent/durable/__tests__/durable-agent-background-tasks.test.ts": {
-      "tier": "out",
-      "since": "2026-11-16",
-      "last_failure": "2026-10-15",
-      "reason": "clean-30-days"
+      "tier": "in",
+      "since": "2026-12-01",
+      "last_failure": "2026-12-01",
+      "reason": "versioning-fail"
     },
     "packages/core/src/agent/durable/__tests__/durable-agent-background-transform.test.ts": {
       "tier": "out",
