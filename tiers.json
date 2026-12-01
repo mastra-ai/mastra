@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-11-30",
+  "updated": "2026-12-01",
   "scope": "all",
   "files": {
     ".github/scripts/ci-routing.test.ts": {
@@ -34665,8 +34665,8 @@
     },
     "job:e2e/monorepo": {
       "tier": "in",
-      "since": "2026-11-29",
-      "last_failure": "2026-11-29",
+      "since": "2026-12-01",
+      "last_failure": "2026-12-01",
       "reason": "versioning-fail",
       "pr_failures": {
         "133073766727": {
