@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { Resolver } from 'react-hook-form';
 import { useForm } from 'react-hook-form';
 
@@ -36,22 +37,44 @@ const scorerFormResolver: Resolver<ScorerFormValues> = async values => {
 
 export interface UseScorerEditFormOptions {
   initialValues?: Partial<ScorerFormValues>;
+  /**
+   * The judge model to preselect when `initialValues` has none. It usually arrives after the form mounts, so it fills
+   * the model in then, unless it was already picked.
+   */
+  defaultModel?: ScorerFormValues['model'];
 }
 
 export function useScorerEditForm(options: UseScorerEditFormOptions = {}) {
-  const { initialValues } = options;
+  const { initialValues, defaultModel } = options;
+
+  const defaultValues: ScorerFormValues = {
+    name: initialValues?.name ?? '',
+    description: initialValues?.description ?? '',
+    type: initialValues?.type ?? 'llm-judge',
+    model: initialValues?.model ?? { provider: '', name: '' },
+    instructions: initialValues?.instructions ?? '',
+    scoreRange: initialValues?.scoreRange ?? { min: 0, max: 1 },
+    defaultSampling: initialValues?.defaultSampling,
+  };
+
+  // Applied as `values` with dirty fields kept, so whatever was typed or picked before it arrived stays.
+  const defaultModelProvider = initialValues?.model ? undefined : defaultModel?.provider;
+  const defaultModelName = initialValues?.model ? undefined : defaultModel?.name;
+  const values = useMemo(
+    () =>
+      defaultModelProvider && defaultModelName
+        ? { ...defaultValues, model: { provider: defaultModelProvider, name: defaultModelName } }
+        : undefined,
+    // Only a new default model refills the form; `defaultValues` is rebuilt every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [defaultModelProvider, defaultModelName],
+  );
 
   const form = useForm<ScorerFormValues>({
     resolver: scorerFormResolver,
-    defaultValues: {
-      name: initialValues?.name ?? '',
-      description: initialValues?.description ?? '',
-      type: initialValues?.type ?? 'llm-judge',
-      model: initialValues?.model ?? { provider: '', name: '' },
-      instructions: initialValues?.instructions ?? '',
-      scoreRange: initialValues?.scoreRange ?? { min: 0, max: 1 },
-      defaultSampling: initialValues?.defaultSampling,
-    },
+    defaultValues,
+    values,
+    resetOptions: { keepDirtyValues: true },
   });
 
   return { form };

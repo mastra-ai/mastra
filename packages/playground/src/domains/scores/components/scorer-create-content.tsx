@@ -8,6 +8,7 @@ import { ScorerEditMain } from './scorer-edit-page/scorer-edit-main';
 import { ScorerEditSidebar } from './scorer-edit-page/scorer-edit-sidebar';
 import { useScorerEditForm } from './scorer-edit-page/use-scorer-edit-form';
 import { AgentEditLayout } from '@/domains/agents/components/agent-edit-page/agent-edit-layout';
+import { useDefaultModel } from '@/domains/llm';
 
 interface ScorerCreateContentProps {
   onSuccess?: (scorer: { id: string }) => void;
@@ -16,7 +17,11 @@ interface ScorerCreateContentProps {
 export function ScorerCreateContent({ onSuccess }: ScorerCreateContentProps) {
   const { createStoredScorer } = useStoredScorerMutations();
   const formRef = useRef<HTMLFormElement | null>(null);
-  const { form } = useScorerEditForm();
+  // New LLM judges start on the admin's default model, else a Mastra Gateway one.
+  const defaultModel = useDefaultModel();
+  const { form } = useScorerEditForm({
+    defaultModel: defaultModel && { provider: defaultModel.provider, name: defaultModel.modelId },
+  });
 
   const handlePublish = async () => {
     const isValid = await form.trigger();

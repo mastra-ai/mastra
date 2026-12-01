@@ -20,7 +20,7 @@ import { Controller, useWatch } from 'react-hook-form';
 import type { UseFormReturn } from 'react-hook-form';
 import type { ScorerFormValues } from './utils/form-validation';
 import { SectionHeader } from '@/domains/cms';
-import { LLMProviders, LLMModels } from '@/domains/llm';
+import { LLMProviders, LLMModels, ProviderSetupNotice } from '@/domains/llm';
 
 interface ScorerEditSidebarProps {
   form: UseFormReturn<ScorerFormValues>;
@@ -95,6 +95,7 @@ export function ScorerEditSidebar({
               )}
             />
             <FieldError>{errors.model?.name?.message}</FieldError>
+            <ProviderSetupNotice provider={watchedProvider || ''} />
           </Field>
 
           <Fieldset className="flex flex-col gap-1.5">
