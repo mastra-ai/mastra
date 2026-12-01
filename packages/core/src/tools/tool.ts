@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { ToolBackgroundConfig } from '../background-tasks';
 import type { Mastra } from '../mastra';
 import { resolveCurrentSpan } from '../observability/utils';
@@ -146,6 +148,16 @@ class TransformedRequestContext extends RequestContext<Record<string, any>> {
     super.clear();
     this.#source.clear();
   }
+}
+
+/** Own property descriptors of `target`, with accessors bound to it so they still read it when copied. */
+function bindAccessors(target: object): PropertyDescriptorMap {
+  const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(target);
+  for (const descriptor of Object.values(descriptors)) {
+    if (descriptor.get) descriptor.get = descriptor.get.bind(target);
+    if (descriptor.set) descriptor.set = descriptor.set.bind(target);
+  }
+  return descriptors;
 }
 
 /**
@@ -335,6 +347,9 @@ export class Tool<
   /**
    * Optional function to transform the tool's raw output before sending it to the model.
    * The raw result is still available for application logic; only the model sees the transformed version.
+   * Not called when input, request context or output validation fails: the model receives a validation error that names
+   * the failing fields and the kind of each issue, without issue messages or the arguments, output or request context.
+   * With `outputValidation: 'warn'`, a failed output check keeps the real result, so this still runs on it.
    */
   toModelOutput?: (output: TSchemaOut) => unknown;
 
@@ -558,7 +573,8 @@ export class Tool<
             };
           } else if (isWorkflowExecution && !baseContext.workflow) {
             // Reorganize workflow context - nest workflow-specific properties under 'workflow' key
-            const { workflowId, runId, state, setState, suspend, resumeData, suspendPayload, ...rest } = baseContext;
+            const { workflowId, runId, state, setState, updateState, suspend, resumeData, suspendPayload, ...rest } =
+              baseContext;
             organizedContext = {
               ...rest,
               workflow: {
@@ -566,6 +582,7 @@ export class Tool<
                 runId,
                 state,
                 setState,
+                updateState,
                 suspend,
                 resumeData,
                 suspendPayload,
@@ -587,14 +604,23 @@ export class Tool<
                     },
                   }
                 : baseContext.agent,
+              // Copies descriptors, not values: a workflow's `state` may be a getter that throws.
               workflow: baseContext.workflow
-                ? {
-                    ...baseContext.workflow,
-                    suspend: (args: any, suspendOptions?: SuspendOptions) => {
-                      suspendData = args;
-                      return baseContext.workflow?.suspend?.(args, suspendOptions);
+                ? Object.defineProperties(
+                    {},
+                    {
+                      ...bindAccessors(baseContext.workflow),
+                      suspend: {
+                        enumerable: true,
+                        configurable: true,
+                        writable: true,
+                        value: (args: any, suspendOptions?: SuspendOptions) => {
+                          suspendData = args;
+                          return baseContext.workflow?.suspend?.(args, suspendOptions);
+                        },
+                      },
                     },
-                  }
+                  )
                 : baseContext.workflow,
               requestContext: executionRequestContext ?? new RequestContext(),
             };
@@ -781,10 +807,7 @@ type CreateToolOpts<
  * });
  * ```
  *
- * @see For documentation bundled with your installed package, locate
- * `@mastra/core/package.json` with your project's resolver or package-manager
- * tooling, then read `dist/docs/SKILL.md` from that package root and follow its
- * reference links. Use package-manager tools for virtual or archived packages.
+ * @see Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types.
  *
  * @see [Tool documentation](https://mastra.ai/reference/tools/create-tool)
  * if packaged docs are unavailable.

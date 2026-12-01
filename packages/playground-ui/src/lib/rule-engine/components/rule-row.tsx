@@ -1,4 +1,3 @@
-import { X } from 'lucide-react';
 import * as React from 'react';
 
 import type { ConditionOperator } from '../types';
@@ -10,6 +9,7 @@ import { getFieldOptionAtPath } from './schema-utils';
 import type { RuleRowProps } from './types';
 
 import { Button } from '@/ds/components/Button';
+import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { cn } from '@/lib/utils';
 
 const PRIMITIVE_TYPES = new Set(['string', 'number', 'boolean', 'integer']);
@@ -74,8 +74,8 @@ export const RuleRow: React.FC<RuleRowProps> = ({ schema, rule, onChange, onRemo
   );
 
   return (
-    <div className="flex justify-between gap-2">
-      <div className={cn('flex flex-wrap items-center gap-2', className)}>
+    <div className={cn('flex min-w-0 items-start justify-between gap-2', className)}>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <RuleFieldSelect schema={schema} value={rule.field} onChange={handleFieldChange} />
 
         {showComparator && (
@@ -98,8 +98,15 @@ export const RuleRow: React.FC<RuleRowProps> = ({ schema, rule, onChange, onRemo
         )}
       </div>
 
-      <Button type="button" onClick={onRemove} tooltip="Remove rule" size="icon-sm" variant="ghost">
-        <X />
+      <Button
+        type="button"
+        onClick={onRemove}
+        tooltip="Remove rule"
+        size="icon-sm"
+        variant="ghost"
+        className="shrink-0"
+      >
+        <TrashIcon />
       </Button>
     </div>
   );

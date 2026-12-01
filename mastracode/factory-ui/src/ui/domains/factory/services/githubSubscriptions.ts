@@ -1,13 +1,7 @@
-/** Which source-control provider serves the subscriptions route. */
-export type ChangeRequestProvider = 'github' | 'gitlab';
+import { queryOptions, skipToken } from '@tanstack/react-query';
+import type { ChangeRequestProvider, PullRequestSubscription } from '@mastra/playground-ui/domains/factory';
 
-export interface PullRequestSubscription {
-  id: string;
-  repoFullName: string;
-  pullRequestNumber: number;
-  status: 'open' | 'closed' | 'merged';
-  url: string;
-}
+export type { ChangeRequestProvider, PullRequestSubscription } from '@mastra/playground-ui/domains/factory';
 
 export function pullRequestSubscriptionsQueryKey(
   sessionId: string,
@@ -15,6 +9,20 @@ export function pullRequestSubscriptionsQueryKey(
   provider: ChangeRequestProvider = 'github',
 ) {
   return [provider, 'subscriptions', sessionId, threadId] as const;
+}
+
+export function pullRequestSubscriptionsQuery(
+  baseUrl: string,
+  sessionId: string,
+  threadId: string | undefined,
+  provider: ChangeRequestProvider,
+  enabled: boolean,
+) {
+  return queryOptions({
+    queryKey: pullRequestSubscriptionsQueryKey(sessionId, threadId, provider),
+    queryFn:
+      enabled && threadId ? () => listPullRequestSubscriptions(baseUrl, sessionId, threadId, provider) : skipToken,
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -34,6 +42,7 @@ function isPullRequestSubscription(value: unknown): value is PullRequestSubscrip
     Number.isInteger(value.pullRequestNumber) &&
     value.pullRequestNumber > 0 &&
     isPullRequestStatus(value.status) &&
+    (value.updatedAt === undefined || typeof value.updatedAt === 'string') &&
     typeof value.url === 'string'
   );
 }

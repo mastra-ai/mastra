@@ -2,6 +2,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Agent } from '../agent';
+import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage/mock';
 import { createTool } from '../tools';
 import { AgentController } from './agent-controller';
@@ -60,24 +61,30 @@ function setup(callIds?: string[]) {
   // One model for every controller: a reopened run continues the same
   // conversation instead of replaying the first step's tool calls.
   const model = makeModel(callIds);
-  const makeController = async (storage: InMemoryStore) => {
+  // The `user` each model step resolves with: hosts gate model credentials on it.
+  const modelUsers: unknown[] = [];
+  const makeController = async (storage: InMemoryStore, initialState?: Record<string, unknown>) => {
     const agent = new Agent({
       id: 'a',
       name: 'a',
       instructions: 'test',
-      model,
+      model: ({ requestContext }) => {
+        modelUsers.push(requestContext.get('user'));
+        return model;
+      },
       tools: { transition },
     });
     const controller = new AgentController({
       workspace: createMockWorkspace(),
       id: 'c',
       storage,
+      ...(initialState ? { initialState: initialState as never } : {}),
       modes: [{ id: 'default', name: 'Default', default: true, agent }],
     });
     await controller.init();
     return controller;
   };
-  return { counter, makeController };
+  return { counter, makeController, modelUsers };
 }
 
 async function until(check: () => boolean, ms = 3_000) {
@@ -179,6 +186,40 @@ describe('tool approval follows policy changes', () => {
     expect(counter.executed).toBe(1);
   });
 
+  // Technical: auto-approve (`yolo`) lives in session memory and Mastra Code starts
+  // sessions with it on, so a session rebuilt by another controller has it on again.
+  // The post-create pass must not take that default as the answer. (COR-1675)
+  it.each(['after a restart', 'on a second process during a deploy'] as const)(
+    'keeps a call parked with auto-approve off waiting when the session reopens %s',
+    async when => {
+      const { counter, makeController } = setup();
+      const storage = new InMemoryStore();
+      const first = await makeController(storage, { yolo: true });
+      const session = await first.createSession({ id: 's', ownerId: 'o' });
+      await session.state.set({ yolo: false } as never);
+      const threadId = session.thread.getId();
+      const rec = recordEvents(session);
+      void session.sendMessage({ content: 'go' });
+      expect(await until(rec.approvalRequired)).toBe(true);
+      if (when === 'after a restart') await first.destroy();
+
+      const second = await makeController(storage, { yolo: true });
+      const reopened = await second.createSession({ id: 's', ownerId: 'o', threadId } as never);
+      await new Promise(r => setTimeout(r, 300));
+
+      expect(counter.executed).toBe(0);
+      // The call is still waiting, and the user's answer runs it once.
+      if (when === 'after a restart') {
+        await reopened.respondToPersistedToolApproval({ toolCallId: 'call-1', approved: true });
+      } else {
+        session.respondToToolApproval({ decision: 'approve', toolCallId: 'call-1' });
+      }
+      expect(await until(() => counter.executed === 1)).toBe(true);
+      await new Promise(r => setTimeout(r, 200));
+      expect(counter.executed).toBe(1);
+    },
+  );
+
   it('runs both calls when one step parks two approvals and the tool becomes allowed', async () => {
     const { counter, makeController } = setup(['call-1', 'call-2']);
     const controller = await makeController(new InMemoryStore());
@@ -258,4 +299,41 @@ describe('tool approval follows policy changes', () => {
     await new Promise(r => setTimeout(r, 200));
     expect(counter.executed).toBe(2);
   });
+
+  it.each(['on session create', 'after the session opened'] as const)(
+    'resumes a call released %s with the reopening request context',
+    async when => {
+      const { counter, makeController, modelUsers } = setup();
+      const storage = new InMemoryStore();
+      const first = await makeController(storage);
+      const session = await first.createSession({ id: 's', ownerId: 'o' });
+      const threadId = session.thread.getId();
+      const rec = recordEvents(session);
+      void session.sendMessage({ content: 'go' });
+      expect(await until(rec.approvalRequired)).toBe(true);
+      await first.destroy();
+
+      const second = await makeController(storage);
+      if (when === 'on session create') {
+        second.onSessionCreated(
+          async reopened => {
+            await reopened.permissions.setForTool({ toolName: 'transition', policy: 'allow' });
+          },
+          { blocking: true },
+        );
+      }
+      const user = { workosId: 'owner-user', organizationId: 'org-1' };
+      const requestContext = new RequestContext([['user', user]]);
+      const reopened = await second.createSession({ id: 's', ownerId: 'o', threadId, requestContext } as never);
+      if (when === 'after the session opened') {
+        await reopened.permissions.setForTool({ toolName: 'transition', policy: 'allow' });
+      }
+
+      expect(await until(() => counter.executed === 1)).toBe(true);
+      expect(await until(() => modelUsers.length >= 2)).toBe(true);
+      // The first step ran under the opening request; the resumed step must
+      // carry the reopening request's user, or host credential gates refuse it.
+      expect(modelUsers.at(-1)).toEqual(user);
+    },
+  );
 });

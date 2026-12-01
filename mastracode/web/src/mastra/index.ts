@@ -29,13 +29,19 @@ import { RedisStreamsPubSub } from '@mastra/redis-streams';
 import { getDatabasePath } from '@mastra/code-sdk/utils/project';
 import { DEFAULT_RETENTION } from '@mastra/code-sdk/utils/storage-maintenance';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
-import { createFactorySecretEncryption, LocalFactorySandbox, MastraFactory } from '@mastra/factory';
+import {
+  createFactorySecretEncryption,
+  createWorkflowBoardEngine,
+  LocalFactorySandbox,
+  MastraFactory,
+} from '@mastra/factory';
 import { GithubIntegration } from '@mastra/factory/integrations/github/integration';
 import { GitLabIntegration } from '@mastra/factory/integrations/gitlab/integration';
 import { parseAuthorizedBotsEnv } from '@mastra/factory/integrations/github/webhook';
 import { IncidentioIntegration } from '@mastra/factory/integrations/incidentio/integration';
 import { JiraIntegration } from '@mastra/factory/integrations/jira/integration';
 import { PlatformJiraIntegration } from '@mastra/factory/integrations/platform/jira/integration';
+import { PlatformVantaIntegration } from '@mastra/factory/integrations/platform/vanta/integration';
 import { LinearIntegration } from '@mastra/factory/integrations/linear/integration';
 import { SlackIntegration } from '@mastra/factory/integrations/slack/integration';
 import type { IMastraAuthProvider } from '@mastra/core/server';
@@ -50,6 +56,13 @@ function positiveInt(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) return undefined;
+  return parsed;
+}
+
+function nonNegativeInt(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return undefined;
   return parsed;
 }
 
@@ -267,6 +280,9 @@ const jira =
 const incidentioApiKey = process.env.INCIDENT_IO_API_KEY?.trim();
 const incidentio = incidentioApiKey ? new IncidentioIntegration({ apiKey: incidentioApiKey }) : undefined;
 
+// Vanta vulnerability intake through Platform-managed (MastraConnect) Vanta connections.
+const vanta = platformCredentialsConfigured ? new PlatformVantaIntegration() : undefined;
+
 // Host env exposed to local sandboxes: an allow-list only, so app secrets
 // (GITHUB_APP_PRIVATE_KEY, WORKOS_API_KEY, DATABASE_URL, …) never leak into
 // commands run against untrusted repo checkouts. PATH is always added by the
@@ -331,6 +347,13 @@ const storage = databaseUrl
     });
 const vector = databaseUrl ? new PgVector({ id: 'mastra-code-vectors', connectionString: databaseUrl }) : undefined;
 
+// Recall embedder for every agent's memory, e.g. mastra/openai/text-embedding-3-small. Unset → local
+// fastembed on this host. Factory reads the provider's key from its usual env var and fails startup without it.
+const embedder = process.env.FACTORY_EMBEDDER?.trim() || undefined;
+if (embedder && !vector) {
+  throw new Error('FACTORY_EMBEDDER needs DATABASE_URL: recall vectors are stored in Postgres.');
+}
+
 const slackAppToken = process.env.SLACK_APP_TOKEN?.trim();
 const slackSigningSecret = process.env.SLACK_APP_SIGNING_SECRET?.trim();
 
@@ -373,6 +396,7 @@ const integrations = [
   ...(linear ? [linear] : []),
   ...(jira ? [jira] : []),
   ...(incidentio ? [incidentio] : []),
+  ...(vanta ? [vanta] : []),
   ...(slack ? [slack] : []),
 ];
 
@@ -411,6 +435,15 @@ const sandbox =
 const browser =
   process.env.FACTORY_BROWSER?.trim() === 'local' ? new AgentBrowser({ headless: true, scope: 'thread' }) : undefined;
 
+// Which engine moves cards between phases. Unset (or `dispatcher`) keeps the
+// default; `workflow` gives each card a durable board run, adopting open cards
+// on boot. Unsetting it again switches back: cards keep their stage, queued
+// runs and waiting approvals; only the board runs' own records are set aside.
+const boardEngineName = process.env.FACTORY_BOARD_ENGINE?.trim() || 'dispatcher';
+if (boardEngineName !== 'dispatcher' && boardEngineName !== 'workflow') {
+  throw new Error(`FACTORY_BOARD_ENGINE must be "dispatcher" or "workflow", got "${boardEngineName}".`);
+}
+
 export const factory = new MastraFactory({
   auth,
   secretEncryption,
@@ -422,10 +455,13 @@ export const factory = new MastraFactory({
   deploymentModelProviders: process.env.FACTORY_DEPLOYMENT_MODEL_PROVIDERS?.split(','),
   sandbox,
   browser,
-  // Per-replica cap on concurrent Factory background dispatches. Unset means
-  // the dispatcher default; invalid and non-positive values are ignored.
+  ...(boardEngineName === 'workflow' ? { boardEngine: createWorkflowBoardEngine } : {}),
+  // Per-replica caps on concurrent Factory background dispatches, and the
+  // reserve for people's replies on top of it. Unset means the dispatcher
+  // default; invalid values are ignored (and a non-positive run cap too).
   dispatcher: {
     maxInFlight: positiveInt(process.env.MASTRACODE_DISPATCH_MAX_IN_FLIGHT),
+    maxInteractiveInFlight: nonNegativeInt(process.env.MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT),
   },
   // Agent state (threads, messages, memory, OM, recall vectors) lives in the
   // single app Postgres alongside the github/app tables — one shared DB (and
@@ -433,6 +469,7 @@ export const factory = new MastraFactory({
   // local dev) → default storage resolution applies (local libSQL file).
   storage,
   vector,
+  ...(embedder ? { embedder } : {}),
   pubsub,
   platform: {
     // The deployment's own self-hosted App slug, when one is configured. It is

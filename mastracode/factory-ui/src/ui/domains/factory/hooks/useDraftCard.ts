@@ -1,0 +1,9 @@
+import { useBoardCatalog, useWorkItemQuery } from '@mastra/react/hooks/factory';
+import { boardOf } from '@mastra/playground-ui/domains/factory';
+
+export function useDraftCard(factoryId: string | undefined, workItemId: string | undefined) {
+  const card = useWorkItemQuery(factoryId, workItemId);
+  const catalog = useBoardCatalog(factoryId);
+  const item = catalog.isPending ? undefined : (card.data ?? undefined);
+  return { card, catalog, item, board: item && boardOf(catalog.data, item) };
+}

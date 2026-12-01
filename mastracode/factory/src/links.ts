@@ -4,7 +4,7 @@
  * `MASTRACODE_PUBLIC_URL` is unset or blank: an unconfigured server has no address to link to.
  */
 
-import { DEFAULT_BOARD_ID } from './boards/default-board.js';
+import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
 
 /** The configured web UI origin, trimmed and without a trailing slash; null when unset or blank. */
 export function factoryUiOrigin(raw: string | undefined = process.env.MASTRACODE_PUBLIC_URL): string | null {
@@ -25,14 +25,12 @@ export function factoryBoardUrl(factoryProjectId: string, board: string): string
   return factoryUrl(factoryProjectId, boardSegment(board));
 }
 
-/** A card opened on its board. */
-export function factoryWorkItemUrl(input: {
-  factoryProjectId: string;
-  board: string;
-  workItemId: string;
-}): string | undefined {
-  const query = new URLSearchParams({ item: input.workItemId });
-  return factoryUrl(input.factoryProjectId, `${boardSegment(input.board)}?${query}`);
+/**
+ * A card, opened as the board opens it on a click: the UI sends the link on to the session the card
+ * shows (its current phase's, else its last visited one's), or to a draft that starts one.
+ */
+export function factoryWorkItemUrl(input: { factoryProjectId: string; workItemId: string }): string | undefined {
+  return factoryUrl(input.factoryProjectId, `/cards/${encodeURIComponent(input.workItemId)}`);
 }
 
 export function factorySessionUrl(input: {

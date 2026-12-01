@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import type { FactoryStageRuleContext } from '@internal/factory-contract';
 
-import type { FactoryStageRuleContext } from '../rules/types.js';
+import { describe, expect, it } from 'vitest';
 import { defineBoard } from './define-board.js';
 import { phaseRunDecision } from './phase-runner.js';
 
@@ -56,7 +56,7 @@ function entering(
 
 describe('phaseRunDecision', () => {
   it("starts the runner's skill in its context with its instructions and goal on entry from another phase", () => {
-    expect(phaseRunDecision(board, 'draft', entering('queued'))).toEqual({
+    expect(phaseRunDecision(board, 'draft', entering('queued'))).toStrictEqual({
       type: 'invokeSkill',
       idempotencyKey: 'move-1:draft:release-notes',
       role: 'writer',
@@ -68,7 +68,7 @@ describe('phaseRunDecision', () => {
   });
 
   it('names the work item by title when it has no URL, and adds no instructions the runner lacks', () => {
-    expect(phaseRunDecision(board, 'check', entering('draft', { url: null }))).toEqual({
+    expect(phaseRunDecision(board, 'check', entering('draft', { url: null }))).toStrictEqual({
       type: 'invokeSkill',
       idempotencyKey: 'move-1:check:release-notes',
       role: 'checker',
@@ -76,6 +76,26 @@ describe('phaseRunDecision', () => {
       arguments: 'v2 notes',
       startsAfterOwnMove: true,
     });
+  });
+
+  it('names no agent on a run for the code agent, whether its phase names it or not', () => {
+    const named = defineBoard({
+      id: 'named',
+      name: 'Named',
+      initialPhase: 'queued',
+      phases: {
+        queued: { name: 'Queued', kind: 'resting', nextPhases: ['draft'] },
+        draft: {
+          name: 'Draft',
+          kind: 'working',
+          runner: { context: 'writer', agentId: 'code-agent', skill: 'release-notes' },
+          nextPhases: ['done'],
+        },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    });
+    expect(phaseRunDecision(board, 'check', entering('queued'))).not.toHaveProperty('agentId');
+    expect(phaseRunDecision(named, 'draft', entering('queued'))).not.toHaveProperty('agentId');
   });
 
   it('keys two phases running the same skill from one move apart', () => {
@@ -108,5 +128,71 @@ describe('phaseRunDecision', () => {
     expect(phaseRunDecision(board, 'queued', entering('draft'))).toBeUndefined();
     expect(phaseRunDecision(board, 'done', entering('check'))).toBeUndefined();
     expect(phaseRunDecision(board, 'missing', entering('queued'))).toBeUndefined();
+  });
+});
+
+describe('a phase run by a host agent', () => {
+  const AGENT = '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f';
+  const hosted = defineBoard({
+    id: 'bugs',
+    name: 'Bugs',
+    initialPhase: 'backlog',
+    phases: {
+      backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['doing', 'verify'] },
+      doing: {
+        name: 'Doing',
+        kind: 'working',
+        runner: {
+          context: 'work',
+          agentId: AGENT,
+          instructions: 'Fix it.',
+          goal: { objective: 'The bug no longer reproduces.', maxRuns: 3 },
+        },
+        nextPhases: ['verify'],
+      },
+      verify: {
+        name: 'Verify',
+        kind: 'working',
+        runner: { context: 'checker', agentId: AGENT, skill: 'release-notes' },
+        nextPhases: ['done'],
+      },
+      done: { name: 'Done', kind: 'terminal' },
+    },
+  });
+
+  it('queues a prompt run for that agent on arrival without a skill, carrying the phase goal', () => {
+    expect(phaseRunDecision(hosted, 'doing', entering('backlog'))).toStrictEqual({
+      type: 'invokeSkill',
+      idempotencyKey: `move-1:doing:${AGENT}`,
+      role: 'work',
+      agentId: AGENT,
+      prompt: 'Work item (https://example.test/cards/1)\n\nFix it.',
+      startsAfterOwnMove: true,
+      goal: { objective: 'The bug no longer reproduces.', maxRuns: 3 },
+    });
+  });
+
+  it('runs again when the card is re-entered, replacing the run in flight', () => {
+    expect(phaseRunDecision(hosted, 'doing', entering('doing'), { reenter: true })).toMatchObject({
+      agentId: AGENT,
+      cancelInFlight: true,
+      goal: { objective: 'The bug no longer reproduces.', maxRuns: 3 },
+    });
+  });
+
+  it("names the agent on the phase's skill run", () => {
+    expect(phaseRunDecision(hosted, 'verify', entering('backlog'))).toStrictEqual({
+      type: 'invokeSkill',
+      idempotencyKey: 'move-1:verify:release-notes',
+      role: 'checker',
+      agentId: AGENT,
+      skillName: 'release-notes',
+      arguments: 'Work item (https://example.test/cards/1)',
+      startsAfterOwnMove: true,
+    });
+  });
+
+  it('leaves a code-agent phase without a skill queuing nothing', () => {
+    expect(phaseRunDecision(board, 'seat', entering('queued'))).toBeUndefined();
   });
 });

@@ -23,7 +23,6 @@ import { createClient } from 'redis';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
-  flushRedis,
   getFreePort,
   makeStorageDir,
   PACKAGE_DIR,
@@ -189,7 +188,6 @@ describe('plain Agent runs across two servers (LibSQL file + Redis)', () => {
   const recordKey = (runId: string) => `${keyPrefix}:cache:agent.run.${AGENT_ID}.${runId}`;
 
   const startNodes = async (extraEnv: Record<string, string> = {}) => {
-    await flushRedis();
     const storage = await makeStorageDir('mastra-plain-run-');
     cleanupStorage = storage.cleanup;
     keyPrefix = `plain-${randomUUID()}`;
@@ -339,7 +337,7 @@ describe('plain Agent runs across two servers (LibSQL file + Redis)', () => {
 
       expect(JSON.parse((await redis.get(recordKey(runId)))!).status).toBe('finished');
       // A finished run cannot be aborted, and that is reported, not faked.
-      expect(await other.abort(runId, OWNER)).toEqual({ status: 200, body: { aborted: false } });
+      expect(await other.abort(runId, OWNER)).toEqual({ status: 200, body: { aborted: false, reason: 'finished' } });
     });
 
     it('refuses other tenants, anonymous callers and unknown runs on both servers', async () => {

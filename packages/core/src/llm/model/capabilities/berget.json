@@ -1,43 +1,23 @@
 {
-  "attachment": ["Qwen/Qwen3.8-27B-FP8", "google/gemma-4-31B-it", "moonshotai/Kimi-K3", "zai-org/GLM-5.3-Flash"],
-  "temperature": [
-    "Qwen/Qwen3.8-27B-FP8",
-    "google/gemma-4-31B-it",
-    "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
-    "zai-org/GLM-5.2",
-    "zai-org/GLM-5.3-Flash"
-  ],
+  "attachment": ["google/gemma-4-31B-it", "moonshotai/Kimi-K3.1-Pro", "zai-org/GLM-5.3-Flash"],
+  "temperature": ["google/gemma-4-31B-it", "mistralai/Mistral-Small-3.2-24B-Instruct-2506", "zai-org/GLM-5.3-Flash"],
   "structuredOutput": [
-    "Qwen/Qwen3.8-27B-FP8",
     "google/gemma-4-31B-it",
     "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
-    "moonshotai/Kimi-K3",
-    "zai-org/GLM-5.2",
+    "moonshotai/Kimi-K3.1-Pro",
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "zai-org/GLM-5.2": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
     "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "moonshotai/Kimi-K3": [
+    "moonshotai/Kimi-K3.1-Pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "Qwen/Qwen3.8-27B-FP8": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
       }
     ]
   }

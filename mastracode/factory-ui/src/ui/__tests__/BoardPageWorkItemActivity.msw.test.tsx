@@ -239,7 +239,7 @@ function stubBoardEndpoints() {
           {
             id: FACTORY_ID,
             name: 'Acme Factory',
-            repositories: [listedRepository(REPO_ID, 'acme/app', { branch: 'main', sandboxWorkdir: '/repo' })],
+            repositories: [listedRepository(REPO_ID, 'acme/app', { branch: 'main' })],
           },
         ],
       }),
@@ -269,12 +269,6 @@ function stubBoardEndpoints() {
     ),
     http.get(`${TEST_BASE_URL}/web/linear/status`, () =>
       HttpResponse.json({ enabled: false, connected: false, workspace: null }),
-    ),
-    http.get(`${TEST_BASE_URL}/web/github/projects/${REPO_ID}/issues`, () =>
-      HttpResponse.json({ issues: [], nextPage: null }),
-    ),
-    http.get(`${TEST_BASE_URL}/web/github/projects/${REPO_ID}/prs`, () =>
-      HttpResponse.json({ pullRequests: [], nextPage: null }),
     ),
     http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/sessions`, () => HttpResponse.json({ sessions: [] })),
   );
@@ -315,6 +309,24 @@ describe('Board work-item activity', () => {
     expect(activity.getByText('build agent').closest('[data-slot="metadata"]')).toHaveTextContent(
       'anthropic/claude-sonnet-4-5',
     );
+  });
+
+  it('tells how long ago each event was as of when the timeline opens, not when the card was drawn', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-08-05T10:05:00.000Z'));
+      stubBoardEndpoints();
+      renderBoard('work');
+      const trigger = await screen.findByRole('button', { name: 'View activity by Ada Lovelace' });
+
+      vi.setSystemTime(new Date('2026-08-05T12:05:00.000Z'));
+      await userEvent.setup().hover(trigger);
+
+      const popup = await screen.findByLabelText('Work item activity');
+      expect(within(popup).getByText('2h', { selector: 'time[datetime="2026-08-05T10:00:00.000Z"]' })).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('loads older audit pages so cards are not limited to the newest project events', async () => {
@@ -398,7 +410,6 @@ describe('Board work-item activity', () => {
 
   it('loads and matches Linear teammates while GitHub intake is active', async () => {
     stubBoardEndpoints();
-    const linearIssuesRequested = vi.fn();
     server.use(
       http.get(`${TEST_BASE_URL}/web/intake/config`, () =>
         HttpResponse.json({
@@ -418,34 +429,8 @@ describe('Board work-item activity', () => {
       http.get(`${TEST_BASE_URL}/web/linear/status`, () =>
         HttpResponse.json({ enabled: true, connected: true, workspace: { name: 'Acme', urlKey: 'acme' } }),
       ),
-      http.get(`${TEST_BASE_URL}/web/linear/issues`, () => {
-        linearIssuesRequested();
-        return HttpResponse.json({
-          issues: [
-            {
-              id: 'linear-42',
-              identifier: 'ENG-42',
-              title: 'Linear planning item',
-              url: 'https://linear.app/acme/issue/ENG-42',
-              state: 'Todo',
-              stateType: 'unstarted',
-              priorityLabel: 'High',
-              assignee: 'Linear Grace',
-              creator: 'Linear Ada',
-              team: 'Engineering',
-              sourceId: 'linear-project',
-              labels: [],
-              createdAt: '2026-08-01T09:00:00.000Z',
-              updatedAt: '2026-08-01T09:00:00.000Z',
-            },
-          ],
-          nextCursor: null,
-        });
-      }),
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
-        HttpResponse.json({
-          workItems: [{ ...linearWorkItem, metadata: { identifier: 'ENG-42' } }],
-        }),
+        HttpResponse.json({ workItems: [linearWorkItem] }),
       ),
     );
     const user = userEvent.setup();
@@ -453,7 +438,6 @@ describe('Board work-item activity', () => {
     await waitForMutationsIdle(client);
 
     await screen.findByText('Linear planning item');
-    await waitFor(() => expect(linearIssuesRequested).toHaveBeenCalled());
     await togglePropertyOption(user, 'Board properties', 'Author', /Linear Ada/i);
 
     expect(screen.getByText('Linear planning item')).toBeInTheDocument();
@@ -607,6 +591,32 @@ describe('Board work-item activity', () => {
     await expectActivity('Ada Lovelace', `Move to Review rejected: ${reason}`);
     const row = within(screen.getByLabelText('Work item activity')).getByText(`Move to Review rejected: ${reason}`);
     expect(row).toHaveAttribute('title', `Move to Review rejected: ${reason}\n\nWhy it was asked: ${rationale}`);
+  });
+
+  it('says when and why a card needed attention, under Factory or the person who stopped it', async () => {
+    stubBoardEndpoints();
+    const flagged = {
+      id: 'event-needs-attention',
+      orgId: 'org-1',
+      actorId: 'user-ada',
+      actorType: 'human',
+      action: 'factory.work_item.needs_attention',
+      targets: [{ type: 'work_item', id: workItem.id, name: workItem.title }],
+      metadata: { phase: 'execute', reason: 'Stopped by a person.', probes: 0 },
+      githubProjectId: FACTORY_ID,
+      context: {},
+      occurredAt: '2026-08-05T11:00:00.000Z',
+    };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/audit`, () =>
+        HttpResponse.json({ events: [flagged, ...events], actors }),
+      ),
+    );
+    renderBoard('work');
+
+    await expectActivity('Ada Lovelace', 'Needed attention: Stopped by a person.');
+    const row = within(screen.getByLabelText('Work item activity')).getByText('Needed attention: Stopped by a person.');
+    expect(row).toHaveAttribute('title', 'Needed attention: Stopped by a person.');
   });
 
   it("names a rejected move's phase from the card's own board when another board uses the same phase id", async () => {

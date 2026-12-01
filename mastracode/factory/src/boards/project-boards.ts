@@ -9,10 +9,13 @@ import type {
   StoredBoardScope,
   StoredBoardsStorage,
 } from '../storage/domains/boards/base.js';
-import { DEFAULT_INTAKE_ROUTE_ACTOR } from '../storage/domains/boards/base.js';
+import { DEFAULT_INTAKE_ROUTE_ACTOR, readStoredBoard } from '../storage/domains/boards/base.js';
 import type { RetiredAutomationSettings } from '../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { LEGACY_REVIEW_BOARD } from '../storage/domains/work-items/legacy-review.js';
+import type { ReviewBoardInUse } from '../storage/domains/work-items/legacy-review.js';
+import { boardAgentsOf, FACTORY_AGENTS, findBoardAgentProblems, sameBoardAgents } from './board-agents.js';
+import type { BoardAgent } from './board-agents.js';
 import { boardRegistryOf, createBoardRegistry, defaultBoards } from './registry.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { reviewBoard } from './review.js';
@@ -23,8 +26,6 @@ import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
 
 const DEFAULT_RECHECK_MS = 1000;
-/** A row under the retired Review board's key is never served: the key is the Review board's alone. */
-const RESERVED_REVIEW_ROW = `Stored board "${LEGACY_REVIEW_BOARD}" isn't served: the key is reserved for the retired Review board.`;
 const PRELOAD_CONCURRENCY = 8;
 /** The phases every release seeded the Review board with; only runners and tools changed between them. */
 const REVIEW_SEED_PHASES = boardDefinitionOf(reviewBoard).phases.map(({ key, name, kind }) => ({ key, name, kind }));
@@ -33,7 +34,7 @@ const REVIEW_SEED_PHASES = boardDefinitionOf(reviewBoard).phases.map(({ key, nam
  * Whether `row` is the Review board as Factory seeded it: written once by Factory, never
  * revised, and shaped like the seed. The actor alone is not proof, as any caller can pass it.
  */
-function isUntouchedReviewSeed(row: StoredBoardRecord): boolean {
+export function isUntouchedReviewSeed(row: StoredBoardRecord): boolean {
   if (row.revision !== 1 || row.createdBy !== DEFAULT_INTAKE_ROUTE_ACTOR) return false;
   if (row.updatedBy !== DEFAULT_INTAKE_ROUTE_ACTOR || row.name !== reviewBoard.name) return false;
   const phases = [...row.phases].sort((a, b) => a.position - b.position);
@@ -47,6 +48,21 @@ function isUntouchedReviewSeed(row: StoredBoardRecord): boolean {
     )
   );
 }
+
+/**
+ * Whether a project has a board of its own under `review`: a stored row other than the seed an
+ * earlier release left behind. Cards stored on it are its own; anywhere else they are the retired
+ * Review board's. An app that defines the board owns it in a project from when its row is stored
+ * there. Without stored boards (`stored: false`) the app's boards are served as they are.
+ */
+export function ownReviewBoard(codeRegistry: BoardRegistry, { stored = true } = {}): ReviewBoardInUse {
+  if (!stored) return async () => codeRegistry.has(LEGACY_REVIEW_BOARD);
+  return async (ops, scope) => {
+    const row = await readStoredBoard(ops, scope, LEGACY_REVIEW_BOARD);
+    return row !== null && !isUntouchedReviewSeed(row);
+  };
+}
+
 const SNAPSHOT_ATTEMPTS = 3;
 
 /**
@@ -72,6 +88,8 @@ export interface ProjectBoards {
   readonly details: ReadonlyMap<string, StoredBoardDetails>;
   /** Problems with stored boards that are left out of the registry. */
   readonly problems: readonly string[];
+  /** The agents the project's phases may name: Factory's code agent, then the project's own. */
+  readonly agents: readonly BoardAgent[];
 }
 
 const PROJECT_BOARD_SOURCE = Symbol('ProjectBoardSource');
@@ -109,8 +127,31 @@ interface CacheEntry {
   boards: ProjectBoards;
   version: string | null;
   reviewInUse: boolean;
+  /** The project's skill revision the boards' skill problems were checked at. */
+  skillsRevision: number;
   checkedAt: number;
 }
+
+/**
+ * The skills a project created (Settings › Skills), which its boards' runners may name besides the app's.
+ * `revision` moves whenever the project's skills change, so loads recheck the names only then.
+ */
+export interface ProjectSkillNames {
+  revision(scope: StoredBoardScope): Promise<number>;
+  names(scope: StoredBoardScope): Promise<ReadonlySet<string>>;
+}
+
+/**
+ * The agents a project's host runs, which its boards' phases may name besides Factory's code agent.
+ * Read at every recheck, so it needs no revision: a board is flagged once its project loses the agent.
+ */
+export interface ProjectAgents {
+  list(scope: StoredBoardScope): Promise<readonly BoardAgent[]>;
+}
+
+const NO_PROJECT_SKILLS: ReadonlySet<string> = new Set();
+/** Recorded when the project's skills couldn't be read; never a stored revision, so the next load rereads them. */
+const UNREAD_SKILLS_REVISION = -1;
 
 export interface ProjectBoardCacheOptions {
   /** The code boards, built-ins included when enabled. */
@@ -134,10 +175,22 @@ export interface ProjectBoardCacheOptions {
   ) => Promise<ReadonlyMap<string, ReadonlySet<string>> | null>;
   codeSkills?: readonly InlineSkill[];
   /**
+   * The agents each project has. Without it, a phase may only name Factory's code agent. A board
+   * naming an agent its project lacks is refused when written and flagged when loaded.
+   */
+  projectAgents?: ProjectAgents;
+  /** The skills each project created. Without it, runners may only name the app's skills. */
+  projectSkills?: ProjectSkillNames;
+  /**
    * Whether the project still uses the retired Review board (an open card is stored on it). Such
    * a project is served Review alongside its boards; without this, no project is.
    */
   reviewBoardInUse?: (scope: StoredBoardScope) => Promise<boolean>;
+  /**
+   * Stores the Work placement of every card the retired Review board left on `review`, through
+   * `ops`. Run in the transaction that stores an app's board under that key in a project.
+   */
+  releaseReviewCards?: (ops: FactoryStorageOps, scope: StoredBoardScope) => Promise<void>;
   recheckMs?: number;
   now?: () => number;
   warn?: (message: string) => void;
@@ -194,19 +247,25 @@ export class ProjectBoardCache implements ProjectBoardSource {
   readonly #warned = new Set<string>();
   readonly #seeded = new Set<string>();
   readonly #codeSkills: readonly InlineSkill[];
+  readonly #projectSkills: ProjectSkillNames | undefined;
+  readonly #projectAgents: ProjectAgents | undefined;
   readonly #seeds: ReadonlyMap<string, StoredBoardInput>;
   /** Boards the app upserted for every project, which a project with no boards gets before Factory's. */
   readonly #appBoards = new Map<string, StoredBoardInput>();
   readonly #reviewBoardInUse: ProjectBoardCacheOptions['reviewBoardInUse'];
+  readonly #releaseReviewCards: ProjectBoardCacheOptions['releaseReviewCards'];
   readonly #occupiedPhases: ProjectBoardCacheOptions['occupiedPhases'];
 
   constructor(options: ProjectBoardCacheOptions) {
     this.codeRegistry = options.codeRegistry;
     this.#storage = options.storage;
     this.#reviewBoardInUse = options.reviewBoardInUse;
+    this.#releaseReviewCards = options.releaseReviewCards;
     this.#occupiedPhases = options.occupiedPhases;
     this.#projects = options.projects;
     this.#codeSkills = options.codeSkills ?? [];
+    this.#projectSkills = options.projectSkills;
+    this.#projectAgents = options.projectAgents;
     this.#recheckMs = options.recheckMs ?? DEFAULT_RECHECK_MS;
     this.#now = options.now ?? Date.now;
     this.#warn = options.warn ?? (message => console.warn(`[factory] ${message}`));
@@ -216,7 +275,7 @@ export class ProjectBoardCache implements ProjectBoardSource {
         {
           source: defaultBoards.includes(board) ? 'builtin' : 'app',
           editable: true,
-          problems: this.#skillProblems(board),
+          problems: this.#runnerProblems(board),
         },
       ]),
     );
@@ -325,6 +384,63 @@ export class ProjectBoardCache implements ProjectBoardSource {
     return this.#codeSkills;
   }
 
+  /**
+   * The skills the project created, which its runners may name besides the app's. Throws when they can't be
+   * read, so a board write fails with the storage error instead of refusing a skill the project has.
+   */
+  async projectSkillNames(scope: StoredBoardScope): Promise<ReadonlySet<string>> {
+    return this.#projectSkills ? this.#projectSkills.names(scope) : NO_PROJECT_SKILLS;
+  }
+
+  /**
+   * The names for a load, or undefined when they can't be read: the load still serves the boards, flags their
+   * created skills as missing, and doesn't cache what it compiled without them.
+   */
+  async #readProjectSkillNames(scope: StoredBoardScope): Promise<ReadonlySet<string> | undefined> {
+    try {
+      return await this.projectSkillNames(scope);
+    } catch (error) {
+      this.#warnOnce(
+        `project-skills:${scopeKey(scope)}`,
+        `Could not read the skills project ${scope.factoryProjectId} created; boards that run them show them as missing: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  async #projectSkillsRevision(scope: StoredBoardScope): Promise<number> {
+    if (!this.#projectSkills) return 0;
+    try {
+      return await this.#projectSkills.revision(scope);
+    } catch {
+      return UNREAD_SKILLS_REVISION;
+    }
+  }
+
+  /**
+   * The agents the project's phases may name: Factory's code agent, then the project's own. Throws when
+   * they can't be read, so a board write fails with that error instead of refusing an agent the project has.
+   */
+  async projectAgents(scope: StoredBoardScope): Promise<readonly BoardAgent[]> {
+    return this.#projectAgents ? boardAgentsOf(await this.#projectAgents.list(scope)) : FACTORY_AGENTS;
+  }
+
+  /**
+   * The agents for a load, or undefined when they can't be read: the load still serves the boards, flags the
+   * phases that run on the project's agents, and reads them again at the next one.
+   */
+  async #readProjectAgents(scope: StoredBoardScope): Promise<readonly BoardAgent[] | undefined> {
+    try {
+      return await this.projectAgents(scope);
+    } catch (error) {
+      this.#warnOnce(
+        `project-agents:${scopeKey(scope)}`,
+        `Could not read the agents of project ${scope.factoryProjectId}; boards that run on them show them as missing: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
   /** Makes the next load reread the project. The loaded boards keep serving sync reads until then. */
   invalidate(scope: StoredBoardScope): void {
     const key = scopeKey(scope);
@@ -357,14 +473,39 @@ export class ProjectBoardCache implements ProjectBoardSource {
     const current = this.#entries.get(key);
     const version = await this.#storage.readVersion(scope);
     const reviewInUse = (await this.#reviewBoardInUse?.(scope)) ?? false;
-    if (current && current.version === version && current.reviewInUse === reviewInUse) {
+    let skillsRevision = await this.#projectSkillsRevision(scope);
+    const agents = await this.#readProjectAgents(scope);
+    if (
+      current &&
+      current.version === version &&
+      current.reviewInUse === reviewInUse &&
+      current.skillsRevision === skillsRevision &&
+      skillsRevision !== UNREAD_SKILLS_REVISION &&
+      agents !== undefined &&
+      sameBoardAgents(current.boards.agents, agents)
+    ) {
       if ((this.#generations.get(key) ?? 0) === generation) current.checkedAt = this.#now();
       return current.boards;
     }
     const snapshot = await this.#consistentSnapshot(scope);
-    const boards = this.#compile(scope, snapshot.boards, reviewInUse);
+    const projectSkills = await this.#readProjectSkillNames(scope);
+    // Compiled without the names, the boards flag their skills as missing: the next load reads them again.
+    if (projectSkills === undefined) skillsRevision = UNREAD_SKILLS_REVISION;
+    const boards = this.#compile(
+      scope,
+      snapshot.boards,
+      reviewInUse,
+      projectSkills ?? NO_PROJECT_SKILLS,
+      agents ?? FACTORY_AGENTS,
+    );
     if ((this.#generations.get(key) ?? 0) === generation) {
-      this.#entries.set(key, { boards, version: snapshot.version, reviewInUse, checkedAt: this.#now() });
+      this.#entries.set(key, {
+        boards,
+        version: snapshot.version,
+        reviewInUse,
+        skillsRevision,
+        checkedAt: this.#now(),
+      });
     }
     return boards;
   }
@@ -388,10 +529,23 @@ export class ProjectBoardCache implements ProjectBoardSource {
     try {
       // Read before seeding records Work's key: a project whose list lacked it has no Work of Factory's.
       const seeded = await this.#storage.seededBoardKeys(scope);
+      const release = this.#releaseReviewCards;
+      const review = this.#seeds.get(LEGACY_REVIEW_BOARD);
       if (this.#seeds.size > 0 || this.#appBoards.size > 0) {
         await this.#storage.seedBoards(scope, this.seeds(), {
           onlyIntoEmpty: this.#onlyIntoEmpty(),
           intoEmpty: [...this.#appBoards.values()],
+          // An app's board under `review` starts without the cards the retired Review board left there.
+          before: async (ops, board) => {
+            if (board === LEGACY_REVIEW_BOARD) await release?.(ops, scope);
+          },
+        });
+      }
+      // The row an earlier release seeded for the retired board becomes the app's board.
+      if (review) {
+        await this.#storage.adoptSeed(scope, review, {
+          when: isUntouchedReviewSeed,
+          before: ops => release?.(ops, scope) ?? Promise.resolve(),
         });
       }
       await this.#migrate(scope, seeded);
@@ -445,7 +599,13 @@ export class ProjectBoardCache implements ProjectBoardSource {
     };
   }
 
-  #compile(scope: StoredBoardScope, rows: readonly StoredBoardRecord[], reviewInUse: boolean): ProjectBoards {
+  #compile(
+    scope: StoredBoardScope,
+    rows: readonly StoredBoardRecord[],
+    reviewInUse: boolean,
+    projectSkills: ReadonlySet<string>,
+    agents: readonly BoardAgent[],
+  ): ProjectBoards {
     const byKey = new Map(rows.map(row => [row.key, row]));
     const details = new Map(this.#codeDetails);
     const problems: string[] = [];
@@ -462,6 +622,11 @@ export class ProjectBoardCache implements ProjectBoardSource {
     // Work and app boards keep their code order, each served from its row.
     for (const code of this.codeRegistry.values()) {
       const row = byKey.get(code.id);
+      // Still the retired board's seed: the app's board is served once its row replaces it.
+      if (row && code.id === LEGACY_REVIEW_BOARD && isUntouchedReviewSeed(row)) {
+        details.delete(code.id);
+        continue;
+      }
       if (!row) {
         details.delete(code.id);
         // Stored once and deleted since, or not stored because storing failed.
@@ -482,28 +647,23 @@ export class ProjectBoardCache implements ProjectBoardSource {
       report(row, merged.problems);
       details.set(code.id, {
         ...details.get(code.id)!,
-        problems: [...merged.problems, ...this.#skillProblems(merged.board)],
+        problems: [...merged.problems, ...this.#runnerProblems(merged.board, projectSkills, agents)],
       });
       boards.push(merged.board);
     }
+    // A board of the project's own under the retired Review board's key is served like any other.
+    const reviewRow = byKey.get(LEGACY_REVIEW_BOARD);
+    const ownsReview = reviewRow !== undefined && !isUntouchedReviewSeed(reviewRow);
     // Served from code and never stored, so nobody edits a board on its way out.
-    if (reviewInUse) {
+    if (reviewInUse && !ownsReview) {
       boards.push(reviewBoard);
       details.set(reviewBoard.id, { source: 'builtin', editable: false, problems: [] });
     }
     for (const row of rows) {
       if (this.codeRegistry.has(row.key)) continue;
-      if (row.key === LEGACY_REVIEW_BOARD) {
-        // Factory seeded this row while Review was a built-in board and nobody edited it since:
-        // there is nothing in it to lose, so it is no problem. A person's edits are reported.
-        if (isUntouchedReviewSeed(row)) continue;
-        report(row, [
-          reviewInUse
-            ? `Stored board "${row.key}" is hidden by the code board with the same key.`
-            : RESERVED_REVIEW_ROW,
-        ]);
-        continue;
-      }
+      // Factory seeded this row while Review was a built-in board and nobody edited it since:
+      // it is not a board the project made, so it is not served.
+      if (row.key === LEGACY_REVIEW_BOARD && !ownsReview) continue;
       let board: InstalledBoard;
       try {
         board = compileStoredBoard(row);
@@ -514,17 +674,31 @@ export class ProjectBoardCache implements ProjectBoardSource {
         continue;
       }
       boards.push(board);
-      details.set(row.key, { source: 'stored', editable: true, problems: this.#skillProblems(board) });
+      details.set(row.key, {
+        source: 'stored',
+        editable: true,
+        problems: this.#runnerProblems(board, projectSkills, agents),
+      });
     }
     return {
       registry: boardRegistryOf(boards),
       details,
       problems,
+      agents,
     };
   }
 
-  #skillProblems(board: InstalledBoard): string[] {
-    return findBoardSkillProblems(boardRegistryOf([board]), this.#codeSkills);
+  /** Problems with what the board's runners name: a skill that does not exist, an agent the project lacks. */
+  #runnerProblems(
+    board: InstalledBoard,
+    projectSkills?: ReadonlySet<string>,
+    agents: readonly BoardAgent[] = FACTORY_AGENTS,
+  ): string[] {
+    const registry = boardRegistryOf([board]);
+    return [
+      ...findBoardSkillProblems(registry, this.#codeSkills, undefined, projectSkills),
+      ...findBoardAgentProblems(registry, agents),
+    ];
   }
 
   #warnOnce(key: string, message: string, debug = false): void {

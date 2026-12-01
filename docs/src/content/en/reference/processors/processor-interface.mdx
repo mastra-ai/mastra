@@ -96,7 +96,14 @@ interface Processor<TId extends string = string, TTripwireMetadata = unknown> {
 
   processOutputStep?(args: ProcessOutputStepArgs<TTripwireMetadata>): ProcessorMessageResult
 
-  processToolResult?(args: ProcessToolResultArgs<TTripwireMetadata>): ProcessorMessageResult
+  processToolResult?(
+    args: ProcessToolResultArgs<TTripwireMetadata>,
+  ):
+    | Promise<MessageList | MastraDBMessage[] | undefined | void>
+    | MessageList
+    | MastraDBMessage[]
+    | undefined
+    | void
 
   processOutputResult?(args: ProcessOutputResultArgs<TTripwireMetadata>): ProcessorMessageResult
 }
@@ -215,7 +222,7 @@ Most processor methods receive both `messages` and `messageList`. They point to 
 - `messages`: A stage-scoped array of `MastraDBMessage` objects. For input processing, `processInput` and `processInputStep` exclude system messages. For output processing, `processOutputResult` and `processOutputStep` include the latest LLM response. The array is backed by `messageList`, so in-place edits to a message's `content.parts` remain visible to downstream processors and persistence.
 - `messageList`: The live `MessageList` instance backing the run. It exposes filtered views (input, response, remembered, all), multiple output formats (db, ui, core), and methods for mutating the conversation.
 
-Use `messages` when you only need to read, map over, or lightly edit fields on the current stage's messages. Use `messageList` when you need to:
+Use `messages` when you only need to read, map over, or make small edits to fields on the current stage's messages. Use `messageList` when you need to:
 
 - Read messages from another stage, for example input messages while processing output.
 - Add, remove, or replace whole messages.
@@ -425,8 +432,8 @@ processInputStep?<TTripwireMetadata = unknown>(
   },
   {
     name: 'model',
-    type: 'MastraLanguageModelV2',
-    description: 'Current model being used. Return a different model in result to switch.',
+    type: 'MastraLanguageModel',
+    description: 'Current model being used (V2, V3, or V4). Return a different model in result to switch.',
     isOptional: false,
   },
   {
@@ -449,7 +456,7 @@ processInputStep?<TTripwireMetadata = unknown>(
   },
   {
     name: 'providerOptions',
-    type: 'SharedV2ProviderOptions',
+    type: 'SharedProviderOptions',
     description: 'Provider-specific options (e.g., Anthropic cacheControl, OpenAI reasoningEffort).',
     isOptional: true,
   },
@@ -509,8 +516,9 @@ The object form can return any combination of these properties:
   content={[
   {
     name: 'model',
-    type: 'LanguageModelV2 | string',
-    description: "Change the model for this step. Can be a model instance or router ID like 'openai/gpt-5.5'.",
+    type: 'LanguageModelV2 | ModelRouterModelId | OpenAICompatibleConfig | MastraLanguageModel',
+    description:
+      "Change the model for this step. Can be a model instance, a router ID like 'openai/gpt-5.5', or an OpenAI-compatible config.",
     isOptional: true,
   },
   {
@@ -801,9 +809,10 @@ processLLMRequest?(
 
 #### Return value
 
-`processLLMRequest` returns `ProcessLLMRequestResult`, which is `{ prompt?: LanguageModelV2Prompt } | undefined | void`.
+`processLLMRequest` returns `ProcessLLMRequestResult`, which is `{ prompt?: LanguageModelV2Prompt; response?: CachedLLMStepResponse } | undefined | void`.
 
 - Return `{ prompt }` to replace the outbound prompt for the current provider call.
+- Return `{ response }` with cached chunks to skip the model call and emit those chunks instead.
 - Return `undefined` or `void` to forward the original prompt unchanged.
 
 #### Use cases
@@ -1420,7 +1429,9 @@ To replace the tool's result, mutate `messageList` in place via `messageList.upd
 This method doesn't fire when `tool.execute()` throws. It's called only for successful tool executions where a result is available.
 
 ```typescript oxfmt:false
-processToolResult?(args: ProcessToolResultArgs): ProcessorMessageResult;
+processToolResult?(
+  args: ProcessToolResultArgs,
+): Promise<MessageList | MastraDBMessage[] | undefined | void> | MessageList | MastraDBMessage[] | undefined | void;
 ```
 
 #### `ProcessToolResultArgs`
@@ -1589,21 +1600,23 @@ function containsPromptInjection(text: string): boolean {
 Mastra provides type aliases to ensure processors implement the required methods:
 
 ```typescript
-// Must implement processInput, processInputStep, processLLMRequest, or processLLMResponse (or any combination)
+// Must implement processInput, processInputStep, computeStateSignal, processLLMRequest, or processLLMResponse (or any combination)
 type InputProcessor = Processor &
   (
     | { processInput: required }
     | { processInputStep: required }
+    | { computeStateSignal: required }
     | { processLLMRequest: required }
     | { processLLMResponse: required }
   )
 
-// Must implement processOutputStream, processOutputStep, OR processOutputResult (or any combination)
+// Must implement processOutputStream, processOutputStep, processOutputResult, or processToolResult (or any combination)
 type OutputProcessor = Processor &
   (
     | { processOutputStream: required }
     | { processOutputStep: required }
     | { processOutputResult: required }
+    | { processToolResult: required }
   )
 
 // Must implement processAPIError
@@ -1812,7 +1825,7 @@ The `abort` function on each method throws a `TripWire` error that stops process
 abort('Blocked content detected', { retry: false, metadata: { category: 'pii' } })
 ```
 
-- `reason`: A human-readable explanation. Appears as `tripwire.payload.reason`.
+- `reason`: A human-readable explanation. Shown as `tripwire.payload.reason`.
 - `retry`: When `true`, the agent retries the same step with `reason` fed back as feedback. Retries only run when `maxProcessorRetries` is set on the agent or call; otherwise the request aborts. The safety cap of `3` that applies when no cap is set covers only error-processor retries from `processAPIError`. It doesn't give abort retries a budget.
 - `metadata`: Optional structured data attached to the `tripwire` chunk for downstream consumers.
 
@@ -1859,7 +1872,7 @@ await writer.custom({
 
 Pass `transient` as a property of the chunk, not as the second argument to `writer.custom()`. The second argument contains writer options such as `messageId`.
 
-By default, processors **don't** see `data-*` chunks in `processOutputStream` so they don't accidentally process tool telemetry or their own output. Opt in by setting `processDataParts: true` on the processor:
+By default, processors **don't** see `data-*` chunks in `processOutputStream` so they don't process tool telemetry by mistake or their own output. Opt in by setting `processDataParts: true` on the processor:
 
 ```typescript
 class ModerationCollector implements Processor {
