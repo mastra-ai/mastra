@@ -89,6 +89,11 @@ export interface LLMIterationData<Tools extends ToolSet = ToolSet, OUTPUT = unde
    */
   fallbackModelIndex?: number;
   /**
+   * Id of the fallback model at `fallbackModelIndex`.
+   * A resumed run resolves its models again; the id finds the model when the list changed order.
+   */
+  fallbackModelId?: string;
+  /**
    * Set on the retry that follows an attachment download failure nothing else
    * recovered. That retry replaces unavailable attachments with a placeholder.
    */
@@ -166,6 +171,7 @@ export const llmIterationOutputSchema = z.object({
   stepResult: llmIterationStepResultSchema,
   processorRetryCount: z.number().optional(),
   fallbackModelIndex: z.number().optional(),
+  fallbackModelId: z.string().optional(),
   skipUnavailableAttachments: z.boolean().optional(),
   processorRetryFeedback: z.string().optional(),
   isTaskCompleteCheckFailed: z.boolean().optional(), //true if the isTaskComplete check failed and LLM has to run again

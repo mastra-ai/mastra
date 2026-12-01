@@ -1233,6 +1233,24 @@ async function processOutputStream<OUTPUT = undefined>({
   return { collectedChunks, toolResultTripwire };
 }
 
+/**
+ * What the next step needs to stay on the fallback serving this generation. A resumed run
+ * resolves its models again, and the list can come back in another order: the id finds the
+ * model again when the caller named it.
+ */
+function carriedFallbackModel(models: ModelManagerModelConfig[], index: number) {
+  return index > 0 ? { fallbackModelIndex: index, fallbackModelId: models[index]?.id } : {};
+}
+
+function carriedFallbackModelIndex(
+  models: ModelManagerModelConfig[],
+  carried: { fallbackModelIndex?: number; fallbackModelId?: string },
+): number {
+  const byId = models.findIndex(candidate => candidate.id === carried.fallbackModelId);
+  // An unnamed model gets a new random id each time the models resolve: its position is all there is.
+  return byId >= 0 ? byId : carried.fallbackModelIndex || 0;
+}
+
 function executeStreamWithFallbackModels<T>(
   models: ModelManagerModelConfig[],
   logger?: IMastraLogger,
@@ -1681,7 +1699,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       let warnings: any;
       let request: any;
       let rawResponse: any;
-      let activeFallbackModelIndex = inputData.fallbackModelIndex || 0;
+      let activeFallbackModelIndex = carriedFallbackModelIndex(models, inputData);
       let executedStepModel: string | undefined;
       // Set when the last model's input step processors throw. The turn ends in that
       // error instead of failing the run, so it is saved like any other failed turn.
@@ -2986,7 +3004,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           output: { text: '', toolCalls: [], usage: {}, steps },
           messages: { all: messageList.get.all.aiV5.model(), user: messageList.get.input.aiV5.model(), nonUser: [] },
           processorRetryCount: inputData.processorRetryCount,
-          ...(activeFallbackModelIndex > 0 ? { fallbackModelIndex: activeFallbackModelIndex } : {}),
+          ...carriedFallbackModel(models, activeFallbackModelIndex),
           ...(inputData.skipUnavailableAttachments ? { skipUnavailableAttachments: true } : {}),
         };
         if (!aborted) return result;
@@ -3249,7 +3267,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           },
           messages,
           processorRetryCount: nextProcessorRetryCount,
-          ...(activeFallbackModelIndex > 0 ? { fallbackModelIndex: activeFallbackModelIndex } : {}),
+          ...carriedFallbackModel(models, activeFallbackModelIndex),
           ...(skipUnavailableAttachments ? { skipUnavailableAttachments } : {}),
         };
       }
@@ -3628,7 +3646,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // Track processor retry count for next iteration
         processorRetryCount: nextProcessorRetryCount,
         processorRetryFeedback: retryFeedbackText,
-        ...(nextFallbackModelIndex > 0 ? { fallbackModelIndex: nextFallbackModelIndex } : {}),
+        ...carriedFallbackModel(models, nextFallbackModelIndex),
       };
     },
   });
