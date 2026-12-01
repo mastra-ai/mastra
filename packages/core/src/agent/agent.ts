@@ -279,6 +279,7 @@ import type {
 import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
+import { readRunThread, restoreRunMemoryContext } from './durable/utils/run-thread';
 import { hydrateMessageListState, latestMessageListState } from './durable/workflows/shared/message-list-state';
 import type { AgentRunLog, AgentRunOwner } from './execution-engine';
 import {
@@ -12875,24 +12876,8 @@ export class Agent<
       : new RequestContext();
     restoreRunAgentScopes(requestContext);
 
-    const messageListMemoryInfo = (
-      workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
-    )?.memoryInfo;
-    const threadId = workflowInput.state?.threadId ?? messageListMemoryInfo?.threadId;
-    const resourceId = workflowInput.state?.resourceId ?? messageListMemoryInfo?.resourceId;
-
-    // `requestContextEntries` contains caller state captured before preparation
-    // installed the run's framework-managed memory context. Rebuild that entry
-    // from persisted run state so recovery never inherits a caller/parent thread.
-    if (threadId && resourceId) {
-      requestContext.set('MastraMemory', {
-        thread: { id: threadId },
-        resourceId,
-        memoryConfig: workflowInput.state?.memoryConfig,
-      });
-    } else {
-      requestContext.delete('MastraMemory');
-    }
+    const { threadId, resourceId } = readRunThread(workflowInput);
+    restoreRunMemoryContext(requestContext, workflowInput, { threadId, resourceId });
 
     const messageList = new MessageList({ threadId, resourceId });
     try {
@@ -13741,11 +13726,7 @@ export class Agent<
     // Populate the run row's resourceId column so storage-level resource
     // filters (listSuspendedRuns / listActiveRuns) can narrow the query,
     // mirroring the non-durable agentic loop (loop/workflows/stream.ts).
-    const memoryInfo = (
-      workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
-    )?.memoryInfo;
-    const threadId = workflowInput.state?.threadId ?? memoryInfo?.threadId;
-    const resourceId = workflowInput.state?.resourceId ?? memoryInfo?.resourceId;
+    const { threadId, resourceId } = readRunThread(workflowInput);
 
     const workflow = this.getWorkflow();
     await this.executionEngine.beforeStart(
@@ -14457,11 +14438,7 @@ export class Agent<
       }
       coldSnapshot = snapshot;
 
-      const messageListMemoryInfo = (
-        workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
-      )?.memoryInfo;
-      const threadId = workflowInput.state?.threadId ?? messageListMemoryInfo?.threadId;
-      const resourceId = workflowInput.state?.resourceId ?? messageListMemoryInfo?.resourceId;
+      const { threadId, resourceId } = readRunThread(workflowInput);
       // The starting request's user and token are left out, so they come only from this resume.
       const snapshotRequestContext = workflowInput.requestContextEntries
         ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
@@ -15656,22 +15633,9 @@ export class Agent<
         ? new RequestContext(Object.entries(workflowInput.requestContextEntries))
         : new RequestContext();
 
-      const messageListMemoryInfo = (
-        workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
-      )?.memoryInfo;
-      const threadId = workflowInput.state?.threadId ?? messageListMemoryInfo?.threadId;
-      const resourceId = workflowInput.state?.resourceId ?? messageListMemoryInfo?.resourceId;
+      const { threadId, resourceId } = readRunThread(workflowInput);
       memoryInfo = threadId && resourceId ? { threadId, resourceId } : undefined;
-
-      if (threadId && resourceId) {
-        requestContext.set('MastraMemory', {
-          thread: { id: threadId },
-          resourceId,
-          memoryConfig: workflowInput.state?.memoryConfig,
-        });
-      } else {
-        requestContext.delete('MastraMemory');
-      }
+      restoreRunMemoryContext(requestContext, workflowInput, { threadId, resourceId });
 
       messageList = new MessageList({ threadId, resourceId });
       try {
