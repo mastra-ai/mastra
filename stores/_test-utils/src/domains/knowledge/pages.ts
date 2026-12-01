@@ -3199,6 +3199,16 @@ export function createKnowledgeUnicodeCaseSearchTests(
       expect(await ids('kelvin')).toEqual([`page:${kelvin.id}`]);
     });
 
+    it('finds a page using a single 8,000-character query word', async () => {
+      const acme = await scope('org:acme', ORG);
+      const word = 'a'.repeat(8_000);
+      const target = await page(acme.id, 'Long identifier', { body: word.toUpperCase() });
+      const r = read(['org:acme']);
+      const hits = await store.searchPages({ query: word, read: r });
+      expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id))).toEqual([target.id]);
+      expect(await store.searchPages({ query: 'b'.repeat(8_000), read: r })).toEqual([]);
+    });
+
     it('answers long queries in cased non-Latin scripts', async () => {
       const acme = await scope('org:acme', ORG);
       const russian = await page(acme.id, 'Политика возврата', {

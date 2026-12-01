@@ -396,23 +396,24 @@ function globChar(char: string, extra = ''): string {
 export function knowledgeSearchGlobs(word: string): string[] {
   const chars = [...word];
   const patterns: string[] = [];
-  const build = (at: number, prefix: string) => {
-    if (patterns.length >= MAX_DOTTED_I_VARIANTS) return;
-    if (at === chars.length) {
-      patterns.push(`*${prefix}*`);
-      return;
+  const pending = [{ at: 0, prefix: '' }];
+  while (pending.length && patterns.length < MAX_DOTTED_I_VARIANTS) {
+    let { at, prefix } = pending.pop()!;
+    while (at < chars.length) {
+      const char = chars[at]!;
+      const last = at === chars.length - 1;
+      if (char === 'i' && chars[at + 1] === COMBINING_DOT) {
+        pending.push({ at: at + 1, prefix: prefix + globChar('i') });
+        prefix += DOTTED_CAPITAL_I;
+        at += 2;
+        continue;
+      }
+      const takesDottedI = (char === COMBINING_DOT && at === 0) || (char === 'i' && last);
+      prefix += globChar(char, takesDottedI ? DOTTED_CAPITAL_I : '');
+      at++;
     }
-    const char = chars[at]!;
-    const last = at === chars.length - 1;
-    if (char === 'i' && chars[at + 1] === COMBINING_DOT) {
-      build(at + 2, prefix + DOTTED_CAPITAL_I);
-      build(at + 1, prefix + globChar('i'));
-      return;
-    }
-    const takesDottedI = (char === COMBINING_DOT && at === 0) || (char === 'i' && last);
-    build(at + 1, prefix + globChar(char, takesDottedI ? DOTTED_CAPITAL_I : ''));
-  };
-  build(0, '');
+    patterns.push(`*${prefix}*`);
+  }
   return patterns;
 }
 
