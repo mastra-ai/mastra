@@ -2173,12 +2173,6 @@ export class AgentChannels {
   }
 
   /**
-   * Build the history rows, in order: root, gap marker (when messages were
-   * omitted), then the recent window oldest first. Each row carries the same
-   * attribution the live path emits plus `source: 'thread-history'`, its
-   * platform timestamp, and its attachments routed like live attachments.
-   */
-  /**
    * The text the agent sees for a message. On Slack, mentions are restored to
    * `<@U123|Name>` so the agent can mention those people back (see
    * {@link annotateSlackMentions}).
@@ -2192,6 +2186,12 @@ export class AgentChannels {
     return annotateSlackMentions({ state: this.stateAdapter, raw: message.raw, text, cacheScope });
   }
 
+  /**
+   * Build the history rows, in order: root, gap marker (when messages were
+   * omitted), then the recent window oldest first. Each row carries the same
+   * attribution the live path emits plus `source: 'thread-history'`, its
+   * platform timestamp, and its attachments routed like live attachments.
+   */
   private async buildThreadHistorySignals(args: {
     history: ThreadHistoryWindow;
     chatThread: Thread;
