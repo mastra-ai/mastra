@@ -4499,6 +4499,25 @@ export class Session<TState = unknown> {
   }
 
   /**
+   * Resolve the effective memory for this session's current mode and thread without
+   * starting an agent run. Dynamic factories receive the same session-bound request
+   * context and settings as a turn; returns undefined when memory is not configured.
+   *
+   * Resolve again after changing the selected thread, mode, or memory settings.
+   *
+   * @example
+   * ```ts
+   * const memory = await session.getMemory({ requestContext });
+   * // Prepare or inspect memory before sending the first message.
+   * ```
+   */
+  async getMemory({ requestContext }: { requestContext?: RequestContext } = {}): Promise<MastraMemory | undefined> {
+    return this.machinery.getAgent().getMemory({
+      requestContext: await this.machinery.buildRequestContext(requestContext),
+    });
+  }
+
+  /**
    * The scope this session's threads carry: what `thread.create()` stamps and
    * what thread selection filters on. Both must read it here — computing it on
    * each side is what let selection drift off the controller-global state while
