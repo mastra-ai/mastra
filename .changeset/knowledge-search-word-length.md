@@ -4,8 +4,9 @@
 '@mastra/pg': patch
 '@mastra/mysql': patch
 '@mastra/mongodb': patch
+'@mastra/server': patch
 ---
 
-Knowledge search now refuses a query word longer than 128 characters. The search throws `KnowledgeInvalidSearchError`, and the message names the limit. Before, a very long word was searched as given, and each store scanned page text for it, which took up to 0.75 s for a 32,000-character word. A search still uses its first 16 distinct words, so a query can't make a pattern longer than 2,048 characters in total.
+Knowledge search now refuses a query word longer than 128 characters. The search throws `KnowledgeInvalidSearchError`, and the message names the limit. Before, a very long word was searched as given, and each store scanned page text for it, which took up to 0.75 s for a 32,000-character word. A search still uses its first 16 distinct words, so its words total at most 2,048 characters as typed. After lowercasing they can reach 4,096 code points, because some characters, such as `İ`, become two.
 
-The `knowledge_search` tool returns that message to the agent. Catch the error by `name`, since each store adapter bundles its own copy of the class.
+The `knowledge_search` tool returns that message to the agent, and the Knowledge search route answers HTTP 400 with it instead of 500. Catch the error by `name`, since each store adapter bundles its own copy of the class.
