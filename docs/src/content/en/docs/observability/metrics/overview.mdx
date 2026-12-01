@@ -194,7 +194,7 @@ See the [`MetricsContext` reference](/reference/observability/metrics/metrics-co
 
 ## View and query metrics
 
-Use the [Studio observability dashboard](/docs/studio/observability) to inspect automatic metrics in KPI cards, breakdowns, and time-series charts. Studio doesn't display custom metrics. To view custom metrics in charts, send them to [Mastra Platform](/docs/mastra-platform/observability/overview) with `MastraPlatformExporter` and add them to a custom dashboard there.
+Use the [Studio observability dashboard](/docs/studio/observability) to inspect automatic metrics in KPI cards, breakdowns, and time-series charts. Custom metrics are available to view in Mastra Platform, not Studio.
 
 To query automatic or custom metrics yourself, use the observability store, `@mastra/client-js`, HTTP endpoints, or CLI described in the [Metric queries reference](/reference/observability/metrics/queries). To query a custom metric, pass the name you gave to `emit()`.
 
