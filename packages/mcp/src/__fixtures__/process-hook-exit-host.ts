@@ -3,7 +3,8 @@ import { registerProcessHook } from '../client/process-hooks.js';
 // Drives the private process-lifecycle owner directly, with no MCP connection, so its exit
 // contract can be checked on its own (#29547): the async `beforeExit` teardown and the exit code
 // it preserves, the `wait` bound on a callback that never settles, the synchronous explicit-exit
-// and PM2 `shutdown` paths, and the stdio flush before a manual exit.
+// and PM2 `shutdown` paths, the stdio flush before a manual exit, and the second signal it has to
+// absorb while a teardown is already running.
 const mode = process.argv[2] ?? 'before-exit';
 
 if (mode === 'before-exit') {
@@ -39,6 +40,19 @@ if (mode === 'before-exit') {
   registerProcessHook(
     async () => {
       process.stdout.write(`hook: flushed ${payload}\n`);
+    },
+    { wait: 5000 },
+  );
+  console.log('host: READY');
+} else if (mode === 'repeat-signal') {
+  // A signal starts an async teardown; a second signal during it has to be absorbed by this owner
+  // rather than reach Node's default handler, so the teardown still finishes and the exit code the
+  // first signal implies still wins.
+  registerProcessHook(
+    async () => {
+      console.log('hook: start');
+      await new Promise(resolve => setTimeout(resolve, 800));
+      console.log('hook: finish');
     },
     { wait: 5000 },
   );

@@ -159,6 +159,14 @@ const handlers = {
   },
 };
 
+/**
+ * The process listeners this owner installs. The terminating signals stay installed for the whole
+ * in-flight exit (`process.on`, never `process.once`): Node removes a once-listener before invoking
+ * it, which would leave a second `SIGTERM`/`SIGINT`/`SIGHUP` during an async teardown to Node's
+ * default handler, ending the process before the teardown finishes. `exitInFlight` makes that
+ * repeat a no-op, so the first exit code still wins. `beforeExit` and `exit` stay one-shot: Node
+ * emits each of them once, and neither has a default action to fall back to.
+ */
 const eventHooks: readonly EventHook[] = [
   {
     event: 'beforeExit',
@@ -167,17 +175,17 @@ const eventHooks: readonly EventHook[] = [
   },
   {
     event: 'SIGINT',
-    listen: () => process.once('SIGINT', handlers.SIGINT),
+    listen: () => process.on('SIGINT', handlers.SIGINT),
     unlisten: () => process.off('SIGINT', handlers.SIGINT),
   },
   {
     event: 'SIGTERM',
-    listen: () => process.once('SIGTERM', handlers.SIGTERM),
+    listen: () => process.on('SIGTERM', handlers.SIGTERM),
     unlisten: () => process.off('SIGTERM', handlers.SIGTERM),
   },
   {
     event: 'SIGHUP',
-    listen: () => process.once('SIGHUP', handlers.SIGHUP),
+    listen: () => process.on('SIGHUP', handlers.SIGHUP),
     unlisten: () => process.off('SIGHUP', handlers.SIGHUP),
   },
   {

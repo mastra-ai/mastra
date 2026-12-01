@@ -2,8 +2,9 @@
  * The private process-lifecycle owner is driven directly here, with no MCP connection, so its
  * exit contract can be checked on its own: a graceful `beforeExit` runs the async teardown and
  * preserves the host's exit code, a callback that never settles is cut off by its `wait`, an
- * explicit `process.exit()` and the PM2 `shutdown` message stay synchronous, and a buffered
- * write reaches the parent before a manual exit (#29547).
+ * explicit `process.exit()` and the PM2 `shutdown` message stay synchronous, a buffered write
+ * reaches the parent before a manual exit, and a second signal during a teardown is absorbed
+ * instead of reaching Node's default handler (#29547).
  */
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,11 +15,22 @@ const hostScript = fileURLToPath(new URL('../__fixtures__/process-hook-exit-host
 
 const TIMEOUT_MS = 15_000;
 
-/** Runs the exit host for one mode, optionally sending an IPC message once it is ready. */
-async function runExitHost(mode: string, { sendAfterReady }: { sendAfterReady?: string } = {}) {
+/** Runs the exit host for one mode, optionally sending an IPC message once it is ready, or one
+ *  signal per marker as the marker appears in its output. */
+async function runExitHost(
+  mode: string,
+  {
+    sendAfterReady,
+    signalAfter,
+  }: {
+    sendAfterReady?: string;
+    signalAfter?: ReadonlyArray<{ marker: string; signal: NodeJS.Signals }>;
+  } = {},
+) {
   // An IPC channel keeps the child's event loop alive, so it is only opened for the mode that
   // needs it; the others must reach `beforeExit` on their own.
-  const stdio: Array<'ignore' | 'pipe' | 'ipc'> = sendAfterReady === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', 'ipc'];
+  const stdio: Array<'ignore' | 'pipe' | 'ipc'> =
+    sendAfterReady === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', 'ipc'];
   const host = spawn(process.execPath, ['--import', 'tsx', hostScript, mode], {
     cwd: packageRoot,
     stdio,
@@ -26,30 +38,36 @@ async function runExitHost(mode: string, { sendAfterReady }: { sendAfterReady?: 
   let stdout = '';
   let stderr = '';
   let sent = false;
+  let nextSignal = 0;
   host.stdout.on('data', chunk => {
     stdout += String(chunk);
     if (sendAfterReady !== undefined && !sent && stdout.includes('host: READY')) {
       sent = true;
       host.send(sendAfterReady);
     }
+    const pending = signalAfter?.[nextSignal];
+    if (pending !== undefined && stdout.includes(pending.marker)) {
+      nextSignal += 1;
+      host.kill(pending.signal);
+    }
   });
   host.stderr.on('data', chunk => {
     stderr += String(chunk);
   });
-  const exited = new Promise<number | null>((resolve, reject) => {
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
     host.once('error', reject);
-    host.once('close', code => resolve(code));
+    host.once('close', (code, signal) => resolve({ code, signal }));
   });
   let timer: NodeJS.Timeout | undefined;
   try {
     const startedAt = Date.now();
-    const code = await Promise.race([
+    const { code, signal } = await Promise.race([
       exited,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`Exit host timed out (${mode}): ${stdout}\n${stderr}`)), TIMEOUT_MS);
       }),
     ]);
-    return { code, stdout, stderr, elapsed: Date.now() - startedAt };
+    return { code, signal, stdout, stderr, elapsed: Date.now() - startedAt };
   } finally {
     clearTimeout(timer);
     host.kill('SIGKILL');
@@ -90,4 +108,27 @@ describe.skipIf(process.platform === 'win32')('process lifecycle owner', () => {
     expect(code).toBe(0);
     expect(stdout).toContain(`hook: flushed ${'x'.repeat(200_000)}`);
   }, TIMEOUT_MS);
+
+  it.each([
+    { signal: 'SIGTERM' as const, exitCode: 143 },
+    { signal: 'SIGINT' as const, exitCode: 130 },
+    { signal: 'SIGHUP' as const, exitCode: 0 },
+  ])(
+    'absorbs a second $signal during the async teardown and keeps the original exit code',
+    async ({ signal, exitCode }) => {
+      const { code, signal: killedBy, stdout, elapsed } = await runExitHost('repeat-signal', {
+        signalAfter: [
+          { marker: 'host: READY', signal },
+          { marker: 'hook: start', signal },
+        ],
+      });
+      expect(stdout).toContain('hook: start');
+      expect(stdout).toContain('hook: finish');
+      // Dying on the second signal would leave the teardown unfinished and report a signal.
+      expect(killedBy).toBeNull();
+      expect(code).toBe(exitCode);
+      expect(elapsed).toBeGreaterThan(500);
+    },
+    TIMEOUT_MS,
+  );
 });
