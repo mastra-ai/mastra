@@ -1235,8 +1235,8 @@ export class Memory extends MastraMemory {
       }
       const shouldCreateThread = Boolean(threadToCreate && !threadById.has(threadToCreate.id));
       if (threadToCreate) {
-        assertNoReservedThreadBranchMetadata(threadToCreate.metadata);
         const existingThread = threadById.get(threadToCreate.id);
+        assertNoReservedThreadBranchMetadata(threadToCreate.metadata, existingThread?.metadata);
         if (existingThread && existingThread.resourceId !== threadToCreate.resourceId) {
           throw createThreadBranchError(
             'BRANCH_MUTATION_CONFLICT',
@@ -1513,12 +1513,12 @@ export class Memory extends MastraMemory {
     thread: StorageThreadType;
     memoryConfig?: MemoryConfigInternal;
   }): Promise<StorageThreadType> {
-    assertNoReservedThreadBranchMetadata(thread.metadata);
     const memoryStore = await this.getMemoryStore();
     return this.withBranchMutationLocks(
       await this.getBranchMutationThreadLockKeys(memoryStore, [thread.id]),
       async () => {
         const existing = await memoryStore.getThreadById({ threadId: thread.id });
+        assertNoReservedThreadBranchMetadata(thread.metadata, existing?.metadata);
         const existingBranch = existing ? parseThreadBranchMetadata(existing) : null;
         if (existingBranch?.state === 'pending') {
           throw createThreadBranchError('BRANCH_NOT_FOUND', 'The requested thread branch is unavailable.');
@@ -1570,10 +1570,10 @@ export class Memory extends MastraMemory {
     metadata?: Record<string, unknown>;
     memoryConfig?: MemoryConfigInternal;
   }): Promise<StorageThreadType> {
-    assertNoReservedThreadBranchMetadata(metadata);
     const memoryStore = await this.getMemoryStore();
     return this.withBranchMutationLocks(await this.getBranchMutationThreadLockKeys(memoryStore, [id]), async () => {
       const existing = await memoryStore.getThreadById({ threadId: id });
+      assertNoReservedThreadBranchMetadata(metadata, existing?.metadata);
       const existingBranch = existing ? parseThreadBranchMetadata(existing) : null;
       if (existingBranch?.state === 'pending') {
         throw createThreadBranchError('BRANCH_NOT_FOUND', 'The requested thread branch is unavailable.');

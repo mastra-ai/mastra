@@ -7,7 +7,7 @@ import type {
   ListThreadBranchesOutput,
   ThreadBranchHistoryOutput,
 } from './branching';
-import { MASTRA_THREAD_BRANCH_METADATA_KEY } from './branching';
+import { assertNoReservedThreadBranchMetadata, MASTRA_THREAD_BRANCH_METADATA_KEY } from './branching';
 import { MockMemory } from './mock';
 
 describe('MastraMemory thread branching contract', () => {
@@ -67,4 +67,37 @@ describe('MastraMemory thread branching contract', () => {
       expect((await memory.listThreads({ perPage: false })).threads).toHaveLength(0);
     },
   );
+
+  it('accepts a reserved key written back unchanged and rejects any change to it', () => {
+    const createdAt = new Date('2026-12-01T00:00:00.000Z');
+    const stored = {
+      title: 'old',
+      memoryTokenLimiter: { createdAt: createdAt.toISOString(), messageIds: ['m1'], maxTokens: 500 },
+      [MASTRA_THREAD_BRANCH_METADATA_KEY]: { parentThreadId: 'root' },
+    };
+
+    // Read back as-is, with object keys reordered (as jsonb stores them), or with a Date for the ISO string.
+    expect(() => assertNoReservedThreadBranchMetadata({ ...stored, title: 'new' }, stored)).not.toThrow();
+    expect(() =>
+      assertNoReservedThreadBranchMetadata(
+        { memoryTokenLimiter: { maxTokens: 500, messageIds: ['m1'], createdAt } },
+        stored,
+      ),
+    ).not.toThrow();
+
+    for (const metadata of [
+      { memoryTokenLimiter: { ...stored.memoryTokenLimiter, messageIds: ['m2'] } },
+      { memoryTokenLimiter: { ...stored.memoryTokenLimiter, extra: true } },
+      { [MASTRA_THREAD_BRANCH_METADATA_KEY]: { parentThreadId: 'other' } },
+    ]) {
+      expect(() => assertNoReservedThreadBranchMetadata(metadata, stored)).toThrow(/is reserved/);
+    }
+    // A key the stored thread does not have is never accepted.
+    expect(() =>
+      assertNoReservedThreadBranchMetadata({ memoryTokenLimiter: stored.memoryTokenLimiter }, { title: 'old' }),
+    ).toThrow(/is reserved/);
+    expect(() => assertNoReservedThreadBranchMetadata({ memoryTokenLimiter: stored.memoryTokenLimiter })).toThrow(
+      /is reserved/,
+    );
+  });
 });
