@@ -8,6 +8,10 @@ When a Mastra workflow suspends for human review, how does the reviewer send the
 
 Reviewers often work outside the app that started the workflow. Email brings the proposal and decision links to their inbox, where they can review it on their own time. The template shows how to keep that handoff reliable across restarts and repeated clicks by storing the suspended run and recording the decision before queuing the resume.
 
+## Demo
+
+<video controls width="640" height="360" src="https://res.cloudinary.com/mastra-assets/video/upload/v1796092360/Workflow_Approvals_with_Resend_hfznvd.mp4"></video>
+
 ## Prerequisites
 
 - **[OpenAI API key](https://platform.openai.com/api-keys)** for `OPENAI_API_KEY`.
