@@ -2009,22 +2009,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     liveSessions.delete(session);
   });
 
-  // A session's first thread is created inside createSession(), before any host subscribes to
-  // thread_created, so give it its recall scope here. This runs before the cross-agent claim below,
-  // so peers can't wake the thread before its scope is set.
   const controllerStartedAt = new Date();
-  controller.onSessionCreated(
-    session =>
-      applyRecallScopeToStartupThread(
-        session as unknown as Session<Record<string, unknown>>,
-        controllerStartedAt,
-        threadState,
-      ).catch(() => {
-        // Persistence is best-effort; don't crash startup if storage hiccups.
-      }),
-    { blocking: true },
-  );
-
   const sessionPeerCleanup = new WeakMap<Session<MastraCodeState>, () => void>();
   // Thread ownership advertisement is part of experimental cross-agent
   // communication: without it, sessions never claim or advertise their thread to
@@ -2034,6 +2019,15 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   if (useCrossAgentSignals) {
     controller.onSessionCreated(
       async session => {
+        // Give a new startup thread its recall scope before it is claimed, so a peer can't wake it
+        // with shared memory first.
+        await applyRecallScopeToStartupThread(
+          session as unknown as Session<Record<string, unknown>>,
+          controllerStartedAt,
+          threadState,
+        ).catch(() => {
+          // Persistence is best-effort; don't crash startup if storage hiccups.
+        });
         const advertisement = createSessionThreadAdvertisement({
           session,
           controller,
@@ -2093,6 +2087,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     controller: controller,
     storage,
     threadState,
+    controllerStartedAt,
     storageMaintenance,
     createKnowledgeInspector: (session: Session<MastraCodeState>, knowledgeKey?: string) =>
       createScopedKnowledgeInspector({
@@ -2319,6 +2314,14 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
     resumeLatestThread: config?.resumeLatestThread,
   });
   await wireSessionConcerns(base, session, base.threadState);
+  // A session's first thread is created inside createSession(), before thread_created is subscribed.
+  await applyRecallScopeToStartupThread(
+    session as unknown as Session<Record<string, unknown>>,
+    base.controllerStartedAt,
+    base.threadState,
+  ).catch(() => {
+    // Persistence is best-effort; don't crash startup if storage hiccups.
+  });
   // Knowledge is opt-in: only touch Knowledge storage when a runtime is configured, and never let
   // an incompatible or failing Knowledge store stop the agent from starting.
   let knowledgeInspector: Awaited<ReturnType<typeof base.createKnowledgeInspector>>;
