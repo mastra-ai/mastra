@@ -1463,10 +1463,16 @@ describe('createMastraCode', () => {
     expect(agentControllerConfig?.initialState?.configDir).toBe('.acme-code');
     expect(getDynamicMemoryMock).not.toHaveBeenCalled();
     expect(getStorageConfigMock).toHaveBeenCalledWith(projectPath, expect.anything(), '.acme-code');
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', undefined, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      undefined,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
       'session-init',
@@ -1847,10 +1853,16 @@ describe('createMastraCode', () => {
 
     expect(getResourceIdOverrideMock).toHaveBeenCalledWith(projectPath, '.acme-code');
     expect(getStorageConfigMock).toHaveBeenCalledWith(projectPath, expect.anything(), '.acme-code');
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', undefined, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      undefined,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
       'session-init',
@@ -1889,9 +1901,25 @@ describe('createMastraCode', () => {
 
     await createMastraCode({ cwd, configDir: '.acme-code', mcpServers });
 
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', mcpServers, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      mcpServers,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
+  });
+
+  it('passes mcpProcessHooks: false to the startup manager for hosts that own shutdown', async () => {
+    const { createMastraCode } = await import('../index.js');
+
+    await createMastraCode({ mcpProcessHooks: false });
+
+    expect(createMcpManagerMock).toHaveBeenCalledWith(expect.any(String), '.mastracode', undefined, expect.anything(), {
+      registerProcessHooks: false,
     });
   });
 
@@ -1904,10 +1932,16 @@ describe('createMastraCode', () => {
 
     await createMastraCode();
 
-    expect(createMcpManagerMock).toHaveBeenCalledWith(expect.any(String), '.mastracode', undefined, {
-      claudeCodeGlobal: true,
-      codexGlobal: true,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      expect.any(String),
+      '.mastracode',
+      undefined,
+      {
+        claudeCodeGlobal: true,
+        codexGlobal: true,
+      },
+      { registerProcessHooks: undefined },
+    );
   });
 
   it('rejects cross-process PubSub mode without a PubSub instance', async () => {

@@ -416,6 +416,8 @@ export interface MastraCodeConfig {
   }) => readonly ModelFallback[] | Promise<readonly ModelFallback[]>;
   /** Create a thread during local boot when no existing thread matches. Default: true */
   createInitialThread?: boolean;
+  /** Bind the latest thread for this project during local boot. Set false to start a new conversation. Default: true */
+  resumeLatestThread?: boolean;
   /** Trusted host instructions resolved outside mutable session state. */
   hostInstructions?:
     | string
@@ -436,6 +438,12 @@ export interface MastraCodeConfig {
   mcpServers?: Record<string, McpServerConfig>;
   /** Disable MCP server discovery. Default: false */
   disableMcp?: boolean;
+  /**
+   * Let MCP clients install their own exit and signal handlers. Default: true.
+   * Set false when the host handles SIGINT/SIGTERM and disconnects `mcpManager` itself;
+   * otherwise those handlers race the host's shutdown and can end the process first.
+   */
+  mcpProcessHooks?: boolean;
   /** Disable hooks. Default: false */
   disableHooks?: boolean;
   /** Skip loading cwd/.env into the process environment. Useful for multi-session hosts. */
@@ -949,7 +957,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // MCP
   const mcpManager = config?.disableMcp
     ? undefined
-    : createMcpManager(project.rootPath, configDir, config?.mcpServers, globalSettings.mcp);
+    : createMcpManager(project.rootPath, configDir, config?.mcpServers, globalSettings.mcp, {
+        registerProcessHooks: config?.mcpProcessHooks,
+      });
 
   // Hooks
   const hookManager = config?.disableHooks
@@ -2275,6 +2285,7 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
     id: sessionId,
     ownerId,
     createInitialThread: config?.createInitialThread,
+    resumeLatestThread: config?.resumeLatestThread,
   });
   await wireSessionConcerns(base, session);
   // Knowledge is opt-in: only touch Knowledge storage when a runtime is configured, and never let
