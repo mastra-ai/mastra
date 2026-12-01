@@ -1,7 +1,10 @@
-import type { MastraDBMessage } from '@mastra/core/agent';
 import { createScorer } from '@mastra/core/evals';
 import nlp from 'compromise';
-import { getTextContentFromMastraDBMessage } from '../../utils';
+import {
+  getAssistantMessageFromRunOutput,
+  getTextContentFromMastraDBMessage,
+  getUserMessageFromRunInput,
+} from '../../utils';
 
 function normalizeString(str: string): string {
   // Remove diacritics and convert to lowercase
@@ -78,6 +81,13 @@ function calculateCoverage({ original, simplified }: { original: string[]; simpl
   return covered.length / original.length;
 }
 
+// A workflow step can use any input and output shape, so fall back to the text of every value in it
+function textOfValues(value: unknown): string {
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if (value && typeof value === 'object') return Object.values(value).map(textOfValues).join(' ');
+  return '';
+}
+
 export function createCompletenessScorer() {
   return createScorer({
     id: 'completeness-scorer',
@@ -87,32 +97,21 @@ export function createCompletenessScorer() {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      const isInputInvalid =
-        !run.input ||
-        run.input.inputMessages.some((i: MastraDBMessage) => {
-          const content = getTextContentFromMastraDBMessage(i);
-          return content === null || content === undefined;
-        });
-
-      const isOutputInvalid =
-        !run.output ||
-        run.output.some((i: MastraDBMessage) => {
-          const content = getTextContentFromMastraDBMessage(i);
-          return content === null || content === undefined;
-        });
-
-      if (isInputInvalid || isOutputInvalid) {
+      if (run.input == null || run.output == null) {
         throw new Error('Inputs cannot be null or undefined');
       }
 
-      const input = run.input?.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
-      const output = run.output?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
+      // An agent run carries message arrays; a workflow step hands over its own input and output values
+      const isAgentRun = Array.isArray(run.input.inputMessages) && Array.isArray(run.output);
+      const input = isAgentRun
+        ? run.input.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getUserMessageFromRunInput(run.input) || textOfValues(run.input);
+      const output = isAgentRun
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getAssistantMessageFromRunOutput(run.output) || textOfValues(run.output);
 
-      const inputToProcess = input;
-      const outputToProcess = output;
-
-      const inputDoc = nlp(inputToProcess.trim());
-      const outputDoc = nlp(outputToProcess.trim());
+      const inputDoc = nlp(input.trim());
+      const outputDoc = nlp(output.trim());
 
       // Extract and log elements
       const inputElements = extractElements(inputDoc);
