@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest';
 
 import { workBoardInfo } from '../../../../../e2e/ui/board-catalog';
 import { server } from '../../../../../e2e/ui/msw-server';
-import { waitForMutationsIdle } from '../../../../../e2e/ui/render';
 import type { BoardCatalogResponse } from '../../../../api/types';
 import { openPhase, serveSaves } from '../../boardConfig/__tests__/fixtures/canvas';
 import type { SavedBoard } from '../../boardConfig/__tests__/fixtures/canvas';
@@ -63,6 +62,20 @@ const planningRunner = (body: SavedBoard) => body.phases.find(phase => phase.key
 /** The "Agent runs" section of a phase's panel. */
 const agentRuns = (panel: BoundFunctions<typeof queries>) => within(panel.getByRole('region', { name: 'Agent runs' }));
 
+/** Planning's agent, once the select calls it `label`: it names the agent from the project's list when that arrives. */
+async function planningAgent(runs: BoundFunctions<typeof queries>, label: string) {
+  const agent = await runs.findByRole('combobox', { name: 'Planning agent' });
+  await waitFor(() => expect(agent).toHaveTextContent(label));
+  return agent;
+}
+
+/** A promise the test settles itself, so a handler can wait on it from before the request arrives. */
+function deferred() {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>(settle => (resolve = settle));
+  return { promise, resolve };
+}
+
 describe('The agent that works a phase, in the board editor', () => {
   it('lets an admin put Planning on another agent the project lists, keeping the rest of what it runs', async () => {
     stubFactory();
@@ -73,8 +86,7 @@ describe('The agent that works a phase, in the board editor', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const agent = await runs.findByRole('combobox', { name: 'Planning agent' });
-    expect(agent).toHaveTextContent('code-agent');
+    const agent = await planningAgent(runs, 'code-agent');
 
     await user.click(agent);
     await user.click(await screen.findByRole('option', { name: 'Support agent' }));
@@ -98,8 +110,7 @@ describe('The agent that works a phase, in the board editor', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const agent = await runs.findByRole('combobox', { name: 'Planning agent' });
-    expect(agent).toHaveTextContent('Support agent');
+    const agent = await planningAgent(runs, 'Support agent');
 
     await user.click(agent);
     await user.click(await screen.findByRole('option', { name: 'code-agent' }));
@@ -118,7 +129,7 @@ describe('The agent that works a phase, in the board editor', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    await user.click(await runs.findByRole('combobox', { name: 'Planning agent' }));
+    await user.click(await planningAgent(runs, 'code-agent'));
     await user.click(await screen.findByRole('option', { name: 'Support agent' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
@@ -126,18 +137,18 @@ describe('The agent that works a phase, in the board editor', () => {
     expect(planningRunner(saved.mock.calls[0][0])).toStrictEqual({ agentId: 'support-agent' });
   });
 
-  it("offers no agent to pick when the project lists only Factory's own", async () => {
+  it("shows Factory's own agent on a phase when the project lists no other", async () => {
     stubFactory();
     serveAgents([CODE_AGENT]);
     serveBoard(storedWorkBoard());
     const user = userEvent.setup();
-    const { client } = renderAt(CONFIG);
+    renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    expect(await runs.findByRole('combobox', { name: 'Planning skill' })).toBeInTheDocument();
-    // The catalog has answered by now, so the agent is left out and not merely late.
-    await waitForMutationsIdle(client);
-    expect(runs.queryByRole('combobox', { name: 'Planning agent' })).not.toBeInTheDocument();
+    await user.click(await planningAgent(runs, 'code-agent'));
+
+    const offered = await screen.findAllByRole('option');
+    expect(offered.map(option => option.textContent)).toStrictEqual(['code-agent']);
   });
 
   it('offers the agent only on a phase an agent works', async () => {
@@ -148,7 +159,7 @@ describe('The agent that works a phase, in the board editor', () => {
     renderAt(CONFIG);
 
     const planning = await openPhase('Planning', user);
-    expect(await planning.findByRole('combobox', { name: 'Planning agent' })).toBeInTheDocument();
+    expect(await planningAgent(planning, 'code-agent')).toBeInTheDocument();
 
     const intake = await openPhase('Intake', user);
     expect(intake.queryByRole('combobox', { name: /agent$/ })).not.toBeInTheDocument();
@@ -166,10 +177,9 @@ describe('A phase on an agent the project no longer lists', () => {
 
     const planning = await openPhase('Planning', user);
     const runs = agentRuns(planning);
-    const agent = await runs.findByRole('combobox', { name: 'Planning agent' });
-    expect(agent).toHaveTextContent('retired-agent');
+    const agent = await planningAgent(runs, 'retired-agent');
     // Tied to the agent, so it is not read as the skill's.
-    expect(agent).toHaveAccessibleDescription('Not found');
+    await waitFor(() => expect(agent).toHaveAccessibleDescription('Not found'));
 
     await user.click(planning.getByRole('switch', { name: 'Planning: start on its own' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -191,8 +201,8 @@ describe('A phase on an agent the project no longer lists', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const agent = await runs.findByRole('combobox', { name: 'Planning agent' });
-    expect(agent).toHaveTextContent('retired-agent');
+    const agent = await planningAgent(runs, 'retired-agent');
+    expect(await runs.findByText('Not found')).toBeInTheDocument();
 
     await user.click(agent);
     await user.click(await screen.findByRole('option', { name: 'code-agent' }));
@@ -224,7 +234,7 @@ describe('Saving a phase on an agent the project dropped since the page loaded',
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const agent = await runs.findByRole('combobox', { name: 'Planning agent' });
+    const agent = await planningAgent(runs, 'code-agent');
     await user.click(agent);
     await user.click(await screen.findByRole('option', { name: 'Support agent' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -248,8 +258,53 @@ describe('The agent of a phase on a board the viewer cannot change', () => {
     renderAt(CONFIG);
 
     const runs = agentRuns(await openPhase('Planning', user));
-    const agent = await runs.findByRole('combobox', { name: 'Planning agent' });
-    expect(agent).toHaveTextContent('Support agent');
+    const agent = await planningAgent(runs, 'Support agent');
     expect(agent).toBeDisabled();
+  });
+});
+
+describe("A phase's agent while the project's agents are not known", () => {
+  it('says the phase is on the default agent until the agents arrive, then names it', async () => {
+    stubFactory();
+    const listing = deferred();
+    server.use(
+      http.get(`${PROJECT_URL}/boards`, async () => {
+        await listing.promise;
+        return HttpResponse.json({
+          boards: [workBoardInfo],
+          agents: [CODE_AGENT, SUPPORT_AGENT],
+        } satisfies BoardCatalogResponse);
+      }),
+    );
+    serveBoard(storedWorkBoard());
+    const user = userEvent.setup();
+    renderAt(CONFIG);
+
+    const runs = agentRuns(await openPhase('Planning', user));
+    const agent = await planningAgent(runs, 'Default agent');
+
+    listing.resolve();
+    await waitFor(() => expect(agent).toHaveTextContent('code-agent'));
+  });
+
+  it('keeps the agent a phase names when the agents fail to load, and lets the admin go back to the default', async () => {
+    stubFactory();
+    server.use(http.get(`${PROJECT_URL}/boards`, () => HttpResponse.json({ error: 'unavailable' }, { status: 500 })));
+    serveBoard(workWithPlanningOn('support-agent'));
+    const saved = saveWork();
+    const user = userEvent.setup();
+    renderAt(CONFIG);
+
+    const runs = agentRuns(await openPhase('Planning', user));
+    const agent = await planningAgent(runs, 'support-agent');
+    // Nothing says the project dropped it: the list never came.
+    expect(runs.queryByText('Not found')).not.toBeInTheDocument();
+
+    await user.click(agent);
+    await user.click(await screen.findByRole('option', { name: 'Default agent' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(planningRunner(saved.mock.calls[0][0])).toStrictEqual({ skill: 'factory-plan', context: 'work' });
   });
 });
