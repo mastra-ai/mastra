@@ -68,7 +68,7 @@ export class ResendApprovalAdapter implements ApprovalEmailAdapter {
     options: { idempotencyKey: string; signal: AbortSignal },
   ): Promise<EmailSendResult> {
     const { react } = payload;
-    if (react) {
+    if (react !== undefined && react !== null) {
       try {
         const html = await this.renderReact(react, options.idempotencyKey);
         payload = { ...payload, html, react: undefined };

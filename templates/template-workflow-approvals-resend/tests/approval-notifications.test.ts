@@ -471,6 +471,21 @@ test('a daily quota rejection near midnight preserves only an earlier uncertain 
   }
 });
 
+test('a zero React body becomes visible email content', async t => {
+  const provider = await notificationProvider();
+  t.after(provider.close);
+  const result = await provider
+    .adapter()
+    .send(
+      { from: SENDER, to: 'reviewer@example.test', subject: 'Review request', react: 0 },
+      { idempotencyKey: 'react-zero', signal: AbortSignal.timeout(5_000) },
+    );
+  assert.equal(result.status, 'accepted');
+  const payload = JSON.parse(provider.requests[0].body);
+  const markup = payload.html.replace(/^<!doctype[^>]*>/i, '');
+  assert.equal(parseHTML('<html><body>' + markup + '</body></html>').document.body.textContent, '0');
+});
+
 test('a broken React email stops locally and a valid one survives a lost provider response', async t => {
   const provider = await notificationProvider();
   t.after(provider.close);
