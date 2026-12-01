@@ -1,10 +1,9 @@
 import type { LucideIcon } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { ActivityCallState } from '../model/activity-members';
 import { callsOutcome, liveWords, outcomeText, settledWords, stretchPose, wordsName } from '../model/activity-words';
-import { useFadingEdge } from './use-fading-edge';
 import { AgentIndicator, agentGlyph } from '@/ds/components/AgentIndicator';
 import type { AgentIndicatorState } from '@/ds/components/AgentIndicator';
 import {
@@ -84,9 +83,7 @@ export function ActivityFold({
   const outcomeLabel = live ? '' : outcomeText(outcome, calls.length);
   const spoken = [words.label, words.detail, words.duration, failed, outcomeLabel].join('\u0000');
   const pose = indicator ? stretchPose(calls, live) : undefined;
-  const said = useRef<HTMLSpanElement>(null);
   const relative = useRelativePaths();
-  useFadingEdge(said, spoken);
 
   return (
     <Activity
@@ -104,8 +101,8 @@ export function ActivityFold({
             <FoldIcon pose={pose} animates={animates} live={live} fallback={words.icon} />
           </ActivityIcon>
           <RollingText
-            ref={said}
             rollKey={spoken}
+            fade
             animate={animates}
             shimmer={live}
             className="flex items-center gap-2 overflow-hidden"

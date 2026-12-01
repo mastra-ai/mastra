@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import type { ComponentProps } from 'react';
 
+import { useFadingEdge } from './use-fading-edge';
 import { useRollingWords } from './use-rolling-words';
 import { Shimmer } from '@/ds/components/Shimmer';
 import { mergeRefs } from '@/lib/merge-refs';
@@ -13,6 +14,8 @@ export interface RollingTextProps extends ComponentProps<'span'> {
   animate?: boolean;
   /** Sweeps a shimmer over the words while true, and lets it settle when it turns false. */
   shimmer?: boolean;
+  /** Words wider than the line fade out at its edge instead of overflowing it. */
+  fade?: boolean;
 }
 
 function textOf(children: RollingTextProps['children']): string {
@@ -27,6 +30,7 @@ export function RollingText({
   rollKey,
   animate = true,
   shimmer = false,
+  fade = false,
   className,
   children,
   ref,
@@ -34,7 +38,10 @@ export function RollingText({
 }: RollingTextProps) {
   const box = useRef<HTMLSpanElement>(null);
   const said = useRef<HTMLSpanElement>(null);
-  useRollingWords(box, said, rollKey ?? textOf(children), animate);
+  const words = rollKey ?? textOf(children);
+  // Before the roll copies the words, so the words that leave keep the edge they had.
+  useFadingEdge(said, words, fade);
+  useRollingWords(box, said, words, animate);
 
   return (
     <span ref={box} className="relative inline-flex min-w-0 align-bottom">

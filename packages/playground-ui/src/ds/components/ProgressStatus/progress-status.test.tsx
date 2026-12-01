@@ -57,17 +57,25 @@ describe('ProgressStatus', () => {
     expect(said()).toBe(steps[0]);
   });
 
-  it('never repeats the message on screen after the list shrinks', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0);
+  it('starts a different list over from its first message', () => {
     const { rerender } = render(<ProgressStatus messages={steps} intervalMs={1000} />);
     advance(2000);
     expect(said()).toBe(steps[2]);
 
-    rerender(<ProgressStatus messages={steps.slice(0, 2)} intervalMs={1000} order="shuffle" />);
-    expect(said()).toBe(steps[1]);
+    const other = ['Queued…', 'Building…', 'Deploying…'];
+    rerender(<ProgressStatus messages={other} intervalMs={1000} />);
+    expect(said()).toBe(other[0]);
+    advance(1000);
+    expect(said()).toBe(other[1]);
+  });
+
+  it('keeps its place when the same messages come in a new array', () => {
+    const { rerender } = render(<ProgressStatus messages={steps} intervalMs={1000} />);
     advance(1000);
 
-    expect(said()).toBe(steps[0]);
+    rerender(<ProgressStatus messages={[...steps]} intervalMs={1000} />);
+
+    expect(said()).toBe(steps[1]);
   });
 
   it('follows a single message as it changes, so a real step can drive it', () => {

@@ -27,25 +27,30 @@ export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'child
 const randomIndex = (count: number) => Math.floor(Math.random() * count);
 
 function nextIndex(current: number, count: number, order: ProgressStatusOrder): number {
-  // A list that shrank leaves the index past its end; the message on screen is the last one.
-  const shown = Math.min(current, count - 1);
   // Skips ahead by 1 to count - 1, so the next pick is random but never the current message.
-  if (order === 'shuffle') return (shown + 1 + randomIndex(count - 1)) % count;
-  return Math.min(shown + 1, count - 1);
+  if (order === 'shuffle') return (current + 1 + randomIndex(count - 1)) % count;
+  return Math.min(current + 1, count - 1);
 }
 
 function useMessage(messages: readonly string[], intervalMs: number, order: ProgressStatusOrder): string | undefined {
   const count = messages.length;
-  // Always the first message to start, so a server render and the client's first render agree.
-  const [index, setIndex] = useState(0);
+  const list = messages.join('\u0000');
+  // Always the first message to start, so a server render and the client's first render agree. A different list
+  // starts over from its first message.
+  const [shown, setShown] = useState({ list, index: 0 });
+  if (shown.list !== list) setShown({ list, index: 0 });
+  const index = shown.list === list ? shown.index : 0;
 
   useEffect(() => {
     if (count < 2) return;
-    const id = setInterval(() => setIndex(current => nextIndex(current, count, order)), intervalMs);
+    const id = setInterval(
+      () => setShown(current => ({ ...current, index: nextIndex(current.index, count, order) })),
+      intervalMs,
+    );
     return () => clearInterval(id);
-  }, [count, intervalMs, order]);
+  }, [list, count, intervalMs, order]);
 
-  return count ? messages[Math.min(index, count - 1)] : undefined;
+  return messages[index];
 }
 
 /**

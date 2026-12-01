@@ -13,14 +13,14 @@ function fadeHiddenWords(element: HTMLElement) {
  * Words wider than their line fade out at its edge instead of ending in an ellipsis. The fade is never wider than
  * what it hides, so a line growing into its full width loses the fade as its last word comes into view.
  */
-export function useFadingEdge(line: RefObject<HTMLElement | null>, words: string) {
+export function useFadingEdge(line: RefObject<HTMLElement | null>, words: string, enabled = true) {
   useLayoutEffect(() => {
     const element = line.current;
-    if (!element) return;
+    if (!enabled || !element) return;
     fadeHiddenWords(element);
     if (!('ResizeObserver' in globalThis)) return;
     const observer = new ResizeObserver(() => fadeHiddenWords(element));
     observer.observe(element);
     return () => observer.disconnect();
-  }, [line, words]);
+  }, [line, words, enabled]);
 }
