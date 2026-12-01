@@ -3137,3 +3137,66 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
     });
   });
 }
+
+/**
+ * Keyword search folds stored capitals the way JavaScript lowercases them, non-ASCII ones included
+ * (#31774). Opt-in until every adapter passes: LibSQL and the in-memory reference run it today;
+ * PostgreSQL still misses capitals in page names and the Kelvin sign.
+ */
+export function createKnowledgeUnicodeCaseSearchTests(
+  createStore: () => Promise<KnowledgeStorage> | KnowledgeStorage,
+): void {
+  describe('knowledge search with non-ASCII capitals', () => {
+    let store: KnowledgeStorage;
+
+    beforeEach(async () => {
+      store = await createStore();
+      await store.init();
+      await store.dangerouslyClearAll();
+    });
+
+    const scope = async (address: string, declaration: string) =>
+      (await store.materializeScope({ address, declaration, name: address, provenance: host })).scope;
+    const page = (parentId: string, name: string, extra: Partial<{ description: string; body: string }> = {}) =>
+      store.createPage({ parentId, name, provenance: alex, ...extra });
+
+    it('matches stored words with non-ASCII capitals whatever case the query uses, in every field', async () => {
+      const acme = await scope('org:acme', ORG);
+      const area = await page(acme.id, 'Área financeira');
+      const refund = await page(acme.id, 'Возврат средств');
+      const greek = await page(acme.id, 'Επιστροφή χρημάτων');
+      const about = await page(acme.id, 'Erstattungen', { description: 'Über Erstattungen' });
+      const organs = await page(acme.id, 'Entidades', { body: 'ÓRGÃOS E ENTIDADES' });
+      const city = await page(acme.id, 'Reisen', { body: 'Flug nach İSTANBUL' });
+      const kelvin = await page(acme.id, 'Physik', { body: 'Gemessen in \u212Aelvin' });
+      const mixed = await page(acme.id, 'Relatório', { body: 'Relatório da ÁrEa' });
+      const lowercase = await page(acme.id, 'Gestão de riscos');
+      const notePage = await page(acme.id, 'Ohne Treffer');
+      const note = await store.addNote({
+        pageId: notePage.id,
+        text: 'Órgãos públicos',
+        stampScopeIds: [acme.id],
+        mentions: [],
+        provenance: alex,
+      });
+      const r = read(['org:acme']);
+      const ids = async (query: string) =>
+        (await store.searchPages({ query, read: r })).map(hit =>
+          hit.type === 'page' ? `page:${hit.page.id}` : `note:${hit.note.id}`,
+        );
+
+      // Lowercase non-ASCII letters already matched; this is the control.
+      expect(await ids('gestão')).toEqual([`page:${lowercase.id}`]);
+      // The query is lowercased in JS, so the stored capital decides the miss.
+      expect(await ids('área')).toEqual([`page:${area.id}`, `page:${mixed.id}`]);
+      expect(await ids('ÁREA')).toEqual([`page:${area.id}`, `page:${mixed.id}`]);
+      expect(await ids('возврат')).toEqual([`page:${refund.id}`]);
+      expect(await ids('ΕΠΙΣΤΡΟΦΉ')).toEqual([`page:${greek.id}`]);
+      expect(await ids('über')).toEqual([`page:${about.id}`]);
+      expect(await ids('órgãos')).toEqual([`page:${organs.id}`, `note:${note.id}`]);
+      // Capitals whose lowercase is ASCII, or more than one character, fold the way JS folds them.
+      expect(await ids('İstanbul')).toEqual([`page:${city.id}`]);
+      expect(await ids('kelvin')).toEqual([`page:${kelvin.id}`]);
+    });
+  });
+}
