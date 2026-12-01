@@ -37,7 +37,7 @@ import {
 import type { LegacyWatermark, WorkItemSplitReport } from '../../../work-items/split-migration.js';
 import { AnnouncedLists } from '../../announced-lists.js';
 import { ensureLegacyCollections } from '../../legacy-collections.js';
-import { enterBoardEngineEra, FACTORY_BOARD_ENGINE_ERA_SCHEMA } from './board-engine-era.js';
+import { enterBoardEngineEra, FACTORY_BOARD_ENGINE_ERA_SCHEMA, readBoardEngineEra } from './board-engine-era.js';
 import {
   BoardScopes,
   bumpBoardVersions,
@@ -54,6 +54,7 @@ import type { FactoryClaimableWorkScope } from './claimable-work.js';
 import {
   LEGACY_REST_PHASE,
   LEGACY_REVIEW_BOARD,
+  mayReadAsLegacyReview,
   LEGACY_TRIAGE_PHASE,
   LEGACY_WORK_BOARD,
   readReviewBoardInUse,
@@ -1813,6 +1814,11 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return enterBoardEngineEra(super.ops, keepsRecords);
   }
 
+  /** The deployment's current board-engine era, without entering one. */
+  readBoardEngineEra(): Promise<string | undefined> {
+    return readBoardEngineEra(super.ops);
+  }
+
   async dangerouslyClearAll(): Promise<void> {
     await this.#withTransaction(ops => this.#cards(ops, { transaction: true }).deleteMany({}));
     await super.ops.deleteMany(FACTORY_WORK_ITEM_SUBSCRIPTIONS_SCHEMA.name, {});
@@ -2141,8 +2147,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       factoryProjectId: String(row.factory_project_id),
       board: row.board,
       stages: row.stages,
-      // A pull request with no board may sit in Review's stage, which the board reads as Work's.
-      storedAsLegacy: row.board === LEGACY_REVIEW_BOARD || (row.board === null && row.stages.includes('review')),
+      storedAsLegacy: mayReadAsLegacyReview(row.board, row.stages),
     }));
   }
 

@@ -44,7 +44,9 @@ export async function adoptOpenCards({
   const placements = await workItems.listPlacements?.();
   for (const card of placements ?? []) {
     const key = `${card.orgId}\0${card.factoryProjectId}`;
-    placed.set(key, [...(placed.get(key) ?? []), card]);
+    const project = placed.get(key);
+    if (project) project.push(card);
+    else placed.set(key, [card]);
   }
   for (const project of await projects.listAll()) {
     if (signal?.aborted) break;
