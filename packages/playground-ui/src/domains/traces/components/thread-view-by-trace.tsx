@@ -72,7 +72,7 @@ export function ThreadViewByTrace({
       // Pages come newest first; the conversation reads oldest first.
       traceIds={rows.map(trace => trace.traceId).reverse()}
       onLoadOlder={() => {
-        if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
+        if (hasNextPage && !isFetchingNextPage) fetchNextPage();
       }}
       onSelectedSpanChange={onSelectedSpanChange}
       withFeedback={withFeedback}
