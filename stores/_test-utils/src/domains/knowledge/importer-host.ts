@@ -3319,7 +3319,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
     });
 
     describe('with property schemas in config', () => {
-      const slack = {
+      const slack: NonNullable<KnowledgeConfig['propertySchemas']>[string] = {
         propertiesSchema: { type: 'object', properties: { channel: { type: 'string' } } },
         types: {
           deploy: {
@@ -3327,7 +3327,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
             propertiesSchema: { type: 'object', properties: { env: { type: 'string' } }, required: ['env'] },
           },
         },
-      } as const;
+      };
       const deploy = (externalId: string, properties: Record<string, unknown>) =>
         message(externalId, { type: 'deploy', properties });
 
