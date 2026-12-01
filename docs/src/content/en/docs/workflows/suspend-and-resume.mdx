@@ -245,7 +245,7 @@ if (state?.status === 'suspended') {
 }
 ```
 
-For nested workflows, `suspendedStep.path` contains the resume path. On the default and evented engines, a resume label for a step suspended inside a nested workflow includes a `path` that points at that step, so pass the label's `path` to `resume()` to resume exactly that step. Its `stepId` names only the nested workflow. Resuming by a nested workflow's step ID, or without a step, when that workflow has several suspended steps (at any nesting depth) throws before execution, and the run stays suspended. Pass the full path or the label instead. Inngest labels have no `path` and Inngest does not run this check, so the example above falls back to `stepId` there. For `foreach` suspensions, matching resume labels include `foreachIndex` when the label points to a specific iteration.
+For nested workflows, `suspendedStep.path` contains the resume path. On the default and evented engines, a resume label for a step suspended inside a nested workflow includes a `path` that points at that step, so pass the label's `path` to `resume()` to resume exactly that step. Its `stepId` names only the nested workflow. Resuming by a nested workflow's step ID, or without a step, when that workflow has several suspended steps (at any nesting depth) throws before execution, and the run stays suspended. Pass the full path or the label instead. Inngest labels have no `path`, and Inngest doesn't run this check. The example above falls back to `stepId` on Inngest. For `foreach` suspensions, matching resume labels include `foreachIndex` when the label points to a specific iteration.
 
 ## Sleep
 
