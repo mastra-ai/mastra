@@ -1107,13 +1107,18 @@ describe('[#31238] schema-prefixed default index names', () => {
    * exact-length cases stay unique across runs and clean up the schema they actually created.
    */
   const runUniqueOfLength = (prefix: string, bytes: number) => {
-    // Keep the caller's seed at the front (so a digit-leading prefix stays digit-leading) and fit
-    // the run-unique suffix inside the requested byte length. Padding to `bytes` first and slicing
-    // the suffix off instead made the name deterministic and registered a schema teardown never
-    // dropped.
-    const suffix = Math.random().toString(36).slice(2, 10);
-    const seed = prefix.slice(0, bytes);
-    const name = `${seed.padEnd(Math.max(seed.length, bytes - suffix.length - 1), 'n')}_${suffix}`;
+    // Reserve the run-unique suffix inside the requested byte length, then fit whatever seed
+    // remains into the space left over, so the result is always exactly `bytes` ASCII bytes and
+    // the name registered for teardown is the schema the test actually created. Both the suffix
+    // and the seed are clamped to the requested length: a seed longer than the space left for it
+    // (or a length too small for the full suffix) used to push the name past `bytes`.
+    const suffixLen = Math.min(8, Math.max(0, bytes - 1));
+    const suffix = Math.random()
+      .toString(36)
+      .slice(2, 2 + suffixLen);
+    const seedSpace = Math.max(0, bytes - suffix.length - 1);
+    const seed = prefix.slice(0, seedSpace);
+    const name = `${seed.padEnd(seedSpace, 'n')}_${suffix}`;
     created.push(name);
     return name;
   };
@@ -1188,6 +1193,7 @@ describe('[#31238] schema-prefixed default index names', () => {
   it('leaves a valid mixed-case schema name byte-identical', async () => {
     // Mixed case in the schema name, with the prefixed default name still under the byte limit.
     const schemaName = runUniqueOfLength('Mx31238_', 16);
+    expect(Buffer.byteLength(schemaName, 'utf8')).toBe(16);
     const fullName = `${schemaName}_${SCORES_INDEX_SUFFIX}`;
     expect(fullName).toMatch(/[A-Z]/);
     expect(Buffer.byteLength(fullName, 'utf8')).toBeLessThanOrEqual(63);
