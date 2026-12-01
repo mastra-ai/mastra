@@ -97,8 +97,9 @@ export function createApprovalServices(
     const current = configuredApprovals();
     if (!current) return;
     await current.repository.initialize();
-    await current.coordinator.reconcile();
-    await current.dispatch.reconcile();
+    const phases = await Promise.allSettled([current.dispatch.reconcile(), current.coordinator.reconcile()]);
+    const failures = phases.flatMap(phase => (phase.status === 'rejected' ? [phase.reason] : []));
+    if (failures.length) throw new AggregateError(failures, 'Approval reconciliation failed');
   });
 
   return { getApprovals, recoveryWorker };
