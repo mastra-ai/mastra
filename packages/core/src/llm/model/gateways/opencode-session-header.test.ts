@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyOpencodeSessionHeader } from './opencode-session-header.js';
+import { applyOpencodeCallTimeSessionHeader, applyOpencodeSessionHeader } from './opencode-session-header.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -75,5 +75,88 @@ describe('applyOpencodeSessionHeader', () => {
       'x-thread-id': 'conversation-123',
       'x-opencode-session': 'conversation-123',
     });
+  });
+});
+
+describe('applyOpencodeCallTimeSessionHeader', () => {
+  it('derives the session from the call-time thread id and keeps the other headers', () => {
+    const result = applyOpencodeCallTimeSessionHeader('opencode-go', undefined, {
+      'x-thread-id': 'thread-A',
+      'x-resource-id': 'resource-A',
+      'User-Agent': 'ua',
+    });
+
+    expect(result).toEqual({
+      'x-thread-id': 'thread-A',
+      'x-resource-id': 'resource-A',
+      'User-Agent': 'ua',
+      'x-opencode-session': 'thread-A',
+    });
+  });
+
+  it.each(['x-opencode-session', 'X-OpenCode-Session', 'X-OPENCODE-SESSION'])(
+    'keeps an explicit non-empty %s header from the call without adding a duplicate casing variant',
+    name => {
+      const callHeaders = { [name]: 'explicit-call', 'x-thread-id': 'thread-A' };
+      const result = applyOpencodeCallTimeSessionHeader('opencode-go', undefined, callHeaders);
+
+      expect(result).toBe(callHeaders);
+      const sessionKeys = Object.keys(result ?? {}).filter(key => key.toLowerCase() === 'x-opencode-session');
+      expect(sessionKeys).toEqual([name]);
+    },
+  );
+
+  it('keeps an explicit non-empty session from the model config over the call-time thread', () => {
+    const callHeaders = { 'x-thread-id': 'thread-A' };
+    const result = applyOpencodeCallTimeSessionHeader(
+      'opencode-go',
+      { 'X-OpenCode-Session': 'explicit-model' },
+      callHeaders,
+    );
+
+    expect(result).toBe(callHeaders);
+  });
+
+  it('returns the call headers unchanged when there is no non-empty call-time thread id', () => {
+    const callHeaders = { 'x-resource-id': 'resource-A' };
+    expect(applyOpencodeCallTimeSessionHeader('opencode-go', undefined, callHeaders)).toBe(callHeaders);
+
+    const emptyThread = { 'x-thread-id': '', 'x-resource-id': 'resource-A' };
+    expect(applyOpencodeCallTimeSessionHeader('opencode-go', undefined, emptyThread)).toBe(emptyThread);
+  });
+
+  it('fills an empty session value from the thread without leaving two casing variants', () => {
+    const result = applyOpencodeCallTimeSessionHeader('opencode-go', undefined, {
+      'X-OpenCode-Session': '',
+      'x-thread-id': 'thread-A',
+    });
+
+    expect(result).toEqual({ 'x-thread-id': 'thread-A', 'x-opencode-session': 'thread-A' });
+    const sessionKeys = Object.keys(result ?? {}).filter(key => key.toLowerCase() === 'x-opencode-session');
+    expect(sessionKeys).toEqual(['x-opencode-session']);
+  });
+
+  it.each(['opencode', 'opencode-custom', 'anthropic', 'openai'])(
+    'leaves the call headers untouched for %s',
+    providerId => {
+      const callHeaders = { 'x-thread-id': 'thread-A' };
+      expect(applyOpencodeCallTimeSessionHeader(providerId, { 'x-thread-id': 'model-thread' }, callHeaders)).toBe(
+        callHeaders,
+      );
+    },
+  );
+
+  it('returns undefined for undefined call headers', () => {
+    expect(applyOpencodeCallTimeSessionHeader('opencode-go', undefined, undefined)).toBeUndefined();
+    expect(
+      applyOpencodeCallTimeSessionHeader('opencode', { 'x-thread-id': 'model-thread' }, undefined),
+    ).toBeUndefined();
+  });
+
+  it('does not mutate the caller headers object', () => {
+    const callHeaders = { 'x-thread-id': 'thread-A' };
+    applyOpencodeCallTimeSessionHeader('opencode-go', undefined, callHeaders);
+
+    expect(callHeaders).toEqual({ 'x-thread-id': 'thread-A' });
   });
 });

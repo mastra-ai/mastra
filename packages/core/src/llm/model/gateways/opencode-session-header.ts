@@ -12,7 +12,7 @@ const OPENCODE_GO_PROVIDER_ID = 'opencode-go';
 const SESSION_HEADER = 'x-opencode-session';
 const THREAD_ID_HEADER = 'x-thread-id';
 
-function getHeaderValue(headers: Record<string, string>, name: string): string | undefined {
+function getHeaderValue(headers: Record<string, string | undefined>, name: string): string | undefined {
   const target = name.toLowerCase();
   for (const [key, value] of Object.entries(headers)) {
     if (key.toLowerCase() === target) return value;
@@ -49,4 +49,45 @@ export function applyOpencodeSessionHeader(
 
   const threadId = getHeaderValue(resolved, THREAD_ID_HEADER);
   return { ...resolved, [SESSION_HEADER]: threadId || randomUUID() };
+}
+
+/**
+ * Returns the call-time headers with an `x-opencode-session` for `opencode-go`
+ * derived from the request's own `x-thread-id` (Core memory sends that header per
+ * call, not per model resolution). The header is only derived when no session is
+ * already supplied by the call or the model config, and only when the call carries
+ * a non-empty thread id; otherwise `callHeaders` is returned unchanged so the
+ * model-resolution value or its cached UUID fallback still applies.
+ *
+ * A non-empty explicit session wins (any casing) and is preserved as-is. When
+ * deriving, an empty-valued session entry is dropped first so a second casing
+ * variant can never be added. Neither input object is mutated, and inputs for any
+ * other provider are returned unchanged.
+ */
+export function applyOpencodeCallTimeSessionHeader(
+  providerId: string,
+  modelHeaders: Record<string, string | undefined> | undefined,
+  callHeaders: Record<string, string | undefined> | undefined,
+): Record<string, string | undefined> | undefined {
+  if (providerId !== OPENCODE_GO_PROVIDER_ID) {
+    return callHeaders;
+  }
+
+  const source = callHeaders ?? {};
+  if (getHeaderValue(source, SESSION_HEADER) || getHeaderValue(modelHeaders ?? {}, SESSION_HEADER)) {
+    return callHeaders;
+  }
+
+  const threadId = getHeaderValue(source, THREAD_ID_HEADER);
+  if (!threadId) {
+    return callHeaders;
+  }
+
+  const derived: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (key.toLowerCase() === SESSION_HEADER) continue;
+    derived[key] = value;
+  }
+  derived[SESSION_HEADER] = threadId;
+  return derived;
 }

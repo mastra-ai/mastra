@@ -20,7 +20,7 @@ import type {
 import { defaultGateways } from './gateways/defaults.js';
 import { GatewayManager } from './gateways/index.js';
 import { gatewayServesObservationalMemory } from './gateways/mastra.js';
-import { applyOpencodeSessionHeader } from './gateways/opencode-session-header.js';
+import { applyOpencodeCallTimeSessionHeader, applyOpencodeSessionHeader } from './gateways/opencode-session-header.js';
 
 import { createOpenAIWebSocketFetch } from './openai-websocket-fetch.js';
 import type { OpenAIWebSocketFetch } from './openai-websocket-fetch.js';
@@ -106,6 +106,21 @@ function mergeHeaders(
 ): Record<string, string> | undefined {
   if (!baseHeaders && !authHeaders) return undefined;
   return { ...baseHeaders, ...authHeaders };
+}
+
+/**
+ * Applies the OpenCode Go call-time session mapping to sanitized call options,
+ * returning a shallow copy only when the headers actually change. The derived
+ * session is only used on the options handed to the provider delegate - it is
+ * never fed back into model resolution or the model cache key.
+ */
+function withOpencodeCallTimeSessionHeaders(
+  providerId: string,
+  modelHeaders: Record<string, string> | undefined,
+  options: LanguageModelV2CallOptions,
+): LanguageModelV2CallOptions {
+  const headers = applyOpencodeCallTimeSessionHeader(providerId, modelHeaders, options.headers);
+  return headers === options.headers ? options : { ...options, headers };
 }
 
 type StreamResult = Awaited<ReturnType<LanguageModelV2['doStream']>>;
@@ -463,24 +478,29 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
 
     const sanitizedOptions = this.stripUnsupportedSamplingParams(options);
 
+    const modelHeaders = mergeHeaders(this.config.headers, auth.headers);
     const model = await this.resolveLanguageModel({
       apiKey: auth.apiKey ?? '',
       auth,
-      headers: mergeHeaders(this.config.headers, auth.headers),
+      headers: modelHeaders,
       ...resolved,
     });
+
+    // OpenCode Go needs the session header on the request itself: Core memory sends
+    // `x-thread-id` per call, so it is mapped here rather than only at model resolution.
+    const requestOptions = withOpencodeCallTimeSessionHeaders(resolved.providerId, modelHeaders, sanitizedOptions);
 
     // Handle V2, V3, and V4 models
     if (isLanguageModelV4(model)) {
       const aiSDKV7Model = new AISDKV7LanguageModel(model);
-      return aiSDKV7Model.doGenerate(sanitizedOptions as any) as unknown as Promise<StreamResult>;
+      return aiSDKV7Model.doGenerate(requestOptions as any) as unknown as Promise<StreamResult>;
     }
     if (isLanguageModelV3(model)) {
       const aiSDKV6Model = new AISDKV6LanguageModel(model);
-      return aiSDKV6Model.doGenerate(sanitizedOptions as any) as unknown as Promise<StreamResult>;
+      return aiSDKV6Model.doGenerate(requestOptions as any) as unknown as Promise<StreamResult>;
     }
     const aiSDKV5Model = new AISDKV5LanguageModel(model);
-    return aiSDKV5Model.doGenerate(sanitizedOptions);
+    return aiSDKV5Model.doGenerate(requestOptions);
   }
 
   async doStream(options: LanguageModelV2CallOptions): Promise<StreamResult> {
@@ -520,33 +540,38 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
         this.gatewayId === 'azure-openai');
     const resolvedTransport: OpenAITransport = allowWebSocket ? 'websocket' : 'fetch';
 
+    const modelHeaders = mergeHeaders(this.config.headers, auth.headers);
     const model = await this.resolveLanguageModel({
       apiKey: auth.apiKey ?? '',
       auth,
-      headers: mergeHeaders(this.config.headers, auth.headers),
+      headers: modelHeaders,
       transport: resolvedTransport,
       responsesWebSocket: websocket,
       ...resolved,
     });
+
+    // OpenCode Go needs the session header on the request itself: Core memory sends
+    // `x-thread-id` per call, so it is mapped here rather than only at model resolution.
+    const requestOptions = withOpencodeCallTimeSessionHeaders(resolved.providerId, modelHeaders, sanitizedOptions);
 
     // Handle V2, V3, and V4 models
     const streamTransport = this.#lastStreamTransport;
     if (isLanguageModelV4(model)) {
       const aiSDKV7Model = new AISDKV7LanguageModel(model);
       // Cast V4 stream result to V2 format - the stream contents are compatible at runtime
-      const streamResult = (await aiSDKV7Model.doStream(sanitizedOptions as any)) as unknown as StreamResult;
+      const streamResult = (await aiSDKV7Model.doStream(requestOptions as any)) as unknown as StreamResult;
       attachModelStreamTransport(streamResult, streamTransport);
       return streamResult;
     }
     if (isLanguageModelV3(model)) {
       const aiSDKV6Model = new AISDKV6LanguageModel(model);
       // Cast V3 stream result to V2 format - the stream contents are compatible at runtime
-      const streamResult = (await aiSDKV6Model.doStream(sanitizedOptions as any)) as unknown as StreamResult;
+      const streamResult = (await aiSDKV6Model.doStream(requestOptions as any)) as unknown as StreamResult;
       attachModelStreamTransport(streamResult, streamTransport);
       return streamResult;
     }
     const aiSDKV5Model = new AISDKV5LanguageModel(model);
-    const streamResult = await aiSDKV5Model.doStream(sanitizedOptions);
+    const streamResult = await aiSDKV5Model.doStream(requestOptions);
     attachModelStreamTransport(streamResult, streamTransport);
     return streamResult;
   }
