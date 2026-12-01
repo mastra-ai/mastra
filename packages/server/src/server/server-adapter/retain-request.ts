@@ -49,5 +49,10 @@ export function retainRequestWhileBodyIsOpen(response: Response, request: Reques
     // Read from the route's body only when the adapter asks for a chunk.
     { highWaterMark: 0 },
   );
+  // Keep `retained` reachable from the body so the request stays alive for as long as an
+  // adapter can still send the response. Without an observable read, a production build's
+  // tree-shaking drops the write-only retention and the call's request argument (#31937).
+  // Non-enumerable by default, so it stays invisible to adapters and serializers.
+  Object.defineProperty(body, '__mastraRetainedRequest', { value: retained });
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
