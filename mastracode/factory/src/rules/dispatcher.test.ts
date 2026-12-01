@@ -11020,7 +11020,10 @@ describe('provider-limited run (#28696)', () => {
       attempts: 1,
       failureCode: 'run_provider_limited',
     });
-    const provider = new DecisionAttentionProvider({ workItems: storage }, failedDecisionAttentionSpec);
+    const provider = new DecisionAttentionProvider(
+      { workItems: storage, boards: autoStartingBoards() },
+      failedDecisionAttentionSpec,
+    );
     expect(await provider.counts({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toMatchObject({ open: 1 });
   });
 
@@ -11506,7 +11509,9 @@ describe('review status comment lifecycle', () => {
     });
 
     const body = comments()[0]!.body;
-    expect(body).toContain('`Agent run ended in error (the model provider rate-limited the run, HTTP 429)`');
+    expect(body).toContain(
+      '`Provider rate limit or quota reached (the model provider rate-limited the run, HTTP 429)`',
+    );
     expect(body).not.toContain('org-secret-42');
     expect(body).not.toContain('sk-live');
     expect(body).not.toContain('internal-gateway');
