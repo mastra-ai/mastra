@@ -659,8 +659,8 @@
     },
     "client-sdks/client-js/src/resources/agent.cancellation.test.ts": {
       "tier": "in",
-      "since": "2026-11-25",
-      "last_failure": "2026-11-25",
+      "since": "2026-12-01",
+      "last_failure": "2026-12-01",
       "reason": "versioning-fail",
       "pr_failures": {
         "139495832608": {
