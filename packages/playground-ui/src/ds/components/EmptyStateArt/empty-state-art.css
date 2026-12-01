@@ -28087,6 +28087,13 @@
     opacity: 1;
     animation-timing-function: linear;
   }
+  49.9% {
+    translate: 102.5px -51.3px;
+    rotate: 0deg;
+    scale: 1 1;
+    opacity: 1;
+    animation-timing-function: steps(1, end);
+  }
   50% {
     translate: 0px 0px;
     rotate: 0deg;
@@ -28133,6 +28140,13 @@
     scale: 1 1;
     opacity: 1;
     animation-timing-function: linear;
+  }
+  49.9% {
+    translate: 81.3px 40.7px;
+    rotate: 0deg;
+    scale: 1 1;
+    opacity: 0;
+    animation-timing-function: steps(1, end);
   }
   50% {
     translate: 0px 0px;
