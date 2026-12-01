@@ -1,5 +1,5 @@
 /**
- * r722: the Mastra Code agent itself must list plugin skills by plugin name, not by install path.
+ * the Mastra Code agent itself must list plugin skills by plugin name, not by install path.
  *
  * Builds the real code agent with createMastraCode (plugins, MCP, hooks and env files off) and asks it
  * for the input processors it would run for a request whose plugin skills live in a release folder.
@@ -23,17 +23,17 @@ afterEach(() => {
 });
 
 function scratch(): string {
-  const directory = realpathSync(mkdtempSync(path.join(tmpdir(), 'mc-r722-wiring-')));
+  const directory = realpathSync(mkdtempSync(path.join(tmpdir(), 'mc-wiring-')));
   directories.push(directory);
   return directory;
 }
 
 function release(base: string, sha: string): string {
-  const root = path.join(base, 'releases', 'director', sha, 'skills');
-  mkdirSync(path.join(root, 'member-plan'), { recursive: true });
+  const root = path.join(base, 'releases', 'tools', sha, 'skills');
+  mkdirSync(path.join(root, 'plan-work'), { recursive: true });
   writeFileSync(
-    path.join(root, 'member-plan', 'SKILL.md'),
-    '---\nname: member-plan\ndescription: Plan the work.\n---\n\n# Plan\n',
+    path.join(root, 'plan-work', 'SKILL.md'),
+    '---\nname: plan-work\ndescription: Plan the work.\n---\n\n# Plan\n',
   );
   return root;
 }
@@ -44,7 +44,7 @@ async function codeAgent(directory: string) {
     homeDir: directory,
     configDir: '.mastracode-test',
     settingsPath: path.join(directory, 'settings.json'),
-    storage: new LibSQLStore({ id: 'r722-wiring', url: `file:${path.join(directory, 'mastra.db')}` }),
+    storage: new LibSQLStore({ id: 'skill-wiring', url: `file:${path.join(directory, 'mastra.db')}` }),
     storageBackend: 'libsql',
     disableMcp: true,
     disableHooks: true,
@@ -63,13 +63,13 @@ function requestContextFor(project: string, home: string, root: string): Request
     homeDir: home,
     sandboxAllowedPaths: [],
     pluginSkillPaths: [root],
-    pluginSkillRoots: [{ pluginId: 'director', path: root }],
+    pluginSkillRoots: [{ pluginId: 'tools', path: root }],
   });
   requestContext.set('controller', { modeId: 'build', getState, session: { state: { get: getState } } });
   return requestContext;
 }
 
-describe('Mastra Code agent skills catalog (r722)', () => {
+describe('Mastra Code agent skills catalog', () => {
   it('configures one skills processor that lists plugin skills by plugin name', async () => {
     const base = scratch();
     const project = path.join(base, 'project');
@@ -83,7 +83,7 @@ describe('Mastra Code agent skills catalog (r722)', () => {
 
     const configured = await agent.listConfiguredInputProcessors(requestContext);
     const configuredSkills = configured.filter((p: any) => p.id === 'skills-processor');
-    expect(configuredSkills.length, 'R722-WIRING: the code agent configures no skills processor').toBe(1);
+    expect(configuredSkills.length, 'WIRING: the code agent configures no skills processor').toBe(1);
 
     // The Agent skips its own default skills processor when one is configured, so the catalog has one source.
     // listInputProcessors folds the lane into one workflow, so read the lane before that step.
@@ -97,10 +97,10 @@ describe('Mastra Code agent skills catalog (r722)', () => {
       .map(m => String(m.content))
       .join('\n');
     expect(
-      system.includes('<location>plugin:director/member-plan/SKILL.md</location>'),
+      system.includes('<location>plugin:tools/plan-work/SKILL.md</location>'),
       'catalog lacks the plugin location',
     ).toBe(true);
-    expect(system.includes('releases/director/aaaa'), 'catalog names the release folder').toBe(false);
+    expect(system.includes('releases/tools/aaaa'), 'catalog names the release folder').toBe(false);
   });
 
   it('keeps the input lane when the workspace cannot be resolved', async () => {

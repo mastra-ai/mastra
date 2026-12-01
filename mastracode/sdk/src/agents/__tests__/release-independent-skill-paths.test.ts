@@ -1,5 +1,5 @@
 /**
- * r722: a new plugin release must not change the system text that comes before Anthropic's cache marks.
+ * a new plugin release must not change the system text that comes before Anthropic's cache marks.
  *
  * Two fixture releases hold the same plugin skills under different install paths. The real Mastra Code
  * workspace and the real core Agent build the system messages, and an in-process mock model captures
@@ -23,11 +23,11 @@ import * as workspaceModule from '../workspace.js';
 const { getDynamicWorkspace } = workspaceModule;
 
 const SKILLS: Record<string, string> = {
-  'member-plan': '---\nname: member-plan\ndescription: Plan the work.\n---\n\n# Plan\n',
+  'plan-work': '---\nname: plan-work\ndescription: Plan the work.\n---\n\n# Plan\n',
   review: '---\nname: review\ndescription: Review a change.\n---\n\n# Review\n',
 };
-const REFERENCE = { dir: 'member-plan', file: 'references/notes.md', text: 'Plan notes.\n' };
-const PLAN_LOCATION = 'plugin:director/member-plan/SKILL.md';
+const REFERENCE = { dir: 'plan-work', file: 'references/notes.md', text: 'Plan notes.\n' };
+const PLAN_LOCATION = 'plugin:tools/plan-work/SKILL.md';
 
 function toStream(chunks: any[]) {
   return new ReadableStream({
@@ -68,13 +68,13 @@ function firstDifference(a: string[], b: string[]): number {
   return -1;
 }
 
-describe('plugin skill paths in the system prompt (r722)', () => {
+describe('plugin skill paths in the system prompt', () => {
   let base: string;
   let project: string;
   let home: string;
 
   beforeEach(async () => {
-    base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mc-r722-skill-paths-')));
+    base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mc-skill-paths-')));
     project = path.join(base, 'project');
     home = path.join(base, 'home');
     await fs.mkdir(project, { recursive: true });
@@ -86,7 +86,7 @@ describe('plugin skill paths in the system prompt (r722)', () => {
   });
 
   async function makeRelease(sha: string, overrides: Record<string, string> = {}): Promise<string> {
-    const root = path.join(base, 'releases', 'director', sha, 'skills');
+    const root = path.join(base, 'releases', 'tools', sha, 'skills');
     for (const [dir, text] of Object.entries({ ...SKILLS, ...overrides })) {
       await fs.mkdir(path.join(root, dir), { recursive: true });
       await fs.writeFile(path.join(root, dir, 'SKILL.md'), text);
@@ -103,7 +103,7 @@ describe('plugin skill paths in the system prompt (r722)', () => {
       homeDir: home,
       sandboxAllowedPaths: [],
       pluginSkillPaths: [root],
-      pluginSkillRoots: [{ pluginId: 'director', path: root }],
+      pluginSkillRoots: [{ pluginId: 'tools', path: root }],
     });
     requestContext.set('controller', { modeId: 'build', getState, session: { state: { get: getState } } });
     return requestContext;
@@ -119,8 +119,8 @@ describe('plugin skill paths in the system prompt (r722)', () => {
     const prompts: any[][] = [];
     let capturedTools: unknown;
     const agent = new Agent({
-      id: 'r722-agent',
-      name: 'r722 agent',
+      id: 'skill-paths-agent',
+      name: 'skill paths agent',
       instructions: 'You are a test agent.',
       // The same skills processor the Mastra Code agent configures for each request.
       inputProcessors: ({ requestContext }) => {
@@ -172,22 +172,21 @@ describe('plugin skill paths in the system prompt (r722)', () => {
     const systemB = systemOf(b.prompt);
     const differs = firstDifference(systemA, systemB);
     // The byte-stability check comes first, so it is the assertion that fails when release paths leak in.
-    expect(differs === -1, `R722-BYTES: system messages differ between releases at message ${differs}`).toBe(true);
-    expect(systemA.join('\n').includes('releases/director/aaaa'), 'system text names release aaaa').toBe(false);
+    expect(differs === -1, `BYTES: system messages differ between releases at message ${differs}`).toBe(true);
+    expect(systemA.join('\n').includes('releases/tools/aaaa'), 'system text names release aaaa').toBe(false);
     // Tools come before system text in an Anthropic request, so they must not name the release either.
-    expect(a.tools.includes('releases/director/aaaa'), 'tools name release aaaa').toBe(false);
+    expect(a.tools.includes('releases/tools/aaaa'), 'tools name release aaaa').toBe(false);
     expect(b.tools === a.tools, 'tool definitions differ between releases').toBe(true);
   });
 
   it('still names the plugin skills and the plugin folder access in the prompt', async () => {
     const { prompt } = await turnFor(await makeRelease('aaaa'));
     const system = systemOf(prompt).join('\n');
-    expect(system.includes(`<location>${PLAN_LOCATION}</location>`), 'catalog lacks member-plan location').toBe(true);
-    expect(
-      system.includes('<location>plugin:director/review/SKILL.md</location>'),
-      'catalog lacks review location',
-    ).toBe(true);
-    expect(system.includes('the skills folder of plugin "director"'), 'filesystem text lacks plugin label').toBe(true);
+    expect(system.includes(`<location>${PLAN_LOCATION}</location>`), 'catalog lacks plan-work location').toBe(true);
+    expect(system.includes('<location>plugin:tools/review/SKILL.md</location>'), 'catalog lacks review location').toBe(
+      true,
+    );
+    expect(system.includes('the skills folder of plugin "tools"'), 'filesystem text lacks plugin label').toBe(true);
   });
 
   it('puts the same cache marks in the same places, and the plugin text sits inside the marked prefix', async () => {
@@ -206,18 +205,18 @@ describe('plugin skill paths in the system prompt (r722)', () => {
 
     const prefix = (marked: any[]) => marked.slice(0, memoryIndex).map(m => JSON.stringify(m));
     const differs = firstDifference(prefix(a.marked), prefix(b.marked));
-    expect(differs === -1, `R722-PREFIX: marked prefix differs between releases at message ${differs}`).toBe(true);
+    expect(differs === -1, `PREFIX: marked prefix differs between releases at message ${differs}`).toBe(true);
   });
 
   it('still changes the prompt when a skill itself changes (negative control)', async () => {
     const a = await turnFor(await makeRelease('aaaa'));
     const changed = await turnFor(
-      await makeRelease('cccc', { 'member-plan': '---\nname: member-plan\ndescription: Plan it differently.\n---\n' }),
+      await makeRelease('cccc', { 'plan-work': '---\nname: plan-work\ndescription: Plan it differently.\n---\n' }),
     );
     const systemA = systemOf(a.prompt);
     const systemC = systemOf(changed.prompt);
     const differing = systemA.flatMap((text, i) => (text === systemC[i] ? [] : [i]));
-    expect(differing.length, 'R722-CONTROL: number of system messages that differ').toBe(1);
+    expect(differing.length, 'CONTROL: number of system messages that differ').toBe(1);
     expect(systemA[differing[0]!]!.includes('<available_skills>'), 'the differing message is not the catalog').toBe(
       true,
     );
@@ -235,22 +234,22 @@ describe('plugin skill paths in the system prompt (r722)', () => {
   it('resolves a listed location to the release this workspace loaded, even after a newer one appears', async () => {
     const rootA = await makeRelease('aaaa');
     const { workspace: workspaceA } = await turnFor(rootA);
-    const rootB = await makeRelease('bbbb', { 'member-plan': '---\nname: member-plan\ndescription: Newer.\n---\n' });
+    const rootB = await makeRelease('bbbb', { 'plan-work': '---\nname: plan-work\ndescription: Newer.\n---\n' });
 
     const fromA = await workspaceA.skills!.get(PLAN_LOCATION);
-    expect(fromA?.path).toBe(path.join(rootA, 'member-plan'));
+    expect(fromA?.path).toBe(path.join(rootA, 'plan-work'));
     expect(fromA?.description).toBe('Plan the work.');
 
     const { workspace: workspaceB } = await turnFor(rootB);
-    expect((await workspaceB.skills!.get(PLAN_LOCATION))?.path).toBe(path.join(rootB, 'member-plan'));
-    expect((await workspaceA.skills!.get('plugin:director/review/SKILL.md'))?.path).toBe(path.join(rootA, 'review'));
+    expect((await workspaceB.skills!.get(PLAN_LOCATION))?.path).toBe(path.join(rootB, 'plan-work'));
+    expect((await workspaceA.skills!.get('plugin:tools/review/SKILL.md'))?.path).toBe(path.join(rootA, 'review'));
   });
 
   it('activates a plugin skill through the skill tool by its listed location, and the result names no path', async () => {
     const root = await makeRelease('aaaa');
     const { toolResult } = await turnFor(root, { name: 'skill', input: { name: PLAN_LOCATION } });
     expect(toolResult !== undefined, 'the skill tool returned no result').toBe(true);
-    expect(toolResult!.includes('# Plan'), `R722-SKILL: skill tool did not load ${PLAN_LOCATION}`).toBe(true);
+    expect(toolResult!.includes('# Plan'), `SKILL: skill tool did not load ${PLAN_LOCATION}`).toBe(true);
     expect(toolResult!.includes(root), 'skill tool result names the release folder').toBe(false);
   });
 
@@ -261,7 +260,7 @@ describe('plugin skill paths in the system prompt (r722)', () => {
       input: { skillName: PLAN_LOCATION, path: REFERENCE.file },
     });
     expect(toolResult !== undefined, 'skill_read returned no result').toBe(true);
-    expect(toolResult!.includes('Plan notes.'), `R722-READ: skill_read did not read ${REFERENCE.file}`).toBe(true);
+    expect(toolResult!.includes('Plan notes.'), `READ: skill_read did not read ${REFERENCE.file}`).toBe(true);
   });
 
   it('keeps the plugin folder exactly as accessible as before, with no links added', async () => {
@@ -269,10 +268,10 @@ describe('plugin skill paths in the system prompt (r722)', () => {
     const { workspace } = await turnFor(root);
     const filesystem = workspace.filesystem as any;
     expect((filesystem.allowedPaths as string[]).includes(root), 'plugin folder is no longer allowed').toBe(true);
-    const text = await filesystem.readFile(path.join(root, 'member-plan', 'SKILL.md'), { encoding: 'utf-8' });
+    const text = await filesystem.readFile(path.join(root, 'plan-work', 'SKILL.md'), { encoding: 'utf-8' });
     expect(String(text).includes('# Plan'), 'plugin skill file is not readable').toBe(true);
     // The temp folder is itself an allowed path, so probe a path outside it (nothing is created there).
-    await expect(filesystem.readFile('/var/empty/r722-not-allowed/x.txt')).rejects.toThrow(/Permission|access/i);
+    await expect(filesystem.readFile('/var/empty/not-allowed/x.txt')).rejects.toThrow(/Permission|access/i);
     // Nothing in the test folder (releases, project, home) became a link.
     const entries = await fs.readdir(base, { recursive: true, withFileTypes: true });
     const links = entries.filter(entry => entry.isSymbolicLink()).map(entry => path.join(entry.parentPath, entry.name));
