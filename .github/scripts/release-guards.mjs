@@ -150,7 +150,9 @@ async function checkChecks({ sha }) {
 
   // This job is itself a check run on <sha>, as is any earlier publish attempt.
   const ownSuites = new Set(
-    [...(await publishRuns(head)), ...(tested === head ? [] : await publishRuns(tested))].map(run => run.check_suite_id),
+    [...(await publishRuns(head)), ...(tested === head ? [] : await publishRuns(tested))].map(
+      run => run.check_suite_id,
+    ),
   );
   const runs = (await githubAll(`/commits/${tested}/check-runs?filter=latest`, 'check_runs')).filter(
     run => !ownSuites.has(run.check_suite?.id),
