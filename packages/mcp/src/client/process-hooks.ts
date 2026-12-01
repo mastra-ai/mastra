@@ -214,9 +214,17 @@ function installMissingHooks(): void {
  * that refuses a single `process.off` cannot keep the rest installed (#30820). A listener that
  * could not be removed stays tracked, so a later registration adds no duplicate and a later
  * release retries it (#29547).
+ *
+ * `report` runs synchronously between removals, and a host's release-error handler may connect a
+ * new client there. That reentrant registration reinstalls the events already removed and relies
+ * on the ones still tracked, so the loop stops as soon as any registration is live instead of
+ * stripping the events the new client needs (#29547).
  */
 function removeInstalledHooks(report: (event: string, error: unknown) => void): void {
   for (const hook of eventHooks) {
+    // A registration added by `report` needs the listeners that are still installed, so a live
+    // registration ends the removal rather than leaving the new client partially covered.
+    if (registrations.size > 0) return;
     if (!installedEvents.has(hook.event)) continue;
     try {
       hook.unlisten();

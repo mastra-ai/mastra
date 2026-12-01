@@ -3,8 +3,9 @@ import { registerProcessHook } from '../client/process-hooks.js';
 // Drives the private process-lifecycle owner directly, with no MCP connection, so its exit
 // contract can be checked on its own (#29547): the async `beforeExit` teardown and the exit code
 // it preserves, the `wait` bound on a callback that never settles, the synchronous explicit-exit
-// and PM2 `shutdown` paths, the stdio flush before a manual exit, and the second signal it has to
-// absorb while a teardown is already running.
+// and PM2 `shutdown` paths, the stdio flush before a manual exit, the second signal it has to
+// absorb while a teardown is already running, and a release whose error reporter synchronously
+// registers another client.
 const mode = process.argv[2] ?? 'before-exit';
 
 if (mode === 'before-exit') {
@@ -56,6 +57,44 @@ if (mode === 'before-exit') {
     },
     { wait: 5000 },
   );
+  console.log('host: READY');
+} else if (mode === 'reentrant-release') {
+  // A host that refuses the SIGTERM removal once and, from the release-error reporter, restores
+  // `process.off` and synchronously registers a second client. That reentrant registration
+  // reinstalls the events removed earlier and relies on the ones still tracked, so the removal
+  // loop has to stop and leave the new client a full listener set; releasing it then removes the
+  // whole set again (#29547).
+  const countedEvents = ['beforeExit', 'SIGINT', 'SIGTERM', 'SIGHUP', 'exit', 'message'] as const;
+  const listenerCounts = () => Object.fromEntries(countedEvents.map(event => [event, process.listenerCount(event)]));
+  const report = (stage: string) => console.log(`host: counts ${stage} ${JSON.stringify(listenerCounts())}`);
+
+  const originalOff = process.off.bind(process);
+  let refused = false;
+  process.off = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+    if (event === 'SIGTERM' && !refused) {
+      refused = true;
+      throw new Error('process.off refused by host');
+    }
+    return originalOff(event, listener);
+  }) as typeof process.off;
+
+  report('baseline');
+
+  let releaseSecond: (() => void) | undefined;
+  const releaseFirst = registerProcessHook(async () => {}, {
+    wait: 5000,
+    onReleaseError: event => {
+      if (event !== 'SIGTERM') return;
+      process.off = originalOff as typeof process.off;
+      releaseSecond = registerProcessHook(async () => {}, { wait: 5000 });
+    },
+  });
+  releaseFirst();
+  report('reentered');
+
+  releaseSecond?.();
+  report('after-final-release');
+
   console.log('host: READY');
 } else {
   throw new Error(`unknown mode: ${mode}`);

@@ -3,8 +3,9 @@
  * exit contract can be checked on its own: a graceful `beforeExit` runs the async teardown and
  * preserves the host's exit code, a callback that never settles is cut off by its `wait`, an
  * explicit `process.exit()` and the PM2 `shutdown` message stay synchronous, a buffered write
- * reaches the parent before a manual exit, and a second signal during a teardown is absorbed
- * instead of reaching Node's default handler (#29547).
+ * reaches the parent before a manual exit, a second signal during a teardown is absorbed
+ * instead of reaching Node's default handler, and a release whose error reporter registers
+ * another client leaves that client a full listener set (#29547).
  */
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,14 @@ const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 const hostScript = fileURLToPath(new URL('../__fixtures__/process-hook-exit-host.ts', import.meta.url));
 
 const TIMEOUT_MS = 15_000;
+
+/** Reads a listener-count payload the host printed behind a `host: counts <stage> ` prefix. */
+function hostCounts(stdout: string, stage: string): Record<string, number> {
+  const prefix = `host: counts ${stage} `;
+  const line = stdout.split('\n').find(candidate => candidate.startsWith(prefix));
+  expect(line, `the host printed no "${prefix}" line`).toBeDefined();
+  return JSON.parse((line ?? '').slice(prefix.length)) as Record<string, number>;
+}
 
 /** Runs the exit host for one mode, optionally sending an IPC message once it is ready, or one
  *  signal per marker as the marker appears in its output. */
@@ -131,4 +140,17 @@ describe.skipIf(process.platform === 'win32')('process lifecycle owner', () => {
     },
     TIMEOUT_MS,
   );
+
+  it('keeps a full listener set when the release-error reporter registers another client', async () => {
+    const { code, stdout } = await runExitHost('reentrant-release');
+    const baseline = hostCounts(stdout, 'baseline');
+    const live = Object.fromEntries(Object.keys(baseline).map(event => [event, baseline[event] + 1]));
+
+    // The reporter synchronously registered a new client, so the removal loop stopped instead of
+    // stripping the events that client needs: every owned event keeps one listener.
+    expect(hostCounts(stdout, 'reentered')).toEqual(live);
+    // Releasing that registration removes the whole set again.
+    expect(hostCounts(stdout, 'after-final-release')).toEqual(baseline);
+    expect(code).toBe(0);
+  }, TIMEOUT_MS);
 });
