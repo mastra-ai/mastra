@@ -4918,10 +4918,6 @@ export class Session<TState = unknown> {
    * by every other thread in the session.
    */
   resolveToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
-    return this.#resolveExplicitToolApproval(toolName, scope) ?? 'ask';
-  }
-
-  #resolveExplicitToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy | undefined {
     const { threadId, state } =
       typeof scope === 'string' || scope === undefined
         ? { threadId: scope, state: this.state.get() as Record<string, unknown> }
@@ -4944,7 +4940,7 @@ export class Session<TState = unknown> {
       if (categoryPolicy) return categoryPolicy;
     }
 
-    return undefined;
+    return 'ask';
   }
 
   /**

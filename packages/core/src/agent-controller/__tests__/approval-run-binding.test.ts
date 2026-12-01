@@ -109,7 +109,7 @@ async function processSubscribedChunks(
     unsubscribe: () => {},
   };
 
-  session.stream.attach({ subscription: subscription as any, key: 'test-agent:test-resource:thread-a' } as any);
+  session.stream.attach({ subscription: subscription as any, key: 'test-agent:test-resource:thread-a' });
   await session.processSubscribedThreadStream(subscription as any);
 }
 
