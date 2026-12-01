@@ -1433,7 +1433,15 @@ export class AgentChannels {
     }
     if (!has('chat-channel-render')) processors.push(new ChatChannelOutputProcessor(this));
     if (this.replyModeEnabled && !has(REPLY_STREAM_PROCESSOR_ID)) {
-      processors.push(new ChannelReplyStreamProcessor(requestContext => this.resolveRunRender(requestContext)));
+      processors.push(
+        new ChannelReplyStreamProcessor(
+          requestContext => this.resolveRunRender(requestContext),
+          requestContext => {
+            const platform = (requestContext.get('channel') as ChannelContext | undefined)?.platform;
+            return !!platform && !!this.adapterConfigs[platform]?.replyMode;
+          },
+        ),
+      );
     }
     return processors;
   }

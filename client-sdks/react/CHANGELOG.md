@@ -1,5 +1,21 @@
 # @mastra/react
 
+## 1.17.0-alpha.17
+
+### Minor Changes
+
+- Added `useBoardAgents(factoryProjectId)`, which reads the agents a Factory board phase may name, the default agent first. It reads the same query as `useBoardCatalog`, so using both sends one request. ([#32034](https://github.com/mastra-ai/mastra/pull/32034))
+
+  ```tsx
+  const { data: agents } = useBoardAgents(projectId);
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`d8aef52`](https://github.com/mastra-ai/mastra/commit/d8aef52d0a5c365ecc70a3855aa2b06636c310ec), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b)]:
+  - @mastra/core@1.87.0-alpha.17
+  - @mastra/client-js@1.63.0-alpha.17
+
 ## 1.17.0-alpha.16
 
 ### Patch Changes
