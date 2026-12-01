@@ -7,7 +7,9 @@ import { digest } from './policy.ts';
 import {
   ApprovalRepository,
   NOTIFICATIONS,
+  PROVIDER_PAUSES,
   REQUESTS,
+  type ProviderPause,
   type ApprovalNotification,
   type ApprovalRequest,
   type ApprovalRequestMetadata,
@@ -91,7 +93,14 @@ export class NotificationCoordinator {
     }));
   }
 
+  private observePause(pause: ProviderPause | null): void {
+    if (!pause) return;
+    this.providerRetryAt = Math.max(this.providerRetryAt, pause.rateLimitRetryAt);
+    this.dailyQuotaRetryAt = Math.max(this.dailyQuotaRetryAt, pause.dailyQuotaRetryAt);
+  }
+
   private async pass(): Promise<void> {
+    this.observePause(await this.options.repository.providerPause(this.options.email.identity));
     const now = this.time();
     const pause =
       now < this.dailyQuotaRetryAt
@@ -303,7 +312,8 @@ export class NotificationCoordinator {
         );
         return { attention: 'retry-window-ended' };
       }
-      if (at < Math.max(this.providerRetryAt, this.dailyQuotaRetryAt)) return null;
+      this.observePause(await ops.findOne<ProviderPause>(PROVIDER_PAUSES, { providerIdentity: email.identity }));
+      if (this.time() < Math.max(this.providerRetryAt, this.dailyQuotaRetryAt)) return null;
       const firstAttemptAt = row.firstAttemptAt ?? at;
       const cutoff = Math.min(current.expiresAt, firstAttemptAt + PROVIDER_WINDOW_MS);
       const claim: ApprovalNotification = {
@@ -417,7 +427,12 @@ export class NotificationCoordinator {
     }
     if (outcome.status === 'retry' && outcome.category === 'rate-limit' && outcome.retryAfterMs !== undefined)
       this.providerRetryAt = Math.max(this.providerRetryAt, outcomeAt + outcome.retryAfterMs);
-    await this.finish(request, claim, outcome, attemptAt, outcomeAt, previous.firstAttemptAt);
+    const pause =
+      outcome.status === 'retry' &&
+      (outcome.category === 'daily-quota' || (outcome.category === 'rate-limit' && outcome.retryAfterMs !== undefined))
+        ? { rateLimitRetryAt: this.providerRetryAt, dailyQuotaRetryAt: this.dailyQuotaRetryAt }
+        : undefined;
+    await this.finish(request, claim, outcome, attemptAt, outcomeAt, previous.firstAttemptAt, pause);
   }
 
   private async finish(
@@ -427,8 +442,17 @@ export class NotificationCoordinator {
     attemptAt: number,
     outcomeAt: number,
     previousFirstAttemptAt: number | null,
+    pause?: Pick<ProviderPause, 'rateLimitRetryAt' | 'dailyQuotaRetryAt'>,
   ): Promise<void> {
     const event = await this.options.repository.transaction(async ops => {
+      if (pause) {
+        const providerIdentity = this.options.email.identity;
+        await ops.upsertOne<ProviderPause>(PROVIDER_PAUSES, ['providerIdentity'], { providerIdentity });
+        await ops.updateAtomic<ProviderPause>(PROVIDER_PAUSES, { providerIdentity }, current => ({
+          rateLimitRetryAt: Math.max(current.rateLimitRetryAt, pause.rateLimitRetryAt),
+          dailyQuotaRetryAt: Math.max(current.dailyQuotaRetryAt, pause.dailyQuotaRetryAt),
+        }));
+      }
       const row = await ops.findOne<ApprovalNotification>(NOTIFICATIONS, { approvalId: request.id });
       const current = await ops.findOne<ApprovalRequest>(REQUESTS, { id: request.id });
       if (!row || !current || row.claimVersion !== claim.claimVersion) return null;

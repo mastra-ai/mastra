@@ -583,10 +583,12 @@ test('exhausted daily quota pauses queued sends while approval deadlines still a
   const older = await fixture.pending();
   fixture.provider.replies.push('reset-before-acceptance');
   await fixture.delivery.reconcile();
-  fixture.setTime((await repository.notification(older.id))!.nextAttemptAt!);
-  fixture.provider.replies.push({ status: 429, name: 'rate_limit_exceeded', headers: { 'Retry-After': '86398' } });
-  await fixture.coordinator(fixture.runtime).reconcile();
-  assert.equal((await repository.notification(older.id))?.nextAttemptAt, midnight - 2_000);
+  // Seed an independently delayed retry without imposing a shared provider pause.
+  await fixture.runtime.storage.ops.updateMany(
+    NOTIFICATIONS,
+    { approvalId: older.id },
+    { nextAttemptAt: midnight - 2_000 },
+  );
 
   fixture.setTime(midnight - 5_000);
   const quotaExceeded = await fixture.pending(fixture.runtime, 4_000);
@@ -597,7 +599,7 @@ test('exhausted daily quota pauses queued sends while approval deadlines still a
   const expiring = await fixture.pending(fixture.runtime, 2_000);
   const queued = await fixture.pending();
   await fixture.delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 3);
+  assert.equal(fixture.provider.requests.length, 2);
   for (const request of [expiring, queued]) {
     const row = await repository.notification(request.id);
     assert.equal(row?.state, 'queued');
@@ -617,14 +619,14 @@ test('exhausted daily quota pauses queued sends while approval deadlines still a
   const ended = await repository.notification(older.id);
   assert.equal(ended?.state, 'attention_required');
   assert.equal(ended.errorCategory, 'retry-window-ended');
-  assert.equal(ended.attempts, 2);
+  assert.equal(ended.attempts, 1);
 
   fixture.setTime(midnight - 1);
   await fixture.delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 3);
+  assert.equal(fixture.provider.requests.length, 2);
   fixture.setTime(midnight);
   await fixture.delivery.reconcile();
-  assert.equal(fixture.provider.requests.length, 4);
+  assert.equal(fixture.provider.requests.length, 3);
   assert.equal((await repository.notification(queued.id))?.state, 'accepted');
 });
 
@@ -638,12 +640,16 @@ test('a longer quota pause respects the approval deadline after a definite rejec
   const { repository } = fixture.runtime;
   assert.equal((await repository.notification(request.id))?.nextAttemptAt, midnight);
 
-  fixture.setTime(midnight - 1_000);
+  fixture.setTime(midnight);
   await fixture.pending();
+  // Wait for the existing provider pause, then let a different request extend it.
+  await fixture.runtime.storage.ops.updateMany(
+    NOTIFICATIONS,
+    { approvalId: request.id },
+    { nextAttemptAt: midnight + 500 },
+  );
   const delivery = fixture.coordinator(fixture.runtime);
   fixture.provider.replies.push({ status: 429, name: 'daily_quota_exceeded', headers: { 'Retry-After': '5' } });
-  await delivery.reconcile();
-  fixture.setTime(midnight);
   await delivery.reconcile();
   assert.equal(fixture.provider.requests.length, 2);
   assert.equal((await repository.notification(request.id))?.state, 'retry_due');
@@ -816,6 +822,30 @@ test('a rate limit retry waits for Retry-After and still has to fit before expir
   }
 });
 
+test('a restarted email worker honors the provider pause for other approvals', async t => {
+  const fixture = await setup(t);
+  const first = await fixture.pending();
+  const now = fixture.time();
+  fixture.provider.replies.push({
+    status: 429,
+    name: 'rate_limit_exceeded',
+    headers: { 'Retry-After': '30' },
+  });
+  await fixture.delivery.reconcile();
+  assert.equal((await fixture.runtime.repository.notification(first.id))?.nextAttemptAt, now + 30_000);
+
+  const second = await fixture.pending();
+  const restarted = fixture.open();
+  fixture.setTime(now + 1_000);
+  await restarted.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 1);
+  assert.equal((await restarted.runtime.repository.notification(second.id))?.attempts, 0);
+  fixture.setTime(now + 30_000);
+  await restarted.delivery.reconcile();
+  assert.equal(fixture.provider.requests.length, 3);
+  assert.equal((await restarted.runtime.repository.notification(second.id))?.state, 'accepted');
+});
+
 test('a rate limit received during another claim commit defers that send without consuming an attempt', t =>
   verifyLimitDuringClaim(t, 'rate-limit'));
 
@@ -891,7 +921,7 @@ async function verifyLimitDuringClaim(t: TestContext, quota: 'rate-limit' | 'dai
     leaseMs: 15_000,
     render: async input => {
       if (new URL(input.approveUrl).pathname.split('/')[2] === second.id) {
-        await until(async () => fixture.provider.held.length > 0, Boolean, 5_000);
+        await until(async () => fixture.provider.requests.length > requestsBefore, Boolean, 5_000);
       }
       return renderApprovalEmail(input);
     },

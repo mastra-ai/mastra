@@ -7,6 +7,7 @@ import type { ApprovalCorrelation, ApprovalProposal } from './policy.ts';
 export const REQUESTS = 'approval_requests';
 /** Template-owned notification eligibility rows. Delivery is handled separately. */
 export const NOTIFICATIONS = 'approval_notifications';
+export const PROVIDER_PAUSES = 'approval_provider_pauses';
 /** Template-owned durable native dispatch queue. Recording a decision does not execute work. */
 export const DISPATCHES = 'approval_dispatches';
 /** One logical simulated result per immutable approval. */
@@ -40,6 +41,12 @@ export interface ApprovalNotification extends Record<string, unknown> {
   acceptedId: string | null;
   errorCategory: string | null;
 }
+export interface ProviderPause extends Record<string, unknown> {
+  providerIdentity: string;
+  rateLimitRetryAt: number;
+  dailyQuotaRetryAt: number;
+}
+
 /** Persisted immutable proposal, token bindings and mutable approval lifecycle. */
 export interface ApprovalRequest extends ApprovalCorrelation, Record<string, unknown> {
   /** Stable approval UUID, unique across workflow checkpoints. */
@@ -160,6 +167,14 @@ const schemas: CollectionSchema[] = [
       errorCategory: { type: 'text', nullable: true },
     },
     indexes: [{ name: 'approval_notification_state_first_attempt', columns: ['state', 'firstAttemptAt'] }],
+  },
+  {
+    name: PROVIDER_PAUSES,
+    columns: {
+      providerIdentity: { type: 'text', primaryKey: true },
+      rateLimitRetryAt: { type: 'bigint', default: 0 },
+      dailyQuotaRetryAt: { type: 'bigint', default: 0 },
+    },
   },
   {
     name: DISPATCHES,
@@ -311,6 +326,12 @@ export class ApprovalRepository {
   async notification(id: string): Promise<ApprovalNotification | null> {
     await this.initialize();
     return recoveryIO('read', () => this.storage.ops.findOne<ApprovalNotification>(NOTIFICATIONS, { approvalId: id }));
+  }
+
+  /** Reads the latest shared pause for this provider without claiming an approval. */
+  async providerPause(providerIdentity: string): Promise<ProviderPause | null> {
+    await this.initialize();
+    return recoveryIO('read', () => this.storage.ops.findOne<ProviderPause>(PROVIDER_PAUSES, { providerIdentity }));
   }
 
   /** Reads a durable logical result without performing work. */
