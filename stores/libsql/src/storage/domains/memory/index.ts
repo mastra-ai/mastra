@@ -1907,14 +1907,15 @@ export class MemoryLibSQL extends MemoryStorage {
   async setSignalRun({ threadId, runId }: { threadId: string; runId: string }): Promise<void> {
     assertNotQueueThreadId(threadId, 'setSignalRun');
     try {
-      // A run replacing a different one releases the rows queued behind it; the move reads the
+      // Any change of the recorded run releases the queued rows, also from none: a store that
+      // predates queued rows clears the run on close without releasing them. The move reads the
       // previous run before the second statement replaces it.
       await this.#write('setSignalRun', () =>
         this.#client.batch(
           [
             {
               sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ?
-                    WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT NULL AND "signalRunId" <> ?)`,
+                    WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT ?)`,
               args: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId), threadId, runId],
             },
             { sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = ? WHERE id = ?`, args: [runId, threadId] },

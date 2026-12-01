@@ -2387,8 +2387,9 @@ export class MemoryPG extends MemoryStorage {
         );
         if (!thread) return;
         await t.none(`UPDATE ${threadsTable} SET "signalRunId" = $2 WHERE id = $1`, [threadId, runId]);
-        // The run the queued rows waited for is gone.
-        if (thread.signalRunId !== null && thread.signalRunId !== runId) {
+        // The run the queued rows waited for is gone. With no run recorded, a store that predates
+        // queued rows closed it without releasing them.
+        if (thread.signalRunId !== runId) {
           await this.#releaseQueuedRows(t, messagesTable, threadId);
         }
       }, READ_COMMITTED);

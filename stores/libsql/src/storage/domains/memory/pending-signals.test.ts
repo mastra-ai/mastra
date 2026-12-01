@@ -154,6 +154,7 @@ async function signalColumns(url: string, ids: string[]) {
 
 const pendingThreadOf = (thread: { id: string }) => `mastra-queue:pending:${thread.id}`;
 const takenThreadOf = (thread: { id: string }) => `mastra-queue:taken:${thread.id}`;
+const queuedThreadOf = (thread: { id: string }) => `mastra-queue:queued:${thread.id}`;
 
 describe('LibSQL pending signals', () => {
   describe('schema', () => {
@@ -788,6 +789,37 @@ describe('LibSQL pending signals', () => {
       ).toEqual([claimed.id, pending.id]);
     } finally {
       await second.store.close();
+    }
+  });
+
+  // A process whose store predates queued rows clears the signal run on close without releasing
+  // them, leaving a queued row under a thread with no run.
+  it("releases a queued row left under a thread without a signal run to the next run's claim", async () => {
+    const url = tempDbUrl();
+    const { store, memory } = await openMemory(url);
+    const client = createClient({ url });
+    try {
+      const thread = await newThread(memory);
+      await memory.setSignalRun({ threadId: thread.id, runId: `run-${randomUUID()}` });
+      const queued = signalFor(thread);
+      expect(await memory.enqueuePendingSignal({ message: queued, queued: true })).toBe('accepted');
+      await client.execute({ sql: `UPDATE mastra_threads SET "signalRunId" = NULL WHERE id = ?`, args: [thread.id] });
+      expect(await signalColumns(url, [queued.id])).toEqual({
+        [queued.id]: { threadId: queuedThreadOf(thread), resourceId: null },
+      });
+
+      const runId = `run-${randomUUID()}`;
+      await memory.setSignalRun({ threadId: thread.id, runId });
+
+      expect(await signalColumns(url, [queued.id])).toEqual({
+        [queued.id]: { threadId: pendingThreadOf(thread), resourceId: null },
+      });
+      expect(
+        (await memory.claimPendingSignals({ threadId: thread.id, runId, consumedIds: [] })).map(message => message.id),
+      ).toEqual([queued.id]);
+    } finally {
+      client.close();
+      await store.close();
     }
   });
 });

@@ -860,7 +860,7 @@ export class InMemoryMemory extends MemoryStorage {
     assertNotQueueThreadId(threadId, 'setSignalRun');
     if (!this.db.threads.has(threadId)) return;
     const previous = this.db.signalRunIds.get(threadId);
-    if (previous !== undefined && previous !== runId) this.releaseQueuedRows(threadId);
+    if (previous !== runId) this.releaseQueuedRows(threadId);
     this.db.signalRunIds.set(threadId, runId);
   }
 

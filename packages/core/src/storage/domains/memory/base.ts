@@ -391,8 +391,9 @@ export abstract class MemoryStorage extends StorageDomain {
 
   /**
    * Record `runId` as the thread's signal run, replacing any previous one.
-   * When it replaces a different run, the thread's queued rows move to
-   * pending, since the run they waited for is gone. Changes no message.
+   * When the recorded run is not `runId`, none included, the thread's queued
+   * rows move to pending, since the run they waited for is gone. Recording
+   * the same run again leaves them queued. Changes no message.
    * Records nothing when the thread does not exist.
    * @experimental
    */
