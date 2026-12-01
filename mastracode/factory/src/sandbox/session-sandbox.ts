@@ -1,5 +1,6 @@
 import path from 'node:path';
 import {
+  CLONE_FAILED_MARKER_DIR,
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
@@ -76,6 +77,25 @@ export interface SessionSetupGate {
    * sandbox fails the same way and holds the session up while it does.
    */
   failedInBuild?: boolean;
+  /**
+   * True when the Factory's environment is built as a template and this
+   * build has no result for the setup command (it predates the command, or
+   * the repository joined after it). Setup commands run only in the
+   * environment build, so the boot leaves it for the next build.
+   */
+  notBuilt?: boolean;
+  /**
+   * The end of git's error output when the environment build couldn't clone,
+   * fetch or check out this repository. The build skipped its setup command;
+   * the boot doesn't run it either.
+   */
+  cloneFailedInBuild?: string;
+  /**
+   * The commit the checkout was on when the sandbox started, read before any
+   * sync moves it. On a sandbox created from the environment build, that is
+   * the commit the build ran this repository's setup command on.
+   */
+  startCommit?: string;
   /** Write the marker once the setup command succeeded. Best-effort. */
   markSetupDone: () => Promise<void>;
 }
@@ -107,6 +127,8 @@ export interface SessionEnvironmentGate {
   repos: SessionEnvironmentRepositoryGate[];
   /** Gate for `workspaceSetupCommand`; `setupDone` when there is no command or its marker matches. */
   workspace: SessionSetupGate;
+  /** This start created the sandbox, so its checkouts began where the environment build left them. */
+  created?: boolean;
 }
 
 /** The list-form session boot: run on every start, like `SessionSetupRun`. */
@@ -415,14 +437,60 @@ async function probeRepoSetup(
   root: string,
   repoDir: string,
   content: string,
-): Promise<'done' | 'failed-in-build' | 'missing'> {
+): Promise<{ setup: 'done' | 'failed-in-build' | 'missing'; commit?: string }> {
   const marker = `${root}/${repoSetupMarkerPath(repoDir)}`;
   const failed = `${root}/${SETUP_FAILED_MARKER_PATH}`;
+  // The checkout's commit rides along, read before the sync can move it.
   const probe = await sandbox.executeCommand!(
-    `test -d "${root}/${repoDir}/.git" && test -f "${marker}" && [ "$(cat "${marker}")" = ${shellQuote(content)} ] || exit 1; if grep -qxF -- ${shellQuote(repoDir)} "${failed}" 2>/dev/null; then exit ${SETUP_FAILED_IN_BUILD_EXIT_CODE}; fi`,
+    `test -d "${root}/${repoDir}/.git" && test -f "${marker}" && [ "$(cat "${marker}")" = ${shellQuote(content)} ] || exit 1; git -C "${root}/${repoDir}" rev-parse HEAD 2>/dev/null; if grep -qxF -- ${shellQuote(repoDir)} "${failed}" 2>/dev/null; then exit ${SETUP_FAILED_IN_BUILD_EXIT_CODE}; fi`,
   );
-  if (probe.exitCode === 0) return 'done';
-  return probe.exitCode === SETUP_FAILED_IN_BUILD_EXIT_CODE ? 'failed-in-build' : 'missing';
+  const sha = probe.stdout?.trim().split('\n')[0]?.trim();
+  const commit = sha && /^[0-9a-f]{40}$/.test(sha) ? sha : undefined;
+  const setup =
+    probe.exitCode === 0 ? 'done' : probe.exitCode === SETUP_FAILED_IN_BUILD_EXIT_CODE ? 'failed-in-build' : 'missing';
+  return { setup, ...(commit && setup !== 'missing' ? { commit } : {}) };
+}
+
+/**
+ * The commit each checkout is on, in one command for every directory. A
+ * directory git can't read is left out, and a command that can't run reads as
+ * no commits at all.
+ */
+export async function readCheckoutHeads(
+  sandbox: { executeCommand?: (command: string) => Promise<{ exitCode: number; stdout: string }> },
+  dirs: string[],
+): Promise<Map<string, string>> {
+  const heads = new Map<string, string>();
+  if (dirs.length === 0 || !sandbox.executeCommand) return heads;
+  const script = dirs.map(dir => `git -C ${shellQuote(dir)} rev-parse HEAD 2>/dev/null || echo`).join('; ');
+  const result = await sandbox.executeCommand(script).catch(() => undefined);
+  if (!result || result.exitCode !== 0) return heads;
+  const lines = result.stdout.split('\n');
+  dirs.forEach((dir, index) => {
+    const sha = lines[index]?.trim();
+    if (sha && /^[0-9a-f]{40}$/.test(sha)) heads.set(dir, sha);
+  });
+  return heads;
+}
+
+/**
+ * The repositories the environment build couldn't clone, with the end of
+ * git's error for each, in one command for the whole workspace. A probe that
+ * can't run reads as no failures, like the marker probes.
+ */
+async function probeCloneFailures(sandbox: WorkspaceSandbox, root: string): Promise<Map<string, string>> {
+  const dir = `${root}/${CLONE_FAILED_MARKER_DIR}`;
+  const probe = await sandbox.executeCommand!(
+    `[ -d "${dir}" ] || exit 0; for f in "${dir}"/*; do case "$f" in *.err) continue;; esac; [ -f "$f" ] || continue; printf '%s\\t' "$(basename "$f")"; tail -c 1000 "$f" | base64 | tr -d '\\n'; echo; done`,
+  ).catch(() => undefined);
+  const failures = new Map<string, string>();
+  if (probe?.exitCode !== 0) return failures;
+  for (const line of probe.stdout.split('\n')) {
+    const [repoDir, encoded] = line.split('\t');
+    if (!repoDir || encoded === undefined) continue;
+    failures.set(repoDir, Buffer.from(encoded, 'base64').toString('utf8').trim() || 'git exited with an error');
+  }
+  return failures;
 }
 
 /** Write a repository's marker and drop it from `setup-failed`. Best-effort, like `writeMarker`. */
@@ -472,30 +540,45 @@ export function createEnvironmentSetupHook(
   sessionId: string,
   repoFullName: string,
   environment: { repos: SessionEnvironmentRepository[]; workspaceSetupCommand?: string },
+  options: { setupOnlyInBuild?: boolean } = {},
 ): SandboxStartHook {
   const workspaceCommand = environment.workspaceSetupCommand?.trim() ? environment.workspaceSetupCommand : undefined;
   const workspaceMarker = workspaceCommand ? setupMarkerContent(workspaceCommand) : undefined;
-  return async ({ sandbox }) => {
+  return async ({ sandbox, outcome }) => {
     if (!sandbox.executeCommand) {
       throw new Error(`Sandbox '${sandbox.id}' cannot run the session setup: no executeCommand implementation`);
     }
     const workdir = await resolveSessionWorkdir(sessionId, sandbox, repoFullName);
     const root = path.posix.dirname(workdir);
     const repos: SessionEnvironmentRepositoryGate[] = [];
+    const cloneFailures = await timedPhase('workspace.clone-failures', () => probeCloneFailures(sandbox, root));
     for (const repo of environment.repos) {
       const repoDir = repositoryDirectoryName(repo.slug);
       const marker = repo.setupCommand?.trim() ? setupMarkerContent(repo.setupCommand) : undefined;
-      const setup = marker
+      const cloneFailedInBuild = cloneFailures.get(repoDir);
+      if (cloneFailedInBuild !== undefined) {
+        process.stderr.write(`[factory:setup] ${repo.slug}: couldn't be cloned in the environment build\n`);
+        repos.push({
+          ...repo,
+          dir: `${root}/${repoDir}`,
+          gate: { setupDone: false, cloneFailedInBuild, markSetupDone: () => Promise.resolve() },
+        });
+        continue;
+      }
+      const { setup, commit: startCommit } = marker
         ? await timedPhase(`workspace.setup-marker(${repoDir})`, () => probeRepoSetup(sandbox, root, repoDir, marker))
-        : 'done';
+        : { setup: 'done' as const, commit: undefined };
       const setupDone = setup === 'done';
       const failedInBuild = setup === 'failed-in-build';
+      const notBuilt = setup === 'missing' && options.setupOnlyInBuild === true;
       if (marker) {
         const outcome = setupDone
           ? 'marker matches, skipping setup command'
           : failedInBuild
             ? 'setup command failed in the environment build, not running it again'
-            : 'no matching marker, setup command will run';
+            : notBuilt
+              ? 'setup command is not in this environment build, leaving it to the next build'
+              : 'no matching marker, setup command will run';
         process.stderr.write(`[factory:setup] ${repo.slug}: ${outcome} (${root}/${repoSetupMarkerPath(repoDir)})\n`);
       }
       repos.push({
@@ -504,6 +587,8 @@ export function createEnvironmentSetupHook(
         gate: {
           setupDone,
           ...(failedInBuild ? { failedInBuild } : {}),
+          ...(notBuilt ? { notBuilt } : {}),
+          ...(startCommit ? { startCommit } : {}),
           markSetupDone: () => (marker ? writeRepoMarker(sandbox, root, repoDir, marker) : Promise.resolve()),
         },
       });
@@ -516,8 +601,10 @@ export function createEnvironmentSetupHook(
     await run(sandbox, {
       root,
       repos,
+      ...(outcome === 'created' ? { created: true } : {}),
       workspace: {
         setupDone: workspaceDone,
+        ...(!workspaceDone && options.setupOnlyInBuild ? { notBuilt: true } : {}),
         markSetupDone: () =>
           workspaceMarker ? writeWorkspaceMarker(sandbox, root, workspaceMarker) : Promise.resolve(),
       },

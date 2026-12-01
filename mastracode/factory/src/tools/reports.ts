@@ -457,6 +457,50 @@ export function createStageChangeNotifier({
   };
 }
 
+/**
+ * Tells a session whose command was refused for an environment build how the
+ * build ended, on the thread the session is on when the build ends. A session
+ * that isn't live isn't told; its next command gets the build's answer anyway.
+ */
+export function createEnvironmentBuildNotifier({
+  reporting,
+  currentThreadId,
+  logger = console,
+}: {
+  reporting: () => Promise<FactoryReporting | null>;
+  currentThreadId: (sessionId: string) => Promise<string | undefined>;
+  logger?: Pick<Console, 'info'>;
+}): (waiter: { sessionId: string }, message: string) => Promise<void> {
+  return async (waiter, message) => {
+    const resolved = await reporting();
+    const threadId = await currentThreadId(waiter.sessionId);
+    if (!resolved || !threadId) {
+      logger.info('[Mastra Factory] environment build waiter not told', {
+        sessionId: waiter.sessionId,
+        reason: resolved ? 'no-thread' : 'no-reporting',
+      });
+      return;
+    }
+    const result = await resolved.deliver(
+      { sessionId: waiter.sessionId, threadId },
+      {
+        kind: 'environment-build',
+        priority: 'medium',
+        summary: message,
+        payload: { message },
+        sourceId: waiter.sessionId,
+      },
+    );
+    if (result.delivered === 'skipped') {
+      logger.info('[Mastra Factory] environment build waiter not told', {
+        sessionId: waiter.sessionId,
+        threadId,
+        reason: result.reason,
+      });
+    }
+  };
+}
+
 /** Reports one run end of a session; the thread is the one the run used. */
 export type FactorySessionRunEndReporter = (input: {
   sessionId: string;

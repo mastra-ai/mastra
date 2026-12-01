@@ -18,7 +18,7 @@ Point the client at Gateway and prefix model IDs with `openai/`:
 +  baseURL: 'https://gateway-api.mastra.ai/v1',
  })
 
--  model: 'gpt-5.6-sol',
+-  model: '__AI_SDK_OPENAI_MODEL_BASE__',
 +  model: '__GATEWAY_OPENAI_MODEL_BASE__',
 ```
 
@@ -36,7 +36,7 @@ The Anthropic SDK appends `/v1/messages` to its base URL, so set the base URL wi
  })
 
 -  model: 'claude-sonnet-5-5',
-+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
++  model: '__MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__',
 ```
 
 ## From OpenRouter or Vercel AI Gateway

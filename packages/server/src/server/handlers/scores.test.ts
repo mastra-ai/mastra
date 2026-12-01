@@ -1,10 +1,11 @@
 import { createSampleScore } from '@internal/storage-test-utils';
 import { Agent } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/di';
+import { createScorer } from '@mastra/core/evals';
 import { Mastra } from '@mastra/core/mastra';
 import type { ScoresStorage, StoragePagination } from '@mastra/core/storage';
 import { InMemoryStore } from '@mastra/core/storage';
-import { createWorkflow } from '@mastra/core/workflows';
+import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { z } from 'zod/v4';
 import { HTTPException } from '../http-exception';
@@ -64,6 +65,60 @@ describe('Scores Handlers', () => {
         requestContext: new RequestContext(),
       });
       expect(result).toEqual({});
+    });
+
+    it('lists a scorer used on a workflow step once, under its id, with its registration and agent', async () => {
+      // The workflow loop keyed entries by scorer name while the agent and registered
+      // loops keyed by id, so a scorer with a display name landed under two keys.
+      const completeness = createScorer({
+        id: 'completeness-scorer',
+        name: 'Completeness Scorer',
+        description: 'Checks completeness',
+      }).generateScore(() => 1);
+
+      const scoredStep = createStep({
+        id: 'scored-step',
+        inputSchema: z.object({}),
+        outputSchema: z.object({}),
+        execute: async () => ({}),
+        scorers: { completeness: { scorer: completeness } },
+      });
+
+      const result = await LIST_SCORERS_ROUTE.handler({
+        ...createTestServerContext({
+          mastra: new Mastra({
+            logger: false,
+            storage: mockStorage,
+            scorers: { completeness },
+            workflows: {
+              'scored-workflow': createWorkflow({
+                id: 'scored-workflow',
+                inputSchema: z.object({}),
+                outputSchema: z.object({}),
+              })
+                .then(scoredStep)
+                .commit(),
+            },
+            agents: {
+              'scored-agent': new Agent({
+                id: 'scored-agent',
+                name: 'Scored Agent',
+                instructions: 'scored-agent',
+                model: {} as any,
+                scorers: { completeness: { scorer: completeness } },
+              }),
+            },
+          }),
+        }),
+        requestContext: new RequestContext(),
+      });
+
+      expect(Object.keys(result)).toEqual(['completeness-scorer']);
+      expect(result['completeness-scorer']).toMatchObject({
+        isRegistered: true,
+        agentIds: ['scored-agent'],
+        workflowIds: ['scored-workflow'],
+      });
     });
   });
 

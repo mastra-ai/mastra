@@ -12,8 +12,10 @@ export interface PanelPhaseGoal {
   maxRuns?: number;
 }
 
-/** What a working phase's agent loads and is told. */
+/** Which agent works a phase, and what it loads and is told. */
 export interface PanelPhaseRunner {
+  /** Unset on the default agent. */
+  agentId?: string;
   skill?: string;
   context?: string;
   instructions?: string;
@@ -50,6 +52,13 @@ export interface PanelSkill {
   description: string;
   /** Set when the skill fails to load. */
   error?: string;
+}
+
+/** An agent a phase can name, as the phase panel reads it. */
+export interface PanelAgent {
+  id: string;
+  /** What the panel calls the agent; without one it shows the id. */
+  name?: string;
 }
 
 /** A phase a rule can send to, its name resolved. */
