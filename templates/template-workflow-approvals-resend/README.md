@@ -15,13 +15,13 @@ Reviewers often work outside the app that started the workflow. Email brings the
 ## Prerequisites
 
 - **[OpenAI API key](https://platform.openai.com/api-keys)** for `OPENAI_API_KEY`.
-- **[Resend API key and sender](https://resend.com/api-keys)** for `RESEND_API_KEY` and `RESEND_FROM`. For a first run, use `onboarding@resend.dev` as the sender and your Resend account email as `DEMO_APPROVER_EMAIL`. Use a verified sending domain with click tracking disabled to test direct approval links for other recipients. [Local email setup](docs/troubleshoot-approvals.md#check-live-email-delivery)
-- **[ngrok account and CLI](https://ngrok.com/docs/start)** for local development only, with your account token configured locally. Set `APPROVAL_BASE_URL` to your assigned HTTPS origin and disable account-level Full Capture. [Local tunnel setup](docs/configure-environment-and-storage.md#local-tunnel-settings)
+- **[Resend API key and sender](https://resend.com/api-keys)** for `RESEND_API_KEY` and `RESEND_FROM`. For a first run, use `onboarding@resend.dev` as the sender and your Resend account email as `DEMO_APPROVER_EMAIL`. Use a verified sending domain with click tracking disabled to test direct approval links for other recipients. [Local email setup](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/troubleshoot-approvals.md#check-live-email-delivery)
+- **[ngrok account and CLI](https://ngrok.com/docs/start)** for local development only, with your account token configured locally. Set `APPROVAL_BASE_URL` to your assigned HTTPS origin and disable account-level Full Capture. [Local tunnel setup](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/configure-environment-and-storage.md#local-tunnel-settings)
 - **Approval signing secret** for `APPROVAL_SIGNING_SECRET`. Generate it during setup and keep the same value across restarts.
 
 ## Quickstart 🚀
 
-These steps run Studio locally. For a hosted first run, start with the [Mastra Platform deployment guide](docs/deploy-to-mastra-platform.md).
+These steps run Studio locally. For a hosted first run, start with the [Mastra Platform deployment guide](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/deploy-to-mastra-platform.md).
 
 1. **Clone the template**
    - Run `npx create-mastra@latest workflow-approvals-resend --template workflow-approvals-resend` to scaffold the project and install its dependencies.
@@ -38,27 +38,27 @@ These steps run Studio locally. For a hosted first run, start with the [Mastra P
 ## Try it out
 
 - **Decline a publication draft.** Run `ai-content-publishing` with `{"request":"Draft a launch announcement for a weekly inventory report"}`. Confirm **Decline** from the email and check that the run reports `protectedEffect: false`.
-- **Try the one-click demo.** Run `simulated-publication` with `{"reviewerEmail":"you@example.com","draftId":"demo-draft","revision":1}`. Use an inbox your sender can reach. The browser submits the selected decision automatically when the link opens. [Review modes and expected results](docs/configure-environment-and-storage.md#application-settings)
-- **Restart with an approval pending.** Start a run, wait for its email, then restart Mastra with the same database, origin, and signing secret. Use the original link before it expires and check that the same run resumes. [Operations and recovery](docs/troubleshoot-approvals.md#recover-after-a-restart)
+- **Try the one-click demo.** Run `simulated-publication` with `{"reviewerEmail":"you@example.com","draftId":"demo-draft","revision":1}`. Use an inbox your sender can reach. The browser submits the selected decision automatically when the link opens. [Review modes and expected results](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/configure-environment-and-storage.md#application-settings)
+- **Restart with an approval pending.** Start a run, wait for its email, then restart Mastra with the same database, origin, and signing secret. Use the original link before it expires and check that the same run resumes. [Operations and recovery](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/troubleshoot-approvals.md#recover-after-a-restart)
 
 ## Customization
 
 - Ask a coding agent to trace the proposal, approval, and outcome steps in `src/mastra/workflows/use-cases.ts` and propose a plan. For example, “Adapt this workflow to email a reviewer before scheduling a simulated data export.”
-- Change what reviewers see in `src/mastra/approvals/email.ts`, or reuse `createApprovalStep` in your own workflow. [Code walkthrough](docs/add-email-approval.md#build-the-workflow)
+- Change what reviewers see in `src/mastra/approvals/email.ts`, or reuse `createApprovalStep` in your own workflow. [Code walkthrough](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/add-email-approval.md#build-the-workflow)
 
 ## Documentation
 
-- [Local setup and example workflows](docs/configure-environment-and-storage.md#application-settings)
-- [Environment variables and database setup](docs/configure-environment-and-storage.md)
-- [Operations and recovery](docs/troubleshoot-approvals.md)
-- [Verified reviewer sessions](docs/add-email-approval.md#require-a-signed-in-reviewer)
+- [Local setup and example workflows](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/configure-environment-and-storage.md#application-settings)
+- [Environment variables and database setup](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/configure-environment-and-storage.md)
+- [Operations and recovery](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/troubleshoot-approvals.md)
+- [Verified reviewer sessions](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/add-email-approval.md#require-a-signed-in-reviewer)
 
 ## Deploy to Mastra Platform
 
 <a class="inline-block mt-3" href="https://projects.mastra.ai/~/projects/create/https:/github.com/mastra-ai/template-workflow-approvals-resend" aria-label="Deploy to Mastra Platform"><img src="https://svgbutton.com/v1/button.svg?paddingX=2&paddingY=2" alt="Deploy to Mastra Platform" width="114" height="38" /></a>
 
-Set `DATABASE_PROVIDER=turso` in the Deploy form and select **Create project**. Attach Turso to **production** while the first build runs. Once the deployment is **Ready**, use the **Server** origin from **Overview** for `APPROVAL_BASE_URL`. Save the production variables and select **Restart saved changes** before starting a workflow in **Studio**. [Deploy and verify an email decision](docs/deploy-to-mastra-platform.md)
+Set `DATABASE_PROVIDER=turso` in the Deploy form and select **Create project**. Attach Turso to **production** while the first build runs. Once the deployment is **Ready**, use the **Server** origin from **Overview** for `APPROVAL_BASE_URL`. Save the production variables and select **Restart saved changes** before starting a workflow in **Studio**. [Deploy and verify an email decision](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/docs/deploy-to-mastra-platform.md)
 
 ## About Mastra templates
 
-This template is being developed in the [Mastra fork](https://github.com/drantunes/mastra) to show how to add email review to a suspended workflow. [Contributing](CONTRIBUTING.md)
+This template is being developed in the [Mastra fork](https://github.com/drantunes/mastra) to show how to add email review to a suspended workflow. [Contributing](https://github.com/mastra-ai/mastra/blob/main/templates/template-workflow-approvals-resend/CONTRIBUTING.md)
