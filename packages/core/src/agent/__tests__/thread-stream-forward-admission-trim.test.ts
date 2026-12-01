@@ -82,6 +82,7 @@ async function forwardWhileLagging() {
     admitted = resolve;
   });
   const publish = pubsub.publish.bind(pubsub);
+  let idleBSignalId: string | undefined;
   pubsub.publish = async (topic: string, event: any) => {
     if (event.type === 'run-completed') completed.push(event.runId);
     await publish(topic, event);
@@ -89,11 +90,11 @@ async function forwardWhileLagging() {
     if (event.data?.type === 'signal-enqueued' && JSON.stringify(event.data.signal).includes('idle B')) {
       pubsub.pause();
     }
-    if (
-      event.data?.type === 'user-message-presentation' &&
-      ['pending', 'queued'].includes(event.data.chunk.data.metadata?.status) &&
-      JSON.stringify(event.data.chunk).includes('idle B')
-    ) {
+    if (event.data?.type === 'signal-enqueued' && JSON.stringify(event.data.signal).includes('idle B')) {
+      idleBSignalId = event.data.signal.id;
+    }
+    // The owner's admission, not the follower's own queued presentation.
+    if (event.data?.type === 'user-message-admitted' && event.data.signalId === idleBSignalId) {
       admitted();
     }
   };
