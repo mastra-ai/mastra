@@ -1,7 +1,7 @@
 import { createScorer } from '@mastra/core/evals';
 import nlp from 'compromise';
 import { getTextContentFromMastraDBMessage } from '../../utils';
-import { getStepInputText, getStepOutputText, isAgentRun } from '../step-text';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 function normalizeString(str: string): string {
   // Remove diacritics and convert to lowercase
@@ -92,9 +92,7 @@ export function createCompletenessScorer() {
       }
 
       const agentRun = isAgentRun(run);
-      const input = agentRun
-        ? run.input.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
-        : getStepInputText(run.input);
+      const input = getInputText(run.input);
       const output = agentRun
         ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
         : getStepOutputText(run.output);

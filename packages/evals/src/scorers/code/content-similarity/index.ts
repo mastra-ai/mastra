@@ -1,7 +1,7 @@
 import { createScorer } from '@mastra/core/evals';
 import stringSimilarity from 'string-similarity';
 import { getTextContentFromMastraDBMessage } from '../../utils';
-import { getStepInputText, getStepOutputText, isAgentRun } from '../step-text';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 interface ContentSimilarityOptions {
   ignoreCase?: boolean;
@@ -45,9 +45,7 @@ export function createContentSimilarityScorer(
   })
     .preprocess(async ({ run }) => {
       const agentRun = isAgentRun(run);
-      let processedInput = agentRun
-        ? run.input.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
-        : getStepInputText(run.input);
+      let processedInput = getInputText(run.input);
       let processedOutput = agentRun
         ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
         : getStepOutputText(run.output);
