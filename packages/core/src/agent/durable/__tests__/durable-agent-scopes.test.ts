@@ -13,6 +13,7 @@ import { MockStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { resolveAgentScopes } from '../../scopes';
+import { DurableStepIds } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
 import { prepareForDurableExecution } from '../preparation';
@@ -354,6 +355,34 @@ describe.each([
       outdatedServer: true,
     });
     expect(toolSeen).toEqual([['org:a']]);
+  });
+
+  it.each([
+    ['a string', 'org:a'],
+    ['an array holding a non-string', ['org:a', 42]],
+  ])('resume on a fresh process rejects persisted scopes that are %s as corrupted state', async (_, corrupted) => {
+    const storage = new MockStore();
+    const memory = new MockMemory({ storage: new InMemoryStore() });
+    const { initial } = await suspendForApproval(['org:a', 'resource:u1', 'thread:t1'], { memory }, storage);
+    initial.cleanup();
+    globalRunRegistry.clear();
+
+    // Corrupt the persisted scope set the way a broken serializer or manual edit would.
+    const workflowsStore = await storage.getStore('workflows');
+    const workflowName = DurableStepIds.AGENTIC_LOOP;
+    const snapshot: any = await workflowsStore!.loadWorkflowSnapshot({ workflowName, runId: initial.runId });
+    snapshot.context.input.requestContextEntries[MASTRA_SCOPES_KEY] = corrupted;
+    await workflowsStore!.persistWorkflowSnapshot({ workflowName, runId: initial.runId, snapshot });
+
+    const { agent } = approvalAgent({ memory }, true);
+    new Mastra({ logger: false, storage, agents: { scopedAgent: agent } });
+    const error = await agent.resume(initial.runId, { approved: true }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    // Corrupted persisted state is a system fault: no `details.status`, so servers answer 500.
+    expect(error).toMatchObject({ id: 'AGENT_SCOPES_INVALID', category: 'SYSTEM' });
+    expect((error as { details?: { status?: number } }).details?.status).toBeUndefined();
   });
 });
 
