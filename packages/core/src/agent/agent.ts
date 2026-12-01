@@ -4715,6 +4715,47 @@ export class Agent<
   }
 
   /**
+   * The stored version of this agent that `selector` picks. `undefined` means this agent runs as
+   * it is: there is no Mastra, this instance already carries an applied stored version (it is a
+   * fork from `Mastra.resolveVersionedAgent`), the resolver returned this instance, or resolution
+   * failed. A failure is logged with `failure` and the call continues on the current definition.
+   */
+  async #resolveStoredVersion(
+    selector: Parameters<Mastra['resolveVersionedAgent']>[1],
+    failure: string,
+    details: Record<string, unknown>,
+  ): Promise<Agent | undefined> {
+    if (!this.#mastra || this.#storedVersionApplied) return undefined;
+    try {
+      const resolved = await this.#mastra.resolveVersionedAgent(this as unknown as Agent, selector);
+      return resolved === (this as unknown as Agent) ? undefined : resolved;
+    } catch (error) {
+      this.logger.warn(failure, { ...details, error });
+      return undefined;
+    }
+  }
+
+  /**
+   * The stored version a durable run is pinned to, when this agent is not already on it. A run
+   * keeps the exact version it started on: rebuilding its tools, model, and instructions from what
+   * `this` resolves to now would hot-switch a status selector to the latest publish mid-run. A pin
+   * that no longer resolves (deleted while the run waited) leaves the run on the current definition
+   * rather than failing an approver or an unattended recovery.
+   */
+  async #resolvePinnedVersion(
+    pinnedVersionId: string | undefined,
+    runId: string,
+    purpose: 'resume' | 'recovery' | 'observe',
+  ): Promise<Agent | undefined> {
+    if (!pinnedVersionId || pinnedVersionId === this.toRawConfig()?.resolvedVersionId) return undefined;
+    return this.#resolveStoredVersion(
+      { versionId: pinnedVersionId },
+      `Failed to resolve pinned agent version for durable ${purpose}, using current definition`,
+      { agentId: this.id, runId, pinnedVersionId },
+    );
+  }
+
+  /**
    * Extract plain text lines from a single message's parts array.
    * Modeled after observational memory's formatObserverMessage — switches on
    * part type, emits role-prefixed text, and drops all metadata.
@@ -9016,7 +9057,7 @@ export class Agent<
     // selects it (by id or defaultStatus) and delegate execution to it. This
     // keeps direct programmatic calls consistent with HTTP routes and
     // sub-agent delegation, which already honor version overrides.
-    if ((mergedVersions || pinnedVersionId) && !this.#storedVersionApplied && this.#mastra) {
+    if (mergedVersions || pinnedVersionId) {
       const callSiteSelector = options.versions?.agents?.[this.id];
       const selfVersionSelector =
         // An explicit exact version at the call site is an operator escape hatch and wins
@@ -9025,30 +9066,25 @@ export class Agent<
         (pinnedVersionId ? { versionId: pinnedVersionId } : undefined) ??
         mergedVersions?.agents?.[this.id] ??
         (mergedVersions?.defaultStatus ? { status: mergedVersions.defaultStatus } : undefined);
-      if (selfVersionSelector) {
-        try {
-          const resolved = await this.#mastra.resolveVersionedAgent(this as unknown as Agent, selfVersionSelector);
-          if (resolved !== (this as unknown as Agent)) {
-            // Cast: reassembled options are exactly this method's input. The
-            // `unknown` annotation breaks the circular return-type inference
-            // of the self-recursion (TS7023).
-            const delegated: unknown = (resolved as unknown as this).#prepareAndStartPlainWorkflow<OUTPUT>({
-              methodType,
-              resumeContext,
-              _threadStreamPubSub,
-              ...options,
-              requestContext,
-            } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
-            return delegated as never;
-          }
-        } catch (versionError) {
-          this.logger.warn('Failed to resolve versioned agent for direct call, using code-defined default', {
-            agent: this.name,
-            agentId: this.id,
-            versionSelector: selfVersionSelector,
-            error: versionError,
-          });
-        }
+      const resolved =
+        selfVersionSelector &&
+        (await this.#resolveStoredVersion(
+          selfVersionSelector,
+          'Failed to resolve versioned agent for direct call, using code-defined default',
+          { agent: this.name, agentId: this.id, versionSelector: selfVersionSelector },
+        ));
+      if (resolved) {
+        // Cast: reassembled options are exactly this method's input. The
+        // `unknown` annotation breaks the circular return-type inference
+        // of the self-recursion (TS7023).
+        const delegated: unknown = (resolved as unknown as this).#prepareAndStartPlainWorkflow<OUTPUT>({
+          methodType,
+          resumeContext,
+          _threadStreamPubSub,
+          ...options,
+          requestContext,
+        } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
+        return delegated as never;
       }
     }
 
@@ -13345,38 +13381,15 @@ export class Agent<
     this.executionEngine.assertRecoveryActive();
 
     // A crashed run that was executing a stored version must recover on
-    // *that* version — rehydration rebuilds tools/model/instructions from
-    // whatever `this` currently resolves to, which for status selectors
-    // hot-switches to the latest publish (mirrors the resume() pin above).
-    // Resolution happens BEFORE lease acquisition so we never delegate to a
-    // fork while holding the lease; reading the pin from the pre-claim
-    // snapshot is safe because `agentVersionId` is stamped once at
+    // *that* version. Resolution happens BEFORE lease acquisition so we never
+    // delegate to a fork while holding the lease; reading the pin from the
+    // pre-claim snapshot is safe because `agentVersionId` is stamped once at
     // preparation and never mutated. Unlike resume(), recover options carry
     // no call-site version selector, so the pin always wins here — recovery
     // is unattended and has no operator escape hatch.
-    const pinnedVersionId = workflowInput.agentVersionId;
-    if (pinnedVersionId && this.#mastra && !this.__isStoredVersionApplied()) {
-      const currentVersionId = this.toRawConfig()?.resolvedVersionId as string | undefined;
-      if (pinnedVersionId !== currentVersionId) {
-        try {
-          const resolved = await this.#mastra.resolveVersionedAgent(this as unknown as Agent, {
-            versionId: pinnedVersionId,
-          });
-          if (resolved !== (this as unknown as Agent)) {
-            return (resolved as unknown as Agent<TAgentId, TTools, TOutput>).recover(runId, options);
-          }
-        } catch (versionError) {
-          // The pinned version may have been deleted while the run sat
-          // crashed — recover on the current definition rather than failing
-          // an unattended path (mirrors resume()'s deleted-pin fallback).
-          this.logger.warn('Failed to resolve pinned agent version for durable recovery, using current definition', {
-            agentId: this.id,
-            runId,
-            pinnedVersionId,
-            error: versionError,
-          });
-        }
-      }
+    const pinnedAgent = await this.#resolvePinnedVersion(workflowInput.agentVersionId, runId, 'recovery');
+    if (pinnedAgent) {
+      return (pinnedAgent as unknown as Agent<TAgentId, TTools, TOutput>).recover(runId, options);
     }
 
     // 2. Claim the run before resolving any live dependencies so a concurrent
@@ -14454,42 +14467,21 @@ export class Agent<
       let workflowInput = readWorkflowInput(snapshot, true);
 
       // A run that suspended while executing a stored version must resume on
-      // *that* version. Cold rehydration rebuilds tools/model/instructions
-      // from whatever `this` currently resolves to — which, for status
-      // selectors, hot-switches to the latest publish mid-flight. Re-resolve
-      // to the pinned id and delegate. An explicit exact version at the call
-      // site is an operator escape hatch and wins over the pin, and forks
-      // already produced by `resolveVersionedAgent` are left alone (they are
-      // either this very delegation or an explicit server-side resolution).
-      const pinnedVersionId = workflowInput.agentVersionId;
-      if (pinnedVersionId && this.#mastra && !this.__isStoredVersionApplied()) {
-        const callSiteSelector = options?.versions?.agents?.[this.id];
-        const hasExplicitVersion = !!callSiteSelector && 'versionId' in callSiteSelector;
-        const currentVersionId = this.toRawConfig()?.resolvedVersionId as string | undefined;
-        if (!hasExplicitVersion && pinnedVersionId !== currentVersionId) {
-          let resolved: Agent | undefined;
-          try {
-            resolved = await this.#mastra.resolveVersionedAgent(this as unknown as Agent, {
-              versionId: pinnedVersionId,
-            });
-          } catch (versionError) {
-            // The pinned version may have been deleted while the run sat
-            // suspended — resume on the current definition rather than
-            // failing at the approver (mirrors Agent#prepareAndStartPlainWorkflow's fallback).
-            this.logger.warn('Failed to resolve pinned agent version for durable resume, using current definition', {
-              agentId: this.id,
-              runId,
-              pinnedVersionId,
-              error: versionError,
-            });
-          }
-          if (resolved && resolved !== (this as unknown as Agent)) {
-            // Hand the tool-call marker to the pinned agent's resume(), which
-            // re-takes it synchronously before its first await.
-            releaseResumeMarker();
-            return (resolved as unknown as Agent<TAgentId, TTools, TOutput>).resume(runId, resumeData, options);
-          }
-        }
+      // *that* version: re-resolve to the pinned id and delegate. An explicit
+      // exact version at the call site is an operator escape hatch and wins
+      // over the pin, and forks already produced by `resolveVersionedAgent`
+      // are left alone (they are either this very delegation or an explicit
+      // server-side resolution).
+      const callSiteSelector = options?.versions?.agents?.[this.id];
+      const pinnedAgent =
+        callSiteSelector && 'versionId' in callSiteSelector
+          ? undefined
+          : await this.#resolvePinnedVersion(workflowInput.agentVersionId, runId, 'resume');
+      if (pinnedAgent) {
+        // Hand the tool-call marker to the pinned agent's resume(), which
+        // re-takes it synchronously before its first await.
+        releaseResumeMarker();
+        return (pinnedAgent as unknown as Agent<TAgentId, TTools, TOutput>).resume(runId, resumeData, options);
       }
 
       if (snapshot?.status === 'running' && workflowsStore) {
@@ -15766,24 +15758,8 @@ export class Agent<
           ?.warn?.(`[DurableAgent] observe(${runId}) messageList deserialize skipped: ${error}`);
       }
 
-      let processorAgent: Agent<any, any, TOutput> = this.agentForExecution as Agent<any, any, TOutput>;
-      const pinnedVersionId = workflowInput.agentVersionId;
-      if (pinnedVersionId && this.#mastra && !this.__isStoredVersionApplied()) {
-        const currentVersionId = this.toRawConfig()?.resolvedVersionId;
-        if (pinnedVersionId !== currentVersionId) {
-          try {
-            processorAgent = (await this.#mastra.resolveVersionedAgent(this as unknown as Agent, {
-              versionId: pinnedVersionId,
-            })) as unknown as Agent<any, any, TOutput>;
-          } catch (error) {
-            this.#mastra
-              .getLogger?.()
-              ?.warn?.(
-                `[DurableAgent] Failed to resolve pinned agent version for durable observe, using current definition: ${error}`,
-              );
-          }
-        }
-      }
+      const pinnedAgent = await this.#resolvePinnedVersion(workflowInput.agentVersionId, runId, 'observe');
+      const processorAgent = (pinnedAgent ?? this.agentForExecution) as Agent<any, any, TOutput>;
 
       // Hooks get the agent the output processors come from, not an entry's agent
       // (which is the current version). A pinned version is a DurableAgent fork; unwrap it.
