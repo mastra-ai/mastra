@@ -1022,19 +1022,17 @@ export async function planKnowledgeSequenceItemUpserts(
       },
       taken: async position => taken(position, input.externalId),
     });
+  // Whether anything sits under the item: written by the call, or stored and untouched by it.
+  const hasChildren = (externalId: string) => {
+    for (const [child, item] of now) if (child !== externalId && item.externalParentId === externalId) return true;
+    return storedChildren.some(child => child.externalParentId === externalId && !now.has(child.externalId));
+  };
   const checkParent = (externalId: string, externalParentId: string | null) => {
     if (!externalParentId) return;
     const parent = now.get(externalParentId);
     if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    if (parent.externalParentId) throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-    for (const [child, item] of now) if (child !== externalId && item.externalParentId === externalId) return nested();
-    // A stored child the call hasn't touched is still under it.
-    for (const child of storedChildren) {
-      if (child.externalParentId === externalId && !now.has(child.externalId)) return nested();
-    }
-    function nested(): never {
+    if (parent.externalParentId || hasChildren(externalId))
       throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-    }
   };
 
   const results: KnowledgeSequenceItemBatchResult[] = [];
@@ -1047,9 +1045,15 @@ export async function planKnowledgeSequenceItemUpserts(
       continue;
     }
     const stored = now.get(input.externalId);
-    // A reply whose parent the call can't see waits at root when the caller holds missing parents.
+    // A reply whose parent the call can't see waits at root when the caller holds missing parents. One
+    // already waiting for this parent that has children of its own stays waiting, as reparenting leaves it.
     const named = input.externalParentId || null;
-    const pendingParentId = options.parents === 'hold' && named && !now.has(named) ? named : null;
+    const hold =
+      options.parents === 'hold' &&
+      named &&
+      (!now.has(named) ||
+        (stored && !stored.deletedAt && stored.pendingParentId === named && hasChildren(input.externalId)));
+    const pendingParentId = hold ? named : null;
     if (pendingParentId) input = { ...input, externalParentId: undefined };
     let position: string | null;
     try {
@@ -1163,14 +1167,20 @@ export async function planKnowledgeSequenceItemUpserts(
         results[i] = { ...result, reparented: count };
         moved.delete(result.item.externalId);
       }
-      // A held item the call wrote and then moved returns its final form, no longer held.
-      results.forEach((result, i) => {
-        if ((result.status !== 'created' && result.status !== 'updated') || !result.held) return;
+      // A held item the call wrote and then moved returns its final form, no longer held, in the slot
+      // that wrote it last; an earlier slot keeps what it wrote.
+      const last = new Set<string>();
+      for (let i = results.length - 1; i >= 0; i--) {
+        const result = results[i]!;
+        if (result.status !== 'created' && result.status !== 'updated') continue;
+        if (last.has(result.item.externalId)) continue;
+        last.add(result.item.externalId);
+        if (!result.held) continue;
         const final = now.get(result.item.externalId)!;
-        if (final.pendingParentId) return;
+        if (final.pendingParentId) continue;
         const { held: _held, ...rest } = result;
         results[i] = { ...rest, item: copyKnowledgeSequenceItem(final) };
-      });
+      }
     }
   }
   return {

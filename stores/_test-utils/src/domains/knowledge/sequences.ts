@@ -851,6 +851,40 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           ]);
         });
 
+        it('replays a held item that kept its children as unchanged once its parent has landed', async () => {
+          const { page, sequences } = await setup();
+          const x = body('x', 0, { externalParentId: 'p' });
+          await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [x, body('y', 1, { externalParentId: 'x' })] });
+          await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [body('p', 4)] });
+          // A retried flush sends x again: it stays held at root, with y under it.
+          const replay = await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [x] });
+          expect(replay).toMatchObject([{ status: 'unchanged', item: { externalParentId: null, pendingParentId: 'p' } }]);
+          expect(await tree(sequences, page.id)).toEqual([
+            ['x', null, 'p'],
+            ['y', 'x', null],
+            ['p', null, null],
+          ]);
+        });
+
+        it('reports each slot of an item sent twice as written by that slot when its parent lands', async () => {
+          const { page, sequences } = await setup();
+          const results = await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [
+              body('reply', 1, { externalParentId: 'root', body: 'first' }),
+              body('reply', 1, { externalParentId: 'other', body: 'second' }),
+              body('other', 0),
+            ],
+          });
+          expect(results).toMatchObject([
+            { status: 'created', held: true, item: { body: 'first', pendingParentId: 'root', version: 1 } },
+            { status: 'updated', item: { body: 'second', externalParentId: 'other', pendingParentId: null } },
+            { status: 'created', reparented: 1 },
+          ]);
+          expect(results[1]).not.toHaveProperty('held');
+        });
+
         it('does not reparent a removed held item, and removal and replay stay idempotent', async () => {
           const { page, sequences } = await setup();
           await sequences.upsertItems({
