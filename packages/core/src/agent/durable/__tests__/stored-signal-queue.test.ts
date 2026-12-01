@@ -25,7 +25,7 @@ import { createTool } from '../../../tools';
 import { warnUnsharedAgentSignals } from '../../../workflows/evented/setup-warning';
 import { Agent } from '../../agent';
 import { createSignal } from '../../signals';
-import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
+import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { agentThreadStreamTopic } from '../../thread-stream-topic';
 import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
@@ -255,7 +255,7 @@ class LeaseOwnerRecordingPubSub extends EventEmitterPubSub {
 
   override async transferLease(key: string, fromOwner: string, toOwner: string, ttlMs: number) {
     const answer = await super.transferLease(key, fromOwner, toOwner, ttlMs);
-    if (answer.acquired) this.owners.set(key, toOwner);
+    if (answer) this.owners.set(key, toOwner);
     return answer;
   }
 
@@ -1675,11 +1675,12 @@ describe('signals a run consumed and memory never saved', () => {
   // check on the run's last event then takes the lease back, so a send in that window is refused the lease and goes to
   // the ended run, which is still the thread's signal run: the insert is accepted and nothing ever drains it.
   it.each([
-    ['a pubsub inside the process', false],
-    ['a pubsub that reaches other processes', true],
+    ['a pubsub inside the process', false, false],
+    ['a pubsub that reaches other processes', true, false],
+    ['sent from another process', true, true],
   ] as const)(
     'starts the next turn with a message sent before an ended run is settled, while it holds its lease again (%s)',
-    async (_case, acrossProcesses) => {
+    async (_case, acrossProcesses, fromOtherProcess) => {
       const pubsub = new LeaseOwnerRecordingPubSub(acrossProcesses);
       const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
         pubsub,
@@ -1694,7 +1695,10 @@ describe('signals a run consumed and memory never saved', () => {
       await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
       expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
 
-      const sent = agent.sendSignal({ type: 'user', contents: 'SENT_BEFORE_SETTLE' }, scope);
+      const signal = { type: 'user', contents: 'SENT_BEFORE_SETTLE' } as const;
+      const sent = fromOtherProcess
+        ? new AgentThreadStreamRuntime().sendSignal(agent, signal, { ...scope, ifIdle: { behavior: 'wake' } }, pubsub)
+        : agent.sendSignal(signal, scope);
       await sent.accepted;
       // The settle lands: it closes the run's signals and releases the lease it held.
       await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
