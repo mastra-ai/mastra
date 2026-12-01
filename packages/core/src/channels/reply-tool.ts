@@ -185,6 +185,7 @@ export class ChannelReplyStreamProcessor implements Processor {
 
   async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
     if (!requestContext) return part;
+    await this.#postUnsentAnswer(part, state, requestContext);
     const args = (state.args ??= {}) as Record<string, string>;
     if (part.type === 'tool-call-input-streaming-start' && part.payload.toolName === REPLY_TOOL_NAME) {
       // Resolve the thread the same way the tool does, so a run started from
@@ -208,7 +209,37 @@ export class ChannelReplyStreamProcessor implements Processor {
     }
     return part;
   }
+
+  /**
+   * Models sometimes end a turn with a plain-text answer and never call
+   * `reply_in_thread`, so the thread never hears back. When a run finishes
+   * without having replied, post the text written after its last tool call.
+   */
+  async #postUnsentAnswer(part: ChunkType, state: Record<string, unknown>, requestContext: RequestContext) {
+    const answer = (state.answer ??= { replied: false, held: false, tail: '' }) as {
+      replied: boolean;
+      held: boolean;
+      tail: string;
+    };
+    if (part.type === 'text-delta') {
+      answer.tail += part.payload.text;
+    } else if (part.type === 'tool-call' || part.type === 'tool-call-input-streaming-start') {
+      answer.tail = '';
+      if (part.payload.toolName === REPLY_TOOL_NAME) answer.replied = true;
+    } else if (part.type === 'tool-call-approval' || part.type === 'tool-call-suspended') {
+      answer.held = true;
+    } else if (RUN_END.has(part.type)) {
+      state.answer = undefined;
+      const text = answer.tail.trim();
+      if (part.type !== 'finish' || answer.replied || answer.held || !text || text === EMPTY_MESSAGE) return;
+      const render = await this.#resolveRender(requestContext);
+      if (render?.textDisplay !== 'hidden') return;
+      await render.chatThread.post({ markdown: text });
+    }
+  }
 }
+
+const EMPTY_MESSAGE = '<empty_message>';
 
 /** Chunks after which no `reply_in_thread` call of this run will still execute. */
 const RUN_END = new Set<string>(['finish', 'abort', 'error', 'tripwire']);

@@ -309,3 +309,74 @@ describe('streaming reply_in_thread into the thread', () => {
     expect(thread.post).not.toHaveBeenCalled();
   });
 });
+
+describe('a run that answers without reply_in_thread', () => {
+  const chunk = (type: string, payload: Record<string, unknown> = {}) =>
+    ({ type, runId: 'r', from: 'AGENT', payload }) as any;
+  const finish = chunk('finish', { stepResult: { reason: 'stop' } });
+
+  function runner(requestContext: RequestContext) {
+    const processor = new ChannelReplyStreamProcessor(stashed);
+    const state: Record<string, unknown> = {};
+    return (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+  }
+
+  it('posts the text written after its last tool call', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+    const run = runner(requestContext);
+
+    await run(chunk('text-delta', { id: 't', text: 'Checking Pablo’s lane.' }));
+    await run(chunk('tool-call', { toolCallId: 'c1', toolName: 'read_agent_thread' }));
+    await run(chunk('text-delta', { id: 't', text: 'Yes — Pablo acked ' }));
+    await run(chunk('text-delta', { id: 't', text: 'all three tasks.' }));
+    await run(finish);
+
+    expect(post).toHaveBeenCalledWith({ markdown: 'Yes — Pablo acked all three tasks.' });
+  });
+
+  it('posts nothing when the run already replied', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+    const run = runner(requestContext);
+
+    await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
+    await run(chunk('text-delta', { id: 't', text: 'Relayed.' }));
+    await run(finish);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('posts nothing for an empty or placeholder answer', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+    const run = runner(requestContext);
+
+    await run(chunk('text-delta', { id: 't', text: '  <empty_message>  ' }));
+    await run(finish);
+    await run(chunk('text-delta', { id: 't', text: '   ' }));
+    await run(finish);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('posts nothing for a run that stops on a tool, errors or suspends', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+    const run = runner(requestContext);
+
+    await run(chunk('text-delta', { id: 't', text: 'Working on it' }));
+    await run(chunk('error', { error: 'boom' }));
+    await run(chunk('text-delta', { id: 't', text: 'Need approval' }));
+    await run(chunk('tool-call-approval', { toolCallId: 'c2', toolName: 'deploy' }));
+    await run(finish);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('leaves runs whose thread shows reply text alone', async () => {
+    const { requestContext, post } = channelRun({ textDisplay: 'show', streaming: false });
+    const run = runner(requestContext);
+
+    await run(chunk('text-delta', { id: 't', text: 'Hello' }));
+    await run(finish);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+});
