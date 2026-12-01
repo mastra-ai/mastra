@@ -1059,8 +1059,10 @@ const SCORES_INDEX_SUFFIX = 'mastra_scores_trace_id_span_id_created_at_idx'; // 
 const WORKFLOW_SNAPSHOT_INDEX_BASE = 'mastra_workflow_snapshot_name_createdat_idx'; // 43 bytes
 const schemaOfLength = (encoded: Buffer, length: number) => encoded.subarray(0, length).toString('utf8');
 
-// 17 and 18 byte schema names: the smallest ones that overflow for scores (45+17+1=63
-// and 45+18+1=64 — the 63rd byte is still accepted, 64 is not).
+// 17 and 18 byte schema names (s-prefixed, so prefix == schema name): the scores base is 45 bytes,
+// so a 17-byte prefix is exactly 63 bytes (still valid) and an 18-byte prefix is 64 (first overflow).
+// The cutoff is on the generated prefix, not the raw schema length: a digit-leading schema gains a
+// leading `_` from schemaNamePrefix, so a 17-byte digit-leading schema already overflows.
 const LONG_SCHEMA_17 = schemaOfLength(Buffer.from(`s${'x'.repeat(20)}`), 17);
 const LONG_SCHEMA_18 = schemaOfLength(Buffer.from(`s${'y'.repeat(30)}`), 18);
 // The reporter's scale, and PostgreSQL's hard limit.
