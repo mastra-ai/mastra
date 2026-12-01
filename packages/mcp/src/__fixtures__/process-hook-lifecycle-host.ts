@@ -48,7 +48,12 @@ const steps: Array<{ stage: string; run: () => Promise<void> }> =
         { stage: 'after-first-disconnect', run: () => first.disconnect() },
         { stage: 'after-repeat-first-disconnect', run: () => first.disconnect() },
         { stage: 'after-last-disconnect', run: () => second.disconnect() },
-        { stage: 'after-reconnect', run: () => first.connect() },
+        {
+          stage: 'after-reconnect',
+          run: async () => {
+            await first.connect();
+          },
+        },
         { stage: 'after-final-disconnect', run: () => first.disconnect() },
       ];
 
