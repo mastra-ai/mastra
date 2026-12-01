@@ -374,6 +374,18 @@ test('invalid expired revoked or mismatched links cannot resolve a request', asy
   assert.equal((await runtime.repository.notification(expired.request.id))!.state, 'closed');
 });
 
+test('a native cancellation after the email is issued rejects the pending decision', async t => {
+  const fixture = await setup(t);
+  const { request, approve } = await fixture.pending();
+  const { runtime } = fixture;
+  assert.equal((await runtime.service.inspect(approve)).status, 'pending');
+  const run = await runtime.workflow.createRun({ runId: request.runId });
+  await run.cancel();
+  assert.equal((await runtime.service.decide(approve)).status, 'revoked');
+  assert.equal(await runtime.repository.dispatch(request.id), null);
+  assert.equal((await runtime.repository.get(request.id))?.decidedAt, null);
+});
+
 test('competing decisions yield one durable winner and one queued resume', async t => {
   const fixture = await setup(t);
   const { runtime } = fixture;

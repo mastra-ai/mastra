@@ -373,11 +373,16 @@ export class ApprovalService {
     if (reviewer === undefined || (submission && !this.forms?.verify(input, submission.proof, claims?.reviewerBinding)))
       return { status: 'forbidden' };
     if (!claims) return { status: 'invalid' };
+    // The native workflow store may run schema setup. Do not initialize it inside a LibSQL write transaction.
+    await this.checkpoints.workflowStore();
     const result: LinkResult = await this.repository.transaction(async ops => {
       // Lock the row for this transaction before checking the deadline. A null patch leaves it unchanged.
       const request = await ops.updateAtomic<ApprovalRequest>(REQUESTS, { id: claims.requestId }, () => null);
       const result = this.validate(request, claims, this.time(), reviewer);
       if (result.status !== 'pending') return result;
+      const checkpoint = await this.checkpoints.read({ ...result.request, approvalId: claims.requestId });
+      if (checkpoint === 'canceled') return { status: 'revoked' };
+      if (checkpoint !== 'suspended') return { status: 'invalid' };
       const decision: Resolution = claims.action === 'approve' ? 'approved' : 'declined';
       // Integrity validation can be expensive. The final clock sample before writing determines eligibility.
       const decidedAt = Math.max(this.time(), result.request.createdAt);

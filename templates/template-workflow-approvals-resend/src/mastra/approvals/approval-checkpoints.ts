@@ -98,6 +98,13 @@ export class ApprovalCheckpoints {
     this.mastra = mastra;
   }
 
+  /** Resolves the native store before another operation acquires an application transaction. */
+  async workflowStore() {
+    const store = await this.mastra.getStorage()?.getStore('workflows');
+    if (!store) throw new Error('Durable workflow storage is required');
+    return store;
+  }
+
   /**
    * Classifies a checkpoint from durable storage without using an in-memory run fallback.
    * @param checkpoint Exact workflow, run, step and approval evidence to verify.
@@ -109,8 +116,7 @@ export class ApprovalCheckpoints {
     );
     if (!workflow || workflow.id !== checkpoint.workflowId) return 'incompatible';
     return recoveryIO('read', async () => {
-      const store = await this.mastra.getStorage()?.getStore('workflows');
-      if (!store) throw new Error('Durable workflow storage is required');
+      const store = await this.workflowStore();
       const snapshot = await store.loadWorkflowSnapshot({
         workflowName: checkpoint.workflowId,
         runId: checkpoint.runId,
