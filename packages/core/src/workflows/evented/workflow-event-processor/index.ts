@@ -55,7 +55,7 @@ import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
 import { hydrateStepResults } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
-import type { RunStorage } from '../../run-storage';
+import type { HeaderPatchResult, RunStorage } from '../../run-storage';
 import { computeScheduleDefinitionHash } from '../../scheduler/definition-hash';
 import type { ScheduledWorkflowTrigger } from '../../scheduler/types';
 import {
@@ -3134,6 +3134,25 @@ export class WorkflowEventProcessor extends EventProcessor {
       return error.storedResult;
     };
     if (shouldPersistRunning || guardStart) {
+      // The run's routing state once the step is recorded running.
+      // `expectedStatus` makes this a compare-and-set: the row is 'running' on
+      // the normal path (written by processWorkflowStart for both start and
+      // resume), and if a concurrent sibling already committed a suspension
+      // this write no-ops instead of clobbering it.
+      // `activePaths` carries the FULL execution path of the running leaf —
+      // the same shape the default engine persists (handlers/entry.ts) and the
+      // shape restart routing expects: `createRestartExecutionParams` feeds it
+      // back as the workflow.start executionPath, and parallel/conditional
+      // restart routing keeps it at the same depth instead of re-appending.
+      // A step write below carries it, so storage v2 applies both in one store write;
+      // without that write (or when the write is refused) it is written on its own.
+      const runningClaim: UpdateWorkflowStateOptions = {
+        status: 'running',
+        activePaths: executionPath,
+        activeStepsPath,
+        expectedStatus: 'running',
+      };
+      let claim: HeaderPatchResult | undefined;
       // A resumed step skips this generic write (it is claimed separately
       // below, keeping a suspended or running record whole): its suspendPayload is
       // the richer resume artifact (stream state, nested-run ids) and a
@@ -3144,6 +3163,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       // Record first, then routing state: if the process dies between the two
       // writes recovery still routes through the old path, whereas the reverse
       // order would point restart at a step whose input was never recorded.
+      // A storage v2 store that supports it makes both in one write.
       if (!isResumedEntry && step.type !== 'foreach') {
         // Redelivery guard: a `step.run` redelivered (at-least-once transport)
         // after the step suspended must not clobber the stored 'suspended'
@@ -3214,10 +3234,11 @@ export class WorkflowEventProcessor extends EventProcessor {
               }
             : runningRecord;
         try {
-          await runStorage.writeStepResult({
+          const written = await runStorage.writeStepResult({
             stepId: leafId,
             result: runningResult,
             requestContext: withoutAuthToken(requestContext),
+            headerPatch: runningClaim,
             ...(guardStart
               ? {
                   startGuard: {
@@ -3240,6 +3261,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                 }
               : {}),
           });
+          claim = written?.header;
         } catch (error) {
           completedResult = reclaimCompleted(error);
         }
@@ -3314,10 +3336,11 @@ export class WorkflowEventProcessor extends EventProcessor {
             ...(resumedNestedPaths ? { resumedNestedPaths } : {}),
           };
           try {
-            await runStorage.writeStepResult({
+            const written = await runStorage.writeStepResult({
               stepId: leafId,
               result: claimed,
               requestContext: withoutAuthToken(requestContext),
+              headerPatch: runningClaim,
               ...(guardStart
                 ? {
                     startGuard: {
@@ -3328,6 +3351,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                   }
                 : {}),
             });
+            claim = written?.header;
           } catch (error) {
             completedResult = reclaimCompleted(error);
           }
@@ -3344,24 +3368,13 @@ export class WorkflowEventProcessor extends EventProcessor {
           ? this.#processLoop(continuation, step, completedResult, args.eventId)
           : this.processWorkflowStepEnd(continuation);
       }
-      // `expectedStatus` makes this a compare-and-set: the row is 'running' on
-      // the normal path (written by processWorkflowStart for both start and
-      // resume), and if a concurrent sibling already committed a suspension
-      // this write no-ops instead of clobbering it.
-      // `activePaths` carries the FULL execution path of the running leaf —
-      // the same shape the default engine persists (handlers/entry.ts) and the
-      // shape restart routing expects: `createRestartExecutionParams` feeds it
-      // back as the workflow.start executionPath, and parallel/conditional
-      // restart routing keeps it at the same depth instead of re-appending.
-      const claimed = await runStorage.updateHeader({
-        status: 'running',
-        activePaths: executionPath,
-        activeStepsPath,
-        expectedStatus: 'running',
-      });
+      if (!claim) {
+        const claimed = await runStorage.updateHeader(runningClaim);
+        claim = { applied: !!claimed, stored: claimed ?? (await runStorage.loadHeader()) };
+      }
       // The run ended after this delivery was dispatched: its step must not run. A canceled run
       // is left to the cancel check that aborts its steps.
-      const stored = claimed ? undefined : await runStorage.loadHeader();
+      const stored = claim.applied ? undefined : claim.stored;
       if (hasRunEnded(stored) && stored.status !== 'canceled') {
         this.mastra.getLogger()?.warn('Not running a step: the run already ended', {
           type: 'workflow.step.run',
@@ -5826,9 +5839,15 @@ export class WorkflowEventProcessor extends EventProcessor {
    * stubs (see `stubStepResult`), and `#hydrateEntrySteps` loads the ones its handler reads.
    */
   async #loadRun(type: string, data: Record<string, any>, storageVersion: 1 | 2) {
-    if (storageVersion === 2 && STEP_MESSAGES.has(type)) {
-      const summary = await this.#runStorage(data.workflowId, data.runId).loadForResume({ wait: false });
-      if (summary) return summary;
+    if (STEP_MESSAGES.has(type)) {
+      if (storageVersion === 2) {
+        const summary = await this.#runStorage(data.workflowId, data.runId).loadForResume({ wait: false });
+        if (summary) return summary;
+      } else {
+        // A step message's handler reads and writes the run through its event's storage version, so
+        // the run is in that version's table. Searching only there saves a v2 lookup per delivery.
+        return this.#runStorage(data.workflowId, data.runId).loadFull();
+      }
     }
     return this.loadData({ workflowId: data.workflowId, runId: data.runId });
   }
