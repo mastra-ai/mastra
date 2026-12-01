@@ -1,0 +1,192 @@
+---
+title: "Reference: TimeSignalProvider | Signals"
+description: "Register TimeSignalProvider to keep a current-time state signal in the agent's context, updated at a configured interval without timers or extra runs."
+packages:
+  - "@mastra/core"
+---
+
+# TimeSignalProvider
+
+**Added in:** `@mastra/core@1.86.0`
+
+Keeps the agent aware of the current time through a `<current-time>` [state signal](/docs/signals/state-signals). The provider reads the clock each time the agent takes a model step. It adds one full snapshot of the date and time, then a short `<current-time-update>` delta each time the configured interval moves on, so the model always sees the time to that precision without calling a tool.
+
+Extends [`SignalProvider`](/reference/signals/signal-provider). It runs no timers and never wakes an idle thread: a thread that sits idle for a day gets one update when its next run starts. To make an agent act on a clock, use [schedules](/docs/harness/schedules) instead.
+
+## Usage example
+
+Register the provider on an agent that has `Memory`:
+
+```typescript title="src/mastra/index.ts"
+import { Agent } from '@mastra/core/agent'
+import { TimeSignalProvider } from '@mastra/core/signals'
+
+const agent = new Agent({
+  id: 'assistant',
+  name: 'assistant',
+  instructions: '...',
+  model,
+  memory,
+  signals: [new TimeSignalProvider({ timeZones: ['UTC', 'America/New_York'] })],
+})
+```
+
+The model first sees one full snapshot, with a line for each zone. After that, the provider adds one delta, covering every zone, each time the 15-minute interval moves on at :00, :15, :30 and :45:
+
+```xml
+<current-time>
+UTC: Tuesday, November 24, 2026 at 8:15 AM UTC
+America/New_York: Tuesday, November 24, 2026 at 3:15 AM EST
+</current-time>
+<current-time-update changed="time">
+UTC: 8:30 AM UTC
+America/New_York: 3:30 AM EST
+</current-time-update>
+```
+
+A delta shows the time of day at the interval's precision: `UTC: 9 AM UTC` for `'hour'`. When the local date rolls over in a zone, that zone's line carries the full date instead, and the delta has `changed="date"`. Each zone rolls over at its own midnight:
+
+```xml
+<current-time-update changed="date">
+UTC: Wednesday, November 25, 2026 at 12:00 AM UTC
+America/New_York: 7:00 PM EST
+</current-time-update>
+```
+
+With `interval: 'day'` every line shows a date, such as `UTC: Wednesday, November 25, 2026 (UTC)`. When the zones' intervals turn at different moments, for example hourly in `UTC` and `Asia/Kolkata`, the provider adds a delta whenever any zone moves on.
+
+One provider instance can be listed on several agents and serves every thread.
+
+## Zones from user messages
+
+When your app knows a user's time zone, put it in `attributes.timeZone` on the message. The model sees the attribute on the user's message, and the provider adds a line with the time where that user is:
+
+```typescript title="src/mastra/signals.ts"
+agent.sendMessage(
+  { contents: 'When should we meet?', attributes: { timeZone: 'Asia/Tokyo' } },
+  { resourceId: 'user_123', threadId: 'thread_456' },
+)
+```
+
+```xml
+<current-time>
+UTC: Tuesday, December 1, 2026 at 4:15 PM UTC
+Asia/Tokyo: Wednesday, December 2, 2026 at 1:15 AM GMT+9
+</current-time>
+```
+
+The provider reads `timeZone` from messages users write, in this order. It uses the first one set to a non-empty string:
+
+1. `attributes.timeZone` on a message sent with `sendMessage()` or a `user` signal. The model sees it too.
+1. `metadata.timeZone` on that signal. The model doesn't see it.
+1. `metadata.timeZone` on an AI SDK v4 or v5 UI message passed to `generate()` or `stream()`. UI messages have no attributes, and they keep their `metadata` in memory.
+
+Set the zone in one place. When `attributes` has a value, the provider ignores `metadata` on that message. If that value isn't a time zone, the message adds no zone. The provider ignores assistant messages and other signals. Legacy messages that carry `threadId` or `resourceId` drop their metadata, so their zones aren't read.
+
+- **Which zones show.** At each step the provider looks at the user messages in the context, newest first. It adds up to `messageTimeZones.max` zones (default 10) after the configured zones, sorted by name. A zone equal to a configured one adds no line. Each learned zone shows its canonical name, so `Asia/Kolkata` can show as `Asia/Calcutta`.
+- **Bounded work.** The provider checks at most 16 distinct values a step. A zone behind 16 newer distinct values isn't shown, even below the limit. No more than 16 learned zones can show, whatever `max` is. It returns when fewer values sit in front of it, or when its user writes again.
+- **Values it can't use are skipped.** A value that isn't a string, is longer than 64 characters or isn't a time zone is ignored, and the step goes on.
+- **A new zone starts a fresh snapshot.** When the set of zones changes, the provider adds a full snapshot with the new list. Deltas then cover every zone in it.
+- **Zones leave with their messages.** A zone stays while the context holds a message that carries it. The next step drops the zone when memory stops loading that message or an input processor removes it. A `prepareStep` callback and a `processLLMRequest` rewrite run after the provider. A message removed there still keeps its zone in the tag for that step.
+- **Agents on one thread can disagree.** Agents that load different amounts of history can see different zones. Each then adds its own snapshot when it runs.
+
+## Requirements and cost
+
+- **Memory is required.** Like every state signal, the time lane is tracked on a memory-backed thread. Listing the provider on an agent without memory makes every run fail with `computeStateSignal requires Mastra memory with an active resourceId and threadId`.
+- **Each update stays in the context.** State signals are appended, not replaced: the snapshot and each delta are persisted messages that remain in the prompt until memory trims them. If the agent takes a step every minute, a two-hour run carries one snapshot and about 8 deltas at the default 15-minute interval, and about 120 deltas at `interval: 'minute'`. The provider runs no timer. A run carries a delta only for an interval in which it takes a step. When the zones' intervals turn at the same moments, a second zone adds a line to each row, not more rows. A zone whose boundaries fall at other times, such as hourly in `UTC` and `Asia/Kolkata`, also adds a delta at each of its own boundaries. At `interval: 'minute'`, 120 short deltas hold more text than the one snapshot. Choose the coarsest interval the agent needs.
+- **The time shown can be up to one interval old.** Each snapshot or delta carries the time it was read and isn't refreshed until the next interval begins, so at the default 15 minutes the time the model sees can be up to 15 minutes stale. Use a shorter interval if the agent needs the exact minute.
+- **Use one provider for all time zones.** Pass a list in `timeZones`. All zones share one state lane. An agent takes one `TimeSignalProvider`, and a second one throws when the agent is created.
+- If the snapshot is trimmed from the context window, the provider adds a fresh full snapshot on the next step, because deltas mean nothing without it. A new run whose recalled history no longer reaches the snapshot also starts with a fresh one. An agent whose zone list differs from the one that wrote the last snapshot, such as a second agent on the same thread, also starts with its own snapshot.
+- An interval that spans a daylight saving change can add one extra delta that day, carrying the new UTC offset.
+
+## Constructor parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'interval',
+    type: "'minute' | 'hour' | 'day' | number",
+    isOptional: true,
+    defaultValue: '15 minutes',
+    description:
+      'How often the time shown to the model moves on, as a name or in milliseconds. With `align: true` a number must be whole minutes that divide a day evenly (for example 15 minutes or 6 hours); other values throw.',
+  },
+  {
+    name: 'timeZone',
+    type: 'string',
+    isOptional: true,
+    defaultValue: "the host's time zone",
+    description:
+      'IANA time zone used for display and for aligning intervals, for example `Europe/Paris`. An unknown zone throws.',
+  },
+  {
+    name: 'timeZones',
+    type: 'readonly string[]',
+    isOptional: true,
+    description:
+      'IANA zones to display with one provider, one line each in the same tag, in this order. Use this instead of timeZone. Empty lists and duplicate resolved zones throw.',
+  },
+  {
+    name: 'locale',
+    type: 'string',
+    isOptional: true,
+    defaultValue: "'en-US'",
+    description: 'Locale for the default format.',
+  },
+  {
+    name: 'format',
+    type: 'Intl.DateTimeFormatOptions | (date: Date, options: { timeZone: string; locale: string }) => string',
+    isOptional: true,
+    description:
+      'Overrides the text the model sees. By default the text matches the interval: the date for `day`, the date and hour for whole-hour intervals, and the date and time to the minute otherwise, each with the zone name. Deltas then show only the time of day, or the full date after it rolls over. With an override, every delta repeats the full override text.',
+  },
+  {
+    name: 'messageTimeZones',
+    type: 'boolean | { max?: number }',
+    isOptional: true,
+    defaultValue: 'true',
+    description:
+      'Adds the zones users send as `timeZone` in the attributes or metadata of their messages, after the configured zones. `max` caps how many such zones show; it defaults to 10 and must be a positive integer. Set `false` to show only the configured zones. See [Zones from user messages](#zones-from-user-messages).',
+  },
+  {
+    name: 'align',
+    type: 'boolean',
+    isOptional: true,
+    defaultValue: 'true',
+    description:
+      'When `true`, the time moves on at wall-clock boundaries in each zone (12:00, 12:15, ...). When `false`, it moves on once `interval` has passed since the last snapshot or delta.',
+  },
+]}
+/>
+
+## Properties
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: "'time-signals'",
+    description: 'Stable identifier for the provider instance.',
+  },
+]}
+/>
+
+## State signal
+
+| Field | Value |
+| - | - |
+| `id` | `current-time` |
+| `tagName` | `current-time` for a snapshot, `current-time-update` for a delta |
+| `mode` | `snapshot` first, then `delta` |
+| `contents` | One line per zone: `<timeZone>: <time>` |
+| `attributes` | `changed: 'time' \| 'date'` on a delta |
+| `value` | `{ iso, timeZones, interval }`: the time read, as ISO 8601 |
+| `delta` | `{ changed }` on a delta. When `changed` is `date`, it also has `rolledOver`: the zones whose date rolled over |
+
+## Methods
+
+### `getInputProcessors()`
+
+Returns the one time-lane processor that covers every zone. The Agent registers it on the input-processor chain when the provider is passed to `signals`, so you normally don't call it directly.
+
+Returns: `InputProcessorOrWorkflow[]`

@@ -1,13 +1,5 @@
 {
-  "attachment": [
-    "deepseek-ocr-2",
-    "glm-5.3-flash",
-    "glm-flash-latest",
-    "kimi-k2.6",
-    "kimi-latest",
-    "voxtral-mini-3b",
-    "whisper-large-v3"
-  ],
+  "attachment": ["deepseek-ocr-2", "glm-5.3-flash", "glm-flash-latest", "voxtral-mini-3b", "whisper-large-v3"],
   "temperature": [
     "deepseek-ocr-2",
     "glm-5.3",
@@ -15,36 +7,15 @@
     "glm-flash-latest",
     "glm-latest",
     "gpt-oss-120b",
-    "kimi-k2.6",
-    "kimi-latest",
     "voxtral-mini-3b",
     "whisper-large-v3"
   ],
-  "structuredOutput": [
-    "glm-5.3",
-    "glm-5.3-flash",
-    "glm-flash-latest",
-    "glm-latest",
-    "gpt-oss-120b",
-    "kimi-k2.6",
-    "kimi-latest"
-  ],
+  "structuredOutput": ["glm-5.3", "glm-5.3-flash", "glm-flash-latest", "glm-latest", "gpt-oss-120b"],
   "reasoning": {
-    "glm-5.3": [
+    "glm-latest": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-latest": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ],
     "glm-flash-latest": [
@@ -59,15 +30,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "kimi-k2.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-latest": [
+    "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ]
   }

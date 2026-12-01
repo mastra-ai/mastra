@@ -3,7 +3,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useState } from 'react';
 
-import type { WorkspaceChanges } from '../../../../api/types';
+import type { WorkspaceChanges } from '@internal/factory-contract';
 import { useRecreateSessionSandbox } from '../../workspaces/hooks/useRecreateSessionSandbox';
 import type { RecreateSandboxTarget } from '../../workspaces/hooks/useRecreateSessionSandbox';
 import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
@@ -59,8 +59,8 @@ export function RecreateSandboxAction({ target, ...changesState }: RecreateSandb
           </AlertDialog.Body>
           <AlertDialog.Footer>
             <AlertDialog.Cancel disabled={recreate.isPending}>Cancel</AlertDialog.Cancel>
-            <Button variant="destructive" size="md" disabled={recreate.isPending} onClick={() => recreate.mutate()}>
-              {recreate.isPending ? 'Recreating…' : 'Recreate'}
+            <Button variant="destructive" size="md" onClick={() => recreate.mutate()} loading={recreate.isPending}>
+              Recreate
             </Button>
           </AlertDialog.Footer>
         </AlertDialog.Content>

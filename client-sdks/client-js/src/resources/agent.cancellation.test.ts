@@ -17,6 +17,7 @@ describe('stream execution cancellation over HTTP', () => {
   let hangAbort: boolean;
   let starts: number;
   let holdHeaders: boolean;
+  let finishedReason: boolean;
 
   beforeEach(async () => {
     aborts = [];
@@ -27,6 +28,7 @@ describe('stream execution cancellation over HTTP', () => {
     hangAbort = false;
     starts = 0;
     holdHeaders = false;
+    finishedReason = false;
     runId = '';
     server = createServer(async (req, res) => {
       if (req.url?.endsWith('/abort')) {
@@ -34,7 +36,7 @@ describe('stream execution cancellation over HTTP', () => {
         if (hangAbort) return;
         acknowledged = aborts.length >= attemptsBeforeAck;
         res.writeHead(abortStatus, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ aborted: acknowledged }));
+        res.end(JSON.stringify(finishedReason ? { aborted: false, reason: 'finished' } : { aborted: acknowledged }));
         return;
       }
       starts++;
@@ -126,6 +128,20 @@ describe('stream execution cancellation over HTTP', () => {
     });
   }
 
+  it('stops retrying and cancels the transport promptly once a run reports it finished', async () => {
+    // The run is already over: every abort answers `{ aborted: false, reason: 'finished' }`.
+    // The client must treat that as terminal after one request instead of retrying for 10 seconds.
+    attemptsBeforeAck = Infinity;
+    finishedReason = true;
+    const ac = new AbortController();
+    const response = await start('stream', ac.signal);
+    ac.abort();
+    await expect(response.body!.getReader().read()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(aborts).toEqual([runId]);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(aborts).toEqual([runId]);
+  });
+
   it('preserves caller run IDs and retries until registration is acknowledged', async () => {
     attemptsBeforeAck = 3;
     const ac = new AbortController();
@@ -174,6 +190,50 @@ describe('stream execution cancellation over HTTP', () => {
     },
     13_000,
   );
+
+  it.each([
+    ['an error', new Error('handler failed')],
+    ['a string', 'handler failed'],
+  ])('keeps an unacknowledged caller cancellation retrying when onChunk throws %s', async (_, failure) => {
+    attemptsBeforeAck = Infinity;
+    firstChunk = true;
+    const ac = new AbortController();
+    const response = await start('stream', ac.signal);
+    await expect(
+      response.processDataStream({
+        onChunk: () => {
+          ac.abort();
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+    await expect.poll(() => aborts.length).toBeGreaterThan(0);
+    const count = aborts.length;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(aborts.length).toBeGreaterThan(count);
+    attemptsBeforeAck = 0;
+    await expect.poll(() => acknowledged).toBe(true);
+    expect(new Set(aborts)).toEqual(new Set([runId]));
+  });
+
+  it('keeps the cancellation cap when onChunk throws during a caller cancellation', async () => {
+    attemptsBeforeAck = Infinity;
+    firstChunk = true;
+    const ac = new AbortController();
+    const response = await start('stream', ac.signal);
+    await expect(
+      response.processDataStream({
+        onChunk: () => {
+          ac.abort();
+          throw new Error('handler failed');
+        },
+      }),
+    ).rejects.toThrow('handler failed');
+    await new Promise(resolve => setTimeout(resolve, 10_500));
+    const count = aborts.length;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(aborts).toHaveLength(count);
+  }, 13_000);
 
   it('stops registration retries when the observer is cancelled', async () => {
     attemptsBeforeAck = Infinity;
