@@ -390,6 +390,17 @@ describe('evaluateRuleGroup', () => {
       });
     });
 
+    it('counts an empty array as present for exists and not_exists', () => {
+      const exists = (operator: 'exists' | 'not_exists'): RuleGroup => ({
+        operator: 'AND',
+        conditions: [{ field: 'labels', operator }],
+      });
+      expect(evaluateRuleGroup(exists('exists'), { labels: [] })).toBe(true);
+      expect(evaluateRuleGroup(exists('not_exists'), { labels: [] })).toBe(false);
+      expect(evaluateRuleGroup(exists('exists'), {})).toBe(false);
+      expect(evaluateRuleGroup(exists('not_exists'), {})).toBe(true);
+    });
+
     it('fails without element conditions', () => {
       const group: RuleGroup = { operator: 'AND', conditions: [{ field: 'labels', operator: 'some', value: 'bug' }] };
       expect(evaluateRuleGroup(group, pullRequest)).toBe(false);

@@ -2,12 +2,12 @@ import type { ElementRule, ElementRuleGroup, Rule } from '../types';
 
 import { RuleConnector } from './rule-connector';
 import { RuleFieldSelect } from './rule-field-select';
-import { withOperator } from './rule-operator-change';
+import { createDefaultItemCondition, withOperator } from './rule-operator-change';
 import { RuleOperatorSelect } from './rule-operator-select';
 import { RuleValueInput } from './rule-value-input';
 import { getFieldOptionAtPath, getPropertyType } from './schema-utils';
 import type { JsonSchema, JsonSchemaProperty } from './types';
-import { ARRAY_VALUE_OPERATORS, OPERATORS } from './types';
+import { OPERATORS, WHOLE_ARRAY_OPERATORS } from './types';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
@@ -64,9 +64,7 @@ export function RuleElementGroup({
       <div className="flex flex-wrap items-center gap-1">
         <Button
           type="button"
-          onClick={() =>
-            onChange({ ...group, conditions: [...group.conditions, { field: '', operator: 'equals', value: '' }] })
-          }
+          onClick={() => onChange({ ...group, conditions: [...group.conditions, createDefaultItemCondition(items)] })}
           variant="ghost"
           size="sm"
           icon={<IconPlusMedium />}
@@ -97,14 +95,14 @@ function ElementRuleRow({
   const showValueInput =
     rule.operator !== 'exists' &&
     rule.operator !== 'not_exists' &&
-    (isPrimitive || (isArray && ARRAY_VALUE_OPERATORS.includes(rule.operator)));
+    (isPrimitive || (isArray && WHOLE_ARRAY_OPERATORS.includes(rule.operator)));
 
   const changeField = (field: string) => {
     const next = { ...rule, field };
-    // An array property only takes `contains`, so a comparison like `greater_than 5` can't carry over to it.
+    // An array property only takes whole-array operators, so a comparison like `greater_than 5` can't carry over to it.
     const toArray = itemSchema && getFieldOptionAtPath(itemSchema, field)?.type === 'array';
     onChange(
-      toArray && !ARRAY_VALUE_OPERATORS.includes(rule.operator)
+      toArray && !WHOLE_ARRAY_OPERATORS.includes(rule.operator)
         ? withOperator({ ...next, value: '' }, 'contains')
         : next,
     );
@@ -128,7 +126,7 @@ function ElementRuleRow({
             <RuleOperatorSelect
               value={rule.operator}
               onChange={operator => onChange(withOperator(rule, operator))}
-              operators={isArray ? ARRAY_VALUE_OPERATORS : OPERATORS}
+              operators={isArray ? WHOLE_ARRAY_OPERATORS : OPERATORS}
             />
             {showValueInput && (
               <RuleValueInput

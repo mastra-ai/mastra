@@ -9,7 +9,7 @@ import { RuleOperatorSelect } from './rule-operator-select';
 import { RuleValueInput } from './rule-value-input';
 import { getFieldOptionAtPath } from './schema-utils';
 import type { RuleRowProps } from './types';
-import { ARRAY_FIELD_OPERATORS, ARRAY_VALUE_OPERATORS } from './types';
+import { ARRAY_FIELD_OPERATORS, WHOLE_ARRAY_OPERATORS } from './types';
 
 import { Button } from '@/ds/components/Button';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
@@ -32,21 +32,22 @@ export const RuleRow: React.FC<RuleRowProps> = ({ schema, rule, onChange, onRemo
   // Show operator + value for primitive types, or for array types (restricted to the operators that work on arrays)
   const showComparator = isPrimitive || isArray;
   const showValueInput =
-    !isExistenceOperator && (isPrimitive || (isArray && ARRAY_VALUE_OPERATORS.includes(rule.operator)));
+    !isExistenceOperator && (isPrimitive || (isArray && WHOLE_ARRAY_OPERATORS.includes(rule.operator)));
   const elementGroup =
     isArray && isQuantifier(rule.operator) && isElementRuleGroup(rule.value) ? rule.value : undefined;
 
   const handleFieldChange = React.useCallback(
     (nextField: string) => {
-      const nextIsArray = getFieldOptionAtPath(schema, nextField)?.type === 'array';
+      const next = getFieldOptionAtPath(schema, nextField);
+      const nextIsArray = next?.type === 'array';
       if (nextIsArray) {
         // Item conditions name fields of the old array's items, so another array starts them over.
         if (isQuantifier(rule.operator)) {
-          onChange({ ...rule, field: nextField, value: createDefaultElementRuleGroup() });
+          onChange({ ...rule, field: nextField, value: createDefaultElementRuleGroup(next.items) });
         } else if (ARRAY_FIELD_OPERATORS.includes(rule.operator)) {
           onChange({ ...rule, field: nextField });
         } else {
-          onChange(withOperator({ ...rule, field: nextField }, 'some'));
+          onChange(withOperator({ ...rule, field: nextField }, 'some', next.items));
         }
         return;
       }
@@ -60,8 +61,8 @@ export const RuleRow: React.FC<RuleRowProps> = ({ schema, rule, onChange, onRemo
   );
 
   const handleOperatorChange = React.useCallback(
-    (operator: ConditionOperator) => onChange(withOperator(rule, operator)),
-    [rule, onChange],
+    (operator: ConditionOperator) => onChange(withOperator(rule, operator, field?.items)),
+    [rule, onChange, field],
   );
 
   const handleValueChange = React.useCallback(

@@ -156,12 +156,13 @@ export const OPERATORS: ConditionOperator[] = [
 ];
 
 /**
- * Operators that compare an array field with one value: whether it holds an item equal to it. `in` and `not_in`
- * compare the whole array with each listed value, so on an array they never match.
+ * Operators that test an array field as a whole: whether it holds an item equal to a value, or whether it is there
+ * at all (an empty array exists). `in` and `not_in` compare the whole array with each listed value, so on an array
+ * they never match.
  */
-export const ARRAY_VALUE_OPERATORS: ConditionOperator[] = ['contains', 'not_contains'];
+export const WHOLE_ARRAY_OPERATORS: ConditionOperator[] = ['contains', 'not_contains', 'exists', 'not_exists'];
 
 /**
  * Operators offered on an array field: `some` and `every` test each item against conditions of their own.
  */
-export const ARRAY_FIELD_OPERATORS: ConditionOperator[] = ['some', 'every', ...ARRAY_VALUE_OPERATORS];
+export const ARRAY_FIELD_OPERATORS: ConditionOperator[] = ['some', 'every', ...WHOLE_ARRAY_OPERATORS];

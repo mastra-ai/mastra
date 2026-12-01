@@ -39,6 +39,7 @@ const schema: JsonSchema = {
     tags: { type: 'array', title: 'Tags', items: { type: 'string' } },
     aliases: { type: 'array', title: 'Aliases' },
     attachments: { type: 'array', title: 'Attachments', items: { type: 'object' } },
+    matrix: { type: 'array', title: 'Matrix', items: { type: 'array', items: { type: 'string' } } },
   },
 };
 
@@ -381,7 +382,7 @@ describe('RuleBuilder', () => {
     });
     fireEvent.click(within(items).getByRole('combobox', { name: 'Operator' }));
     const offered = (await screen.findAllByRole('option')).map(option => option.textContent);
-    expect(offered).toEqual(['contains', 'not contains']);
+    expect(offered).toEqual(['contains', 'not contains', 'exists', 'not exists']);
   });
 
   it('compares the items of an array without an item schema as strings', async () => {
@@ -412,5 +413,36 @@ describe('RuleBuilder', () => {
       operator: 'some',
       value: { operator: 'AND', conditions: [{ field: '', operator: 'equals', value: 'a.pdf' }] },
     });
+  });
+
+  it('starts each item condition on an array of arrays with an operator the item can take', async () => {
+    const result = renderBuilder({ operator: 'AND', conditions: [{ field: 'plan', operator: 'equals', value: '' }] });
+
+    await choose(screen.getByRole('combobox', { name: 'Field' }), /^Matrix$/);
+    const items = screen.getByRole('group', { name: 'Item conditions' });
+    fireEvent.click(within(items).getByRole('button', { name: 'Add item condition' }));
+    const values = within(items).getAllByRole('textbox', { name: 'Value' });
+    expect(values).toHaveLength(2);
+    fireEvent.change(values[0], { target: { value: 'x' } });
+
+    expect(result.current?.conditions[0]?.value).toEqual({
+      operator: 'AND',
+      conditions: [
+        { field: '', operator: 'contains', value: 'x' },
+        { field: '', operator: 'contains', value: '' },
+      ],
+    });
+  });
+
+  it('checks whether an array field is there at all, with no value to fill in', async () => {
+    const result = renderBuilder({
+      operator: 'AND',
+      conditions: [{ field: 'tags', operator: 'contains', value: 'vip' }],
+    });
+
+    await choose(screen.getByRole('combobox', { name: 'Operator' }), /^exists$/);
+
+    expect(result.current?.conditions[0]).toEqual({ field: 'tags', operator: 'exists', value: undefined });
+    expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
   });
 });
