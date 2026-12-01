@@ -9,7 +9,7 @@ import type {
 } from '@mastra/core/storage';
 
 import { schemaNamePrefix } from '../../../shared/schema-name';
-import { PgDB, resolvePgConfig, generateTableSQL } from '../../db';
+import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { getSchemaName, getTableName, parseJsonResilient } from '../utils';
@@ -65,19 +65,7 @@ export class WorkflowDefinitionsPG extends WorkflowDefinitionsStorage {
     );
   }
 
-  static getExportDDL(schemaName?: string): string[] {
-    return [
-      generateTableSQL({
-        tableName: TABLE_WORKFLOW_DEFINITIONS,
-        schema: TABLE_SCHEMAS[TABLE_WORKFLOW_DEFINITIONS],
-        schemaName,
-        includeAllConstraints: true,
-      }),
-    ];
-  }
-
-  getDefaultIndexDefinitions(): CreateIndexOptions[] {
-    const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
+  static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
     return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_workflow_definitions_status`,
@@ -85,6 +73,26 @@ export class WorkflowDefinitionsPG extends WorkflowDefinitionsStorage {
         columns: ['status'],
       },
     ]);
+  }
+
+  static getExportDDL(schemaName?: string): string[] {
+    const schemaPrefix = schemaName && schemaName !== 'public' ? `${schemaNamePrefix(schemaName)}_` : '';
+    return [
+      generateTableSQL({
+        tableName: TABLE_WORKFLOW_DEFINITIONS,
+        schema: TABLE_SCHEMAS[TABLE_WORKFLOW_DEFINITIONS],
+        schemaName,
+        includeAllConstraints: true,
+      }),
+      ...WorkflowDefinitionsPG.getDefaultIndexDefs(schemaPrefix).map(indexDef =>
+        generateIndexSQL(indexDef, schemaName),
+      ),
+    ];
+  }
+
+  getDefaultIndexDefinitions(): CreateIndexOptions[] {
+    const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
+    return WorkflowDefinitionsPG.getDefaultIndexDefs(schemaPrefix);
   }
 
   async createDefaultIndexes(): Promise<void> {
