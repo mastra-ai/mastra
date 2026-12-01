@@ -248,13 +248,15 @@ export default {
     );
     expect(sent.decision).toMatchObject({ action: 'deliver' });
     await vi.waitFor(() => expect(endingWith(requests, isWake)).toBeDefined(), { timeout: 10_000 });
-    // The tool result goes back to the model in the request after the wake.
-    await vi.waitFor(() => expect(requests.at(-1)?.messages.at(-1)?.role).toBe('tool'), { timeout: 10_000 });
+    // The tool result goes back to the model in the request after the wake. A thread-title request
+    // can land after it, so it is found by its last message, not by position.
+    const toolResult = () => requests.find(request => request.messages.at(-1)?.role === 'tool');
+    await vi.waitFor(() => expect(toolResult()).toBeDefined(), { timeout: 10_000 });
     await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
 
     const wake = endingWith(requests, isWake)!;
     expect(toolNames(wake)).toEqual(toolNames(turn!));
-    const result = JSON.stringify(requests.at(-1)!.messages.at(-1)!.content);
+    const result = JSON.stringify(toolResult()!.messages.at(-1)!.content);
     expect(result.includes('not found'), `the woken run could not find the plugin tool: ${result.slice(0, 300)}`).toBe(
       false,
     );
