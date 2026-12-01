@@ -73,6 +73,7 @@ catalogs:
 
 overrides:
   yaml@>=1.0.0 <1.10.3: 1.10.3
+  cross-spawn@>=7.0.0 <7.1.0: 7.1.2
   hono@<4.13.18: 4.13.18
   '@mastra/server>@mastra/mcp-apps-components': '-'
   '@lancedb/lancedb>@huggingface/transformers': '-'
@@ -24365,10 +24366,6 @@ packages:
   cross-fetch@4.1.0:
     resolution: {integrity: sha512-uKm5PU+MHTootlWEY+mZ4vvXoCn4fLQxT9dSc1sXVMSFkINTJVN8cAQROpwcKm8bJ/c7rgZVIBWzH5T78sNZZw==}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
-    engines: {node: '>= 8'}
-
   cross-spawn@7.1.2:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
@@ -39084,7 +39081,7 @@ snapshots:
       '@hey-api/spec-types': 0.2.0
       '@hey-api/types': 0.1.4
       ansi-colors: 4.1.3
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       open: 11.0.4
       semver: 7.7.4
     transitivePeerDependencies:
@@ -41300,11 +41297,11 @@ snapshots:
 
   '@opencode-ai/sdk@1.14.48':
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
 
   '@opencode-ai/sdk@1.19.5':
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
 
   '@openfeature/core@1.12.0': {}
 
@@ -48507,12 +48504,6 @@ snapshots:
       node-fetch: 2.7.0(encoding@0.1.14)
     transitivePeerDependencies:
       - encoding
-
-  cross-spawn@7.0.6:
-    dependencies:
-      path-key: 3.1.1
-      shebang-command: 2.0.0
-      which: 2.0.2
 
   cross-spawn@7.1.2:
     dependencies:

@@ -51,5 +51,10 @@
     "playwright-core": "1.63.0",
     "typescript": "^5.9.0"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "overrides": {
+    "readdir-glob": {
+      "minimatch": "11.0.9"
+    }
+  }
 }
