@@ -97,7 +97,7 @@ describe('ProgressStatus', () => {
 
   it('shows a spinner unless the icon is left out or replaced', () => {
     const { container, rerender } = render(<ProgressStatus messages="Building…" />);
-    expect(container.querySelector('svg')).not.toBeNull();
+    expect(container.querySelector('svg[aria-label="Loading"]')).not.toBeNull();
 
     rerender(<ProgressStatus messages="Building…" icon={false} />);
     expect(container.querySelector('svg')).toBeNull();
