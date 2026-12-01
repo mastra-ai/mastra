@@ -78,7 +78,7 @@ export const releaseChecklist = createSkill({
 })
 ```
 
-The `references`, `scripts`, and `assets` fields bundle files that the agent can read with the `skill_read` tool, like the `references/`, `scripts/`, and `assets/` directories of a filesystem skill. Visit [`createSkill()` reference](/reference/agents/createSkill) for the full API.
+The `references`, `scripts`, and `assets` fields bundle files that the agent can read with the `skill_read` tool, like the `references/`, `scripts/`, and `assets/` directories of a filesystem skill. Inline skills keep these files in memory, so put large or binary files in a filesystem skill, which reads them from disk only when the agent opens them. Visit [`createSkill()` reference](/reference/agents/createSkill) for the full API.
 
 ## Filesystem path skills
 

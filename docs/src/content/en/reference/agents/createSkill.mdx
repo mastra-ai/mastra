@@ -14,7 +14,6 @@ The returned object implements the `Skill` interface and works anywhere a filesy
 ## Usage example
 
 ```typescript title="src/mastra/skills.ts"
-import { readFileSync } from 'node:fs'
 import { createSkill } from '@mastra/core/skills'
 
 const reviewSkill = createSkill({
@@ -34,12 +33,19 @@ const reviewSkill = createSkill({
     'lint.sh': '#!/bin/sh\npnpm lint',
   },
   assets: {
-    'diagram.png': readFileSync('./diagram.png'),
+    'badge.svg':
+      '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>',
   },
 })
 ```
 
-The agent reads bundled files with the `skill_read` tool using paths like `references/languages/typescript.md`, `scripts/lint.sh`, or `assets/diagram.png`. Keys containing `/` become nested directories.
+The agent reads bundled files with the `skill_read` tool using paths like `references/languages/typescript.md`, `scripts/lint.sh`, or `assets/badge.svg`. Keys containing `/` become nested directories.
+
+:::note
+
+The skill holds every bundled file in memory for as long as it exists. Keep large or binary files in a [filesystem skill](/docs/skills#filesystem-path-skills), which the agent reads from disk only when it opens a file. To load skills from a database, return them from an async [`skills` resolver](/docs/skills#dynamic-skills), which runs per request.
+
+:::
 
 ## Parameters
 
