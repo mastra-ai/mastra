@@ -70,23 +70,26 @@ async function fencedStepDelivery(workflows: Record<string, AnyWorkflow> = {}) {
 }
 
 it('loads the run of a fenced step message while its ownership is still being verified', async () => {
-  const { mastra, event, releaseOwnershipReads } = await fencedStepDelivery();
+  const { mastra, workflowsStore, event, releaseOwnershipReads } = await fencedStepDelivery();
   const processor = new WorkflowEventProcessor({ mastra });
-  const loadData = vi.spyOn(processor, 'loadData');
+  // The event carries no storage version, so the run loads from the v1 snapshot.
+  const loadRun = vi.spyOn(workflowsStore, 'loadWorkflowSnapshot');
 
   const delivery = processor.handle(event);
-  await vi.waitFor(() => expect(loadData).toHaveBeenCalledWith({ workflowId: 'durable-agentic-loop', runId: 'run' }));
+  await vi.waitFor(() =>
+    expect(loadRun).toHaveBeenCalledWith({ workflowName: 'durable-agentic-loop', runId: 'run', storageVersion: 1 }),
+  );
 
   releaseOwnershipReads();
   await delivery;
   // The dispatch took the load that was already on its way instead of reading again.
-  expect(loadData).toHaveBeenCalledTimes(1);
+  expect(loadRun).toHaveBeenCalledTimes(1);
 });
 
 it('drops the run load of a delivery that lost the run without an unhandled rejection', async () => {
   const { mastra, workflowsStore, coordinator, event, releaseOwnershipReads } = await fencedStepDelivery();
   const processor = new WorkflowEventProcessor({ mastra });
-  const loadData = vi.spyOn(processor, 'loadData').mockRejectedValue(new Error('connection reset'));
+  const loadRun = vi.spyOn(workflowsStore, 'loadWorkflowSnapshot').mockRejectedValue(new Error('connection reset'));
   const unhandled = vi.fn();
   process.on('unhandledRejection', unhandled);
   onTestFinished(() => {
@@ -94,7 +97,7 @@ it('drops the run load of a delivery that lost the run without an unhandled reje
   });
 
   const delivery = processor.handle(event);
-  await vi.waitFor(() => expect(loadData).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(loadRun).toHaveBeenCalledTimes(1));
   // Another execution takes the run while this delivery verifies it.
   const successor = await workflowsStore.claimRunOwnership({
     runId: 'run',
@@ -111,7 +114,7 @@ it('drops the run load of a delivery that lost the run without an unhandled reje
   // A rejection nobody handled is reported after the macrotask that rejected it.
   await new Promise(resolve => setImmediate(resolve));
   expect(unhandled).not.toHaveBeenCalled();
-  expect(loadData).toHaveBeenCalledTimes(1);
+  expect(loadRun).toHaveBeenCalledTimes(1);
 });
 
 // The early load can miss a cancel that lands during the verify. Its abort broadcast then reaches
@@ -146,7 +149,7 @@ it('does not run a step canceled while its ownership was being verified', async 
   const processor = new WorkflowEventProcessor({ mastra });
   // A processor opens its control subscription on its first step; this one already ran one.
   await processor['ensureControlSubscription']();
-  const loadData = vi.spyOn(processor, 'loadData');
+  const loadRun = vi.spyOn(workflowsStore, 'loadWorkflowSnapshot');
 
   const delivery = processor.handle({
     ...event,
@@ -159,8 +162,8 @@ it('does not run a step canceled while its ownership was being verified', async 
       prevResult: { status: 'success', output: {} },
     },
   });
-  await vi.waitFor(() => expect(loadData).toHaveBeenCalledTimes(1));
-  expect((await loadData.mock.results[0]!.value)?.status).toBe('running');
+  await vi.waitFor(() => expect(loadRun).toHaveBeenCalledTimes(1));
+  expect((await loadRun.mock.results[0]!.value)?.status).toBe('running');
 
   // Another processor cancels the run: it persists the cancel, then broadcasts the abort.
   await workflowsStore.persistWorkflowSnapshot(snapshot('canceled'));
