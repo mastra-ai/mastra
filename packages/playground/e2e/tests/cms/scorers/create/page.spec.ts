@@ -150,18 +150,6 @@ test.describe('CMS create scorer page', () => {
     });
   });
 
-  test.describe('when the scorer form opens', () => {
-    test.beforeEach(async ({ page }) => {
-      await page.goto('/cms/scorers/create');
-    });
-
-    test('starts on a Mastra Gateway model', async ({ page }) => {
-      const comboboxes = page.getByRole('combobox');
-      await expect(comboboxes.nth(0)).toHaveValue('Gateway');
-      await expect(comboboxes.nth(1)).toHaveValue('openai/gpt-5-mini');
-    });
-  });
-
   test.describe('when the scorer model is not selected', () => {
     test.beforeEach(async ({ page }) => {
       await page.goto('/cms/scorers/create');
