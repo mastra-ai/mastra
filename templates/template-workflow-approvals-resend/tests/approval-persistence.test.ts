@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +10,7 @@ import { test, type TestContext } from 'node:test';
 import type { CollectionWhere, FactoryStorageOps } from '@mastra/core/storage';
 import { DISPATCHES, NOTIFICATIONS, REQUESTS } from '../src/mastra/approvals/repository.ts';
 import { digest } from '../src/mastra/approvals/policy.ts';
-import { ApprovalService } from '../src/mastra/approvals/service.ts';
+import { ApprovalService, type LinkInput, type LinkResult } from '../src/mastra/approvals/service.ts';
 import { ApprovalTokens } from '../src/mastra/approvals/tokens.ts';
 import {
   linkInput,
@@ -19,6 +22,7 @@ import {
   WORKFLOW_ID,
 } from './fixtures/approval-service.ts';
 import { fixtureCleanup } from './fixtures/cleanup.ts';
+import { observeChild, withinFixtureDeadline } from './fixtures/child-process.ts';
 
 async function setup(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'approval-service-proof-'));
@@ -40,6 +44,7 @@ async function setup(t: TestContext) {
   };
   return {
     root,
+    cleanup,
     runtime,
     open,
     pending,
@@ -390,18 +395,48 @@ test('a native cancellation after the email is issued rejects the pending decisi
   assert.equal((await runtime.repository.get(request.id))?.decidedAt, null);
 });
 
-test('competing decisions yield one durable winner and one queued resume', async t => {
+async function openDecisionProcess(fixture: Awaited<ReturnType<typeof setup>>) {
+  const script = fileURLToPath(new URL('./fixtures/decision-child.ts', import.meta.url));
+  const child = fork(script, [fixture.root, String(fixture.time())], {
+    execArgv: ['--experimental-strip-types'],
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    env: { MASTRA_TELEMETRY_DISABLED: 'true' },
+  });
+  const { closed, checkError } = observeChild(child, 'approval decision fixture');
+  fixture.cleanup(async () => {
+    if (child.connected) child.send('stop');
+    try {
+      await withinFixtureDeadline(closed, 'decision fixture to close');
+      checkError();
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  });
+  const [message] = await withinFixtureDeadline(once(child, 'message'), 'decision fixture to open the database');
+  assert.deepEqual(message, { ready: true });
+  return async (input: LinkInput): Promise<LinkResult> => {
+    const reply = once(child, 'message');
+    child.send(input);
+    const [{ result, error }] = await withinFixtureDeadline(reply, 'decision fixture to submit');
+    assert.equal(error, undefined);
+    return result;
+  };
+}
+
+test('competing decisions across processes yield one durable winner and one queued resume', async t => {
   const fixture = await setup(t);
   const { runtime } = fixture;
   const other = fixture.open();
-  // Independent LibSQL connections contend on the same file, rather than a process-local promise lock.
-  assert.equal(runtime.storage !== other.storage, true);
+  const [firstDecision, secondDecision] = await Promise.all([
+    openDecisionProcess(fixture),
+    openDecisionProcess(fixture),
+  ]);
   for (let round = 0; round < 24; round++) {
     const { request, approve, decline } = await fixture.pending();
     const calls =
       round % 2 === 0
-        ? [runtime.service.decide(approve), other.service.decide(decline)]
-        : [other.service.decide(decline), runtime.service.decide(approve)];
+        ? [firstDecision(approve), secondDecision(decline)]
+        : [secondDecision(decline), firstDecision(approve)];
     const results = await Promise.all(calls);
     assert.equal(results.filter(result => result.status === 'recorded').length, 1);
     assert.equal(results.filter(result => result.status === 'resolved').length, 1);
