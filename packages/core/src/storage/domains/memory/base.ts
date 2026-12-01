@@ -81,19 +81,11 @@ export abstract class MemoryStorage extends StorageDomain {
    * Whether this adapter keeps pending agent signals in the messages table and
    * implements `setSignalRun`, `getSignalRun`, `enqueuePendingSignal`,
    * `claimPendingSignals`, `closeSignalRun`, `cancelPendingSignals` and
-   * `listPendingSignals`. Adapters that set it must pass the pending-signals
-   * conformance suite.
+   * `listPendingSignals`, including `queued: true` on `enqueuePendingSignal`.
+   * Adapters that set it must pass the pending-signals conformance suite.
    * @experimental
    */
   readonly supportsPendingSignals?: boolean = false;
-
-  /**
-   * Whether this adapter accepts `queued: true` on `enqueuePendingSignal` and
-   * keeps queued rows out of claims until the signal run that was current at
-   * enqueue ends. Requires `supportsPendingSignals`.
-   * @experimental
-   */
-  readonly supportsQueuedSignals?: boolean = false;
 
   /**
    * Whether every process of a deployment reads and writes the same pending
@@ -433,10 +425,10 @@ export abstract class MemoryStorage extends StorageDomain {
    * message's `createdAt` and without its `resourceId`. Both cases answer
    * `accepted`.
    *
-   * With `queued` (requires `supportsQueuedSignals`), the row is inserted as
-   * queued when the thread has a signal run, and as pending otherwise. A
-   * queued row is not claimed; it moves to pending when that run closes or
-   * another run replaces it, so it waits for the run in flight to end.
+   * With `queued`, the row is inserted as queued when the thread has a
+   * signal run, and as pending otherwise. A queued row is not claimed; it
+   * moves to pending when that run closes or another run replaces it, so it
+   * waits for the run in flight to end.
    * @experimental
    */
   async enqueuePendingSignal(_args: {

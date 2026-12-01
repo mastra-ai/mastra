@@ -268,7 +268,6 @@ export class MemoryPG extends MemoryStorage {
   readonly supportsObservationalMemory = true;
   override readonly supportsAtomicWorkingMemoryMerge = true;
   override readonly supportsPendingSignals = true;
-  override readonly supportsQueuedSignals = true;
   readonly supportsObservationalMemoryHistorySearch = true;
 
   /**

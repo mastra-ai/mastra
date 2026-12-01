@@ -165,7 +165,6 @@ export class MemoryLibSQL extends MemoryStorage {
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
   override readonly supportsPendingSignals: boolean = true;
-  override readonly supportsQueuedSignals: boolean = true;
 
   override get pendingSignalsSharedAcrossProcesses(): boolean {
     return this.#sharedAcrossProcesses;

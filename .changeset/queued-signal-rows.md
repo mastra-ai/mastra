@@ -10,4 +10,4 @@ Added queued signals to memory storage. A queued signal waits for the thread's c
 await memory.enqueuePendingSignal({ message, queued: true });
 ```
 
-When the thread has no run, the signal is stored as pending right away. When the current run closes, or a different run replaces it, its queued signals become pending for the next run. Adapters report support with `supportsQueuedSignals`; in-memory, PostgreSQL and LibSQL support it.
+When the thread has no run, the signal is stored as pending right away. When the current run closes, or a different run replaces it, its queued signals become pending for the next run. Every adapter that supports pending signals supports queued signals; in-memory, PostgreSQL and LibSQL do.

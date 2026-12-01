@@ -913,10 +913,6 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
     });
 
     describe('queued', () => {
-      beforeEach(ctx => {
-        if (!memory.supportsQueuedSignals) ctx.skip();
-      });
-
       async function sendQueued(thread: StorageThreadType, options: { id?: string; createdAt?: Date } = {}) {
         const message = signalFor(thread, options);
         expect(await memory.enqueuePendingSignal({ message, queued: true })).toBe('accepted');
