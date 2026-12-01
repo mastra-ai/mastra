@@ -36,7 +36,7 @@ export function ChatLayoutSide({
     >
       <div
         className={cn(
-          'flex h-full transition-[translate,opacity] duration-slow ease-in-out-custom motion-reduce:transition-none',
+          'flex h-full transition-[translate,opacity] duration-slow ease-in-out-custom *:self-stretch motion-reduce:transition-none',
           side === 'start' ? 'w-67 pr-2' : 'w-77 pl-2',
           motionClasses,
         )}

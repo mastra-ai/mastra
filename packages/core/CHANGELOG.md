@@ -1,5 +1,53 @@
 # @mastra/core
 
+## 1.87.0-alpha.16
+
+### Patch Changes
+
+- Fixed agent runs that kept going after their conversation was deleted. Deleting the active thread with `session.thread.delete()` now asks the run on that thread to stop and waits up to five seconds for it to end before removing the thread, so approving a tool call after the delete no longer runs the tool. Deleting a session with `controller.deleteSession()` while its run waits for a tool approval or an answer to a question now ends that run when it runs in the same process. Opening a session on that thread again and sending a message gets a reply. Both deletes give up waiting after five seconds, and a run that has not stopped by then is left as it was before this fix. ([#32031](https://github.com/mastra-ai/mastra/pull/32031))
+
+## 1.87.0-alpha.15
+
+### Minor Changes
+
+- Added user time zones to `TimeSignalProvider`: it now also shows the time where each user is. Put the zone in `attributes.timeZone` on the message, and the provider adds a line for it to its `<current-time>` tag, after the configured zones. ([#32021](https://github.com/mastra-ai/mastra/pull/32021))
+
+  ```ts
+  agent.sendMessage(
+    { contents: 'When should we meet?', attributes: { timeZone: 'Asia/Tokyo' } },
+    { resourceId: 'user_123', threadId: 'thread_456' },
+  );
+  ```
+
+  ```xml
+  <current-time>
+  UTC: Tuesday, December 1, 2026 at 4:15 PM UTC
+  Asia/Tokyo: Wednesday, December 2, 2026 at 1:15 AM GMT+9
+  </current-time>
+  ```
+
+  The model sees the attribute on the user's message. The provider also reads `metadata.timeZone`, on the signal or on an AI SDK UI message, when no attribute is set. At each step it reads the user messages in context, newest first. It adds up to 10 zones and checks at most 16 distinct values per step. When the set of zones changes, it adds a fresh snapshot. A zone drops out once its message leaves the context. Set `messageTimeZones: { max }` to change the limit, or `messageTimeZones: false` to show only the configured zones.
+
+### Patch Changes
+
+- Fixed durable agent memory retention when a caller reuses an abort signal across runs: sessions and request context are no longer kept alive by finished runs. ([#31906](https://github.com/mastra-ai/mastra/pull/31906))
+
+  `DurableAgent.stream()`, `generate()` and `recover()` forward the caller's `abortSignal` onto the run's internal controller by adding one `abort` listener. `recover()` dropped the detach callback it was handed, and `stream()`/`generate()` had nothing releasing it on the normal-completion or setup-error paths, so the listener outlived the run. A caller that reused one signal across turns — the idle loop composes a fresh `AbortSignal.any([segmentSignal, budgetSignal])` each turn — accumulated a listener per turn, which kept the composite signal and the session and request context behind it alive.
+
+  Every execution now releases that listener when it settles: on workflow settlement, on a total-deadline settlement, and on setup failures before the run starts.
+
+  Fixes #30754.
+
+- Pinned Knowledge context now costs fewer store calls per agent turn. Stored pins across every `pinnedContextPriority` tier come back from one `listPinsByTier` call with their total, instead of one `listPins` call per tier plus a count. Config pins resolve every page path, across scopes, in one `getPagesAtPaths` call instead of one `getPageByPath` per pin. PostgreSQL and LibSQL answer each in one statement. Stores without the new optional methods keep the previous reads and deliver the same pins. ([#31953](https://github.com/mastra-ai/mastra/pull/31953))
+
+- Fixed repeated `startWorkers()` calls replacing an active scheduler with an unreachable instance, which allowed the original scheduler to keep claiming workflow occurrences after `stopWorkers()`. Worker startup now skips workers that are already running. ([#31977](https://github.com/mastra-ai/mastra/pull/31977))
+
+  Fixes #31010.
+
+- Fixed durable agents logging a user stop or abort as an error. Stopping a durable run now keeps its clean `abort` outcome without an error-level stream log or a generation-failure report, while a run-level total timeout and genuine provider failures still surface as errors. ([#31980](https://github.com/mastra-ai/mastra/pull/31980))
+
+  Fixes #30918.
+
 ## 1.87.0-alpha.14
 
 ### Minor Changes

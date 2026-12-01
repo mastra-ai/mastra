@@ -9,6 +9,8 @@ export const ThreadsCard = Object.assign(ThreadsCardRoot, {
   FilterMenu: ThreadFilterMenu,
 });
 export type { ThreadFilterAgent, ThreadFilterMenuProps, ThreadVisibilityFilter } from './thread-filter-menu';
+export { updatedWithin } from './thread-recency';
+export type { ThreadRecencyFilter } from './thread-recency';
 export type { ThreadRowAgent, ThreadRowProps } from './thread-row';
 export type { ThreadsCardListProps } from './threads-card-list';
 export type { ThreadsCardProps } from './threads-card-root';
