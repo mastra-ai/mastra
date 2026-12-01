@@ -680,8 +680,9 @@ test(
   async t => {
     const fixture = await standalone(t);
     const guide = await readFile(new URL('../docs/add-email-approval.md', import.meta.url), 'utf8');
-    const example = guide.match(/^\x60{3}ts\n([\s\S]+?)^\x60{3}$/m)?.[1];
+    const [example, registration] = [...guide.matchAll(/^\x60{3}ts\n([\s\S]+?)^\x60{3}$/gm)].map(match => match[1]);
     assert.ok(example);
+    assert.ok(registration);
     await writeFile(join(fixture.app, 'src/mastra/workflows/report-export.ts'), example);
     const optionsPath = join(fixture.app, 'src/mastra/runtime.ts');
     const options = await readFile(optionsPath, 'utf8');
@@ -690,13 +691,17 @@ test(
       "import { createReportExportWorkflow } from './workflows/report-export.ts';\n" +
         options.replace(
           '    storage,\n    logger,',
-          "    storage,\n    logger,\n    additionalWorkflows: service => ({ reportExport: createReportExportWorkflow(service, { email: 'reviewer@example.test' }) }),",
+          '    storage,\n    logger,\n' + registration.replace('reviewer@example.com', 'reviewer@example.test'),
         ),
     );
 
     fixture.setTime(Date.now() - 65 * 60 * 1_000);
     const server = await fixture.start({ interval: 60_000 });
-    const response = await fetch(server.base + '/api/workflows/reportExport/start-async', {
+    const workflowId = 'report-export';
+    const workflows = await fetch(server.base + '/api/workflows?partial=true');
+    assert.equal(workflows.status, 200);
+    assert.ok(Object.hasOwn(await workflows.json(), workflowId));
+    const response = await fetch(server.base + '/api/workflows/' + workflowId + '/start-async', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ inputData: { reportId: 'weekly-inventory' } }),
@@ -706,6 +711,7 @@ test(
     assert.equal(created.status, 'suspended');
     const entry = await fixture.reader.storage.ops.findOne<ApprovalRequest>(REQUESTS, { runId: created.runId });
     assert.ok(entry);
+    assert.equal(entry.workflowId, workflowId);
     await server.stop();
 
     const result = await command(['run', 'approval:resolve', '--', entry.id, 'approve'], fixture.env, fixture.app);

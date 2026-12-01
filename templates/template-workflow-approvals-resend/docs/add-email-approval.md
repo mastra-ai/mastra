@@ -50,7 +50,7 @@ In [runtime.ts](../src/mastra/runtime.ts), import `createReportExportWorkflow` f
 
 ```ts
 additionalWorkflows: service => ({
-  reportExport: createReportExportWorkflow(service, { email: 'reviewer@example.com' }),
+  'report-export': createReportExportWorkflow(service, { email: 'reviewer@example.com' }),
 }),
 ```
 
