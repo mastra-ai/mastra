@@ -212,9 +212,9 @@ export function PhaseSettingsPanel<Tool extends string>({
       {working && (
         <>
           <PanelSection icon={<IconPlay />} title="Starts">
-            <PanelRow label="Start on its own">
+            <PanelRow label="Start automatically">
               <Switch
-                aria-label={`${phase.name}: start on its own`}
+                aria-label={`${phase.name}: start automatically`}
                 checked={phase.autoStart ?? false}
                 disabled={disabled}
                 onCheckedChange={checked => {

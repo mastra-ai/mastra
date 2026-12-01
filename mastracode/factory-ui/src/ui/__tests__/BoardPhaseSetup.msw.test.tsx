@@ -217,14 +217,14 @@ describe('Board phase setup', () => {
     const steps = await screen.findByRole('list', { name: 'Planning, step by step' });
     const rules = await within(steps).findByRole('list', { name: 'Rules that move cards into Planning' });
     expect(within(rules).getByText('Labels contains plan')).toBeVisible();
-    expect(within(steps).getByText('Started by hand')).toBeVisible();
+    expect(within(steps).getByText('Start automatically')).toBeVisible();
     expect(within(steps).getByText('Next')).toBeVisible();
     expect(screen.getByRole('link', { name: 'Phase settings' })).toHaveAttribute(
       'href',
       `/factories/${FACTORY_ID}/work/config/planning`,
     );
 
-    await user.click(await within(steps).findByRole('switch', { name: 'Planning: start on its own' }));
+    await user.click(await within(steps).findByRole('switch', { name: 'Planning: start automatically' }));
     await waitForMutationsIdle(client);
     expect(saved).toHaveLength(1);
     expect(saved[0].expectedRevision).toBe(1);
@@ -262,7 +262,7 @@ describe('Board phase setup', () => {
       await within(await columnHeader('Planning')).findByRole('link', { name: /ends when submit_plan/ }),
     );
     const steps = await screen.findByRole('list', { name: 'Planning, step by step' });
-    const toggle = await within(steps).findByRole('switch', { name: 'Planning: start on its own' });
+    const toggle = await within(steps).findByRole('switch', { name: 'Planning: start automatically' });
     revision = 3;
     await user.click(toggle);
     await waitForMutationsIdle(client);

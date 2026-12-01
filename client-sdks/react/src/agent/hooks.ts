@@ -242,6 +242,9 @@ interface SharedArgs {
 /** JSON-serializable metadata attached to a user message sent through `useChat`. */
 export type UserMessageMetadata = NonNullable<SendAgentSignalParams['signal']['metadata']>;
 
+/** Attributes rendered on the user message tag the model sees, e.g. `{ timeZone: 'Asia/Tokyo' }`. */
+export type UserMessageAttributes = NonNullable<SendAgentSignalParams['signal']['attributes']>;
+
 export type SendMessageArgs = {
   message: string;
   coreUserMessages?: CoreUserMessage[];
@@ -252,6 +255,12 @@ export type SendMessageArgs = {
    * precedence over user-supplied values.
    */
   metadata?: UserMessageMetadata;
+  /**
+   * Attributes for the user message tag the model sees. Sent only on the
+   * thread-signals path; the legacy `stream`, `generate` and `network` routes
+   * have no attributes field and drop them.
+   */
+  attributes?: UserMessageAttributes;
 } & (
   | ({ mode: 'generate' } & Omit<GenerateArgs, 'coreUserMessages'>)
   | ({ mode: 'stream' } & Omit<StreamArgs, 'coreUserMessages'>)
@@ -277,6 +286,8 @@ export type StreamArgs = SharedArgs & {
   clientMessageId?: string;
   /** Custom user-message metadata sent alongside the thread signal. */
   metadata?: UserMessageMetadata;
+  /** User-message attributes sent alongside the thread signal. */
+  attributes?: UserMessageAttributes;
 };
 
 export type NetworkArgs = SharedArgs & {
@@ -1072,6 +1083,7 @@ export const useChat = ({
     signalId,
     clientMessageId,
     metadata,
+    attributes,
   }: StreamArgs) => {
     const {
       frequencyPenalty,
@@ -1243,9 +1255,10 @@ export const useChat = ({
     try {
       const result = await agent.sendMessage({
         message:
-          clientMessageId || metadata
+          clientMessageId || metadata || attributes
             ? {
                 contents: messageContents,
+                ...(attributes ? { attributes } : {}),
                 metadata: { ...metadata, ...(clientMessageId ? { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } : {}) },
               }
             : messageContents,
@@ -1305,6 +1318,7 @@ export const useChat = ({
               id: resolvedSignalId,
               type: 'user-message',
               contents: messageContents,
+              ...(attributes ? { attributes } : {}),
               ...(metadata ? { metadata } : {}),
             },
             resourceId: resourceId || agentId,
@@ -1717,7 +1731,7 @@ export const useChat = ({
     setIsRunning(false);
   };
 
-  const sendMessage = async ({ mode = 'stream', metadata: userMetadata, ...args }: SendMessageArgs) => {
+  const sendMessage = async ({ mode = 'stream', metadata: userMetadata, attributes, ...args }: SendMessageArgs) => {
     if (!isRunning && !isAwaitingToolApproval) _currentRunId.current = undefined;
     const coreUserMessages = [createUserMessage(args.message, args.coreUserMessages)];
 
@@ -1760,7 +1774,7 @@ export const useChat = ({
       if (mode === 'generate') {
         await generate({ ...args, coreUserMessages });
       } else if (mode === 'stream') {
-        await stream({ ...args, coreUserMessages, signalId, clientMessageId, metadata: userMetadata });
+        await stream({ ...args, coreUserMessages, signalId, clientMessageId, metadata: userMetadata, attributes });
       } else if (mode === 'network') {
         await network({ ...args, coreUserMessages });
       }

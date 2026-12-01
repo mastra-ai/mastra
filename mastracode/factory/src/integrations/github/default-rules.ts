@@ -349,16 +349,24 @@ function addressReviewFeedback(context: FactoryGithubRuleContext) {
   // subscribes automatically), so it can read the individual line comments
   // from its own notification inbox — the message only has to wake it and
   // point at the review.
-  return {
-    type: 'sendMessage',
-    idempotencyKey: `${context.ingress.id}:address-review-feedback`,
-    role,
-    priority: 'high',
-    message:
-      `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
-      'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
-      'Reply on GitHub to anything you are deliberately not changing, explaining why.',
-  } as const;
+  const idempotencyKey = `${context.ingress.id}:address-review-feedback`;
+  const message =
+    `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
+    'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
+    'Reply on GitHub to anything you are deliberately not changing, explaining why.';
+  // A card resting in review goes back to the build phase, so the correction runs as a
+  // build pass that ends by handing the card to review again for the next pass.
+  const build = context.flow?.build;
+  if (context.board && build && inPullRequestReview(context)) {
+    return {
+      type: 'transition',
+      idempotencyKey,
+      board: context.board,
+      stage: build,
+      message: { text: message, role },
+    } as const;
+  }
+  return { type: 'sendMessage', idempotencyKey, role, priority: 'high', message } as const;
 }
 
 /**
