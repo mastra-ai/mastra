@@ -15,6 +15,7 @@ import type {
   RestartExecutionParams,
   SingleStepEntry,
   StepFlowEntry,
+  StepWithComponent,
   StepResult,
   TimeTravelContext,
   TimeTravelExecutionParams,
@@ -306,24 +307,37 @@ async function collectSuspendedLeafPaths(
  * itself, pass only the top-level step: the inner part was taken from the last suspension recorded on
  * the nested step and says nothing about which step the caller meant.
  *
- * Nested snapshots are only read, and a level that can't be read is not followed, so the resume then
+ * Nothing is read when the path ends at an ordinary step, as decided from `workflowSteps`. Nested
+ * snapshots are only read, and a level that can't be read is not followed, so the resume then
  * behaves exactly as it did before.
  */
 export async function assertNestedResumeIsUnambiguous({
   snapshot,
   selectedPath,
+  workflowSteps,
   loadSnapshot,
   workflowId,
   runId,
 }: {
   snapshot: WorkflowRunState;
   selectedPath: string[];
+  workflowSteps: Record<string, StepWithComponent>;
   loadSnapshot?: SnapshotLoader;
   workflowId: string;
   runId: string;
 }) {
   const [stepId] = selectedPath;
   if (!stepId || !loadSnapshot) {
+    return;
+  }
+
+  let selectedStep: StepWithComponent | undefined;
+  let graph: Record<string, StepWithComponent> | undefined = workflowSteps;
+  for (const segment of selectedPath) {
+    selectedStep = graph?.[segment];
+    graph = selectedStep?.steps;
+  }
+  if (selectedStep?.component !== 'WORKFLOW') {
     return;
   }
 

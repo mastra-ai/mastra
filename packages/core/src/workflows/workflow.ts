@@ -5670,6 +5670,7 @@ export class Run<
       await assertNestedResumeIsUnambiguous({
         snapshot,
         selectedPath: stepParam ? steps : steps.slice(0, 1),
+        workflowSteps: this.workflowSteps,
         workflowId: this.workflowId,
         runId: this.runId,
         loadSnapshot: workflowsStore && (args => workflowsStore.loadWorkflowSnapshot(args)),
