@@ -95,9 +95,9 @@ function makeForeachSteps() {
   return { fan, two, sum };
 }
 
-function makeAsk() {
+function makeAsk(id = 'ask') {
   return createStep({
-    id: 'ask',
+    id,
     inputSchema: item,
     outputSchema: item,
     resumeSchema: z.any(),
@@ -360,6 +360,62 @@ describe('evented nested workflow with shouldPersistSnapshot skipping running sn
 
         const store = (await storage.getStore('workflows'))!;
         expect((await store.listWorkflowRuns({ workflowName: 'mid' })).runs).toHaveLength(1);
+      });
+    },
+  );
+
+  // Guards the cleanup of the record this fix forces: without the fix nothing is
+  // written, so these cases pass trivially there. A nested run started after its
+  // parent resumes inherits the parent's resume; when it then suspends and its
+  // policy declines the suspend snapshot, its bookkeeping record must still go,
+  // including when it reuses a step id of the workflow that was resumed.
+  it.each([
+    { label: 'distinct step ids', midStepId: 'mid-ask' },
+    { label: 'a step id shared with the resumed workflow', midStepId: 'ask' },
+  ])(
+    'leaves no nested record when a run started after its parent resumes declines its suspend snapshot ($label)',
+    async ({ midStepId }) => {
+      const onlyTerminal = ({ workflowStatus }: { workflowStatus: string }) =>
+        ['success', 'failed'].includes(workflowStatus);
+      const deep = createWorkflow({
+        id: 'deep-leak',
+        inputSchema: item,
+        outputSchema: item,
+        options: { shouldPersistSnapshot: settled },
+      })
+        .then(makeAsk('ask'))
+        .commit();
+      const mid = createWorkflow({
+        id: 'mid-leak',
+        inputSchema: item,
+        outputSchema: item,
+        options: { shouldPersistSnapshot: onlyTerminal },
+      })
+        .then(makeAsk(midStepId))
+        .commit();
+      const top = createWorkflow({ id: 'top-leak', inputSchema: item, outputSchema: item })
+        .then(deep)
+        .then(mid)
+        .commit();
+
+      const storage = new MockStore();
+      await withHost(storage, { top, deep, mid }, async () => {
+        const run = await top.createRun();
+        const suspended: any = await guarded(run.start({ inputData: { n: 3 } }));
+
+        expect(suspended).not.toBe(HANG);
+        if (suspended === HANG) return;
+        expect(suspended.suspended?.[0]).toEqual(['deep-leak', 'ask']);
+
+        const again: any = await guarded(run.resume({ step: suspended.suspended[0], resumeData: { value: 10 } }));
+
+        expect(again).not.toBe(HANG);
+        if (again === HANG) return;
+        expect(again.status).toBe('suspended');
+        expect(again.suspended?.[0]).toEqual(['mid-leak', midStepId]);
+
+        const store = (await storage.getStore('workflows'))!;
+        expect((await store.listWorkflowRuns({ workflowName: 'mid-leak' })).runs).toHaveLength(0);
       });
     },
   );
