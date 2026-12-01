@@ -18,6 +18,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-engine/engine.js';
 import { createWorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { MastraFactory } from '../factory.js';
+import type { MastraFactoryConfig } from '../factory.js';
 import { resolveGithubRules } from '../integrations/github/default-rules.js';
 import { GithubIntegration } from '../integrations/github/integration.js';
 import { GithubRules } from '../integrations/github/rules.js';
@@ -39,7 +40,6 @@ import { FACTORY_PLANS_DIR } from '../workspace.js';
 import { compileBoardDefinition } from './define-board.js';
 import { ProjectBoardCache } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
-import type { InstalledBoard } from './registry.js';
 import { boardDefinitionOf } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
@@ -226,7 +226,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     async function boot(
       newStorage: () => FactoryStorage,
       orgId: string,
-      options: { boards?: InstalledBoard[]; boardEngine?: FactoryBoardEngineFactory } = {},
+      options: Pick<MastraFactoryConfig, 'boards' | 'boardEngine' | 'experimentalWorkflowStorageV2'> = {},
     ) {
       const storage = newStorage();
       // Every session sandbox of this boot shares one home directory, so a file
@@ -708,10 +708,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       }
 
       /** Shipyard's edited phases and intake route change what Factory runs. */
-      async function runShipyard(boardEngine?: FactoryBoardEngineFactory) {
+      async function runShipyard(boardEngine?: FactoryBoardEngineFactory, experimentalWorkflowStorageV2 = false) {
         const requests = stubModel(shipyardAgent);
         const orgId = `org-${randomUUID()}`;
-        const replica = await boot(database(), orgId, boardEngine ? { boardEngine } : {});
+        const replica = await boot(database(), orgId, {
+          ...(boardEngine ? { boardEngine } : {}),
+          experimentalWorkflowStorageV2,
+        });
         const projectId = await runnableProject(replica, orgId);
         await configureShipyard(replica, projectId);
         // The plan the auto-approved submission names has to be readable when the plan run submits it.
@@ -795,6 +798,15 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           { timeout: 20_000 },
         );
         expect(runsOf(requests, 'factory-review', 'Add rate limiting')).not.toEqual([]);
+
+        // Each card's board run is stored in the workflow storage version Factory was configured with.
+        if (boardEngine) {
+          const runs = (await replica.mastra.getStorage()!.getStore('workflows'))!;
+          const lookup = { runId: `factory-board:${quick.id}`, workflowName: 'factory-board' };
+          const version = experimentalWorkflowStorageV2 ? 2 : 1;
+          expect(await runs.getWorkflowRunById({ ...lookup, storageVersion: version })).not.toBeNull();
+          expect(await runs.getWorkflowRunById({ ...lookup, storageVersion: version === 2 ? 1 : 2 })).toBeNull();
+        }
       }
 
       it("runs Shipyard's configuration: edited phases and its intake route change what Factory runs", async () => {
@@ -803,6 +815,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
       it("runs Shipyard's configuration on the workflow board engine", async () => {
         await runShipyard(createWorkflowBoardEngine);
+      }, 120_000);
+
+      it("runs Shipyard's configuration on the workflow board engine with experimental workflow storage v2", async () => {
+        await runShipyard(createWorkflowBoardEngine, true);
       }, 120_000);
 
       it("keeps cards' board runs off the host's workflow routes and MCP endpoint, where no org owns them", async () => {

@@ -108,6 +108,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     this.#context = context;
     this.#interruptWaitMs = options.interruptWaitMs ?? INTERRUPT_WAIT_MS;
     this.workflow = createFactoryBoardWorkflow({
+      storageVersion: context.workflowStorageVersion,
       apply: async (inputId, workItemId, state) => {
         const pending = this.#pending.get(inputId);
         if (!pending || pending.answer) return undefined;
