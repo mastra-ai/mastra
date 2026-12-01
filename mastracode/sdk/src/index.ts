@@ -1434,7 +1434,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       | AgentControllerRequestContext<{ thinkingLevel?: unknown }>
       | undefined;
     const hasSessionLevel = isThinkingLevelSetting(controller?.state?.thinkingLevel);
-    setHostModelRoute(ctx.requestContext, await config?.resolveModelRoute?.(ctx));
+    await setHostModelRoute(ctx.requestContext, await config?.resolveModelRoute?.(ctx));
     return getDynamicModel(ctx, config?.settingsPath, {
       modeless,
       defaultThinkingLevel: hasSessionLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),

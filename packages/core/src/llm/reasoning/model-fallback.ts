@@ -27,6 +27,9 @@ export const pendingModelFallbackSchema = z.object({
   toEntryId: z.string().min(1),
   toModelId: z.string().min(1),
   threadId: z.string().optional(),
+  // Set when a host owns the route: the ids of its entries, in order. Host entry ids are
+  // model ids, so two routes of one thread can share them; the list tells the routes apart.
+  routeEntryIds: z.array(z.string()).optional(),
   reason: modelFallbackReasonSchema,
   at: z.string(),
 });

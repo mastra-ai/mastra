@@ -7,6 +7,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { LibSQLStore } from '@mastra/libsql';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthenticatedCredentialTenant, setCredentialStoreProvider } from '../agents/credential-resolver.js';
+import { HOST_FALLBACK_STICKY_MS } from '../agents/model.js';
 import type { CredentialStore } from '../auth/types.js';
 import { createMastraCode } from '../index.js';
 import { MODEL_FALLBACK_PART_TYPE, MODEL_FALLBACK_STATE_KEY, parseModelFallbackPart } from '../model-fallback.js';
@@ -17,6 +18,7 @@ vi.setConfig({ testTimeout: 60_000 });
 const OWNER = { workosId: 'user-a', organizationId: 'org-1' };
 const PRIMARY = 'anthropic/claude-opus-5.5';
 const FALLBACK = 'openai/gpt-5.6-sol';
+const OTHER_PACK_PRIMARY = 'anthropic/claude-sonnet-5.5';
 const ANTHROPIC_RATE_LIMIT = {
   error: { message: 'Rate limited', type: 'rate_limit_error' },
   status: 429,
@@ -63,6 +65,13 @@ afterEach(async () => {
   vi.restoreAllMocks();
   rmSync(directory, { recursive: true, force: true });
 });
+
+// The thread title is written on the side, on Haiku, and can land once the next turn has started.
+const turnCalls = () =>
+  mock
+    .getRequests()
+    .filter(request => !/haiku/.test(String((request.body as { model?: unknown } | null)?.model)))
+    .map(request => `${request.path} ${request.response.status}`);
 
 async function startSession(initialRoute?: readonly ModelFallback[]) {
   let route = initialRoute ?? [];
@@ -134,7 +143,7 @@ async function startSession(initialRoute?: readonly ModelFallback[]) {
 }
 
 describe('a Factory session whose model is rate-limited, with a host fallback configured', () => {
-  it('finishes the turn on the fallback, records why, and starts the next turn on the route primary', async () => {
+  it('finishes the turn on the fallback, records why, and starts the next turn on the fallback', async () => {
     mock.on({ model: /claude/ }, ANTHROPIC_RATE_LIMIT);
     mock.on({ model: /gpt/ }, { content: 'Reviewed on the fallback' });
     const { send, savedHops, lastReply, errors, infos, pendingMarkers } = await startSession([
@@ -163,13 +172,100 @@ describe('a Factory session whose model is rate-limited, with a host fallback co
     mock.clearFixtures();
     mock.clearRequests();
     mock.on({ model: /claude/ }, { content: 'Back on Opus' });
+    mock.on({ model: /gpt/ }, { content: 'Still on the fallback' });
+    await send('Again.');
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Still on the fallback');
+    expect(turnCalls()).toEqual(['/v1/responses 200']);
+  });
+
+  it('goes back to the route primary when the fallback fails on the next turn', async () => {
+    mock.on({ model: /claude/ }, ANTHROPIC_RATE_LIMIT);
+    mock.on({ model: /gpt/ }, { content: 'Reviewed on the fallback' });
+    const { send, lastReply, errors } = await startSession([{ modelId: PRIMARY }, { modelId: FALLBACK }]);
+    await send('Review the diff.');
+
+    mock.clearFixtures();
+    mock.clearRequests();
+    mock.on({ model: /gpt/ }, { error: { message: 'Rate limit reached', type: 'requests' }, status: 429 });
+    mock.on({ model: /claude/ }, { content: 'Back on Opus' });
     await send('Again.');
 
     expect(errors).toEqual([]);
     expect(await lastReply()).toBe('Back on Opus');
-    expect(new Set(mock.getRequests().map(request => `${request.path} ${request.response.status}`))).toEqual(
-      new Set(['/v1/messages 200']),
+    expect(turnCalls()).toEqual(['/v1/responses 429', '/v1/messages 200']);
+
+    mock.clearRequests();
+    await send('Once more.');
+
+    expect(turnCalls()).toEqual(['/v1/messages 200']);
+  });
+
+  it('tries the route primary again once the fallback is an hour old', async () => {
+    mock.on({ model: /claude/ }, ANTHROPIC_RATE_LIMIT);
+    mock.on({ model: /gpt/ }, { content: 'Reviewed on the fallback' });
+    const { send, lastReply, errors } = await startSession([{ modelId: PRIMARY }, { modelId: FALLBACK }]);
+    await send('Review the diff.');
+
+    const now = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + HOST_FALLBACK_STICKY_MS);
+    mock.clearFixtures();
+    mock.clearRequests();
+    mock.on({ model: /claude/ }, { content: 'Back on Opus' });
+    mock.on({ model: /gpt/ }, { content: 'Still on the fallback' });
+    await send('Again.');
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Back on Opus');
+    expect(turnCalls()).toEqual(['/v1/messages 200']);
+  });
+
+  it('starts another pack on its own first model, even when it holds both models of the fallback', async () => {
+    mock.on({ model: /opus/ }, ANTHROPIC_RATE_LIMIT);
+    mock.on({ model: /gpt/ }, { content: 'Reviewed on the fallback' });
+    const { send, lastReply, errors, setRoute } = await startSession([{ modelId: PRIMARY }, { modelId: FALLBACK }]);
+    await send('Review the diff.');
+    expect(await lastReply()).toBe('Reviewed on the fallback');
+
+    setRoute([{ modelId: OTHER_PACK_PRIMARY }, { modelId: PRIMARY }, { modelId: FALLBACK }]);
+    mock.clearRequests();
+    mock.on({ model: /sonnet/ }, { content: 'Reviewed on Sonnet' });
+    await send('Again.');
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Reviewed on Sonnet');
+    expect(turnCalls()).toEqual(['/v1/messages 200']);
+  });
+
+  it('answers a question asked on the fallback without calling the route primary again', async () => {
+    mock.on({ model: /claude/ }, ANTHROPIC_RATE_LIMIT);
+    mock.on(
+      { model: /gpt/, sequenceIndex: 0 },
+      { toolCalls: [{ id: 'call_ask', name: 'ask_user', arguments: '{"question":"Which file?"}' }] },
     );
+    mock.on({ model: /gpt/, sequenceIndex: 1 }, { content: 'Read on the fallback' });
+    const { session, lastReply, errors } = await startSession([{ modelId: PRIMARY }, { modelId: FALLBACK }]);
+
+    await session.sendMessage({
+      content: 'Read a file.',
+      requestContext: new RequestContext([['user', { ...OWNER }]]),
+    });
+    await vi.waitFor(() => expect(session.displayState.get().pendingSuspensions.size).toBe(1), { timeout: 30_000 });
+    await session.respondToToolSuspension({
+      toolCallId: 'call_ask',
+      resumeData: 'notes.txt',
+      requestContext: new RequestContext([['user', { ...OWNER }]]),
+    });
+    await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 30_000 });
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Read on the fallback');
+    expect(mock.getRequests().map(request => `${request.path} ${request.response.status}`)).toEqual([
+      '/v1/messages 429',
+      '/v1/responses 200',
+      '/v1/responses 200',
+    ]);
   });
 
   it('runs the session model alone once the route is empty', async () => {
