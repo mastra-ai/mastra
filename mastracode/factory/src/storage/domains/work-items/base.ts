@@ -37,6 +37,7 @@ import {
 import type { LegacyWatermark, WorkItemSplitReport } from '../../../work-items/split-migration.js';
 import { AnnouncedLists } from '../../announced-lists.js';
 import { ensureLegacyCollections } from '../../legacy-collections.js';
+import { enterBoardEngineEra, FACTORY_BOARD_ENGINE_ERA_SCHEMA, readBoardEngineEra } from './board-engine-era.js';
 import {
   BoardScopes,
   bumpBoardVersions,
@@ -53,6 +54,7 @@ import type { FactoryClaimableWorkScope } from './claimable-work.js';
 import {
   LEGACY_REST_PHASE,
   LEGACY_REVIEW_BOARD,
+  mayReadAsLegacyReview,
   LEGACY_TRIAGE_PHASE,
   LEGACY_WORK_BOARD,
   readReviewBoardInUse,
@@ -512,6 +514,12 @@ export interface Card extends BoardItemRow {
   title: string;
   /** What the card is about, in the words of whoever filed it; handed to agent runs at kickoff. */
   description: string | null;
+}
+
+/** Where a card sits, as {@link WorkItemsStorage.listPlacements} reads it. */
+export interface CardPlacement extends Pick<BoardItemRow, 'id' | 'orgId' | 'factoryProjectId' | 'board' | 'stages'> {
+  /** Stored on the retired Review board or in its stage, which {@link WorkItemsStorage.list} may read otherwise. */
+  storedAsLegacy: boolean;
 }
 
 export interface BoardItemRow {
@@ -1458,6 +1466,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       FACTORY_BOARD_VERSIONS_SCHEMA,
       ...FACTORY_GOVERNANCE_SCHEMAS,
       FACTORY_WORK_ITEM_SUBSCRIPTIONS_SCHEMA,
+      FACTORY_BOARD_ENGINE_ERA_SCHEMA,
     ]);
     if (this.#legacyMode && (await super.ops.findOne(FACTORY_BOARD_ITEMS_SCHEMA.name, {}))) {
       throw new WorkItemSplitModeError(
@@ -1797,6 +1806,19 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return { item: { ...item, changedAt }, previous };
   }
 
+  /**
+   * Enters the board engine era of this boot: the deployment's current one when the processes
+   * last booted kept board-run records as this one's engine does (or didn't), else a new one.
+   */
+  enterBoardEngineEra(keepsRecords: boolean): Promise<string> {
+    return enterBoardEngineEra(super.ops, keepsRecords);
+  }
+
+  /** The deployment's current board-engine era, without entering one. */
+  readBoardEngineEra(): Promise<string | undefined> {
+    return readBoardEngineEra(super.ops);
+  }
+
   async dangerouslyClearAll(): Promise<void> {
     await this.#withTransaction(ops => this.#cards(ops, { transaction: true }).deleteMany({}));
     await super.ops.deleteMany(FACTORY_WORK_ITEM_SUBSCRIPTIONS_SCHEMA.name, {});
@@ -2103,6 +2125,30 @@ export class WorkItemsStorage extends FactoryStorageDomain {
    */
   async listShared({ orgId, factoryProjectId }: { orgId: string; factoryProjectId: string }): Promise<readonly Card[]> {
     return (await this.#listCached(orgId, factoryProjectId)).items;
+  }
+
+  /**
+   * Where every card of every project sits, in one read, for a walk over all cards that needs no
+   * more of them. A card stored on the retired Review board, or in its stage with no board, reads
+   * here as it is stored, not as {@link list} shows it. Nothing while legacy cards may still lack split rows.
+   */
+  async listPlacements(): Promise<CardPlacement[] | undefined> {
+    if (this.#legacyMode || this.#split.pending) return undefined;
+    const rows = await super.ops.findMany<{
+      id: string;
+      org_id: string;
+      factory_project_id: string;
+      board: string | null;
+      stages: WorkItemStage[];
+    }>(FACTORY_BOARD_ITEMS_SCHEMA.name, {});
+    return rows.map(row => ({
+      id: row.id,
+      orgId: row.org_id,
+      factoryProjectId: String(row.factory_project_id),
+      board: row.board,
+      stages: row.stages,
+      storedAsLegacy: mayReadAsLegacyReview(row.board, row.stages),
+    }));
   }
 
   /**
