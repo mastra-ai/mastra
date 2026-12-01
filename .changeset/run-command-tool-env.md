@@ -11,4 +11,4 @@ createRunCommandTool({
 });
 ```
 
-The default blocklist now also covers shells and launchers that run another command given as an argument, such as `sh`, `bash`, `env`, `xargs`, `nohup` and `timeout`.
+The default blocklist now also covers shells and launchers that run another command given as an argument, such as `sh`, `bash`, `env`, `xargs`, `nohup` and `timeout`, and shell builtins such as `command`, `builtin`, `time` and `.`. These are rejected even if they appear in `allowedCommands`, so an allowlist that included one of them needs to call the target command directly instead.

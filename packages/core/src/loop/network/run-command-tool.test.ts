@@ -147,14 +147,23 @@ describe('createRunCommandTool', () => {
     expect(bad.message).toContain('not within allowed paths');
   });
 
-  it.each(['sh -c true', 'bash -c true', 'env true', 'xargs echo', 'printenv', 'nohup true', 'timeout 1 true'])(
-    'blocks the launcher in %s',
-    async command => {
-      const res = await run(createRunCommandTool(), { command });
-      expect(res.success).toBe(false);
-      expect(res.message).toContain('is not permitted');
-    },
-  );
+  it.each([
+    'sh -c true',
+    'bash -c true',
+    'env true',
+    'xargs echo',
+    'printenv',
+    'nohup true',
+    'timeout 1 true',
+    'command rm x',
+    'builtin echo x',
+    'time true',
+    '. ./file',
+  ])('blocks the launcher in %s', async command => {
+    const res = await run(createRunCommandTool(), { command });
+    expect(res.success).toBe(false);
+    expect(res.message).toContain('is not permitted');
+  });
 
   describe('environment', () => {
     const key = 'MASTRA_RUN_COMMAND_TEST_SECRET';

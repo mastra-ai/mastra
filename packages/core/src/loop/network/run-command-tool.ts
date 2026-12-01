@@ -74,6 +74,11 @@ const BLOCKED_COMMANDS = [
   'eval',
   'source',
   'exec',
+  // Shell builtins that run another command or file.
+  'command',
+  'builtin',
+  'time',
+  '.',
   // Shells and launchers that run another command given as an argument.
   'sh',
   'bash',
@@ -129,7 +134,14 @@ function buildCommandEnv(extra: Record<string, string | undefined>): NodeJS.Proc
     }
   }
   for (const [key, value] of Object.entries(extra)) {
-    if (value !== undefined) env[key] = value;
+    if (value === undefined) continue;
+    // Windows env names are case-insensitive; drop an inherited `Path` when `PATH` is overridden.
+    if (process.platform === 'win32') {
+      for (const existing of Object.keys(env)) {
+        if (existing !== key && existing.toUpperCase() === key.toUpperCase()) delete env[existing];
+      }
+    }
+    env[key] = value;
   }
   return env;
 }
