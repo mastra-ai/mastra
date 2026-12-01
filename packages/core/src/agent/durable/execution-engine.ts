@@ -100,9 +100,25 @@ export interface DurableWorkflowOptions {
   guardrailLogger?: IMastraLogger;
 }
 
+/** Agent default options an engine inherited from Mastra may not carry. */
+export interface InheritedExecutionOptions {
+  eagerToolExecution?: boolean;
+  stopWhen?: unknown;
+}
+
 export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   #workflow: DurableWorkflow | null = null;
   #warnedPersistencePolicy = false;
+
+  /**
+   * Warnings for default options this engine cannot honor when the agent inherits it from
+   * Mastra. Static, so checking never builds an engine or freezes the execution policy.
+   */
+  static inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {
+    return options.eagerToolExecution === true
+      ? [{ kind: 'eager', message: 'Mastra-inherited execution engine policy does not support eagerToolExecution.' }]
+      : [];
+  }
 
   get durable(): true {
     return true;
@@ -1101,6 +1117,19 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   #warnedUnfencedSharedExecution = false;
   #resolvedWorkflowEngine: 'default' | 'evented' | null = null;
 
+  /** Evented workers may run in another process, which a `stopWhen` function cannot reach. */
+  static override inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {
+    const warnings = super.inheritedOptionWarnings(options);
+    if (options.stopWhen !== undefined) {
+      warnings.push({
+        kind: 'stopWhen',
+        message:
+          'Mastra-inherited evented execution does not carry stopWhen to another process. Set maxSteps to bound the run across processes.',
+      });
+    }
+    return warnings;
+  }
+
   // Evented execution can return before the suspended snapshot lands.
   override get suspendPersistedOnReturn(): boolean {
     return false;
@@ -1382,4 +1411,9 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
           `the initial 'running' write creates the base row that suspend-merges and multi-worker coordination build on.`,
       );
   }
+}
+
+/** The engine class for an execution engine selection. */
+export function executionEngineClass(engine: 'default' | 'evented'): typeof DefaultAgentExecutionEngine {
+  return engine === 'evented' ? EventedAgentExecutionEngine : DefaultAgentExecutionEngine;
 }

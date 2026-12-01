@@ -218,8 +218,12 @@ import {
 } from './durable/constants';
 import type { DurableAgent } from './durable/durable-agent';
 import { runDurableStreamUntilIdle, runResumeDurableStreamUntilIdle } from './durable/durable-stream-until-idle';
-import { DefaultAgentExecutionEngine, EventedAgentExecutionEngine } from './durable/execution-engine';
-import type { ExecutionCompletion } from './durable/execution-engine';
+import { executionEngineClass } from './durable/execution-engine';
+import type {
+  DefaultAgentExecutionEngine,
+  ExecutionCompletion,
+  InheritedExecutionOptions,
+} from './durable/execution-engine';
 import type { ExecutionFence } from './durable/execution-fence';
 import { EXECUTION_ABANDONED_ERROR_ID, fencePubSub, setExecutionClaim } from './durable/execution-fence';
 import { detachFullStreamOnEnd } from './durable/observe-full-stream';
@@ -1177,10 +1181,7 @@ export class Agent<
     const engine = this.#executionEnginePolicy.engine;
     if (!engine) return undefined;
     this.#beginExecutionPolicy();
-    return (this.#executionEngine =
-      engine === 'evented'
-        ? new EventedAgentExecutionEngine(this.id, this.#mastra)
-        : new DefaultAgentExecutionEngine(this.id, this.#mastra));
+    return (this.#executionEngine = new (executionEngineClass(engine))(this.id, this.#mastra));
   }
 
   /** @internal Register native durable workflows before execution workers subscribe. */
@@ -2011,19 +2012,11 @@ export class Agent<
     this.logger.warn(`Agent "${this.id}": ${message}`);
   }
 
-  #warnInheritedExecutionOptions(options: { eagerToolExecution?: boolean; stopWhen?: unknown }): void {
-    if (!this.#executionEnginePolicy.inherited) return;
-    if (options.eagerToolExecution === true) {
-      this.#warnExecutionPolicy(
-        'eager',
-        'Mastra-inherited execution engine policy does not support eagerToolExecution.',
-      );
-    }
-    if (this.#executionEnginePolicy.engine === 'evented' && options.stopWhen !== undefined) {
-      this.#warnExecutionPolicy(
-        'stopWhen',
-        'Mastra-inherited evented execution does not carry stopWhen to another process. Set maxSteps to bound the run across processes.',
-      );
+  #warnInheritedExecutionOptions(options: InheritedExecutionOptions): void {
+    const engine = this.#executionEnginePolicy.engine;
+    if (!this.#executionEnginePolicy.inherited || !engine) return;
+    for (const { kind, message } of executionEngineClass(engine).inheritedOptionWarnings(options)) {
+      this.#warnExecutionPolicy(kind, message);
     }
   }
 
