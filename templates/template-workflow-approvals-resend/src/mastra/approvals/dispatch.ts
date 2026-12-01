@@ -37,7 +37,7 @@ export class ResumeCoordinator {
     return now;
   }
 
-  /** Runs after notification reconciliation in the serialized approval pass. */
+  /** Reconciles recorded decisions independently of email delivery. */
   async reconcile(): Promise<void> {
     const rows = await this.options.repository.dispatches();
     const active = new Set(rows.map(row => row.approvalId));

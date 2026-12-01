@@ -94,13 +94,12 @@ export function createApprovalServices(
     return current;
   };
 
-  const recoveryWorker = new RecoveryWorker(options.intervalMs ?? 1_000, async () => {
+  const recoveryWorker: RecoveryWorker = new RecoveryWorker(options.intervalMs ?? 1_000, async () => {
     const current = configuredApprovals();
     if (!current) return;
     await current.repository.initialize();
-    const phases = await Promise.allSettled([current.dispatch.reconcile(), current.coordinator.reconcile()]);
-    const failures = phases.flatMap(phase => (phase.status === 'rejected' ? [phase.reason] : []));
-    if (failures.length) throw new AggregateError(failures, 'Approval reconciliation failed');
+    recoveryWorker.reconcileNotifications(() => current.coordinator.reconcile());
+    await current.dispatch.reconcile();
   });
 
   return { getApprovals, recoveryWorker };

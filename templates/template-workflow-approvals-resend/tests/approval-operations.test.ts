@@ -278,6 +278,48 @@ test('dispatch retries a failed decision lookup and flags incompatible stored de
   assert.equal((await fixture.snapshot(incompatible.request.runId))?.status, 'suspended');
 });
 
+test('decisions continue to dispatch during a stalled or failed notification scan', async t => {
+  const fixture = await httpFixture(t);
+  const first = await fixture.pending('already-recorded');
+  const second = await fixture.pending('during-notification-scan');
+  await fixture.browser(first.links.approve);
+  const { repository } = fixture.approvals;
+  let started!: () => void;
+  const running = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  let fail!: () => void;
+  const stalled = new Promise<void>(resolve => {
+    fail = resolve;
+  });
+  t.mock.method(repository, 'unresolved', async function* () {
+    started();
+    await stalled;
+    throw new Error('Synthetic notification query failure');
+  });
+  const worker = fixture.runtime.recoveryWorker;
+  await fixture.runtime.mastra.startWorkers(RECOVERY_WORKER_NAME);
+  try {
+    await running;
+    await until(
+      () => repository.dispatch(first.request.id),
+      row => row?.state === 'resumed',
+    );
+    await fixture.browser(second.links.approve);
+    await until(
+      () => repository.dispatch(second.request.id),
+      row => row?.state === 'resumed',
+    );
+  } finally {
+    fail();
+  }
+  await until(
+    async () => worker.state.failures,
+    count => count > 0,
+  );
+  assert.equal((await repository.outcome(second.request.id))?.protectedEffect, true);
+});
+
 test('a stalled final reopen reaches operator attention and cannot resume late', async t => {
   const fixture = await httpFixture(t);
   const { request, links } = await fixture.pending('delayed-resume');

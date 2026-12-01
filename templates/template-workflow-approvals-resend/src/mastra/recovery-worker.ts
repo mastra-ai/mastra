@@ -27,6 +27,8 @@ export class RecoveryWorker extends MastraWorker {
   private timer?: ReturnType<typeof setTimeout>;
   private nativeTimer?: ReturnType<typeof setInterval>;
   private inFlight?: Promise<void>;
+  private notificationFlight?: Promise<void>;
+  private readonly notificationIO = new RecoveryIO();
   private readonly nativeSweeps = new Set<Promise<void>>();
   private starts = 0;
   private passes = 0;
@@ -52,7 +54,12 @@ export class RecoveryWorker extends MastraWorker {
   get state(): RecoveryWorkerState {
     return {
       running: this.running,
-      inFlight: this.inFlight !== undefined || this.nativeSweeps.size > 0 || this.io.unsettled,
+      inFlight:
+        this.inFlight !== undefined ||
+        this.notificationFlight !== undefined ||
+        this.nativeSweeps.size > 0 ||
+        this.io.unsettled ||
+        this.notificationIO.unsettled,
       starts: this.starts,
       passes: this.passes,
       failures: this.failures,
@@ -97,6 +104,18 @@ export class RecoveryWorker extends MastraWorker {
     return this.inFlight;
   }
 
+  /** Starts one email pass independently of decision dispatch. */
+  reconcileNotifications(pass: () => Promise<void>): void {
+    if (!this.running || this.notificationFlight) return;
+    const passNumber = this.passes;
+    this.notificationFlight = this.notificationIO
+      .run(pass)
+      .catch(() => this.recordFailure('notification-reconciliation-failed', passNumber))
+      .finally(() => {
+        this.notificationFlight = undefined;
+      });
+  }
+
   /**
    * Stops scheduling and waits for active recovery and reconciliation within the configured drain deadline.
    * @param options Mastra worker shutdown options.
@@ -114,7 +133,9 @@ export class RecoveryWorker extends MastraWorker {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          Promise.all([this.inFlight, ...this.nativeSweeps]).then(() => this.io.drain()),
+          Promise.all([this.inFlight, this.notificationFlight, ...this.nativeSweeps]).then(() =>
+            Promise.all([this.io.drain(), this.notificationIO.drain()]),
+          ),
           new Promise<void>(resolve => {
             deadline = setTimeout(resolve, Math.max(0, drainTimeout));
           }),
