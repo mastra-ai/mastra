@@ -5,10 +5,6 @@ import {
   ACCOUNT_SWITCH_PART_TYPE,
   accountSwitchNoticeText,
   isAccountSwitchReason,
-  isModelFallbackReason,
-  MODEL_FALLBACK_PART_TYPE,
-  MODEL_FALLBACK_STATE_KEY,
-  modelFallbackNoticeText,
   PROVIDER_DISPLAY_NAMES,
 } from './account-switch.js';
 
@@ -30,10 +26,8 @@ describe('account-switch module is browser-safe', () => {
 });
 
 describe('account-switch notices', () => {
-  it('keeps the persisted part types and session key stable', () => {
+  it('keeps the persisted part type stable', () => {
     expect(ACCOUNT_SWITCH_PART_TYPE).toBe('data-mastracode-account-switch');
-    expect(MODEL_FALLBACK_PART_TYPE).toBe('data-mastracode-model-fallback');
-    expect(MODEL_FALLBACK_STATE_KEY).toBe('mastracodePendingModelFallback');
     expect(PROVIDER_DISPLAY_NAMES['openai-codex']).toBe('Codex');
   });
 
@@ -53,20 +47,10 @@ describe('account-switch notices', () => {
     expect(accountSwitchNoticeText({ ...base, from: null, to: null, reason: 'auth-failed', exclusive: true })).toBe(
       'Pinned Anthropic account unavailable (auth failed)',
     );
-    expect(
-      modelFallbackNoticeText({
-        from: { entryId: 'e1', label: 'Claude' },
-        to: { entryId: 'e2', label: 'GPT' },
-        reason: 'persistent-outage',
-        at: base.at,
-      }),
-    ).toBe('Switched model route: Claude → GPT (persistent outage)');
   });
 
   it('rejects unknown and prototype-inherited reasons', () => {
     expect(isAccountSwitchReason('rate-limit')).toBe(true);
     expect(isAccountSwitchReason('toString')).toBe(false);
-    expect(isModelFallbackReason('pool-exhausted')).toBe(true);
-    expect(isModelFallbackReason('rate-limit')).toBe(false);
   });
 });

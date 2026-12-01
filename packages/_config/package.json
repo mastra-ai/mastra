@@ -1,20 +1,26 @@
 {
   "name": "@internal/lint",
-  "version": "0.0.149",
+  "version": "0.0.152",
   "description": "",
   "type": "module",
   "main": "src/index.js",
   "private": true,
   "exports": {
     "./prettier": "./src/prettier.js",
-    "./e18e": "./src/e18e.js"
+    "./e18e": "./src/e18e.js",
+    "./vitest": {
+      "types": "./src/vitest.d.ts",
+      "default": "./src/vitest.js"
+    }
   },
   "scripts": {},
   "keywords": [],
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "@e18e/eslint-plugin": "^0.8.1"
+    "@e18e/eslint-plugin": "^0.8.1",
+    "vitest": "catalog:",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "catalog:",

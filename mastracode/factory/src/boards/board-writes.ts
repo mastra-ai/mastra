@@ -1,14 +1,14 @@
 /**
  * Writes to a project's stored boards, shared by the boards API and `MastraFactory#upsertBoard()`.
  *
- * Every write is checked against the rules `defineBoard()` enforces, the skills its runners name,
- * the code behaviour of a code board's copy, and the cards sitting on the board. It then
+ * Every write is checked against the rules `defineBoard()` enforces, the skills and agents its
+ * runners name, the code behaviour of a code board's copy, and the cards sitting on the board. It then
  * invalidates the project's board cache and records an audit event.
  */
 
 import type { z } from 'zod';
-
 import { findBoardSkillProblems } from '../skills/app-skills.js';
+
 import type { EmitAuditInput } from '../storage/domains/audit/domain.js';
 import { StoredBoardError } from '../storage/domains/boards/base.js';
 import type {
@@ -21,6 +21,8 @@ import type {
 } from '../storage/domains/boards/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { LEGACY_REVIEW_BOARD, ReviewBoardInUseError } from '../storage/domains/work-items/legacy-review.js';
+import { FACTORY_AGENTS, findBoardAgentProblems } from './board-agents.js';
+import type { BoardAgent } from './board-agents.js';
 import { codeBoardOf } from './define-board.js';
 import { isUntouchedReviewSeed } from './project-boards.js';
 import type { ProjectBoardCache } from './project-boards.js';
@@ -31,13 +33,17 @@ import {
   compileStoredBoard,
   sameBoardDefinition,
   storedBoardInputSchema,
+  withImplicitDefaultAgent,
 } from './stored-board.js';
 import { workBoard } from './work.js';
 
 export interface BoardWritesDeps {
   storage: StoredBoardsStorage;
-  /** The per-project boards: the code boards and their seeds, skills, and the cache to invalidate. */
-  boards: Pick<ProjectBoardCache, 'describe' | 'invalidate' | 'codeRegistry' | 'codeSkills' | 'seedFor'>;
+  /** The per-project boards: the code boards and their seeds, skills, agents, and the cache to invalidate. */
+  boards: Pick<
+    ProjectBoardCache,
+    'describe' | 'invalidate' | 'codeRegistry' | 'codeSkills' | 'projectSkillNames' | 'projectAgents' | 'seedFor'
+  >;
   /** Read to refuse edits that would strand cards; the retired Review board's cards leave `review` through it. */
   workItems: Pick<WorkItemsStorage, 'listShared' | 'releaseReviewCards'>;
 }
@@ -120,34 +126,52 @@ export class BoardWrites {
   }
 
   /**
-   * Validates a definition the way `defineBoard()` does, plus the skills its runners name. A code
-   * board's copy is also checked against the code behaviour of its board and phase keys.
+   * Validates a definition the way `defineBoard()` does, plus what its runners name. An agent must be
+   * among `agents`, the ones the project it is stored in may name: without them, Factory's code agent.
+   * A skill must be the app's or among `projectSkills`, the skills that project created. `null` leaves
+   * the runners' skills unchecked, for a caller that checks them per project. A code board's copy is
+   * also checked against the code behaviour of its board and phase keys. Returns the board as it is
+   * stored, which leaves the code agent implicit on a runner that names it.
    */
-  validate(input: unknown): StoredBoardInput {
+  validate(
+    input: unknown,
+    projectSkills?: ReadonlySet<string> | null,
+    agents: readonly BoardAgent[] = FACTORY_AGENTS,
+  ): StoredBoardInput {
     const { boards } = this.deps;
     const parsed = storedBoardInputSchema.safeParse(input);
     if (!parsed.success) {
       throw new BoardWriteError(422, { error: 'invalid_board', message: issueMessage(parsed.error.issues) });
     }
-    const code = boards.seedFor(parsed.data.key) && boards.codeRegistry.get(parsed.data.key);
+    const board = withImplicitDefaultAgent(parsed.data);
+    const code = boards.seedFor(board.key) && boards.codeRegistry.get(board.key);
     if (code) {
-      const conflicts = codeBehaviourConflicts(parsed.data, code);
+      const conflicts = codeBehaviourConflicts(board, code);
       if (conflicts.length > 0) {
         throw new BoardWriteError(422, { error: 'code_behaviour', message: conflicts.join(' '), conflicts });
       }
     }
-    const board = code ? compileStoredBoard(parsed.data, code) : compileStoredBoard(parsed.data);
-    const problems = findBoardSkillProblems(boardRegistryOf([board]), boards.codeSkills);
+    const registry = boardRegistryOf([code ? compileStoredBoard(board, code) : compileStoredBoard(board)]);
+    const unknownAgents = findBoardAgentProblems(registry, agents);
+    if (unknownAgents.length > 0) {
+      throw new BoardWriteError(422, { error: 'unknown_agent', message: unknownAgents.join(' ') });
+    }
+    if (projectSkills === null) return board;
+    const problems = findBoardSkillProblems(registry, boards.codeSkills, undefined, projectSkills);
     const unknown = problems.filter(problem => problem.includes(UNKNOWN_SKILL));
     if (unknown.length > 0) throw new BoardWriteError(422, { error: 'unknown_skill', message: unknown.join(' ') });
-    return parsed.data;
+    return board;
   }
 
   /** Creates a board under a key no code board uses. */
   async create(scope: StoredBoardScope, input: unknown, writer: BoardWriter): Promise<StoredBoardRecord> {
     const key = (input as { key?: unknown } | null)?.key;
     if (typeof key === 'string') this.refuseCodeBoard(key, 'create');
-    const board = this.validate(input);
+    const board = this.validate(
+      input,
+      await this.deps.boards.projectSkillNames(scope),
+      await this.deps.boards.projectAgents(scope),
+    );
     // Factory stores its boards only into a project that has none, so they go in first.
     await this.deps.boards.describe(scope);
     const row = await stored(() =>
@@ -222,7 +246,11 @@ export class BoardWrites {
     // The project's first load stores Factory's boards.
     if (seed) await boards.describe(scope);
     const row = await this.existing(scope, key);
-    const input = this.validate({ key, ...definition });
+    const input = this.validate(
+      { key, ...definition },
+      await boards.projectSkillNames(scope),
+      await boards.projectAgents(scope),
+    );
     if (row.revision === expectedRevision && sameBoardDefinition(row, input)) {
       return { row, written: false };
     }
@@ -260,9 +288,17 @@ export class BoardWrites {
         cards,
       });
     }
-    await stored(() => this.deps.storage.delete(scope, key, { expectedRevision }));
+    const { intakeRoutes } = await stored(() => this.deps.storage.delete(scope, key, { expectedRevision }));
     this.deps.boards.invalidate(scope);
     await this.#audit(scope, writer, 'deleted', row);
+    for (const route of intakeRoutes) {
+      await writer.audit({
+        action: 'factory.intake_route.deleted',
+        factoryProjectId: scope.factoryProjectId,
+        targets: [{ type: 'intake_route', id: route.id, name: route.name }],
+        metadata: { boardKey: key, cause: 'board_deleted' },
+      });
+    }
   }
 
   /** Rewrites a board Factory stores to Factory's current definition of it, at the next revision. */

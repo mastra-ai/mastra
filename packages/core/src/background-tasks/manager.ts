@@ -14,20 +14,46 @@ import type {
   TaskListResult,
   ToolExecutor,
   BackgroundTaskEvent,
+  UpdateBackgroundTaskOptions,
 } from './types';
-import { BACKGROUND_TASK_WORKFLOW_ID } from './workflow-id';
+import {
+  BACKGROUND_TASK_WORKFLOW_ID,
+  RUN_ATTEMPT_STEP_PATH,
+  nextAttemptStart,
+  suspendedAttempt,
+  toolSuspendPayload,
+} from './workflow-id';
 
 const TOPIC_DISPATCH = 'background-tasks';
 const TOPIC_RESULT = 'background-tasks-result';
 const WORKER_GROUP = 'background-task-workers';
 const SHUTDOWN_GRACE_PERIOD_MS = 5_000;
 const SHUTDOWN_ABORT_MESSAGE = 'Background task manager is shutting down';
+const WORKER_TERMINATED_MESSAGE = 'Worker process terminated before task completed';
 const TASK_OWNERSHIP_LOST_MESSAGE = 'Background task execution ownership was taken over by another worker';
 
 function workflowRunError(result: { status: string; error?: unknown; tripwire?: { reason?: string } }): unknown {
   if (result.error !== undefined) return result.error;
   if (result.tripwire?.reason) return new Error(result.tripwire.reason);
   return new Error(`Background task workflow run ended with status '${result.status}'`);
+}
+
+function isTerminalStatus(status: BackgroundTaskStatus): boolean {
+  switch (status) {
+    case 'completed':
+    case 'failed':
+    case 'cancelled':
+    case 'timed_out':
+      return true;
+    case 'pending':
+    case 'running':
+    case 'suspended':
+      return false;
+    default: {
+      const unhandled: never = status;
+      return unhandled;
+    }
+  }
 }
 
 // Workflow results carry errors serialized to plain objects, not Error instances.
@@ -41,6 +67,8 @@ function toTaskError(err: unknown): { message: string; stack?: string } {
 
 /** Pending rows each lapsed-pin sweep reads; later pages are read on later ticks. */
 const PIN_SWEEP_PAGE_SIZE = 100;
+// Bounds one running-row read even when `globalConcurrency` is unlimited.
+const RUNNING_SWEEP_MAX_PAGE_SIZE = 1_000;
 
 /** Test-only lower lease minimum; only ever lowers the default 3s. Read per manager, not at import. */
 function minLeaseOverride(): number | undefined {
@@ -48,6 +76,38 @@ function minLeaseOverride(): number | undefined {
   return Number.isFinite(value) && value > 0 && value < 3_000 ? value : undefined;
 }
 
+/**
+ * Runs, persists, and recovers background tasks for one Mastra process.
+ *
+ * Several managers (processes or replicas) may share one storage backend.
+ * Execution is owned through a lease persisted on each task record:
+ *
+ * - Identity: each manager has a random `ownerId` (`workerId`), so a restarted
+ *   process is a new owner.
+ * - Acquisition: `handleDispatch` claims a task with a compare-and-set on the
+ *   observed status/owner/lease, writing `ownerId` and
+ *   `leaseExpiresAt = now + leaseDurationMs`. Losers of a race skip the task.
+ * - Renewal: the heartbeat renews owned leases every `leaseDurationMs / 3`,
+ *   fenced on `running` + this owner. Workflow terminal writes carry the same
+ *   fence, so a superseded owner cannot commit results.
+ * - Expiry and adoption: `recoverStaleTasks` only reclaims a `running` task
+ *   once its lease has expired (or was released on shutdown), fenced on the
+ *   owner/lease it read so one manager wins. It re-runs when the earliest live
+ *   lease lapses, and the periodic sweep in `#sweepLapsedPins` reclaims rows
+ *   whose owner died later. `restart()` is the one deliberate takeover of a
+ *   live lease.
+ * - Loss: a failed renewal aborts the local run's signal when another owner
+ *   holds the task or it was cancelled.
+ *
+ * Guarantee: at most one owner can commit a task's state at a time, except
+ * for the shutdown rollback of an interrupted resume in `handleResume`, which is
+ * conditional on status only. The tool
+ * itself may still run more than once (stalled owner past its lease, crash
+ * before the result is saved, explicit restart), so external side effects need
+ * idempotency. Assumes storage applies `updateTask` conditions atomically and
+ * that clock skew between managers is well below `leaseDurationMs`, since
+ * `leaseExpiresAt` is written by the owner's clock and read by others'.
+ */
 export class BackgroundTaskManager {
   private pubsub!: PubSub;
   private readonly workerId = globalThis.crypto.randomUUID();
@@ -120,16 +180,22 @@ export class BackgroundTaskManager {
   // process restart. This timer re-runs recovery once the earliest such lease
   // lapses, which lets a crashed owner's tasks settle without a restart.
   private staleRecoveryTimeout?: ReturnType<typeof setTimeout>;
-  // Periodic scan for `pinToWorker` rows whose owner stopped renewing; see `#sweepLapsedPins`.
+  // Periodic scan for `running` and `pinToWorker` rows whose owner stopped renewing; see `#sweepLapsedPins`.
   private pinSweepInterval?: ReturnType<typeof setInterval>;
   private sweepingPins = false;
   // Page of pending rows the next pin sweep reads; see `#sweepLapsedPins`.
   private pinSweepPage = 0;
+  // Page of running rows the next sweep reads; see `#sweepLapsedPins`.
+  private runningSweepPage = 0;
 
   // Settlement chains of workflow runs started by this manager, plus the run
   // deletes they spawn. Shutdown drains these so they finish while storage is
   // still open — Mastra closes storage right after the manager stops.
   #settlingRuns = new Set<Promise<unknown>>();
+  // What each task's tool suspended with, until `#storeSuspension` stores it.
+  #suspendPayloads = new Map<string, unknown>();
+  // The last `onExecution` hook queued for each task; see `#queueExecutionHook`.
+  #executionHooks = new Map<string, Promise<void>>();
 
   // Pubsub callbacks (kept for unsubscribe)
   private workerCallback?: EventCallback;
@@ -238,7 +304,12 @@ export class BackgroundTaskManager {
     this.resultCallback = async (event: Event, ack?: () => Promise<void>) => {
       if (event.type === 'task.completed' || event.type === 'task.failed') {
         try {
-          await this.handleResult(event);
+          // Tracked so shutdown waits for the result's hooks, including a
+          // failure it reported itself, before storage closes.
+          const handling = this.handleResult(event);
+          // Its errors still reach the pubsub through the await below.
+          this.#trackSettlingRun(handling.catch(() => {}));
+          await handling;
         } finally {
           await ack?.();
         }
@@ -313,13 +384,6 @@ export class BackgroundTaskManager {
         ]);
         return;
       }
-
-      if (this.config.recoverStaleTasksOnStart) {
-        // Recover stale tasks from a previous process — only workers should
-        // attempt recovery since they own execution.
-        await this.recoverStaleTasks();
-        this.#startPinSweep();
-      }
     }
 
     await this.pubsub.subscribe(TOPIC_RESULT, this.resultCallback);
@@ -334,6 +398,15 @@ export class BackgroundTaskManager {
       lateSubscriptions.push([TOPIC_RESULT, this.resultCallback]);
       await this.#releaseLateInitSubscriptions(lateSubscriptions);
       return;
+    }
+
+    if (!isProducerOnly && this.config.recoverStaleTasksOnStart) {
+      // Recover stale tasks from a previous process — only workers should
+      // attempt recovery since they own execution. This runs after the result
+      // subscription so this process's own `onTaskFailed` and stream
+      // subscribers hear about the tasks recovery fails.
+      await this.recoverStaleTasks();
+      this.#startPinSweep();
     }
 
     // Start periodic cleanup if configured
@@ -379,6 +452,11 @@ export class BackgroundTaskManager {
     }
     this.activeAbortControllers.set(taskId, controller);
     return true;
+  }
+
+  /** @internal — called by the workflow step when the task's tool calls `suspend()`. */
+  noteSuspendRequested(taskId: string, suspendPayload: unknown): void {
+    this.#suspendPayloads.set(taskId, suspendPayload);
   }
 
   /** @internal — read by workflow error classification during graceful shutdown. */
@@ -432,6 +510,7 @@ export class BackgroundTaskManager {
       // the shared dispatch topic while this process holds no closure for it.
       throw new Error('pinToWorker requires a task context');
     }
+    if (context) this.#assertCanRunLocalTasks('enqueue');
 
     // Mastra fires `init` as fire-and-forget. If a caller hits enqueue
     // before init completes, the dispatch publish fires before the worker
@@ -524,6 +603,10 @@ export class BackgroundTaskManager {
   }
 
   async cancel(taskId: string): Promise<void> {
+    return this.#cancel(taskId, 'request');
+  }
+
+  async #cancel(taskId: string, reason: 'request' | 'shutdown'): Promise<void> {
     if (this.initPromise) await this.initPromise;
     const storage = await this.getStorage();
     let task = await storage.getTask(taskId);
@@ -532,13 +615,20 @@ export class BackgroundTaskManager {
     }
 
     while (true) {
-      if (
-        task.status === 'completed' ||
-        task.status === 'failed' ||
-        task.status === 'cancelled' ||
-        task.status === 'timed_out'
-      ) {
+      if (isTerminalStatus(task.status)) {
         return; // no-op for terminal states
+      }
+      // Shutdown leaves a suspended task resumable, and a running one with
+      // retries for the next process to recover. A running task whose tool has
+      // already called `suspend()` is being suspended, so it is kept too.
+      // Checked on every pass: a suspension that wins the conditional write
+      // below is kept (#30226).
+      if (
+        reason === 'shutdown' &&
+        (task.status === 'suspended' ||
+          (task.status === 'running' && (task.maxRetries > 0 || this.#suspendPayloads.has(taskId))))
+      ) {
+        return;
       }
 
       const previousStatus = task.status;
@@ -575,17 +665,7 @@ export class BackgroundTaskManager {
       }
 
       if (previousStatus === 'running' || previousStatus === 'suspended') {
-        // Cancel the workflow run so workflow storage reflects the
-        // cancellation and any stored suspended snapshot is cleaned up.
-        if (this.#mastra) {
-          try {
-            const workflow = this.#mastra.__getInternalWorkflow(BACKGROUND_TASK_WORKFLOW_ID);
-            const wrapper = await workflow.createRun({ runId: taskId });
-            await wrapper.cancel();
-          } catch (err) {
-            this.#mastra?.getLogger?.()?.warn(`background-task workflow cancel failed for ${taskId}:`, err as any);
-          }
-        }
+        await this.#cancelWorkflowRun(taskId);
       }
 
       const cancelledTask = await storage.getTask(taskId);
@@ -600,7 +680,7 @@ export class BackgroundTaskManager {
         }
         // Cancelling answers nothing, but the open request on the tool call
         // must go so a client doesn't offer to answer a dead task.
-        if (previousStatus === 'suspended') await this.runLocalExecutionHook(cancelledTask);
+        if (previousStatus === 'suspended') await this.#clearOpenRequest(cancelledTask);
       }
       this.deregisterTaskContext(taskId);
 
@@ -649,6 +729,7 @@ export class BackgroundTaskManager {
     }
 
     const isProcessAffine = this.taskContexts.has(taskId);
+    if (isProcessAffine) this.#assertCanRunLocalTasks('resume');
     const canRun = isProcessAffine ? this.reserveLocalSlot(task) : await this.checkConcurrency(task.agentId);
     if (!canRun) {
       if (options?.onNoSlot === 'queue') {
@@ -709,6 +790,11 @@ export class BackgroundTaskManager {
    * re-registered via `registerTaskContext(taskId, ...)` because the original
    * registration is gone (e.g. process restart) — the manager doesn't
    * rehydrate executor closures from storage.
+   *
+   * Restarting a `running` task is an explicit takeover: the claim is fenced on
+   * status only, so it succeeds even while another manager holds a live lease.
+   * The previous owner's next renewal fails and aborts its run, but that run
+   * may overlap this one until then.
    */
   async restart(taskId: string, context?: TaskContext): Promise<BackgroundTask> {
     if (this.shuttingDown) {
@@ -729,6 +815,7 @@ export class BackgroundTaskManager {
       throw new Error(`Cannot restart task in status '${task.status}' (expected 'pending' or 'running')`);
     }
     const isRestart = task.status === 'running';
+    if (context || this.taskContexts.has(taskId)) this.#assertCanRunLocalTasks('restart');
 
     if (context) {
       this.registerTaskContext(task.id, context);
@@ -828,12 +915,9 @@ export class BackgroundTaskManager {
   ): Promise<BackgroundTask> {
     const storage = await this.getStorage();
 
-    const isTerminal = (status: string) =>
-      status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'timed_out';
-
     for (const id of taskIds) {
       const task = await storage.getTask(id);
-      if (task && isTerminal(task.status)) {
+      if (task && isTerminalStatus(task.status)) {
         return task;
       }
     }
@@ -877,7 +961,7 @@ export class BackgroundTaskManager {
       pollInterval = setInterval(async () => {
         for (const id of taskIds) {
           const task = await storage.getTask(id);
-          if (task && isTerminal(task.status)) {
+          if (task && isTerminalStatus(task.status)) {
             cleanup();
             resolve(task);
             return;
@@ -1225,7 +1309,12 @@ export class BackgroundTaskManager {
             ownedTaskIds.map(taskId =>
               storage.updateTask(
                 taskId,
-                { ownerId: undefined, leaseExpiresAt: undefined },
+                // A task still storing its suspension keeps its owner: with the
+                // claim's `startedAt`, it names the attempt whose saved
+                // suspension recovery restores (#30226).
+                this.#suspendPayloads.has(taskId)
+                  ? { leaseExpiresAt: undefined }
+                  : { ownerId: undefined, leaseExpiresAt: undefined },
                 { expectedOwnerId: this.workerId },
               ),
             ),
@@ -1267,8 +1356,36 @@ export class BackgroundTaskManager {
   async #cancelTaskForShutdown(taskId: string): Promise<void> {
     const storage = await this.getStorage();
     const task = await storage.getTask(taskId);
-    if (task?.status === 'running' && task.maxRetries > 0) return;
-    await this.cancel(taskId);
+    if (task?.status !== 'running') {
+      await this.#cancel(taskId, 'shutdown');
+      return;
+    }
+    // A task with retries is handed back for the next process to resume. One
+    // whose tool already called `suspend()` is being suspended, so it keeps
+    // its question (#30226).
+    if (task.maxRetries > 0 || this.#suspendPayloads.has(taskId)) return;
+    // Without retries the task can't run again. Shutdown didn't cancel it, so
+    // it ends the way a crash ends it rather than looking like a user cancel.
+    const fence = { expectedStatus: 'running' as const, expectedOwnerId: this.workerId };
+    if (await this.#failTerminated(storage, taskId, fence, { runLocalHooks: true })) {
+      this.ownedLeases.delete(taskId);
+      await this.#cancelWorkflowRun(taskId);
+    }
+  }
+
+  /**
+   * Cancels a task's background-task workflow run, so workflow storage
+   * reflects the task's end and any stored suspended snapshot is cleaned up.
+   */
+  async #cancelWorkflowRun(taskId: string): Promise<void> {
+    if (!this.#mastra) return;
+    try {
+      const workflow = this.#mastra.__getInternalWorkflow(BACKGROUND_TASK_WORKFLOW_ID);
+      const wrapper = await workflow.createRun({ runId: taskId });
+      await wrapper.cancel();
+    } catch (err) {
+      this.#mastra?.getLogger?.()?.warn(`background-task workflow cancel failed for ${taskId}:`, err as any);
+    }
   }
 
   #abortActiveControllers(): void {
@@ -1339,6 +1456,23 @@ export class BackgroundTaskManager {
   }
 
   // --- Internal ---
+
+  /**
+   * A task with a registered context runs from this process's closures, so it
+   * is published to this process's own dispatch topic. A producer-mode manager
+   * never consumes that topic, and no other process can run those closures, so
+   * the task would sit unclaimed (#31089). Refuse before anything is persisted
+   * or published; agent runs then execute the tool without a background task.
+   */
+  #assertCanRunLocalTasks(action: 'enqueue' | 'restart' | 'resume'): void {
+    if (this.config.mode !== 'producer') return;
+    throw new Error(
+      `Cannot ${action} a background task with an in-process executor: this process doesn't run background tasks ` +
+        `(workers are disabled or MASTRA_WORKERS excludes backgroundTasks), and other processes can't run its executor. ` +
+        `Run the backgroundTasks worker on this process, or pass \`disableBackgroundTasks: true\` to agent runs here so their tools run inline. ` +
+        `Tasks enqueued directly can omit the task context to let a dedicated worker run the tool by name.`,
+    );
+  }
 
   /**
    * Lazily start Mastra's execution workers before publishing. In "library
@@ -1427,6 +1561,20 @@ export class BackgroundTaskManager {
       // can be recovered by a live owner.
       return task.ownerId === this.workerId;
     }
+    // A worker that died after saving its run's suspension, but before storing
+    // the task as suspended, left a question that can still be answered.
+    // Restore it rather than run the tool again.
+    if (
+      isRunningRedelivery &&
+      !isRestart &&
+      (await this.#recoverSavedSuspension(storage, task, {
+        expectedStatus: 'running',
+        expectedOwnerId: task.ownerId ?? null,
+        expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+      }))
+    ) {
+      return true;
+    }
 
     if (task.status === 'pending' && task.ownerId && task.ownerId !== this.workerId) {
       // Pinned to another worker (`pinToWorker`), which holds the work for it.
@@ -1443,22 +1591,22 @@ export class BackgroundTaskManager {
     // the worker crashed mid-run). A dispatch declined cleanly during shutdown
     // leaves the task `pending`, so the worker that picks up the redelivery
     // still gets the full retry budget.
-    const retryCount = task.status === 'running' ? deliveryAttempt - 1 : task.retryCount;
+    // Never lower the stored count: crash recovery may already have spent retries this message's delivery count doesn't know about.
+    const retryCount = task.status === 'running' ? Math.max(task.retryCount, deliveryAttempt - 1) : task.retryCount;
     // Claim execution ownership with an expiring lease. The compare-and-set on
     // the previously observed owner/lease fences concurrent dispatchers: when
     // two workers race for the same pending task, only the first claim wins and
     // the loser acknowledges without starting a second execution. An explicit
     // restart skips the owner fence — the caller is deliberately asking this
     // worker to take the task over from whoever ran it before.
-    const now = new Date();
     const started = await storage.updateTask(
       taskId,
       {
         status: 'running',
-        startedAt: now,
+        startedAt: nextAttemptStart(task.startedAt),
         retryCount,
         ownerId: this.workerId,
-        leaseExpiresAt: new Date(now.getTime() + this.config.leaseDurationMs),
+        leaseExpiresAt: new Date(Date.now() + this.config.leaseDurationMs),
       },
       isRestart
         ? { expectedStatus: task.status }
@@ -1507,7 +1655,7 @@ export class BackgroundTaskManager {
     }
 
     try {
-      if (runningTask) void this.runLocalExecutionHook(runningTask);
+      if (runningTask) void this.#queueExecutionHook(taskId, () => this.runLocalExecutionHook(runningTask)).ran;
       const workflow = this.#mastra.__getInternalWorkflow(BACKGROUND_TASK_WORKFLOW_ID);
       const prevWorkflowRun = isRestart ? await workflow.getWorkflowRunById(taskId) : undefined;
       if (this.shuttingDown) return false;
@@ -1516,24 +1664,20 @@ export class BackgroundTaskManager {
       if (this.shuttingDown) return false;
       const runPromise = shouldRestart ? run.restart() : run.start({ inputData: { taskId } });
       const action = shouldRestart ? 'restart' : 'start';
+      const settled = { released: false };
       this.#trackSettlingRun(
         runPromise
           .then(
             result => {
-              if (result.status !== 'suspended') {
-                this.#deleteSettledRun(workflow, taskId);
-              }
-              if (result.status !== 'success' && result.status !== 'suspended') {
-                return this.failUnsettledTask(taskId, action, workflowRunError(result));
-              }
+              if (result.status === 'suspended') return this.#storeSuspension(workflow, taskId, action, settled);
+              return this.#settleEndedRun(workflow, taskId, action, result);
             },
             err => this.failUnsettledTask(taskId, action, err),
           )
           .finally(() => {
             // The run has settled (suspended or terminal), so this worker no
             // longer owns the lease: stop renewing it.
-            this.ownedLeases.delete(taskId);
-            this.releaseLocalSlot(taskId);
+            if (!settled.released) this.#releaseRun(taskId);
             void this.drainPending();
           }),
       );
@@ -1587,12 +1731,11 @@ export class BackgroundTaskManager {
       void this.drainPending();
       return true;
     }
-
     const resumed = await storage.updateTask(
       taskId,
       {
         status: 'running',
-        startedAt: new Date(),
+        startedAt: nextAttemptStart(task.startedAt),
         suspendPayload: undefined,
         suspendedAt: undefined,
         ownerId: this.workerId,
@@ -1613,7 +1756,7 @@ export class BackgroundTaskManager {
       await this.publishLifecycleEvent('task.resumed', resumedTask);
       // The suspension is answered: let the caller drop its open request from
       // the tool call before the run can suspend again.
-      await this.runLocalExecutionHook(resumedTask);
+      await this.#clearOpenRequest(resumedTask);
     }
 
     if (!this.#mastra) {
@@ -1651,25 +1794,21 @@ export class BackgroundTaskManager {
         });
       return false;
     }
+    const settled = { released: false };
     this.#trackSettlingRun(
       run
         .resume({ resumeData })
         .then(
           result => {
-            if (result.status !== 'suspended') {
-              this.#deleteSettledRun(workflow, taskId);
-            }
-            if (result.status !== 'success' && result.status !== 'suspended') {
-              return this.failUnsettledTask(taskId, 'resume', workflowRunError(result));
-            }
+            if (result.status === 'suspended') return this.#storeSuspension(workflow, taskId, 'resume', settled);
+            return this.#settleEndedRun(workflow, taskId, 'resume', result);
           },
           err => this.failUnsettledTask(taskId, 'resume', err),
         )
         .finally(() => {
           // The resumed run has settled (suspended or terminal): stop renewing
           // the lease this worker held for it.
-          this.ownedLeases.delete(taskId);
-          this.releaseLocalSlot(taskId);
+          if (!settled.released) this.#releaseRun(taskId);
           void this.drainPending();
         }),
     );
@@ -1683,6 +1822,113 @@ export class BackgroundTaskManager {
     void tracked.catch(error => {
       this.#mastra?.getLogger?.()?.error('Background task workflow run settlement failed:', error);
     });
+  }
+
+  /** Stops renewing a task's lease and frees its slot once its run no longer runs it. */
+  #releaseRun(taskId: string): void {
+    this.#suspendPayloads.delete(taskId);
+    this.ownedLeases.delete(taskId);
+    this.releaseLocalSlot(taskId);
+  }
+
+  /**
+   * Stores a task as `suspended` once its run's suspended snapshot is saved,
+   * then runs the suspend hooks and publishes `task.suspended`. Storing it any
+   * earlier lets a crash or shutdown catch a task the run can't resume (#30226).
+   * The run's lease and slot are released as soon as it is stored, before the
+   * hooks: an answer can arrive while they run, and its resumed run takes them.
+   */
+  async #storeSuspension(
+    workflow: { deleteWorkflowRunById(runId: string): Promise<void> },
+    taskId: string,
+    action: 'start' | 'restart' | 'resume',
+    settled: { released: boolean },
+  ): Promise<void> {
+    // Kept until the task is stored: shutdown spares it until then.
+    const suspendPayload = this.#suspendPayloads.get(taskId);
+    const suspendedAt = new Date();
+    let suspended = false;
+    try {
+      // Fenced on ownership: a superseded worker must not park a task another
+      // worker is now running. Clearing the lease marks the task unowned while
+      // it waits to be resumed.
+      suspended = await (
+        await this.getStorage()
+      ).updateTask(
+        taskId,
+        { status: 'suspended', suspendPayload, suspendedAt, ownerId: undefined, leaseExpiresAt: undefined },
+        { expectedStatus: 'running', expectedOwnerId: this.workerId },
+      );
+      // Released in the same tick the write lands, so a resume can't take them first.
+      if (suspended) {
+        this.#releaseRun(taskId);
+        settled.released = true;
+      }
+    } catch (error) {
+      // Like any write that fails as a run settles: fail the task rather than
+      // leave it running with nothing left to finish it. Also fenced on
+      // ownership, so a task another worker took over is left alone.
+      await this.failUnsettledTask(taskId, action, error);
+    }
+    const storage = await this.getStorage();
+    if (!suspended) {
+      // A task that ended while suspending leaves a run nothing will resume.
+      // One another worker took over keeps the stored run: it is now theirs.
+      const current = await storage.getTask(taskId);
+      if (!current || isTerminalStatus(current.status)) {
+        this.#deleteSettledRun(workflow, taskId);
+      }
+      return;
+    }
+    void this.drainPending();
+    // An answer can claim the task from here on. Announce this suspension only
+    // while the task still holds it, so no stale question goes out.
+    const stillSuspended = async () => {
+      const current = await storage.getTask(taskId);
+      return current?.status === 'suspended' && current.suspendedAt?.getTime() === suspendedAt.getTime()
+        ? current
+        : undefined;
+    };
+    const suspendedTask = await stillSuspended();
+    if (!suspendedTask) return;
+    try {
+      // Suspend is non-terminal — DO NOT use `runLocalCompletionHooks` here.
+      // It deregisters the task context, which the resumed run needs.
+      await this.#queueExecutionHook(taskId, () => this.runLocalSuspendHooks(suspendedTask)).ran;
+    } catch (error) {
+      this.#mastra?.getLogger?.()?.warn(`background-task suspend hook failed for ${taskId}:`, error as any);
+    }
+    const announced = await stillSuspended();
+    if (announced) await this.publishLifecycleEvent('task.suspended', announced);
+  }
+
+  /**
+   * Settles a run that ended without suspending: fails the task if the run
+   * left it unsettled, then deletes the stored run once the task has ended.
+   */
+  async #settleEndedRun(
+    workflow: { deleteWorkflowRunById(runId: string): Promise<void> },
+    taskId: string,
+    action: 'start' | 'restart' | 'resume',
+    result: Parameters<typeof workflowRunError>[0],
+  ): Promise<void> {
+    if (result.status !== 'success') await this.failUnsettledTask(taskId, action, workflowRunError(result));
+    this.#deleteEndedRun(workflow, taskId);
+  }
+
+  /**
+   * Deletes a run's stored state only once its task has ended or is gone. A
+   * task that has not ended keeps it, even while this worker still holds it:
+   * one left running for recovery can be restarted by another worker, whose
+   * suspended snapshot a late delete from here would remove.
+   */
+  #deleteEndedRun(workflow: { deleteWorkflowRunById(runId: string): Promise<void> }, taskId: string): void {
+    this.#trackSettlingRun(
+      (async () => {
+        const task = await (await this.getStorage()).getTask(taskId);
+        if (!task || isTerminalStatus(task.status)) this.#deleteSettledRun(workflow, taskId);
+      })(),
+    );
   }
 
   #deleteSettledRun(workflow: { deleteWorkflowRunById(runId: string): Promise<void> }, taskId: string): void {
@@ -1863,8 +2109,7 @@ export class BackgroundTaskManager {
   }
 
   /** @internal — also called by the workflow-engine step bodies in workflow.ts */
-  async runLocalExecutionHook(task: BackgroundTask): Promise<void> {
-    const ctx = this.taskContexts.get(task.id);
+  async runLocalExecutionHook(task: BackgroundTask, ctx = this.taskContexts.get(task.id)): Promise<void> {
     if (!ctx) return;
 
     try {
@@ -1884,6 +2129,37 @@ export class BackgroundTaskManager {
   }
 
   /**
+   * Runs a task's `onExecution` hook after the ones already queued for it. A
+   * suspend hook records the open request after an await (an agent transforms
+   * the payload first), so an answer or cancel arriving meanwhile clears it
+   * only once it is written, instead of having it written back afterwards.
+   * `queued` says whether the hook had to wait for an earlier one.
+   */
+  #queueExecutionHook(taskId: string, hook: () => Promise<void>): { ran: Promise<void>; queued: boolean } {
+    const previous = this.#executionHooks.get(taskId);
+    const ran = previous ? previous.then(hook) : hook();
+    const tail = ran.catch(() => {});
+    this.#executionHooks.set(taskId, tail);
+    void tail.then(() => {
+      if (this.#executionHooks.get(taskId) === tail) this.#executionHooks.delete(taskId);
+    });
+    return { ran, queued: previous !== undefined };
+  }
+
+  /**
+   * Runs the execution hook that drops a task's open request, after any suspend
+   * hook still recording it. It waits for that hook only through the queue:
+   * an answer must not be held up by a suspend hook that never returns.
+   */
+  async #clearOpenRequest(task: BackgroundTask): Promise<void> {
+    // Captured now: a cancel releases the context right after this call.
+    const ctx = this.taskContexts.get(task.id);
+    if (!ctx) return;
+    const { ran, queued } = this.#queueExecutionHook(task.id, () => this.runLocalExecutionHook(task, ctx));
+    if (!queued) await ran;
+  }
+
+  /**
    * Another process cancelled a task this one dispatched. Run its execution
    * hook, so the dispatcher drops an open request it recorded for the task,
    * and release the task's context. A cancel made here has already done both.
@@ -1892,7 +2168,7 @@ export class BackgroundTaskManager {
     if (!this.taskContexts.has(taskId)) return;
     const task = await (await this.getStorage()).getTask(taskId);
     if (task?.status !== 'cancelled') return;
-    await this.runLocalExecutionHook(task);
+    await this.#clearOpenRequest(task);
     this.deregisterTaskContext(taskId);
   }
 
@@ -2274,47 +2550,13 @@ export class BackgroundTaskManager {
       const { tasks: staleTasks } = await storage.listTasks({ status: 'running' });
       let nextSweepAt: number | undefined;
       for (const task of staleTasks) {
-        // A still-valid lease proves the owner is alive — do not reclaim it.
-        // This is what stops a second worker from taking over a task another
-        // process is actively running.
-        if (task.ownerId && task.leaseExpiresAt && task.leaseExpiresAt.getTime() > now) {
-          const leaseExpiry = task.leaseExpiresAt.getTime();
+        if (isLiveRunning(task, now)) {
+          const leaseExpiry = task.leaseExpiresAt!.getTime();
           nextSweepAt = nextSweepAt === undefined ? leaseExpiry : Math.min(nextSweepAt, leaseExpiry);
           continue;
         }
-
-        // Fence the reclaim on the owner/lease we observed. If another worker
-        // reclaimed this task between the list and now, the compare-and-set
-        // fails and we leave it to them instead of clobbering their run.
-        const fence = {
-          expectedStatus: 'running' as const,
-          expectedOwnerId: task.ownerId ?? null,
-          expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
-        };
-        if (task.maxRetries > 0) {
-          await storage.updateTask(
-            task.id,
-            {
-              status: 'pending',
-              startedAt: undefined,
-              ownerId: undefined,
-              leaseExpiresAt: undefined,
-            },
-            fence,
-          );
-        } else {
-          await storage.updateTask(
-            task.id,
-            {
-              status: 'failed',
-              error: { message: 'Worker process terminated before task completed' },
-              completedAt: new Date(),
-              ownerId: undefined,
-              leaseExpiresAt: undefined,
-            },
-            fence,
-          );
-        }
+        // Re-pended rows are dispatched by the pending pass below.
+        await this.#reclaimLapsedRunning(storage, task);
       }
 
       const { tasks: pendingTasks } = await storage.listTasks({
@@ -2346,6 +2588,132 @@ export class BackgroundTaskManager {
   }
 
   /**
+   * Reclaims a `running` row whose lease lapsed: re-pends it, or fails it once
+   * it is out of retries. Returns `true` when the row was re-pended and should
+   * be dispatched; `false` when it was failed or another worker got to it first.
+   */
+  async #reclaimLapsedRunning(
+    storage: Awaited<ReturnType<BackgroundTaskManager['getStorage']>>,
+    task: BackgroundTask,
+  ): Promise<boolean> {
+    // Fence the reclaim on the owner/lease we observed. If another worker
+    // reclaimed this task between the list and now, the compare-and-set
+    // fails and we leave it to them instead of clobbering their run.
+    const fence = {
+      expectedStatus: 'running' as const,
+      expectedOwnerId: task.ownerId ?? null,
+      expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+    };
+    if (await this.#recoverSavedSuspension(storage, task, fence)) return false;
+    // A lease that lapsed with its owner still set means the worker died
+    // mid-run, possibly because of this task, so re-pending it spends a
+    // retry like a lapsed pin in `#recoverLapsedPin`; otherwise a task that
+    // kills its worker is re-run by every process that starts. A graceful
+    // shutdown clears the owner to hand the task back, and that costs
+    // nothing.
+    const handedBack = !task.ownerId && task.maxRetries > 0;
+    if (handedBack || task.retryCount < task.maxRetries) {
+      // `startedAt` is kept: it names the task's last attempt, and the next
+      // claim must name a later one so recovery never takes a suspension that
+      // attempt's run saved for the new attempt's (see `#recoverSavedSuspension`).
+      const requeued = await storage.updateTask(
+        task.id,
+        {
+          status: 'pending',
+          retryCount: handedBack ? task.retryCount : task.retryCount + 1,
+          ownerId: undefined,
+          leaseExpiresAt: undefined,
+        },
+        fence,
+      );
+      return Boolean(requeued);
+    }
+    await this.#failTerminated(storage, task.id, fence);
+    return false;
+  }
+
+  /**
+   * A worker can die after its run saved the suspended snapshot but before it
+   * stored the task as `suspended` (see `#storeSuspension`). That run can still
+   * be resumed, so the suspension it saved is stored instead of failing the
+   * task or running its tool from the start again. Only a suspension saved by
+   * the attempt the task still names (its owner and `startedAt`) is restored:
+   * a resume or a new claim names a new attempt, so a suspension already
+   * answered or superseded is ignored. Returns whether the task was handled here (including by another
+   * worker winning the fence).
+   */
+  async #recoverSavedSuspension(
+    storage: Awaited<ReturnType<BackgroundTaskManager['getStorage']>>,
+    task: BackgroundTask,
+    fence: { expectedStatus: 'running'; expectedOwnerId: string | null; expectedLeaseExpiresAt: Date | null },
+  ): Promise<boolean> {
+    if (!this.#mastra?.__hasInternalWorkflow(BACKGROUND_TASK_WORKFLOW_ID)) return false;
+    const workflow = this.#mastra.__getInternalWorkflow(BACKGROUND_TASK_WORKFLOW_ID);
+    const run = await workflow.getWorkflowRunById(task.id, { fields: ['steps'] });
+    if (!run || run.isFromInMemory || run.status !== 'suspended') return false;
+    const step = run.steps?.[RUN_ATTEMPT_STEP_PATH];
+    if (!step || Array.isArray(step) || step.status !== 'suspended' || step.suspendedAt === undefined) return false;
+    const attempt = suspendedAttempt(step.suspendPayload);
+    if (!attempt || attempt.ownerId !== task.ownerId || attempt.startedAt !== task.startedAt?.getTime()) return false;
+
+    const stored = await storage.updateTask(
+      task.id,
+      {
+        status: 'suspended',
+        suspendPayload: toolSuspendPayload(step.suspendPayload),
+        suspendedAt: new Date(step.suspendedAt),
+        ownerId: undefined,
+        leaseExpiresAt: undefined,
+      },
+      fence,
+    );
+    if (stored) {
+      const suspended = await storage.getTask(task.id);
+      if (suspended?.status === 'suspended') await this.publishLifecycleEvent('task.suspended', suspended);
+    }
+    return true;
+  }
+
+  /**
+   * Fails a task whose worker is gone and reports it with `task.failed`, so
+   * `onTaskFailed` and stream subscribers hear about it like any other failure.
+   * Only the caller whose fenced write lands publishes, so peers racing on the
+   * same row stay quiet. A failed publish is logged, not thrown, so a sweep
+   * still reaches the rows after this one. Returns whether the write landed.
+   * Pass `runLocalHooks` when this process may still hold the task's per-task
+   * hooks, so they run, isolated, before the event, as for any other failure.
+   */
+  async #failTerminated(
+    storage: Awaited<ReturnType<BackgroundTaskManager['getStorage']>>,
+    taskId: string,
+    fence: UpdateBackgroundTaskOptions,
+    { runLocalHooks = false }: { runLocalHooks?: boolean } = {},
+  ): Promise<boolean> {
+    const failed = await storage.updateTask(
+      taskId,
+      {
+        status: 'failed',
+        error: { message: WORKER_TERMINATED_MESSAGE },
+        completedAt: new Date(),
+        ownerId: undefined,
+        leaseExpiresAt: undefined,
+      },
+      fence,
+    );
+    if (!failed) return false;
+    try {
+      const failedTask = await storage.getTask(taskId);
+      if (failedTask?.status === 'failed') {
+        if (runLocalHooks) await this.runLocalCompletionHooks(failedTask, 'failed', { error: failedTask.error });
+        await this.publishLifecycleEvent('task.failed', failedTask);
+      }
+    } catch (error) {
+      this.#mastra?.getLogger?.()?.warn(`Failed to report background task ${taskId} as failed:`, error as any);
+    }
+    return true;
+  }
+
+  /**
    * Accounts for a `pinToWorker` row whose owner stopped renewing its lease.
    * A pin means work for the row was in flight on its owner, so a lapsed pin
    * is a lost attempt, handled like a `running` row whose lease lapsed: it
@@ -2371,17 +2739,7 @@ export class BackgroundTaskManager {
           { retryCount: task.retryCount + 1, ownerId: undefined, leaseExpiresAt: undefined },
           fence,
         )
-      : await storage.updateTask(
-          task.id,
-          {
-            status: 'failed',
-            error: { message: 'Worker process terminated before task completed' },
-            completedAt: new Date(),
-            ownerId: undefined,
-            leaseExpiresAt: undefined,
-          },
-          fence,
-        );
+      : await this.#failTerminated(storage, task.id, fence);
     if (recovered) {
       // The lapse only proves the owner stopped renewing. Its adopted work may
       // still be running, which is why pinned work must be idempotent.
@@ -2430,20 +2788,44 @@ export class BackgroundTaskManager {
   }
 
   /**
-   * Periodically recovers lapsed `pinToWorker` rows. The startup scan only
-   * sees rows that existed when this worker started, so without this a pin
-   * enqueued later by a worker that then died would wait for a restart.
-   * Unpinned pending rows are left alone: they are dispatched by their own
-   * worker and by startup recovery, as before.
+   * Periodically recovers `running` rows and `pinToWorker` rows whose owner
+   * stopped renewing its lease. The startup scan only sees rows that existed
+   * when this worker started, so without this a task whose worker died later
+   * would wait for a restart. Unpinned pending rows are left alone: they are
+   * dispatched by their own worker and by startup recovery, as before.
    */
   async #sweepLapsedPins(): Promise<void> {
     if (this.shuttingDown || this.sweepingPins) return;
     this.sweepingPins = true;
     try {
-      // Retry recovered pins whose dispatch failed on an earlier tick.
-      if (this.localPendingTaskIds.size > 0) await this.drainPending();
       const storage = await this.getStorage();
       const now = Date.now();
+      // One page per tick. `globalConcurrency` caps how many tasks run at once, so a
+      // page that large normally holds every running row and a lapsed one is found
+      // on the next tick; rows past it (peers with a higher limit) wait for later pages.
+      const runningPageSize = Math.min(
+        Math.max(PIN_SWEEP_PAGE_SIZE, this.config.globalConcurrency),
+        RUNNING_SWEEP_MAX_PAGE_SIZE,
+      );
+      const { tasks: running, total: runningTotal } = await storage.listTasks({
+        status: 'running',
+        orderBy: 'createdAt',
+        orderDirection: 'asc',
+        page: this.runningSweepPage,
+        perPage: runningPageSize,
+      });
+      // Move on only when rows exist past this page, so a full last page doesn't make the next tick read nothing.
+      this.runningSweepPage =
+        (this.runningSweepPage + 1) * runningPageSize < runningTotal ? this.runningSweepPage + 1 : 0;
+      for (const task of running) {
+        if (this.shuttingDown) return;
+        if (isLiveRunning(task, now)) continue;
+        // Queue it rather than dispatching now: the dead row counted against
+        // concurrency until it was re-pended, and the drain re-checks the limit.
+        if (await this.#reclaimLapsedRunning(storage, task)) this.localPendingTaskIds.add(task.id);
+      }
+      // Dispatches reclaimed rows, and recovered pins whose dispatch failed on an earlier tick.
+      if (this.localPendingTaskIds.size > 0) await this.drainPending();
       // One page per tick, so a long queue doesn't make every worker read every pending row each lease.
       const { tasks } = await storage.listTasks({
         status: 'pending',
@@ -2497,6 +2879,14 @@ export class BackgroundTaskManager {
     // Never keep the process alive just to sweep for stale tasks.
     this.staleRecoveryTimeout.unref?.();
   }
+}
+
+/**
+ * A still-valid lease proves a `running` row's owner is alive. This is what
+ * stops a second worker from taking over a task another process is running.
+ */
+function isLiveRunning(task: BackgroundTask, now: number): boolean {
+  return Boolean(task.ownerId && task.leaseExpiresAt && task.leaseExpiresAt.getTime() > now);
 }
 
 function suspensionToken(task: BackgroundTask): number | null {

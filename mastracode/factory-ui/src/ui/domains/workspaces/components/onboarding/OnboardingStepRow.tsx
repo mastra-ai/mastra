@@ -4,7 +4,7 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import { useId } from 'react';
 import { ONBOARDING_SECTIONS } from '../../services/onboardingSteps';
 import type { OnboardingSection } from '../../services/onboardingSteps';
-import { ONBOARDING_FRAME_RADIUS } from './onboardingLayout';
+import { ONBOARDING_FRAME_RADIUS } from '@mastra/playground-ui/domains/factory/onboarding';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 
 export interface ChangeSectionProps {
@@ -76,7 +76,7 @@ export function OnboardingDoneRow({
           className="bg-foreground text-background grid size-6 shrink-0 place-items-center rounded-full"
           aria-hidden="true"
         >
-          <IconCheckmark2Medium className="size-3.5" />
+          <IconCheckmark2Medium className="size-icon-sm" />
         </span>
         <Txt as="span" tone="muted" className="w-20 shrink-0">
           {label}

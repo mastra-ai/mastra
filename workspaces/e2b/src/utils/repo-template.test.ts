@@ -2,6 +2,7 @@ import {
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
+  guardedRepoSteps,
   repoSetupMarkerPath,
   setupMarkerContent,
 } from '@internal/workspace';
@@ -591,21 +592,31 @@ describe('createRepoTemplate with repos', () => {
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
     const start = steps.indexOf('mkdir -p "/workspace"');
-    const guard = (dir: string, command: string) =>
-      `( cd "${dir}" && sh -c '${command}' ) || { mkdir -p ".mastra-sandbox" && grep -qxF -- '${dir}' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' '${dir}' >> "${SETUP_FAILED_MARKER_PATH}"; }`;
     const auth = `-c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN_0" | base64 -w0)"`;
+    const repo = (dir: string, clone: string, fetch: string, sha: string, setup: string[]) =>
+      guardedRepoSteps({
+        repoDir: dir,
+        cloneCommand: clone,
+        pinCommands: [fetch, `git -C "${dir}" checkout ${sha}`],
+        setupCommands: setup,
+        markerCommand: markerStep(repoSetupMarkerPath(dir), ...setup),
+        continueOnFailure: true,
+      });
     expect(steps.slice(start + 1)).toEqual([
-      "git clone --depth=1 --single-branch 'https://github.com/octocat/hello' 'hello'",
-      `git -C "hello" fetch origin ${SHA}`,
-      `git -C "hello" checkout ${SHA}`,
-      guard('hello', 'pnpm i'),
-      guard('hello', 'pnpm build'),
-      markerStep(repoSetupMarkerPath('hello'), 'pnpm i', 'pnpm build'),
-      `git ${auth} clone --depth=1 --single-branch 'https://github.com/acme/widgets' 'widgets'`,
-      `git -C "widgets" ${auth} fetch origin ${PRIVATE_SHA}`,
-      `git -C "widgets" checkout ${PRIVATE_SHA}`,
-      guard('widgets', 'npm ci'),
-      markerStep(repoSetupMarkerPath('widgets'), 'npm ci'),
+      ...repo(
+        'hello',
+        "git clone --depth=1 --single-branch 'https://github.com/octocat/hello' 'hello'",
+        `git -C "hello" fetch origin ${SHA}`,
+        SHA,
+        ['pnpm i', 'pnpm build'],
+      ),
+      ...repo(
+        'widgets',
+        `git ${auth} clone --depth=1 --single-branch 'https://github.com/acme/widgets' 'widgets'`,
+        `git -C "widgets" ${auth} fetch origin ${PRIVATE_SHA}`,
+        PRIVATE_SHA,
+        ['npm ci'],
+      ),
       'touch .ready',
       markerStep(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready'),
     ]);
@@ -655,7 +666,7 @@ describe('createRepoTemplate with repos', () => {
     mockHeads({ 'acme/widgets': PRIVATE_SHA });
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
-    expect(steps).toContain(`git -C "widgets" checkout ${PRIVATE_SHA}`);
+    expect(steps.some(step => step.includes(`git -C "widgets" checkout ${PRIVATE_SHA}`))).toBe(true);
     expect(steps.some(step => step.includes('git -C "hello" checkout'))).toBe(false);
     expect(spec.ref.endsWith(':current')).toBe(true);
   });

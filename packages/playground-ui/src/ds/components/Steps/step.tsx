@@ -14,15 +14,24 @@ export type StepProps = {
   action?: ReactNode;
   /** Swaps the number for a check. */
   done?: boolean;
+  /** The step the person is on: a filled marker, and `aria-current="step"`. */
+  current?: boolean;
   className?: string;
   children?: ReactNode;
 };
 
-export function Step({ title, description, action, done, className, children }: StepProps) {
+function markerTone(done: boolean | undefined, current: boolean | undefined) {
+  if (done) return 'bg-success-indicator/18 text-success-indicator';
+  if (current) return 'bg-foreground text-background';
+  return 'bg-fill text-foreground';
+}
+
+export function Step({ title, description, action, done, current, className, children }: StepProps) {
   const headingLevel = useContext(StepsHeadingContext);
 
   return (
     <li
+      aria-current={current ? 'step' : undefined}
       className={cn('group/step grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-4 [counter-increment:ds-step]', className)}
     >
       <div className="flex flex-col items-center">
@@ -30,11 +39,11 @@ export function Step({ title, description, action, done, className, children }: 
           className={cn(
             'flex size-6 shrink-0 items-center justify-center rounded-full',
             transitions.colors,
-            done ? 'bg-success-indicator/18 text-success-indicator' : 'bg-fill text-foreground',
+            markerTone(done, current),
           )}
         >
           {done ? (
-            <IconCheckmark2Medium className="size-3.5" aria-label="Done" />
+            <IconCheckmark2Medium className="size-icon-sm" aria-label="Done" />
           ) : (
             <Txt as="span" variant="column" className="before:content-[counter(ds-step)]" aria-hidden />
           )}

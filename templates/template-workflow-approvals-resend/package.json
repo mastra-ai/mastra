@@ -1,0 +1,55 @@
+{
+  "name": "template-workflow-approvals-resend",
+  "version": "1.0.0",
+  "description": "Request human approval by email and resume Mastra workflows with Resend.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.22.0 || ^24.11.0"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-local-storage.ts && mastra dev",
+    "build": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-local-storage.ts && mastra build",
+    "start": "node --env-file-if-exists=.env --experimental-strip-types scripts/migrate-local-storage.ts && mastra start",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:approval-browser": "node --experimental-strip-types --test tests/approval-browser.e2e.ts",
+    "test:database-storage": "node --experimental-strip-types --test tests/database-storage.test.ts",
+    "test:workflow-persistence": "node --experimental-strip-types --test tests/workflow-persistence.test.ts",
+    "test:approval-policy": "node --experimental-strip-types --test tests/approval-policy.test.ts",
+    "test:approval-persistence": "node --experimental-strip-types --test tests/approval-persistence.test.ts",
+    "test:approval-notifications": "node --experimental-strip-types --test tests/approval-notifications.test.ts",
+    "typecheck": "tsc --noEmit",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "test:approval-routes": "node --experimental-strip-types --test tests/approval-routes.test.ts",
+    "tunnel:approvals": "node --env-file-if-exists=.env scripts/approval-tunnel.mjs",
+    "test:approval-use-cases": "node --experimental-strip-types --test tests/approval-use-cases.test.ts",
+    "approval:resolve": "node --env-file-if-exists=.env --experimental-strip-types scripts/approval-resolve.ts",
+    "test:approval-operations": "node --experimental-strip-types --test tests/approval-operations.test.ts",
+    "test:approval-identity": "node --experimental-strip-types --test tests/approval-identity.test.ts"
+  },
+  "dependencies": {
+    "@libsql/core": "0.18.0",
+    "@mastra/core": "latest",
+    "@mastra/libsql": "latest",
+    "@mastra/pg": "latest",
+    "@react-email/render": "2.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-email": "6.11.16",
+    "resend": "6.39.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@bufbuild/cel": "0.6.2",
+    "@mastra/deployer": "latest",
+    "@types/node": "^22.0.0",
+    "@types/react": "19.3.0",
+    "linkedom": "0.18.15",
+    "mastra": "latest",
+    "oxfmt": "latest",
+    "playwright-core": "1.63.0",
+    "typescript": "^5.9.0"
+  },
+  "license": "Apache-2.0"
+}

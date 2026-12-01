@@ -1,6 +1,6 @@
 import { useKeyboardShortcutLabel } from '@mastra/playground-ui/hooks/use-keyboard-shortcut-label';
 import { Sidebar } from '@mastra/playground-ui/components/Sidebar';
-import { useGlobalSearchControls } from '../hooks/useGlobalSearchControls';
+import { useGlobalSearchControls } from '@mastra/playground-ui/domains/factory/session/thread/search/hooks/useGlobalSearchControls';
 import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMagnifyingGlass';
 
 export function SidebarGlobalSearchButton() {
@@ -11,7 +11,6 @@ export function SidebarGlobalSearchButton() {
     <Sidebar.SearchTrigger
       aria-label="Search and navigate"
       shortcut={shortcutLabel}
-      className="hidden md:inline-flex"
       onClick={event => openSearch(event.currentTarget)}
     >
       <IconMagnifyingGlass />

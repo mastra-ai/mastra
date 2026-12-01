@@ -1,11 +1,10 @@
-import { closeReason } from '../../boards/board-events.js';
-import type { BoardEventFacts } from '../../boards/board-events.js';
+import { closeReason } from '@internal/factory-contract';
+import type { BoardEventFacts, FactoryRuleDecision, FactoryVantaRuleContext } from '@internal/factory-contract';
 import { boardForWorkItem, rulePhaseField, withBoardClosure, withIntakeTarget } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
 import { routeEventDecision } from '../../rules/event-rules.js';
-import type { FactoryVantaRuleContext, FactoryRuleDecision } from '../../rules/types.js';
 import { assertFactoryDecisionTarget, validateFactoryRuleDecisions } from '../../rules/validation.js';
 import type { StoredBoardScope } from '../../storage/domains/boards/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
@@ -46,7 +45,7 @@ export function boardEventFor(context: Pick<FactoryVantaRuleContext, 'event' | '
   if (context.event === 'vulnerabilityClosed') {
     return { type: 'work_item.closed', reason: closeReason(false) };
   }
-  return context.item ? undefined : { type: 'work_item.created' };
+  return context.item ? undefined : { type: 'work_item.opened' };
 }
 
 /** The closing ingress for a card whose vulnerability Vanta stopped listing, rebuilt from the card. */
@@ -187,8 +186,7 @@ export class VantaRules {
       orgId: input.orgId,
       factoryProjectId: input.factoryProjectId,
       workItemId: relatedItem?.id ?? null,
-      ingress: { identity: ingressId, triggerType: `vanta.${event}` },
-      configVersion: this.options.configVersion,
+      ingress: { identity: ingressId },
       expectedRevision: relatedItem?.revision ?? null,
       actor,
       outcome,

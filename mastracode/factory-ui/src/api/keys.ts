@@ -1,4 +1,5 @@
-import type { BoardPhasesRequest, WorkspaceChangesScope } from './types';
+import { factoryKeys, factoryWebKeys } from '@mastra/react/hooks/factory';
+import type { BoardPhasesRequest, SessionRowsRequest } from './types';
 
 /**
  * Stable, scoped React Query keys for the settings API.
@@ -17,24 +18,7 @@ import type { BoardPhasesRequest, WorkspaceChangesScope } from './types';
  */
 export const INITIAL_THREAD_MESSAGE_LIMIT = 100;
 
-export interface AvailableModelsFilter {
-  factoryProjectId?: string;
-  scope?: 'org' | 'user';
-  sessionId?: string;
-  resourceId?: string;
-  threadId?: string;
-}
-
-/**
- * Whether a `boardPhasesView` key is of a view that searches and filters nothing: the one view
- * every card of its board is in.
- */
-export function isUnnarrowedBoardView(boardPhasesViewKey: readonly unknown[]): boolean {
-  const view = boardPhasesViewKey.at(-2);
-  if (typeof view !== 'object' || view === null || !('q' in view) || !('filters' in view)) return false;
-  const { q, filters } = view;
-  return q === '' && typeof filters === 'object' && filters !== null && Object.keys(filters).length === 0;
-}
+export type { AvailableModelsFilter } from '@mastra/react/hooks/factory';
 
 export const queryKeys = {
   serverFeatures: () => ['server-features'] as const,
@@ -42,12 +26,10 @@ export const queryKeys = {
   serverStatus: () => ['server-status'] as const,
   factoryAuth: () => ['factory-auth'] as const,
   factories: () => ['factories'] as const,
-  boardCatalog: (factoryProjectId: string | undefined) => ['factory', 'boards', factoryProjectId ?? null] as const,
-  /** Under `boardCatalog`, so invalidating the catalog also refreshes the board. */
-  board: (factoryProjectId: string | undefined, boardKey: string) =>
-    ['factory', 'boards', factoryProjectId ?? null, 'board', boardKey] as const,
+  boardCatalog: factoryKeys.boardCatalog,
+  board: factoryKeys.board,
+  boardWrite: factoryKeys.boardWrite,
   persistedFactories: () => ['factories', 'persisted'] as const,
-  factoryCreateFlow: () => ['factories', 'create-flow'] as const,
   factoryProject: (factoryProjectId: string | undefined) => ['factory', 'project', factoryProjectId ?? null] as const,
   factoryEnvironment: (factoryProjectId: string | undefined) =>
     ['factory', 'environment', factoryProjectId ?? null] as const,
@@ -86,6 +68,7 @@ export const queryKeys = {
   jiraStatus: () => ['jira', 'status'] as const,
   platformConnections: (provider: string) => ['platform-connections', provider] as const,
   connectTools: () => ['connect-tools'] as const,
+  connectToolList: () => ['connect-tools', 'tools'] as const,
   jiraProjects: () => ['jira', 'projects'] as const,
   jiraIssue: (factoryProjectId: string | undefined, identifier: string | undefined, issueRef: string | undefined) =>
     ['jira', 'issue', factoryProjectId ?? null, identifier ?? null, issueRef ?? null] as const,
@@ -95,30 +78,56 @@ export const queryKeys = {
     ['incidentio', 'issue', factoryProjectId ?? null, issueRef ?? null] as const,
   intakeConfig: () => ['intake', 'config'] as const,
   intakeBindings: () => ['intake', 'bindings'] as const,
-  intakeRoutes: (factoryProjectId: string | undefined) => ['intake', 'routes', factoryProjectId ?? null] as const,
+  intakeRoutes: factoryKeys.intakeRoutes,
+  // Under the routes' key: a rule or order change refreshes the counts.
+  intakeDryRun: (factoryProjectId: string | undefined) =>
+    [...queryKeys.intakeRoutes(factoryProjectId), 'dry-run'] as const,
+  // Under the routes' key: a rule change re-tests the item.
+  intakeTest: (factoryProjectId: string | undefined, subject: string) =>
+    [...queryKeys.intakeRoutes(factoryProjectId), 'test', subject] as const,
+  intakeOrder: (factoryProjectId: string | undefined) => ['intake', 'order', factoryProjectId ?? null] as const,
+  // Under the routes' key: a rule change refreshes its skips.
+  intakeSkipped: (factoryProjectId: string | undefined) =>
+    [...queryKeys.intakeRoutes(factoryProjectId), 'skipped'] as const,
+  // Under the routes' key: a rule change refreshes which cards would move.
+  intakeReroute: (factoryProjectId: string | undefined) =>
+    [...queryKeys.intakeRoutes(factoryProjectId), 'reroute'] as const,
+  intakeNotRouted: (factoryProjectId: string | undefined) =>
+    ['intake', 'not-routed', factoryProjectId ?? null] as const,
   channelAccounts: () => ['channel-accounts'] as const,
-  workItems: (factoryProjectId: string | undefined) => ['factory', 'work-items', factoryProjectId ?? null] as const,
+  // Not under the board's key: card rewrites there expect a board snapshot.
+  workItemSessionRepository: (
+    factoryProjectId: string | undefined,
+    workItemId: string | undefined,
+    cardUpdatedAt: string | undefined,
+  ) =>
+    [
+      'factory',
+      'work-item-session-repository',
+      factoryProjectId ?? null,
+      workItemId ?? null,
+      cardUpdatedAt ?? null,
+    ] as const,
+  workItems: factoryKeys.workItems,
   // Under the board's key: whatever refreshes or rewrites the board's cards reaches these too.
-  sessionWorkItems: (factoryProjectId: string | undefined, sessionId: string | undefined) =>
-    [...queryKeys.workItems(factoryProjectId), 'session', sessionId ?? null] as const,
-  workItemsWithSessions: (factoryProjectId: string | undefined) =>
-    [...queryKeys.workItems(factoryProjectId), 'sessions'] as const,
+  sessionWorkItems: factoryKeys.sessionWorkItems,
+  workItem: factoryKeys.workItem,
+  workItemsWithSessions: factoryKeys.workItemsWithSessions,
   unstartedWorkItems: (factoryProjectId: string | undefined, search: string) =>
     [...queryKeys.workItems(factoryProjectId), 'unstarted', search] as const,
   /** Every view of one board the tab holds. */
-  boardPhases: (factoryProjectId: string | undefined, board: string) =>
-    [...queryKeys.workItems(factoryProjectId), 'phases', board] as const,
+  boardPhases: factoryKeys.boardPhases,
   /** One view of a board; `windows` is how deep each of its phases is listed. */
-  boardPhasesView: (factoryProjectId: string | undefined, { board, windows, ...view }: BoardPhasesRequest) =>
-    [...queryKeys.boardPhases(factoryProjectId, board), view, windows] as const,
+  boardPhasesView: factoryKeys.boardPhasesView,
   // Outside the board's key: these hold counts and dates, not cards, so a rewrite of the cached cards must not reach them.
-  boardFacts: (factoryProjectId: string | undefined) => ['factory', 'board-facts', factoryProjectId ?? null] as const,
-  workItemStarters: (factoryProjectId: string | undefined) =>
-    [...queryKeys.boardFacts(factoryProjectId), 'starters'] as const,
-  workItemActivity: (factoryProjectId: string | undefined, depth: string) =>
-    [...queryKeys.boardFacts(factoryProjectId), 'activity', depth] as const,
-  workItemFilterOptions: (factoryProjectId: string | undefined) =>
-    [...queryKeys.boardFacts(factoryProjectId), 'filter-options'] as const,
+  boardFacts: factoryKeys.boardFacts,
+  workItemStarters: factoryKeys.workItemStarters,
+  workItemActivity: factoryKeys.workItemActivity,
+  workItemFilterOptions: factoryKeys.workItemFilterOptions,
+  // Apart from a session page's read of the same route, so the feed refreshes only the sidebar's.
+  sidebarPullRequestSubscriptionsAll: () => ['sidebar-pull-request-subscriptions'] as const,
+  sidebarPullRequestSubscriptions: (provider: string, sessionId: string, threadId: string) =>
+    [...queryKeys.sidebarPullRequestSubscriptionsAll(), provider, sessionId, threadId] as const,
   knowledgeGraph: (factoryProjectId: string | undefined) =>
     ['factory', 'knowledge-graph', factoryProjectId ?? null] as const,
   knowledgePage: (factoryProjectId: string | undefined, pageId: string | null, noteCursor?: string) =>
@@ -130,45 +139,39 @@ export const queryKeys = {
   knowledgeSearch: (factoryProjectId: string | undefined, query: string) =>
     ['factory', 'knowledge-search', factoryProjectId ?? null, query] as const,
   /** Every decision list for a project, whatever status filter it was fetched with. */
-  factoryDecisionsRoot: (githubProjectId: string | undefined) =>
-    ['factory', 'decisions', githubProjectId ?? null] as const,
-  factoryDecisions: (githubProjectId: string | undefined, statusKey: string) =>
-    ['factory', 'decisions', githubProjectId ?? null, statusKey] as const,
+  factoryDecisionsRoot: factoryKeys.decisionsRoot,
+  factoryDecisions: factoryKeys.decisions,
   /** Under the decision lists, so whatever refreshes them refreshes the queue too. */
-  factoryRunQueue: (githubProjectId: string | undefined) =>
-    [...queryKeys.factoryDecisionsRoot(githubProjectId), 'run-queue'] as const,
-  factoryAudit: (githubProjectId: string | undefined, group: string, actorKey?: string) =>
-    ['factory', 'audit', githubProjectId ?? null, group, actorKey ?? null] as const,
+  factoryRunQueue: factoryKeys.runQueue,
+  factoryAudit: factoryKeys.audit,
   sessions: (factoryId: string | undefined) => ['sessions', factoryId ?? null] as const,
   userSession: (sessionId: string | undefined) => ['user-session', sessionId ?? null] as const,
-  providers: () => ['providers'] as const,
-  mastraGatewayCredits: () => ['mastra-gateway-credits'] as const,
-  availableModels: (filter?: AvailableModelsFilter) =>
-    filter ? (['available-models', filter] as const) : (['available-models'] as const),
-  customProviders: () => ['custom-providers'] as const,
-  defaultModel: () => ['default-model'] as const,
-  voiceSettingsAll: () => ['voice-settings'] as const,
-  voiceSettings: (factoryId: string) => [...queryKeys.voiceSettingsAll(), factoryId] as const,
+  // Outside `workItems`: a rewrite of the cached cards must not reach these, which hold no card.
+  sessionRowsRoot: factoryKeys.sessionRowsRoot,
+  sessionRows: (factoryId: string | undefined, request: SessionRowsRequest) =>
+    [...queryKeys.sessionRowsRoot(factoryId), request] as const,
+  sessionActivity: factoryKeys.sessionActivity,
+  providers: factoryWebKeys.providers,
+  mastraGatewayCredits: factoryWebKeys.mastraGatewayCredits,
+  availableModels: factoryWebKeys.availableModels,
+  customProviders: factoryWebKeys.customProviders,
+  defaultModel: factoryWebKeys.defaultModel,
+  voiceSettingsAll: factoryWebKeys.voiceSettingsAll,
+  voiceSettings: factoryWebKeys.voiceSettings,
   om: (sessionId: string | undefined, factoryId?: string, threadId?: string, resourceId?: string) =>
     ['om', sessionId ?? null, factoryId ?? null, threadId ?? null, resourceId ?? null] as const,
-  factorySkills: (factoryProjectId?: string) => ['factory', 'skills', factoryProjectId ?? null] as const,
-  fsList: (path: string | undefined) => ['fs-list', path ?? null] as const,
-  artifactsList: (path: string | undefined) => ['artifacts-list', path ?? null] as const,
-  workspaceRenderedList: (workspacePath: string | undefined, renderedRoot: string | undefined) =>
-    ['workspace-rendered-list', workspacePath ?? null, renderedRoot ?? null] as const,
-  workspaceTreeScope: (workspacePath: string | undefined) => ['workspace-tree', workspacePath ?? null] as const,
-  workspaceTree: (workspacePath: string | undefined, path: string) =>
-    ['workspace-tree', workspacePath ?? null, path] as const,
-  workspaceFileScope: (workspacePath: string | undefined) => ['workspace-file', workspacePath ?? null] as const,
-  workspaceFile: (workspacePath: string | undefined, filePath: string | undefined) =>
-    ['workspace-file', workspacePath ?? null, filePath ?? null] as const,
-  // Keyed by toolCallId so each plan (re)submission fetches the file fresh
-  // instead of reusing the previous submission's cached content.
-  planFile: (workspacePath: string | undefined, filePath: string | undefined, toolCallId: string | undefined) =>
-    ['plan-file', workspacePath ?? null, filePath ?? null, toolCallId ?? null] as const,
-  workspaceChanges: (workspacePath: string | undefined) => ['workspace-changes', workspacePath ?? null] as const,
-  workspacePatches: (workspacePath: string | undefined, scope: WorkspaceChangesScope) =>
-    ['workspace-changes', workspacePath ?? null, 'patches', scope] as const,
+  factorySkills: factoryKeys.skills,
+  fsList: factoryWebKeys.fsList,
+  artifactsList: factoryWebKeys.artifactsList,
+  workspaceRenderedList: factoryWebKeys.workspaceRenderedList,
+  workspaceTreeScope: factoryWebKeys.workspaceTreeScope,
+  workspaceTree: factoryWebKeys.workspaceTree,
+  workspaceFileIndex: factoryWebKeys.workspaceFileIndex,
+  workspaceFileScope: factoryWebKeys.workspaceFileScope,
+  workspaceFile: factoryWebKeys.workspaceFile,
+  planFile: factoryWebKeys.planFile,
+  workspaceChanges: factoryWebKeys.workspaceChanges,
+  workspacePatches: factoryWebKeys.workspacePatches,
   // Session-derived keys are addressed by the session id: sessions that share a
   // memory resource (a Factory's runs, a user's sessions) keep independent state.
   agentControllerSession: (agentControllerId: string | undefined, sessionId: string | undefined) =>
@@ -189,9 +192,6 @@ export const queryKeys = {
       'state',
       ...(threadId ? [threadId] : []),
     ] as const,
-  // Session state must stay out of the key: it would reset the query on navigation, and a reset reads as every run going idle.
-  agentControllerActivity: (agentControllerId: string | undefined, baseUrl: string) =>
-    ['agent-controller', agentControllerId ?? null, 'activity', baseUrl] as const,
   agentControllerSettings: (agentControllerId: string | undefined, sessionId: string | undefined) =>
     [...queryKeys.agentControllerSession(agentControllerId, sessionId), 'settings'] as const,
   agentControllerPermissions: (agentControllerId: string | undefined, sessionId: string | undefined) =>
@@ -222,10 +222,3 @@ export const queryKeys = {
       ...(limit === undefined ? [] : [limit]),
     ] as const,
 } as const;
-
-/** Every mutation that writes a card of this Factory's board. */
-export const cardWriteMutationKey = (factoryProjectId: string | undefined) =>
-  ['factory', 'write-work-item', factoryProjectId] as const;
-
-export const cardMoveMutationKey = (factoryProjectId: string | undefined) =>
-  [...cardWriteMutationKey(factoryProjectId), 'transition'] as const;

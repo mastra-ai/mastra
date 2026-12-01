@@ -1,3 +1,4 @@
+import { isRestoredWorkerControllerContext } from '../agent-controller/worker-run-binding';
 import {
   RequestContext,
   MASTRA_AUTH_TOKEN_KEY,
@@ -16,6 +17,12 @@ import { restoreRunAgentScopes } from './scopes';
 export const MASTRA_DURABLE_EXECUTIONS_KEY = 'mastra__durableExecutions';
 
 /**
+ * Reserved request-context key carrying `Record<runId, SegmentSpanData | null>`: the span pair a
+ * resumed or recovered execution reports under (see `durable/segment-spans.ts`).
+ */
+export const MASTRA_DURABLE_SEGMENTS_KEY = 'mastra__durableSegments';
+
+/**
  * JSON-safe snapshot of `requestContext.entries()`, for a run that continues
  * somewhere the live context can't follow: a durable step, or a claimed
  * thread owner in another process. Best-effort: entries that fail a JSON
@@ -24,6 +31,7 @@ export const MASTRA_DURABLE_EXECUTIONS_KEY = 'mastra__durableExecutions';
  */
 export function snapshotRequestContextEntries(
   requestContext: RequestContext | undefined,
+  onEntryOmitted?: () => void,
 ): Record<string, unknown> | undefined {
   if (!requestContext) return undefined;
   const out: Record<string, unknown> = {};
@@ -49,6 +57,16 @@ export function snapshotRequestContextEntries(
     // Execution ids are claimed per execution. A persisted id would be restored
     // over a later execution's id (e.g. the recovered one) and fence it out.
     if (key === MASTRA_DURABLE_EXECUTIONS_KEY) continue;
+    // A segment's spans belong to the execution that carried them, not to the run's input.
+    if (key === MASTRA_DURABLE_SEGMENTS_KEY) continue;
+    // The channel render context holds live platform adapters, the chat-SDK
+    // thread and bound driver callbacks (`wrapStream`, `post`, ...). It is
+    // per-run state, not run input: JSON has no way to carry those methods, so a
+    // replica that restored it would call `render.wrapStream` on a husk and fail.
+    // The resumed run rebuilds it from its thread instead.
+    // Spelled as a literal rather than importing CHAT_CHANNEL_RENDER_CONTEXT_KEY:
+    // this module must not pull the channel layer (and its chat drivers) in.
+    if (key === '__mastra_chat_channel_render') continue;
     // Serialize each entry exactly once with a bounded pass: a shared-reference
     // graph would otherwise make JSON.stringify expand exponentially and wedge
     // the event loop on every durable step, and reading the value twice (probe
@@ -57,7 +75,10 @@ export function snapshotRequestContextEntries(
     // budget) are skipped — they wouldn't survive the wire on cross-process
     // engines anyway.
     const json = boundedStringify(value);
-    if (json === undefined) continue;
+    if (json === undefined) {
+      onEntryOmitted?.();
+      continue;
+    }
     out[key as string] = JSON.parse(json);
     any = true;
   }
@@ -73,9 +94,15 @@ export function snapshotRequestContextEntries(
  * already rebuilt in the step's scope — falling back to it is what keeps
  * request-scoped resolution (tenant/user, workspace, dynamic model/memory)
  * working for tools rebuilt on a cross-process worker, including a delegated
- * subagent's.
+ * subagent's. Pass `liveRunContext` only for the same run's original context,
+ * not an engine-rebuilt context or another caller's context.
  */
-export function restoreRequestContext(entries?: Record<string, unknown>, runLevel?: RequestContext): RequestContext {
+export function restoreRequestContext(
+  entries?: Record<string, unknown>,
+  runLevel?: RequestContext,
+  liveRunContext?: RequestContext,
+): RequestContext {
+  if (liveRunContext) return liveRunContext;
   if (entries) {
     // The snapshot entries belong to whoever started the run. Their bearer token
     // (legacy snapshots) and signed-in user are dropped, and the live ones are
@@ -86,6 +113,10 @@ export function restoreRequestContext(entries?: Record<string, unknown>, runLeve
       ...Object.entries(withoutLiveRequestKeys(entries)),
       ...liveRequestEntries(runLevel),
     ]);
+    const controller = runLevel?.get('controller');
+    if (isRestoredWorkerControllerContext(controller)) {
+      restored.set('controller', controller);
+    }
     restoreRunAgentScopes(restored);
     return restored;
   }

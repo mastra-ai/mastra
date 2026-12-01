@@ -39,6 +39,8 @@ Observer input is multimodal-aware. OM keeps text placeholders like `[Image #1: 
 
 OM performs thresholding with fast local token estimation. Text uses `tokenx`, and image-like inputs use provider-aware heuristics plus deterministic fallbacks when metadata is incomplete.
 
+By default, live date hints follow the observation block rather than changing its absolute-date prefix. The complete hint suffix is limited to 8,000 characters and 64 date cues, including its tags, current-day explanation, and any omission notice. Set `observationalMemory: { liveDateHints: false }` to omit the suffix. Unchanged observations then produce the same OM context across days. Other context sections or messages can still change.
+
 <PropertiesTable
   content={[
   {
@@ -46,6 +48,14 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
     type: 'boolean',
     description:
       'Enable or disable Observational Memory. When omitted from a config object, defaults to `true`. Only `enabled: false` explicitly disables it.',
+    isOptional: true,
+    defaultValue: 'true',
+  },
+  {
+    name: 'liveDateHints',
+    type: 'boolean',
+    description:
+      'Append current-day and relative-date cues after the observations, using their recorded time zone. Set to `false` to keep date hints out of the Actor context. Absolute dates and static date gaps remain unchanged.',
     isOptional: true,
     defaultValue: 'true',
   },
@@ -871,10 +881,10 @@ OM decides when to observe from local token estimates, not from the provider's u
 
 OM caches estimates in message metadata so threshold checks don't recount the same content:
 
-- Per-part estimates are stored on `part.providerMetadata.mastra` and reused while the cache version and tokenizer source match.
+- Per-part estimates are stored on `part.providerMetadata.mastra.tokenEstimate` and saved with the message. A later request reuses one only when its content hash matches the part, so a count that no longer matches the part's content is ignored and the part is counted again. The hash shows a count is current, not who wrote it: a caller-supplied count whose hash matches the content is used. Counts for history that has none are saved once, for the current thread only.
 - Messages with string-only content (no parts) use a message-level cache.
 - Message and conversation overhead is recalculated every pass. Only payload estimates are cached.
-- `data-*` and `reasoning` parts are skipped and not cached.
+- `data-*`, `reasoning` and `step-start` parts are skipped and not cached.
 
 ### Supplying your own estimate for a file
 
@@ -1436,6 +1446,27 @@ The standalone `ObservationalMemory` class accepts all the same options as the `
 ]}
 />
 
+## Hosted observational memory
+
+A memory implementation that runs Observational Memory itself, instead of through the `observational-memory` processor (for example a hosted backend), can extend `MastraMemory` and override these methods. Memory routes then report its settings and records. The base class returns `undefined` from each method, which means the memory doesn't provide them.
+
+<PropertiesTable
+  content={[
+  {
+    name: 'getObservationalMemoryConfig',
+    type: '(args: { requestContext?: RequestContext }) => Promise<ObservationalMemorySettings | undefined>',
+    description:
+      'Returns the Observational Memory settings: `enabled`, `scope` (`thread` or `resource`), and optionally `messageTokens` and `observationTokens` thresholds.',
+  },
+  {
+    name: 'getObservationalMemoryRecords',
+    type: '(args: GetObservationalMemoryRecordsInput) => Promise<ObservationalMemoryRecords | undefined>',
+    description:
+      'Returns the current record (`null` before the first observation) and past generations in `history`, newest first. Input accepts `threadId`, `resourceId`, `historyLimit`, `from`, `to`, `offset` and `requestContext`. Callers check thread access before calling it.',
+  },
+]}
+/>
+
 ## Recall tool
 
 When `retrieval` is truthy, Mastra registers a `recall` tool that pages through raw messages behind observation group ranges. With the default resource scope, the tool can list threads (`mode: "threads"`) and browse another thread through `threadId`. It also supports cross-thread search. Set `retrieval: { vector: true }` for semantic search (`mode: "search"`), or use `scope: 'thread'` to restrict the tool to the current thread. The tool is automatically added to the agent.
@@ -1476,7 +1507,7 @@ Group IDs in search results include the record that holds them (`groupId@recordI
     isOptional: true,
     defaultValue: "'messages'",
     description:
-      'What to retrieve. `"messages"` (default) pages through message history. `"threads"` lists threads for the current user. `"search"` finds messages by semantic similarity (requires a vector store, plus an embedder unless the store generates embeddings itself). `"observations"` pages original observation groups around a search hit.',
+      'What to retrieve. `"messages"` (default) pages through message history. `"threads"` lists threads for the current user. `"search"` searches observation groups by semantic similarity and returns the matching observations with the ranges of the messages they came from (requires a vector store, plus an embedder unless the store generates embeddings itself). `"observations"` pages original observation groups around a search hit.',
   },
   {
     name: 'groupId',
@@ -1497,7 +1528,7 @@ Group IDs in search results include the record that holds them (`groupId@recordI
     type: 'string',
     isOptional: true,
     description:
-      'Search query for `mode: "search"`. Finds messages semantically similar to this text across all threads for the current user.',
+      'Search query for `mode: "search"`. Finds observation groups semantically similar to this text in the threads the tool can reach: every thread of the resource, or only the current thread with `retrieval: { scope: \'thread\' }`.',
   },
   {
     name: 'cursor',

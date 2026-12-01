@@ -81,10 +81,10 @@ const brandMarks = new Map<string, ComponentType<SVGProps<SVGSVGElement>>>([
 const iconSizes: IconSize[] = ['xs', 'sm', 'md', 'lg'];
 
 const iconSizeClassNames = {
-  xs: 'size-icon-xs',
-  sm: 'size-icon-sm',
-  md: 'size-icon-md',
-  lg: 'size-icon-lg',
+  xs: 'size-icon-xs p-px',
+  sm: 'size-icon-sm p-px',
+  md: 'size-icon-md p-px',
+  lg: 'size-icon-lg p-px',
 } satisfies Record<IconSize, string>;
 
 const fallbackProviderIcons = new Map<string, keyof typeof providerMapToIcon>([
@@ -123,7 +123,12 @@ export const ProviderLogo = ({ providerId, className = '', size = 'lg', style }:
     const fallback = fallbackIcon ? providerMapToIcon[fallbackIcon] : undefined;
     if (fallback) {
       return (
-        <Icon size={iconSize} className={cn('shrink-0', className)} style={{ ...sizeStyle, ...style }}>
+        <Icon
+          size={iconSize}
+          // A pixel size sizes the box, and the mark fills it, centered: wide marks (Mastra's is 34x21) keep their shape.
+          className={cn('shrink-0', !iconSize && 'flex items-center justify-center [&>svg]:size-full', className)}
+          style={{ ...sizeStyle, ...style }}
+        >
           {fallback}
         </Icon>
       );

@@ -1,21 +1,25 @@
+import type { ModelSelectionRequest } from '@internal/factory-contract';
 import type { AgentControllerEvent, MastraDBMessage } from '@mastra/client-js';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useEffect } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { useSwitchAgentControllerThreadMutation } from '../../../../../hooks/useAgentControllerThreadMutations';
-import { ChatSessionContext } from '../../context/ChatSessionContext';
-import { ChatConnectionContext } from '../../context/ChatConnectionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatModelsProvider } from '../../context/ChatModelsProvider';
-import { ChatTranscriptContext } from '../../context/ChatTranscriptContext';
+import { ChatSessionActionsProvider } from '../../context/ChatSessionActionsProvider';
+import { ChatThinkingProvider } from '../../context/ChatThinkingProvider';
+import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
 import { useAgentControllerTranscript } from '../../hooks/useAgentControllerTranscript';
 import { AGENT_CONTROLLER_ID } from '../../services/constants';
-import { TranscriptEntries } from '../Transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
 const SIGN_IN_REJECTED = 'Anthropic rejected the stored sign-in.';
 
@@ -57,7 +61,7 @@ function ErrorSession({
     initialMessages: messages,
   });
   useEffect(() => {
-    if (liveEvent) onEvent(liveEvent);
+    if (liveEvent) onEvent(liveEvent, false);
   }, [liveEvent, onEvent]);
   const session = (
     <ChatSessionContext.Provider
@@ -94,7 +98,7 @@ function ErrorSession({
             busy: false,
             phase: 'awaiting',
             initializing: false,
-            historyInitializing: false,
+            loadingHistory: false,
             initialHistoryReady: true,
             localUser,
             failLocalUser,
@@ -105,21 +109,42 @@ function ErrorSession({
             loadMore: { hasMore: false, isLoading: false },
           }}
         >
-          <ChatModelsProvider>
-            <TranscriptEntries entries={transcript.entries} onApprove={() => {}} onRespond={() => {}} />
-          </ChatModelsProvider>
+          <ChatSessionActionsProvider>
+            <ChatModelsProvider>
+              <ChatThinkingProvider>
+                <TranscriptEntries entries={transcript.entries} onApprove={() => {}} onRespond={() => {}} />
+              </ChatThinkingProvider>
+            </ChatModelsProvider>
+          </ChatSessionActionsProvider>
         </ChatTranscriptContext.Provider>
       </ChatConnectionContext.Provider>
     </ChatSessionContext.Provider>
   );
   return (
     <MemoryRouter initialEntries={['/factories/factory-1/sessions/session-1']}>
-      <Routes>
-        <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<p>New session draft</p>} />
-        <Route path="*" element={session} />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<p>New session draft</p>} />
+          <Route path="*" element={session} />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>
   );
+}
+
+function recordModelSwitches() {
+  const modelSwitches: ModelSelectionRequest[] = [];
+  server.use(
+    http.put<never, { selection: ModelSelectionRequest }>(
+      `${TEST_BASE_URL}/web/config/session-model`,
+      async ({ request }) => {
+        const { selection } = await request.json();
+        modelSwitches.push(selection);
+        return HttpResponse.json({ modelSelection: { kind: 'model' } });
+      },
+    ),
+  );
+  return modelSwitches;
 }
 
 describe('chat run errors', () => {
@@ -132,7 +157,10 @@ describe('chat run errors', () => {
         HttpResponse.json({ models: [], modelScope: 'user', defaultModelId: null }),
       ),
       http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-        HttpResponse.json({ modelId: null, thinkingLevel: null }),
+        HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+      ),
+      http.get(`${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId`, () =>
+        HttpResponse.json({ controllerId: AGENT_CONTROLLER_ID, resourceId: 'resource-1', settings: {} }),
       ),
     );
   });
@@ -181,15 +209,8 @@ describe('chat run errors', () => {
   });
 
   it('quotes a refused model and switches the session to another one from the card', async () => {
-    const modelSwitches: unknown[] = [];
+    const modelSwitches = recordModelSwitches();
     server.use(
-      http.post(
-        `${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId/model`,
-        async ({ request }) => {
-          modelSwitches.push(await request.json());
-          return HttpResponse.json({ ok: true });
-        },
-      ),
       http.get(`${TEST_BASE_URL}/web/config/models`, () =>
         HttpResponse.json({
           models: [
@@ -221,7 +242,7 @@ describe('chat run errors', () => {
     await user.click(await screen.findByRole('button', { name: 'Change model' }));
     await user.click(await screen.findByRole('option', { name: /GPT-5\.4(?! Mini)/ }));
 
-    await waitFor(() => expect(modelSwitches).toEqual([{ modelId: 'openai/gpt-5.4' }]));
+    await waitFor(() => expect(modelSwitches).toMatchObject([{ kind: 'model', modelId: 'openai/gpt-5.4' }]));
   });
 
   it.each([
@@ -252,15 +273,8 @@ describe('chat run errors', () => {
   ])(
     'names the model behind $title and offers another model next to the credentials',
     async ({ title, model, reply }) => {
-      const modelSwitches: unknown[] = [];
+      const modelSwitches = recordModelSwitches();
       server.use(
-        http.post(
-          `${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId/model`,
-          async ({ request }) => {
-            modelSwitches.push(await request.json());
-            return HttpResponse.json({ ok: true });
-          },
-        ),
         http.get(`${TEST_BASE_URL}/web/config/models`, () =>
           HttpResponse.json({
             models: [
@@ -280,9 +294,31 @@ describe('chat run errors', () => {
       await user.click(await screen.findByRole('button', { name: 'Change model' }));
       await user.click(await screen.findByRole('option', { name: /Claude Opus 4\.5/ }));
 
-      await waitFor(() => expect(modelSwitches).toEqual([{ modelId: 'anthropic/claude-opus-4-5' }]));
+      await waitFor(() =>
+        expect(modelSwitches).toMatchObject([{ kind: 'model', modelId: 'anthropic/claude-opus-4-5' }]),
+      );
     },
   );
+
+  it('shows a retry as progress rather than a stopped run', () => {
+    renderWithProviders(
+      <ErrorSession
+        messages={[]}
+        liveEvent={{
+          type: 'error',
+          error: { name: 'Error', message: '[object Object]' },
+          retryable: true,
+          retryAttempt: 1,
+          maxRetries: 10,
+          retryDelay: 500,
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/Retrying request \(attempt 1 of 10\)/)).toBeVisible();
+    expect(screen.queryByText('Run stopped')).not.toBeInTheDocument();
+    expect(screen.queryByText('[object Object]')).not.toBeInTheDocument();
+  });
 
   it('classifies a live error by the status the server kept, not by its message alone', () => {
     renderWithProviders(
@@ -456,7 +492,7 @@ describe('chat run errors on an account limit', () => {
         HttpResponse.json({ project: { id: 'factory-1', modelScope: 'hybrid' } }),
       ),
       http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-        HttpResponse.json({ modelId: null, thinkingLevel: null }),
+        HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
       ),
       http.get(`${TEST_BASE_URL}/web/config/models`, () =>
         HttpResponse.json({
@@ -489,7 +525,7 @@ describe('chat run errors on an account limit', () => {
     stubCredential('organization');
     renderWithProviders(<ErrorSession messages={[rateLimited]} modelId="anthropic/claude-opus-5-5" />);
 
-    await expectCredentialHolder('Shared by the organization');
+    await expectCredentialHolder('Card work uses the organization’s keys');
   });
 
   it('tells the chat owner the limit belongs to their own subscription', async () => {
@@ -511,26 +547,17 @@ describe('chat run errors on an account limit', () => {
   });
 
   it('stops naming the failed model’s credential once the session switches to another provider', async () => {
-    const modelSwitches: unknown[] = [];
+    const modelSwitches = recordModelSwitches();
     stubCredential('organization');
-    server.use(
-      http.post(
-        `${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId/model`,
-        async ({ request }) => {
-          modelSwitches.push(await request.json());
-          return HttpResponse.json({ ok: true });
-        },
-      ),
-    );
     const user = userEvent.setup();
     const { rerender } = renderWithProviders(
       <ErrorSession messages={[rateLimited]} modelId="anthropic/claude-opus-5-5" />,
     );
-    await expectCredentialHolder('Shared by the organization');
+    await expectCredentialHolder('Card work uses the organization’s keys');
 
     await user.click(await screen.findByRole('button', { name: 'Change model' }));
     await user.click(await screen.findByRole('option', { name: /gpt-5\.5/i }));
-    await waitFor(() => expect(modelSwitches).toEqual([{ modelId: 'openai/gpt-5.5' }]));
+    await waitFor(() => expect(modelSwitches).toMatchObject([{ kind: 'model', modelId: 'openai/gpt-5.5' }]));
     rerender(<ErrorSession messages={[rateLimited]} modelId="openai/gpt-5.5" />);
 
     expect(screen.getByText('Provider rate limit reached')).toBeVisible();

@@ -2,13 +2,32 @@ import { lstat, open, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, posix as posixPath, resolve, sep } from 'node:path';
 
+import type {
+  ArtifactEntry,
+  ArtifactListing,
+  DirectoryEntry,
+  DirectoryListing,
+  WorkspaceChange,
+  WorkspaceChangePatches,
+  WorkspaceChangeStatus,
+  WorkspaceChanges,
+  WorkspaceChangesRepository,
+  WorkspaceChangesScope,
+  WorkspaceFile,
+  WorkspaceFileIndex,
+  WorkspacePatchOmission,
+  WorkspaceRenderedEntry,
+  WorkspaceRenderedListing,
+  WorkspaceTreeEntry,
+  WorkspaceTreeListing,
+} from '@internal/factory-contract';
 import { SETUP_MARKER_DIR } from '@internal/workspace';
 import { SandboxFilesystem } from '@mastra/code-sdk/agents/sandbox-filesystem';
 import { detectProject, getResourceIdOverride } from '@mastra/code-sdk/utils/project';
 import { registerApiRoute } from '@mastra/core/server';
 import type { ApiRoute } from '@mastra/core/server';
-import type { Context } from 'hono';
 
+import type { Context } from 'hono';
 import { requireExec } from '../sandbox/materialization.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { peekSessionSandbox, sessionLayout } from '../sandbox/session-sandbox.js';
@@ -20,157 +39,25 @@ import type { SourceControlSession } from '../storage/domains/source-control/bas
 import { loose } from './route.js';
 import type { RouteAuth } from './route.js';
 import { canReadSessionResource, canViewSourceControlSession } from './session-access.js';
-
-/**
- * Server-side directory browser for the web project picker.
- *
- * The browser cannot read absolute filesystem paths (the File System Access API
- * only exposes a directory *name*), so the picker must ask the server — which
- * does have filesystem access — to enumerate directories. The result is real
- * absolute paths the user can select without typing.
- *
- * All access is confined to a configured `root` (default: the user's home
- * directory). Requests that try to escape the root via `..` or symlinks are
- * clamped back to the root.
- */
-
-export interface DirectoryEntry {
-  name: string;
-  /** Absolute path to the entry. */
-  path: string;
-}
-
-export interface DirectoryListing {
-  /** The allowed root; clients cannot browse above this. */
-  root: string;
-  /** The absolute path that was listed. */
-  path: string;
-  /** Parent directory path, or null when `path` is the root. */
-  parent: string | null;
-  /** Subdirectories of `path` (directories only, sorted, hidden excluded). */
-  entries: DirectoryEntry[];
-}
-
-export interface WorkspaceRenderedEntry {
-  name: string;
-  /** Path relative to the configured rendered root. */
-  path: string;
-  type: 'file' | 'directory';
-  size: number;
-  updatedAt: string;
-}
-
-export interface WorkspaceRenderedListing {
-  /** The confined workspace/project root. */
-  workspacePath: string;
-  /** Configured workspace-relative rendered root, e.g. `.artifacts`. */
-  root: string;
-  /** The confined absolute path for the rendered root. */
-  rootPath: string;
-  entries: WorkspaceRenderedEntry[];
-}
-
-export interface WorkspaceFile {
-  /** The confined workspace/project root. */
-  workspacePath: string;
-  /** Workspace-relative file path. */
-  path: string;
-  name: string;
-  size: number;
-  updatedAt: string;
-  contentType: 'text' | 'unsupported';
-  content?: string;
-  truncated?: boolean;
-}
-
-export interface WorkspaceTreeEntry {
-  name: string;
-  /** Path from the session's layout root, the form the file route takes. */
-  path: string;
-  type: 'file' | 'directory';
-  size?: number;
-  /** Set when the entry is a symlink: where it points, as written in the link. */
-  symlinkTarget?: string;
-  /** Set when the entry is a symlink: the tree path of what it resolves to. */
-  linkedPath?: string;
-}
-
-/** One directory of a session's checkouts, read live from its sandbox. */
-export interface WorkspaceTreeListing {
-  workspacePath: string;
-  /** The listed directory; empty for the top level. */
-  path: string;
-  /** False when this process holds no sandbox for the session, so nothing was read. */
-  available: boolean;
-  entries: WorkspaceTreeEntry[];
-}
-
-export type WorkspaceChangeStatus =
-  | 'modified'
-  | 'added'
-  | 'deleted'
-  | 'renamed'
-  | 'copied'
-  | 'untracked'
-  | 'conflicted';
-
-export interface WorkspaceChange {
-  path: string;
-  previousPath?: string;
-  status: WorkspaceChangeStatus;
-  additions?: number;
-  deletions?: number;
-  binary?: boolean;
-}
-
-export interface WorkspaceChangesRepository {
-  slug: string;
-  /** The path prefix of this repository's changes in the flat list, e.g. `platform/`. */
-  prefix: string;
-  /** False when the checkout could not be inspected (missing, or git failed). */
-  available: boolean;
-  changes: WorkspaceChange[];
-  additions?: number;
-  deletions?: number;
-}
-
-export interface WorkspaceChanges {
-  workspacePath: string;
-  available: boolean;
-  /** Every repository's changes, paths prefixed by the repository directory in a multi-repository session. */
-  changes: WorkspaceChange[];
-  additions?: number;
-  deletions?: number;
-  /**
-   * One group per environment repository, in position order. Present only
-   * when the session's environment holds two or more repositories.
-   */
-  repositories?: WorkspaceChangesRepository[];
-}
-
-export type WorkspaceChangesScope = 'branch' | 'uncommitted';
-
-export type WorkspacePatchOmission = 'file-too-large' | 'total-too-large';
-
-export interface WorkspaceChangePatches extends WorkspaceChanges {
-  scope: WorkspaceChangesScope;
-  /** Each change's unified diff, keyed by its `path` in `changes`. */
-  patches: Record<string, string>;
-  /** Why a change has no entry in `patches`; a change in neither map is one git could not diff. */
-  omittedPatches: Record<string, WorkspacePatchOmission>;
-  /** Git's first error line when it could not diff changed files, prefixed by the slug with several repositories. */
-  diffError?: string;
-}
-
-export type ArtifactEntry = WorkspaceRenderedEntry;
-
-export interface ArtifactListing {
-  /** The confined workspace/project root. */
-  rootPath: string;
-  /** The workspace artifact directory. */
-  artifactsPath: string;
-  entries: ArtifactEntry[];
-}
+export type {
+  ArtifactEntry,
+  ArtifactListing,
+  DirectoryEntry,
+  DirectoryListing,
+  WorkspaceChange,
+  WorkspaceChangePatches,
+  WorkspaceChangeStatus,
+  WorkspaceChanges,
+  WorkspaceChangesRepository,
+  WorkspaceChangesScope,
+  WorkspaceFile,
+  WorkspaceFileIndex,
+  WorkspacePatchOmission,
+  WorkspaceRenderedEntry,
+  WorkspaceRenderedListing,
+  WorkspaceTreeEntry,
+  WorkspaceTreeListing,
+} from '@internal/factory-contract';
 
 const MAX_TEXT_FILE_BYTES = 512 * 1024;
 const MAX_DIFF_BYTES = 512 * 1024;
@@ -663,19 +550,20 @@ async function ignoredPaths(sandbox: ExecutableSandbox, repoDir: string, paths: 
 
 /**
  * The real absolute location of each path (relative to `root`), following
- * every symlink, or `''` when it doesn't exist; plus `root`'s own. Paths go in
- * as positional arguments and come back NUL-separated.
+ * every symlink, or `''` when it fails `test` (exists, or is a file); plus
+ * `root`'s own. Paths go in as positional arguments and come back NUL-separated.
  */
 async function realPaths(
   sandbox: ExecutableSandbox,
   root: string,
   paths: string[],
+  test: '-e' | '-f' = '-e',
 ): Promise<{ root: string; paths: string[] }> {
   const result = await sandbox.executeCommand(
     'sh',
     [
       '-c',
-      'cd "$1" && shift && printf \'%s\\0\' "$(pwd -P)" && for p; do printf \'%s\\0\' "$([ -e "$p" ] && readlink -f -- "$p")"; done',
+      `cd "$1" && shift && printf '%s\\0' "$(pwd -P)" && for p; do printf '%s\\0' "$([ ${test} "$p" ] && readlink -f -- "$p")"; done`,
       'sh',
       root,
       ...paths,
@@ -807,6 +695,193 @@ export async function listSessionWorkspaceTree(
     )
     .toSorted((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
   return { ...listing, available: true, entries };
+}
+
+const MAX_FILE_INDEX_BYTES = 4 * 1024 * 1024;
+/** Prints gitlinks and symlinks as NUL-terminated `<mode> …\t<path>` records; it lstats only untracked entries, which are few. */
+const SPECIAL_ENTRIES_SCRIPT = `
+set -e
+cd "$1"
+staged=$(mktemp)
+untracked=$(mktemp)
+trap 'rm -f "$staged" "$untracked"' EXIT
+git ls-files -z --stage >"$staged"
+git ls-files -z --others --exclude-standard >"$untracked"
+grep -z '^1[26]0000 ' "$staged" || [ $? -eq 1 ]
+xargs -0 sh -c 'for p; do if [ -L "$p" ]; then printf "120000 untracked\\t%s\\0" "$p"; fi; done' sh <"$untracked"
+`;
+
+/** Whole NUL-terminated paths of a listing capped at `MAX_FILE_INDEX_BYTES + 1` bytes, and whether the cap cut it. */
+function boundedPaths(stdout: string): { paths: string[]; truncated: boolean } {
+  const truncated = Buffer.byteLength(stdout) > MAX_FILE_INDEX_BYTES;
+  return { paths: (truncated ? stdout.slice(0, stdout.lastIndexOf('\0') + 1) : stdout).split('\0'), truncated };
+}
+
+async function refusedLinks(sandbox: ExecutableSandbox, layout: SessionLayout, links: string[]): Promise<Set<string>> {
+  if (links.length === 0) return new Set();
+  const real = await realPaths(sandbox, layout.root, links, '-f');
+  const targets = links.map((_, i) => treePathOf(layout, real.root, real.paths[i] ?? ''));
+  const ignored = await ignoredTreePaths(
+    sandbox,
+    layout,
+    targets.filter((target): target is string => target !== undefined),
+  );
+  return new Set(
+    links.filter((_, i) => {
+      const target = targets[i];
+      return target === undefined || ignored.has(target);
+    }),
+  );
+}
+
+async function checkoutFiles(
+  sandbox: ExecutableSandbox,
+  layout: SessionLayout,
+  repo: SessionLayoutRepository,
+): Promise<{ paths: string[]; truncated: boolean }> {
+  const options = { timeout: 30_000, maxRetainedBytes: Infinity };
+  const [listed, deleted, special] = await Promise.all([
+    sandbox.executeCommand(
+      'sh',
+      [
+        '-c',
+        BOUNDED_OUTPUT_SCRIPT,
+        'mastracode-bounded',
+        String(MAX_FILE_INDEX_BYTES + 1),
+        'git',
+        '-C',
+        repo.dir,
+        'ls-files',
+        '-z',
+        '--cached',
+        '--others',
+        '--exclude-standard',
+      ],
+      options,
+    ),
+    sandbox.executeCommand('git', ['-C', repo.dir, 'ls-files', '-z', '--deleted'], options),
+    sandbox.executeCommand('sh', ['-c', SPECIAL_ENTRIES_SCRIPT, 'mastracode-special-entries', repo.dir], options),
+  ]);
+  for (const result of [listed, deleted, special]) {
+    if (result.exitCode !== 0) throw new Error(`Unable to list files: ${result.stderr.trim() || 'git failed'}`);
+  }
+  const listing = boundedPaths(listed.stdout);
+  const records = special.stdout.split('\0');
+  const entriesOfMode = (mode: string) =>
+    records.filter(record => record.startsWith(`${mode} `)).map(record => record.slice(record.indexOf('\t') + 1));
+  const unopenable = new Set([...deleted.stdout.split('\0'), ...entriesOfMode('160000')]);
+  // A conflicted file is listed once per stage; an untracked repository as its folder, ending in `/`.
+  const paths = new Set(
+    listing.paths.filter(
+      path =>
+        path &&
+        !path.endsWith('/') &&
+        !unopenable.has(path) &&
+        !path.split('/').some(segment => HIDDEN_TREE_ENTRIES.has(segment)),
+    ),
+  );
+  const links = [...new Set(entriesOfMode('120000'))].filter(path => paths.has(path));
+  const refused = await refusedLinks(
+    sandbox,
+    layout,
+    links.map(path => `${repo.prefix}${path}`),
+  );
+  return {
+    paths: Array.from(paths, path => `${repo.prefix}${path}`).filter(path => !refused.has(path)),
+    truncated: listing.truncated,
+  };
+}
+
+/** Walks a multi-repository root as the tree does: no ignore rules, no git internals or setup markers, no symlinked folders. */
+async function rootFiles(
+  sandbox: ExecutableSandbox,
+  layout: SessionLayout,
+): Promise<{ paths: string[]; truncated: boolean }> {
+  const options = { timeout: 30_000, maxRetainedBytes: Infinity };
+  const skipped = [
+    ...[...HIDDEN_TREE_ENTRIES].map(name => ['-name', name]),
+    ...layout.repos.map(repo => ['-path', `./${repo.prefix.slice(0, -1)}`]),
+  ].flatMap((test, i) => (i === 0 ? test : ['-o', ...test]));
+  const walk = [
+    '-c',
+    'cd "$1" && shift && exec find . "$@"',
+    'mastracode-root-files',
+    layout.root,
+    '(',
+    ...skipped,
+    ')',
+    '-prune',
+    '-o',
+  ];
+  const [listed, linked] = await Promise.all([
+    sandbox.executeCommand(
+      'sh',
+      [
+        '-c',
+        BOUNDED_OUTPUT_SCRIPT,
+        'mastracode-bounded',
+        String(MAX_FILE_INDEX_BYTES + 1),
+        'sh',
+        ...walk,
+        '(',
+        '-type',
+        'f',
+        '-o',
+        '-type',
+        'l',
+        ')',
+        '-print0',
+      ],
+      options,
+    ),
+    sandbox.executeCommand('sh', [...walk, '-type', 'l', '-print0'], options),
+  ]);
+  for (const result of [listed, linked]) {
+    if (result.exitCode !== 0) throw new Error(`Unable to list files: ${result.stderr.trim() || 'find failed'}`);
+  }
+  const listing = boundedPaths(listed.stdout);
+  const paths = new Set(listing.paths.filter(Boolean).map(path => path.slice('./'.length)));
+  const links = linked.stdout
+    .split('\0')
+    .map(path => path.slice('./'.length))
+    .filter(path => paths.has(path));
+  const refused = await refusedLinks(sandbox, layout, links);
+  return { paths: [...paths].filter(path => !refused.has(path)), truncated: listing.truncated };
+}
+
+// Passive like every session read: no sandbox in this process means `available: false`, never a new sandbox.
+export async function listSessionWorkspaceFiles(session: SourceControlSession): Promise<WorkspaceFileIndex> {
+  const handle = await sessionSandbox(session);
+  if (!handle) return { workspacePath: session.sessionId, available: false, paths: [], truncated: false };
+  const { layout, sandbox } = handle;
+  const physical =
+    layout.repos.length > 1
+      ? realPaths(
+          sandbox,
+          layout.root,
+          layout.repos.map(repo => repo.prefix),
+        )
+      : undefined;
+  const settled = await Promise.allSettled([
+    ...layout.repos.map(async (repo, i) => {
+      const real = await physical;
+      // Git follows a symlinked checkout, so one would list a repository outside the session's physical workspace.
+      if (real && `${real.paths[i]}/` !== posixPath.join(real.root, repo.prefix)) {
+        throw new Error('Path is not available in this session');
+      }
+      return checkoutFiles(sandbox, layout, repo);
+    }),
+    ...(layout.repos.length > 1 ? [rootFiles(sandbox, layout)] : []),
+  ]);
+  const checkouts = settled.flatMap(checkout => (checkout.status === 'fulfilled' ? [checkout.value] : []));
+  const failed = settled.find((checkout): checkout is PromiseRejectedResult => checkout.status === 'rejected');
+  if (failed && checkouts.length === 0) throw failed.reason;
+  return {
+    workspacePath: session.sessionId,
+    available: true,
+    paths: checkouts.flatMap(checkout => checkout.paths),
+    truncated: failed !== undefined || checkouts.some(checkout => checkout.truncated),
+  };
 }
 
 /**
@@ -1382,6 +1457,22 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
                 ? 404
                 : 500;
           return c.json({ error: message }, status);
+        }
+      },
+    }),
+    registerApiRoute('/web/workspace/files', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const workspacePath = c.req.query('workspacePath');
+        if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
+        try {
+          const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
+          if (!session || !sessionFs) return c.json({ error: 'Session workspace is not available' }, 403);
+          return c.json(await listSessionWorkspaceFiles(session));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return c.json({ error: message }, message.includes('not available') ? 403 : 500);
         }
       },
     }),

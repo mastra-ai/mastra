@@ -1,5 +1,6 @@
 /**
- * Browser-safe account-switch and model-fallback notice types.
+ * Browser-safe account-switch notice types. Model-fallback notices live in
+ * `@mastra/code-sdk/model-fallback`.
  *
  * The rotation processor emits these parts and the TUI renders them; a
  * browser UI (Factory) renders the same persisted parts. This module must
@@ -14,6 +15,7 @@ export interface AccountSwitchPartData {
   provider: string;
   from: { id: string; label: string } | null;
   to: { id: string; label: string } | null;
+  // Keep the model-fallback reasons in step with `ModelFallbackReason` in `@mastra/code-sdk/model-fallback`.
   reason:
     | 'rate-limit'
     | 'quota-exhausted'
@@ -29,30 +31,6 @@ export interface AccountSwitchPartData {
    * happened.
    */
   exclusive?: boolean;
-}
-
-/** Persisted data-part type for a model-route hop. */
-export const MODEL_FALLBACK_PART_TYPE = 'data-mastracode-model-fallback' as const;
-
-/** Non-secret transcript payload for a model-route hop. */
-export interface ModelFallbackPartData {
-  from: { entryId: string; label: string };
-  to: { entryId: string; label: string };
-  reason: 'pool-exhausted' | 'persistent-outage';
-  at: string;
-}
-
-/** Session-state key set when account rotation advances the model route. */
-export const MODEL_FALLBACK_STATE_KEY = 'mastracodePendingModelFallback' as const;
-
-/** Payload written to session state under MODEL_FALLBACK_STATE_KEY. */
-export interface PendingModelFallback {
-  fromEntryId: string;
-  toEntryId: string;
-  toModelId: string;
-  threadId?: string;
-  reason: 'pool-exhausted' | 'persistent-outage';
-  at: string;
 }
 
 /** Friendly names for the part/notice copy (display only — never auth data). */
@@ -100,21 +78,4 @@ export function accountSwitchNoticeText(data: AccountSwitchPartData): string {
   }
   const from = data.from?.label ?? 'unknown';
   return `Switched ${provider} account: ${from} → ${data.to.label} (${reason})`;
-}
-
-/** Transcript line for a model-route hop; shared by the live info event and the TUI's history render. */
-export function modelFallbackNoticeText(data: ModelFallbackPartData): string {
-  const reason = REASON_TEXT[data.reason] ?? data.reason;
-  return `Switched model route: ${data.from.label} → ${data.to.label} (${reason})`;
-}
-
-/**
- * Whether a persisted model-fallback reason is one this build understands.
- * `REASON_TEXT` also covers the account-switch reasons, so the notice text
- * alone would happily render a foreign value such as `rate-limit` as a
- * model-fallback reason; history parsed from another build's part must be
- * rejected instead.
- */
-export function isModelFallbackReason(value: unknown): value is ModelFallbackPartData['reason'] {
-  return value === 'pool-exhausted' || value === 'persistent-outage';
 }
