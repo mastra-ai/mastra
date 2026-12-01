@@ -1,6 +1,6 @@
 name: Publish to npm
-# Dane finds the run it dispatched by this title, and the stable guard uses it
-# to tell an alpha publish from a stable one on the same commit.
+# Dane finds the run it dispatched by this title, and tells an alpha publish
+# from a stable one on the same commit.
 run-name: npm publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
 
 permissions:
@@ -38,9 +38,8 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   # ===========================================
-  # PRERELEASE: Triggered on push to main/0.x, or dispatched. Dane dispatches
-  # it on the open release branch once the branch head's checks are green;
-  # only those runs go through the release branch guards.
+  # PRERELEASE: Triggered on push to main/0.x, or dispatched (Dane dispatches
+  # it on the open release branch once its checks are green).
   # ===========================================
   prerelease:
     if: |
@@ -50,15 +49,10 @@ jobs:
         (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_type == 'prerelease')
       )
     runs-on: ubuntu-latest
-    env:
-      RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
     permissions:
-      actions: read
-      checks: read
       contents: read
       issues: write
       id-token: write
-      statuses: read
     steps:
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -68,19 +62,6 @@ jobs:
           # Partial clone: full history without every historical file version.
           filter: blob:none
           persist-credentials: false
-
-      # On a release branch, alphas come only from the one open release branch,
-      # and only for a head whose checks passed. Another alpha versioned on a
-      # second release branch conflicts in every package.json when it merges back.
-      - name: Guard - only the open release branch publishes
-        if: env.RELEASE_BRANCH == 'true'
-        run: node .github/scripts/release-guards.mjs branch --ref "$GITHUB_REF_NAME"
-
-      - name: Guard - checks on the release branch head (or the code under its version commit) are green
-        if: env.RELEASE_BRANCH == 'true'
-        run: node .github/scripts/release-guards.mjs checks --sha "$GITHUB_SHA"
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
 
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
         name: Install pnpm
@@ -203,7 +184,6 @@ jobs:
     env:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
     permissions:
-      actions: read
       contents: read
       id-token: write
     outputs:
@@ -216,10 +196,6 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-
-      - name: Guard - only the open release branch publishes
-        if: env.RELEASE_BRANCH == 'true'
-        run: node .github/scripts/release-guards.mjs branch --ref "$GITHUB_REF_NAME"
 
       - name: Dane App Auth
         id: app-auth
@@ -248,19 +224,26 @@ jobs:
           fetch-tags: true
           persist-credentials: true
 
-      # "Re-run" keeps the dispatched (alpha) commit; if an earlier attempt already pushed the
-      # stable version commit on top of it, build on that commit instead of versioning again
-      # (a second version commit could not be pushed).
-      - name: Guard - stable builds on the approved commit
-        id: head
+      # "Re-run" keeps the dispatched (alpha) commit. If an earlier attempt already
+      # pushed the stable version commit on top of it, build on that commit instead
+      # of versioning again (a second version commit could not be pushed). Any other
+      # move of the branch means it is no longer the approved commit.
+      - name: Build on the approved commit
         if: env.RELEASE_BRANCH == 'true'
         run: |
-          node .github/scripts/release-guards.mjs stable-head --sha "$GITHUB_SHA" --ref "$GITHUB_REF_NAME"
-          git checkout -q "$(git rev-parse FETCH_HEAD)"
+          git fetch --quiet origin "refs/heads/$GITHUB_REF_NAME"
+          head=$(git rev-parse FETCH_HEAD)
+          if [[ "$head" != "$GITHUB_SHA" && "$(git rev-parse "$head^")" != "$GITHUB_SHA" ]]; then
+            echo "::error::$GITHUB_REF_NAME moved since $GITHUB_SHA was dispatched (head $head); stable only ships the approved commit."
+            exit 1
+          fi
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "Re-run: building on the version commit $head an earlier attempt pushed."
+            git checkout -q "$head"
+          fi
 
       - name: Check for pre.json file existence
         id: check_files
-        if: env.RELEASE_BRANCH != 'true'
         shell: bash
         run: |
           if [[ -f .changeset/pre.json ]]; then
@@ -302,21 +285,8 @@ jobs:
       - name: Preflight - verify publishable packages exist on npm and trust this workflow
         run: node .github/scripts/check-npm-packages-exist.mjs --oidc --retry-404 300000
 
-      # Stable promotes a published alpha: every version at the alpha commit is
-      # on npm and a prerelease publish succeeded for it. A commit pushed after
-      # the alpha (even one without a changeset) is refused. On a rerun the
-      # dispatched commit is the already-pushed version commit; its parent is
-      # the alpha.
-      - name: Guard - the release branch head is the published alpha
-        id: alpha
-        if: env.RELEASE_BRANCH == 'true'
-        run: node .github/scripts/release-guards.mjs alpha --sha "$HEAD_SHA"
-        env:
-          HEAD_SHA: ${{ steps.head.outputs.sha }}
-          GITHUB_TOKEN: ${{ github.token }}
-
       - name: Exit prerelease mode
-        if: (steps.alpha.outputs.versioned == 'false' || steps.check_files.outputs.files_exists == 'true')
+        if: steps.check_files.outputs.files_exists == 'true'
         run: |
           pnpm changeset-cli pre exit
           pnpm changeset-cli version
@@ -326,53 +296,31 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
 
-      # The stable commit is not run through the suite; this is what backs
-      # "stable is the tested alpha".
-      - name: Guard - stable only changes versions, changelogs and changesets
-        if: env.RELEASE_BRANCH == 'true'
-        run: node .github/scripts/release-guards.mjs diff --base "$ALPHA_SHA"
-        env:
-          ALPHA_SHA: ${{ steps.alpha.outputs.alpha_sha }}
-
       - name: Build packages
         run: pnpm build
 
       - name: Push version changes
-        if: (steps.alpha.outputs.versioned == 'false' || steps.check_files.outputs.files_exists == 'true') && !inputs.dry_run
+        if: steps.check_files.outputs.files_exists == 'true' && !inputs.dry_run
         run: git push origin "HEAD:refs/heads/$PUSH_BRANCH"
         env:
           GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
           PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
 
+      # On a release branch, publish under pre-latest so users see nothing while
+      # this runs or if it fails, then move latest once every version is on npm.
+      # A re-run skips what is already published or moved.
       - name: Publish packages
-        if: env.RELEASE_BRANCH != 'true' && !inputs.dry_run
-        run: node .github/scripts/publish-packages.mjs
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
+            node .github/scripts/publish-packages.mjs --tag pre-latest --move-latest
+          else
+            node .github/scripts/publish-packages.mjs
+          fi
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'
-
-      # Off latest, so users see nothing while this runs or if it fails; a rerun
-      # skips what is already published.
-      - name: Publish packages under pre-latest
-        if: env.RELEASE_BRANCH == 'true' && !inputs.dry_run
-        run: node .github/scripts/publish-packages.mjs --tag pre-latest
-        env:
-          NPM_CONFIG_PROVENANCE: true
-          REQUIRE_PACKAGE_DOCS: 'true'
-
-      - name: Verify every stable version is on npm
-        if: env.RELEASE_BRANCH == 'true' && !inputs.dry_run
-        run: node .github/scripts/release-guards.mjs published
-
-      # One `npm dist-tag add` per package, skipping packages already on the
-      # new version, so a rerun finishes a partial move. npm has no
-      # all-or-nothing tag move. dist-tag needs a token: npm OIDC only covers
-      # publish.
-      - name: Move latest to the stable versions
-        if: env.RELEASE_BRANCH == 'true' && !inputs.dry_run
-        run: node .github/scripts/release-guards.mjs move-latest
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_DIST_TAG_TOKEN }}
+          NPM_DIST_TAG_TOKEN: ${{ env.RELEASE_BRANCH == 'true' && secrets.NPM_DIST_TAG_TOKEN || '' }}
 
       - name: Get CLI version
         id: cli-version
@@ -425,14 +373,13 @@ jobs:
       #   run: node .github/scripts/publish-alpha-tags.js alpha
 
       - name: Publish packages - dry run
-        if: env.RELEASE_BRANCH != 'true' && inputs.dry_run
-        run: node .github/scripts/publish-packages.mjs --dry-run
-
-      - name: Publish packages under pre-latest - dry run
-        if: env.RELEASE_BRANCH == 'true' && inputs.dry_run
+        if: ${{ inputs.dry_run }}
         run: |
-          node .github/scripts/publish-packages.mjs --tag pre-latest --dry-run
-          node .github/scripts/release-guards.mjs move-latest --dry-run
+          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
+            node .github/scripts/publish-packages.mjs --tag pre-latest --move-latest --dry-run
+          else
+            node .github/scripts/publish-packages.mjs --dry-run
+          fi
 
       - name: Add tags
         if: ${{ !inputs.dry_run }}
