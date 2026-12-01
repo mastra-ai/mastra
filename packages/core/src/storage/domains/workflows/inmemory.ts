@@ -750,7 +750,6 @@ export class WorkflowsInMemory extends WorkflowsStorage {
       startStateSeq?: number;
       fence?: RunFence;
       expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
-      headerPatch?: UpdateWorkflowStateOptions;
     } & WorkflowRunAppendHeader,
   ): Promise<WorkflowRunAppendResult | null> {
     this.assertFence(args.fence, args.runId, 'appendWorkflowRunEntries');

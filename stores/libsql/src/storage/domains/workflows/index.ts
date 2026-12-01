@@ -1086,7 +1086,6 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
-      headerPatch?: UpdateWorkflowStateOptions;
     } & WorkflowRunAppendHeader,
   ): Promise<{ lastSeq: number; runToken: string; headerApplied?: boolean; header?: WorkflowRunHeader } | null> {
     const { workflowName, runId, steps, stepPatches, state, statePatch, startStateSeq, expectedStatus } = args;

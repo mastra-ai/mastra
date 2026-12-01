@@ -1944,10 +1944,55 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         expect(await appendStep(runId(), 'b', { headerPatch: claim })).toBeNull();
       });
 
+      it('patches without a request context, and the status filter follows the patched status', async () => {
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { status: 'pending' }));
+        const other = runId();
+        await checkpoint(other, makeSnapshot(other, { status: 'pending' }));
+        const ids = async (status: 'pending' | 'running') =>
+          (await store.listWorkflowRuns({ workflowName, status })).runs.map(run => run.runId).sort();
+
+        const appendBare = (runId: string, expectedStatus: 'pending' | 'running') =>
+          store.appendWorkflowRunEntries({
+            workflowName,
+            runId,
+            steps: { b: running() },
+            headerPatch: { ...claim, expectedStatus },
+          });
+        const refused = await appendBare(other, 'running');
+        const applied = await appendBare(id, 'pending');
+
+        const stored = (await store.loadWorkflowRunHeader({ workflowName, runId: id }))!;
+        expect(stored.header).toEqual(makeHeader(id, claim));
+        expect(applied).toEqual({ lastSeq: 2, runToken: token, headerApplied: true, header: stored.header });
+        const otherStored = (await store.loadWorkflowRunHeader({ workflowName, runId: other }))!;
+        expect(otherStored.header).toEqual(makeHeader(other, { status: 'pending' }));
+        expect(refused).toEqual({ lastSeq: 2, runToken: token, headerApplied: false, header: otherStored.header });
+        expect(await ids('running')).toEqual([id]);
+        expect(await ids('pending')).toEqual([other]);
+      });
+
       it('refuses a header patch together with a full header', async () => {
         const id = runId();
-        await expect(append(id, makeSnapshot(id), [], false, { headerPatch: claim })).rejects.toThrow();
+        await expect(append(id, makeSnapshot(id), [], false, { headerPatch: claim })).rejects.toThrow(
+          'A header patch applies to header-less appends',
+        );
         expect(await load(id)).toBeNull();
+      });
+
+      it('writes neither the step nor the header with a stale fence', async ctx => {
+        if (!(await store.supportsRunFencing())) return ctx.skip();
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { context: { a: ok(1) } }));
+        const claimed = await store.claimRunOwnership({ runId: id, ownerId: 'a', leaseMs: 60_000 });
+        await store.claimRunOwnership({ runId: id, ownerId: 'b', leaseMs: 60_000, force: true });
+        const fence = { runId: id, ownerId: 'a', generation: claimed.record!.generation };
+        const before = await loadRun(id);
+
+        await expect(
+          appendStep(id, 'b', { fence, headerPatch: { ...claim, status: 'canceled', expectedStatus: 'running' } }),
+        ).rejects.toSatisfy(isRunFenceConflictError);
+        expect(await loadRun(id)).toEqual(before);
       });
 
       describe('with step guards', () => {

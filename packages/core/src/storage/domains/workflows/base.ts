@@ -356,9 +356,11 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * `headerPatch` (on stores whose `supportsAppendHeaderPatch()` is true, header-less appends only)
    * patches the stored header in the same write, as `updateWorkflowRunHeader` would right after the
    * append: only when the header's status matches the patch's `expectedStatus`, checked under the
-   * same lock as the guards. The entries are appended either way. The result then says whether the
-   * patch was applied (`headerApplied`) and holds the header as stored after the write (`header`).
-   * A rejection by the guards, the fence or the append's own `expectedStatus` writes neither.
+   * same lock as the guards, with `requestContext` merged into the patched header. The entries are
+   * appended either way. The result then says whether the patch was applied (`headerApplied`) and
+   * holds the header as stored after the write (`header`). A rejection by the guards or the fence
+   * (thrown) or by the append's own `expectedStatus` (null) writes neither, and so does a run that
+   * isn't stored (null).
    * @experimental
    */
   async appendWorkflowRunEntries(
@@ -374,7 +376,6 @@ export abstract class WorkflowsStorage extends StorageDomain {
       expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
-      headerPatch?: UpdateWorkflowStateOptions;
     } & WorkflowRunAppendHeader,
   ): Promise<WorkflowRunAppendResult | null> {
     throw runJournalNotSupportedError(this.constructor.name);

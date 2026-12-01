@@ -345,6 +345,11 @@ type AppendedRow = { lastSeq: number; runToken: string } & StoredStateColumns;
 /** An append under the run's lock: with a header patch, whether it applied and the header after the write. */
 type LockedAppendRow = AppendedRow & { headerApplied?: boolean; header?: WorkflowRunHeader };
 
+/** A stored `requestContext` to merge into, as `#appendWithoutHeader`'s SQL takes it: `{}` unless it's an object. */
+function objectOrEmpty(value: unknown): Record<string, any> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, any>) : {};
+}
+
 /** The entries of {@link EntryRow} rows; an undefined payload reads back as undefined, as in v1. */
 function toEntries(rows: EntryRow[]): WorkflowRunEntry[] {
   return rows.map((row): WorkflowRunEntry => {
@@ -1365,7 +1370,6 @@ export class WorkflowsPG extends WorkflowsStorage {
       expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
-      headerPatch?: UpdateWorkflowStateOptions;
     } & WorkflowRunAppendHeader,
   ): Promise<{ lastSeq: number; runToken: string; headerApplied?: boolean; header?: WorkflowRunHeader } | null> {
     const { workflowName, runId, steps, stepPatches, state, statePatch, startStateSeq, expectedStatus } = args;
@@ -1507,19 +1511,29 @@ export class WorkflowsPG extends WorkflowsStorage {
     } else if (!run) {
       return null;
     }
-    // Checked against the header as locked: the append doesn't change the status.
+    // A prune only marks the step; like `updateWorkflowResults`, it leaves state and request context as stored.
+    const mergedContext = completionGuard?.pruneOnly ? undefined : requestContext;
+    // Checked against the header as locked: the append doesn't change the status. Patched after the
+    // append's `requestContext` merge, as `updateWorkflowRunHeader` right after the append would.
     let patched: WorkflowRunHeader | undefined;
     if (headerPatch) {
       const { expectedStatus, ...patch } = headerPatch;
-      if (matchesExpectedWorkflowStatus(run!.header.status, expectedStatus)) patched = { ...run!.header, ...patch };
+      if (matchesExpectedWorkflowStatus(run!.header.status, expectedStatus)) {
+        const stored = run!.header;
+        const merged =
+          mergedContext === undefined
+            ? stored
+            : { ...stored, requestContext: { ...objectOrEmpty(stored.requestContext), ...mergedContext } };
+        patched = { ...merged, ...patch };
+      }
     }
     const row = await this.#appendWithoutHeader(t, {
       workflowName,
       runId,
       entries: journalEntries(written, stateWrite, false, stepPatches),
       write: stateColumnsWrite(stateWrite, false),
-      // A prune only marks the step; like `updateWorkflowResults`, it leaves state and request context as stored.
-      requestContext: completionGuard?.pruneOnly ? undefined : requestContext,
+      // The patched header already carries the merged request context.
+      requestContext: patched ? undefined : mergedContext,
       startStateSeq,
       patchedHeader: patched,
       returnHeader: !!headerPatch,
@@ -1620,8 +1634,8 @@ export class WorkflowsPG extends WorkflowsStorage {
    * run's `lastSeq`, merges `requestContext` into the header's, and applies `write` to the state
    * columns. The row lock orders concurrent appends. Null when the run isn't stored, or when its
    * status isn't one of `expected`. With `fence`, the fence check runs in the same statement.
-   * `patchedHeader` replaces the stored header (before the `requestContext` merge, as the stored
-   * one would be) and its status; the caller holds the row lock it was computed under. With
+   * `patchedHeader` replaces the stored header and its status; the caller holds the row lock it
+   * was computed under and merges `requestContext` into it rather than passing it. With
    * `returnHeader`, the row also carries the header as stored after the write.
    */
   async #appendWithoutHeader(

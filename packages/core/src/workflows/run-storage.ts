@@ -94,8 +94,10 @@ type StepResultWrite = StateWrite & {
   completionGuard?: WorkflowStepCompletionGuard;
   /**
    * An `updateHeader` to make once the step is written (not on `mergeStepResult`). v2 makes it in
-   * the same store write where the store supports it; v1 makes the two calls. A write the store
-   * rejects makes neither.
+   * the same store write where the store supports it; v1, and v2 on other stores, make the two
+   * calls. A write the store rejects by throwing (a guard, the fence) makes neither. When the step
+   * write finds no stored run, the one-write path writes nothing, and the two-call paths still make
+   * the `updateHeader`, which finds no run either.
    */
   headerPatch?: UpdateWorkflowStateOptions;
 };
@@ -501,7 +503,10 @@ class RunStorageV2 implements RunStorage {
     const results = written ? { results: { [stepId]: result }, seq: written.lastSeq } : { results: {} };
     if (!headerPatch) return results;
     if (!patchInAppend) return { ...results, header: await patchHeaderAfterWrite(this, headerPatch) };
-    return { ...results, header: { applied: !!written?.headerApplied, stored: written?.header ?? null } };
+    // A store that applied the patch but left out the header it stored is read again, so a refused
+    // claim on an ended run is still seen.
+    const stored = written ? (written.header ?? (await this.loadHeader())) : null;
+    return { ...results, header: { applied: !!written?.headerApplied, stored } };
   }
 
   async mergeStepResult({
