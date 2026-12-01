@@ -3,8 +3,16 @@ import { fileURLToPath } from 'node:url';
 
 // The agent's local request inspector must not retain signed approval URLs.
 // Disable account-level Full Capture separately before live use (verified during the live integration check).
-const base = new URL(process.env.APPROVAL_BASE_URL || '');
-if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash) {
+const base = URL.parse(process.env.APPROVAL_BASE_URL ?? '');
+if (
+  !base ||
+  base.protocol !== 'https:' ||
+  base.username ||
+  base.password ||
+  base.pathname !== '/' ||
+  base.search ||
+  base.hash
+) {
   throw new Error('Set APPROVAL_BASE_URL to the configured HTTPS ngrok origin');
 }
 const port = process.env.PORT || '4111';
