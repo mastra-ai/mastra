@@ -29,6 +29,16 @@ const shownRows = (state: CommandState) => {
 /** Whether cmdk filters and ranks this list, rather than its host. */
 const CommandRankedContext = React.createContext(true);
 
+/**
+ * How many times the search has been cleared, and the call that counts a clear. cmdk does not rank an
+ * empty search, so rows a search moved would keep their ranked places once it is cleared: the list
+ * keys its rows by this count to remount them, in source order, on each clear.
+ */
+const CommandSearchClearsContext = React.createContext<{ clears: number; countClear: () => void }>({
+  clears: 0,
+  countClear: () => {},
+});
+
 /** The rows a user can select, in the order the list shows them. */
 const SELECTABLE_ROWS = '[cmdk-list] [cmdk-item]:not([aria-disabled="true"]):not([aria-hidden="true"])';
 
@@ -93,6 +103,8 @@ const Command = React.forwardRef<
   const rootRef = React.useRef<HTMLDivElement>(null);
   // The selected row, held here unless the host holds it, so a re-rank can select the best match.
   const [ownValue, setOwnValue] = React.useState(defaultValue ?? '');
+  const [searchClears, setSearchClears] = React.useState(0);
+  const countClear = () => setSearchClears(clears => clears + 1);
   const select = (next: string) => {
     setOwnValue(next);
     onValueChange?.(next);
@@ -110,7 +122,11 @@ const Command = React.forwardRef<
       onValueChange={select}
       {...props}
     >
-      <CommandRankedContext.Provider value={ranked}>{children}</CommandRankedContext.Provider>
+      <CommandRankedContext.Provider value={ranked}>
+        <CommandSearchClearsContext.Provider value={{ clears: searchClears, countClear }}>
+          {children}
+        </CommandSearchClearsContext.Provider>
+      </CommandRankedContext.Provider>
       {ranked && <CommandRankSync rowsRoot={rootRef} onSelect={select} />}
     </CommandPrimitive>
   );
@@ -247,45 +263,44 @@ type CommandInputProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.
 };
 
 const CommandInput = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Input>, CommandInputProps>(
-  ({ className, rightSlot, wrapperClassName, ...props }, ref) => (
-    <div
-      data-slot="command-input-wrapper"
-      className={cn('flex items-center border-b border-border px-3', transitions.colors, wrapperClassName)}
-    >
-      <IconMagnifyingGlass className={cn('mr-2 size-icon-md shrink-0 text-muted-foreground', transitions.colors)} />
-      {/* cmdk renders autocomplete="off" itself; a command search is never a credential field. */}
-      <CommandPrimitive.Input
-        ref={ref}
-        className={cn(
-          'flex h-8 min-w-0 flex-1 rounded-md bg-transparent py-2 text-body-sm zoom-safe-text text-foreground',
-          'placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-50',
-          'outline-none focus:outline-none focus-visible:outline-none',
-          transitions.colors,
-          className,
+  ({ className, rightSlot, wrapperClassName, onValueChange, ...props }, ref) => {
+    const ranked = React.useContext(CommandRankedContext);
+    const { countClear } = React.useContext(CommandSearchClearsContext);
+    const changeSearch = (search: string) => {
+      // A list its host filters keeps the host's order, so clearing it needs no remount.
+      if (ranked && search === '') countClear();
+      onValueChange?.(search);
+    };
+    return (
+      <div
+        data-slot="command-input-wrapper"
+        className={cn('flex items-center border-b border-border px-3', transitions.colors, wrapperClassName)}
+      >
+        <IconMagnifyingGlass className={cn('mr-2 size-icon-md shrink-0 text-muted-foreground', transitions.colors)} />
+        {/* cmdk renders autocomplete="off" itself; a command search is never a credential field. */}
+        <CommandPrimitive.Input
+          ref={ref}
+          className={cn(
+            'flex h-8 min-w-0 flex-1 rounded-md bg-transparent py-2 text-body-sm zoom-safe-text text-foreground',
+            'placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-50',
+            'outline-none focus:outline-none focus-visible:outline-none',
+            transitions.colors,
+            className,
+          )}
+          onValueChange={changeSearch}
+          {...props}
+          {...passwordManagerOptOutProps}
+        />
+        {rightSlot && (
+          <div data-slot="command-input-right-slot" className="ml-2 flex shrink-0 items-center text-muted-foreground">
+            {rightSlot}
+          </div>
         )}
-        {...props}
-        {...passwordManagerOptOutProps}
-      />
-      {rightSlot && (
-        <div data-slot="command-input-right-slot" className="ml-2 flex shrink-0 items-center text-muted-foreground">
-          {rightSlot}
-        </div>
-      )}
-    </div>
-  ),
+      </div>
+    );
+  },
 );
 CommandInput.displayName = CommandPrimitive.Input.displayName;
-
-/**
- * Which pass the rows are in: cmdk does not rank an empty search, so rows a search moved would keep
- * their ranked places once it is cleared. Keying the rows by this remounts them, in source order, when
- * a search starts or clears.
- */
-function useRowsPass(): 'all' | 'search' {
-  const ranked = React.useContext(CommandRankedContext);
-  const searching = useCommandState(state => state.search !== '');
-  return ranked && searching ? 'search' : 'all';
-}
 
 type CommandListProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
   scrollArea?: boolean;
@@ -308,7 +323,9 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
     ref,
   ) => {
     const animateHeight = React.useContext(CommandDialogVariantContext) === 'inset';
-    const rowsPass = useRowsPass();
+    // Remounting rows while a search is running makes cmdk sort before it has re-registered their
+    // groups, so the rows remount only when the search clears, when cmdk does not sort.
+    const { clears } = React.useContext(CommandSearchClearsContext);
     const list = (
       <CommandPrimitive.List
         className={cn(
@@ -320,7 +337,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
         {...props}
         ref={ref}
       >
-        <React.Fragment key={rowsPass}>{children}</React.Fragment>
+        <React.Fragment key={clears}>{children}</React.Fragment>
       </CommandPrimitive.List>
     );
 

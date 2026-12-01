@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import * as React from 'react';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './command';
@@ -349,5 +350,37 @@ describe('Command', () => {
     );
 
     expect(screen.getByRole('option', { selected: true }).textContent).toBe('second');
+  });
+
+  it('keeps rows mounted while a search runs and remounts them only when it clears', async () => {
+    const mounts: string[] = [];
+    function Row({ name }: { name: string }) {
+      React.useEffect(() => {
+        mounts.push(name);
+      }, [name]);
+      return <>{name}</>;
+    }
+    render(
+      <CommandDialog open onOpenChange={() => {}}>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandGroup heading="Pages">
+            <CommandItem value="Settings">
+              <Row name="Settings" />
+            </CommandItem>
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>,
+    );
+    const input = screen.getByPlaceholderText('Search commands');
+    await waitFor(() => expect(mounts).toEqual(['Settings']));
+
+    fireEvent.change(input, { target: { value: 's' } });
+    fireEvent.change(input, { target: { value: 'set' } });
+    await waitFor(() => expect(screen.getByRole('option').textContent).toBe('Settings'));
+    expect(mounts).toEqual(['Settings']);
+
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(mounts).toEqual(['Settings', 'Settings']));
   });
 });
