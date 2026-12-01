@@ -248,13 +248,21 @@ jobs:
       # Reads the PR's labels (full-tests).
       issues: read
     steps:
+      # A pull request checks out its merge commit, whose first parent is the base branch,
+      # so two commits hold the whole diff. Stacked PRs diff against main's merge-base and
+      # need full history (partial clone: name-only diffs need trees, not blob contents).
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          fetch-depth: 0
-          # Partial clone: name-only diffs need trees, not blob contents.
-          filter: blob:none
+          fetch-depth: ${{ (github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != '0.x') && 0 || 2 }}
+          filter: ${{ (github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != '0.x') && 'blob:none' || '' }}
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -307,6 +315,11 @@ jobs:
             fi
           fi
           export FULL_TESTS_LABEL
+          if [ "$(git rev-parse --is-shallow-repository)" = true ] && git rev-parse --verify --quiet HEAD^2 > /dev/null; then
+            DIFF_BASE=$(git rev-parse HEAD^1)
+            DIFF_HEAD=$(git rev-parse HEAD)
+            export DIFF_BASE DIFF_HEAD
+          fi
           node .github/scripts/select-affected-tests.cjs
 
       - name: Upload affected-tests artifact
