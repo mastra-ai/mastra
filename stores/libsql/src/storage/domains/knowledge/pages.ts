@@ -2139,8 +2139,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         hit: async () => {
           const [page] = await this.#query(
             this.#read,
-            `SELECT p.* FROM "${T.pages}" p WHERE p.id = ? AND p.deletedAt IS NULL AND ${readable.sql}`,
-            [note.pageId, ...readable.args],
+            `SELECT p.* FROM "${T.pages}" p WHERE p.id = ? AND p.deletedAt IS NULL AND ${readable.sql}${scopeFilter}`,
+            [note.pageId, ...readable.args, ...scopeArgs],
           );
           return page ? { type: 'note', note, page: toPage(page) } : null;
         },

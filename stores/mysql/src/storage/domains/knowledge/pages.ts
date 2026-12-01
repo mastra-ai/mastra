@@ -1634,8 +1634,8 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
           // the note query must not come back with the note.
           const [page] = await this.#query(
             this.#read,
-            `SELECT p.* ${readable.sql} WHERE p.id = ? AND p.deletedAt IS NULL`,
-            [...readable.args, note.pageId],
+            `SELECT p.* ${readable.sql} WHERE p.id = ? AND p.deletedAt IS NULL${scopeFilter}`,
+            [...readable.args, note.pageId, ...scopeArgs],
           );
           return page ? { type: 'note', note, page: toPage(page) } : null;
         },
