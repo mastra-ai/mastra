@@ -1,5 +1,38 @@
 # @mastra/playground-ui
 
+## 72.0.0-alpha.18
+
+### Minor Changes
+
+- The Factory board editor now shows which agent works a phase and lets an admin pick another. A working phase's panel has an Agent select above the skill. A project that lists one agent sees that agent in the select, and one that lists several can pick among them. Picking the default agent stores no agent on the phase, and picking another stores it in `runner.agentId` with the next board save. A phase on an agent the project no longer lists keeps that agent in the select, marked "Not found", until the admin picks another. Until the project's agents load, the select shows what the phase stores: the agent's id, or "Default agent" when it stores none. ([#32040](https://github.com/mastra-ai/mastra/pull/32040))
+
+  `PhaseSettingsPanel` takes the catalog's agents in a new optional `agents` prop:
+
+  ```tsx
+  const { data: agents } = useBoardAgents(factoryId);
+
+  <PhaseSettingsPanel {...props} agents={agents} />;
+  ```
+
+- A Factory board now shows which agent works a phase when it is not Factory's own code agent. Hover a phase's header and its card lists the agent above the skill. The header marks the phase as run by an agent even when it has no skill, and its screen-reader label names the agent ("Answering runs on Support."). Phases on the default agent look as before. ([#32034](https://github.com/mastra-ai/mastra/pull/32034))
+
+  `BoardPhaseSetupCard` takes the catalog's agents in a new optional `agents` prop:
+
+  ```tsx
+  const { data: agents } = useBoardAgents(factoryId);
+
+  <BoardPhaseSetupCard {...props} agents={agents} />;
+  ```
+
+### Patch Changes
+
+- Fixed a crash in command search when a search starts: the list no longer remounts its rows while a search runs, which could make cmdk sort before its groups re-registered and throw `Cannot read properties of undefined (reading 'forEach')`. Rows still return to their source order when the search is cleared, including when a host clears a controlled `CommandInput` through its `value`. ([#32047](https://github.com/mastra-ai/mastra/pull/32047))
+
+- Updated dependencies [[`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`d8aef52`](https://github.com/mastra-ai/mastra/commit/d8aef52d0a5c365ecc70a3855aa2b06636c310ec), [`d8aef52`](https://github.com/mastra-ai/mastra/commit/d8aef52d0a5c365ecc70a3855aa2b06636c310ec), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b)]:
+  - @mastra/core@1.87.0-alpha.17
+  - @mastra/client-js@1.63.0-alpha.17
+  - @mastra/react@1.17.0-alpha.17
+
 ## 72.0.0-alpha.17
 
 ### Patch Changes
