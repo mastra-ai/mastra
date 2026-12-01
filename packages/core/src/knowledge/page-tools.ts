@@ -2465,17 +2465,12 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (args.parent) {
           parent = (await itemAt(args.parent, page)).item;
           if (parent.externalParentId) {
-            // One level: a reply to a reply goes under its root.
-            const [root] = (
-              await sequences.listItems({
-                sequenceId: page.id,
-                read: run.read,
-                externalParentId: parent.externalParentId,
-                order: 'asc',
-                limit: 1,
-              })
-            ).items;
-            if (!root || root.externalId !== parent.externalParentId) throw new KnowledgeNotFoundError(args.parent);
+            // One level: a reply to a reply goes under its root, looked up by its exact id. The
+            // sequence is readable: the reply was just read under the run's scope.
+            const root = (
+              await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: [parent.externalParentId] })
+            ).get(parent.externalParentId);
+            if (!root) throw new KnowledgeNotFoundError(args.parent);
             parent = root;
             rooted = true;
           }
