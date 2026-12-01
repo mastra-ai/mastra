@@ -27,10 +27,14 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "tencent/hy4-preview": [
+    "xiaomi/mimo-v2.6-flash": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high"]
+        "type": "toggle"
+      }
+    ],
+    "xiaomi/mimo-v2.6-pro": [
+      {
+        "type": "toggle"
       }
     ],
     "deepseek/deepseek-v4.1-flash-1017": [
@@ -45,14 +49,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "xiaomi/mimo-v2.6-flash": [
+    "tencent/hy4-preview": [
       {
-        "type": "toggle"
-      }
-    ],
-    "xiaomi/mimo-v2.6-pro": [
-      {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high"]
       }
     ]
   }
