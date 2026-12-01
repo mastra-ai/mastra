@@ -84,11 +84,12 @@ export interface PlatformConnectBindingOptions {
 export const DEFAULT_CONNECTION_CACHE_TTL_MS = 30_000;
 
 /**
- * How long a listing with no active connection is reused. An idle binding has
- * nothing to poll for, so its listing is kept for far longer than an active
- * one. Five minutes is a bounded rediscovery window: a connection made
- * entirely outside the Factory starts being polled at most this late, without
- * a restart, and normal active listings keep their 30-second reuse.
+ * The shortest time a listing with no active connection is reused. An idle
+ * binding has nothing to poll for, so its listing is kept for far longer than
+ * an active one. With the default `cacheTtlMs`, five minutes is the
+ * rediscovery window: a connection made entirely outside the Factory starts
+ * being polled at most this late, without a restart, and normal active
+ * listings keep their 30-second reuse.
  */
 const IDLE_CONNECTION_CACHE_TTL_MS = 5 * 60_000;
 
@@ -170,10 +171,11 @@ export class PlatformConnectBinding {
   /**
    * The project's `active` and `needs_reauth` connections for the provider
    * keys, from the project listing. An active listing is reused for 30
-   * seconds; a listing with no `active` connection is idle and reused for up
-   * to five minutes, so a binding with nothing to poll for does not re-ask on
-   * every interval while a connection made outside the Factory is still
-   * discovered without a restart. `fresh` skips the cache either way. Once
+   * seconds by default; a listing with no `active` connection is idle and
+   * reused for at least five minutes (longer if `cacheTtlMs` is longer), so a
+   * binding with nothing to poll for does not re-ask on every interval while
+   * a connection made outside the Factory is still discovered without a
+   * restart. `fresh` skips the cache either way. Once
    * boot linking has started, reads wait for it to settle, so they never see
    * the listing from before the org's connections were linked.
    */
