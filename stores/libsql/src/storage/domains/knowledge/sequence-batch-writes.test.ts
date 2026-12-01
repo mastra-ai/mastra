@@ -59,6 +59,7 @@ async function sequence(key: string) {
 
 const items = (n: number, label: string) =>
   Array.from({ length: n }, (_, i) => ({
+    resolvedSchema: null,
     externalId: `${label}-${i}`,
     occurredAt: new Date(1_700_000_000_000 + i),
     body: `message ${i}`,
@@ -126,6 +127,7 @@ describe('LibSQL bulk sequence item writes on a position sequence', () => {
   }
   const step = (n: number, label: string, place: (i: number) => object) =>
     Array.from({ length: n }, (_, i) => ({
+      resolvedSchema: null,
       externalId: `${label}-${i}`,
       body: `step ${i}`,
       writtenBy: 'notion',

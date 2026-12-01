@@ -9,6 +9,7 @@ import {
 } from '@mastra/core/knowledge';
 import type {
   KnowledgeChangeEvent,
+  KnowledgeConfig,
   KnowledgeImporterContext,
   KnowledgeImporterFlushReceipt,
   KnowledgeImporterHost,
@@ -2251,7 +2252,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       let b1Single = 0;
       const at = (sourceId: string, path: string[], fields: Partial<KnowledgeImportItem> = {}) =>
         upsert({ sourceId, path, ...fields });
-      const both = async (ops: KnowledgeImporterOp[]) => {
+      const both = async (ops: KnowledgeImporterPageOp[]) => {
         const s = singles();
         const batched = await run(ops, 'b1');
         b1Single += singles() - s;
@@ -2508,7 +2509,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       if (!proto.applyPageWrites || !proto.getPagesByPaths || !importersProto.getNodesByPages) return;
       // The reads one run makes. getNodes starts each gather read: a rerun in place is one read, on a
       // store that runs one transaction at a time or one whose lock finds the pages as read.
-      const counted = async (ops: KnowledgeImporterOp[]) => {
+      const counted = async (ops: KnowledgeImporterPageOp[]) => {
         const spies = Object.fromEntries(
           ['getPagesByPaths', 'getLastChildPositions', 'listNotesByPages'].map(name => [
             name,
@@ -3167,7 +3168,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
 
   describe('sequence pages', () => {
     type Op = KnowledgeImporterOp;
-    function sequenceSetup() {
+    function sequenceSetup(propertySchemas?: KnowledgeConfig['propertySchemas']) {
       let ops: Op[] = [];
       class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
         async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
@@ -3184,6 +3185,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         scopes: { 'docs:$orgId': {} },
         storage: fixture.storage,
         importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+        ...(propertySchemas ? { propertySchemas } : {}),
       });
       const run = async (next: Op[]) => {
         ops = next;
@@ -3308,11 +3310,83 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect((await sequencePage('feed/plain')).sequence).toBeNull();
     });
 
-    it('refuses a declaration with a schema the store rejects, on a live page', async () => {
+    it('refuses a declaration naming a schema Knowledge does not have, on a live page', async () => {
       const { run, sequencePage } = sequenceSetup();
-      const receipt = await run([channel({ orderBy: 'timeline', propertiesSchema: { type: 'array' } as never })]);
+      const receipt = await run([channel({ orderBy: 'timeline', itemSchema: 'nope' })]);
       expect(receipt).toMatchObject({ counts: { refused: 1 }, refused: [{ sourceId: 'general', reason: 'invalid' }] });
+      expect((await sequencePage('feed/general')).page).not.toBeNull();
       expect((await sequencePage('feed/general')).sequence).toBeNull();
+    });
+
+    describe('with property schemas in config', () => {
+      const slack = {
+        propertiesSchema: { type: 'object', properties: { channel: { type: 'string' } } },
+        types: {
+          deploy: {
+            label: 'Deploy',
+            propertiesSchema: { type: 'object', properties: { env: { type: 'string' } }, required: ['env'] },
+          },
+        },
+      } as const;
+      const deploy = (externalId: string, properties: Record<string, unknown>) =>
+        message(externalId, { type: 'deploy', properties });
+
+      it('names the schema on the sequence and checks each item against it, refusing only a mismatch', async () => {
+        const { run, sequencePage } = sequenceSetup({ slack });
+        const receipt = await run([
+          channel({ orderBy: 'timeline', itemSchema: 'slack' }),
+          deploy('m1', { env: 'prod' }),
+          deploy('m2', {}),
+          message('m3', { properties: { channel: 'general' } }),
+          message('m4', { type: 'chat', properties: { anything: [1, 2] } }),
+        ]);
+        expect(receipt).toMatchObject({
+          outcome: 'succeeded',
+          counts: { items: { created: 3, refused: 1 } },
+          refused: [{ sourceId: 'general', externalId: 'm2', reason: 'invalid' }],
+        });
+        const { sequence, items } = await sequencePage('feed/general');
+        expect(sequence).toMatchObject({ orderBy: 'timeline', itemSchema: 'slack' });
+        expect(items.map(i => i.externalId)).toEqual(['m1', 'm3', 'm4']);
+      });
+
+      it('refuses item upserts as schema-missing once config drops the schema, and still removes', async () => {
+        await sequenceSetup({ slack }).run([
+          channel({ orderBy: 'timeline', itemSchema: 'slack' }),
+          deploy('m1', { env: 'prod' }),
+        ]);
+        const { run, sequencePage } = sequenceSetup();
+        const receipt = await run([
+          deploy('m2', { env: 'prod' }),
+          message('m3'),
+          { op: 'removeSequenceItem', sequence: 'general', externalId: 'm1' },
+        ]);
+        expect(receipt).toMatchObject({
+          outcome: 'succeeded',
+          counts: { items: { created: 0, removed: 1, refused: 2 } },
+          refused: [
+            { sourceId: 'general', externalId: 'm2', reason: 'schema-missing' },
+            { sourceId: 'general', externalId: 'm3', reason: 'schema-missing' },
+          ],
+        });
+        const { sequence, items } = await sequencePage('feed/general');
+        expect(sequence).toMatchObject({ itemSchema: 'slack' });
+        expect(items.map(i => [i.externalId, !!i.deletedAt])).toEqual([['m1', true]]);
+      });
+
+      it('keeps the earlier schema when a later declaration names an unknown one', async () => {
+        const { run, sequencePage } = sequenceSetup({ slack });
+        await run([channel({ orderBy: 'timeline', itemSchema: 'slack' })]);
+        const receipt = await run([channel({ orderBy: 'timeline', itemSchema: 'gone' }), deploy('m1', {})]);
+        expect(receipt).toMatchObject({
+          counts: { refused: 2, items: { created: 0, refused: 1 } },
+          refused: [
+            { sourceId: 'general', reason: 'invalid' },
+            { sourceId: 'general', externalId: 'm1', reason: 'invalid' },
+          ],
+        });
+        expect((await sequencePage('feed/general')).sequence).toMatchObject({ itemSchema: 'slack' });
+      });
     });
 
     it('refuses a declaration that changes a sequence order, and keeps the sequence as it was', async () => {
@@ -3354,7 +3428,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const receipt = await run([channel({ orderBy: 'timeline' })]);
       expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { merged: 1, refused: 0 }, refused: [] });
       // A declaration the store would refuse is skipped the same way, not refused.
-      const invalid = await run([channel({ orderBy: 'timeline', propertiesSchema: { type: 'array' } as never })]);
+      const invalid = await run([channel({ orderBy: 'timeline', itemSchema: 'nope' })]);
       expect(invalid).toMatchObject({ outcome: 'succeeded', counts: { merged: 1, refused: 0 }, refused: [] });
     });
 

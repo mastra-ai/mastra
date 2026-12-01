@@ -770,6 +770,7 @@ export function createLocalKnowledgeImporterHost(
                 ),
                 ops: sequenceOps,
                 writtenBy: resolvedAuthor.author,
+                schema: name => writer.schema(name),
               });
               settling = wasSettling;
               const refused = [...applied.refused, ...sequenced.refused];

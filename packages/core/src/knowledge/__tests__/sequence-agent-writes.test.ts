@@ -98,6 +98,7 @@ describe('knowledge_sequence: agents write their own items', () => {
       occurredAt: new Date(),
       body: 'hi',
       writtenBy: 'importer:slack',
+      resolvedSchema: null,
     });
     const read = await sam()('knowledge_read', { page: log.ref });
     const ref = read.sequence.items[0].ref;
@@ -191,7 +192,7 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(await events(log.id)).toHaveLength(2);
   });
 
-  it('makes a new page a sequence, order only, and appends to it', async () => {
+  it('makes a new page a sequence, by order and an optional schema name, and appends to it', async () => {
     const made = await sam()('knowledge_page', {
       op: 'write',
       scope: 'org:acme',
@@ -213,7 +214,7 @@ describe('knowledge_sequence: agents write their own items', () => {
     await expect(
       sam()('knowledge_page', { op: 'write', page: made.page.ref, body: 'x', sequence: { orderBy: 'timeline' } }),
     ).rejects.toThrow(/only when creating/);
-    expect(Object.keys(propertiesOf('knowledge_page').sequence!.properties!)).toEqual(['orderBy']);
+    expect(Object.keys(propertiesOf('knowledge_page').sequence!.properties!)).toEqual(['orderBy', 'itemSchema']);
   });
 
   it('refuses a page that is not a sequence, and takes no external id from the caller', async () => {
@@ -249,5 +250,125 @@ describe('knowledge_sequence: agents write their own items', () => {
     await expect(
       pat()('knowledge_sequence', { op: 'edit', item: appended.item.ref, version: stored!.version, body: 'hijack' }),
     ).rejects.toThrow();
+  });
+
+  describe('with property schemas in config', () => {
+    const deploys = {
+      description: 'One deploy per item.',
+      types: {
+        deploy: {
+          label: 'Deploy',
+          propertiesSchema: {
+            type: 'object' as const,
+            properties: { env: { type: 'string' as const, enum: ['prod', 'staging'] } },
+            required: ['env'],
+          },
+        },
+      },
+    };
+    let withSchemas: Knowledge;
+    beforeEach(() => {
+      withSchemas = new Knowledge({
+        storage,
+        scopes: knowledgeMemoryScopes(),
+        tools: true,
+        propertySchemas: { deploys },
+      });
+      (withSchemas as any).logger = { warn() {}, debug() {}, info() {}, error() {} };
+    });
+    const samS = () => as('sam', ['org:acme', 'resource:u-acme'], withSchemas);
+
+    it('creates a sequence naming a schema, and refuses an unknown name with no page written', async () => {
+      const created = await samS()('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Deploys',
+        sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
+      });
+      expect(await sequences.getSequence({ pageId: created.page.id })).toMatchObject({
+        orderBy: 'timeline',
+        itemSchema: 'deploys',
+      });
+
+      await expect(
+        samS()('knowledge_page', {
+          op: 'write',
+          scope: 'org:acme',
+          name: 'Builds',
+          sequence: { orderBy: 'timeline', itemSchema: 'builds' },
+        }),
+      ).rejects.toThrow(/no property schema is named "builds".*deploys/i);
+      await expect(samS()('knowledge_read', { page: 'org:acme#builds' })).rejects.toThrow();
+      // A malformed name fails the tool's input schema.
+      expect(
+        await samS()('knowledge_page', {
+          op: 'write',
+          scope: 'org:acme',
+          name: 'Bad',
+          sequence: { orderBy: 'timeline', itemSchema: 'Not A Name' },
+        }),
+      ).toMatchObject({ error: true });
+    });
+
+    it('checks appends and edits against the named schema, naming the type and property', async () => {
+      const created = await samS()('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Deploys',
+        sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
+      });
+      const ref = created.page.ref as string;
+      const { item } = await samS()('knowledge_sequence', {
+        op: 'append',
+        in: ref,
+        type: 'deploy',
+        properties: { env: 'prod' },
+        title: 'v2',
+      });
+      await expect(
+        samS()('knowledge_sequence', { op: 'append', in: ref, type: 'deploy', properties: { env: 'qa' }, title: 'v3' }),
+      ).rejects.toThrow(/"env".*type "deploy"/);
+      await expect(
+        samS()('knowledge_sequence', {
+          op: 'edit',
+          item: item.ref,
+          version: 1,
+          type: 'deploy',
+          properties: {},
+          title: 'v2',
+        }),
+      ).rejects.toThrow(/"env".*type "deploy"/);
+      // An undeclared type stays free-form.
+      await samS()('knowledge_sequence', {
+        op: 'append',
+        in: ref,
+        type: 'note',
+        properties: { anything: 1 },
+        body: 'x',
+      });
+    });
+
+    it('reads the schema with the sequence, and refuses writes once config drops it', async () => {
+      const created = await samS()('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Deploys',
+        sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
+      });
+      const ref = created.page.ref as string;
+      const read = await samS()('knowledge_read', { page: ref });
+      expect(read.sequence).toMatchObject({
+        orderBy: 'timeline',
+        itemSchema: { name: 'deploys', resolved: deploys, schemaMissing: false },
+      });
+
+      // The same store under a Knowledge whose config no longer has the schema.
+      const plain = as('sam', ['org:acme', 'resource:u-acme']);
+      const gone = await plain('knowledge_read', { page: ref });
+      expect(gone.sequence).toMatchObject({ itemSchema: { name: 'deploys', resolved: null, schemaMissing: true } });
+      await expect(plain('knowledge_sequence', { op: 'append', in: ref, body: 'x' })).rejects.toThrow(
+        /schema "deploys".*no longer/i,
+      );
+    });
   });
 });

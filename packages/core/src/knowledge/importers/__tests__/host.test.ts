@@ -158,8 +158,7 @@ describe('parseKnowledgeImporterFlushBody', () => {
       title: 'Runbook',
       sequence: {
         orderBy: 'position',
-        propertiesSchema: { type: 'object', properties: { owner: { type: 'string' } } },
-        itemTypes: { step: { label: 'Step' } },
+        itemSchema: 'runbook-step',
       },
     };
 
@@ -264,8 +263,11 @@ describe('parseKnowledgeImporterFlushBody', () => {
       ['an unknown orderBy', withSequence({ orderBy: 'alphabetical' })],
       ['an unknown sequence field', withSequence({ order: 'position' })],
       ['a non-object sequence', withSequence('position')],
-      ['an array propertiesSchema', withSequence({ propertiesSchema: [] })],
-      ['a non-object itemTypes', withSequence({ itemTypes: 'step' })],
+      ['an inline propertiesSchema', withSequence({ propertiesSchema: { type: 'object' } })],
+      ['an inline itemTypes', withSequence({ itemTypes: { step: {} } })],
+      ['an empty itemSchema', withSequence({ itemSchema: '' })],
+      ['an itemSchema that is not a schema name', withSequence({ itemSchema: 'Runbook Step' })],
+      ['a non-string itemSchema', withSequence({ itemSchema: { type: 'object' } })],
     ])('refuses %s', (_name, body) => {
       expect(() => parseKnowledgeImporterFlushBody(body)).toThrow(TypeError);
     });

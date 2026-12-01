@@ -1,14 +1,15 @@
 import { KnowledgeNotFoundError } from '../../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge/base';
 import type { KnowledgeImportersStorage } from '../../storage/domains/knowledge/importers';
+import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/json';
+import { KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge/schemas';
+import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import {
   checkKnowledgeSequenceLightItem,
   KnowledgeSequenceOrderByChangeError,
   KnowledgeSequenceNotFoundError,
   KnowledgeSequencePageItemError,
-  KnowledgeSequenceSchemaInvalidError,
   KnowledgeSequenceTooManyChildrenError,
-  parseKnowledgeSequenceTime,
 } from '../../storage/domains/knowledge/sequences';
 import type {
   KnowledgeSequenceItemRemoveInput,
@@ -36,6 +37,8 @@ export interface KnowledgeImportSequenceSinkInput {
   ops: KnowledgeImporterSequenceOp[];
   /** `writtenBy` on every item the flush writes. */
   writtenBy: string;
+  /** Resolves an `itemSchema` name from Knowledge config and the store's schemas. */
+  schema(name: string): Promise<KnowledgePropertySchema | null>;
 }
 
 export interface KnowledgeImportSequenceSinkResult {
@@ -60,7 +63,9 @@ const declarationRefused = (error: unknown) =>
 const toInput = (
   item: KnowledgeImportSequenceItem,
   writtenBy: string,
+  resolvedSchema: KnowledgePropertySchema | null,
 ): Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'> => ({
+  resolvedSchema,
   externalId: item.externalId,
   // The host checked both are ISO 8601 date-times when it parsed the flush.
   ...(item.occurredAt !== undefined ? { occurredAt: parseKnowledgeSequenceTime(item.occurredAt)! } : {}),
@@ -107,25 +112,38 @@ export async function applyKnowledgeImportSequenceOps(
     return pageIds.get(sourceId)!;
   };
 
+  // One resolution per schema name per flush, so a config change can't split a flush.
+  const schemas = new Map<string, Promise<KnowledgePropertySchema | null>>();
+  const schemaOf = (name: string) => {
+    if (!schemas.has(name)) schemas.set(name, input.schema(name));
+    return schemas.get(name)!;
+  };
+
   for (const declaration of input.declarations) {
     const pageId = await pageOf(declaration.sourceId);
     if (!pageId) continue;
     try {
-      // The flush carries schemas as plain JSON; markSequence checks them and refuses a bad one.
+      // The host parsed the declaration; markSequence checks the name's form, this its existence.
       const marked = declaration.sequence as Omit<MarkKnowledgeSequenceInput, 'pageId'>;
+      if (marked.itemSchema && !(await schemaOf(marked.itemSchema))) {
+        throw new KnowledgeSequenceSchemaInvalidError(
+          'sequence itemSchema',
+          `names "${marked.itemSchema}", which no property schema has.`,
+        );
+      }
       const { status } = await sequences.markSequence({ pageId, ...marked });
       if (status !== 'unchanged') result.applied = true;
     } catch (error) {
       if (!declarationRefused(error)) throw error;
       // The page sink skips the upsert of a page someone merged away; its declaration goes with it,
-      // whatever markSequence refused it for (it checks the schema before it looks up the page).
+      // whatever it was refused for (the schema is checked before the page is looked up).
       if ((await storage.getPage({ id: pageId, read: 'all' }))?.mergedInto) continue;
       result.refused.push({ sourceId: declaration.sourceId, reason: 'invalid' });
     }
   }
 
-  const refuse = (sequence: string, externalId: string) => {
-    result.refused.push({ sourceId: sequence, externalId, reason: 'invalid' });
+  const refuse = (sequence: string, externalId: string, reason: KnowledgeImportRefusal['reason'] = 'invalid') => {
+    result.refused.push({ sourceId: sequence, externalId, reason });
     result.items.refused++;
   };
   const bySequence = new Map<string, KnowledgeImporterSequenceOp[]>();
@@ -169,11 +187,17 @@ export async function applyKnowledgeImportSequenceOps(
       if (!(error instanceof KnowledgeSequenceNotFoundError)) throw error;
       for (const item of items) refuse(sequence, item.externalId);
     };
+    // Fail closed: without the schema the sequence names, items could drift from the shape readers rely on.
+    const resolvedSchema = marked.itemSchema ? await schemaOf(marked.itemSchema) : null;
+    if (marked.itemSchema && !resolvedSchema) {
+      for (const item of upserts) refuse(sequence, item.externalId, 'schema-missing');
+      upserts.length = 0;
+    }
     if (upserts.length > 0) {
       try {
         const results = await sequences.upsertItems({
           sequenceId: pageId,
-          items: upserts.map(item => toInput(item, writtenBy)),
+          items: upserts.map(item => toInput(item, writtenBy, resolvedSchema)),
           refusals: 'report',
         });
         results.forEach((written, i) => {

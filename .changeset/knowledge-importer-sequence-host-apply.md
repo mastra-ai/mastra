@@ -6,4 +6,6 @@ Knowledge importers can now write sequence pages through the local host. A page 
 
 Each bad item is refused alone and the rest of the flush still commits: an item for a page that is no sequence or is no longer live (including a merged-away page), an `agent:` or `page:` item ID, a missing parent, or an item that fails its schema. A declaration that changes a sequence's order is refused and the sequence stays as it was. Flush and run receipts count items under `counts.items` (`created`, `updated`, `unchanged`, `removed`, `refused`); a sequence item's refusal names its `externalId`.
 
+A declaration's `itemSchema` must name a property schema Knowledge has (config `propertySchemas`, then the store's `getSchemas()`); an unknown name refuses the declaration as `invalid`, and a sequence already marked keeps its earlier schema. The host resolves each name once per flush and checks items against it. When a sequence names a schema Knowledge no longer has, its item upserts are refused with the new reason `schema-missing` while removals still apply. `KnowledgeImportRefusalReason` gains `schema-missing`, so importer code that switches on it exhaustively needs a case for it.
+
 On a host without sequences, `sequenceItem` and `removeSequenceItem` throw `KnowledgeImporterHostConflictError` (`unsupported`) before buffering anything.
