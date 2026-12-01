@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,8 +19,49 @@ function findRegistryPath() {
       dir = dirname(dir);
     }
   }
-  // Fall back to cwd
-  return join(process.cwd(), rel);
+
+  // Resolve like Node does from the caller's directory, so subfolders of an app find the app's install.
+  const cwd = process.cwd();
+  const cwdRegistry = join(cwd, rel);
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    const candidate = join(dir, rel);
+    if (existsSync(candidate)) return candidate;
+    if (dirname(dir) === dir) break;
+  }
+
+  // Package managers with isolated linkers expose dependencies inside each workspace.
+  // The depth limit covers apps/* and packages/@scope/* layouts without walking a whole disk.
+  const maxSearchDepth = 4;
+  const matches = new Map();
+  const directoriesToSearch = [{ dir: cwd, depth: 0 }];
+  for (let index = 0; index < directoriesToSearch.length; index++) {
+    const { dir, depth } = directoriesToSearch[index];
+    const candidate = join(dir, rel);
+    if (existsSync(candidate)) {
+      const realPath = realpathSync(candidate);
+      if (!matches.has(realPath)) matches.set(realPath, candidate);
+    }
+    if (depth === maxSearchDepth) continue;
+
+    try {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name !== "node_modules" && !entry.name.startsWith(".")) {
+          directoriesToSearch.push({ dir: join(dir, entry.name), depth: depth + 1 });
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  if (matches.size > 1) {
+    console.error("Error: Multiple @mastra/core installations found:");
+    for (const path of matches.values()) console.error(`  ${path}`);
+    console.error("Run this command from the application directory you intend to use.");
+    process.exit(1);
+  }
+
+  return matches.values().next().value ?? cwdRegistry;
 }
 
 function loadRegistry() {

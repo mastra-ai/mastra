@@ -39,7 +39,7 @@ bun create mastra@latest
 **Create an empty project:**
 
 ```bash
-npm create mastra@latest my-project --empty
+npm create mastra@latest my-project -- --empty
 ```
 
 `--empty` and `--template` are separate creation modes. The `--llm` (`-l`) and `--llm-api-key` options apply only to the default starter.
@@ -47,7 +47,7 @@ npm create mastra@latest my-project --empty
 **Use a specific template:**
 
 ```bash
-npm create mastra@latest --template <template-name>
+npm create mastra@latest -- --template <template-name>
 ```
 
 ## Automatic setup / manual installation
@@ -213,7 +213,7 @@ After creating your project with `create mastra`:
 | API key not found  | Make sure your `.env` file has the correct key                                       |
 | Studio won't start | Check that port 4111 is available                                                    |
 | CommonJS errors    | Ensure `tsconfig.json` uses `"module": "ES2022"` and `"moduleResolution": "bundler"` |
-| Command not found  | Ensure you're using Node.js 20+                                                      |
+| Command not found  | Ensure you're using Node.js 22.13.0 or later                                         |
 
 ## Resources
 

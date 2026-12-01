@@ -165,8 +165,10 @@ const agent = new Agent({
 
 // 4. Use consistent threadId
 await agent.generate("Hello", {
-  threadId: "user-123-conversation", // Same threadId for entire conversation
-  resourceId: "user-123",
+  memory: {
+    thread: "user-123-conversation", // Same thread for entire conversation
+    resource: "user-123",
+  },
 });
 ```
 
@@ -220,8 +222,13 @@ const result = await run.start({ inputData: { data: "test" } });
 **Solutions**:
 
 ```typescript
+const stateSchema = z.object({ counter: z.number().optional() });
+
 const step1 = createStep({
   id: "step1",
+  inputSchema: z.object({}),
+  outputSchema: z.object({ result: z.string() }),
+  stateSchema,
   execute: async ({ state, setState }) => {
     // Update state
     await setState({ ...state, counter: (state.counter || 0) + 1 });
@@ -232,6 +239,9 @@ const step1 = createStep({
 // Access state in subsequent steps
 const step2 = createStep({
   id: "step2",
+  inputSchema: z.object({ result: z.string() }),
+  outputSchema: z.object({ result: z.string() }),
+  stateSchema,
   execute: async ({ state }) => {
     console.log(state.counter); // Access updated state
     return { result: "complete" };
@@ -317,6 +327,7 @@ ZodError: Expected string, received number
 ```typescript
 const tool = createTool({
   id: "my-tool",
+  description: "Greets a person by name",
   inputSchema: z.object({
     name: z.string(),
     age: z.number().optional(), // Make optional fields explicit
@@ -350,24 +361,28 @@ await tool.execute({ age: 30 }); // ERROR: name is required
 ```typescript
 const approvalTool = createTool({
   id: "approval",
+  description: "Requests human approval before continuing",
   inputSchema: z.object({ request: z.string() }),
   outputSchema: z.object({ approved: z.boolean() }),
   suspendSchema: z.object({ requestId: z.string() }),
   resumeSchema: z.object({ approved: z.boolean() }),
   execute: async (input, context) => {
-    if (!context.resumeData) {
+    // Running in a workflow; use context.agent when an agent calls the tool
+    const workflowContext = context.workflow!;
+
+    if (!workflowContext.resumeData) {
       // First call - suspend
       const requestId = generateId();
-      context.suspend({ requestId });
+      await workflowContext.suspend({ requestId });
       return; // Execution pauses here
     }
 
     // Resumed - use resumeData
-    return { approved: context.resumeData.approved };
+    return { approved: workflowContext.resumeData.approved };
   },
 });
 
-// Resume the workflow/agent
+// Resume the workflow run
 await run.resume({
   resumeData: { approved: true },
 });

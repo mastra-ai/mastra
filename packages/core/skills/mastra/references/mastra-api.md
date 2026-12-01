@@ -59,7 +59,7 @@ Observability commands (`trace`, `span`, `log`, `score`, `metric`) target `https
 3. Project metadata from `.mastra-project.json` for the project ID.
 4. The Mastra CLI login token as an auth fallback.
 
-For observability calls, no `--url` or `--header` is required if `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` are set, or if `.mastra-project.json` is present:
+For observability calls, no `--url` or `--header` is required if `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` are set, or if `.mastra-project.json` is present and you are logged in with `mastra auth login` (or provide another credential). `.mastra-project.json` only supplies the project ID, not authentication:
 
 ```bash
 npx mastra api trace list '{"page":0,"perPage":10}'

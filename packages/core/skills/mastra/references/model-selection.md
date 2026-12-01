@@ -8,7 +8,7 @@ Always use `"provider/model-name"` when defining models with Mastra's model rout
 
 ## Verify provider keys and model names
 
-Use the provider registry script to look up available providers and models:
+Use the provider registry script to look up available providers and models. The `scripts/` path is relative to the `mastra` skill directory, so run these commands from there, or pass the full path (for example `node .agents/skills/mastra/scripts/provider-registry.mjs --list` from your project root):
 
 ```bash
 # List all available providers

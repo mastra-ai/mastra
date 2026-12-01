@@ -49,7 +49,7 @@ Documents are typically formatted as `<category>-<topic>.md` where category is o
 Look at the `SOURCE_MAP.json` to find the file path for the export:
 
 ```bash
-cat node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json | grep '"Agent"'
+grep -A4 '"Agent"' node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json
 ```
 
 Returns: `{ "Agent": { "types": "dist/agent/agent.d.ts", ... } }`
@@ -80,10 +80,10 @@ ls node_modules/@mastra/
 ls node_modules/@mastra/core/dist/docs/references/
 
 # Find specific export in SOURCE_MAP
-cat node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json | grep '"ExportName"'
+grep -A4 '"ExportName"' node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json
 
 # Read type definition from path
-cat node_modules/@mastra/core/dist/[path-from-source-map]
+cat node_modules/@mastra/core/[path-from-source-map]
 
 # View package overview
 cat node_modules/@mastra/core/dist/docs/SKILL.md

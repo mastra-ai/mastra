@@ -123,7 +123,7 @@ Rows contain `dimensions` and `measures`, plus bucket and cost information when 
 
 ## Aggregate spans
 
-Use `mastra api span aggregate` (`POST /api/observability/spans/aggregate`) when measures should be computed per span rather than per trace. Trace aggregation rolls up each trace; span aggregation measures completed spans, including nested agent runs and tool calls. It selects the same spans as `span query` for the same `timeRange` and `where`. Its request structure follows trace aggregation, but predicate and dimension fields follow the [span aggregation contract](https://mastra.ai/reference/observability/tracing/advanced-queries#aggregate-spans).
+Use `mastra api span aggregate` (`POST /api/observability/spans/aggregate`) when measures should be computed per span rather than per trace. Trace aggregation rolls up each trace; span aggregation measures completed spans, including nested agent runs and tool calls. It selects the same spans as `span query` for the same `timeRange` and `where`, with one exception on ClickHouse: when a `spanType` predicate on branch span types (such as agent runs or tool calls) routes aggregation through the trace branches table, spans written before an upgrade from `@mastra/clickhouse` 1.4–1.6 are omitted, so `span query` can return more spans than the aggregate counts. Its request structure follows trace aggregation, but predicate and dimension fields follow the [span aggregation contract](https://mastra.ai/reference/observability/tracing/advanced-queries#aggregate-spans).
 
 ```bash
 npx mastra api span aggregate --help

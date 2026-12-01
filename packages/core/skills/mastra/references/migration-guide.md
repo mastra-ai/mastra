@@ -29,8 +29,8 @@ After identifying breaking changes, verify the new APIs:
 **Check your installed version:**
 
 ```bash
-cat node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json | grep '"ApiName"'
-cat node_modules/@mastra/core/dist/[path-from-source-map]
+grep -A4 '"ApiName"' node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json
+cat node_modules/@mastra/core/[path-from-source-map]
 ```
 
 See [`embedded-docs.md`](embedded-docs.md) for detailed lookup instructions.
@@ -88,8 +88,8 @@ This will list:
 1. **Find the old API** in your code
 2. **Look up the new API** using embedded docs:
    ```bash
-   cat node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json | grep '"NewApi"'
-   cat node_modules/@mastra/core/dist/[path]
+   grep -A4 '"NewApi"' node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json
+   cat node_modules/@mastra/core/[path]
    ```
 3. **Update your code** based on the type signatures
 4. **Test** the change
@@ -101,7 +101,7 @@ This will list:
 **Look up current signature:**
 
 ```bash
-cat node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json | grep '"createTool"'
+grep -A4 '"createTool"' node_modules/@mastra/core/dist/docs/assets/SOURCE_MAP.json
 cat node_modules/@mastra/core/dist/tools/tool.d.ts
 ```
 
