@@ -33,6 +33,7 @@ vi.mock('@mastra/code-sdk/auth/storage', () => ({
       : undefined,
 }));
 
+import { createPlaintextFactorySecretEncryption } from '../secret-encryption.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import {
@@ -318,6 +319,31 @@ describe('TenantCredentialStore with two Claude subscriptions', () => {
 
     await expect(store.getApiKey('anthropic', secondId)).resolves.toBeUndefined();
     expect(store.listAccounts('anthropic').map(account => account.id)).not.toContain(secondId);
+  });
+
+  // A server still on the previous release saves an API key by rewriting `type` and
+  // `data` only: it predates `extra_accounts`, so during a rolling deploy or after a
+  // rollback the second subscription stays in the row.
+  it('calls the model with the API key a server on the previous release saved, not a leftover subscription', async () => {
+    const { secondId } = await signInTwice();
+    const apiKey = { type: 'api_key', key: 'sk-user' } as const;
+    await seed.storage.ops.updateMany(
+      'model_provider_credentials',
+      { org_id: ORG, user_id: USER, provider: 'anthropic' },
+      {
+        type: apiKey.type,
+        data: await createPlaintextFactorySecretEncryption().encrypt(apiKey),
+        updated_at: new Date(),
+        refresh_failed_at: null,
+      },
+    );
+    const store = new TenantCredentialStore(ORG, USER, seed.credentials, 'user');
+    await store.ensureFresh();
+
+    expect(store.listAccounts('anthropic')).toEqual([]);
+    expect(store.get('anthropic')).toEqual(apiKey);
+    await expect(store.getApiKey('anthropic')).resolves.toBe('sk-user');
+    await expect(store.getApiKey('anthropic', secondId)).resolves.toBeUndefined();
   });
 });
 

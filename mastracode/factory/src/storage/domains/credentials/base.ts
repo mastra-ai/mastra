@@ -300,7 +300,9 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
   }
 
   async #extras(row: CredentialDbRow): Promise<StoredAccount[]> {
-    if (row.extra_accounts == null) return [];
+    // A server on an earlier release saves an API key without clearing this cell, and
+    // the key replaces every subscription at its scope.
+    if (row.type !== 'oauth' || row.extra_accounts == null) return [];
     return (await this.encryption.decrypt<StoredAccount[]>(row.extra_accounts)).value;
   }
 
