@@ -6,7 +6,6 @@ import { AgentCMSRefBlock } from './agent-cms-ref-block';
 import { DisplayConditionsDialog } from './display-conditions-dialog';
 import type { InstructionBlock, InlineInstructionBlock } from './types';
 import { Button } from '@/ds/components/Button';
-import { CodeEditor } from '@/ds/components/CodeEditor';
 import { ContentBlock } from '@/ds/components/ContentBlocks';
 import {
   Dialog,
@@ -22,6 +21,7 @@ import {
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Form } from '@/ds/components/Form';
 import { Input } from '@/ds/components/Input';
+import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
 import { Notice } from '@/ds/components/Notice';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconBookmarkPlus } from '@/ds/icons/central/IconBookmarkPlus';
@@ -185,6 +185,9 @@ const SaveAsPromptBlockAction = ({
   );
 };
 
+// An empty schema still highlights {{name}} variables when the host declares none.
+const ANY_VARIABLES: JsonSchema = { type: 'object', properties: {} };
+
 const InlineBlockContent = ({
   index,
   block,
@@ -198,6 +201,7 @@ const InlineBlockContent = ({
   readOnly = false,
 }: InlineBlockContentProps) => {
   const editorRef = useRef<ReactCodeMirrorRef>(null);
+  const label = `Block ${index + 1}`;
 
   useEffect(() => {
     if (autoFocus) {
@@ -215,7 +219,7 @@ const InlineBlockContent = ({
 
   return (
     <>
-      <div className="group relative rounded-md hover:bg-fill-subtle">
+      <div className="group relative">
         {!readOnly && (
           <div className="absolute top-1 -left-6 flex flex-col items-center opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
             <div
@@ -237,7 +241,7 @@ const InlineBlockContent = ({
         {!readOnly && (
           <div className="absolute top-1 right-0 z-10 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
             <DisplayConditionsDialog
-              entityName={`Block ${index + 1}`}
+              entityName={label}
               schema={schema}
               rules={block.rules}
               onRulesChange={handleRulesChange}
@@ -253,19 +257,17 @@ const InlineBlockContent = ({
           </div>
         )}
 
-        <CodeEditor
+        <MarkdownEditor
+          // The editor keeps the label it mounted with, so a block that moves needs a fresh one.
+          key={label}
           ref={editorRef}
+          variant="inline"
+          aria-label={label}
           value={block.content}
           onChange={handleContentChange}
           placeholder={placeholder}
-          variant="embedded"
-          className="min-h-12"
-          language="markdown"
-          highlightVariables
-          showCopyButton={false}
-          schema={schema}
+          variables={schema ?? ANY_VARIABLES}
           autoFocus={autoFocus}
-          lineNumbers={false}
           editable={!readOnly}
         />
       </div>

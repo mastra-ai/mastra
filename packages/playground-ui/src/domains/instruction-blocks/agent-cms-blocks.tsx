@@ -42,6 +42,7 @@ const AddBlockButton = ({ onAddInline, onPickRef, className }: AddBlockButtonPro
         <DropdownMenu.Trigger asChild>
           <button
             type="button"
+            aria-label="Add block"
             className={cn(
               'flex size-6 items-center justify-center rounded-full opacity-0 transition-all duration-150 group-hover/add:opacity-100 hover:bg-fill-subtle focus-visible:opacity-100',
               focusRing,

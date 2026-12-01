@@ -21,6 +21,20 @@ describe('AgentCMSBlocks', () => {
     expect(screen.getByRole('button', { name: 'Delete block' })).toBeTruthy();
   });
 
+  it('names each text block by its place in the list', () => {
+    renderWithProviders(
+      <AgentCMSBlocks items={[...blocks, createInstructionBlock('Escalate refunds.')]} onChange={vi.fn()} />,
+    );
+
+    expect(screen.getByRole('textbox', { name: 'Block 2' }).textContent).toContain('Escalate refunds.');
+  });
+
+  it('names the add block buttons', () => {
+    renderWithProviders(<AgentCMSBlocks items={blocks} onChange={vi.fn()} />);
+
+    expect(screen.getByRole('button', { name: 'Add block' })).toBeTruthy();
+  });
+
   it('closes an open Save as prompt block dialog when the host turns saving off', () => {
     const { rerender } = renderWithProviders(<AgentCMSBlocks items={blocks} onChange={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Save as prompt block' }));

@@ -6,8 +6,8 @@ import { useDebouncedCallback } from 'use-debounce';
 import { DisplayConditionsDialog } from './display-conditions-dialog';
 import type { InstructionBlock, RefInstructionBlock } from './types';
 import { Badge } from '@/ds/components/Badge';
-import { CodeEditor } from '@/ds/components/CodeEditor';
 import { ContentBlock } from '@/ds/components/ContentBlocks';
+import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
 import { Popover, PopoverTrigger, PopoverContent } from '@/ds/components/Popover';
 import { Spinner } from '@/ds/components/Spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
@@ -47,6 +47,9 @@ interface RefBlockContentProps {
   schema?: JsonSchema;
   readOnly?: boolean;
 }
+
+// An empty schema still highlights {{name}} variables when the host declares none.
+const ANY_VARIABLES: JsonSchema = { type: 'object', properties: {} };
 
 const RefBlockContent = ({
   index,
@@ -114,7 +117,7 @@ const RefBlockContent = ({
   }, [storedAgentsData?.agents, block.promptBlockId]);
 
   return (
-    <div className="group relative rounded-md hover:bg-fill-subtle">
+    <div className="group relative">
       {/* Left gutter — drag handle (visible on hover/focus-within) */}
       {!readOnly && (
         <div className="absolute top-1 -left-6 flex flex-col items-center opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
@@ -279,17 +282,13 @@ const RefBlockContent = ({
             )}
 
             {/* Editable content */}
-            <CodeEditor
+            <MarkdownEditor
+              variant="inline"
+              aria-label={promptBlock.name}
               value={localContent}
               onChange={handleContentChange}
               placeholder="Referenced block is empty"
-              variant="embedded"
-              className="min-h-12"
-              language="markdown"
-              highlightVariables
-              showCopyButton={false}
-              schema={schema}
-              lineNumbers={false}
+              variables={schema ?? ANY_VARIABLES}
               editable={!readOnly}
             />
           </>
