@@ -10,9 +10,9 @@ on:
   # caller's commit.
   workflow_call:
   # Release branches publish alphas without a PR: every push to one (the branch creation, a
-  # cherry-pick) runs the full suite, and the release waits for it to be green. Dane's version
-  # commits only change versions and are pushed with [skip ci]; the alpha is gated on the
-  # suite of the code commit below them (release-guards.mjs checks).
+  # cherry-pick) runs the full suite, and Dane waits for it to be green before it dispatches
+  # the alpha. Dane's version commits only change versions and are pushed with [skip ci]; Dane
+  # gates the alpha on the suite of the code commit below them.
   push:
     branches: ['release/**']
 
