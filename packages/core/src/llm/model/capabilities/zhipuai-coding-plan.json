@@ -9,13 +9,18 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.4": [
+    "glm-5.3-highspeed": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3-highspeed": [
+    "glm-4.6v": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -25,11 +30,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-4.6v": [
-      {
-        "type": "toggle"
       }
     ]
   }
