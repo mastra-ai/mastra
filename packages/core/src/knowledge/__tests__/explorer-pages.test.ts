@@ -501,6 +501,7 @@ describe('sequence summaries on tree and graph pages', () => {
         occurredAt: new Date(),
         title: id,
         writtenBy: 'importer:test',
+        resolvedSchema: null,
       });
     }
     await store.createPage({ parentId: runbook.id, name: 'Approve the refund', provenance: host });
