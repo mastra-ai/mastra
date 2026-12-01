@@ -211,7 +211,29 @@ describe.skipIf(process.platform === 'win32')('LocalProcessManager wait after th
 
     controller.abort();
 
-    expect(await waitForExit(childPid, 500)).toBe(true);
+    expect(await waitForExit(childPid)).toBe(true);
+    await vi.waitFor(() => expect(handle.exitCode).toBeDefined());
+  });
+
+  it("leaves a left-behind child alone when a settled wait's abort signal fires", async () => {
+    const handle = await sandbox.processes.spawn('sleep 30 & echo "CHILD $!"; echo started');
+    const waiter = new AbortController();
+
+    await handle.wait({ abortSignal: waiter.signal });
+
+    const childPid = Number(/CHILD (\d+)/.exec(handle.stdout)?.[1]);
+    expect(childPid).toBeGreaterThan(0);
+    strayPids.push(childPid);
+    expect(isAlive(childPid)).toBe(true);
+
+    // The waiter's signal only interrupts a blocking wait; once that wait has
+    // returned, aborting it must not reach the process.
+    waiter.abort();
+    await new Promise(resolve => setTimeout(resolve, 300));
+
+    expect(isAlive(childPid)).toBe(true);
+    expect(handle.exitCode).toBeUndefined();
+    expect(handle.killedByAbort).toBe(false);
   });
 
   it('still kills the child a command left behind after wait() has returned', async () => {
