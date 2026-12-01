@@ -5386,7 +5386,9 @@ export class AgentThreadStreamRuntime {
       ) {
         return false;
       }
-      this.#publishSignalAvailable(agent, target, signal.id);
+      // The hint makes the run's model request step claim again, cutting a reasoning-only request short, and a
+      // queued row is one that claim never returns.
+      if (!queued) this.#publishSignalAvailable(agent, target, signal.id);
       this.#recordLocallyQueuedSignal(state, key, signal.id);
       state.locallyQueuedSignalIdsByThread.get(key)?.set(signal.id, target);
     }
