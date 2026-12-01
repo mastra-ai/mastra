@@ -201,7 +201,6 @@ import { createPlaintextFactorySecretEncryption } from './secret-encryption.js';
 import type { FactorySecretEncryption } from './secret-encryption.js';
 import { handleServerError } from './server-error.js';
 import { resolveFactoryCredentialTenant, resolveFactoryModelPolicy } from './session/credential-policy.js';
-import { hydrateSessionDefaultModel } from './session/default-model-hydration.js';
 import { environmentSlugs, resolveSessionRepositories } from './session/environment-repositories.js';
 import { FactoryEnvironmentStateProcessor } from './session/environment-state-processor.js';
 import { createSourceControlSessionLookup } from './session/factory-session.js';
@@ -209,13 +208,13 @@ import { observeSessionFirstExec } from './session/first-exec-capture.js';
 import { observeSessionFirstMessage } from './session/first-message-capture.js';
 import { liveSessionsTouchingTheFeed } from './session/live-sessions.js';
 import type { LiveSessions } from './session/live-sessions.js';
-import { hydrateSessionMemorySettings } from './session/memory-settings-hydration.js';
 import { hasResolvedOrg } from './session/org-seed.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
 import { recordRunRepositoryChoice, selfReviewApprovedHead } from './session/self-review-gate.js';
+import { registerSessionHydration } from './session/session-hydration.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
 import { createSessionActivityMiddleware, SessionUnloader } from './session/session-unloader.js';
 import type { IdleSessionUnloadOptions } from './session/session-unloader.js';
@@ -2939,28 +2938,14 @@ export class MastraFactory {
       instrumentSessionFirstOutput(session);
     });
 
-    // Blocking: `createSession` awaits the organization seed so per-invocation
-    // memory settings and knowledge capture use the correct tenant immediately.
-    prepared.base.controller.onSessionCreated(
-      session =>
-        hydrateSessionMemorySettings(session, {
-          sourceControl: { sessions: sourceControlSessions },
-        }),
-      { blocking: true },
-    );
-
-    // Personal default models seed interactive user sessions only. Active Factory
-    // run bindings are excluded and continue to use the project default model.
-    prepared.base.controller.onSessionCreated(
-      session =>
-        hydrateSessionDefaultModel(session, {
-          sourceControl: sourceControlSessions,
-          projects: factoryProjectsStorage,
-          workItems: workItemsStorage,
-          modelDefaults: modelDefaultsStorage,
-        }),
-      { blocking: true },
-    );
+    // Blocking: `createSession` awaits the organization seed, the personal
+    // default model and the Factory project restore, in that order.
+    registerSessionHydration(prepared.base.controller, {
+      sourceControlSessions,
+      projects: factoryProjectsStorage,
+      workItems: workItemsStorage,
+      modelDefaults: modelDefaultsStorage,
+    });
 
     // Factory tools fall in the SDK's `mcp` category (default `ask`); allow the
     // no-approval ones per session before the session's first turn.
