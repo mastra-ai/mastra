@@ -21,6 +21,8 @@ export interface SkillEditorFieldsProps {
   readOnly?: boolean;
   /** Notices drawn between the description and the instructions. */
   notices?: React.ReactNode;
+  /** The skill's own file paths, such as `examples/table.md`: typing `@` in the instructions suggests them. */
+  files?: readonly string[];
 }
 
 /** Inline name, description and markdown instructions of a skill. Hosts own loading and saving. */
@@ -33,6 +35,7 @@ export function SkillEditorFields({
   onInstructionsChange,
   readOnly = false,
   notices,
+  files,
 }: SkillEditorFieldsProps) {
   return (
     <div className="flex flex-col gap-8">
@@ -75,7 +78,7 @@ export function SkillEditorFields({
           />
         </Txt>
       </div>
-      <SkillInstructionsField value={instructions} readOnly={readOnly} onChange={onInstructionsChange} />
+      <SkillInstructionsField value={instructions} readOnly={readOnly} files={files} onChange={onInstructionsChange} />
     </div>
   );
 }
@@ -83,10 +86,12 @@ export function SkillEditorFields({
 function SkillInstructionsField({
   value,
   readOnly,
+  files,
   onChange,
 }: {
   value: string;
   readOnly: boolean;
+  files?: readonly string[];
   onChange: (value: string) => void;
 }) {
   if (readOnly && value) return <MarkdownRenderer>{value}</MarkdownRenderer>;
@@ -102,6 +107,7 @@ function SkillInstructionsField({
       aria-label="Instructions"
       value={value}
       placeholder="Write the instructions agents follow"
+      files={files}
       onChange={onChange}
       variant="inline"
     />

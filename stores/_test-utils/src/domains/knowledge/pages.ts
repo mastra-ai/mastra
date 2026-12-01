@@ -387,6 +387,185 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await at(acme.id, ['archive', 'policies', 'refund'])).toBe(refund.id);
       });
 
+      describe('re-key on move (stores reporting supportsPageRekey)', () => {
+        const rekey = () => store.getCapabilities().supportsPageRekey === true;
+        const at = (scopeId: string, path: string[]) =>
+          store.getPageByPath({ scopeId, path, read: 'all' }).then(found => found?.id ?? null);
+
+        it('renames a page in place and its subtree follows, as delete and create at the new key would place it', async ctx => {
+          if (!rekey()) ctx.skip();
+          const acme = await scope('org:acme', ORG);
+          const docs = await page(acme.id, 'Docs', { key: 'docs' });
+          const guide = await page(docs.id, 'Guide', { key: 'guide' });
+          const step = await page(guide.id, 'Step', { key: 'step' });
+          const gone = await page(guide.id, 'Gone', { key: 'gone' });
+          await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+
+          const moved = await store.movePage({
+            id: guide.id,
+            expectedVersion: 1,
+            parentId: docs.id,
+            key: 'tutorial',
+            position: guide.position,
+            provenance: host,
+          });
+          expect(moved).toMatchObject({ id: guide.id, key: 'tutorial', parentId: docs.id, version: 2 });
+          expect(moved.position).toBe(guide.position);
+          expect(await at(acme.id, ['docs', 'guide'])).toBeNull();
+          expect(await at(acme.id, ['docs', 'tutorial'])).toBe(guide.id);
+          expect(await at(acme.id, ['docs', 'tutorial', 'step'])).toBe(step.id);
+          expect(await at(acme.id, ['docs', 'guide', 'step'])).toBeNull();
+          expect(await store.getPage({ id: step.id, read: 'all' })).toMatchObject({ key: 'step', version: 1 });
+          expect(await store.getPageParents({ parentId: step.id, read: 'all' })).toMatchObject([
+            { id: step.id },
+            { id: guide.id, key: 'tutorial' },
+            { id: docs.id },
+            { id: acme.id },
+          ]);
+          // The freed key is free again.
+          await expect(page(docs.id, 'New guide', { key: 'guide' })).resolves.toMatchObject({ key: 'guide' });
+        });
+
+        it('moves a page to a new parent and key in one write, and gives a keyless page a key', async ctx => {
+          if (!rekey()) ctx.skip();
+          const acme = await scope('org:acme', ORG);
+          const globex = await scope('org:globex', ORG);
+          const a = await page(acme.id, 'A', { key: 'a' });
+          const child = await page(a.id, 'Child', { key: 'c' });
+          const bare = await page(acme.id, 'Bare');
+          const moved = await store.movePage({
+            id: a.id,
+            expectedVersion: 1,
+            parentId: globex.id,
+            key: 'b',
+            provenance: host,
+          });
+          expect(moved).toMatchObject({ key: 'b', parentId: globex.id, scopeId: globex.id });
+          expect(await at(globex.id, ['b', 'c'])).toBe(child.id);
+          expect(await at(acme.id, ['a'])).toBeNull();
+          expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({ scopeId: globex.id });
+
+          await store.movePage({ id: bare.id, expectedVersion: 1, parentId: acme.id, key: 'bare', provenance: host });
+          expect(await at(acme.id, ['bare'])).toBe(bare.id);
+        });
+
+        it('refuses a new key that a live sibling holds, or that is not a valid key, changing nothing', async ctx => {
+          if (!rekey()) ctx.skip();
+          const acme = await scope('org:acme', ORG);
+          const x = await page(acme.id, 'X', { key: 'x' });
+          const y = await page(acme.id, 'Y', { key: 'y' });
+          await rejectsNamed(
+            store.movePage({ id: x.id, expectedVersion: 1, parentId: acme.id, key: 'y', provenance: host }),
+            'KnowledgePageKeyConflictError',
+          );
+          for (const key of ['', 'a/b', 'a#b', 'a%2F']) {
+            await expect(
+              store.movePage({ id: x.id, expectedVersion: 1, parentId: acme.id, key, provenance: host }),
+            ).rejects.toThrow(/Knowledge page key/);
+          }
+          await rejectsNamed(
+            store.movePage({ id: x.id, expectedVersion: 7, parentId: acme.id, key: 'z', provenance: host }),
+            'KnowledgeConflictError',
+          );
+          expect(await store.getPage({ id: x.id, read: 'all' })).toMatchObject({ key: 'x', version: 1 });
+          expect(await at(acme.id, ['y'])).toBe(y.id);
+          expect(await at(acme.id, ['z'])).toBeNull();
+          // Its own key is no clash: re-keying to the key it has is a plain move.
+          await expect(
+            store.movePage({ id: x.id, expectedVersion: 1, parentId: acme.id, key: 'x', provenance: host }),
+          ).resolves.toMatchObject({ key: 'x', version: 2 });
+        });
+
+        it('applies a re-keying move in a batch as movePage would, one by one', async ctx => {
+          if (!rekey() || !store.applyPageWrites) ctx.skip();
+          const acme = await scope('org:acme', ORG);
+          const docs = await page(acme.id, 'Docs', { key: 'docs' });
+          const guide = await page(docs.id, 'Guide', { key: 'guide' });
+          const step = await page(guide.id, 'Step', { key: 'step' });
+          const other = await page(docs.id, 'Other', { key: 'other' });
+          await store.applyPageWrites!({
+            writes: [
+              {
+                op: 'move',
+                id: guide.id,
+                fromScopeId: acme.id,
+                expectedVersion: 1,
+                parentId: docs.id,
+                scopeId: acme.id,
+                depth: 2,
+                position: guide.position,
+                key: 'tutorial',
+                provenance: host,
+              },
+              // A later move may take the key the first one freed, as it could one by one.
+              {
+                op: 'move',
+                id: other.id,
+                fromScopeId: acme.id,
+                expectedVersion: 1,
+                parentId: docs.id,
+                scopeId: acme.id,
+                depth: 2,
+                position: other.position,
+                key: 'guide',
+                provenance: host,
+              },
+            ],
+          });
+          expect(await store.getPage({ id: guide.id, read: 'all' })).toMatchObject({ key: 'tutorial', version: 2 });
+          expect(await at(acme.id, ['docs', 'tutorial', 'step'])).toBe(step.id);
+          expect(await at(acme.id, ['docs', 'guide'])).toBe(other.id);
+
+          // A re-key onto a key still held is refused, and nothing in the batch applies.
+          await expect(
+            store.applyPageWrites!({
+              writes: [
+                {
+                  op: 'update',
+                  id: step.id,
+                  scopeId: acme.id,
+                  expectedVersion: 1,
+                  name: 'Renamed',
+                  provenance: host,
+                },
+                {
+                  op: 'move',
+                  id: guide.id,
+                  fromScopeId: acme.id,
+                  expectedVersion: 2,
+                  parentId: docs.id,
+                  scopeId: acme.id,
+                  depth: 2,
+                  position: guide.position,
+                  key: 'guide',
+                  provenance: host,
+                },
+              ],
+            }),
+          ).rejects.toThrow();
+          expect(await store.getPage({ id: guide.id, read: 'all' })).toMatchObject({ key: 'tutorial', version: 2 });
+          expect(await store.getPage({ id: step.id, read: 'all' })).toMatchObject({ name: 'Step', version: 1 });
+          await expect(
+            store.applyPageWrites!({
+              writes: [
+                {
+                  op: 'move',
+                  id: guide.id,
+                  fromScopeId: acme.id,
+                  expectedVersion: 2,
+                  parentId: docs.id,
+                  scopeId: acme.id,
+                  depth: 2,
+                  position: guide.position,
+                  key: 'a/b',
+                  provenance: host,
+                },
+              ],
+            }),
+          ).rejects.toThrow(/Knowledge page key/);
+        });
+      });
+
       it('stops a path at a deleted page', async () => {
         const acme = await scope('org:acme', ORG);
         const policies = await page(acme.id, 'Policies', { key: 'policies' });
@@ -626,6 +805,28 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(found[3]?.id).not.toBe(f.gone.id);
         expect(found[4]).toBeNull();
         expect(await store.getPagesByPaths!({ scopeId: f.acme.id, paths: [], read: 'all' })).toEqual([]);
+      });
+
+      it('getPagesAtPaths answers as getPageByPath for each scope and path, across scopes, in input order', async ctx => {
+        if (!store.getPagesAtPaths) ctx.skip();
+        const f = await fixture();
+        await page(f.a.id, 'Gone', { key: 'gone' });
+        const paths = [['a', 'b', 'c'], ['a'], ['a', 'missing'], ['a', 'gone'], ['missing', 'b'], [], ['a', 'b']];
+        const lookups = [f.acme.id, f.globex.id, 'missing-scope'].flatMap(scopeId =>
+          paths.map(path => ({ scopeId, path })),
+        );
+        lookups.push(lookups[0]!, { scopeId: f.globex.id, path: ['g'] });
+        for (const [, r] of reads) {
+          const found = await store.getPagesAtPaths!({ lookups, read: r });
+          expect(found).toHaveLength(lookups.length);
+          for (const [i, lookup] of lookups.entries()) {
+            expect(found[i]).toEqual(await store.getPageByPath({ ...lookup, read: r }));
+          }
+        }
+        const found = await store.getPagesAtPaths!({ lookups, read: 'all' });
+        expect(found[0]?.id).toBe(f.c.id);
+        expect(found.at(-1)?.id).toBe(f.g.id);
+        expect(await store.getPagesAtPaths!({ lookups: [], read: 'all' })).toEqual([]);
       });
 
       it('findPagesByNames answers as findPagesByName for each name', async ctx => {
@@ -2511,6 +2712,68 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const plain = await store.listPins({ audience: ['org:acme'], read: acmeRead });
         expect(plain.pins).toHaveLength(5);
         expect(plain.total).toBeUndefined();
+      });
+
+      it('listPinsByTier ranks pins as listPins tier by tier, newest first in a tier, each pin once', async ctx => {
+        if (!store.listPinsByTier) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const secret = await scope('org:secret', ORG);
+        const acmeRead = read(['org:acme']);
+        const pinned: Array<{ id: string }> = [];
+        const pin = async (name: string, body: string, audience: string[], kind?: 'list') => {
+          const p = await page(acme.id, name, { body });
+          await store.addPinAudience({ pageId: p.id, audience, createdBy: 'agent:alex', ...(kind ? { kind } : {}) });
+          pinned.push(p);
+          await new Promise(resolve => setTimeout(resolve, 15));
+          return p;
+        };
+        await pin('Low old', 'low', ['team:low']);
+        await pin('High old', 'high', ['agent:sam']);
+        const both = await pin('Both', 'both', ['team:low', 'agent:sam']);
+        await pin('Low empty', ' ', ['team:low']);
+        const excluded = await pin('Low excluded', 'excluded', ['team:low']);
+        await pin('Low listing', '', ['team:low'], 'list');
+        await pin('Untiered', 'none', ['team:other']);
+        await pin('High new', 'high', ['agent:sam', 'agent:kim']);
+        await pin('Low new', 'low', ['team:low']);
+        const hidden = await page(secret.id, 'Hidden', { body: 'Secret.' });
+        await store.addPinAudience({ pageId: hidden.id, audience: ['agent:sam'], createdBy: 'agent:alex' });
+        void both;
+
+        const tiers = [['agent:sam', 'agent:kim'], ['team:low']];
+        const base = { read: acmeRead, withBody: true, excludePageIds: [excluded.id] };
+        // The reference: the tier loop pinned delivery ran before this method.
+        const reference = async (want: number) => {
+          const out: string[] = [];
+          for (const audience of tiers) {
+            for (const listed of (await store.listPins({ ...base, audience, limit: 100 })).pins) {
+              if (!out.includes(listed.id) && out.length < want) out.push(listed.id);
+            }
+          }
+          return out;
+        };
+        const total = (await store.listPins({ ...base, audience: tiers.flat(), count: true })).total;
+        for (const want of [1, 2, 3, 4, 5, 6, 10]) {
+          const ranked = await store.listPinsByTier!({ ...base, tiers, limit: want, count: true });
+          expect(ranked.pins.map(listed => listed.id)).toEqual(await reference(want));
+          expect(ranked.total).toBe(total);
+        }
+        const ranked = await store.listPinsByTier!({ ...base, tiers, limit: 10 });
+        expect(ranked.pins.map(listed => listed.pageName)).toEqual([
+          'High new',
+          'Both',
+          'High old',
+          'Low new',
+          'Low listing',
+          'Low old',
+        ]);
+        expect(ranked.pins.find(listed => listed.pageName === 'Low listing')?.kind).toBe('list');
+        expect(ranked.total).toBeUndefined();
+        expect(await store.listPinsByTier!({ ...base, tiers: [], limit: 10, count: true })).toEqual({
+          pins: [],
+          total: 0,
+        });
+        expect((await store.listPinsByTier!({ ...base, tiers: [['team:nobody']], count: true })).total).toBe(0);
       });
 
       it('gets readable live pages by id in one call', async () => {

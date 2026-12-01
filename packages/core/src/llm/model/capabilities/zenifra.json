@@ -33,7 +33,48 @@
     "zenifra/qwen3.8-max"
   ],
   "reasoning": {
+    "zenifra/glm-5.1": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zenifra/kimi-k2.5": [
+      {
+        "type": "toggle"
+      }
+    ],
     "zenifra/qwen3.6-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "zenifra/glm-5.2": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "zenifra/qwen3.6-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "zenifra/kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zenifra/qwen3.7-plus": [
       {
         "type": "toggle"
       },
@@ -53,44 +94,7 @@
         "type": "budget_tokens"
       }
     ],
-    "zenifra/glm-5.2": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "zenifra/deepseek-v4-pro": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zenifra/qwen3.6-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "zenifra/kimi-k2.5": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zenifra/kimi-k3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zenifra/qwen3.7-plus": [
+    "zenifra/qwen3.7-max": [
       {
         "type": "toggle"
       },
@@ -107,19 +111,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "zenifra/qwen3.7-max": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "zenifra/glm-5.1": [
-      {
-        "type": "toggle"
-      }
-    ],
     "zenifra/qwen3.8-max": [
       {
         "type": "toggle"
@@ -130,6 +121,15 @@
       },
       {
         "type": "budget_tokens"
+      }
+    ],
+    "zenifra/deepseek-v4-pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

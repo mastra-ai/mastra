@@ -4,7 +4,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 
 const STATE_ID = 'factory-environment';
 
-export type EnvironmentRepositorySetupStatus = 'ok' | 'failed' | 'skipped';
+export type EnvironmentRepositorySetupStatus = 'ok' | 'failed' | 'skipped' | 'not built';
 
 /** One repository of the booted environment as the agent is told about it: never a token or a clone URL. */
 export interface SessionEnvironmentRepositoryState {
@@ -14,10 +14,22 @@ export interface SessionEnvironmentRepositoryState {
   /** The branch the checkout ended on after boot; `null` when it stays detached. */
   branch: string | null;
   defaultBranch: string;
-  /** `ok` ran or was already set up, `failed` exited non-zero, `skipped` has no setup command. */
+  /**
+   * `ok` ran or was already set up, `failed` exited non-zero, `skipped` has no
+   * setup command, `not built` is waiting for the next environment build.
+   */
   setupStatus: EnvironmentRepositorySetupStatus;
+  /** Why the environment build couldn't provide this repository; never a credential. */
+  buildError?: string;
   /** The change request this session opened in the repository, once it has. */
   changeRequestUrl?: string;
+  /**
+   * The commit the environment build ran this repository's setup command on,
+   * when the session's sandbox was created from that build.
+   */
+  builtCommit?: string;
+  /** The checkout's commit at boot, kept only when it differs from `builtCommit`. */
+  checkoutCommit?: string;
 }
 
 export interface SessionEnvironmentState {
@@ -82,8 +94,19 @@ export function setSessionEnvironmentNote(sessionId: string, note: string | null
   entry.state = note ? { ...rest, note } : rest;
 }
 
+// What the agent is told about the build its sandbox booted from; kept apart
+// from the state, which every boot records afresh.
+const buildNotes = new Map<string, string>();
+
+/** Set or clear what the agent is told about the environment build its sandbox runs. */
+export function setSessionEnvironmentBuildNote(sessionId: string, note: string | null): void {
+  if (note) buildNotes.set(sessionId, note);
+  else buildNotes.delete(sessionId);
+}
+
 export function clearSessionEnvironment(sessionId: string): void {
   environments.delete(sessionId);
+  buildNotes.delete(sessionId);
 }
 
 export function peekSessionEnvironment(sessionId: string): SessionEnvironmentState | undefined {
@@ -97,6 +120,7 @@ export function peekSessionEnvironmentTeardown(sessionId: string): SessionEnviro
 
 export function __clearSessionEnvironmentsForTests(): void {
   environments.clear();
+  buildNotes.clear();
 }
 
 function escapeText(value: string): string {
@@ -141,14 +165,23 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
     const state = environments.get(sessionId)?.state;
     if (!state) return;
     const untrusted = isUntrustedCheckout(args.requestContext);
-    const cacheKey = environmentCacheKey(state) + (untrusted ? ':untrusted' : '');
+    const buildNote = buildNotes.get(sessionId);
+    const cacheKey =
+      environmentCacheKey(state) +
+      (buildNote ? `:${environmentCacheKey({ ...state, note: buildNote })}` : '') +
+      (untrusted ? ':untrusted' : '');
     const hasBase = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
     const lines = state.repositories.map(
       (repo, index) =>
         `${index + 1}. ${escapeText(repo.slug)} at ${escapeText(repo.dir)} on ${escapeText(repo.branch ?? '(detached)')} (default ${escapeText(repo.defaultBranch)}, setup ${repo.setupStatus})` +
-        (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : ''),
+        (repo.builtCommit ? `, setup ran at ${escapeText(repo.builtCommit.slice(0, 12))}` : '') +
+        (repo.builtCommit && repo.checkoutCommit
+          ? `; the checkout is at ${escapeText(repo.checkoutCommit.slice(0, 12))}, so build output and installed dependencies may be out of date`
+          : '') +
+        (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : '') +
+        (repo.buildError ? `\n   ${escapeText(repo.buildError)}` : ''),
     );
     const only = state.repositories.length === 1 ? state.repositories[0] : undefined;
     const contents =
@@ -160,6 +193,7 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
       (untrusted
         ? ''
         : "\nA directory's AGENTS.md loads after you open a file there with view or an edit tool, not through execute_command. Before your first change in a directory, read any AGENTS.md in it or its parent directories you have not seen yet.") +
+      (buildNote ? `\n${escapeText(buildNote)}` : '') +
       (state.note ? `\n${escapeText(state.note)}` : '');
     return {
       id: STATE_ID,

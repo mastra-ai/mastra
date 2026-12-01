@@ -20,8 +20,10 @@ export async function runAcpServer(createSession: AcpSessionFactory): Promise<vo
       },
     );
   };
+  // MCP clients leave signals to the host here, so cover SIGHUP too or a closed terminal skips MCP disconnect.
   process.on('SIGINT', handleSignal);
   process.on('SIGTERM', handleSignal);
+  process.on('SIGHUP', handleSignal);
   try {
     const connection = new AgentSideConnection(
       conn => {
@@ -37,6 +39,7 @@ export async function runAcpServer(createSession: AcpSessionFactory): Promise<vo
     } finally {
       process.off('SIGINT', handleSignal);
       process.off('SIGTERM', handleSignal);
+      process.off('SIGHUP', handleSignal);
     }
   }
 }

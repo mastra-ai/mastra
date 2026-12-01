@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { Agent } from '../agent';
 import {
   abandonDurableAgentExecutions,
@@ -1049,10 +1051,7 @@ function isRecoveryRestartable(workflow: AnyWorkflow): boolean {
  * });
  * ```
  *
- * @see For documentation bundled with your installed package, locate
- * `@mastra/core/package.json` with your project's resolver or package-manager
- * tooling, then read `dist/docs/SKILL.md` from that package root and follow its
- * reference links. Use package-manager tools for virtual or archived packages.
+ * @see Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types.
  *
  * @see [Mastra documentation](https://mastra.ai/reference/core/mastra-class)
  * if packaged docs are unavailable.
@@ -2001,9 +2000,9 @@ export class Mastra<
 
         this.#storageFallbackWarningPending = false;
         this.#logger?.warn(
-          'No `storage` configured on Mastra — falling back to an in-memory store. ' +
-            'In-memory storage is not durable: all data is lost on restart, and it is not safe for production. ' +
-            'Configure a persistent storage adapter (e.g. @mastra/libsql, @mastra/pg, @mastra/cloudflare). See https://mastra.ai/docs/storage',
+          'No `storage` configured on Mastra, using in-memory storage. Data is lost on restart. ' +
+            'Fine for local development; for production see https://mastra.ai/docs/storage. ' +
+            'To opt in and hide this warning, pass `storage: new InMemoryStore()` (import from `@mastra/core/storage`).',
         );
       });
     }
@@ -8183,6 +8182,12 @@ export class Mastra<
     }
 
     for (const worker of targets) {
+      // A sequential repeated `startWorkers()` must not reinitialize a worker
+      // that is already running: `SchedulerWorker.init()` replaces its
+      // scheduler with a fresh, never-started instance, so `stopWorkers()`
+      // would stop the replacement and orphan the original tick loop (#31010).
+      // Guard before `init()`, matching the lazy startup path.
+      if (worker.isRunning) continue;
       await worker.init(deps);
       await worker.start();
     }
