@@ -1,0 +1,7 @@
+---
+'@mastra/core': patch
+---
+
+Reject agent memory thread and resource IDs that contain a lone UTF-16 surrogate. Such an ID made a derived-ID encoder throw `URIError: URI malformed`, which surfaced as an HTTP 500. The resolved identity is now validated at the end of agent scope resolution and fails as a client error (HTTP 400) instead, without changing how well-formed IDs — including non-BMP characters — are used.
+
+Fixes #31726.
