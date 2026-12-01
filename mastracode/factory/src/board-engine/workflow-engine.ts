@@ -505,15 +505,13 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   async holdsWhereTheyAre(): Promise<(card: Pick<Card, 'id' | 'board' | 'stages'>) => boolean> {
     const records = new Map<string, FactoryCardRunRecord>();
     if (this.workflow.mastra) {
-      for (let page = 0; ; page++) {
-        const { runs } = await this.workflow.listWorkflowRuns({ status: 'suspended', perPage: RUNS_PAGE, page });
-        for (const run of runs) {
-          const record = recordOf(run.snapshot);
-          if (record && run.runId.startsWith(`${FACTORY_BOARD_WORKFLOW_ID}:`)) {
-            records.set(run.runId.slice(FACTORY_BOARD_WORKFLOW_ID.length + 1), record);
-          }
+      // In one query: each page would cost a round trip and a count of every run.
+      const { runs } = await this.workflow.listWorkflowRuns({ status: 'suspended' });
+      for (const run of runs) {
+        const record = recordOf(run.snapshot);
+        if (record && run.runId.startsWith(`${FACTORY_BOARD_WORKFLOW_ID}:`)) {
+          records.set(run.runId.slice(FACTORY_BOARD_WORKFLOW_ID.length + 1), record);
         }
-        if (runs.length < RUNS_PAGE) break;
       }
     }
     return card => this.#holdsWhereItIs(card, records.get(card.id));

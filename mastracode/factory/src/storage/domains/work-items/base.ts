@@ -515,6 +515,12 @@ export interface Card extends BoardItemRow {
   description: string | null;
 }
 
+/** Where a card sits, as {@link WorkItemsStorage.listPlacements} reads it. */
+export interface CardPlacement extends Pick<BoardItemRow, 'id' | 'orgId' | 'factoryProjectId' | 'board' | 'stages'> {
+  /** Stored on the retired Review board or in its stage, which {@link WorkItemsStorage.list} may read otherwise. */
+  storedAsLegacy: boolean;
+}
+
 export interface BoardItemRow {
   workItemId: string;
   parentBoardItemId: string | null;
@@ -2113,6 +2119,31 @@ export class WorkItemsStorage extends FactoryStorageDomain {
    */
   async listShared({ orgId, factoryProjectId }: { orgId: string; factoryProjectId: string }): Promise<readonly Card[]> {
     return (await this.#listCached(orgId, factoryProjectId)).items;
+  }
+
+  /**
+   * Where every card of every project sits, in one read, for a walk over all cards that needs no
+   * more of them. A card stored on the retired Review board, or in its stage with no board, reads
+   * here as it is stored, not as {@link list} shows it. Nothing while legacy cards may still lack split rows.
+   */
+  async listPlacements(): Promise<CardPlacement[] | undefined> {
+    if (this.#legacyMode || this.#split.pending) return undefined;
+    const rows = await super.ops.findMany<{
+      id: string;
+      org_id: string;
+      factory_project_id: string;
+      board: string | null;
+      stages: WorkItemStage[];
+    }>(FACTORY_BOARD_ITEMS_SCHEMA.name, {});
+    return rows.map(row => ({
+      id: row.id,
+      orgId: row.org_id,
+      factoryProjectId: String(row.factory_project_id),
+      board: row.board,
+      stages: row.stages,
+      // A pull request with no board may sit in Review's stage, which the board reads as Work's.
+      storedAsLegacy: row.board === LEGACY_REVIEW_BOARD || (row.board === null && row.stages.includes('review')),
+    }));
   }
 
   /**

@@ -2649,8 +2649,11 @@ describe('the workflow board engine', () => {
 
       await engine.adopt(card(item.id));
       read.mockClear();
+      const listed = vi.spyOn(engine.workflow, 'listWorkflowRuns');
       const held = await engine.holdsWhereTheyAre();
       expect(read).not.toHaveBeenCalled();
+      // One unpaged read: each page would cost a query and a count of every run.
+      expect(listed.mock.calls).toEqual([[{ status: 'suspended' }]]);
       expect(held({ id: item.id, board: item.board, stages: ['planning'] })).toBe(true);
       // Moved on without this engine, or on another board's phase of the same name: not where its run holds it.
       expect(held({ id: item.id, board: item.board, stages: ['execute'] })).toBe(false);

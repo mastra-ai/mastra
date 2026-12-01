@@ -1,7 +1,7 @@
 import { boardForWorkItem } from '../boards/index.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { FactoryProject } from '../storage/domains/projects/base.js';
-import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { Card, CardPlacement, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryBoardEngine, FactoryBoardEngineContext } from './engine.js';
 
 /** Cards adopted at once: each reads a few rows and resumes its run once. */
@@ -30,7 +30,7 @@ export async function adoptOpenCards({
 }: {
   engine: FactoryBoardEngine;
   projects: { listAll(): Promise<FactoryProject[]> };
-  workItems: Pick<WorkItemsStorage, 'listShared'>;
+  workItems: Pick<WorkItemsStorage, 'listShared'> & Partial<Pick<WorkItemsStorage, 'listPlacements'>>;
   boards: FactoryBoardEngineContext['boards'];
   signal?: AbortSignal;
 }): Promise<AdoptOpenCardsResult> {
@@ -39,13 +39,31 @@ export async function adoptOpenCards({
   const source = toBoardSource(boards);
   // One read of every card's run, so a card already held costs no read of its own.
   const held = (await engine.holdsWhereTheyAre?.()) ?? (() => false);
+  // And one of where every card sits, so a project whose cards are all held costs no read of its own.
+  const placed = new Map<string, CardPlacement[]>();
+  const placements = await workItems.listPlacements?.();
+  for (const card of placements ?? []) {
+    const key = `${card.orgId}\0${card.factoryProjectId}`;
+    placed.set(key, [...(placed.get(key) ?? []), card]);
+  }
   for (const project of await projects.listAll()) {
     if (signal?.aborted) break;
     const scope = { orgId: project.orgId, factoryProjectId: project.id };
-    let open: Awaited<ReturnType<typeof workItems.listShared>>;
+    let open: readonly Pick<Card, 'id' | 'board' | 'stages'>[];
     try {
+      let cards: readonly Pick<Card, 'id' | 'board' | 'stages'>[] | undefined;
+      if (placements) {
+        const stored = placed.get(`${project.orgId}\0${project.id}`) ?? [];
+        // A card stored the retired Review board's way is read the way the board shows it.
+        if (!stored.some(card => card.storedAsLegacy)) cards = stored;
+      }
+      cards ??= await workItems.listShared(scope);
+      if (cards.every(held)) {
+        result.skipped += cards.length;
+        continue;
+      }
       const registry = await source.load(scope);
-      open = (await workItems.listShared(scope)).filter(item => {
+      open = cards.filter(item => {
         const phase = item.stages.length === 1 ? item.stages[0] : undefined;
         const kind = phase ? registry.get(boardForWorkItem(item))?.phaseKind(phase) : undefined;
         if (kind && kind !== 'terminal' && !held(item)) return true;
