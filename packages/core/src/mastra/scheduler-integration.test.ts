@@ -521,6 +521,51 @@ describe('Mastra — workflow scheduler integration', () => {
     expect(mastra.scheduler!.isRunning).toBe(false);
   });
 
+  it('keeps one scheduler across repeated startWorkers calls and stops it', async () => {
+    const mastra = new Mastra({
+      logger: false,
+      ...withoutNotificationDispatch,
+      storage: new MockStore(),
+      scheduler: { enabled: true, tickIntervalMs: 20 },
+    });
+
+    let originalScheduler: Mastra['scheduler'];
+    let exposedAfterSecondStart: Mastra['scheduler'];
+    try {
+      await mastra.startWorkers();
+      await waitForScheduler(mastra);
+      originalScheduler = mastra.scheduler;
+      expect(originalScheduler).toBeDefined();
+
+      // A second sequential startup must not replace the active scheduler with
+      // a fresh, unreferenced instance (the #31010 orphan): the replacement is
+      // never started, so `stopWorkers()` can only stop it while the original
+      // object keeps its tick loop alive.
+      await mastra.startWorkers();
+      exposedAfterSecondStart = mastra.scheduler;
+
+      await mastra.stopWorkers();
+
+      expect(exposedAfterSecondStart).toBe(originalScheduler);
+      expect(originalScheduler!.isRunning).toBe(false);
+      expect(mastra.getWorker('scheduler')?.isRunning).toBe(false);
+    } finally {
+      // Direct cleanup is mandatory: on the unfixed baseline the second
+      // startWorkers() orphans the original scheduler, so stopWorkers() only
+      // stops the replacement and the original keeps its timer alive. Without
+      // stopping it here the red regression would leak an active interval.
+      await mastra.stopWorkers().catch(() => {});
+      if (originalScheduler?.isRunning) await originalScheduler.stop().catch(() => {});
+      if (
+        exposedAfterSecondStart &&
+        exposedAfterSecondStart !== originalScheduler &&
+        exposedAfterSecondStart.isRunning
+      ) {
+        await exposedAfterSecondStart.stop().catch(() => {});
+      }
+    }
+  });
+
   describe('upsert on redeploy', () => {
     const buildScheduledWorkflow = (cfg: {
       cron: string;

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
-import type { KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
+import { checkKnowledgeSchemas } from '../storage/domains/knowledge';
+import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
 import type { KnowledgeNote, KnowledgePage } from '../storage/domains/knowledge/pages';
 import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
@@ -58,6 +59,8 @@ import { reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
+import { KnowledgeSchemaRuntime } from './schema-runtime';
+import type { KnowledgeResolvedItemSchema } from './schema-runtime';
 import { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeAccessExplanation } from './scope-runtime';
 
@@ -106,6 +109,7 @@ export class Knowledge extends MastraBase {
   #storageSource?: MastraCompositeStore;
   #storagePromise?: Promise<KnowledgeStorage>;
   #runtime: KnowledgeScopeRuntime;
+  readonly #schemas: KnowledgeSchemaRuntime;
   #tools: { read: boolean; write: boolean; maxTokens?: number };
   #pins: false | PinBudget;
   #instructions?: KnowledgeInstructionsOption;
@@ -181,6 +185,11 @@ export class Knowledge extends MastraBase {
       () => this.getStorage(),
       message => this.logger.warn(message),
     );
+    this.#schemas = new KnowledgeSchemaRuntime(
+      config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
+      () => this.getStorage(),
+      message => this.logger.warn(message),
+    );
     if (this.#pins) this.#warnOnPinOvercommit(this.#pins);
     this.hasOwnStorage = config.storage !== undefined;
     if (config.storage) {
@@ -194,6 +203,26 @@ export class Knowledge extends MastraBase {
    * rules reach in one hop. Undeclared principals throw; an empty list reads nothing. Never `'all'`.
    * Pass the result as `read` to the store's read methods.
    */
+  /**
+   * The property schema `name` resolves to: config `propertySchemas` first, then the store's own
+   * (`getSchemas()`), or null when neither declares it. Pass it as `resolvedSchema` to item writes.
+   *
+   * @experimental
+   */
+  async schema(name: string): Promise<KnowledgePropertySchema | null> {
+    return this.#schemas.schema(name);
+  }
+
+  /**
+   * A sequence's stored `itemSchema` name as reads return it: `{ name, resolved, schemaMissing }`,
+   * or null when it names none. Resolved now, so readers see the current schema.
+   *
+   * @experimental
+   */
+  async itemSchema(name: string | null): Promise<KnowledgeResolvedItemSchema | null> {
+    return this.#schemas.itemSchema(name);
+  }
+
   async readScopeFor(principals: readonly string[]): Promise<KnowledgeReadScope> {
     await this.#runtime.resolve();
     return this.#runtime.readScopeFor(principals);
@@ -399,6 +428,7 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schema: name => this.#schemas.schema(name),
     };
   }
 
@@ -674,6 +704,7 @@ export type { PinEntry as KnowledgePinnedEntry } from './pinned';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
+export type { KnowledgeResolvedItemSchema } from './schema-runtime';
 export type {
   KnowledgePageTemplate,
   KnowledgePinnedList,

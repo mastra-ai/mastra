@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ModelPickerPanel } from './model-picker-panel';
+import { modelPickerStyles } from './model-picker-styles';
 import type { ModelPickerAddProvider, ModelPickerProvider, ModelPickerValue } from './model-picker-types';
 import { ProviderLogo } from './provider-logo';
 import { Button } from '@/ds/components/Button';
@@ -61,6 +62,8 @@ function TriggerMark({ blocked, icon }: { blocked: boolean; icon: ReactNode }) {
 }
 
 const defaultProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={14} />;
+// The phone sheet's rows and filters are touch-sized (44px), so its logos grow with them.
+const sheetProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={18} />;
 
 /**
  * One trigger for provider and model: a ghost button with the provider's icon and the model's name. It
@@ -212,7 +215,7 @@ export function ModelPicker({
       onSelect={select}
       customModel={customModel}
       initialProviderFilter={openOnSelectedProvider ? selectedProvider?.id : undefined}
-      renderProviderIcon={renderProviderIcon}
+      renderProviderIcon={sheet && renderProviderIcon === defaultProviderIcon ? sheetProviderIcon : renderProviderIcon}
       header={header}
       settings={settings}
       addProvider={addProvider}
@@ -257,7 +260,7 @@ export function ModelPicker({
       <PopoverContent
         side={side}
         align={align}
-        className="w-80 rounded-[calc(var(--radius-xl)+--spacing(1))] p-1"
+        className={modelPickerStyles.popup}
         // A touch open (e.g. a tablet) would raise the keyboard over the list; search stays one tap away.
         initialFocus={openType => openType !== 'touch'}
       >

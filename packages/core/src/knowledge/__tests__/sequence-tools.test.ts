@@ -35,7 +35,15 @@ describe('Knowledge sequence reads through the agent tools', () => {
     return written.page.id as string;
   }
   const post = (sequenceId: string, externalId: string, minute: number, body: string, extra = {}) =>
-    sequences.upsertItem({ sequenceId, externalId, occurredAt: at(minute), body, writtenBy: importer, ...extra });
+    sequences.upsertItem({
+      resolvedSchema: null,
+      sequenceId,
+      externalId,
+      occurredAt: at(minute),
+      body,
+      writtenBy: importer,
+      ...extra,
+    });
 
   beforeEach(async () => {
     const storage = new InMemoryStore();
@@ -112,6 +120,7 @@ describe('Knowledge sequence reads through the agent tools', () => {
   it("shows an item's title, type, links and properties, and leaves out a body it hasn't", async () => {
     const id = await sequence('org:acme', 'deploys');
     await sequences.upsertItem({
+      resolvedSchema: null,
       sequenceId: id,
       externalId: 'd1',
       occurredAt: at(1),
@@ -137,7 +146,13 @@ describe('Knowledge sequence reads through the agent tools', () => {
   it('reads a position sequence first-by-position, with its child pages as items, and refuses a time range', async () => {
     const written = await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' });
     await sequences.markSequence({ pageId: written.page.id, orderBy: 'position' });
-    await sequences.upsertItem({ sequenceId: written.page.id, externalId: 's1', title: 'Drain', writtenBy: importer });
+    await sequences.upsertItem({
+      resolvedSchema: null,
+      sequenceId: written.page.id,
+      externalId: 's1',
+      title: 'Drain',
+      writtenBy: importer,
+    });
     const child = await acme()('knowledge_page', {
       op: 'write',
       scope: 'org:acme',
@@ -145,7 +160,13 @@ describe('Knowledge sequence reads through the agent tools', () => {
       name: 'Restart the workers',
       body: 'Run the restart script.',
     });
-    await sequences.upsertItem({ sequenceId: written.page.id, externalId: 's3', title: 'Verify', writtenBy: importer });
+    await sequences.upsertItem({
+      resolvedSchema: null,
+      sequenceId: written.page.id,
+      externalId: 's3',
+      title: 'Verify',
+      writtenBy: importer,
+    });
 
     const read = await acme()('knowledge_read', { page: 'Runbook', sequence: {} });
     expect(read.sequence.items.map((item: Result) => item.title)).toEqual(['Drain', 'Restart the workers', 'Verify']);
