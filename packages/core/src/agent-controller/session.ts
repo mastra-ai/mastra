@@ -5163,6 +5163,9 @@ export class Session<TState = unknown> {
       if (error instanceof MastraError && error.id === 'AGENT_LIST_SUSPENDED_RUNS_NO_STORAGE') return;
       throw error;
     }
+    // The policy state is thread-scoped. If the session moved while storage was
+    // queried, a fresh queued recheck will evaluate the new active thread.
+    if (this.thread.getId() !== threadId) return;
     for (const run of runs) {
       for (const call of run.toolCalls) {
         const { toolCallId, toolName } = call;
@@ -5172,7 +5175,6 @@ export class Session<TState = unknown> {
         const policy = this.resolveRequiredToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
         handled.add(key);
-        this.#answeredParkedApprovals.add(key);
         const identity = {
           toolCallId,
           runId: run.runId,
@@ -5182,6 +5184,7 @@ export class Session<TState = unknown> {
         };
         if (policy === 'allow') await this.approveToolCall(identity);
         else await this.declineToolCall(identity);
+        this.#answeredParkedApprovals.add(key);
       }
     }
   }

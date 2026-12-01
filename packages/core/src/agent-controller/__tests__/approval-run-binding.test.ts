@@ -496,6 +496,61 @@ describe('prompt-derived authority is scoped to the gate owner', () => {
   });
 });
 
+describe('parked approval policy reconciliation', () => {
+  const suspendedRun = {
+    runs: [
+      {
+        runId: 'run-a',
+        toolCalls: [{ toolCallId: 'call-a', toolName: 'execute_command', requiresApproval: true }],
+      },
+    ],
+  } as any;
+
+  it('retries a stored approval when the first policy dispatch fails', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    session.permissions.setForTool({ toolName: 'execute_command', policy: 'allow' });
+    await session.applyToolPolicyToParkedApprovals();
+
+    vi.spyOn(agent, 'listSuspendedRuns').mockResolvedValue(suspendedRun);
+    const sendToolApproval = vi
+      .spyOn(agent, 'sendToolApproval')
+      .mockRejectedValueOnce(new Error('storage unavailable'))
+      .mockResolvedValue({ accepted: true, runId: 'run-a' });
+
+    await session.applyToolPolicyToParkedApprovals();
+    await session.applyToolPolicyToParkedApprovals();
+
+    expect(sendToolApproval).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not apply another thread policy after suspended-run discovery', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    session.permissions.setForTool({ toolName: 'execute_command', policy: 'deny' });
+    await session.applyToolPolicyToParkedApprovals();
+
+    const discovery = Promise.withResolvers<typeof suspendedRun>();
+    vi.spyOn(agent, 'listSuspendedRuns').mockReturnValue(discovery.promise);
+    const approveToolCall = vi.spyOn(session, 'approveToolCall').mockResolvedValue(undefined);
+
+    const recheck = session.applyToolPolicyToParkedApprovals();
+    await vi.waitFor(() => expect(agent.listSuspendedRuns).toHaveBeenCalled());
+    session.thread.set({ threadId: 'thread-b' });
+    await session.state.set({
+      permissionRules: { categories: {}, tools: { execute_command: 'allow' } },
+    });
+    discovery.resolve(suspendedRun);
+    await recheck;
+
+    expect(approveToolCall).not.toHaveBeenCalled();
+  });
+});
+
 describe('tool approvals keep the run step budget', () => {
   // Regression: approve/decline resumed the run without maxSteps, so it fell back
   // to the agent's default (~5 steps) and ended mid-task as "complete".

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { DEFAULT_CONFIG_DIR, MODEL_ROUTE_MAX_ENTRIES, MODEL_ROUTE_MAX_FIELD_LENGTH } from './constants.js';
 import { pendingModelFallbackSchema } from './model-fallback.js';
 import type { PendingModelFallback } from './model-fallback.js';
+import { DEFAULT_POLICIES } from './permissions.js';
 import { THINKING_LEVEL_VALUES } from './thinking.js';
 import type { ThinkingLevelSetting } from './thinking.js';
 
@@ -234,10 +235,13 @@ export const stateSchema = z
     // Permission rules — per-category and per-tool approval policies
     permissionRules: z
       .object({
-        categories: z.record(z.string(), z.enum(['allow', 'ask', 'deny'])).default({}),
+        categories: z
+          .record(z.string(), z.enum(['allow', 'ask', 'deny']))
+          .transform(categories => ({ ...DEFAULT_POLICIES, ...categories }))
+          .default(DEFAULT_POLICIES),
         tools: z.record(z.string(), z.enum(['allow', 'ask', 'deny'])).default({}),
       })
-      .default({ categories: {}, tools: {} }),
+      .default({ categories: DEFAULT_POLICIES, tools: {} }),
     // Smart editing mode — use AST-based analysis for code edits
     smartEditing: z.boolean().default(true),
     // Notification mode — alert when TUI needs user attention
