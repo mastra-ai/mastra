@@ -1,12 +1,12 @@
 import { useRef } from 'react';
 import type { SidebarLink } from '../nav/sidebar-nav-link';
 import { SidebarSectionLink } from './sidebar-section-link';
-import type { OptionalSidebarLink, SidebarLinkPlacement } from './sidebar-visibility';
+import type { SidebarLinkPlacement } from './sidebar-visibility';
 import { isSidebarLinkPlacement, sidebarLinkPlacementLabels, sidebarLinkPlacements } from './sidebar-visibility';
 import { ContextMenu } from '@/ds/components/ContextMenu';
 
-export type SidebarOptionalLinkProps = {
-  link: OptionalSidebarLink;
+export type SidebarCustomizableLinkProps = {
+  link: SidebarLink;
   activeCandidates: SidebarLink[];
   isActive?: (link: SidebarLink, activeCandidates: SidebarLink[]) => boolean;
   placement: SidebarLinkPlacement;
@@ -14,14 +14,15 @@ export type SidebarOptionalLinkProps = {
   onCustomize: (returnFocusTo: HTMLElement | null) => void;
 };
 
-export function SidebarOptionalLink({
+/** A sidebar link whose right-click menu chooses where it shows and opens Customize sidebar. */
+export function SidebarCustomizableLink({
   link,
   activeCandidates,
   isActive,
   placement,
   onPlacementChange,
   onCustomize,
-}: SidebarOptionalLinkProps) {
+}: SidebarCustomizableLinkProps) {
   const itemRef = useRef<HTMLElement | null>(null);
 
   return (

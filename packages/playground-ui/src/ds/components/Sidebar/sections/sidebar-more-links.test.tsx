@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../sidebar';
+import { emptySidebarLayout, serializeSidebarLayout } from './sidebar-layout';
 import type { SidebarSection } from './sidebar-sections';
 import type { LinkComponentProps } from '@/ds/types/link-component';
 
@@ -102,7 +103,9 @@ describe('Sidebar.Sections', () => {
       await choosePlacement('Workspaces', 'Hide in More menu');
       expect(navigation().queryByRole('link', { name: 'Workspaces' })).toBeNull();
       await waitFor(() =>
-        expect(localStorage.getItem(otherStorageKey)).toBe(JSON.stringify({ 'primitives:Workspaces': 'more' })),
+        expect(localStorage.getItem(otherStorageKey)).toBe(
+          serializeSidebarLayout({ ...emptySidebarLayout, placements: { 'primitives:Workspaces': 'more' } }),
+        ),
       );
       expect(localStorage.getItem(storageKey)).toBe(firstScope);
 
@@ -194,7 +197,9 @@ describe('Sidebar.Sections', () => {
     expect(screen.getByRole('menuitemradio', { name: 'Always show' }).getAttribute('aria-checked')).toBe('true');
     fireEvent.click(hideInMore);
     await waitFor(() => expect(navigation().queryByRole('link', { name: 'Tools' })).toBeNull());
-    expect(localStorage.getItem(storageKey)).toBe(JSON.stringify({ 'primitives:Tools': 'more' }));
+    expect(localStorage.getItem(storageKey)).toBe(
+      serializeSidebarLayout({ ...emptySidebarLayout, placements: { 'primitives:Tools': 'more' } }),
+    );
   });
 
   it('opens Customize sidebar from a right-click menu', async () => {
