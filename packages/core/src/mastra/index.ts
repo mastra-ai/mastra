@@ -2,6 +2,7 @@ import type { Agent } from '../agent';
 import {
   abandonDurableAgentExecutions,
   getActiveDurableAgentWorkflowExecutions,
+  getLiveExecutionOwner,
   isDurableAgentExecutionDetached,
 } from '../agent/durable/run-registry';
 import { hasDurableExecution } from '../agent/streams/execution-capability';
@@ -886,6 +887,8 @@ const SCHEDULER_WAKE_EVENT = 'scheduler.wake';
 // Mirrors BackgroundTaskManager's grace period and the deployer's
 // `server.drainTimeout` default.
 const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000;
+
+type WorkflowEventResult = { ok: true } | { ok: false; retry: boolean };
 // A thread run still executing at shutdown is aborted and gets at least this long to wind down before its thread is
 // handed back, even when the drain budget is already spent. A tool call already executing may still finish after.
 const SHUTDOWN_THREAD_RUN_ABORT_GRACE_MIN_MS = 500;
@@ -1253,6 +1256,12 @@ export class Mastra<
   // settled yet. stopWorkers() waits for these (bounded) after unsubscribing so
   // a step mid-execution is not abandoned by teardown.
   #inFlightPushEvents = new Set<Promise<unknown>>();
+  // How this instance's workers run a workflow event, while they are consuming.
+  // Lets a sibling instance in this process hand over events of the
+  // durable-agent runs this instance is executing (see __delegateWorkflowEvent).
+  #workflowEventConsumer?: (event: Event) => Promise<WorkflowEventResult>;
+  // Events sibling instances handed to this instance that have not settled yet.
+  #inFlightDelegatedEvents = new Set<Promise<unknown>>();
   // Result promises of evented workflow runs started through this instance
   // (see EventedExecutionEngine.execute). shutdown() drains these before it
   // tears down the pubsub subscriptions they need in order to make progress.
@@ -8059,6 +8068,52 @@ export class Mastra<
   }
 
   /**
+   * Registers how this instance's workers run a workflow event while they are
+   * consuming. Returns a release that unregisters it unless it was replaced.
+   *
+   * @internal
+   */
+  public __registerWorkflowEventConsumer(consumer: (event: Event) => Promise<WorkflowEventResult>): () => void {
+    this.#workflowEventConsumer = consumer;
+    return () => {
+      if (this.#workflowEventConsumer === consumer) this.#workflowEventConsumer = undefined;
+    };
+  }
+
+  /**
+   * Hands a workflow event to the instance in this process that is executing
+   * its durable-agent run, when that is another instance whose workers are
+   * consuming. Returns undefined when the caller should process the event.
+   *
+   * Mastra instances sharing an in-process pubsub join the same consumer
+   * group, so any of them can receive a step of a run another one started.
+   * Only the instance that started the run holds its live state (memory,
+   * request-scoped tools, abort controller, call-time hooks); a sibling would
+   * have to rebuild it from storage like a worker in another process. An
+   * instance on another pubsub never received the run's events, so it is not
+   * handed any.
+   *
+   * @internal
+   */
+  public __delegateWorkflowEvent(event: Event): Promise<WorkflowEventResult> | undefined {
+    const owner = getLiveExecutionOwner(event.data);
+    if (!owner || owner === this || owner.#pubsub.__rawBus() !== this.#pubsub.__rawBus()) return undefined;
+    return owner.#consumeDelegatedWorkflowEvent(event);
+  }
+
+  #consumeDelegatedWorkflowEvent(event: Event): Promise<WorkflowEventResult> | undefined {
+    const consumer = this.#workflowEventConsumer;
+    if (!consumer) return undefined;
+    const delivery = consumer(event);
+    this.#inFlightDelegatedEvents.add(delivery);
+    void delivery.then(
+      () => this.#inFlightDelegatedEvents.delete(delivery),
+      () => this.#inFlightDelegatedEvents.delete(delivery),
+    );
+    return delivery;
+  }
+
+  /**
    * Initialize and start workers. If `name` is provided, starts only
    * that worker. Otherwise starts all registered workers and subscribes
    * user-defined event listeners.
@@ -8277,14 +8332,15 @@ export class Mastra<
           if (nack) track(nack().catch(err => this.#logger.error('Error nacking workflow event', err)));
           return;
         }
-        if (wfId && rId && !this.#ownsWorkflow(wfId, rId, data?.parentWorkflow)) {
+        const delegated = this.__delegateWorkflowEvent(event);
+        if (!delegated && wfId && rId && !this.#ownsWorkflow(wfId, rId, data?.parentWorkflow)) {
           if (ack) {
             track(ack().catch(err => this.#logger?.error?.('Error acking skipped workflow event', err)));
           }
           return;
         }
 
-        const inFlight = this.handleWorkflowEvent(event)
+        const inFlight = (delegated ?? this.handleWorkflowEvent(event))
           .then(result => {
             if (result.ok) {
               if (ack) {
@@ -8327,6 +8383,7 @@ export class Mastra<
       };
       await this.#pubsub.subscribe('workflows', cb, { group: ORCHESTRATION_GROUP });
       this.#pushSubscription = { topic: 'workflows', cb };
+      this.__registerWorkflowEventConsumer(event => this.handleWorkflowEvent(event));
     }
   }
 
@@ -8438,6 +8495,10 @@ export class Mastra<
       await this.#executionWorkersStartPromise.catch(() => {});
     }
 
+    // Stop accepting events sibling instances hand over before the workers stop,
+    // so siblings process this instance's runs themselves from here on.
+    this.#workflowEventConsumer = undefined;
+
     // Stop registered workers in reverse order
     for (const worker of [...this.#workers].reverse()) {
       if (worker.isRunning) {
@@ -8450,14 +8511,16 @@ export class Mastra<
       await this.#pubsub.unsubscribe(this.#pushSubscription.topic, this.#pushSubscription.cb);
       this.#pushSubscription = undefined;
     }
-    // Events already handed to handleWorkflowEvent() keep running after the
-    // unsubscribe; wait for them so a step mid-execution finishes (or publishes
-    // its next event) before pubsub is flushed and storage closed.
-    if (this.#inFlightPushEvents.size > 0) {
+    // Events already handed to handleWorkflowEvent() (directly or by a sibling
+    // instance) keep running after the unsubscribe; wait for them so a step
+    // mid-execution finishes (or publishes its next event) before pubsub is
+    // flushed and storage closed.
+    const inFlightEvents = [...this.#inFlightPushEvents, ...this.#inFlightDelegatedEvents];
+    if (inFlightEvents.length > 0) {
       await this.#awaitBounded(
-        Promise.allSettled([...this.#inFlightPushEvents]),
+        Promise.allSettled(inFlightEvents),
         remaining(),
-        `${this.#inFlightPushEvents.size} in-flight workflow event(s)`,
+        `${inFlightEvents.length} in-flight workflow event(s)`,
       );
     }
 

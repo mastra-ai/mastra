@@ -8,6 +8,7 @@ import { unwrapMastraTracingProxy } from '../../observability/context';
 import type { RequestContext } from '../../request-context';
 import type { CoreTool } from '../../tools/types';
 import type { MessageList } from '../message-list';
+import { MASTRA_DURABLE_EXECUTIONS_KEY } from '../request-context-snapshot';
 import type { SaveQueueManager } from '../save-queue';
 import { stopDurableExecutionParticipants } from './evented-execution';
 import { getExecutionClaim } from './execution-fence';
@@ -51,23 +52,67 @@ export const globalRunRegistry = new TTLCache<string, RunRegistryEntry>({
 });
 
 /**
+ * Entries a Mastra instance keeps for runs whose `globalRunRegistry` slot
+ * belongs to another instance in this process — a sibling worker executing
+ * steps of a run that instance started. The sibling rebuilds its own runtime
+ * state here, exactly as a worker in another process would, without reading
+ * or replacing the owner's live entry.
+ */
+const siblingRunEntries = new TTLCache<string, RunRegistryEntry>({
+  max: 1000,
+  ttl: RUN_REGISTRY_TTL_MS,
+  updateAgeOnGet: true,
+  dispose: entry => {
+    entry?.cleanup?.();
+  },
+  noDisposeOnSet: true,
+});
+
+const instanceKeys = new WeakMap<object, string>();
+let nextInstanceKey = 0;
+
+function siblingKey(mastra: Mastra, runId: string): string {
+  const instance = unwrapMastraTracingProxy(mastra);
+  let key = instanceKeys.get(instance);
+  if (!key) instanceKeys.set(instance, (key = String(++nextInstanceKey)));
+  return `${key}:${runId}`;
+}
+
+function sameInstance(a: Mastra, b: Mastra): boolean {
+  return unwrapMastraTracingProxy(a) === unwrapMastraTracingProxy(b);
+}
+
+function peekGlobalEntry(runId: string): RunRegistryEntry | undefined {
+  return globalRunRegistry.has(runId) ? globalRunRegistry.get(runId) : undefined;
+}
+
+function peekSiblingEntry(runId: string, mastra: Mastra): RunRegistryEntry | undefined {
+  const key = siblingKey(mastra, runId);
+  return siblingRunEntries.has(key) ? siblingRunEntries.get(key) : undefined;
+}
+
+/**
  * Read a run's registry entry as seen from a workflow step running under `mastra`.
  *
- * Entries are keyed only by runId, so when another Mastra instance in this
- * process reuses the runId, a still-running workflow from the earlier run
+ * The shared slot is keyed only by runId, so when another Mastra instance in
+ * this process reuses the runId, a still-running workflow from the earlier run
  * would otherwise read (and write its transcript into) the new run's entry.
- * An entry owned by a different Mastra instance is treated as absent. An
+ * An entry owned by a different Mastra instance is treated as absent; this
+ * instance sees only its own sibling entry for the run, if it has one. An
  * ownerless entry (a placeholder or rehydrated entry) is claimed by the first
  * scoped reader, so a later instance reusing the runId cannot adopt it.
  */
 export function getRunRegistryEntry(runId: string, mastra: Mastra | undefined): RunRegistryEntry | undefined {
-  const entry = globalRunRegistry.has(runId) ? globalRunRegistry.get(runId) : undefined;
-  if (!entry || !mastra) return entry;
-  if (!entry.mastra) {
+  const entry = peekGlobalEntry(runId);
+  if (!mastra) return entry;
+  if (entry?.mastra && sameInstance(entry.mastra, mastra)) return entry;
+  const sibling = peekSiblingEntry(runId, mastra);
+  if (sibling) return sibling;
+  if (entry && !entry.mastra) {
     entry.mastra = mastra;
     return entry;
   }
-  return unwrapMastraTracingProxy(entry.mastra) === unwrapMastraTracingProxy(mastra) ? entry : undefined;
+  return undefined;
 }
 
 /**
@@ -105,21 +150,58 @@ export function getLiveRunRequestContext(
 }
 
 /**
- * Publish an entry for `runId`, owned by `mastra`, unless the slot holds
- * another Mastra instance's live run. Returns whether the entry was stored.
+ * Publish an entry for `runId`, owned by `mastra`. When the shared slot holds
+ * another Mastra instance's live run, the entry is kept as `mastra`'s sibling
+ * entry instead, so neither instance sees the other's state.
  */
-export function setRunRegistryEntry(runId: string, entry: RunRegistryEntry, mastra: Mastra | undefined): boolean {
-  const current = globalRunRegistry.has(runId) ? globalRunRegistry.get(runId) : undefined;
-  if (current?.mastra && mastra && unwrapMastraTracingProxy(current.mastra) !== unwrapMastraTracingProxy(mastra))
-    return false;
-  if (mastra) entry.mastra ??= mastra;
+export function setRunRegistryEntry(runId: string, entry: RunRegistryEntry, mastra: Mastra | undefined): void {
+  if (!mastra) {
+    globalRunRegistry.set(runId, entry);
+    return;
+  }
+  entry.mastra ??= mastra;
+  const current = peekGlobalEntry(runId);
+  if (current?.mastra && !sameInstance(current.mastra, mastra)) {
+    siblingRunEntries.set(siblingKey(mastra, runId), entry);
+    return;
+  }
   globalRunRegistry.set(runId, entry);
-  return true;
 }
 
-/** Remove `runId`'s entry only if it belongs to `mastra` (or has no owner). */
+/** Remove the entry `mastra` sees for `runId`, leaving other instances' entries alone. */
 export function deleteRunRegistryEntry(runId: string, mastra: Mastra | undefined): void {
-  if (getRunRegistryEntry(runId, mastra)) globalRunRegistry.delete(runId);
+  const entry = getRunRegistryEntry(runId, mastra);
+  if (!entry) return;
+  if (peekGlobalEntry(runId) === entry) globalRunRegistry.delete(runId);
+  else if (mastra) siblingRunEntries.delete(siblingKey(mastra, runId));
+}
+
+type WorkflowEventRun = { runId?: unknown; parentWorkflow?: WorkflowEventRun; requestContext?: unknown };
+
+/**
+ * The Mastra instance in this process executing the durable-agent run a
+ * workflow event belongs to: the one whose live entry holds the run under the
+ * execution claim the event carries. Events of an earlier execution of the
+ * same runId, and events of runs no instance here is executing, have none.
+ */
+export function getLiveExecutionOwner(data: WorkflowEventRun | undefined): Mastra | undefined {
+  const requestContext = data?.requestContext;
+  const executions =
+    requestContext && typeof requestContext === 'object'
+      ? (requestContext as Record<string, unknown>)[MASTRA_DURABLE_EXECUTIONS_KEY]
+      : undefined;
+  if (!executions || typeof executions !== 'object') return undefined;
+  let run: WorkflowEventRun | undefined = data;
+  for (let depth = 0; run && depth <= 16; depth++, run = run.parentWorkflow) {
+    if (typeof run.runId !== 'string') return undefined;
+    const executionId = (executions as Record<string, { executionId?: unknown } | undefined>)[run.runId]?.executionId;
+    if (typeof executionId !== 'string') continue;
+    const entry = peekGlobalEntry(run.runId);
+    return entry?.mastra && entry.executionFence?.executionId === executionId
+      ? unwrapMastraTracingProxy(entry.mastra)
+      : undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -169,6 +251,9 @@ function runActivityHeartbeat(): void {
   // The read is the point: `updateAgeOnGet` refreshes the sliding TTL.
   for (const runId of activeRuns.keys()) {
     globalRunRegistry.get(runId);
+  }
+  for (const key of Array.from(siblingRunEntries.keys())) {
+    if (activeRuns.has(key.slice(key.indexOf(':') + 1))) siblingRunEntries.get(key);
   }
 }
 
@@ -266,7 +351,7 @@ export function __resetRunRegistryActivityForTests(): void {
 // `values()` can yield undefined: with `updateAgeOnGet`, `get()` on a missing
 // runId schedules an expiration for a key that has no value.
 function registryEntries(): RunRegistryEntry[] {
-  return Array.from(globalRunRegistry.values()).filter(entry => entry !== undefined);
+  return [...globalRunRegistry.values(), ...siblingRunEntries.values()].filter(entry => entry !== undefined);
 }
 
 export function getActiveDurableAgentWorkflowExecutions(mastra: Mastra): Promise<unknown>[] {
