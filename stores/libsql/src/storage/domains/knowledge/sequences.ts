@@ -566,10 +566,16 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
               const sql = chunk
                 .map(({ side }) => {
                   const [op, order] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
-                  return `SELECT * FROM (SELECT ? AS i, position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position ${op} ? ORDER BY position ${order} LIMIT 2)`;
+                  return `SELECT * FROM (SELECT ? AS i, position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position ${op} ? AND position NOT IN (SELECT value FROM json_each(?)) ORDER BY position ${order} LIMIT 2)`;
                 })
                 .join(' UNION ALL ');
-              const args = chunk.flatMap(({ position }, i) => [start + i, sequenceId, position]);
+              // Exclusions travel as one JSON argument per request, so the argument count stays fixed.
+              const args = chunk.flatMap(({ position, exclude = [] }, i) => [
+                start + i,
+                sequenceId,
+                position,
+                JSON.stringify(exclude),
+              ]);
               const rows = (await tx.execute({ sql, args })).rows;
               // UNION ALL keeps no order across members; re-sort each request's rows nearest first.
               for (const row of rows) {

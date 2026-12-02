@@ -303,14 +303,15 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
           last: async () => positioned('').at(-1)?.position ?? null,
           nearest: async requests => {
             const held = positioned('').map(item => ({ position: item.position!, externalId: item.externalId }));
-            return requests.map(({ position, side }) =>
-              side === 'after'
-                ? held.filter(row => row.position > position).slice(0, 2)
-                : held
+            return requests.map(({ position, side, exclude = [] }) => {
+              const rows = held.filter(row => !exclude.includes(row.position));
+              return side === 'after'
+                ? rows.filter(row => row.position > position).slice(0, 2)
+                : rows
                     .filter(row => row.position < position)
                     .slice(-2)
-                    .reverse(),
-            );
+                    .reverse();
+            });
           },
         },
         { refusals: input.refusals },
