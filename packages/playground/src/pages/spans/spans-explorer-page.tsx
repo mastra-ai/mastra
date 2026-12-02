@@ -1,12 +1,14 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
-import { readSpanSelection, spanTraceSearch, withSpanSelection } from '@mastra/playground-ui/domains/observability';
 import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observability/observability-list-url-state';
+import {
+  readSpanSelection,
+  spanTraceSearch,
+  withSpanSelection,
+} from '@mastra/playground-ui/domains/observability/observability-selection-params';
 import { SpansExplorer } from '@mastra/playground-ui/domains/spans/components/spans-explorer';
 import { useSpansFilterBarFields } from '@mastra/playground-ui/domains/spans/hooks/use-spans-filter-bar-fields';
-import { useSpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
-import type { UseSpansHistogramQueryArgs } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
 import {
   resolveSpansSupport,
   useSpansListRequest,
@@ -20,6 +22,7 @@ import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/
 import { useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { SpanDetailSidePanel } from './span-detail-side-panel';
+import { SpansHistogram } from './spans-histogram';
 import { StudioTraceErrorDetails } from '@/domains/traces/components/studio-trace-error-details';
 
 /** A failed row's full error, loaded on hover. Module-level, so the list's props keep their identity. */
@@ -104,14 +107,4 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
       />
     </>
   );
-}
-
-/** The spans histogram with the store's counts: its skeleton while they load, its error when they failed. */
-function SpansHistogram({ timeRange, where }: UseSpansHistogramQueryArgs) {
-  const { data, isLoading, error } = useSpansHistogramQuery({ timeRange, where });
-  if (isLoading) return <SpansExplorer.HistogramSkeleton />;
-  if (error) return <SpansExplorer.HistogramError />;
-  // The store can't count this window: no chart.
-  if (!data) return null;
-  return <SpansExplorer.Histogram data={data} />;
 }

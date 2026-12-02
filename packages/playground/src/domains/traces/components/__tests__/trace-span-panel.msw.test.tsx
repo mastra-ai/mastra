@@ -12,8 +12,7 @@ import { queryPageFromList } from './fixtures/thread-traces';
 import { panelScorers } from './fixtures/trace-panel';
 import {
   TRACE_ID,
-  panelTraceLight,
-  panelTraceLightWithRootEntity,
+  panelTraceWithRootEntity,
   panelTraceSpans,
   scoreStarted,
   skillSignalRootDetail,
@@ -76,8 +75,6 @@ const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number }
       const detail = spanDetailById[spanId];
       return detail ? HttpResponse.json(detail) : HttpResponse.json({ error: 'not found' }, { status: 404 });
     }),
-    // The span rows come from the light trace; the tabs read the full one.
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () => HttpResponse.json(panelTraceLight)),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(panelTraceSpans)),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () =>
       HttpResponse.json({ feedback: [], pagination: { page: 0, perPage: 10, total: 0, hasMore: false } }),
@@ -88,11 +85,11 @@ const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number }
   );
 };
 
-/** Serves the light trace with its root span run by another entity. */
-const serveRootEntity = (entity: Parameters<typeof panelTraceLightWithRootEntity>[0]) =>
+/** Serves the trace with its root span run by another entity. */
+const serveRootEntity = (entity: Parameters<typeof panelTraceWithRootEntity>[0]) =>
   server.use(
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
-      HttpResponse.json(panelTraceLightWithRootEntity(entity)),
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () =>
+      HttpResponse.json(panelTraceWithRootEntity(entity)),
     ),
   );
 

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Panel } from 'react-resizable-panels';
-
 import { getAllSpanIds } from '../../hooks/get-all-span-ids';
+
 import { useTraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSpanRecord } from '../../types';
@@ -13,6 +13,7 @@ import type { TraceStreamingTimings } from '../trace-span-timeline';
 import { TraceSpanTree } from '../trace-span-tree';
 import type { TraceSpanTreeProps } from '../trace-span-tree';
 import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
+import { TracesErrorContent } from '../traces-error-content';
 import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan } from './trace-panel-context';
 import { Button } from '@/ds/components/Button';
@@ -235,6 +236,20 @@ export function TracePanelSpans({
 /** The spans while the host loads the trace: render it in the main column's `spans` slot. */
 export function TracePanelSpansSkeleton() {
   return <TraceSpanTreeSkeleton />;
+}
+
+export interface TracePanelSpansErrorProps {
+  /** The error the host's request for the trace's spans failed with. */
+  error: unknown;
+}
+
+/** The span tree's place when the host's request for the trace's spans failed. */
+export function TracePanelSpansError({ error }: TracePanelSpansErrorProps) {
+  return (
+    <div className="flex min-h-32 items-center justify-center p-4">
+      <TracesErrorContent error={error} resource="trace" errorTitle="Failed to load trace" />
+    </div>
+  );
 }
 
 /** Why the trace failed, from its root span, with a way to open that span. Renders nothing for a trace that succeeded. */

@@ -1,15 +1,17 @@
 import {
+  ObservabilityCapabilityGate,
+  ObservabilityCapabilityGateSkeleton,
+} from '@mastra/playground-ui/domains/observability/components/observability-capability-gate';
+import {
+  readThreadSelection,
+  withThreadSelection,
+} from '@mastra/playground-ui/domains/observability/observability-selection-params';
+import { ThreadsExplorerBody } from '@mastra/playground-ui/domains/threads/components/threads-explorer-body';
+import {
   useFeedbackAvailable,
   useThreadQueryAvailable,
   useTraceQueryAvailable,
-} from '@mastra/playground-ui/domains/capabilities';
-import {
-  ObservabilityCapabilityGate,
-  ObservabilityCapabilityGateSkeleton,
-  readThreadSelection,
-  withThreadSelection,
-} from '@mastra/playground-ui/domains/observability';
-import { ThreadsExplorerBody } from '@mastra/playground-ui/domains/threads/components/threads-explorer-body';
+} from '@mastra/react/hooks/capabilities';
 import { useNavigate, useSearchParams } from 'react-router';
 import { TraceThreadPanel } from '@/domains/traces/components/trace-thread-panel';
 import { traceScoreLink } from '@/lib/app-routing';

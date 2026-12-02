@@ -25,12 +25,21 @@ import { SpansExplorerRoot } from './spans-explorer-root';
  *   selection={selection} onSelectionChange={setSelection} spans={list.spans}>
  *   <SpansExplorer.Body
  *     toolbar={<SpansExplorer.FilterBar fields={fields} />}
- *     chart={histogram?.data && <SpansExplorer.Histogram data={histogram.data} />}
+ *     chart={<SpansHistogram />}
  *     fallback={list.error && <SpansExplorer.ListError error={list.error} />}
  *   >
- *     {list.spans ? <SpansExplorer.List /> : <SpansExplorer.ListSkeleton />}
+ *     {list.isLoading ? <SpansExplorer.ListSkeleton /> : <SpansExplorer.List />}
  *   </SpansExplorer.Body>
  * </SpansExplorer>
+ *
+ * // The chart calls its own data hook and picks its state.
+ * function SpansHistogram() {
+ *   const { data, isLoading, error } = useSpansHistogramQuery({ timeRange, where });
+ *   if (isLoading) return <SpansExplorer.HistogramSkeleton />;
+ *   if (error) return <SpansExplorer.HistogramError />;
+ *   if (!data) return null;
+ *   return <SpansExplorer.Histogram data={data} />;
+ * }
  */
 export const SpansExplorer = Object.assign(SpansExplorerRoot, {
   Body: SpansExplorerBody,

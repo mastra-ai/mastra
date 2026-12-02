@@ -3,20 +3,8 @@ import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Tabs, TabList, Tab, TabContent } from '@mastra/playground-ui/components/Tabs';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
-import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observability/observability-list-url-state';
-import { SpansExplorer } from '@mastra/playground-ui/domains/spans/components/spans-explorer';
-import { useSpansFilterBarFields } from '@mastra/playground-ui/domains/spans/hooks/use-spans-filter-bar-fields';
-import { useSpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
-import type { UseSpansHistogramQueryArgs } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
-import {
-  resolveSpansSupport,
-  useSpansListRequest,
-} from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-request';
-import { useSpansListSource } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-source';
 import { ThreadsExplorerBody } from '@mastra/playground-ui/domains/threads/components/threads-explorer-body';
-import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
 import {
   DEFAULT_TRACES_FILTERS,
   DEFAULT_TRACES_SORT,
@@ -30,7 +18,6 @@ import type {
   TracesSort,
 } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
-import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { useTracesCapabilities } from '@mastra/playground-ui/domains/traces/hooks/use-traces-capabilities';
 import { useTracesDiscoveryQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-query';
@@ -58,6 +45,7 @@ import {
   metricsArgsToFilters,
   whereToTraceFilters,
 } from './opened-filters';
+import { SpansList } from './spans-list';
 import { ThreadDrawer } from './thread-drawer';
 
 type Args = Record<string, unknown>;
@@ -251,6 +239,9 @@ function TracesList({
     canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
 
+  // No usage columns here: the app's tools serve no metrics.
+  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List footer={footer} />;
+
   return (
     <TracesExplorer
       metricsSupport={NO_METRICS}
@@ -280,8 +271,7 @@ function TracesList({
           chart={<TracesHistogram filters={state.filters} capabilities={capabilities.data} />}
           fallback={list.error && <TracesExplorer.ListError error={list.error} />}
         >
-          {/* No usage columns here: the app's tools serve no metrics. */}
-          {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List footer={footer} />}
+          {listSlot}
         </TracesExplorer.Body>
       )}
     </TracesExplorer>
@@ -318,69 +308,6 @@ function SpansTab({ app }: { app: App }) {
       onOpen={selection => selection && setOpen({ traceId: selection.traceId, spanId: selection.spanId })}
     />
   );
-}
-
-/** The spans explorer, its records loaded through the MCP tools; opening a span draws it in its trace. */
-function SpansList({
-  capabilities,
-  onOpen,
-}: {
-  capabilities: GetObservabilityCapabilitiesResponse;
-  onOpen: (selection: { traceId: string; spanId: string } | undefined) => void;
-}) {
-  const { withTokenSearch } = resolveSpansSupport(capabilities);
-  const filters = useObservabilityListFilters(undefined, { sortFields: SPAN_LIST_SORT_FIELDS, withTokenSearch });
-  const columns = useTraceColumnPreferences({ scope: 'spans' });
-  const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
-  const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
-  const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
-
-  return (
-    <SpansExplorer
-      capabilities={capabilities}
-      filters={filters}
-      columns={columns.preferences}
-      onColumnsChange={columns.setPreferences}
-      selection={undefined}
-      onSelectionChange={onOpen}
-      spans={list.spans}
-    >
-      <SpansExplorer.Body
-        toolbar={
-          <div className="flex items-center justify-between gap-2">
-            <SpansExplorer.FilterBar fields={fields} />
-            {columnsMenu.isLoading ? <ColumnsMenuSkeleton /> : <SpansExplorer.ColumnsMenu support={columnsMenu.data} />}
-          </div>
-        }
-        chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
-        fallback={list.isError && <SpansExplorer.ListError error={list.error} />}
-      >
-        {list.isLoading ? (
-          <SpansExplorer.ListSkeleton />
-        ) : (
-          <SpansExplorer.List
-            footer={
-              list.isFetchingNextPage ? (
-                <SpansExplorer.LoadingMore />
-              ) : (
-                list.hasNextPage && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
-              )
-            }
-          />
-        )}
-      </SpansExplorer.Body>
-    </SpansExplorer>
-  );
-}
-
-function SpansHistogram({ timeRange, where }: UseSpansHistogramQueryArgs) {
-  const { data, isLoading, error } = useSpansHistogramQuery({ timeRange, where });
-  if (isLoading) return <SpansExplorer.HistogramSkeleton />;
-  if (error) return <SpansExplorer.HistogramError />;
-  // The store can't count this window: no chart.
-  if (!data) return null;
-  return <SpansExplorer.Histogram data={data} />;
 }
 
 function ThreadsTab() {

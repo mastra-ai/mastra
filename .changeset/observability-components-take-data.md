@@ -49,7 +49,7 @@ function TracesChart() {
 
 **Trace, span and thread details**
 
-- `TracePanel` takes no `isLoading`. Render `SummarySkeleton`, `SideSkeleton`, `SpansSkeleton` and `MessagesSkeleton` (or `MessagesError`) in its slots instead. `TracePanel.DownloadButton` takes `onDownload`, which returns a promise. `TracePanel.ScoreDialog` frames a `TracePanel.ScorerPicker` (or `ScorerPickerSkeleton`, or `ScorerPickerError`).
+- `TracePanel` takes no `isLoading`. Render `SummarySkeleton`, `SideSkeleton`, `SpansSkeleton` (or the new `SpansError`) and `MessagesSkeleton` (or `MessagesError`) in its slots instead. `TracePanel.DownloadButton` takes `onDownload`, which returns a promise. `TracePanel.ScoreDialog` frames a `TracePanel.ScorerPicker` (or `ScorerPickerSkeleton`, or `ScorerPickerError`).
 - `SpanDataPanel` and `SpanDataPanelView` take a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`. Render the same part in each state (`<TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />} />` while loading) so the column and its open tab stay mounted.
 - `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton` and `TurnMessagesError`. `ThreadTrace.SpanDetail` takes a `fallback`.
 - `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.

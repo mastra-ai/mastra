@@ -8,6 +8,7 @@ import { TracePanel, useTracePanelSide } from '../../trace-panel';
 import type { TracePanelSpan, TraceSideView, TraceSpanView } from '../../trace-panel';
 import type { TraceStreamingTimings } from '../../trace-span-timeline';
 import { getTraceRootSpan } from '../../trace-thread-context';
+import { FixtureTraceSlot } from './fixture-trace-slot';
 import { useFixtureTrace } from './use-fixture-trace';
 import type { DataPanelDrawerProps } from '@/ds/components/DataPanel';
 
@@ -100,8 +101,7 @@ export function FullTracePanel({
   onSpanViewChange,
   spanPanelSlot,
 }: FullTracePanelProps) {
-  const trace = useFixtureTrace(givenSpans);
-  const { isLoading, spans } = trace;
+  const { spans } = useFixtureTrace(givenSpans);
   const isOnTracePage = placement === 'trace-page';
   const [ownSideView, setOwnSideView] = useState<string>();
   const rootSpanId = getTraceRootSpan(spans, anchorSpanId)?.spanId;
@@ -166,33 +166,31 @@ export function FullTracePanel({
           )
         }
         summary={
-          !isOnTracePage &&
-          (isLoading ? (
-            <TracePanel.SummarySkeleton />
-          ) : (
-            <TracePanel.Summary
-              entity={<TracePanel.Entity />}
-              status={<TracePanel.Status />}
-              stats={<TracePanel.Stats usage={usage} />}
-            />
-          ))
+          !isOnTracePage && (
+            <FixtureTraceSlot skeleton={<TracePanel.SummarySkeleton />}>
+              <TracePanel.Summary
+                entity={<TracePanel.Entity />}
+                status={<TracePanel.Status />}
+                stats={<TracePanel.Stats usage={usage} />}
+              />
+            </FixtureTraceSlot>
+          )
         }
         body={
           <TracePanel.Body
             side={
-              hasSide &&
-              (isLoading ? (
-                <TracePanel.SideSkeleton />
-              ) : (
-                <TracePanel.Side
-                  messages={messagesPanelSlot}
-                  feedback={feedbackTabSlot && traceId ? feedbackTabSlot({ traceId }) : undefined}
-                  feedbackCount={feedbackTabBadge}
-                  scores={scoresTabSlot && traceId ? scoresTabSlot({ traceId, rootSpanId }) : undefined}
-                  scoresCount={scoresTabBadge}
-                  actions={sideHeaderActions && <SideHeaderActions render={sideHeaderActions} />}
-                />
-              ))
+              hasSide && (
+                <FixtureTraceSlot skeleton={<TracePanel.SideSkeleton />}>
+                  <TracePanel.Side
+                    messages={messagesPanelSlot}
+                    feedback={feedbackTabSlot && traceId ? feedbackTabSlot({ traceId }) : undefined}
+                    feedbackCount={feedbackTabBadge}
+                    scores={scoresTabSlot && traceId ? scoresTabSlot({ traceId, rootSpanId }) : undefined}
+                    scoresCount={scoresTabBadge}
+                    actions={sideHeaderActions && <SideHeaderActions render={sideHeaderActions} />}
+                  />
+                </FixtureTraceSlot>
+              )
             }
             main={
               <TracePanel.Main
@@ -206,15 +204,13 @@ export function FullTracePanel({
                   </>
                 }
                 spans={
-                  isLoading ? (
-                    <TracePanel.SpansSkeleton />
-                  ) : (
+                  <FixtureTraceSlot skeleton={<TracePanel.SpansSkeleton />}>
                     <TracePanel.Spans
                       featuredSpanIds={featuredSpanIds}
                       streamingTimings={rootStreamingTimings}
                       results={searchResult}
                     />
-                  )
+                  </FixtureTraceSlot>
                 }
               />
             }

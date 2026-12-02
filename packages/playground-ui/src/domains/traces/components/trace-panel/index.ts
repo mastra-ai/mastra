@@ -26,6 +26,7 @@ import {
   TracePanelSearch,
   TracePanelSpans,
   TracePanelSpansSkeleton,
+  TracePanelSpansError,
   TracePanelSpansToolbar,
   TracePanelSpanViewSwitch,
   TracePanelUnavailableFeaturesNotice,
@@ -87,11 +88,19 @@ import { TracePanelSpanDetail } from './trace-panel-span-detail';
  *     }
  *     dialogs={
  *       <TracePanel.ScoreDialog>
- *         {scorers ? <TracePanel.ScorerPicker scorers={scorers} onTriggerScorer={runScorer} /> : <TracePanel.ScorerPickerSkeleton />}
+ *         <ScorerPicker />
  *       </TracePanel.ScoreDialog>
  *     }
  *   />
  * </TracePanel>
+ *
+ * // Mounted only while the dialog is open: the component that calls the hook picks the state.
+ * function ScorerPicker() {
+ *   const { data, isLoading, error } = useScorers();
+ *   if (isLoading) return <TracePanel.ScorerPickerSkeleton />;
+ *   if (error) return <TracePanel.ScorerPickerError />;
+ *   return <TracePanel.ScorerPicker scorers={data} onTriggerScorer={runScorer} />;
+ * }
  */
 export const TracePanel = Object.assign(TracePanelRoot, {
   Frame: TracePanelFrame,
@@ -126,6 +135,7 @@ export const TracePanel = Object.assign(TracePanelRoot, {
   SpanViewSwitch: TracePanelSpanViewSwitch,
   Spans: TracePanelSpans,
   SpansSkeleton: TracePanelSpansSkeleton,
+  SpansError: TracePanelSpansError,
   RootError: TracePanelRootError,
   UnavailableFeaturesNotice: TracePanelUnavailableFeaturesNotice,
   SpanDetail: TracePanelSpanDetail,
@@ -150,7 +160,12 @@ export type {
   TracePanelStatsProps,
   TracePanelSummaryProps,
 } from './trace-panel-header';
-export type { TracePanelMainProps, TracePanelSpansProps, TracePanelSpansToolbarProps } from './trace-panel-main';
+export type {
+  TracePanelMainProps,
+  TracePanelSpansErrorProps,
+  TracePanelSpansProps,
+  TracePanelSpansToolbarProps,
+} from './trace-panel-main';
 export type {
   TracePanelMessagesErrorProps,
   TracePanelMessagesProps,

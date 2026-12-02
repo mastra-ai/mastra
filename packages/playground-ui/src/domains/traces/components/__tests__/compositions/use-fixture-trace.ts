@@ -12,7 +12,7 @@ export const TraceInFlightContext = createContext(false);
 export type FixtureTrace = { isLoading: true; spans?: undefined } | { isLoading: false; spans?: TracePanelSpan[] };
 
 /** The trace as the host's data hook hands it over: loading while in flight, then the spans. */
-export function useFixtureTrace(spans: TracePanelSpan[] | undefined): FixtureTrace {
+export function useFixtureTrace(spans?: TracePanelSpan[]): FixtureTrace {
   const inFlight = useContext(TraceInFlightContext);
   if (inFlight) return { isLoading: true };
   return { isLoading: false, spans };

@@ -8,7 +8,6 @@ type ListTracesResponse = Awaited<ReturnType<MastraClient['listTraces']>>;
 type ListBranchesResponse = Awaited<ReturnType<MastraClient['listBranches']>>;
 type MetricBreakdownResponse = Awaited<ReturnType<MastraClient['getMetricBreakdown']>>;
 type GetTraceResponse = Awaited<ReturnType<MastraClient['getTrace']>>;
-type GetTraceLightResponse = Awaited<ReturnType<MastraClient['getTraceLight']>>;
 type GetBranchResponse = Awaited<ReturnType<MastraClient['getBranch']>>;
 type ListFeedbackResponse = Awaited<ReturnType<MastraClient['listFeedback']>>;
 
@@ -68,9 +67,6 @@ export const traceSpans: GetTraceResponse = {
   traceId: 'trace-a',
   spans: [{ ...trace, parentSpanId: null }],
 };
-
-/** `traceSpans` as a trace drawer loads it to draw its span rows (`getTraceLight`). */
-export const traceLight: GetTraceLightResponse = { traceId: 'trace-a', spans: traceSpans.spans };
 
 /** A trace whose child span carries a term only in its `input` payload, never in a name. */
 export const traceSpansWithPayload: GetTraceResponse = {
@@ -152,6 +148,3 @@ export const emptyEntityNames: Awaited<ReturnType<MastraClient['getEntityNames']
 export const emptyServiceNames: Awaited<ReturnType<MastraClient['getServiceNames']>> = { serviceNames: [] };
 export const emptyEnvironments: Awaited<ReturnType<MastraClient['getEnvironments']>> = { environments: [] };
 export const environmentsWithProd: Awaited<ReturnType<MastraClient['getEnvironments']>> = { environments: ['prod'] };
-
-/** `traceSpansWithPayload`'s rows, as the drawer loads them (`getTraceLight`). */
-export const traceLightWithPayload: GetTraceLightResponse = { traceId: 'trace-a', spans: traceSpansWithPayload.spans };

@@ -562,7 +562,7 @@ export interface TracesListLoadMoreProps {
  * view. Render `TracesListLoadingMore` in its place while that page loads.
  */
 export function TracesListLoadMore({ onLoadMore }: TracesListLoadMoreProps) {
-  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
+  const [sentinel, setSentinel] = useState<HTMLDivElement>();
   const loadMore = useEffectEvent(onLoadMore);
 
   useEffect(() => {
@@ -575,7 +575,7 @@ export function TracesListLoadMore({ onLoadMore }: TracesListLoadMoreProps) {
   }, [sentinel]);
 
   // Zero-height so it adds no trailing space below the last row; the observer still fires for it at the edge.
-  return <div ref={setSentinel} aria-hidden className="col-span-full -mt-px" />;
+  return <div ref={node => setSentinel(node ?? undefined)} aria-hidden className="col-span-full -mt-px" />;
 }
 
 /** Under the rows while the host loads the next page. */

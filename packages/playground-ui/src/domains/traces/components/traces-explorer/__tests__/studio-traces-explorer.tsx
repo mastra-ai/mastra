@@ -21,8 +21,9 @@ import { useTracesFilterSuggestionsQuery } from '../../../hooks/use-traces-filte
 import { useTracesHistogramQuery } from '../../../hooks/use-traces-histogram-query';
 import { useTracesListQuery } from '../../../hooks/use-traces-list-query';
 import { useTracesUsageQuery } from '../../../hooks/use-traces-usage-query';
+import type { TraceUsageSummary } from '../../../trace-list-columns';
 import { FeedbackThread, FeedbackThreadError, FeedbackThreadSkeleton } from '../../feedback-thread';
-import { SpanDataPanelError, SpanDataPanelSkeleton } from '../../span-data-panel';
+import { SpanDataPanelError, SpanDataPanelNotFound, SpanDataPanelSkeleton } from '../../span-data-panel';
 import { TracePanel, useTracePanel } from '../../trace-panel';
 import { getTraceThreadId } from '../../trace-thread-context';
 import { TraceThreadPanelView } from '../../trace-thread-panel-view';
@@ -175,11 +176,16 @@ export function StudioTracesExplorer({
     ) : (
       <TracesExplorer.ListError error={list.error} />
     ));
+  const listSlot = list.isLoading ? (
+    <TracesExplorer.ListSkeleton />
+  ) : (
+    <TracesExplorer.List usage={usage} footer={footer} />
+  );
   const body = discovery.isLoading ? (
     <TracesExplorer.Skeleton />
   ) : (
     <TracesExplorer.Body toolbar={toolbar} chart={chart} fallback={listError}>
-      {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List usage={usage} footer={footer} />}
+      {listSlot}
       {children}
     </TracesExplorer.Body>
   );
@@ -271,8 +277,6 @@ export function StudioPanel({ spans: ownSpans, withDatasetDialog = true }: Studi
     ...studioNavigation,
     onOpenTrace: traceHref ? (id: string) => navigate(traceHref(id)) : undefined,
   };
-  const isLoading = trace.isLoading;
-
   return (
     <TracesExplorer.Panel spans={trace.spans} anchorSpanId={trace.anchorSpanId} navigation={navigation}>
       <TracesExplorer.PanelFrame
@@ -291,27 +295,17 @@ export function StudioPanel({ spans: ownSpans, withDatasetDialog = true }: Studi
             }
           />
         }
-        summary={
-          isLoading ? (
-            <TracePanel.SummarySkeleton />
-          ) : (
-            <TracePanel.Summary
-              entity={<TracePanel.Entity />}
-              status={<TracePanel.Status />}
-              stats={<TracePanel.Stats usage={usage} />}
-            />
-          )
-        }
+        summary={<StudioSummary usage={usage} />}
         body={
           <TracePanel.Body
-            side={isLoading ? <TracePanel.SideSkeleton /> : <StudioSide withFeedback={support.withFeedback} />}
+            side={<StudioSide withFeedback={support.withFeedback} />}
             main={
               <TracePanel.Main
                 toolbar={
                   <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
                 }
                 notices={<TracePanel.RootError />}
-                spans={ownSpans ?? (isLoading ? <TracePanel.SpansSkeleton /> : <StudioSpans />)}
+                spans={ownSpans ?? <StudioSpans />}
               />
             }
             span={<StudioSpanDetail />}
@@ -332,8 +326,24 @@ function useFullTrace() {
   return useTraceSpans({ traceId, passive: true, queryOptions: { enabled: !!traceId } });
 }
 
+/** The summary row, held by its skeleton until the trace lands. */
+function StudioSummary({ usage }: { usage?: TraceUsageSummary }) {
+  const { isLoading } = useFullTrace();
+  if (isLoading) return <TracePanel.SummarySkeleton />;
+  return (
+    <TracePanel.Summary
+      entity={<TracePanel.Entity />}
+      status={<TracePanel.Status />}
+      stats={<TracePanel.Stats usage={usage} />}
+    />
+  );
+}
+
 function StudioSpans() {
-  return <TracesExplorer.Spans traceSpans={useFullTrace().data?.spans} />;
+  const { data, isLoading, error } = useFullTrace();
+  if (isLoading) return <TracePanel.SpansSkeleton />;
+  if (error) return <TracePanel.SpansError error={error} />;
+  return <TracesExplorer.Spans traceSpans={data?.spans} />;
 }
 
 function StudioMessages() {
@@ -348,9 +358,11 @@ function StudioMessages() {
 function StudioSide({ withFeedback }: { withFeedback: boolean }) {
   const { traceId, rootSpan, anchorSpanId } = useTracePanel();
   const { selectScore } = useTracesSelection();
+  const trace = useFullTrace();
   const threadId = getTraceThreadId(rootSpan, anchorSpanId);
   const threadHasOtherTraces = useThreadHasOtherTraces({ threadId, queryOptions: { enabled: !!threadId } });
   const feedback = useTraceFeedback({ traceId, queryOptions: { enabled: withFeedback && !!traceId } });
+  if (trace.isLoading) return <TracePanel.SideSkeleton />;
   return (
     <TracePanel.Side
       messages={threadId && <StudioMessages />}
@@ -377,21 +389,28 @@ function StudioFeedback() {
   return <FeedbackThread feedbackData={feedback.data} onSubmit={text => create.mutateAsync({ text })} />;
 }
 
-function StudioSpanDetail() {
+/** The record of the span open in the panel. */
+function useOpenSpanDetail() {
   const { traceId, selectedSpanId } = useTracePanel();
-  const detail = useSpanDetail({
+  return useSpanDetail({
     traceId,
     spanId: selectedSpanId,
     queryOptions: { enabled: !!traceId && !!selectedSpanId },
   });
+}
+
+function StudioSpanDetail() {
+  const { data } = useOpenSpanDetail();
   const traceSpans = useFullTrace().data?.spans;
-  // Same part in every branch, so the column (and its open tab) stays mounted while the record loads.
-  if (detail.isLoading) return <TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />} />;
-  // A span the store doesn't know falls through to the part's "Span not found".
-  if (detail.error && !is404NotFoundError(detail.error)) {
-    return <TracePanel.SpanDetail fallback={<SpanDataPanelError error={detail.error} />} />;
-  }
-  return <TracePanel.SpanDetail span={detail.data?.span} traceSpans={traceSpans} />;
+  return <TracePanel.SpanDetail span={data?.span} fallback={<StudioSpanDetailState />} traceSpans={traceSpans} />;
+}
+
+/** Where the open span's tabs go before its record lands: loading, failed, or unknown to the store. */
+function StudioSpanDetailState() {
+  const { isLoading, error } = useOpenSpanDetail();
+  if (isLoading) return <SpanDataPanelSkeleton />;
+  if (error && !is404NotFoundError(error)) return <SpanDataPanelError error={error} />;
+  return <SpanDataPanelNotFound />;
 }
 
 function StudioScoreDialog() {

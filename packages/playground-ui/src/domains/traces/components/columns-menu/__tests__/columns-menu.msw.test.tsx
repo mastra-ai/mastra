@@ -60,12 +60,12 @@ type HostProps = Partial<UseColumnsMenuSupportArgs> & { value?: TraceColumnPrefe
 function Host({ value: initialValue = DEFAULT_TRACE_COLUMN_PREFERENCES, scope = 'traces', ...args }: HostProps) {
   const [value, setValue] = useState<TraceColumnPreferences>(initialValue);
   const support = useColumnsMenuSupport({ scope, metricsSupport: METRICS_SUPPORTED, ...args });
-  if (!support) return <ColumnsMenuSkeleton />;
+  if (support.isLoading) return <ColumnsMenuSkeleton />;
   return (
     <ColumnsMenu
       scope={scope}
       value={value}
-      support={support}
+      support={support.data}
       onChange={next => {
         onChange(next);
         setValue(next);

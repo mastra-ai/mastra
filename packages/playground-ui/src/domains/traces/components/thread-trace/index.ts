@@ -25,7 +25,7 @@ import {
  *   onLoadOlder={fetchOlderPage}
  *   selectedSpan={selected}
  *   onSelectedSpanChange={setSelected}
- *   spanDetail={<ThreadTrace.SpanDetail span={selectedSpanRecord} fallback={<SpanDataPanelSkeleton />} />}
+ *   spanDetail={<ThreadTrace.SpanDetail span={selectedSpanRecord} fallback={<SpanRecordState />} />}
  * >
  *   {turns.map((turn, i) => (
  *     <ThreadTrace.Row
@@ -33,12 +33,19 @@ import {
  *       traceId={turn.traceId}
  *       label={`Turn ${i + 1}`}
  *       link={<ThreadTrace.TraceLink />}
- *       messages={turn.spans ? <ThreadTrace.TurnMessages spans={turn.spans} /> : <ThreadTrace.TurnMessagesSkeleton />}
- *       feedback={<FeedbackThread feedbackData={feedbackByTraceId[turn.traceId]} onSubmit={submit} />}
- *       spans={turn.spans ? <ThreadTrace.Spans spans={turn.spans} /> : <ThreadTrace.SpansSkeleton />}
+ *       messages={<TurnMessages traceId={turn.traceId} />}
+ *       spans={<TurnSpans traceId={turn.traceId} />}
  *     />
  *   ))}
  * </ThreadTrace>
+ *
+ * // Each slot calls the turn's data hook and picks its state.
+ * function TurnMessages({ traceId }) {
+ *   const { data, isLoading, error } = useTraceSpans({ traceId });
+ *   if (isLoading) return <ThreadTrace.TurnMessagesSkeleton />;
+ *   if (error) return <ThreadTrace.TurnMessagesError error={error} />;
+ *   return <ThreadTrace.TurnMessages spans={data.spans} />;
+ * }
  */
 export const ThreadTrace = Object.assign(ThreadTraceRoot, {
   Row: ThreadTraceRow,

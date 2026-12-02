@@ -636,6 +636,27 @@ describe('TracePanel', () => {
     });
   });
 
+  describe('when the trace failed to load', () => {
+    it('says so in the span tree', async () => {
+      render(
+        <Panel
+          body={
+            <TracePanel.Body
+              main={
+                <TracePanel.Main
+                  toolbar={<TracePanel.SpansToolbar search={<TracePanel.Search />} />}
+                  spans={<TracePanel.SpansError error={new Error('store down')} />}
+                />
+              }
+            />
+          }
+        />,
+      );
+
+      expect(await screen.findByText('Failed to load trace')).toBeTruthy();
+    });
+  });
+
   describe('when the host is still loading the scorers', () => {
     it('holds the scoring dialog', async () => {
       render(

@@ -43,7 +43,7 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
   const capabilities = useTracesCapabilities();
   // Resolved from the same capabilities, with the hosted platform's override.
   const { supportsMetrics } = useObservabilityStorageCapabilities();
-  // Memoized for its identity: the memoized parts below compare it.
+  // Memoized for its identity: the explorer's config context is recomputed when it changes.
   const metricsSupport = useMemo(() => ({ supported: supportsMetrics }), [supportsMetrics]);
   const scope = useMemo(
     () => (scopedEntityId ? { entityId: scopedEntityId, entityType: scopedEntityType } : undefined),
@@ -82,6 +82,8 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
     canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
 
+  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesList footer={footer} />;
+
   return (
     <TracesExplorer
       metricsSupport={metricsSupport}
@@ -108,7 +110,7 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
             chart={<TracesChart filters={route.filters} capabilities={capabilities.data} />}
             fallback={list.error && <TracesExplorer.ListError error={list.error} />}
           >
-            {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesList footer={footer} />}
+            {listSlot}
             <TracesPanel />
           </TracesExplorer.Body>
         )}

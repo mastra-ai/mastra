@@ -34,7 +34,7 @@ export type TracesExplorerPanelContextValue = {
   scoreDepth: 2 | 3;
 };
 
-export const TracesExplorerPanelContext = createContext<TracesExplorerPanelContextValue | null>(null);
+export const TracesExplorerPanelContext = createContext<TracesExplorerPanelContextValue | undefined>(undefined);
 
 /** The open trace's drawers, for the host's own parts (its thread drawer, its dataset dialog). */
 export function useTracesExplorerPanel(): TracesExplorerPanelContextValue {

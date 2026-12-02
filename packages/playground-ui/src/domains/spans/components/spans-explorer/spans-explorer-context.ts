@@ -16,7 +16,7 @@ export type SpansExplorerContextValue = Pick<SpansListRequest, 'sort' | 'sortabl
   onSelectionChange: (selection: SpanSelection | undefined) => void;
 };
 
-export const SpansExplorerContext = createContext<SpansExplorerContextValue | null>(null);
+export const SpansExplorerContext = createContext<SpansExplorerContextValue | undefined>(undefined);
 
 export function useSpansExplorer(): SpansExplorerContextValue {
   const context = useContext(SpansExplorerContext);

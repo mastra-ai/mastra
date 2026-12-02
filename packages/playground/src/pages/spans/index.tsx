@@ -1,7 +1,7 @@
 import {
   ObservabilityCapabilityGate,
   ObservabilityCapabilityGateSkeleton,
-} from '@mastra/playground-ui/domains/observability';
+} from '@mastra/playground-ui/domains/observability/components/observability-capability-gate';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { SpansExplorerPage } from './spans-explorer-page';
 

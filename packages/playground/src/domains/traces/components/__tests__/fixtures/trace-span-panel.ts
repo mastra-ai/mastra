@@ -4,7 +4,6 @@ import { TraceStatus } from '@mastra/core/storage';
 
 type GetTraceResponse = Awaited<ReturnType<MastraClient['getTrace']>>;
 type GetSpanResponse = Awaited<ReturnType<MastraClient['getSpan']>>;
-type GetTraceLightResponse = Awaited<ReturnType<MastraClient['getTraceLight']>>;
 
 export const TRACE_ID = 'trace-panel';
 
@@ -52,20 +51,14 @@ export const panelTraceSpans: GetTraceResponse = {
   spans: [rootSpan, childSpanOne, childSpanTwo],
 };
 
-/** The same tree as the panel loads it to draw the span rows (`getTraceLight`). */
-export const panelTraceLight: GetTraceLightResponse = {
-  traceId: TRACE_ID,
-  spans: [rootSpan, childSpanOne, childSpanTwo],
-};
+type TraceSpan = GetTraceResponse['spans'][number];
 
-type LightSpan = GetTraceLightResponse['spans'][number];
-
-/** The light trace with its root span run by another entity. */
-export const panelTraceLightWithRootEntity = (
-  entity: Pick<LightSpan, 'entityType' | 'entityId' | 'entityName'>,
-): GetTraceLightResponse => ({
-  ...panelTraceLight,
-  spans: panelTraceLight.spans.map(span => (span.parentSpanId == null ? { ...span, ...entity } : span)),
+/** The trace with its root span run by another entity. */
+export const panelTraceWithRootEntity = (
+  entity: Pick<TraceSpan, 'entityType' | 'entityId' | 'entityName'>,
+): GetTraceResponse => ({
+  ...panelTraceSpans,
+  spans: panelTraceSpans.spans.map(span => (span.parentSpanId == null ? { ...span, ...entity } : span)),
 });
 
 export const spanDetailById: Record<string, GetSpanResponse> = {

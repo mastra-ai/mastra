@@ -142,6 +142,8 @@ beforeEach(() => {
       HttpResponse.json(resultsResponse),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () => HttpResponse.json(experimentTraceSpans)),
+    // The trace drawer reads the whole trace: its tree, messages and tool results.
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(experimentTraceSpans)),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/spans/:spanId`, ({ params }) => {
       const detail = experimentSpanDetailById[String(params.spanId)];
       return detail ? HttpResponse.json(detail) : HttpResponse.json({ error: 'not found' }, { status: 404 });
@@ -614,6 +616,9 @@ describe('experiment item sub-route', () => {
     it('keeps only the span matching the metadata text in the trace drawer search', async () => {
       server.use(
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
+          HttpResponse.json(experimentTraceSpansWithMetadata),
+        ),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () =>
           HttpResponse.json(experimentTraceSpansWithMetadata),
         ),
       );

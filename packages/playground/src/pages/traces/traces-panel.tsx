@@ -1,33 +1,25 @@
-import { CreateDatasetDialog } from '@mastra/playground-ui/domains/datasets';
-import { TraceDatasetItemDialog } from '@mastra/playground-ui/domains/observability/components/trace-dataset-item-dialog';
-import { useTraceAsItemData } from '@mastra/playground-ui/domains/observability/hooks/use-trace-as-item-data';
-import { ScoreAsItemDialog } from '@mastra/playground-ui/domains/scores/components/score-as-item-dialog';
-import { TracePanel, useTracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
-import { getTraceThreadId } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
+import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import {
   TracesExplorer,
   useTraceUsageColumns,
   useTracesConfig,
-  useTracesExplorerPanel,
   useTracesList,
   useTracesSelection,
 } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import { useOpenTraceUsage } from '@mastra/playground-ui/domains/traces/hooks/use-open-trace-usage';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
-import { useTraceSpanScores } from '@mastra/react/hooks/scores';
-import { useThreadHasOtherTraces, useTraceOrBranchSpans } from '@mastra/react/hooks/traces';
+import { useTraceOrBranchSpans } from '@mastra/react/hooks/traces';
 import { memo } from 'react';
-import { useNavigate } from 'react-router';
-import {
-  StudioDownloadButton,
-  StudioScoreDialog,
-  StudioSpanDetail,
-  StudioTraceSide,
-} from '@/domains/traces/components/studio-trace-parts';
-import { TraceThreadPanel } from '@/domains/traces/components/trace-thread-panel';
-import { useFullTraceSpans } from '@/domains/traces/hooks/use-full-trace-spans';
+import { TracesDatasetDialog } from './traces-dataset-dialog';
+import { TracesPanelSide } from './traces-panel-side';
+import { TracesPanelSpans } from './traces-panel-spans';
+import { TracesScoreDrawer } from './traces-score-drawer';
+import { TracesThreadDrawer } from './traces-thread-drawer';
+import { StudioDownloadButton } from '@/domains/traces/components/studio-download-button';
+import { StudioScoreDialog } from '@/domains/traces/components/studio-score-dialog';
+import { StudioSpanDetail } from '@/domains/traces/components/studio-span-detail';
+import { StudioTraceSummary } from '@/domains/traces/components/studio-trace-summary';
 import { LiveKitRecordingReview } from '@/domains/voice/components/livekit-recording-review';
-import { paths, traceScoreLink } from '@/lib/app-routing';
 
 /**
  * The open trace's drawer, composed from the explorer's panel parts. It reads the open trace, the listed rows
@@ -49,7 +41,6 @@ export const TracesPanel = memo(function TracesPanel() {
   });
   // The entity, tools and delegated agents open their Studio pages; this is the trace's page already.
   const navigation = { ...useStudioTraceNavigation(), onOpenTrace: undefined };
-  const isLoading = trace.isLoading;
 
   return (
     <TracesExplorer.Panel spans={trace.spans} anchorSpanId={trace.anchorSpanId} navigation={navigation}>
@@ -70,27 +61,17 @@ export const TracesPanel = memo(function TracesPanel() {
             }
           />
         }
-        summary={
-          isLoading ? (
-            <TracePanel.SummarySkeleton />
-          ) : (
-            <TracePanel.Summary
-              entity={<TracePanel.Entity />}
-              status={<TracePanel.Status />}
-              stats={<TracePanel.Stats usage={usage} />}
-            />
-          )
-        }
+        summary={<StudioTraceSummary usage={usage} />}
         body={
           <TracePanel.Body
-            side={isLoading ? <TracePanel.SideSkeleton /> : <TraceSide withFeedback={withFeedback} />}
+            side={<TracesPanelSide withFeedback={withFeedback} />}
             main={
               <TracePanel.Main
                 toolbar={
                   <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
                 }
                 notices={<TracePanel.RootError />}
-                spans={isLoading ? <TracePanel.SpansSkeleton /> : <TraceSpans />}
+                spans={<TracesPanelSpans />}
               />
             }
             span={<StudioSpanDetail withFeedback={withFeedback} />}
@@ -99,87 +80,9 @@ export const TracesPanel = memo(function TracesPanel() {
         dialogs={<StudioScoreDialog />}
       />
       {/* Rendered after the trace drawer: drawers stack in DOM order. */}
-      <ThreadDrawer withQueryTrace={withQueryTrace} withFeedback={withFeedback} />
-      <ScoreDrawer />
-      <DatasetDialog />
+      <TracesThreadDrawer withQueryTrace={withQueryTrace} withFeedback={withFeedback} />
+      <TracesScoreDrawer />
+      <TracesDatasetDialog />
     </TracesExplorer.Panel>
   );
 });
-
-/** The open trace's spans, labelled with the signals that started them. */
-function TraceSpans() {
-  return <TracesExplorer.Spans traceSpans={useFullTraceSpans()} />;
-}
-
-/** Messages, feedback and scores next to the spans; a message's spans highlight in the tree. */
-function TraceSide({ withFeedback }: { withFeedback: boolean }) {
-  const { highlightSpans, selectScore } = useTracesSelection();
-  return (
-    <StudioTraceSide
-      withMessages
-      onHighlightSpans={highlightSpans}
-      withFeedback={withFeedback}
-      onScoreSelect={selectScore}
-      actions={<OpenFullThreadButton />}
-    />
-  );
-}
-
-/** "Open full thread", offered only when the trace's thread holds other turns than this one. */
-function OpenFullThreadButton() {
-  const { rootSpan, anchorSpanId } = useTracePanel();
-  const threadId = getTraceThreadId(rootSpan, anchorSpanId);
-  const threadHasOtherTraces = useThreadHasOtherTraces({ threadId, queryOptions: { enabled: !!threadId } });
-  if (!threadHasOtherTraces) return null;
-  return <TracesExplorer.OpenFullThreadButton />;
-}
-
-/** The trace's whole thread, stacked above the trace drawer once the reader opens it. */
-function ThreadDrawer({ withQueryTrace, withFeedback }: { withQueryTrace: boolean; withFeedback: boolean }) {
-  const navigate = useNavigate();
-  const { thread } = useTracesExplorerPanel();
-  return (
-    <TraceThreadPanel
-      {...thread}
-      withQueryTrace={withQueryTrace}
-      withFeedback={withFeedback}
-      onOpenScore={(traceId, scoreId) => navigate(traceScoreLink(traceId, scoreId))}
-    />
-  );
-}
-
-/** The selected score of the root span, in its own drawer. */
-function ScoreDrawer() {
-  const navigate = useNavigate();
-  const { traceId, rootSpan } = useTracePanel();
-  const { data } = useTraceSpanScores({
-    traceId,
-    spanId: rootSpan?.spanId,
-    queryOptions: { enabled: !!traceId && !!rootSpan },
-  });
-  return (
-    <TracesExplorer.ScoreDrawer
-      scores={data?.scores}
-      onOpenTrace={(id, spanId) => navigate(paths.traceLink(id, spanId))}
-      renderDatasetDialog={dialog => <ScoreAsItemDialog {...dialog} />}
-    />
-  );
-}
-
-/** Saves the open trace as a dataset item: the trace loads once the dialog is asked for, which opens once it has. */
-function DatasetDialog() {
-  const { datasetDialog } = useTracesExplorerPanel();
-  const { isOpen, traceId, rootSpanId, onClose } = datasetDialog;
-  const data = useTraceAsItemData({ traceId, rootSpanId, enabled: isOpen });
-
-  return (
-    <TraceDatasetItemDialog
-      rootSpan={data.rootSpan}
-      trajectory={data.trajectory}
-      traceId={traceId}
-      isOpen={isOpen && !data.isLoading}
-      onClose={onClose}
-      renderCreateDatasetDialog={props => <CreateDatasetDialog {...props} />}
-    />
-  );
-}
