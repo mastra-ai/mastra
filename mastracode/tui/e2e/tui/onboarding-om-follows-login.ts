@@ -60,7 +60,7 @@ export const onboardingOmFollowsLoginScenario = {
     terminal.write('\r');
 
     await runtime.waitForScreenText(/Model Packs/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Anthropic\s+All Anthropic models via Max subscription/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Anthropic\s+Available models via Max subscription/i, terminal, 8_000);
     terminal.write('\r');
 
     await runtime.waitForScreenText(/Tool Approval/i, terminal, 8_000);

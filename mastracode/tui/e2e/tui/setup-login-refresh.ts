@@ -55,7 +55,7 @@ export const setupLoginRefreshScenario = {
     terminal.write('\r');
 
     await runtime.waitForScreenText(/Model Packs/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Anthropic\s+All Anthropic models via Max subscription/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Anthropic\s+Available models via Max subscription/i, terminal, 8_000);
 
     const modelPackScreen = terminal.serialize().view;
     if (/No model providers configured/i.test(modelPackScreen)) {
