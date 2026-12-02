@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Group, Panel, useGroupRef } from 'react-resizable-panels';
 import type { Layout } from 'react-resizable-panels';
@@ -7,6 +7,26 @@ import { useTracePanel } from './trace-panel-context';
 import { useScrollToFirstHighlight } from '@/hooks/use-scroll-to-first-highlight';
 import { useTextHighlight } from '@/hooks/use-text-highlight';
 import { PanelSeparator } from '@/lib/resize/separator';
+
+// Minimum column widths in pixels. 384px is the timeline grid's own minimum (two 12rem columns).
+const SIDE_MIN = 280;
+const MAIN_MIN = 384;
+const SPAN_MIN = 384;
+
+/** The body's rendered width, or `undefined` before it is laid out (and where nothing lays out, as in jsdom). */
+function useElementWidth() {
+  const [element, setElement] = useState<HTMLElement | null>(null);
+  const [width, setWidth] = useState<number>();
+  useEffect(() => {
+    if (!element || !('ResizeObserver' in globalThis)) return;
+    const measure = () => setWidth(element.clientWidth || undefined);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return { ref: setElement, width };
+}
 
 /** Column widths in pixels, persisted per trace entity type. */
 type TraceColumnWidths = { side?: number; span?: number };
@@ -62,7 +82,11 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
   // Scoped to the span column only: a match deep in a large payload sits below the fold, and the
   // span tree must never be scrolled by this.
   const { ref: scrollToMatchRef } = useScrollToFirstHighlight<HTMLDivElement>(query, selectedSpanId);
-  const showSpan = !!span && (keepSpan || !!selectedSpanId);
+  // A kept span column only shows while the drawer fits it beside the others at their minimum widths;
+  // otherwise it would squeeze the main column below what the timeline needs. An open span always shows.
+  const { ref: measureRef, width } = useElementWidth();
+  const fitsKeptSpan = width === undefined || width >= (side ? SIDE_MIN : 0) + MAIN_MIN + SPAN_MIN;
+  const showSpan = !!span && (!!selectedSpanId || (keepSpan && fitsKeptSpan));
 
   // The side and span columns are sized in pixels: they keep their width when the drawer resizes
   // (it widens when a span opens) and when the span column comes and goes; only the main column in
@@ -140,7 +164,10 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
 
   return (
     <div
-      ref={highlightRef}
+      ref={element => {
+        highlightRef(element);
+        measureRef(element);
+      }}
       data-trace-columns
       className="flex min-h-0 flex-1"
       onPointerDownCapture={markUserResize}
@@ -160,14 +187,19 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
       >
         {side && (
           <>
-            <Panel id="trace-side" minSize={280} defaultSize={sideWidth()} groupResizeBehavior="preserve-pixel-size">
+            <Panel
+              id="trace-side"
+              minSize={SIDE_MIN}
+              defaultSize={sideWidth()}
+              groupResizeBehavior="preserve-pixel-size"
+            >
               <div className="flex h-full min-h-0 flex-col border-r border-surface-rim">{side}</div>
             </Panel>
             <PanelSeparator variant="pill" />
           </>
         )}
-        {/* 384px: the timeline grid's own minimum (two 12rem columns), so its end never clips. */}
-        <Panel id="trace-main" minSize={384} className="flex min-h-0 min-w-0 flex-col">
+        {/* The timeline grid's own minimum, so its end never clips. */}
+        <Panel id="trace-main" minSize={MAIN_MIN} className="flex min-h-0 min-w-0 flex-col">
           {main}
         </Panel>
         {showSpan && (
@@ -175,7 +207,7 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
             <PanelSeparator variant="pill" />
             <Panel
               id="trace-span"
-              minSize={384}
+              minSize={SPAN_MIN}
               maxSize="50%"
               defaultSize={spanWidth()}
               groupResizeBehavior="preserve-pixel-size"

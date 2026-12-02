@@ -1,6 +1,7 @@
-import { SpanType } from '@mastra/core/observability';
+import { EntityType, SpanType } from '@mastra/core/observability';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { expect, waitFor } from 'storybook/test';
 
 import type { LightSpanRecord } from '../../types';
 import { SpanDataPanel } from '../span-data-panel';
@@ -62,19 +63,21 @@ interface StoryPanelProps {
   variant?: TracePanelFrameProps['variant'];
   spanView?: TraceSpanView;
   streamed?: boolean;
+  keepSpan?: boolean;
 }
 
 /**
  * Every part of the panel, each in its slot. The data comes from the story, as it would from any host:
  * nothing inside the panel fetches.
  */
-function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps) {
+function FullComposition({ spans, variant, spanView, streamed, keepSpan }: StoryPanelProps) {
   const [traceId, setTraceId] = useState<string | undefined>(rootSpan.traceId);
   return (
     <TracePanel
       traceId={traceId}
       spans={spans}
       spanView={spanView}
+      keepSpan={keepSpan}
       onClose={() => setTraceId(undefined)}
       // The story's own navigation: any host opens things through callbacks, here a no-op.
       navigation={{ onOpenAgent: () => {}, onOpenWorkflow: () => {}, onOpenTrace: () => {}, onOpenTool: () => {} }}
@@ -241,4 +244,49 @@ export const HostElements: Story = {
       />
     </TracePanel>
   ),
+};
+
+const workflowRoot: LightSpanRecord = {
+  ...rootSpan,
+  name: "workflow run: 'daily-report'",
+  spanType: SpanType.WORKFLOW_RUN,
+  entityType: EntityType.WORKFLOW_RUN,
+  entityId: 'daily-report',
+  entityName: 'Daily report',
+};
+
+/** The rendered width of a trace column, or `undefined` when it is not mounted. */
+const columnWidth = (canvasElement: HTMLElement, id: string) =>
+  canvasElement.querySelector<HTMLElement>(`#${id}`)?.getBoundingClientRect().width;
+
+/**
+ * A kept span column in a drawer too narrow for it (a wide drawer at a 960px viewport): it stays closed
+ * until a span opens, so the timeline keeps its full grid.
+ */
+export const KeptSpanColumnNarrow: Story = {
+  args: { spans: traceSpans(workflowRoot), variant: 'inline', spanView: 'timeline', keepSpan: true },
+  render: args => (
+    <div className="h-screen w-[768px]">
+      <FullComposition {...args} />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThan(0));
+    await expect(columnWidth(canvasElement, 'trace-span')).toBeUndefined();
+    await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+  },
+};
+
+/** The same kept column where the drawer has room: it shows beside the timeline, which keeps its grid. */
+export const KeptSpanColumnWide: Story = {
+  ...KeptSpanColumnNarrow,
+  render: args => (
+    <div className="h-screen w-[1400px]">
+      <FullComposition {...args} />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0));
+    await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+  },
 };
