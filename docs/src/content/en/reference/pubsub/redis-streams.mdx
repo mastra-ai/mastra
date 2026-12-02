@@ -19,8 +19,10 @@ Each topic maps to a Redis stream key. Subscriptions with a group use a Redis co
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/redis-streams
+npm install @mastra/redis-streams @mastra/redis ioredis
 ```
+
+`@mastra/redis` and `ioredis` provide the shared server cache in the usage example.
 
 Requires Redis 7.0 or later. The reclaim loop relies on `XCLAIM` removing trimmed entries from the pending list, which earlier versions don't do.
 
