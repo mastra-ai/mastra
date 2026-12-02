@@ -648,6 +648,27 @@ describe('Model provider onboarding', () => {
       });
     });
 
+    it("offers only the connected provider's models, not a typed model ID it can't save", async () => {
+      registerAuthHandler();
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+          HttpResponse.json({
+            providers: [{ provider: 'openai', source: 'stored-org', orgCredential: 'api_key', orgKey: true }],
+          }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: openaiModels })),
+      );
+      const user = userEvent.setup();
+
+      renderModelSection();
+      await chooseProvider(user, 'OpenAI');
+      await user.click(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ }));
+      await user.type(await screen.findByPlaceholderText('Search models'), 'acme/reasoner-2');
+
+      expect(await screen.findByText('No matching model.')).toBeInTheDocument();
+      expect(screen.queryByRole('option', { name: 'Use acme/reasoner-2' })).not.toBeInTheDocument();
+    });
+
     it('keeps OpenAI and its model when connecting another provider is cancelled', async () => {
       registerAuthHandler();
       server.use(

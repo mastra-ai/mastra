@@ -23,6 +23,8 @@ export interface SettingsModelPickerProps {
   /** Offers "Auto": picking it reports `'auto'`, and the field shows the model Auto currently resolves to. */
   auto?: { effectiveModelId?: string | null };
   placeholder?: string;
+  /** Search also offers a typed `provider/model` id the catalog doesn't list. Off where only the catalog's models can be saved. */
+  customModels?: boolean;
   disabled?: boolean;
   /** What the field picks, e.g. "Observer model". The picked model is added to it. */
   'aria-label'?: string;
@@ -38,6 +40,7 @@ export function SettingsModelPicker({
   onValueChange,
   auto,
   placeholder = 'Select model',
+  customModels = true,
   disabled,
   'aria-label': ariaLabel,
 }: SettingsModelPickerProps) {
@@ -61,7 +64,7 @@ export function SettingsModelPicker({
         onValueChange(findPickerModel(models, selection)?.id ?? `${selection.provider}/${selection.model}`)
       }
       customModel={modelId =>
-        MODEL_ID_PATTERN.test(modelId) && !models.some(model => model.id === modelId)
+        customModels && MODEL_ID_PATTERN.test(modelId) && !models.some(model => model.id === modelId)
           ? idPickerValue({ id: modelId })
           : undefined
       }

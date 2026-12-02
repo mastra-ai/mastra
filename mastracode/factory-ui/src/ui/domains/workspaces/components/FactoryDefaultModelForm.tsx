@@ -51,6 +51,8 @@ export function FactoryDefaultModelForm({ scope, lane }: FactoryDefaultModelForm
           value={lane.modelId ?? ''}
           onValueChange={lane.pickModel}
           placeholder="Select a default model"
+          // The lane saves only a model its connected provider lists.
+          customModels={false}
           aria-label={label}
         />
       </Field>
