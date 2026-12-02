@@ -1640,9 +1640,10 @@ export class MemoryLibSQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType> {
     const check = this.#runFenceCheck(fence, 'updateThread');
+    const notFoundId = createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'NOT_FOUND');
     const notFound = () =>
       new MastraError({
-        id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
+        id: notFoundId,
         domain: ErrorDomain.STORAGE,
         category: ErrorCategory.USER,
         text: `Thread ${id} not found`,
@@ -1693,32 +1694,113 @@ export class MemoryLibSQL extends MemoryStorage {
       };
     }
 
-    const thread = await this.getThreadById({ threadId: id });
-    if (!thread) throw notFound();
-    const updatedThread = {
-      ...thread,
-      title: title ?? thread.title,
-      metadata: {
-        ...thread.metadata,
-        ...metadata,
-      },
-      updatedAt: now,
-    };
-
     try {
-      await this.#fencedWrite('updateThread', check, writer =>
-        writer.execute({
-          // COALESCE so an omitted title leaves the stored one alone.
-          sql: `UPDATE ${TABLE_THREADS} SET title = COALESCE(?, title), metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
-          args: [title ?? null, JSON.stringify(updatedThread.metadata), now.toISOString(), id],
-        }),
-      );
+      // Read, merge and write in one write transaction. BEGIN IMMEDIATE holds the database write
+      // lock from the read through the update, so a writer in this or another process cannot commit
+      // in between and have its metadata keys dropped. A retry reruns the whole transaction.
+      return await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            if (check) await assertRunFence(tx, check);
+            const thread = await this.#readThreadInTransaction(tx, id);
+            if (!thread) throw notFound();
 
-      return updatedThread;
+            const updatedThread: StorageThreadType = {
+              ...thread,
+              title: title ?? thread.title,
+              metadata: { ...thread.metadata, ...metadata },
+              updatedAt: now,
+            };
+            await tx.execute({
+              // COALESCE so an omitted title leaves the stored one alone.
+              sql: `UPDATE ${TABLE_THREADS} SET title = COALESCE(?, title), metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
+              args: [title ?? null, JSON.stringify(updatedThread.metadata), now.toISOString(), id],
+            });
+            return updatedThread;
+          }),
+        'updateThread',
+      );
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
+      // Our own NOT_FOUND carries a 404 callers depend on; never re-wrap it.
+      if (error instanceof MastraError && error.id === notFoundId) throw error;
       throw updateFailed(error);
     }
+  }
+
+  /**
+   * Cross-process atomic metadata read-modify-write: the write transaction holds the database
+   * write lock from the read through the write, so `update` sees every key a concurrent writer
+   * already committed and none is dropped. A retry reruns the transaction, `update` included.
+   */
+  override async updateThreadMetadata({
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  }): Promise<StorageThreadType | null> {
+    const check = this.#runFenceCheck(fence, 'updateThreadMetadata');
+    try {
+      return await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            if (check) await assertRunFence(tx, check);
+            const thread = await this.#readThreadInTransaction(tx, id, resourceId);
+            if (!thread) return null;
+
+            const patch = update(thread);
+            if (!patch) return thread;
+
+            const now = new Date();
+            const metadata = { ...thread.metadata, ...patch };
+            await tx.execute({
+              // A metadata-only write leaves the title alone.
+              sql: `UPDATE ${TABLE_THREADS} SET metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
+              args: [JSON.stringify(metadata), now.toISOString(), id],
+            });
+            return { ...thread, metadata, updatedAt: now };
+          }),
+        'updateThreadMetadata',
+      );
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      // `update` runs inside the transaction; whatever it throws reaches the caller unchanged, as
+      // in the base implementation and pg.
+      if (error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD_METADATA', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          text: `Failed to update metadata of thread ${id}`,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
+  }
+
+  /** Reads a thread through `tx`, projecting `jsonb` metadata through `json(...)` like `getThreadById`. */
+  async #readThreadInTransaction(tx: Transaction, id: string, resourceId?: string): Promise<StorageThreadType | null> {
+    const result = await tx.execute({
+      sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} FROM "${TABLE_THREADS}" WHERE id = ?${resourceId !== undefined ? ' AND "resourceId" = ?' : ''}`,
+      args: resourceId !== undefined ? [id, resourceId] : [id],
+    });
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      resourceId: row.resourceId as string,
+      title: row.title as string,
+      metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata as any),
+      createdAt: new Date(row.createdAt as string),
+      updatedAt: new Date(row.updatedAt as string),
+    };
   }
 
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
