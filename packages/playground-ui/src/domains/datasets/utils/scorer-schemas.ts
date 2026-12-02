@@ -90,7 +90,7 @@ const SCORER_RUN_OUTPUT_FOR_AGENT: JSONSchema7 = {
  * - input: ScorerRunInputForAgent
  * - output: ScorerRunOutputForAgent
  */
-const SCORER_AGENT_INPUT_SCHEMA: JSONSchema7 = {
+export const SCORER_AGENT_INPUT_SCHEMA: JSONSchema7 = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   description: 'Scorer input for agent-type scorers (scoringInputSchema)',
@@ -120,7 +120,7 @@ const SCORER_AGENT_INPUT_SCHEMA: JSONSchema7 = {
  * - input: any
  * - output: any
  */
-const SCORER_CUSTOM_INPUT_SCHEMA: JSONSchema7 = {
+export const SCORER_CUSTOM_INPUT_SCHEMA: JSONSchema7 = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   description: 'Scorer input for custom scorers (scoringInputSchema)',
@@ -153,23 +153,7 @@ const SCORER_CUSTOM_INPUT_SCHEMA: JSONSchema7 = {
  * JSON Schema for scorer ground truth — permissive, accepts any shape.
  * Ground truth depends on what the scorer evaluates and is user-defined.
  */
-const SCORER_OUTPUT_SCHEMA: JSONSchema7 = {
+export const SCORER_OUTPUT_SCHEMA: JSONSchema7 = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   description: 'Scorer ground truth (any shape)',
 };
-
-/**
- * Hook that returns scorer input/output schemas.
- * - agentInputSchema: for agent-type scorers (ScorerRunInputForAgent/ScorerRunOutputForAgent)
- * - customInputSchema: for custom scorers (input/output as any)
- * - outputSchema: score + reason from scoreRowDataSchema
- */
-export function useScorerSchema() {
-  return {
-    agentInputSchema: SCORER_AGENT_INPUT_SCHEMA,
-    customInputSchema: SCORER_CUSTOM_INPUT_SCHEMA,
-    outputSchema: SCORER_OUTPUT_SCHEMA,
-    isLoading: false,
-    error: null as Error | null,
-  };
-}

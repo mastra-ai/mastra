@@ -10,6 +10,8 @@ export {
 export type { DatasetItemsOrderBy, DatasetTargetFilter, DatasetsOrderBy } from '@mastra/react/hooks/datasets';
 export * from './hooks/use-target-filter-fields';
 export * from './hooks/target-filter-items';
+export { useAllDatasetVersions } from './hooks/use-all-dataset-versions';
+export type { DatasetVersion } from '@mastra/react/hooks/datasets';
 export { buildDefaultExperimentName, createNameSuffix } from './utils/default-names';
 
 // Import, validation and export utilities
@@ -46,5 +48,6 @@ export { JSONImportDialog } from './components/json-import';
 export { DuplicateDatasetDialog } from './components/duplicate-dataset-dialog';
 export { DatasetSchemaDialog } from './components/schema-settings';
 export { EditDatasetForm } from './components/edit-dataset-form';
-export { ScorerSelector } from './components/experiment-trigger/scorer-selector';
+export { ScorerSelector, ScorerSelectorSkeleton } from './components/experiment-trigger/scorer-selector';
+export type { ScorerSelectorProps } from './components/experiment-trigger/scorer-selector';
 export { DatasetCompareVersionToolbar, DatasetCompareVersionsList } from './components/versions';

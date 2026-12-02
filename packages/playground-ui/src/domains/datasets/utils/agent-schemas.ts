@@ -27,7 +27,7 @@ const messageObjectSchema: JSONSchema7 = {
   required: ['role', 'content'],
 };
 
-const AGENT_INPUT_SCHEMA: JSONSchema7 = {
+export const AGENT_INPUT_SCHEMA: JSONSchema7 = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   description: 'Agent message input (MessageListInput)',
   anyOf: [
@@ -53,7 +53,7 @@ const AGENT_INPUT_SCHEMA: JSONSchema7 = {
  * JSON Schema for agent output — matches the experiment executor's trimmedOutput shape.
  * All properties optional so partial ground truth (e.g. just text) is valid.
  */
-const AGENT_OUTPUT_SCHEMA: JSONSchema7 = {
+export const AGENT_OUTPUT_SCHEMA: JSONSchema7 = {
   $schema: 'http://json-schema.org/draft-07/schema#',
   type: 'object',
   description: 'Agent generate() output',
@@ -92,17 +92,3 @@ const AGENT_OUTPUT_SCHEMA: JSONSchema7 = {
     reasoningText: { type: 'string', description: 'Reasoning text (if any)' },
   },
 };
-
-/**
- * Hook that returns the agent input/output schemas.
- * - inputSchema: MessageListInput (what you pass to agent.generate())
- * - outputSchema: agent generate() trimmed output (text, object, toolCalls, etc.)
- */
-export function useAgentSchema() {
-  return {
-    inputSchema: AGENT_INPUT_SCHEMA,
-    outputSchema: AGENT_OUTPUT_SCHEMA,
-    isLoading: false,
-    error: null as Error | null,
-  };
-}
