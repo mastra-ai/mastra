@@ -1,5 +1,7 @@
 # create-mastra
 
+## 1.41.1
+
 ## 1.41.0
 
 ### Minor Changes
