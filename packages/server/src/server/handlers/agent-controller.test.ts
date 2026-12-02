@@ -1492,6 +1492,55 @@ describe('agent-controller routes', () => {
       });
     });
 
+    it("sends a sub-agent tool's failure in the same public form, without the model request it carries", async () => {
+      const controller = mastra.getAgentController('code')!;
+      await controller.init();
+      const session = await controller.createSession({
+        resourceId: 'user-sub-err',
+        id: 'user-sub-err',
+        ownerId: 'code',
+      });
+      const stream = (await STREAM_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'user-sub-err',
+        abortSignal: new AbortController().signal,
+      } as any)) as ReadableStream<unknown>;
+
+      const reader = stream.getReader();
+      const providerError = Object.assign(new Error('Service Unavailable'), {
+        name: 'AI_APICallError',
+        url: 'http://10.0.3.4:8000/v1/messages',
+        statusCode: 503,
+        requestBodyValues: { model: 'claude-opus-4-5', system: 'You are the researcher sub-agent.' },
+      });
+      session.emit({
+        type: 'subagent_tool_end',
+        toolCallId: 'call-1',
+        agentType: 'researcher',
+        subToolName: 'web_search',
+        subToolResult: providerError,
+        isError: true,
+      });
+
+      let received: any;
+      for (let i = 0; i < 10 && received === undefined; i++) {
+        const { value } = await reader.read();
+        if (value && typeof value === 'object' && (value as any).type === 'subagent_tool_end') received = value;
+      }
+      await reader.cancel();
+
+      const json = JSON.stringify(received);
+      expect(JSON.parse(json).subToolResult).toEqual({
+        name: 'AI_APICallError',
+        message: 'Service Unavailable',
+        statusCode: 503,
+        modelId: 'claude-opus-4-5',
+      });
+      expect(json).not.toContain('You are the researcher sub-agent.');
+      expect(json).not.toContain('10.0.3.4');
+    });
+
     it('keeps the stream open when a provider detail of an error cannot be read', async () => {
       const controller = mastra.getAgentController('code')!;
       await controller.init();

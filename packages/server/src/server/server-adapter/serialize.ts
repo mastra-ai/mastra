@@ -1,3 +1,4 @@
+import { toPersistedErrorIdentity } from '@mastra/core/error';
 import { safeStringify } from '@mastra/core/utils';
 
 export type SerializedStreamChunk = { ok: true; json: string } | { ok: false; error: Error };
@@ -36,7 +37,7 @@ export function serializeStreamChunk(chunk: unknown): SerializedStreamChunk {
   }
   let serialized: SerializedStreamChunk;
   try {
-    serialized = { ok: true, json: safeStringify(withPlainPayloadError(chunk)) };
+    serialized = { ok: true, json: safeStringify(withPublicErrors(chunk)) };
   } catch (error) {
     serialized = { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
   }
@@ -44,38 +45,71 @@ export function serializeStreamChunk(chunk: unknown): SerializedStreamChunk {
   return serialized;
 }
 
+/** Chunks that wrap another agent's or workflow's chunk, and the payload field holding it. */
+const NESTED_CHUNK_FIELD: Record<string, string> = {
+  'tool-output': 'output',
+  'workflow-step-output': 'output',
+  'background-task-output': 'payload',
+};
+
 /**
- * `JSON.stringify(new Error('x'))` keeps only own enumerable fields, so an Error subclass that sets `name`
- * arrives as `{ name }` and clients show `[object Object]`. Send the message too; never the stack. An
- * error whose class curates its JSON (`toJSON`, e.g. MastraError) keeps that shape, so fields it leaves
- * out stay out.
+ * Errors leave the server only in their public form, the one history saves (`toPersistedErrorIdentity`):
+ * name, message, Mastra error codes and the provider's own facts. A provider error otherwise carries the
+ * whole model request (system prompt, conversation, tool schemas) and its URL, and the `toJSON` the agent
+ * loop attaches adds the stack and cause. A string error is sent as is. Chunks that wrap a sub-agent's or
+ * nested workflow's chunk are walked, so its errors get the same form. The chunk itself is never mutated.
  */
-function withPlainPayloadError(chunk: unknown): unknown {
-  if (!chunk || typeof chunk !== 'object' || !('payload' in chunk)) return chunk;
-  const { payload } = chunk;
-  if (!payload || typeof payload !== 'object' || !('error' in payload)) return chunk;
-  const { error } = payload;
-  if (!(error instanceof Error)) return withoutStack(chunk, payload, error);
-  const plain: Record<string, unknown> = { ...(curatedJson(error) ?? error), message: error.message };
-  delete plain.stack;
-  if (!plain.name && error.name !== 'Error') plain.name = error.name;
-  return { ...chunk, payload: { ...payload, error: plain } };
+function withPublicErrors(chunk: unknown): unknown {
+  if (!chunk || typeof chunk !== 'object') return chunk;
+  const { type, payload } = chunk as { type?: unknown; payload?: unknown };
+  // A tool's own streamed value is not a chunk and is sent as written.
+  if (typeof type !== 'string' || !payload || typeof payload !== 'object') return chunk;
+  const fields = payload as Record<string, unknown>;
+  const publicFields = publicPayload(type, fields);
+  return publicFields === fields ? chunk : { ...chunk, payload: publicFields };
 }
 
-/** An error that is already a plain object (a replayed one) is kept as is, minus its stack. */
-function withoutStack(chunk: object, payload: object, error: unknown): unknown {
-  if (!error || typeof error !== 'object' || Array.isArray(error) || !('stack' in error)) return chunk;
-  const { stack: _stack, ...rest } = error as Record<string, unknown>;
-  return { ...chunk, payload: { ...payload, error: rest } };
-}
-
-function curatedJson(error: Error): Record<string, unknown> | undefined {
-  const toJSON = (error as { toJSON?: unknown }).toJSON;
-  if (typeof toJSON !== 'function') return undefined;
-  try {
-    const json: unknown = toJSON.call(error);
-    return json && typeof json === 'object' ? (json as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
+function publicPayload(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  // Execution events carry the wrapped chunk as their whole payload.
+  if (type.startsWith('agent-execution-event-') || type.startsWith('workflow-execution-event-')) {
+    return withPublicErrors(payload) as Record<string, unknown>;
   }
+  const nestedField = NESTED_CHUNK_FIELD[type];
+  if (nestedField) return withField(payload, nestedField, withPublicErrors(payload[nestedField]));
+  if (type === 'workflow-finish') return withField(payload, 'metadata', withPublicError(payload.metadata));
+  if (type === 'finish' || type === 'step-finish') {
+    return withField(payload, 'output', withPublicStepErrors(payload.output));
+  }
+  return withPublicError(payload);
+}
+
+/** `holder.error` in its public form; any other holder is returned as is. */
+function withPublicError<T>(holder: T): T {
+  if (!holder || typeof holder !== 'object') return holder;
+  const { error } = holder as { error?: unknown };
+  if (!error || typeof error !== 'object') return holder;
+  return { ...holder, error: toPersistedErrorIdentity(error) };
+}
+
+/** A finish chunk's `output.steps[].content[]` keeps each step's failed tool calls, error included. */
+function withPublicStepErrors(output: unknown): unknown {
+  if (!output || typeof output !== 'object') return output;
+  const { steps } = output as { steps?: unknown };
+  if (!Array.isArray(steps)) return output;
+  let changed = false;
+  const publicSteps = steps.map(step => {
+    const content = (step as { content?: unknown } | null)?.content;
+    if (!Array.isArray(content)) return step;
+    const publicContent = content.map(part =>
+      (part as { type?: unknown } | null)?.type === 'tool-error' ? withPublicError(part) : part,
+    );
+    if (publicContent.every((part, index) => part === content[index])) return step;
+    changed = true;
+    return { ...step, content: publicContent };
+  });
+  return changed ? { ...output, steps: publicSteps } : output;
+}
+
+function withField(payload: Record<string, unknown>, field: string, value: unknown): Record<string, unknown> {
+  return value === payload[field] ? payload : { ...payload, [field]: value };
 }

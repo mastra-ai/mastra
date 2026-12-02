@@ -14,20 +14,26 @@
  * Because that message is a real assistant record, the failed turn forms a
  * persistable pair with its user message through the ordinary memory path.
  *
- * Only `{ name, message }` is persisted, plus `statusCode`, a bounded
- * `responseBody`, the provider `requestId`, the `modelId` the request named,
- * every provider code and the innermost `reason` for provider failures —
- * without those, an `APICallError` whose message is just "Bad Request" cannot
- * be diagnosed or classified after the fact. The rest of the request body,
- * stack traces, causes, other custom fields and
- * custom `toJSON` output stay on the runtime error surfaces (stream chunk,
- * `onError`, `result.error`); thread history has to be deterministic and
- * JSON-safe.
+ * This identity is also the one public form of an error: every copy fanned out
+ * to thread subscribers and every error a server sends to clients uses it, so
+ * what a client is sent equals what history saves.
+ *
+ * Only `{ name, message }` is kept, plus a Mastra error's `id`, `domain` and
+ * `category`, a primitive `code`, `isRetryable`, and for provider failures the
+ * `statusCode`, a bounded `responseBody`, the provider `requestId`, the
+ * `modelId` the request named, every provider code and the innermost `reason`
+ * — without those, an `APICallError` whose message is just "Bad Request" cannot
+ * be diagnosed or classified after the fact. The request URL and the rest of
+ * the request body, headers, stack traces, causes, details, other custom
+ * fields and custom `toJSON` output stay on the runtime error surfaces (stream
+ * chunk, `onError`, `result.error`); thread history has to be deterministic
+ * and JSON-safe. The form reads back unchanged, so a saved or replayed error
+ * keeps every field.
  */
 
 import type { MastraDBMessage, MastraErrorPart, MessageList } from '../../agent/message-list';
 import { providerErrorFacts } from '../../error/provider-error';
-import { readProviderErrorDetails } from './provider-error-details';
+import { capPersistedText, readProviderErrorDetails } from './provider-error-details';
 
 const FALLBACK_ERROR_NAME = 'Error';
 const FALLBACK_ERROR_MESSAGE = 'Unknown error';
@@ -48,6 +54,45 @@ function readErrorField(error: object, field: 'name' | 'message'): string | unde
   return value.trim().length > 0 ? value : undefined;
 }
 
+function readField(error: object, field: string): unknown {
+  try {
+    return (error as Record<string, unknown>)[field];
+  } catch {
+    return undefined;
+  }
+}
+
+/** A Mastra error's `id`, `domain` and `category`, an own `code` and `isRetryable`, when they hold primitives. */
+function readPublicCodes(error: object): Partial<MastraErrorPart['error']> {
+  const codes: Partial<MastraErrorPart['error']> = {};
+  for (const field of ['id', 'domain', 'category'] as const) {
+    const value = readField(error, field);
+    if (typeof value === 'string' && value.trim()) codes[field] = value;
+  }
+  const code = readField(error, 'code');
+  if ((typeof code === 'string' && code.trim()) || typeof code === 'number') codes.code = code;
+  const isRetryable = readField(error, 'isRetryable');
+  if (typeof isRetryable === 'boolean') codes.isRetryable = isRetryable;
+  return codes;
+}
+
+/**
+ * Fields the identity derives from data it doesn't keep (`responseHeaders`, `requestBodyValues`, a
+ * wrapped cause), read back from an identity that already holds them.
+ */
+function readSavedFacts(error: object): Partial<MastraErrorPart['error']> {
+  const saved: Partial<MastraErrorPart['error']> = {};
+  for (const field of ['requestId', 'modelId'] as const) {
+    const value = readField(error, field);
+    if (typeof value === 'string' && value.trim()) saved[field] = value;
+  }
+  const reason = readField(error, 'reason');
+  if (typeof reason === 'string' && reason.trim() && reason !== readField(error, 'message')) {
+    saved.reason = capPersistedText(reason);
+  }
+  return saved;
+}
+
 /**
  * Reduce an unknown terminal error to the JSON-safe identity that gets stored.
  * Never mutates the supplied error and never invokes `toJSON`, so a hostile or
@@ -61,6 +106,8 @@ export function toPersistedErrorIdentity(error: unknown): MastraErrorPart['error
   return {
     name: readErrorField(error, 'name') ?? FALLBACK_ERROR_NAME,
     message: readErrorField(error, 'message') ?? FALLBACK_ERROR_MESSAGE,
+    ...readPublicCodes(error),
+    ...readSavedFacts(error),
     ...readProviderErrorDetails(error),
     ...providerErrorFacts(error),
   };

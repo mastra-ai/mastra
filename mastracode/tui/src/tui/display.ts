@@ -115,6 +115,15 @@ export function showFormattedError(
   if (parsed.requestUrl) {
     errorText += theme.fg('muted', ` [url: ${parsed.requestUrl}]`);
   }
+  // A server sends no URL, but keeps the model and the provider's own facts.
+  const providerFacts = [
+    parsed.modelId,
+    parsed.statusCode !== undefined ? `HTTP ${parsed.statusCode}` : undefined,
+    parsed.reason !== parsed.detail ? parsed.reason : undefined,
+  ].filter(Boolean);
+  if (providerFacts.length > 0) {
+    errorText += theme.fg('muted', ` [${providerFacts.join(' · ')}]`);
+  }
 
   // Retry timing is only shown when the controller explicitly scheduled a retry.
   const retryable = 'error' in event && event.retryable === true;

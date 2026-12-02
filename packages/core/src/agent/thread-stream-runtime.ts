@@ -1,4 +1,4 @@
-import { getErrorFromUnknown } from '../error';
+import { getErrorFromUnknown, toPersistedErrorIdentity } from '../error';
 import { withAck } from '../events/acking-callback';
 import { EventEmitterPubSub } from '../events/event-emitter';
 import { isLeaseProvider, NoopLeaseProvider } from '../events/pubsub';
@@ -339,11 +339,18 @@ export let defaultAgentThreadPubSub: PubSub = new EventEmitterPubSub();
  * local caller via `output.request`/`output.steps` — and broadcasting them
  * multiplies the largest object in the system ≥5× per step, persists it in
  * durable pubsub backends, and exposes prompt contents to every subscriber.
- * Delegated agent chunks are wrapped in `tool-output.payload.output`, so known
+ * Errors on `error` and `tool-error` parts are broadcast in their public form
+ * (`toPersistedErrorIdentity`), the one history saves: a provider error
+ * carries the whole model request, its URL and stack, and the retained copy
+ * is what a failed run's `failure` replays to later subscribers.
+ * Delegated agent chunks are wrapped in `tool-output.payload.output` (and
+ * workflow agents' in `workflow-step-output.payload.output`), so known
  * agent-stream wrappers are sanitized recursively. Only broadcast copies are
  * rewritten; the caller's MastraModelOutput is untouched.
  */
 const DEFAULT_INITIAL_HISTORY_PER_PAGE = 40;
+
+const BROADCAST_WRAPPER_TYPES = new Set(['tool-output', 'workflow-step-output']);
 
 function sanitizeBroadcastPart(part: unknown): unknown {
   if (!part || typeof part !== 'object' || !('type' in part)) return part;
@@ -351,15 +358,28 @@ function sanitizeBroadcastPart(part: unknown): unknown {
   const payload = typed.payload;
   if (!payload || typeof payload !== 'object') return part;
 
-  if (typed.type === 'tool-output') {
-    const output = payload.output;
-    if (output && typeof output === 'object' && 'type' in output && 'from' in output && output.from === 'AGENT') {
+  if (typed.type && BROADCAST_WRAPPER_TYPES.has(typed.type)) {
+    const output = payload.output as { type?: unknown; from?: unknown } | undefined;
+    // A tool's own output (`from: 'USER'`) is broadcast as written.
+    const nestsAgentChunk =
+      !!output &&
+      typeof output === 'object' &&
+      typeof output.type === 'string' &&
+      (output.from === 'AGENT' || BROADCAST_WRAPPER_TYPES.has(output.type));
+    if (nestsAgentChunk) {
       const sanitizedOutput = sanitizeBroadcastPart(output);
       if (sanitizedOutput !== output) {
         return { ...typed, payload: { ...payload, output: sanitizedOutput } };
       }
     }
     return part;
+  }
+
+  if (typed.type === 'error' || typed.type === 'tool-error') {
+    const { error } = payload;
+    // A string error is already the bare text subscribers show.
+    if (error === undefined || typeof error === 'string') return part;
+    return { ...typed, payload: { ...payload, error: toPersistedErrorIdentity(error) } };
   }
 
   return stripModelSnapshots(part);

@@ -3,7 +3,7 @@
  * Parses API errors and provides user-friendly messages.
  */
 
-import { classifyProviderError } from '@mastra/core/error';
+import { classifyProviderError, toPersistedErrorIdentity } from '@mastra/core/error';
 
 import { PROVIDER_AUTH_REQUIRED_ERROR } from '../auth/provider-auth-error.js';
 
@@ -14,6 +14,12 @@ export interface ParsedError {
   detail?: string;
   /** Request URL involved in the failure, when available */
   requestUrl?: string;
+  /** Model the failed request asked for, when the provider error names it */
+  modelId?: string;
+  /** The provider's HTTP status */
+  statusCode?: number;
+  /** The provider's own explanation, read from its response body */
+  reason?: string;
   /** Error type for categorization */
   type: ErrorType;
   /** Whether this error is retryable */
@@ -170,7 +176,21 @@ function errorTypeOf(error: unknown, message: string, status: unknown): ErrorTyp
   return 'unknown';
 }
 
+/**
+ * Parse an error, a live `Error` or the plain form a server sends (which carries no URL), into a
+ * user-friendly representation with the provider facts both forms share.
+ */
 export function parseError(error: unknown): ParsedError {
+  const { modelId, statusCode, reason } = toPersistedErrorIdentity(error);
+  return {
+    ...classifyError(error),
+    ...(modelId ? { modelId } : {}),
+    ...(statusCode !== undefined ? { statusCode } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+function classifyError(error: unknown): ParsedError {
   const err = toError(error);
   const errorObj = (typeof error === 'object' && error !== null ? error : {}) as Record<string, unknown>;
   const detail = summarizeErrorDetail(error);

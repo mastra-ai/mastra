@@ -760,9 +760,11 @@ function carriesError(event: AgentControllerEvent): event is ErrorCarryingAgentC
 
 /**
  * An `Error`'s `message`/`name` are non-enumerable, so flatten it before JSON
- * serialization, into the same identity a saved error part keeps. Compact
- * message updates and ends are already JSON-safe and pass through unchanged;
- * only `message_start` carries a message snapshot.
+ * serialization, into the same identity a saved error part keeps; that form
+ * also leaves out the model request a provider error carries. A sub-agent
+ * tool's failure gets the same form. Compact message updates and ends are
+ * already JSON-safe and pass through unchanged; only `message_start` carries
+ * a message snapshot.
  */
 function toWireEvent(event: AgentControllerEvent): JsonReadyAgentControllerEvent {
   if ('displayState' in event) {
@@ -770,6 +772,9 @@ function toWireEvent(event: AgentControllerEvent): JsonReadyAgentControllerEvent
   }
   if (carriesError(event)) {
     return { ...event, error: toPersistedErrorIdentity(event.error) };
+  }
+  if (event.type === 'subagent_tool_end' && event.subToolResult instanceof Error) {
+    return { ...event, subToolResult: toPersistedErrorIdentity(event.subToolResult) };
   }
   return event;
 }

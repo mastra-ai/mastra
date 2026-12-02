@@ -63,6 +63,42 @@ describe('parseError', () => {
     expect(parsed.requestUrl).toBe('https://gateway-api.mastra.ai/v1/responses');
   });
 
+  it('names the model, status and provider reason of an error a server sent in its public form', () => {
+    // A server sends a provider failure without its URL or request; the model and the provider's facts remain.
+    const parsed = parseError({
+      name: 'AI_APICallError',
+      message: 'Service Unavailable',
+      isRetryable: true,
+      statusCode: 503,
+      modelId: 'claude-opus-4-5',
+      codes: ['overloaded_error'],
+      reason: 'Overloaded',
+    });
+
+    expect(parsed).toMatchObject({
+      type: 'server_error',
+      modelId: 'claude-opus-4-5',
+      statusCode: 503,
+      reason: 'Overloaded',
+    });
+    expect(parsed.requestUrl).toBeUndefined();
+  });
+
+  it('names the model a live provider error asked for', () => {
+    const error = Object.assign(new Error('Bad Request'), {
+      name: 'AI_APICallError',
+      statusCode: 400,
+      requestBodyValues: { model: 'gpt-5', input: [] },
+      responseBody: '{"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}',
+    });
+
+    expect(parseError(error)).toMatchObject({
+      modelId: 'gpt-5',
+      statusCode: 400,
+      reason: 'Unsupported parameter: temperature',
+    });
+  });
+
   it('classifies an exhausted quota apart from a rate limit, without a retry delay', () => {
     const error = Object.assign(new Error('You exceeded your current quota, please check your plan and billing.'), {
       statusCode: 429,

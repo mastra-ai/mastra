@@ -95,6 +95,22 @@ describe('showFormattedError', () => {
     expect(text).toContain('rejected as a result of our safety system');
     expect(text).toContain('Hint: Retry, rephrase, or use /model to switch models');
   });
+
+  it('names the model, status and provider reason of an error a server sent without its URL', () => {
+    const state = createState();
+
+    // An attached session receives the error in the plain form the server sends, not as an Error.
+    const sent = {
+      name: 'AI_APICallError',
+      message: 'Service Unavailable',
+      statusCode: 503,
+      modelId: 'claude-opus-4-5',
+      reason: 'Overloaded',
+    };
+    showFormattedError(state, { error: sent as unknown as Error });
+
+    expect(renderedText(state)).toContain('[claude-opus-4-5 · HTTP 503 · Overloaded]');
+  });
 });
 
 /** Minimal chat child standing in for an inline prompt component (#21966). */
