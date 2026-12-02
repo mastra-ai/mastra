@@ -328,12 +328,12 @@ describe('globalRunRegistry missing-key lookups', () => {
     await expect(mastra.shutdown()).resolves.toBeUndefined();
   });
 
-  it('skips valueless entries while collecting active workflow executions', async () => {
+  it('does not create an entry when reading an unknown run', async () => {
     const mastra = new Mastra();
-    const runId = 'valueless-run';
+    const runId = 'unread-run';
 
     expect(globalRunRegistry.get(runId)).toBeUndefined();
-    expect([...globalRunRegistry.keys()]).toContain(runId);
+    expect([...globalRunRegistry.keys()]).not.toContain(runId);
     expect(getActiveDurableAgentWorkflowExecutions(mastra)).toEqual([]);
     await expect(mastra.shutdown()).resolves.toBeUndefined();
   });

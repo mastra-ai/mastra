@@ -2438,7 +2438,9 @@ export class Agent extends BaseResource {
           while (true) {
             cancellationAbort.signal.throwIfAborted();
             const result = await this.abortRun(processedParams.runId, { signal: cancellationAbort.signal });
-            if (result.aborted) return;
+            // A finished run cannot be stopped and the server marks it terminal; retrying would never
+            // change the answer, so stop the loop the same way an acknowledged abort does.
+            if (result.aborted || result.reason === 'finished') return;
             await new Promise<void>((resolve, reject) => {
               const onAbort = () => {
                 clearTimeout(timer);

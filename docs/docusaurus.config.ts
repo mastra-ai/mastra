@@ -77,7 +77,19 @@ const config: Config = {
       useCssCascadeLayers: false,
       removeLegacyPostBuildHeadAttribute: true,
     },
-    faster: true,
+    faster: {
+      swcJsLoader: true,
+      swcJsMinimizer: true,
+      swcHtmlMinimizer: true,
+      lightningCssMinimizer: true,
+      mdxCrossCompilerCache: true,
+      rspackBundler: true,
+      // CI builds start without a cache, so writing one only costs memory:
+      // about 1 GB at the end of bundling.
+      rspackPersistentCache: !process.env.CI,
+      ssgWorkerThreads: true,
+      gitEagerVcs: true,
+    },
     // No page shows git last-update dates, so skip reading git history. With
     // `faster`, Docusaurus otherwise runs a full-history `git log` at build
     // time, which stalls in blob-less CI clones while git fetches old files.

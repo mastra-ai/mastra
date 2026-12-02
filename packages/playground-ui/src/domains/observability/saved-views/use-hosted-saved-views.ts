@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { applySavedView, savedViewFromSearchParams } from '../saved-view-state';
 import { SavedViewNameTakenError, savedViewsQueryKey } from './saved-views-source';
-import type { SavedViewRecord, SavedViewsContextValue } from './saved-views-source';
+import type { SavedViewRecord, SavedViewsContextValue, SavedViewsSource } from './saved-views-source';
 import type { TraceColumnPreferences } from '@/domains/traces/trace-list-columns';
 import type { FilterBarItem } from '@/ds/components/FilterBar/types';
 import { savedViewNameSchema } from '@/ds/components/SavedViews/saved-view-schema';
@@ -30,7 +30,9 @@ export type SavedViewColumnsControl = {
   resetColumns: () => void;
 };
 
-export type UseHostedSavedViewsArgs = SavedViewsContextValue & {
+export type UseHostedSavedViewsArgs = Omit<SavedViewsContextValue, 'source'> & {
+  /** Where the views are stored; without one, nothing is listed and every action is a no-op. */
+  source?: SavedViewsSource;
   page: SavedViewPage;
   searchParams: URLSearchParams;
   setSearchParams: SetURLSearchParamsLike;
@@ -106,7 +108,11 @@ export function useHostedSavedViews({
 }: UseHostedSavedViewsArgs): SavedViewsController<HostedSavedViewSettings> {
   const queryClient = useQueryClient();
   const queryKey = savedViewsQueryKey(queryKeyScope, page);
-  const { data: records = [] } = useQuery({ queryKey, queryFn: () => source.list(page) });
+  const { data: records = [] } = useQuery({
+    queryKey,
+    queryFn: () => (source ? source.list(page) : Promise.resolve([])),
+    enabled: !!source,
+  });
 
   // Nothing picked yet: the view matching the URL (e.g. after a reload) is active.
   // `{ id: undefined }`: the page default was picked.
@@ -225,7 +231,7 @@ export function useHostedSavedViews({
       setCreatingName(name);
     },
     save: async () => {
-      if (pending || !fitsSizeLimit(current)) return;
+      if (!source || pending || !fitsSizeLimit(current)) return;
       if (creatingName !== undefined) {
         const name = validName(creatingName) ?? NEW_VIEW_NAME;
         const choice = choiceRef.current;
@@ -257,7 +263,7 @@ export function useHostedSavedViews({
     rename: async (viewId, rawName) => {
       const name = validName(rawName);
       const record = records.find(item => item.id === viewId);
-      if (!name || !record || pending || !canEdit(record)) return false;
+      if (!source || !name || !record || pending || !canEdit(record)) return false;
       if (name === record.name) return true;
       const renamed = await run(
         () => source.update(viewId, { name }),
@@ -269,7 +275,7 @@ export function useHostedSavedViews({
     },
     duplicate: async viewId => {
       const original = records.find(item => item.id === viewId);
-      if (!canCreate || !original || pending || !fitsSizeLimit(original.state)) return;
+      if (!source || !canCreate || !original || pending || !fitsSizeLimit(original.state)) return;
       const name = validName(`${original.name} copy`) ?? original.name;
       const choice = choiceRef.current;
       const copy = await run(
@@ -285,7 +291,7 @@ export function useHostedSavedViews({
     },
     remove: async viewId => {
       const record = records.find(item => item.id === viewId);
-      if (!record || pending || !canEdit(record)) return;
+      if (!source || !record || pending || !canEdit(record)) return;
       choiceRef.current += 1;
       const removed = await run(
         async () => {

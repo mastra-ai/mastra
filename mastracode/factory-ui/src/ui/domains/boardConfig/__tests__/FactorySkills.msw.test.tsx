@@ -69,23 +69,39 @@ function openAt(
   stubFactory();
   serveBoard(storedWorkBoard());
   let current = catalog.map(skill => ({ ...skill }));
-  const writes: { method: string; name: string; content?: string }[] = [];
+  const writes: { method: string; name: string; content?: string; files?: Record<string, string> }[] = [];
   server.use(
     http.get(BOARDS_URL, () => HttpResponse.json(boards)),
     http.get(SKILLS_URL, () => HttpResponse.json({ skills: current, canEdit } satisfies FactorySkillsResponse)),
-    http.put<{ name: string }, { content: string }>(SKILL_URL, async ({ request, params }) => {
-      const { content } = await request.json();
-      const { name } = params;
-      writes.push({ method: 'PUT', name, content });
-      if (!content.includes(`name: ${JSON.stringify(name)}\n`)) {
-        return HttpResponse.json({ error: 'invalid_skill', message: 'name must match' }, { status: 400 });
-      }
-      const { description, body } = parsedSkill(content);
-      current = current.map(skill =>
-        skill.name === name ? { ...skill, description, content: body, ...edited, originalChanged: false } : skill,
-      );
-      return HttpResponse.json({ skill: current.find(skill => skill.name === name) });
-    }),
+    http.put<{ name: string }, { content: string; files?: Record<string, string> }>(
+      SKILL_URL,
+      async ({ request, params }) => {
+        const { content, files } = await request.json();
+        const { name } = params;
+        writes.push({ method: 'PUT', name, content, files });
+        if (!content.includes(`name: ${JSON.stringify(name)}\n`)) {
+          return HttpResponse.json({ error: 'invalid_skill', message: 'name must match' }, { status: 400 });
+        }
+        const createdHere = current.find(skill => skill.name === name)?.origin === 'project';
+        const { description, body } = parsedSkill(content);
+        current = current.map(skill =>
+          skill.name !== name
+            ? skill
+            : createdHere
+              ? { ...skill, description, content: body, files: files ?? skill.files }
+              : {
+                  ...skill,
+                  description,
+                  content: body,
+                  ...edited,
+                  originalChanged: false,
+                  // Saved files give the edit its own copy of them.
+                  ...(files ? { files, ownFiles: true } : {}),
+                },
+        );
+        return HttpResponse.json({ skill: current.find(skill => skill.name === name) });
+      },
+    ),
     http.post<never, { name: string; content: string }>(CREATE_URL, async ({ request }) => {
       const { name, content } = await request.json();
       writes.push({ method: 'POST', name, content });
@@ -103,6 +119,7 @@ function openAt(
         origin: 'project',
         builtIn: false,
         created: { updatedBy: 'admin-1', updatedAt: '2026-11-17T00:00:00.000Z' },
+        files: {},
       };
       current = [...current, created];
       return HttpResponse.json({ skill: created }, { status: 201 });
@@ -537,6 +554,133 @@ describe("a skill's page", () => {
 
     expect(await screen.findByRole('heading', { name: 'new' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
+  });
+
+  it('edits the files of a skill this Factory created and saves them with its SKILL.md', async () => {
+    const { writes, client } = openAt(`${SKILLS_PAGE}/release-notes`, {
+      catalog: [...skills, { ...releaseNotes, files: { 'references/style.md': 'Short sentences.' } }],
+    });
+    const user = userEvent.setup();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('references/style.md');
+    expect(within(files).getByRole('textbox', { name: 'Contents of references/style.md' })).toHaveTextContent(
+      'Short sentences.',
+    );
+
+    await user.click(within(files).getByRole('button', { name: 'Add file' }));
+    const paths = within(files).getAllByRole('textbox', { name: 'File path' });
+    expect(paths[1]).toHaveValue('references/notes.md');
+    await user.clear(paths[1]);
+    await user.type(paths[1], 'scripts/tag.sh');
+    await user.click(await within(files).findByRole('textbox', { name: 'Contents of scripts/tag.sh' }));
+    await user.keyboard('git tag');
+    await user.click(within(files).getByRole('button', { name: 'Remove references/style.md' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument());
+    expect(writes).toEqual([
+      {
+        method: 'PUT',
+        name: 'release-notes',
+        content: '---\nname: "release-notes"\ndescription: "Write release notes"\n---\n\n# Notes\n',
+        files: { 'scripts/tag.sh': 'git tag' },
+      },
+    ]);
+    expect(
+      within(files)
+        .getAllByRole('textbox', { name: 'File path' })
+        .map(path => (path as HTMLInputElement).value),
+    ).toEqual(['scripts/tag.sh']);
+    await waitForMutationsIdle(client);
+  });
+
+  it('follows files saved elsewhere once its own file edits are undone', async () => {
+    const { client } = openAt(`${SKILLS_PAGE}/release-notes`, {
+      catalog: [...skills, { ...releaseNotes, files: { 'references/style.md': 'Short sentences.' } }],
+    });
+    const user = userEvent.setup();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    const path = within(files).getByRole('textbox', { name: 'File path' });
+    await user.type(path, 'x{Backspace}');
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+
+    server.use(
+      http.get(SKILLS_URL, () =>
+        HttpResponse.json({
+          skills: [...skills, { ...releaseNotes, files: { 'scripts/tag.sh': 'git tag' } }],
+          canEdit: true,
+        } satisfies FactorySkillsResponse),
+      ),
+    );
+    await client.refetchQueries();
+
+    await waitFor(() =>
+      expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('scripts/tag.sh'),
+    );
+    expect(within(files).getAllByRole('textbox', { name: 'File path' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
+  it('keeps Save disabled, saying why, while a file path agents cannot use', async () => {
+    openAt(`${SKILLS_PAGE}/release-notes`, { catalog: [...skills, { ...releaseNotes, files: {} }] });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Add file' }));
+    const path = screen.getByRole('textbox', { name: 'File path' });
+    await user.clear(path);
+    await user.type(path, 'notes.md');
+    expect(screen.getByText(/^Put "notes\.md" inside references\/, scripts\/, or assets\//)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+    await user.clear(path);
+    await user.type(path, 'references/notes.md');
+    expect(screen.getByText(/^Unsaved changes for this Factory\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it("edits an app skill's files into this Factory's own copy, saying the original's file changes won't show up", async () => {
+    const changelogLint = skills.find(skill => skill.name === 'changelog-lint')!;
+    const { writes, client } = openAt(`${SKILLS_PAGE}/changelog-lint`, {
+      catalog: [
+        ...skills.filter(skill => skill !== changelogLint),
+        {
+          ...changelogLint,
+          files: { 'references/rules.md': 'Keep a changelog.' },
+          readOnlyFiles: { 'assets/logo.png': 2048 },
+        },
+      ],
+    });
+    const user = userEvent.setup();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    expect(within(files).getByRole('textbox', { name: 'File path' })).toHaveValue('references/rules.md');
+    expect(within(files).getByText('assets/logo.png')).toBeInTheDocument();
+    expect(
+      within(files).getByText(/2\.0 KB\. Agents can read this file, but it can't be edited here\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/uses its own copy of the skill's files/)).not.toBeInTheDocument();
+
+    // A description-only save leaves the files following the original.
+    await user.type(screen.getByRole('textbox', { name: 'Description' }), '!');
+    expect(screen.queryByText(/Saving keeps this Factory's own copy/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].files).toBeUndefined();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument());
+
+    await user.click(within(files).getByRole('textbox', { name: 'Contents of references/rules.md' }));
+    await user.keyboard('Always. ');
+    expect(screen.getByText(/Saving keeps this Factory's own copy of the skill's files/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1].files).toEqual({ 'references/rules.md': 'Always. Keep a changelog.' });
+    expect(
+      await screen.findByText(/This Factory uses its own copy of the skill's files, so changes to the original's/),
+    ).toBeInTheDocument();
+    await waitForMutationsIdle(client);
   });
 
   it('deletes a skill this Factory created once confirmed, and offers no revert for it', async () => {

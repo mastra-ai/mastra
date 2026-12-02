@@ -126,11 +126,11 @@ async function listScorersFromSystem({
 
     if (Object.keys(scorers).length > 0) {
       for (const [_scorerId, scorer] of Object.entries(scorers)) {
-        const scorerName = scorer.scorer.name;
-        if (scorersMap.has(scorerName)) {
-          scorersMap.get(scorerName)?.workflowIds.push(workflowId);
+        const scorerId = scorer.scorer.id;
+        if (scorersMap.has(scorerId)) {
+          scorersMap.get(scorerId)?.workflowIds.push(workflowId);
         } else {
-          scorersMap.set(scorerName, {
+          scorersMap.set(scorerId, {
             agentIds: [],
             agentNames: [],
             ...scorer,

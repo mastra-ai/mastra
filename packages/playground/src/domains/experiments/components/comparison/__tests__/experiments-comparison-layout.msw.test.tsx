@@ -257,6 +257,8 @@ describe('experiments comparison table', () => {
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
           HttpResponse.json(contenderTraceSpans),
         ),
+        // The trace drawer reads the whole trace: its tree, messages and tool results.
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(contenderTraceSpans)),
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
           HttpResponse.json(scoresResponse([])),
         ),

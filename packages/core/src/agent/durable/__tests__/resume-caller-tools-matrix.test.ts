@@ -340,7 +340,7 @@ describe('crash recovery, then resume by another caller', () => {
 });
 
 describe.each(['default', 'evented'] as const)('a same-process resume whose tools cannot be built (%s)', engine => {
-  it('fails it, and a later resume without a request context fails too', async () => {
+  it("fails it, and a later resume without a request context runs as the run's caller", async () => {
     globalRunRegistry.clear();
     const log: Log = { offered: [], ran: [] };
     const agent = new Agent({
@@ -379,8 +379,9 @@ describe.each(['default', 'evented'] as const)('a same-process resume whose tool
       durable.approveToolCall({ runId: stream.runId, toolCallId: toolCallId!, requestContext: caller('unbuildable') }),
     ).rejects.toThrow('tools unavailable');
 
-    const later = durable.approveToolCall({ runId: stream.runId, toolCallId: toolCallId! }).then(drain);
-    await expect(later).rejects.toThrow('tools unavailable');
     expect(log.ran).toEqual([]);
+
+    await drain(await durable.approveToolCall({ runId: stream.runId, toolCallId: toolCallId! }));
+    expect(log.ran).toEqual(['approve:alice']);
   });
 });

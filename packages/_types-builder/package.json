@@ -1,6 +1,6 @@
 {
   "name": "@internal/types-builder",
-  "version": "0.0.127",
+  "version": "0.0.128",
   "description": "",
   "type": "module",
   "main": "src/index.js",
@@ -36,7 +36,7 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "@babel/core": "^8.0.9",
+    "@babel/core": "^8.1.4",
     "@microsoft/api-extractor": "catalog:",
     "local-pkg": "^1.2.1",
     "resolve.exports": "^2.0.4",

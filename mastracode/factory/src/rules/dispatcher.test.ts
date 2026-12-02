@@ -12,7 +12,7 @@ import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
-import { boardRegistryOf, createBoardRegistry, defineBoard, workBoard } from '../boards/index.js';
+import { boardRegistryOf, createBoardRegistry, defineBoard, FACTORY_AGENT_ID, workBoard } from '../boards/index.js';
 import type { BoardPhaseDefinition, BoardRegistry } from '../boards/index.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { reviewBoard } from '../boards/review.js';
@@ -440,6 +440,40 @@ async function runCleanup(dispatcher: FactoryDecisionDispatcher, storage: WorkIt
   await vi.waitFor(() => expect(sweep).toHaveBeenCalledTimes(1));
   await sweep.mock.results[0]!.value;
   sweep.mockRestore();
+}
+
+/** Creates the durable source-control session row a Factory start resolves before binding `session-1`. */
+async function createDurableSession(seed: Awaited<ReturnType<typeof createFactoryStorageForTests>>) {
+  const handle = seed.sourceControl.forIntegration('github');
+  const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Mastra' } });
+  const installation = await handle.installations.upsert({
+    orgId: 'org-1',
+    connectedByUserId: 'user-1',
+    externalId: 'installation-1',
+  });
+  const repository = await handle.repositories.upsert({
+    orgId: 'org-1',
+    input: { installationId: installation.id, externalId: 'repo-1', slug: 'mastra-ai/mastra', defaultBranch: 'main' },
+  });
+  const connection = await handle.connections.create({
+    orgId: 'org-1',
+    factoryProjectId: project.id,
+    installationId: installation.id,
+    createdByUserId: 'user-1',
+  });
+  const link = await handle.projectRepositories.link({
+    orgId: 'org-1',
+    connectionId: connection.id,
+    repositoryId: repository.id,
+  });
+  return handle.sessions.create({
+    sessionId: 'session-1',
+    projectRepositoryId: link.id,
+    orgId: 'org-1',
+    userId: 'user-1',
+    branch: 'factory/issue-1',
+    baseBranch: 'main',
+  });
 }
 
 /**
@@ -882,6 +916,223 @@ describe('FactoryDecisionDispatcher', () => {
     load.mockRestore();
     await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
     expect(await status()).toBe('revoked');
+
+    warn.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('revokes an over-age binding whose durable session is gone, even on a card in its working phase', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const building = (
+      await storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:orphan' },
+          title: 'Abandoned in Building',
+          stages: ['execute'],
+          sessions: {},
+          metadata: { authorTrusted: true },
+        },
+      })
+    ).item;
+    const binding = await bindWorkRun(storage, building.id);
+    const durable = await createDurableSession(seed);
+    // The loaded copy of the session still reports a pending suspension.
+    const { controller, session } = createSession();
+    session.suspensions.hasPending.mockReturnValue(true);
+    const durableSessionExists = vi.fn((input: { orgId: string; sessionId: string }) =>
+      seed.sourceControl.sessionExists(input),
+    );
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists,
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, building.id)).find(row => row.id === binding.id)?.status;
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    // A fresh binding is never asked about.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 11 * 60_000));
+    expect(durableSessionExists).not.toHaveBeenCalled();
+    expect(await status()).toBe('active');
+
+    // Over age, but the session still exists: it is between turns on a card it works.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(durableSessionExists).toHaveBeenCalledWith({ orgId: 'org-1', sessionId: 'session-1' });
+    expect(await status()).toBe('active');
+
+    // Retiring the session deletes its row: nothing can bring this binding back to work.
+    await seed.sourceControl.forIntegration('github').sessions.delete(durable.id);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('revoked');
+    expect(info).toHaveBeenCalledWith(
+      `Factory stale-binding sweep revoked binding card=${building.id} session=session-1 role=work`,
+    );
+
+    info.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('keeps a binding whose durable session is gone while a run is still live on it, here or elsewhere', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:orphan-running');
+    const binding = await bindWorkRun(storage, item.id);
+    const { controller, session } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      ownerId: 'this-worker',
+      durableSessionExists: input => seed.sourceControl.sessionExists(input),
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status;
+    const openRun = (kickoffId: string, bindingId: string, ownerId: string, heartbeatAt: number) => ({
+      kickoffId,
+      bindingId,
+      role: binding.role,
+      startedBy: 'factory-rule-dispatcher',
+      orgId: binding.orgId,
+      factoryProjectId: binding.factoryProjectId,
+      workItemId: binding.workItemId,
+      sessionId: binding.sessionId,
+      threadId: binding.threadId,
+      branch: binding.branch,
+      ownerId,
+      heartbeatAt,
+    });
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    // Running in this process's registry on the binding's thread.
+    controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    controller.listActiveThreadRuns.mockReturnValue([]);
+
+    // Running in the loaded session on the binding's thread.
+    session.run.isRunning.mockReturnValue(true);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    session.run.isRunning.mockReturnValue(false);
+
+    // Heartbeating on another dispatcher under this exact binding.
+    const remoteAt = t0.getTime() + 27 * 60 * 60_000;
+    await seedOpenRuns(seed, [openRun('remote-kickoff', binding.id, 'other-worker', remoteAt - 1_000)]);
+    await runCleanup(dispatcher, storage, new Date(remoteAt));
+    expect(await status()).toBe('active');
+
+    // Its heartbeat has lapsed, and a fresh one under another binding is not this binding's run.
+    const laterAt = t0.getTime() + 28 * 60 * 60_000;
+    await seedOpenRuns(seed, [openRun('other-kickoff', 'other-binding', 'other-worker', laterAt - 1_000)]);
+    await runCleanup(dispatcher, storage, new Date(laterAt));
+    expect(await status()).toBe('revoked');
+
+    await dispatcher.stop();
+  });
+
+  it('keeps an over-age binding while its durable session or runs cannot be read', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:unknown-owner');
+    const binding = await bindWorkRun(storage, item.id);
+    const { controller } = createSession();
+    const durableSessionExists = vi.fn(async () => false);
+    const listByThread = vi.spyOn(seed.openRuns, 'listByThread');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists,
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status;
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    durableSessionExists.mockRejectedValueOnce(new Error('connection lost'));
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    expect(warn).toHaveBeenCalledWith(
+      `Factory stale-binding sweep kept binding card=${item.id} session=session-1: could not read its session`,
+      expect.anything(),
+    );
+
+    listByThread.mockRejectedValueOnce(new Error('connection lost'));
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    expect(warn).toHaveBeenCalledWith(
+      `Factory stale-binding sweep kept binding card=${item.id} session=session-1: could not read its runs`,
+      expect.anything(),
+    );
+
+    // Readable again on the next sweep: the session is gone and nothing runs.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 27 * 60 * 60_000));
+    expect(await status()).toBe('revoked');
+
+    warn.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('still revokes a binding on a closed card while its durable session cannot be read', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:closed-unknown-owner');
+    const binding = await bindWorkRun(storage, item.id);
+    const current = await storage.get({ orgId: 'org-1', id: item.id });
+    await storage.commitTransition({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      expectedRevision: current!.revision,
+      destinationStage: 'done',
+      actorId: 'user-1',
+      ingress: { identity: 'external-close', transitionId: 'external-close' },
+      causalChain: [],
+      evaluation: { outcome: 'accepted', decisions: [] },
+    });
+    const { controller } = createSession();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists: async () => {
+        throw new Error('connection lost');
+      },
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status,
+    ).toBe('revoked');
 
     warn.mockRestore();
     await dispatcher.stop();
@@ -7477,6 +7728,33 @@ describe('FactoryDecisionDispatcher', () => {
     );
   });
 
+  it('re-enters a card already in place when a run-waiting transition asks to re-enter', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'transition',
+      board: 'work',
+      stage: 'execute',
+      afterRun: true,
+      reenter: true,
+      idempotencyKey: 'reenter-after-run',
+    });
+    const { controller } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await decisionByKey(storage, 'reenter-after-run')).toMatchObject({ status: 'succeeded' });
+    const moved = (await storage.get({ orgId: 'org-1', id: item.id }))!;
+    expect(moved.stages).toEqual(['execute']);
+    // Entering the phase again is what starts its run.
+    expect(await decisionByKey(storage, 'decision:reenter-after-run:execute:factory-build')).toBeDefined();
+  });
+
   it('still moves cards for external facts while automatic runs are off', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
@@ -12035,5 +12313,92 @@ describe('phase goals', () => {
     expect(await agent.getObjective({ threadId: 'thread-1' })).toBeUndefined();
     expect(sentIds(session)).toEqual([decision!.id]);
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.[PHASE_GOAL_METADATA_KEY]).toBeUndefined();
+  });
+});
+
+describe('a run queued for an agent Factory does not run', () => {
+  const OTHER_AGENT_RUN = {
+    type: 'invokeSkill',
+    role: 'work',
+    agentId: 'support-agent',
+    prompt: 'Answer the customer.',
+    idempotencyKey: 'other-agent-run',
+  } as const;
+
+  /** The card already holds a live code-agent session: a misrouted run would start in it at once. */
+  async function queueRun(decision: FactoryCommitDecision) {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(storage, decision);
+    await bindWorkRun(storage, item.id);
+    const { controller, sendNotificationSignal } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      storage,
+      transitionService,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+      prepareBinding: vi.fn(),
+    });
+    const startedRuns = async () =>
+      (await seed.audit.list({ orgId: 'org-1' })).events.filter(event => event.action === 'factory.run.started');
+    return { storage, dispatcher, sendNotificationSignal, startedRuns };
+  }
+
+  /** Failed for good on the first attempt, with the detail the card shows under the failure's label. */
+  const REFUSED = {
+    status: 'failed',
+    attempts: 1,
+    failureCode: 'unsupported_agent',
+    lastError: "This phase runs on agent 'support-agent', and Factory runs only 'code-agent'.",
+  };
+
+  it('fails, with a reason the card can show, and starts nothing', async () => {
+    const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([REFUSED]);
+    expect(await startedRuns()).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
+  it('does not start on the code agent when a person approves it', async () => {
+    const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
+    // Parked for approval by the host that wrote the board, then approved from the card.
+    const [parked] = await storage.claimDeferredDecisions({
+      ownerId: 'another-host',
+      now: new Date('2030-01-01T00:00:00Z'),
+      leaseExpiresAt: new Date('2030-01-01T00:01:00Z'),
+      limit: 10,
+    });
+    await storage.proposeDeferredDecision(
+      { id: parked!.id, orgId: 'org-1', factoryProjectId: PROJECT_ID, ownerId: 'another-host' },
+      new Date('2030-01-01T00:00:00Z'),
+    );
+    await storage.approveDeferredDecision(
+      'org-1',
+      PROJECT_ID,
+      parked!.id,
+      new Date('2030-01-01T00:01:00Z'),
+      'approver-2',
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([
+      { ...REFUSED, id: parked!.id, approvedBy: 'approver-2' },
+    ]);
+    expect(await startedRuns()).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
+  it("is still Factory's own when it names the code agent", async () => {
+    const { storage, dispatcher } = await queueRun({ ...OTHER_AGENT_RUN, agentId: FACTORY_AGENT_ID });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    // Factory took it: a card nobody started waits for a person, as any code-agent run does.
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([{ status: 'proposed' }]);
   });
 });

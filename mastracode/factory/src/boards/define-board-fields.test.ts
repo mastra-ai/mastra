@@ -171,12 +171,72 @@ describe('defineBoard phase fields', () => {
     expect(() => release({ backlog: { kind: 'resting' } })).toThrow(
       new BoardDefinitionError('Phase "backlog" must declare a name.'),
     );
+    for (const agentId of ['not an id', '', 'x'.repeat(65), 7]) {
+      expect(() =>
+        release({
+          backlog: { name: 'Backlog', kind: 'resting' },
+          build: { name: 'Build', kind: 'working', runner: { agentId } },
+        }),
+      ).toThrow(new BoardDefinitionError('Phase "build" runner.agentId must be an agent id.'));
+    }
+    // In another case it would pass for a second agent beside Factory's own.
     expect(() =>
       release({
         backlog: { name: 'Backlog', kind: 'resting' },
-        build: { name: 'Build', kind: 'working', runner: { agentId: 'other-agent' } },
+        build: { name: 'Build', kind: 'working', runner: { agentId: 'Code-Agent' } },
       }),
-    ).toThrow(/names unknown agent "other-agent"; Factory runs "code-agent"/);
+    ).toThrow(new BoardDefinitionError('Phase "build" runner.agentId must be "code-agent" in lower case.'));
+  });
+
+  it('lets a phase name an agent the host runs, by any valid id', () => {
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting' },
+      triage: { name: 'Triage', kind: 'working', runner: { agentId: 'support-agent' } },
+      audit: { name: 'Audit', kind: 'working', runner: { agentId: '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f' } },
+      build: { name: 'Build', kind: 'working', runner: { skill: 'ship' } },
+    });
+
+    expect(board.phases.triage.runner?.agentId).toBe('support-agent');
+    expect(board.phases.audit.runner?.agentId).toBe('3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f');
+    expect(board.phases.build.runner?.agentId).toBe('code-agent');
+  });
+
+  it('lets a phase name the pack or the model its runs route on, and keeps a phase without one unnamed', () => {
+    const pack = { kind: 'pack', packId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' } as const;
+    const model = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'high' } as const;
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting' },
+      triage: { name: 'Triage', kind: 'working', runner: { model: pack } },
+      review: { name: 'Review', kind: 'working', runner: { model } },
+      build: { name: 'Build', kind: 'working', runner: { skill: 'ship' } },
+    });
+
+    expect(board.phases.triage.runner?.model).toEqual(pack);
+    expect(board.phases.review.runner?.model).toEqual(model);
+    expect(board.phases.build.runner).not.toHaveProperty('model');
+  });
+
+  it('refuses a runner.model no session could run on', () => {
+    for (const model of [
+      { kind: 'pack', packId: 'two words' },
+      { kind: 'pack', packId: 'x'.repeat(65) },
+      { kind: 'model', modelId: 'flash', thinkingLevel: 'low' },
+      { kind: 'model', modelId: 'deepseek/deepseek-flash' },
+      { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'loud' },
+      { kind: 'pack', packId: 'cheap', modelId: 'deepseek/deepseek-flash' },
+      'cheap',
+    ]) {
+      expect(() =>
+        release({
+          backlog: { name: 'Backlog', kind: 'resting' },
+          build: { name: 'Build', kind: 'working', runner: { model } as never },
+        }),
+      ).toThrow(
+        new BoardDefinitionError(
+          `Phase "build" runner.model must be { kind: 'pack', packId } or { kind: 'model', modelId: 'provider/model', thinkingLevel }.`,
+        ),
+      );
+    }
   });
 
   it('keeps working-phase fields off resting and terminal phases', () => {
@@ -393,6 +453,12 @@ describe('defineBoard phase fields', () => {
         build: { name: 'Build', kind: 'working', runner: { goal: { objective: 'Ship.' } } },
       }),
     ).toThrow('Phase "build" runner.goal needs runner.skill');
+    // A host agent is prompted rather than started on a skill, so its prompt run pursues the goal.
+    const hosted = release({
+      backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
+      build: { name: 'Build', kind: 'working', runner: { agentId: 'support-agent', goal: { objective: 'Ship.' } } },
+    });
+    expect(hosted.phases.build.runner?.goal).toEqual({ objective: 'Ship.' });
   });
 
   it('starts the runner skill with its instructions for every source, ignoring a declared onEnter', () => {

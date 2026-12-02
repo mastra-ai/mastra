@@ -37,14 +37,14 @@ function useApplySkillWrite(factoryProjectId: string) {
 
 /**
  * Save (`content`) or revert (`content: null`) a project's edit of one skill. For a skill the project created,
- * saving updates it and `content: null` deletes it.
+ * saving updates it, `files` replaces its other files, and `content: null` deletes it.
  */
 export function useFactorySkillEditMutation(factoryProjectId: string) {
   const factory = useFactory(factoryProjectId);
   const applyWrite = useApplySkillWrite(factoryProjectId);
   return useMutation({
-    mutationFn: ({ name, content }: { name: string; content: string | null }) =>
-      content === null ? factory.revertSkill(name) : factory.saveSkill(name, content),
+    mutationFn: ({ name, content, files }: { name: string; content: string | null; files?: Record<string, string> }) =>
+      content === null ? factory.revertSkill(name) : factory.saveSkill(name, content, files),
     onSuccess: applyWrite,
   });
 }

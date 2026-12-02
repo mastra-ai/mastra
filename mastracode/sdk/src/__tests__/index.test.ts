@@ -34,9 +34,7 @@ const knowledgeScopeTreeMock = vi.fn(async () => ({
 }));
 const createKnowledgeInspectorMock = vi.fn(async () => ({ getScopeTree: knowledgeScopeTreeMock }));
 const durableAgentMock = { kind: 'durable' };
-const eventedAgentMock = { kind: 'evented' };
 const createDurableAgentMock = vi.fn(() => durableAgentMock);
-const createEventedAgentMock = vi.fn(() => eventedAgentMock);
 
 vi.mock('../knowledge-inspector.js', () => ({
   createKnowledgeInspector: createKnowledgeInspectorMock,
@@ -74,9 +72,7 @@ vi.mock('@mastra/core/coding-agent', () => ({
 
 vi.mock('@mastra/core/agent/durable', () => ({
   createDurableAgent: createDurableAgentMock,
-  createEventedAgent: createEventedAgentMock,
-  isDurableAgent: (agent: unknown) => agent === durableAgentMock || agent === eventedAgentMock,
-  isEventedAgent: (agent: unknown) => agent === eventedAgentMock,
+  isDurableAgent: (agent: unknown) => agent === durableAgentMock,
 }));
 
 const agentConstructorMock = vi.fn();
@@ -85,10 +81,10 @@ const agentConstructorMock = vi.fn();
  * Both processor lanes are functions so plugin contributions can change without
  * rebuilding the agent — call them to read the array the next request would get.
  */
-function resolveInputProcessors(): Array<{ id?: string }> {
+async function resolveInputProcessors(): Promise<Array<{ id?: string }>> {
   const config = agentConstructorMock.mock.calls[0]?.[0] as { inputProcessors?: unknown } | undefined;
   expect(typeof config?.inputProcessors).toBe('function');
-  return (config!.inputProcessors as (args: { requestContext: RequestContext }) => Array<{ id?: string }>)({
+  return (config!.inputProcessors as (args: { requestContext: RequestContext }) => Promise<Array<{ id?: string }>>)({
     requestContext: new RequestContext(),
   });
 }
@@ -263,6 +259,10 @@ vi.mock('@mastra/core/agent-controller', async importOriginal => ({
         subagents: { model: { get: () => undefined } },
         getWorkspace: () => undefined,
         getThreadScope: () => ({}),
+        machinery: {
+          buildToolsets: vi.fn(async () => ({})),
+          resolveModeActiveTools: vi.fn(() => undefined),
+        },
         emit: (event: unknown) => controllerEmitMock(event),
         resolveToolApproval: (toolName: string, scope?: unknown) => controllerResolveToolApprovalMock(toolName, scope),
         state: {
@@ -360,6 +360,7 @@ vi.mock('../agents/tools.js', () => ({
 vi.mock('../agents/workspace.js', () => ({
   getDynamicWorkspace: getDynamicWorkspaceMock,
   getGoalJudgeTools: vi.fn(),
+  mastraCodeSkillsProcessor: vi.fn(() => undefined),
 }));
 
 vi.mock('../workflows/register-primitives.js', () => ({
@@ -713,7 +714,6 @@ describe('createMastraCode', () => {
     loadSettingsMock.mockReturnValue(createMockSettings());
     agentConstructorMock.mockReset();
     createDurableAgentMock.mockClear();
-    createEventedAgentMock.mockClear();
     controllerConstructorMock.mockReset();
     controllerOnSessionCreatedMock.mockReset();
     controllerOnSessionDeletedMock.mockReset();
@@ -733,6 +733,7 @@ describe('createMastraCode', () => {
     delete process.env.MASTRA_GATEWAY_API_KEY;
     delete process.env.MASTRA_GATEWAY_URL;
     delete process.env.MASTRACODE_EXPERIMENTAL_AGENT;
+    delete process.env.MASTRACODE_EVENTED_STORAGE_VERSION;
   });
 
   it('keeps the plain coding agent when the experiment is disabled', async () => {
@@ -740,7 +741,6 @@ describe('createMastraCode', () => {
     const result = await createMastraCodeAgentController();
 
     expect(createDurableAgentMock).not.toHaveBeenCalled();
-    expect(createEventedAgentMock).not.toHaveBeenCalled();
     expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(result.codeAgent);
     expect(result).not.toHaveProperty('validateExperimentalAgent');
   }, 15_000);
@@ -826,27 +826,42 @@ describe('createMastraCode', () => {
     }
   });
 
-  it.each([
-    ['durable', createDurableAgentMock, durableAgentMock],
-    ['evented', createEventedAgentMock, eventedAgentMock],
-  ] as const)('wraps the coding agent with the %s implementation', async (selection, factory, wrapper) => {
-    loadSettingsMock.mockReturnValue({ ...createMockSettings(), experimentalAgent: selection });
+  it('wraps the coding agent with the durable implementation', async () => {
+    loadSettingsMock.mockReturnValue({ ...createMockSettings(), experimentalAgent: 'durable' });
     const { createMastraCodeAgentController } = await import('../index.js');
     const result = await createMastraCodeAgentController();
 
-    expect(factory).toHaveBeenCalledWith({ agent: expect.any(Object) });
-    expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(wrapper);
-    expect(result.codeAgent).toBe(wrapper);
+    expect(createDurableAgentMock).toHaveBeenCalledWith({ agent: expect.any(Object) });
+    expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(durableAgentMock);
+    expect(result.codeAgent).toBe(durableAgentMock);
   });
 
   it('lets the environment override the persisted selection', async () => {
     process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'evented';
     loadSettingsMock.mockReturnValue({ ...createMockSettings(), experimentalAgent: 'durable' });
     const { createMastraCodeAgentController } = await import('../index.js');
+    const result = await createMastraCodeAgentController();
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 2 });
+    expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(result.codeAgent);
+    expect(createDurableAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('runs evented on workflow storage version 1 when MASTRACODE_EVENTED_STORAGE_VERSION=1', async () => {
+    process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'evented';
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '1';
+    const { createMastraCodeAgentController } = await import('../index.js');
     await createMastraCodeAgentController();
 
-    expect(createEventedAgentMock).toHaveBeenCalledOnce();
-    expect(createDurableAgentMock).not.toHaveBeenCalled();
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 1 });
+  });
+
+  it('ignores MASTRACODE_EVENTED_STORAGE_VERSION when evented is not selected', async () => {
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = 'not-a-version';
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController();
+
+    expect(codeAgentConfig().durable).toBeUndefined();
   });
 
   it('omits background task infrastructure unless background tools are enabled', async () => {
@@ -871,7 +886,7 @@ describe('createMastraCode', () => {
     const { createMastraCode } = await import('../index.js');
 
     await createMastraCode({ disablePlugins: true });
-    expect(resolveInputProcessors().map(processor => processor.id)).not.toContain('background-work-signals');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).not.toContain('background-work-signals');
 
     agentConstructorMock.mockClear();
     loadSettingsMock.mockReturnValue({
@@ -880,7 +895,7 @@ describe('createMastraCode', () => {
     });
 
     await createMastraCode({ disablePlugins: true });
-    expect(resolveInputProcessors().map(processor => processor.id)).toContain('background-work-signals');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toContain('background-work-signals');
   });
 
   it('forwards observability to the server-owned Mastra when it exports somewhere', async () => {
@@ -1466,10 +1481,16 @@ describe('createMastraCode', () => {
     expect(agentControllerConfig?.initialState?.configDir).toBe('.acme-code');
     expect(getDynamicMemoryMock).not.toHaveBeenCalled();
     expect(getStorageConfigMock).toHaveBeenCalledWith(projectPath, expect.anything(), '.acme-code');
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', undefined, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      undefined,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
       'session-init',
@@ -1850,10 +1871,16 @@ describe('createMastraCode', () => {
 
     expect(getResourceIdOverrideMock).toHaveBeenCalledWith(projectPath, '.acme-code');
     expect(getStorageConfigMock).toHaveBeenCalledWith(projectPath, expect.anything(), '.acme-code');
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', undefined, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      undefined,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
       'session-init',
@@ -1892,9 +1919,25 @@ describe('createMastraCode', () => {
 
     await createMastraCode({ cwd, configDir: '.acme-code', mcpServers });
 
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', mcpServers, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      mcpServers,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
+  });
+
+  it('passes mcpProcessHooks: false to the startup manager for hosts that own shutdown', async () => {
+    const { createMastraCode } = await import('../index.js');
+
+    await createMastraCode({ mcpProcessHooks: false });
+
+    expect(createMcpManagerMock).toHaveBeenCalledWith(expect.any(String), '.mastracode', undefined, expect.anything(), {
+      registerProcessHooks: false,
     });
   });
 
@@ -1907,10 +1950,16 @@ describe('createMastraCode', () => {
 
     await createMastraCode();
 
-    expect(createMcpManagerMock).toHaveBeenCalledWith(expect.any(String), '.mastracode', undefined, {
-      claudeCodeGlobal: true,
-      codexGlobal: true,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      expect.any(String),
+      '.mastracode',
+      undefined,
+      {
+        claudeCodeGlobal: true,
+        codexGlobal: true,
+      },
+      { registerProcessHooks: undefined },
+    );
   });
 
   it('rejects cross-process PubSub mode without a PubSub instance', async () => {
@@ -2047,6 +2096,8 @@ describe('createMastraCode', () => {
 
   it('does not read literal sibling instructions outside the untrusted primary checkout', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mastracode-reminder-scope-'));
+    // Global instruction files are read from the home folder; keep the developer's own out of the list.
+    vi.stubEnv('HOME', root);
     try {
       const primary = join(root, 'primary');
       const sibling = join(root, 'sibling');
@@ -2085,6 +2136,7 @@ describe('createMastraCode', () => {
       expect(Array.isArray(ignoredPaths)).toBe(true);
       expect(ignoredPaths).toEqual([]);
     } finally {
+      vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
@@ -2296,7 +2348,7 @@ describe('createMastraCode', () => {
       errorLane.indexOf('stream-error-retry-processor'),
     );
 
-    const inputLane = resolveInputProcessors() as Array<{ id?: string; processAPIError?: unknown }>;
+    const inputLane = (await resolveInputProcessors()) as Array<{ id?: string; processAPIError?: unknown }>;
     const startNotice = inputLane.find(processor => processor.id === 'mastracode-account-start-notice');
     expect(startNotice).toBeDefined();
     // Load-bearing: an input-lane processAPIError would run BEFORE
@@ -2333,7 +2385,7 @@ describe('createMastraCode', () => {
     // the test may have real plugins installed that contribute processors.
     await createMastraCode({ inputProcessors: [customProcessor], disablePlugins: true });
 
-    const processors = resolveInputProcessors();
+    const processors = await resolveInputProcessors();
     expect(processors[0]).toBe(customProcessor);
     // With no plugins installed the plugin slot is empty, so the order is
     // exactly what it was before the lane existed.
@@ -2431,7 +2483,7 @@ describe('createMastraCode', () => {
 
     // Plugin processors are the customization layer over Mastra Code's own
     // scaffolding, so they run after it — last in each configured array.
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
@@ -2443,7 +2495,7 @@ describe('createMastraCode', () => {
     // the next request picks it up through the same agent.
     entries = { input: [], output: [] };
 
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
@@ -2486,7 +2538,7 @@ describe('createMastraCode', () => {
     // Startup boots the controller, which is when the lane starts its providers
     // and their processors join both lanes.
     expect(provider.isConnected).toBe(true);
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
@@ -2568,7 +2620,7 @@ describe('createMastraCode', () => {
 
     expect(stop).toHaveBeenCalledTimes(1);
     expect(unsubscribeReload).toHaveBeenCalledTimes(1);
-    expect(resolveInputProcessors().map(processor => processor.id)).not.toContain('acme-provider-input');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).not.toContain('acme-provider-input');
   });
 
   it('swallows a failing plugin processor read instead of throwing out of the lane', async () => {
@@ -2589,8 +2641,8 @@ describe('createMastraCode', () => {
 
     // The lanes also run outside the request path, where a throw is swallowed
     // into a debug log and the agent silently loses every processor.
-    expect(() => resolveInputProcessors()).not.toThrow();
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    await expect(resolveInputProcessors()).resolves.toBeDefined();
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',

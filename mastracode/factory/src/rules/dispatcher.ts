@@ -27,6 +27,7 @@ import {
   boardFlow,
   boardForWorkItem,
   cardBoardFlow,
+  FACTORY_AGENT_ID,
   hasPullRequest,
   isPullRequestCard,
   isTerminalWorkItem,
@@ -624,6 +625,13 @@ export interface FactoryDecisionDispatcherOptions {
   staleBindingSweepIntervalMs?: number;
   /** Active bindings older than this are revoked by the sweep. Defaults to 24 hours. */
   staleBindingTtlMs?: number;
+  /**
+   * Whether the organization still owns the durable session row a binding names. The
+   * stale-binding sweep treats `false` as the session being gone for good; a throw means
+   * unknown and keeps the binding. Without it, the sweep cannot tell an orphan from an
+   * unloaded session and keeps every binding on a card in its working phase.
+   */
+  durableSessionExists?: (session: { orgId: string; sessionId: string }) => Promise<boolean>;
   /** How often the bound-thread reconcile walk runs. Defaults to 30 seconds. */
   reconcileIntervalMs?: number;
   /**
@@ -876,6 +884,7 @@ export class FactoryDecisionDispatcher {
   readonly #maxInteractiveInFlight: number;
   readonly #staleBindingSweepIntervalMs: number;
   readonly #staleBindingTtlMs: number;
+  readonly #durableSessionExists?: (session: { orgId: string; sessionId: string }) => Promise<boolean>;
   #lastStaleBindingSweepAt?: Date;
   readonly #reconcileIntervalMs: number;
   readonly #skillCompletionObservationTimeoutMs: number;
@@ -939,6 +948,7 @@ export class FactoryDecisionDispatcher {
       STALE_BINDING_SWEEP_INTERVAL_MS,
     );
     this.#staleBindingTtlMs = positiveMs(options.staleBindingTtlMs, STALE_BINDING_TTL_MS);
+    this.#durableSessionExists = options.durableSessionExists;
     this.#reconcileIntervalMs = positiveMs(options.reconcileIntervalMs, RECONCILE_INTERVAL_MS);
     this.#skillCompletionObservationTimeoutMs = positiveMs(
       options.skillCompletionObservationTimeoutMs,
@@ -1229,6 +1239,32 @@ export class FactoryDecisionDispatcher {
         // old its binding is. The session must still be on the binding's thread: its
         // suspension and run state belong to that thread. A failed session lookup revokes.
         keep: async binding => {
+          // A deleted durable session is gone for good: no restart or reload brings its
+          // binding back to work, whatever phase its card sits in or what a loaded copy of
+          // the session still reports. Only a run still live on the binding keeps it.
+          let owned: boolean;
+          try {
+            owned = this.#durableSessionExists
+              ? await this.#durableSessionExists({ orgId: binding.orgId, sessionId: binding.sessionId })
+              : true;
+          } catch (error) {
+            console.warn(
+              `Factory stale-binding sweep kept binding card=${binding.workItemId} session=${binding.sessionId}: could not read its session`,
+              sanitizeDispatchError(error),
+            );
+            return true;
+          }
+          if (!owned) {
+            try {
+              return await this.#orphanStillRuns(binding, now);
+            } catch (error) {
+              console.warn(
+                `Factory stale-binding sweep kept binding card=${binding.workItemId} session=${binding.sessionId}: could not read its runs`,
+                sanitizeDispatchError(error),
+              );
+              return true;
+            }
+          }
           // Age alone says nothing about a card that is still open in the phase this
           // binding works: the session is between turns, not leaked. Revoking it takes
           // the card's tools and updates away, and the card then sits until a person
@@ -1270,6 +1306,25 @@ export class FactoryDecisionDispatcher {
     return phase?.kind === 'working' && phase.runner.context === binding.role;
   }
 
+  /**
+   * Whether a run is still live on a binding whose durable session is gone: running here on
+   * the binding's thread, or heartbeating on another dispatcher under this exact binding.
+   * Reads the shared ledger only, never a session's legacy thread settings.
+   */
+  async #orphanStillRuns(binding: FactoryRunBindingRecord, now: Date): Promise<boolean> {
+    if (this.#controller.listActiveThreadRuns().some(active => active.threadId === binding.threadId)) return true;
+    const session = await this.#controller.getSession(binding.sessionId);
+    if (session?.thread.getId() === binding.threadId && session.run.isRunning()) return true;
+    if (!this.#openRuns) return false;
+    return (await this.#openRuns.listByThread(binding.threadId)).some(
+      run =>
+        run.bindingId === binding.id &&
+        run.orgId === binding.orgId &&
+        run.factoryProjectId === binding.factoryProjectId &&
+        isOpenRunLiveElsewhere(run, this.#ownerId, now.getTime()),
+    );
+  }
+
   #track(pool: Set<Promise<void>>, dispatch: Promise<void>): Promise<void> {
     pool.add(dispatch);
     void dispatch
@@ -1287,6 +1342,14 @@ export class FactoryDecisionDispatcher {
     try {
       const decision = validateFactoryRuleDecision(record.decision, record.causalChain.length);
       if (decision.type === 'reject') throw new Error('Deferred Factory decisions cannot reject.');
+      // Only a board another host stored can queue it. Refused before the approval gate: an
+      // approval would start nothing either.
+      if (decision.type === 'invokeSkill' && decision.agentId !== undefined && decision.agentId !== FACTORY_AGENT_ID) {
+        throw new FactoryDispatchError(
+          'unsupported_agent',
+          `This phase runs on agent '${decision.agentId}', and Factory runs only '${FACTORY_AGENT_ID}'.`,
+        );
+      }
       if (await this.#needsApproval(record, decision)) {
         const proposed = await this.#storage.proposeDeferredDecision(leaseIdentity(record, this.#ownerId), new Date());
         if (!proposed) throw new Error('Factory decision lease was lost before approval could be requested.');
@@ -2871,29 +2934,53 @@ export class FactoryDecisionDispatcher {
       const code = replay.code as FactoryRuleRejectionCode;
       throw new FactoryRuleRejectedError(code, String(replay.reason), code !== 'stale');
     }
-    const result = await this.#boardEngine.requestMove({
-      orgId: record.orgId,
-      factoryProjectId: record.factoryProjectId,
-      workItemId: item.id,
-      board: decision.board,
-      stage: decision.stage,
-      expectedRevision: item.revision,
-      actor: record.approvedBy
-        ? { type: 'human', id: record.approvedBy }
-        : { type: 'system', id: 'factory-rule-dispatcher' },
-      ingress: { type: 'rule', identity: `decision:${record.idempotencyKey}` },
-      cause: 'rule_decision',
-      causalChain: nextChain,
-      ...(decision.reenter ? { reenter: true } : {}),
-      // A default rule's own move (no stored rule handled the event, or none exists) answers the
-      // event too: when it is an outside author's pull request event, the run the destination
-      // queues waits for a person just as a rule's move does.
-      ...(decision.event && untrustedPullRequestEvent(decision.event) ? { untrustedPullRequestEvent: true } : {}),
-    });
-    // The refusal is recorded under this decision's fixed ingress, so a retry replays it
-    // unchanged; only a stale refusal is left unrecorded for a retry at the new revision.
-    if (result.status === 'rejected') {
-      throw new FactoryRuleRejectedError(result.code, result.reason, result.code !== 'stale');
+    // A move that waits out the card's run and finds the card already there (Factory's reviewer sent
+    // it back to the same phase first, say) only delivers its message, into whatever runs there now.
+    // A re-entry still moves: entering the phase again is what it asks for.
+    const arrived =
+      decision.afterRun === true &&
+      decision.reenter !== true &&
+      boardForWorkItem(item) === decision.board &&
+      item.stages.length === 1 &&
+      item.stages[0] === decision.stage;
+    // Checked again on the next claim: the run may still be going then.
+    if (
+      !replay &&
+      decision.afterRun &&
+      !arrived &&
+      (await this.hasRunInFlightOnCard({
+        orgId: record.orgId,
+        factoryProjectId: record.factoryProjectId,
+        workItemId: item.id,
+      }))
+    ) {
+      throw new FactoryDecisionPostponed();
+    }
+    if (!arrived) {
+      const result = await this.#boardEngine.requestMove({
+        orgId: record.orgId,
+        factoryProjectId: record.factoryProjectId,
+        workItemId: item.id,
+        board: decision.board,
+        stage: decision.stage,
+        expectedRevision: item.revision,
+        actor: record.approvedBy
+          ? { type: 'human', id: record.approvedBy }
+          : { type: 'system', id: 'factory-rule-dispatcher' },
+        ingress: { type: 'rule', identity: `decision:${record.idempotencyKey}` },
+        cause: 'rule_decision',
+        causalChain: nextChain,
+        ...(decision.reenter ? { reenter: true } : {}),
+        // A default rule's own move (no stored rule handled the event, or none exists) answers the
+        // event too: when it is an outside author's pull request event, the run the destination
+        // queues waits for a person just as a rule's move does.
+        ...(decision.event && untrustedPullRequestEvent(decision.event) ? { untrustedPullRequestEvent: true } : {}),
+      });
+      // The refusal is recorded under this decision's fixed ingress, so a retry replays it
+      // unchanged; only a stale refusal is left unrecorded for a retry at the new revision.
+      if (result.status === 'rejected') {
+        throw new FactoryRuleRejectedError(result.code, result.reason, result.code !== 'stale');
+      }
     }
     const transitionMessage = decision.message;
     if (!transitionMessage) return;
