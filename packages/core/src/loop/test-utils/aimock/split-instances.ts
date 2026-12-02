@@ -61,19 +61,22 @@ export function createSplitCoordinator(shape: SplitEngineVariant, pubsub: any) {
 
   async function handOff(from: string): Promise<void> {
     trace.handedOffFrom = from;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const done = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
+      timer = setTimeout(
         () => reject(new Error(`split-instances: ${from} did not stop its workers`)),
         HANDOFF_TIMEOUT_MS,
       );
-      unsubscribed.push(() => {
-        clearTimeout(timer);
-        resolve();
-      });
+      unsubscribed.push(resolve);
+      // Not awaited: with a drain timeout it waits for the step this call belongs to. A rejection
+      // still fails the hand-off instead of surfacing as an unhandled rejection.
+      instances.get(from).stopWorkers({ drainTimeout: HANDOFF_TIMEOUT_MS }).catch(reject);
     });
-    // Not awaited: with a drain timeout it waits for the step this call belongs to.
-    void instances.get(from).stopWorkers({ drainTimeout: HANDOFF_TIMEOUT_MS });
-    await done;
+    try {
+      await done;
+    } finally {
+      clearTimeout(timer);
+    }
     // Subscribe the next instance before the held call returns, so it receives the next step.
     for (const name of deferred) await instances.get(name).startWorkers();
   }

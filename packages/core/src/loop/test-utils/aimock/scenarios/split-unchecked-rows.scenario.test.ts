@@ -7,6 +7,8 @@ import { createSignal } from '../../../../agent/signals';
 import { EventEmitterPubSub } from '../../../../events/event-emitter';
 import { Mastra } from '../../../../mastra';
 import { MockMemory } from '../../../../memory/mock';
+import type { ErrorProcessor } from '../../../../processors';
+import { PrefillErrorHandler, ProviderHistoryCompat, StreamErrorRetryProcessor } from '../../../../processors';
 import { InMemoryStore } from '../../../../storage';
 import { createTool } from '../../../../tools';
 import { runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
@@ -69,6 +71,7 @@ describe('AIMock split pins: rows found by the mode table', () => {
       const threadId = `split-deadline-${engine}`;
       const resourceId = 'user-1';
       const hang = Promise.withResolvers<unknown>();
+      let hangEntered = false;
       try {
         const run = runLoopScenario({
           engine,
@@ -91,7 +94,10 @@ describe('AIMock split pins: rows found by the mode table', () => {
               id: 'hanging',
               description: 'Never returns.',
               inputSchema: z.object({}),
-              execute: async () => hang.promise,
+              execute: async () => {
+                hangEntered = true;
+                return hang.promise;
+              },
             }),
           },
           fixtures: llm => {
@@ -107,6 +113,8 @@ describe('AIMock split pins: rows found by the mode table', () => {
         });
         // The deadline ends the run; without it the hanging tool keeps the run open.
         expect(await settlesWithin(run, 6_000)).toBe('ended');
+        // Prerequisite, not the pinned loss: the run must have reached the hanging tool.
+        if (!hangEntered) throw new Error('the run ended before the hanging tool started');
         await vi.waitFor(
           async () => {
             const saved = JSON.stringify((await memory.recall({ threadId, resourceId })).messages);
@@ -119,7 +127,7 @@ describe('AIMock split pins: rows found by the mode table', () => {
         hang.resolve(undefined);
       }
     },
-    { timeout: 15_000 },
+    { timeout: 12_000 },
   );
 
   pinLostState('mcp', 'a tool reads the MCP server context the run was started with', async engine => {
@@ -211,9 +219,67 @@ describe('AIMock split pins: rows found by the mode table', () => {
       if (engine !== 'evented') await instance(true);
 
       const run = starter.generate('Ask the writer for a tagline.', { stopWhen: stepCountIs(4) });
-      const settled = await settlesWithin(run, 10_000);
-      expect(settled).toBe('ended');
+      // Prerequisite, not the pinned loss: the run must finish for the method to be checked.
+      if ((await settlesWithin(run, 10_000)) !== 'ended') throw new Error('generate() did not finish');
       expect(subAgentCalls).toEqual(['generate']);
     },
   );
+
+  /**
+   * The harness also registers `errorProcessors` on the agent, which another instance rebuilds, so this
+   * pin passes them to `stream()` only, on hand-built instances.
+   */
+  pinLostState('errorProcessors', 'an error processor passed to stream() sees an API error', async engine => {
+    const llm = getMock();
+    llm.onMessage(/.*/, {
+      error: { message: 'Invalid request', type: 'invalid_request_error', code: 'invalid_request' },
+      status: 400,
+    });
+    const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+    const storage = new InMemoryStore();
+    const pubsub = new EventEmitterPubSub();
+    const instance = async (workers: boolean) => {
+      const agent = new Agent({
+        id: 'error-agent',
+        name: 'Error Agent',
+        instructions: 'Answer.',
+        model: openai(SCENARIO_MODEL_ID),
+        durable: { executionEngine: 'evented' },
+      });
+      const mastra = new Mastra({
+        agents: { agent },
+        storage,
+        pubsub,
+        logger: false,
+        ...(workers ? {} : { workers: false as const }),
+      });
+      cleanup.push(() => mastra.shutdown());
+      if (workers) await mastra.startWorkers();
+      return agent;
+    };
+    const starter = await instance(engine === 'evented');
+    if (engine !== 'evented') await instance(true);
+
+    const seen: number[] = [];
+    const observer: ErrorProcessor = {
+      id: 'call-time-error-observer',
+      processAPIError: async ({ retryCount }: any) => {
+        seen.push(retryCount);
+        return { retry: false };
+      },
+    };
+    const output = await starter.stream('Trigger an error.', {
+      stopWhen: stepCountIs(1),
+      // The stock defaults are named so the list holds only the processor under test plus neutral copies.
+      errorProcessors: [
+        observer,
+        new ProviderHistoryCompat(),
+        new StreamErrorRetryProcessor({ maxRetries: 0 }),
+        new PrefillErrorHandler(),
+      ],
+    });
+    // Prerequisite, not the pinned loss: the run must finish with the API error.
+    if ((await settlesWithin(output.consumeStream(), 10_000)) !== 'ended') throw new Error('the run did not finish');
+    expect(seen.length).toBeGreaterThan(0);
+  });
 });

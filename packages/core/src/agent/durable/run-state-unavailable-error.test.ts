@@ -35,4 +35,15 @@ describe('DurableRunStateUnavailableError', () => {
     const nonError = { reason: 'down' };
     expect(new DurableProcessorRebuildError('agent-1', nonError, 'memory').cause).toBe(nonError);
   });
+
+  it('serializes the processor rebuild error with its code, fields and cause', () => {
+    const json = JSON.parse(JSON.stringify(new DurableProcessorRebuildError('agent-1', new Error('RESOLVER_DOWN'))));
+
+    expect(json).toMatchObject({
+      code: 'DURABLE_AGENT_PROCESSOR_REBUILD_FAILED',
+      details: { agentId: 'agent-1', field: 'inputProcessors', mode: 'R' },
+      cause: { message: 'RESOLVER_DOWN' },
+    });
+    expect(new DurableProcessorRebuildError('agent-1', { reason: 'down' }).toJSON().cause).toBeDefined();
+  });
 });
