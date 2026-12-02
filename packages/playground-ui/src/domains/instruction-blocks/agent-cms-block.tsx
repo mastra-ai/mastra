@@ -2,6 +2,7 @@ import type { DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
 import { useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
 import { useCallback, useEffect, useState } from 'react';
 import { AgentCMSRefBlock } from './agent-cms-ref-block';
+import { BlockShell } from './block-shell';
 import { canSetDisplayConditions } from './can-set-display-conditions';
 import { DisplayConditionsDialog } from './display-conditions-dialog';
 import type { InstructionBlock, InlineInstructionBlock } from './types';
@@ -23,17 +24,12 @@ import { Form } from '@/ds/components/Form';
 import { Input } from '@/ds/components/Input';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
 import { Notice } from '@/ds/components/Notice';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { IconBookmarkPlus } from '@/ds/icons/central/IconBookmarkPlus';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 
 import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
-import { IconDotGrid2x3 } from '@/ds/icons/central/IconDotGrid2x3';
 import { IconRuler } from '@/ds/icons/central/IconRuler';
-import { Icon } from '@/ds/icons/Icon';
-import { controlStateColorTransition } from '@/ds/primitives/transitions';
-import { quietTextHover } from '@/ds/primitives/typography';
 import { cn } from '@/utils/cn';
 import type { JsonSchema } from '@/utils/json-schema';
 import type { RuleGroup } from '@/utils/rule-engine';
@@ -206,35 +202,33 @@ const BlockActions = ({
   const canSave = Boolean(onConvertToRef) && block.content.trim().length > 0;
 
   return (
-    <div className="absolute top-0 right-0 z-10 flex items-center">
+    <>
       {(canSetConditions || canSave || onDelete) && (
-        <div className="opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 has-data-popup-open:opacity-100 motion-reduce:transition-none">
-          <DropdownMenu>
-            <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={`Actions for ${label}`}>
-              <IconDotGrid1x3Horizontal />
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content align="end">
-              {canSetConditions && (
-                <DropdownMenu.Item onSelect={() => setOpenDialog('conditions')}>
-                  <IconRuler />
-                  Display conditions
-                </DropdownMenu.Item>
-              )}
-              {canSave && (
-                <DropdownMenu.Item onSelect={() => setOpenDialog('save')}>
-                  <IconBookmarkPlus />
-                  Save as prompt block
-                </DropdownMenu.Item>
-              )}
-              {onDelete && (
-                <DropdownMenu.Item variant="destructive" onSelect={onDelete}>
-                  <IconCrossMedium />
-                  Delete block
-                </DropdownMenu.Item>
-              )}
-            </DropdownMenu.Content>
-          </DropdownMenu>
-        </div>
+        <DropdownMenu>
+          <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={`Actions for ${label}`}>
+            <IconDotGrid1x3Horizontal />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="end">
+            {canSetConditions && (
+              <DropdownMenu.Item onSelect={() => setOpenDialog('conditions')}>
+                <IconRuler />
+                Display conditions
+              </DropdownMenu.Item>
+            )}
+            {canSave && (
+              <DropdownMenu.Item onSelect={() => setOpenDialog('save')}>
+                <IconBookmarkPlus />
+                Save as prompt block
+              </DropdownMenu.Item>
+            )}
+            {onDelete && (
+              <DropdownMenu.Item variant="destructive" onSelect={onDelete}>
+                <IconCrossMedium />
+                Delete block
+              </DropdownMenu.Item>
+            )}
+          </DropdownMenu.Content>
+        </DropdownMenu>
       )}
       <DisplayConditionsDialog
         entityName={label}
@@ -252,7 +246,7 @@ const BlockActions = ({
           onConvertToRef={onConvertToRef}
         />
       )}
-    </div>
+    </>
   );
 };
 
@@ -282,62 +276,42 @@ const InlineBlockContent = ({
   };
 
   return (
-    <>
-      <div className="group relative">
-        {!readOnly && (
-          <div className="absolute top-1 -left-6 flex flex-col items-center opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
-            <div
-              {...dragHandleProps}
-              className={cn('cursor-grab active:cursor-grabbing', quietTextHover, controlStateColorTransition)}
-            >
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Icon>
-                    <IconDotGrid2x3 />
-                  </Icon>
-                </TooltipTrigger>
-                <TooltipContent side="left">Drag to reorder</TooltipContent>
-              </Tooltip>
-            </div>
-          </div>
-        )}
-
-        {!readOnly && (
-          <BlockActions
-            // Remounts when saving is turned off, so a Save dialog it had open doesn't come back with it.
-            key={onConvertToRef ? 'can-save' : 'no-save'}
-            label={label}
-            block={block}
-            schema={schema}
-            onRulesChange={handleRulesChange}
-            onConvertToRef={onConvertToRef}
-            onDelete={onDelete}
-          />
-        )}
-
-        {countLeafRules(block.rules) > 0 && (
-          <Txt as="p" variant="meta" tone="muted" className="pb-1">
-            Only when its conditions match
-          </Txt>
-        )}
-        {/* Room on the right for the actions menu, so the text never runs under it. */}
-        <div className={readOnly ? undefined : 'pr-8'}>
-          <MarkdownEditor
-            // The editor keeps the label it mounted with, so a block that moves needs a fresh one.
-            key={label}
-            variant="inline"
-            minLines={1}
-            aria-label={label}
-            value={block.content}
-            onChange={handleContentChange}
-            placeholder={placeholder}
-            variables={schema ?? ANY_VARIABLES}
-            autoFocus={autoFocus}
-            editable={!readOnly}
-          />
-        </div>
-      </div>
-    </>
+    <BlockShell
+      label={label}
+      dragHandleProps={dragHandleProps}
+      readOnly={readOnly}
+      actions={
+        <BlockActions
+          // Remounts when saving is turned off, so a Save dialog it had open doesn't come back with it.
+          key={onConvertToRef ? 'can-save' : 'no-save'}
+          label={label}
+          block={block}
+          schema={schema}
+          onRulesChange={handleRulesChange}
+          onConvertToRef={onConvertToRef}
+          onDelete={onDelete}
+        />
+      }
+    >
+      {countLeafRules(block.rules) > 0 && (
+        <Txt as="p" variant="meta" tone="muted" className="pb-1">
+          Only when its conditions match
+        </Txt>
+      )}
+      <MarkdownEditor
+        // The editor keeps the label it mounted with, so a block that moves needs a fresh one.
+        key={label}
+        variant="inline"
+        minLines={1}
+        aria-label={label}
+        value={block.content}
+        onChange={handleContentChange}
+        placeholder={placeholder}
+        variables={schema ?? ANY_VARIABLES}
+        autoFocus={autoFocus}
+        editable={!readOnly}
+      />
+    </BlockShell>
   );
 };
 
@@ -370,7 +344,7 @@ export const AgentCMSBlock = ({
   }
 
   return (
-    <ContentBlock index={index} draggableId={block.id} className={cn('', className)}>
+    <ContentBlock index={index} draggableId={block.id} className={cn('group/block', className)}>
       {(dragHandleProps: DraggableProvidedDragHandleProps | null) => (
         <InlineBlockContent
           index={index}

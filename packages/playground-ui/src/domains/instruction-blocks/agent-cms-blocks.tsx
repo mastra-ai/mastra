@@ -92,10 +92,10 @@ export const AgentCMSBlocks = ({
   return (
     <div className={cn('flex flex-col', className)}>
       {items.length > 0 && (
-        <div className="pr-2 pl-7">
+        <div className="pr-2 pl-8">
           <ContentBlocks items={items} onChange={onChange} className="flex w-full flex-col">
             {items.map((block, index) => (
-              <div key={block.id} className="py-2">
+              <div key={block.id} className="py-0.5">
                 <AgentCMSBlock
                   index={index}
                   block={block}
@@ -115,7 +115,7 @@ export const AgentCMSBlocks = ({
       )}
 
       {!readOnly && (
-        <div className="flex pr-2 pl-7">
+        <div className="flex pr-2 pl-8">
           <AddBlockMenu onAddText={handleAddText} onAddPrompt={() => setPickerOpen(true)} />
         </div>
       )}
