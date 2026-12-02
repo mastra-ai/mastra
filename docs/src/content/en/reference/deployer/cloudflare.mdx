@@ -123,7 +123,7 @@ To skip minification for a single deployment, run `npx wrangler deploy --no-mini
 
 Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile JSON Schemas there. On Workers, Mastra validates tool schemas written as JSON Schema, and MCP tool input and output, with the `@cfworker/json-schema` interpreter instead. `CloudflareDeployer` sets this up for you. If you bundle a Worker yourself, Wrangler, the Cloudflare Vite plugin, and the `cf` CLI select the interpreter through the `workerd` export condition.
 
-Ajv isn't available on Workers, so two Ajv-specific options throw there instead of validating more loosely than you asked for:
+Ajv isn't available on Workers, so two Ajv-specific options throw there instead of skipping checks you asked for:
 
 - Passing `ajvOptions` to `toStandardSchema()`, for example to add custom formats or keywords.
 - Calling `getAjv()` on a wrapped schema.
