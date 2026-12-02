@@ -502,19 +502,6 @@ export interface MastraCodeConfig {
    */
   scheduleTools?: boolean;
   /**
-   * Run the coding agent on an experimental engine: `'durable'` wraps it with
-   * `createDurableAgent`, `'evented'` runs it on Core's native evented engine.
-   * Takes precedence over `MASTRACODE_EXPERIMENTAL_AGENT` and the
-   * `experimentalAgent` global setting; when unset, those are used.
-   */
-  experimentalAgent?: 'durable' | 'evented';
-  /**
-   * Workflow storage version for new evented runs. Takes precedence over
-   * `MASTRACODE_EVENTED_STORAGE_VERSION`; when both are unset, version 2 is used.
-   * Ignored unless the evented agent is selected.
-   */
-  eventedStorageVersion?: 1 | 2;
-  /**
    * Prepare the request context of a wake: a run on a thread with no inbound
    * request, such as a notification or cross-agent signal delivered to an idle
    * thread. Hosts that resolve credentials per tenant use this to attach the
@@ -676,9 +663,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // Auth storage (shared with Claude Max / OpenAI providers and AgentController)
   const authStorage = createAuthStorage();
   const globalSettings = loadSettings(config?.settingsPath);
-  const experimentalAgent = config?.experimentalAgent ?? resolveExperimentalAgent(globalSettings);
-  const eventedStorageVersion =
-    experimentalAgent === 'evented' ? (config?.eventedStorageVersion ?? resolveEventedStorageVersion()) : undefined;
+  const experimentalAgent = resolveExperimentalAgent(globalSettings);
+  const eventedStorageVersion = experimentalAgent === 'evented' ? resolveEventedStorageVersion() : undefined;
   const agentStreamsOff = resolveAgentStreamsOff();
   const backgroundToolsEnabled = globalSettings.backgroundTools?.enabled ?? false;
   const storedGatewayKey = authStorage.getStoredApiKey(MASTRA_GATEWAY_PROVIDER);
