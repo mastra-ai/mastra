@@ -27,14 +27,9 @@ const texts = Array.from({ length: CALLS }, (_, i) => `reply ${i}`);
 
 /**
  * First step: one tool call per text, its args streamed in; second step: plain
- * text. `hold`, when set, keeps the first step open until it resolves;
- * `answering` is called as the second step starts.
+ * text. `hold`, when set, keeps the first step open until it resolves.
  */
-function model(
-  toolName: string,
-  gate: { entered: () => void; hold?: Promise<void>; answering?: () => void },
-  answer = '<empty_message>',
-) {
+function model(toolName: string, gate: { entered: () => void; hold?: Promise<void> }, answer = '<empty_message>') {
   let call = 0;
   return new MockLanguageModelV2({
     doStream: async () => {
@@ -42,8 +37,6 @@ function model(
       if (call === 1) {
         gate.entered();
         await gate.hold;
-      } else {
-        gate.answering?.();
       }
       const parts: LanguageModelV2StreamPart[] =
         call === 1
@@ -135,7 +128,7 @@ describe('evented run whose tool steps run on another process', () => {
   async function run(
     build: Build,
     toolName: string,
-    { handOff, answer, answering }: { handOff: boolean; answer?: string; answering?: () => void },
+    { handOff, answer, onChunk }: { handOff: boolean; answer?: string; onChunk?: (chunk: any) => void },
   ) {
     const storage = new InMemoryStore();
     const pubsub = new EventEmitterPubSub();
@@ -144,7 +137,6 @@ describe('evented run whose tool steps run on another process', () => {
     const modelStarted = new Promise<void>(resolve => (entered = resolve));
     const gate = {
       entered,
-      answering,
       hold: handOff ? new Promise<void>(resolve => (release = resolve)) : undefined,
     };
     const llm = model(toolName, gate, answer);
@@ -173,7 +165,10 @@ describe('evented run whose tool steps run on another process', () => {
       .stream('Post the replies.', { memory: { thread: THREAD, resource: 'team' } });
     const chunks: any[] = [];
     const read = (async () => {
-      for await (const chunk of output.fullStream) chunks.push(chunk);
+      for await (const chunk of output.fullStream) {
+        chunks.push(chunk);
+        onChunk?.(chunk);
+      }
     })();
     if (handOff) {
       await modelStarted;
@@ -240,18 +235,21 @@ describe('evented run whose tool steps run on another process', () => {
 
   it('shows each reply once when the other process posts it, from the end of the step on', async () => {
     const slack = slackThread();
-    let previewsAtNextStep: boolean[] = [];
+    let previewsAtStepEnd: boolean[] | undefined;
 
     const results = await run(replyMode(slack, { agentTool: true }), REPLY_TOOL_NAME, {
       handOff: true,
-      answering: () => {
-        previewsAtNextStep = slack.messages.filter(message => message.host === 'A').map(message => message.deleted);
+      // A deletes its previews while processing the step's step-finish, before passing it on.
+      onChunk: chunk => {
+        if (chunk.type === 'step-finish' && !previewsAtStepEnd) {
+          previewsAtStepEnd = slack.messages.filter(message => message.host === 'A').map(message => message.deleted);
+        }
       },
     });
 
     expect(results).toEqual(posted);
     // Not only at the run's end: a long job after an "On it" reply must not show it twice.
-    expect(previewsAtNextStep).toEqual(texts.map(() => true));
+    expect(previewsAtStepEnd).toEqual(texts.map(() => true));
     const byHost = (host: string) => slack.messages.filter(message => message.host === host);
     expect(byHost('A')).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: true })));
     expect(byHost('B').sort((x, y) => x.text.localeCompare(y.text))).toEqual(
