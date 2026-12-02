@@ -186,7 +186,7 @@ To disable the warning for a setup that one process uses, set the `MASTRA_DISABL
 
 [Resumable streams](/docs/agents/resumable-streams) let a client reconnect and replay events it missed. Mastra records each agent run's events in the server cache before publishing them and numbers them, so a client can replay a run from the start or from an offset. Replay reaches across processes only when they share the cache, as in the [distributed deployment examples](#distributed-deployments). [`RedisStreamsPubSub`](/reference/pubsub/redis-streams) also retains events and replays a topic to a new subscriber, but only from the start.
 
-To record the events of every topic, not only agent runs, wrap the backend in [`CachingPubSub`](/reference/pubsub/caching-pubsub). It records published events per topic so a late or reconnecting subscriber can catch up before continuing with live events.
+To record other topics too, wrap the backend in [`CachingPubSub`](/reference/pubsub/caching-pubsub). It records events per topic, except those Mastra publishes for the local process only, such as per-run workflow watch events, so a late or reconnecting subscriber can catch up before continuing with live events.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
